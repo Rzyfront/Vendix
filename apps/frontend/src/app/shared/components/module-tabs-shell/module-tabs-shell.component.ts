@@ -14,6 +14,8 @@ import {
   StickyHeaderTab,
 } from '../sticky-header/sticky-header.component';
 import { ModuleShellActionsService } from './module-shell-actions.service';
+import { ModuleTab, canOpenModuleTab } from './module-tab.model';
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
 
 /**
  * Generic shell that renders a sticky-header with tabs + a `<router-outlet>`.
@@ -31,7 +33,9 @@ import { ModuleShellActionsService } from './module-shell-actions.service';
  *   de TODO módulo con este shell decía dos veces lo mismo, en una línea
  *   pensada para decir dónde estás dentro del módulo.
  * - `moduleIcon?: string`   — Lucide icon name (default 'box').
- * - `moduleTabs: StickyHeaderTab[]` — ordered tabs; each `route` is absolute.
+ * - `moduleTabs: ModuleTab[]` — ordered tabs; each `route` is absolute. A tab
+ *   with `permission` only shows for the owner or a role holding it (S8.3);
+ *   pair it with `moduleTabPermissionGuard` on the same route for the URL.
  * - `moduleBackRoute?: string` — back button target (default '/admin/fiscal').
  */
 @Component({
@@ -91,6 +95,7 @@ export class ModuleTabsShellComponent {
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly authFacade = inject(AuthFacade);
 
   private readonly data = toSignal(this.route.data, {
     initialValue: this.route.snapshot.data,
@@ -105,8 +110,10 @@ export class ModuleTabsShellComponent {
   readonly backRoute = computed<string>(
     () => (this.data()?.['moduleBackRoute'] as string) ?? '/admin/fiscal',
   );
-  readonly tabs = computed<StickyHeaderTab[]>(
-    () => (this.data()?.['moduleTabs'] as StickyHeaderTab[]) ?? [],
+  readonly tabs = computed<StickyHeaderTab[]>(() =>
+    ((this.data()?.['moduleTabs'] as ModuleTab[] | undefined) ?? []).filter((tab) =>
+      canOpenModuleTab(tab, this.authFacade),
+    ),
   );
 
   private readonly currentUrl = toSignal(

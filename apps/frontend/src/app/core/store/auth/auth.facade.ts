@@ -12,7 +12,7 @@ import type {
   OrganizationFiscalScope,
   OrganizationOperatingScope,
 } from '../../models/organization.model';
-import type { FiscalArea } from '../../models/fiscal-status.model';
+import { resolveFiscalScope, type FiscalArea } from '../../models/fiscal-status.model';
 
 import { industriesSupportIngredients } from '../../../shared/constants/industry-modules.constant';
 import { usesProductionDestinations } from '../../../shared/utils/production-site.util';
@@ -206,11 +206,9 @@ export class AuthFacade {
   readonly operatingScope = computed<OrganizationOperatingScope>(
     () => (this.userOrganization()?.operating_scope as OrganizationOperatingScope | undefined) ?? 'STORE',
   );
-  readonly fiscalScope = computed<OrganizationFiscalScope>(
-    () =>
-      (this.userOrganization()?.fiscal_scope as
-        | OrganizationFiscalScope
-        | undefined) ?? this.operatingScope(),
+  /** DT-17: same default as the selectors and the menu filter. */
+  readonly fiscalScope = computed<OrganizationFiscalScope>(() =>
+    resolveFiscalScope(this.userOrganization()),
   );
   readonly organizationOnboarding = toSignal(this.organizationOnboarding$, { initialValue: null as any });
   readonly organizationOnboardingNeeded = toSignal(this.needsOrganizationOnboarding$, { initialValue: false });

@@ -3,10 +3,7 @@ import { CanActivateFn, Router } from '@angular/router';
 
 import { AuthFacade } from '../store/auth/auth.facade';
 import { ToastService } from '../../shared/components/toast/toast.service';
-import {
-  FISCAL_MANAGEMENT_TRUSTED_ROLES,
-  fiscalManagementPermissionFor,
-} from '../models/fiscal-status.model';
+import { canManageFiscal } from '../models/fiscal-status.model';
 
 const DENIED_MESSAGE =
   'Solicita al propietario activar el manejo fiscal en la organización.';
@@ -21,13 +18,9 @@ export const fiscalManagementGuard: CanActivateFn = () => {
   const router = inject(Router);
   const toast = inject(ToastService);
 
-  if (
-    authFacade.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES]) ||
-    authFacade.hasPermission(fiscalManagementPermissionFor(authFacade.selectedAppType()))
-  ) {
-    return true;
-  }
+  if (canManageFiscal(authFacade)) return true;
 
+  // F3-R8: Operación fiscal opens in any fiscal state, so this never bounces.
   toast.info(DENIED_MESSAGE);
   router.navigateByUrl('/admin/fiscal');
   return false;

@@ -48,8 +48,8 @@ import {
   isFiscalStageReadFallbackUrl,
   isFiscalStageReady,
   isFiscalStageSetupUrl,
-  FISCAL_MANAGEMENT_TRUSTED_ROLES,
-  fiscalManagementPermissionFor,
+  canManageFiscal,
+  resolveFiscalScope,
   type FiscalArea,
   type FiscalSetupRequirement,
   type FiscalStageRouteGate,
@@ -646,11 +646,8 @@ export class MenuFilterService {
             (organization?.operating_scope as
               | OrganizationOperatingScope
               | undefined) ?? 'STORE';
-          // fiscal_scope defaults to operating_scope when not set (mirrors AuthFacade.fiscalScope).
-          const fiscalScope: OrganizationFiscalScope =
-            (organization?.fiscal_scope as
-              | OrganizationFiscalScope
-              | undefined) ?? operatingScope;
+          // DT-17: same default as AuthFacade.fiscalScope and the selectors.
+          const fiscalScope: OrganizationFiscalScope = resolveFiscalScope(organization);
           return this.filterItemsRecursive(
             menuItems,
             effectiveModules,
@@ -746,12 +743,33 @@ export class MenuFilterService {
   private matchesFiscalArea(
     item: MenuItem,
     activeFiscalAreas: FiscalArea[],
+    fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
   ): boolean {
+    if (this.isStoreFiscalOpen(item, fiscalScope)) return true;
     if (this.isFiscalSetupDone(item, activeFiscalAreas)) return false;
     if (!this.matchesFiscalStage(item, activeFiscalAreas)) return false;
     if (!item.requiresFiscalArea) return true;
     if (item.requiresFiscalArea === 'any') return activeFiscalAreas.length > 0;
     return activeFiscalAreas.includes(item.requiresFiscalArea);
+  }
+
+  /**
+   * F3 (R1, R3 · DT-32): in the store panel of a store that owns its fiscal
+   * scope, the fiscal state neither hides nor gates a Finanzas entry: every
+   * module shows in any plan and any wizard state, and only the role's and the
+   * store's panel_ui (plus industry and store type) decide. The store under an
+   * ORGANIZATION fiscal scope and the organization panel keep the area and
+   * stage gates until F3b.
+   */
+  private isStoreFiscalOpen(
+    item: MenuItem,
+    fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
+  ): boolean {
+    return (
+      fiscalScope === 'STORE' &&
+      item.requiredFiscalScope !== 'ORGANIZATION' &&
+      this.authFacade.selectedAppType?.() !== 'ORG_ADMIN'
+    );
   }
 
   /** True when the setup entry's area (or, for 'any', some area) is active. */
@@ -781,10 +799,12 @@ export class MenuFilterService {
     if (this.authFacade.isOwner()) return true;
     return requirements.every((requirement) => {
       if (typeof requirement === 'string') return hasPermission(requirement);
-      return (
-        hasPermission(fiscalManagementPermissionFor(this.authFacade.selectedAppType())) ||
-        this.authFacade.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES])
-      );
+      // Same rule as `fiscalManagementGuard`, the guard of the wizard route.
+      return canManageFiscal({
+        hasAnyRole: (roles) => this.authFacade.hasAnyRole(roles),
+        hasPermission,
+        selectedAppType: () => this.authFacade.selectedAppType(),
+      });
     });
   }
 
@@ -845,6 +865,9 @@ export class MenuFilterService {
    * owner too: an unconfigured stage has no operable screen for anyone.
    */
   fiscalStageBlockForUrl(url: string): ModuleVisibilityDiagnosis | null {
+    // F3-R2: a store that owns its fiscal scope opens every Finanzas URL in
+    // any state. The ORGANIZATION fiscal scope keeps today's gate until F3b.
+    if (this.authFacade.fiscalScope() === 'STORE') return null;
     const gate = fiscalStageGateForUrl(url);
     if (!gate || isFiscalStageSetupUrl(gate, url)) return null;
     const activeAreas = this.authFacade.activeFiscalAreas() ?? [];
@@ -904,7 +927,7 @@ export class MenuFilterService {
     if (!keys.length || !keys.some((key) => fallbackModuleKeys.has(key))) return null;
     // Only replace the item when the full module is blocked. The normal route
     // and all its emission tabs remain untouched whenever both fiscal gates pass.
-    if (this.matchesFiscalScope(item, fiscalScope) && this.matchesFiscalArea(item, activeFiscalAreas)) return item;
+    if (this.matchesFiscalScope(item, fiscalScope) && this.matchesFiscalArea(item, activeFiscalAreas, fiscalScope)) return item;
     return {
       ...item,
       // The read-only inbox is not the emission module: name it for what it is.
@@ -992,7 +1015,7 @@ export class MenuFilterService {
       if (!this.canSeeFiscalSetup(item, (permission) => userPermissions.includes(permission))) {
         return filtered;
       }
-      const fiscalBlocked = !this.matchesFiscalScope(item, fiscalScope) || !this.matchesFiscalArea(item, activeFiscalAreas);
+      const fiscalBlocked = !this.matchesFiscalScope(item, fiscalScope) || !this.matchesFiscalArea(item, activeFiscalAreas, fiscalScope);
       const menuItem = fiscalBlocked
         ? this.createFiscalReadFallback(item, fiscalScope, activeFiscalAreas, fallbackModuleKeys, userPermissions)
         : item;
@@ -1239,7 +1262,7 @@ export class MenuFilterService {
     const fiscalScope = this.authFacade.fiscalScope();
     const activeFiscalAreas = this.authFacade.activeFiscalAreas();
 
-    if ((!this.matchesFiscalScope(menuItem, fiscalScope) || !this.matchesFiscalArea(menuItem, activeFiscalAreas)) && menuItem.fiscalReadFallback) {
+    if ((!this.matchesFiscalScope(menuItem, fiscalScope) || !this.matchesFiscalArea(menuItem, activeFiscalAreas, fiscalScope)) && menuItem.fiscalReadFallback) {
       if (!this.authFacade.hasPermission(menuItem.fiscalReadFallback.permission)) {
         return {
           visible: false,

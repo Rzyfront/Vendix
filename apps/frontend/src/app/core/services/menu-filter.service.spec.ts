@@ -190,7 +190,16 @@ describe('MenuFilterService.diagnose', () => {
     expect(result.blockedBy).toBe('store_type');
   });
 
-  it('detecta el bloqueo por área fiscal no activada', () => {
+  it('F3 (R1): en la tienda STORE el área fiscal inactiva ya no oculta el módulo', () => {
+    const result = service.diagnose(
+      item({ label: 'Facturación', requiresFiscalArea: 'invoicing' } as any),
+    );
+    expect(result.visible).toBe(true);
+    expect(result.blockedBy).toBeNull();
+  });
+
+  it('detecta el bloqueo por área fiscal no activada bajo alcance fiscal ORGANIZATION (temporal hasta F3b)', () => {
+    authFacade.fiscalScope.set('ORGANIZATION');
     const result = service.diagnose(
       item({ label: 'Facturación', requiresFiscalArea: 'invoicing' } as any),
     );
@@ -573,6 +582,12 @@ describe('MenuFilterService.registerMenuTree — QUI-773 (orden sidebar vs catá
   });
 });
 
+/**
+ * F3 (R1 · DT-32): the read-only fallback and the area gates only apply to a
+ * store under an ORGANIZATION fiscal scope (temporary until F3b) and to the
+ * organization panel. A store that owns its fiscal scope sees the full
+ * Facturación module in any state.
+ */
 describe('MenuFilterService fiscal read fallback for received documents', () => {
   let service: MenuFilterService;
   let visibleModules$: BehaviorSubject<string[]>;
@@ -583,6 +598,12 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
   let organization$: BehaviorSubject<Record<string, string>>;
   let settingsState: WritableSignal<Record<string, any>>;
   let panelUiState: WritableSignal<Record<string, boolean>>;
+  let fiscalScope: WritableSignal<string>;
+  /** Moves the filter (organization$) and diagnose (fiscalScope) together. */
+  const setScope = (scope: 'STORE' | 'ORGANIZATION') => {
+    organization$.next({ operating_scope: scope, fiscal_scope: scope });
+    fiscalScope.set(scope);
+  };
 
   const buildTree = (scope: 'STORE' | 'ORGANIZATION' = 'STORE'): MenuItem[] => [{
     label: 'Fiscal', icon: 'landmark', children: [
@@ -605,7 +626,9 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     permissions$ = new BehaviorSubject<string[]>(['invoicing:received:read']);
     settings$ = new BehaviorSubject<Record<string, any>>({});
     activeAreas$ = new BehaviorSubject<string[]>([]);
-    organization$ = new BehaviorSubject<Record<string, string>>({ operating_scope: 'STORE', fiscal_scope: 'STORE' });
+    // Store under an ORGANIZATION fiscal scope: where the fallback still lives.
+    organization$ = new BehaviorSubject<Record<string, string>>({ operating_scope: 'STORE', fiscal_scope: 'ORGANIZATION' });
+    fiscalScope = signal<string>('ORGANIZATION');
     settingsState = signal<Record<string, any>>({});
     panelUiState = signal<Record<string, boolean>>({ invoicing: true, accounting: true, fiscal_operations: true });
     const authFacade = {
@@ -613,7 +636,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
       userStoreType$: of('physical'), userIndustries$: of(['retail']), storeSettings$: settings$.asObservable(),
       userOrganization$: organization$.asObservable(), activeFiscalAreas$: activeAreas$.asObservable(),
       currentAppPanelUi$: panelUi$.asObservable(), userPermissions$: permissions$.asObservable(),
-      fiscalScope: signal('STORE'), operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
+      fiscalScope, operatingScope: signal('STORE'), activeFiscalAreas: signal<string[]>([]),
       storeSettings: settingsState, userIndustries: signal(['retail']), userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: panelUiState,
       storeHasPqrs: signal(false),
@@ -634,7 +657,7 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
 
   it('shows only a received-documents route when fiscal area is inactive and the exact reader permission is present', async () => {
     const result = await filteredOnce();
-    // Operación fiscal needs an active area (Finanzas stage gate), so only the inbox remains.
+    // Operación fiscal belongs to the store's own fiscal scope, so only the inbox remains.
     expect(result[0]?.children?.map((child) => child.route)).toEqual(['/admin/invoicing/received-documents']);
     expect(service.diagnose(buildTree()[0].children![1]).visible).toBe(true);
     expect(service.isMenuItemVisible(buildTree()[0].children![1])).toBe(true);
@@ -664,13 +687,20 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     expect(service.diagnose(buildTree()[0].children![1]).blockedBy).toBe('store_panel_ui');
   });
 
-  it('leaves the full route unchanged when both fiscal gates pass and uses the inbox route for the wrong scope', async () => {
-    visibleModules$.next(['invoicing']);
-    activeAreas$.next(['invoicing']);
-    expect((await filteredOnce())[0]?.children?.map((child) => child.route)).toContain('/admin/invoicing');
+  it('F3: the store that owns its fiscal scope gets the full Facturación route in any state; the wrong scope gets the inbox', async () => {
+    setScope('STORE');
+    visibleModules$.next(['invoicing', 'fiscal_operations', 'accounting']);
+    for (const areas of [[], ['invoicing']]) {
+      activeAreas$.next(areas);
+      expect((await filteredOnce())[0]?.children?.map((child) => child.route))
+        .withContext(areas.join() || 'inactive')
+        .toEqual(['/admin/fiscal', '/admin/invoicing', '/admin/accounting']);
+    }
+    expect(service.diagnose(buildTree()[0].children![1]).visible).toBe(true);
 
+    visibleModules$.next(['fiscal_operations']);
     activeAreas$.next([]);
-    organization$.next({ operating_scope: 'ORGANIZATION', fiscal_scope: 'ORGANIZATION' });
+    setScope('ORGANIZATION');
     expect((await filteredOnce('STORE'))[0]?.children?.map((child) => child.route)).toEqual(['/admin/invoicing/received-documents']);
     visibleModules$.next(['fiscal_operations']);
     permissions$.next(['organization:invoicing:received:read']);
@@ -707,10 +737,10 @@ describe('MenuFilterService fiscal read fallback for received documents', () => 
     subscription.unsubscribe();
   });
 
-  it('hiddenWhenFiscalAreaActive: shows the activation entry while the area is WIP and hides it once ACTIVE', async () => {
+  it('hiddenWhenFiscalAreaActive (organization panel, unchanged until F6): shows the activation entry while the area is WIP and hides it once ACTIVE', async () => {
     const activation: MenuItem = {
       label: 'Activar facturación electrónica', icon: 'zap', route: '/admin/invoicing/activation',
-      accessAuditOnly: true, requiredFiscalScope: 'STORE', hiddenWhenFiscalAreaActive: 'invoicing',
+      accessAuditOnly: true, requiredFiscalScope: 'ORGANIZATION', hiddenWhenFiscalAreaActive: 'invoicing',
     };
     const tree: MenuItem[] = [{ label: 'Fiscal', icon: 'landmark', children: [activation] }];
     const routes = async () => (await firstValueFrom(service.filterMenuItems(tree).pipe(take(1))))[0]?.children?.map((c) => c.route);

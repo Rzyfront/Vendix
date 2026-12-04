@@ -5,6 +5,7 @@ import { invoicingReducer } from './state/reducers/invoicing.reducer';
 import { InvoicingEffects } from './state/effects/invoicing.effects';
 import { InvoiceProfileEffects } from './state/effects/invoice-profile.effects';
 import { ModuleTabsShellComponent } from '../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
+import { moduleTabPermissionGuard } from '../../../../shared/components/module-tabs-shell/module-tab-permission.guard';
 
 export const invoicingRoutes: Routes = [
     {
@@ -94,6 +95,11 @@ export const invoicingRoutes: Routes = [
         component: ModuleTabsShellComponent,
         // Centralized module: sub-sections render as internal sticky-header
         // tabs inside the shell, not as sidebar grandchildren.
+        // S8.3 (F3-R5): each tab carries the permission its screen reads with;
+        // the shell hides the tabs the role cannot use and this guard closes
+        // their URLs (a reader with only `invoicing:received:read` lands on
+        // «Buzón de facturas»). Every tab opens in any fiscal state (F3-R2).
+        canActivateChild: [moduleTabPermissionGuard],
         data: {
             moduleTitle: 'Facturación',
             moduleIcon: 'file-text',
@@ -106,6 +112,7 @@ export const invoicingRoutes: Routes = [
                         'Facturas de venta, notas crédito y débito emitidas por la tienda, con su estado ante la DIAN.',
                     icon: 'receipt',
                     route: '/admin/invoicing/invoices',
+                    permission: 'invoicing:read',
                 },
                 {
                     id: 'received-documents',
@@ -113,6 +120,7 @@ export const invoicingRoutes: Routes = [
                     description: 'Documentos de proveedores pendientes de revisión, conciliación y reconocimiento fiscal.',
                     icon: 'inbox',
                     route: '/admin/invoicing/received-documents',
+                    permission: 'invoicing:received:read',
                 },
                 {
                     id: 'support-documents',
@@ -121,6 +129,7 @@ export const invoicingRoutes: Routes = [
                         'Documentos que respaldan compras a proveedores no obligados a facturar electrónicamente.',
                     icon: 'file-text',
                     route: '/admin/invoicing/support-documents',
+                    permission: 'invoicing:read',
                 },
                 {
                     // La única superficie desde la que se puede ver —y
@@ -135,6 +144,7 @@ export const invoicingRoutes: Routes = [
                         'Ventas a consumidor final que el cliente pidió convertir en factura a su nombre.',
                     icon: 'user-plus',
                     route: '/admin/invoicing/invoice-data-requests',
+                    permission: 'invoicing:read',
                 },
                 {
                     id: 'resolutions',
@@ -143,6 +153,7 @@ export const invoicingRoutes: Routes = [
                         'Rangos de numeración autorizados por la DIAN: prefijo, consecutivo disponible y vigencia.',
                     icon: 'file-check',
                     route: '/admin/invoicing/resolutions',
+                    permission: 'invoicing:read',
                 },
                 {
                     // Con qué reglas se timbra: régimen AIU, matriz de
@@ -157,6 +168,7 @@ export const invoicingRoutes: Routes = [
                         'Configuraciones de facturación reutilizables: régimen AIU, impuestos por componente, cuentas contables y formato. Cada edición crea una versión, y cada factura queda apuntando a la que la emitió.',
                     icon: 'layout-template',
                     route: '/admin/invoicing/profiles',
+                    permission: 'invoicing:profiles:read',
                 },
                 {
                     id: 'dian-config',
@@ -166,6 +178,7 @@ export const invoicingRoutes: Routes = [
                         'Certificado de firma, software habilitado y ambiente con el que se transmite cada documento.',
                     icon: 'shield',
                     route: '/admin/invoicing/dian-config',
+                    permission: 'invoicing:read',
                 },
             ],
         },

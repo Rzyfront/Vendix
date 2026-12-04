@@ -8,6 +8,28 @@ import { AccessGateService } from '../services/access-gate.service';
 import { IndustryPaywallService } from '../services/industry-paywall.service';
 
 /**
+ * F3-R5: Finanzas modules a role does not have in its panel_ui. Typing their
+ * URL lands on «No tienes acceso a esta sección» (never on the fiscal setup
+ * offer), naming the section.
+ */
+const FINANZAS_SECTIONS: ReadonlyArray<{ route: string; label: string }> = [
+  { route: '/admin/fiscal', label: 'Operación fiscal' },
+  { route: '/admin/taxes', label: 'Impuestos' },
+  { route: '/admin/invoicing', label: 'Facturación' },
+  { route: '/admin/accounting', label: 'Contabilidad' },
+  { route: '/admin/payroll', label: 'Nómina' },
+];
+
+export function finanzasSectionForUrl(url: string): string | null {
+  const path = url.split(/[?#]/)[0];
+  return (
+    FINANZAS_SECTIONS.find(
+      ({ route }) => path === route || path.startsWith(`${route}/`),
+    )?.label ?? null
+  );
+}
+
+/**
  * CanActivate que cierra el bypass de panel_ui en URL directa (A.4 / ADR-4).
  *
  * Corre DESPUÉS de `AuthGuard`. Cuando un usuario con permisos pero con
@@ -63,9 +85,10 @@ export const panelUiGuard: CanActivateFn = async (
     return false;
   };
 
-  // Finanzas: a fiscal entry whose wizard stage is not complete has no
-  // operable screen, for the owner too. Same rule as the sidebar filter
-  // (`FISCAL_STAGE_ROUTE_GATES`); the wizard and setup screens stay open.
+  // Finanzas: F3-R2, a store that owns its fiscal scope opens every fiscal
+  // URL in any state (`fiscalStageBlockForUrl` returns null). TEMPORARY until
+  // F3b (DT-32): under an ORGANIZATION fiscal scope a stage not yet complete
+  // still blocks, for the owner too, as before.
   const fiscalStageBlock = menuFilter.fiscalStageBlockForUrl(state.url);
   if (fiscalStageBlock) {
     toast.info(fiscalStageBlock.detail);
@@ -124,6 +147,11 @@ export const panelUiGuard: CanActivateFn = async (
         );
       });
       if (hiddenByPanel) {
+        const section = finanzasSectionForUrl(state.url);
+        if (section) {
+          router.navigateByUrl(PANEL_UI_NO_ACCESS_ROUTE, { state: { section } });
+          return false;
+        }
         toast.info(
           'Ese módulo no está disponible para tu usuario. Si crees que deberías tenerlo, pídele a tu administrador que lo active.',
         );

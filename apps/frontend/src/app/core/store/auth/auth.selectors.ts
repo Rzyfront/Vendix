@@ -9,6 +9,8 @@ import {
   FiscalStatusBlock,
   fiscalAreaHasPendingSignal,
   FISCAL_AREAS,
+  resolveFiscalScope,
+  type FiscalScopeSource,
 } from '../../models/fiscal-status.model';
 
 export const selectAuthState = createFeatureSelector<AuthState>('auth');
@@ -321,10 +323,20 @@ export const FISCAL_AREA_PANEL_UI_MAP: Record<FiscalArea, string[]> = {
   ],
 };
 
+/**
+ * Fiscal keys of the areas that are not ACTIVE/LOCKED. Since F3 (R1, R3) the
+ * fiscal state no longer hides modules of a store that owns its fiscal scope;
+ * it only applies to the ORGANIZATION fiscal scope, unchanged until F3b
+ * (DT-32). `FISCAL_AREA_PANEL_UI_MAP` and this helper go away after F3b.
+ */
 function getDisabledKeysByFiscalStatus(
   fiscalStatus: FiscalStatusBlock | null,
+  organization: FiscalScopeSource | null,
 ): Set<string> {
   const disabled = new Set<string>();
+  if (resolveFiscalScope(organization) !== 'ORGANIZATION') {
+    return disabled;
+  }
   for (const area of FISCAL_AREAS) {
     const state = fiscalStatus?.[area]?.state;
     if (state !== 'ACTIVE' && state !== 'LOCKED') {
@@ -356,14 +368,11 @@ export const selectFiscalStatus = createSelector(
   selectOrganizationSettings,
   selectUserOrganization,
   (storeSettings: any, organizationSettings: any, organization: any) => {
-    // F-198 (CP-pos-exclusive-tax-double-charge): desempate alineado al
-    // backend (`fiscal-issuer-identity.ts:83`, `print-vat-breakdown.resolver.ts`)
-    // — `fiscal_scope ?? 'STORE'`, NUNCA `|| operating_scope`. Con
-    // `fiscal_scope` nulo el `||` caía a `operating_scope` y podía leer
-    // `organization_settings` donde el backend lee `store_settings`,
-    // produciendo `prints_vat_breakdown` distinto en pantalla y en papel
-    // para la misma tienda.
-    const fiscalScope = organization?.fiscal_scope ?? 'STORE';
+    // F-198 (CP-pos-exclusive-tax-double-charge): el desempate debe ser el
+    // mismo en pantalla y en papel. DT-17 (F3): un solo valor por defecto,
+    // `resolveFiscalScope`. La columna es NOT NULL (default STORE), así que
+    // el respaldo solo aplica a un payload sin `fiscal_scope`.
+    const fiscalScope = resolveFiscalScope(organization);
     if (fiscalScope === 'ORGANIZATION') {
       return (organizationSettings?.fiscal_status || null) as FiscalStatusBlock | null;
     }
@@ -427,8 +436,8 @@ export const selectFiscalData = createSelector(
   selectOrganizationSettings,
   selectUserOrganization,
   (storeSettings: any, organizationSettings: any, organization: any) => {
-    // F-198: mismo desempate que `selectFiscalStatus` — ver comentario ahí.
-    const fiscalScope = organization?.fiscal_scope ?? 'STORE';
+    // F-198 / DT-17: mismo desempate que `selectFiscalStatus`.
+    const fiscalScope = resolveFiscalScope(organization);
     if (fiscalScope === 'ORGANIZATION') {
       return organizationSettings?.fiscal_data || null;
     }
@@ -532,22 +541,27 @@ export const selectCurrentAppPanelUi = createSelector(
 export const selectIsModuleVisible = (moduleKey: string) =>
   createSelector(
     selectCurrentAppPanelUi,
-    selectStoreSettings,
+    selectUserOrganization,
     selectFiscalStatus,
-    (panelUi: any, storeSettings: any, fiscalStatus: FiscalStatusBlock | null) => {
+    (panelUi: any, organization: any, fiscalStatus: FiscalStatusBlock | null) => {
       if (panelUi?.[moduleKey] !== true) return false;
-      const disabledKeys = getDisabledKeysByFiscalStatus(fiscalStatus);
+      const disabledKeys = getDisabledKeysByFiscalStatus(fiscalStatus, organization);
       return !disabledKeys.has(moduleKey);
     },
   );
 
+/**
+ * Keys switched on in the user's panel_ui for the current app. F3 (R1, R3):
+ * neither the plan nor the fiscal state removes keys for a store that owns its
+ * fiscal scope; the role's and the store's panel_ui still decide.
+ */
 export const selectVisibleModules = createSelector(
   selectCurrentAppPanelUi,
-  selectStoreSettings,
+  selectUserOrganization,
   selectFiscalStatus,
-  (panelUi: any, storeSettings: any, fiscalStatus: FiscalStatusBlock | null) => {
+  (panelUi: any, organization: any, fiscalStatus: FiscalStatusBlock | null) => {
     if (!panelUi || typeof panelUi !== 'object') return [];
-    const disabledKeys = getDisabledKeysByFiscalStatus(fiscalStatus);
+    const disabledKeys = getDisabledKeysByFiscalStatus(fiscalStatus, organization);
     return Object.entries(panelUi)
       .filter(([key, visible]) => visible === true && !disabledKeys.has(key))
       .map(([key]) => key);

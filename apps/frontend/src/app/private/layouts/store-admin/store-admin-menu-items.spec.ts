@@ -5,37 +5,56 @@ import { BehaviorSubject, firstValueFrom, of, take } from 'rxjs';
 import { STORE_ADMIN_MENU_ITEMS } from './store-admin-menu-items';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
-import { FISCAL_AREA_PANEL_UI_MAP } from '../../../core/store/auth/auth.selectors';
+import {
+  selectActiveFiscalAreas,
+  selectCurrentAppPanelUi,
+  selectFiscalStatus,
+  selectVisibleModules,
+} from '../../../core/store/auth/auth.selectors';
 import { AccessGateService } from '../../../core/services/access-gate.service';
 import { SubscriptionAccessService } from '../../../core/services/subscription-access.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { IndustryPaywallService } from '../../../core/services/industry-paywall.service';
 import { panelUiGuard } from '../../../core/guards/panel-ui.guard';
 import { fiscalManagementGuard } from '../../../core/guards/fiscal-management.guard';
+import { moduleTabPermissionGuard } from '../../../shared/components/module-tabs-shell/module-tab-permission.guard';
+import {
+  ModuleTab,
+  canOpenModuleTab,
+} from '../../../shared/components/module-tabs-shell/module-tab.model';
+import { invoicingRoutes } from '../../modules/store/invoicing/invoicing.routes';
 import { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
-import type {
-  FiscalArea,
-  FiscalStatusBlock,
-  FiscalStatusState,
-  FiscalWizardStepId,
+import {
+  resolveFiscalScope,
+  type FiscalArea,
+  type FiscalStatusBlock,
+  type FiscalStatusState,
+  type FiscalWizardStepId,
 } from '../../../core/models/fiscal-status.model';
 
 /**
- * Finanzas regrouping (menu-min): Gastos and Impuestos move under the former
- * "Fiscal" group, renamed Finanzas; Canales moves into Configuración. Each
- * fiscal child appears only when its stage of the fiscal wizard is complete,
- * in the sidebar and by URL. Runs the real tree through the real filter.
+ * F3 · Finanzas siempre visible en la tienda (odd/tasks/fiscales-F3-menu-rutas-tienda.md).
+ *
+ * Runs the real STORE_ADMIN tree through the real `MenuFilterService`, the real
+ * `panelUiGuard` and the real auth selectors: the visible keys come from
+ * `selectVisibleModules` over an NgRx auth state with a real `fiscal_status`
+ * (no simulated `visibleModules$`).
+ *
+ * Expectation that changes with F3 (R1 · Q1/DT-37; R6 · Q33/DT-66): the Fase 0
+ * spec (#1612) expected a store without fiscal setup (Oria) NOT to see
+ * «Operación fiscal» nor «Impuestos». Rafael's rule R1 says they show ALWAYS,
+ * in any plan and wizard state, so the store now sees them; the setup offer
+ * moves to a band inside Operación fiscal (F3-R4). It is not a regression.
  */
 
 const FINANZAS_ORDER = [
   'Gastos',
   'Impuestos',
   'Operación fiscal',
-  'Asistente fiscal',
-  'Activar facturación electrónica',
   'Facturación',
   'Contabilidad',
   'Nómina',
+  'Asistente fiscal',
 ];
 
 /** Keys an owner sees (subset relevant to the moved entries). */
@@ -81,85 +100,142 @@ function fiscalStatus(seed: Partial<Record<FiscalArea, AreaSeed>>): FiscalStatus
   } as FiscalStatusBlock;
 }
 
-describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
+const DONE: FiscalWizardStepId[] = ['area_selection', 'legal_data', 'default_taxes'];
+const ALL_ACTIVE = (): FiscalStatusBlock =>
+  fiscalStatus({
+    invoicing: { state: 'ACTIVE', completed: DONE },
+    accounting: { state: 'LOCKED', completed: DONE },
+    payroll: { state: 'ACTIVE', completed: DONE },
+  });
+
+/** Fiscal states every case runs through (plan and wizard state never hide). */
+const FISCAL_STATES: ReadonlyArray<{ name: string; block: () => FiscalStatusBlock | null }> = [
+  { name: 'sin fiscal_status', block: () => null },
+  { name: 'todo INACTIVE (Oria)', block: () => fiscalStatus({}) },
+  {
+    name: 'wizard a medias',
+    block: () => fiscalStatus({ invoicing: { state: 'WIP', completed: ['area_selection', 'legal_data'] } }),
+  },
+  { name: 'solo facturación activa', block: () => fiscalStatus({ invoicing: { state: 'ACTIVE' } }) },
+  { name: 'todo activo (Pollo Árabe)', block: ALL_ACTIVE },
+];
+
+type Organization = { operating_scope: string; fiscal_scope: string };
+
+describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () => {
   let service: MenuFilterService;
   let visibleModules$: BehaviorSubject<string[]>;
   let activeAreas$: BehaviorSubject<FiscalArea[]>;
   let settings$: BehaviorSubject<Record<string, unknown>>;
   let permissions$: BehaviorSubject<string[]>;
   let rawPanelUi$: BehaviorSubject<Record<string, boolean>>;
+  let organization$: BehaviorSubject<Organization>;
   let owner: boolean;
   let roles: string[];
   let userKeys: string[];
+  let storeStatus: FiscalStatusBlock | null;
+  let orgStatus: FiscalStatusBlock | null;
   let toast: jasmine.SpyObj<ToastService>;
   let navigateByUrl: jasmine.Spy;
+  let createUrlTree: jasmine.Spy;
   const activeAreas = signal<FiscalArea[]>([]);
   const status = signal<FiscalStatusBlock | null>(null);
   const rawPanelUi = signal<Record<string, boolean>>({});
   const appType = signal<string | null>('STORE_ADMIN');
+  const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('STORE');
+  const operatingScope = signal<'STORE' | 'ORGANIZATION'>('STORE');
+  const gate = {
+    mode: signal<'audit' | 'enforce'>('audit'),
+    industries: signal<string[] | null>(null),
+    orgPanelUi: signal<Record<string, boolean> | null>(null),
+    currentPlan: signal<unknown>(null),
+    report: jasmine.createSpy('report'),
+    currentApp: () => 'STORE_ADMIN' as const,
+    ensureLoaded: () => Promise.resolve(),
+  };
 
-  /**
-   * Like the real `selectVisibleModules`: the user's keys minus the fiscal
-   * keys of every inactive area. The raw per-app map keeps them all.
-   */
-  const publishKeys = () => {
-    const active = activeAreas();
-    const disabled = new Set(
-      (Object.keys(FISCAL_AREA_PANEL_UI_MAP) as FiscalArea[])
-        .filter((area) => !active.includes(area))
-        .flatMap((area) => FISCAL_AREA_PANEL_UI_MAP[area]),
-    );
-    const raw = Object.fromEntries(userKeys.map((key) => [key, true]));
+  /** The NgRx auth state the real selectors read. */
+  const rootState = () => {
+    const app = appType() ?? 'STORE_ADMIN';
+    return {
+      auth: {
+        user: {
+          organizations: {
+            ...organization$.value,
+            organization_settings: { settings: { fiscal_status: orgStatus } },
+          },
+        },
+        user_settings: {
+          app_type: app,
+          config: { panel_ui: { [app]: Object.fromEntries(userKeys.map((key) => [key, true])) } },
+        },
+        store_settings: { fiscal_status: storeStatus },
+      },
+    } as never;
+  };
+
+  /** Publishes what the real selectors return, to the observables and signals together. */
+  const publish = () => {
+    const root = rootState();
+    const raw = selectCurrentAppPanelUi(root) as Record<string, boolean>;
+    const active = selectActiveFiscalAreas(root) as FiscalArea[];
     rawPanelUi.set(raw);
     rawPanelUi$.next(raw);
-    visibleModules$.next(userKeys.filter((key) => !disabled.has(key)));
+    status.set(selectFiscalStatus(root));
+    activeAreas.set(active);
+    activeAreas$.next(active);
+    settings$.next({ fiscal_status: storeStatus });
+    fiscalScope.set(resolveFiscalScope(organization$.value));
+    operatingScope.set(organization$.value.operating_scope === 'ORGANIZATION' ? 'ORGANIZATION' : 'STORE');
+    visibleModules$.next(selectVisibleModules(root));
   };
 
   const setUserKeys = (keys: string[]) => {
     userKeys = keys;
-    publishKeys();
+    publish();
   };
 
-  /** Moves the observable (sidebar) and the signals (diagnose, URL) together. */
   const setFiscal = (block: FiscalStatusBlock | null) => {
-    const active = block
-      ? (Object.keys(block) as FiscalArea[]).filter(
-          (area) => block[area].state === 'ACTIVE' || block[area].state === 'LOCKED',
-        )
-      : [];
-    status.set(block);
-    activeAreas.set(active);
-    activeAreas$.next(active);
-    settings$.next({ fiscal_status: block });
-    publishKeys();
+    storeStatus = block;
+    publish();
+  };
+
+  const setOrganizationScope = (scope: 'STORE' | 'ORGANIZATION', block: FiscalStatusBlock | null = null) => {
+    organization$.next({ operating_scope: scope, fiscal_scope: scope });
+    orgStatus = block;
+    publish();
   };
 
   beforeEach(() => {
-    visibleModules$ = new BehaviorSubject<string[]>(OWNER_KEYS);
+    visibleModules$ = new BehaviorSubject<string[]>([]);
     activeAreas$ = new BehaviorSubject<FiscalArea[]>([]);
     settings$ = new BehaviorSubject<Record<string, unknown>>({});
     permissions$ = new BehaviorSubject<string[]>([]);
     rawPanelUi$ = new BehaviorSubject<Record<string, boolean>>({});
+    organization$ = new BehaviorSubject<Organization>({ operating_scope: 'STORE', fiscal_scope: 'STORE' });
     toast = jasmine.createSpyObj('ToastService', ['info', 'warning', 'error', 'success']);
     navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
+    createUrlTree = jasmine.createSpy('createUrlTree').and.callFake((commands: string[]) => commands.join('/'));
     owner = true;
     roles = ['owner'];
     userKeys = OWNER_KEYS;
-    activeAreas.set([]);
-    status.set(null);
+    storeStatus = null;
+    orgStatus = null;
     appType.set('STORE_ADMIN');
-    publishKeys();
+    gate.mode.set('audit');
+    gate.currentPlan.set(null);
+    publish();
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
       userStoreType$: of('physical'),
       userIndustries$: of(['retail']),
       storeSettings$: settings$.asObservable(),
-      userOrganization$: of({ operating_scope: 'STORE', fiscal_scope: 'STORE' }),
+      userOrganization$: organization$.asObservable(),
       activeFiscalAreas$: activeAreas$.asObservable(),
       currentAppPanelUi$: rawPanelUi$.asObservable(),
       userPermissions$: permissions$.asObservable(),
-      fiscalScope: signal('STORE'),
-      operatingScope: signal('STORE'),
+      fiscalScope,
+      operatingScope,
       activeFiscalAreas: activeAreas,
       fiscalStatus: status,
       storeSettings: signal({}),
@@ -179,22 +255,11 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       providers: [
         MenuFilterService,
         { provide: AuthFacade, useValue: authFacade },
-        {
-          provide: AccessGateService,
-          useValue: {
-            mode: signal<'audit' | 'enforce'>('audit'),
-            industries: signal<string[] | null>(null),
-            orgPanelUi: signal<Record<string, boolean> | null>(null),
-            currentPlan: signal(null),
-            report: jasmine.createSpy('report'),
-            currentApp: () => 'STORE_ADMIN' as const,
-            ensureLoaded: () => Promise.resolve(),
-          },
-        },
+        { provide: AccessGateService, useValue: gate },
         { provide: SubscriptionAccessService, useValue: { canUseAI: () => () => true } },
         { provide: ToastService, useValue: toast },
         { provide: IndustryPaywallService, useValue: jasmine.createSpyObj('IndustryPaywallService', ['show']) },
-        { provide: Router, useValue: { navigateByUrl: navigateByUrl, navigated: false } },
+        { provide: Router, useValue: { navigateByUrl, createUrlTree, navigated: false } },
       ],
     });
     service = TestBed.inject(MenuFilterService);
@@ -203,12 +268,24 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
   const filtered = (): Promise<MenuItem[]> =>
     firstValueFrom(service.filterMenuItems([...STORE_ADMIN_MENU_ITEMS]).pipe(take(1)));
 
-  const childLabels = (tree: MenuItem[], group: string): string[] | undefined =>
-    tree.find((item) => item.label === group)?.children?.map((child) => child.label);
+  const finanzas = async (): Promise<MenuItem[]> =>
+    (await filtered()).find((item) => item.label === 'Finanzas')?.children ?? [];
+
+  const childLabels = async (): Promise<string[]> => (await finanzas()).map((child) => child.label);
+
+  const runGuard = (url: string): Promise<boolean> =>
+    TestBed.runInInjectionContext(() =>
+      Promise.resolve(panelUiGuard({} as never, { url } as never) as Promise<boolean>),
+    );
+
+  const finanzasItem = (label: string): MenuItem =>
+    STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Finanzas')!.children!.find(
+      (child) => child.label === label,
+    )!;
 
   describe('estructura', () => {
     const labels = STORE_ADMIN_MENU_ITEMS.map((item) => item.label);
-    const finanzas = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Finanzas');
+    const group = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Finanzas');
     const configuracion = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Configuración');
 
     it('Gastos, Impuestos e Integraciones dejan el primer nivel; Fiscal pasa a llamarse Finanzas', () => {
@@ -220,10 +297,19 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       expect(labels).toContain('Ayuda');
     });
 
-    it('Finanzas abre en Gastos y conserva los hijos fiscales en su orden', () => {
-      expect(finanzas?.children?.map((child) => child.label)).toEqual(FINANZAS_ORDER);
-      // Same key resolution as before: no group key (shown when a child is).
-      expect(finanzas?.panelUiKey).toBeUndefined();
+    it('F3 (§5): Finanzas en el orden del diseño, con «Asistente fiscal» al final y sin entrada de activación', () => {
+      expect(group?.children?.map((child) => child.label)).toEqual(FINANZAS_ORDER);
+      expect(group?.panelUiKey).toBeUndefined();
+      const wizard = finanzasItem('Asistente fiscal');
+      expect(wizard.route).toBe('/admin/fiscal/wizard');
+      expect(wizard.icon).toBe('list-checks');
+    });
+
+    it('F3 (S1): ningún ítem de Finanzas se esconde por área o etapa fiscal', () => {
+      for (const child of group?.children ?? []) {
+        expect(child.requiresFiscalArea).withContext(child.label).toBeUndefined();
+        expect(child.hiddenWhenFiscalAreaActive).withContext(child.label).toBeUndefined();
+      }
     });
 
     it('Canales vive en Configuración con su key de siempre', () => {
@@ -233,186 +319,61 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
     });
   });
 
-  describe('sidebar', () => {
-    it('sin configuración fiscal: solo Gastos y las entradas al asistente y a activar facturación', async () => {
-      setFiscal(null);
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-        'Gastos',
-        'Asistente fiscal',
-        'Activar facturación electrónica',
-      ]);
-    });
+  describe('selector real del menú (F3-R1, F3-R3, F3-R12)', () => {
+    for (const state of FISCAL_STATES) {
+      it(`dueño, ${state.name}: todos los módulos de Finanzas y «Asistente fiscal», sin candados`, async () => {
+        setFiscal(state.block());
+        const children = await finanzas();
+        expect(children.map((child) => child.label)).toEqual(FINANZAS_ORDER);
+        expect(children.some((child) => child._locked)).toBe(false);
+      });
+    }
 
-    it('STORE + todo INACTIVE + sin pasos (Oria): entra al asistente y a activar; sin Operación fiscal ni Impuestos', async () => {
+    // Expectativa actualizada (antes, #1612: «STORE + todo INACTIVE + sin pasos
+    // (Oria): entra al asistente y a activar; sin Operación fiscal ni
+    // Impuestos»). Cambia por decisión de Rafael, no por regresión: R1 (Regla 1)
+    // «se ven SIEMPRE, en CUALQUIER plan y sin importar el estado del
+    // asistente», con Q1/DT-37 (el menú se abre tras la seguridad y las
+    // correcciones de FQ) y Q33/DT-66 (el ofrecimiento es una banda leve dentro
+    // del módulo, siempre visible, sin opción de ocultarla).
+    it('STORE + todo INACTIVE + sin pasos (Oria): ve Operación fiscal e Impuestos, además del asistente (R1 · Q1/DT-37)', async () => {
       setFiscal(fiscalStatus({}));
-      const finanzas = (await filtered()).find((item) => item.label === 'Finanzas');
-      const labels = finanzas?.children?.map((child) => child.label);
-      expect(labels).toEqual(['Gastos', 'Asistente fiscal', 'Activar facturación electrónica']);
-      expect(labels).not.toContain('Operación fiscal');
-      expect(labels).not.toContain('Impuestos');
-      expect(finanzas?.children?.map((child) => child.route)).toEqual([
+      const children = await finanzas();
+      const labels = children.map((child) => child.label);
+      expect(labels).toContain('Operación fiscal');
+      expect(labels).toContain('Impuestos');
+      expect(labels).toContain('Asistente fiscal');
+      expect(labels).not.toContain('Activar facturación electrónica');
+      expect(children.map((child) => child.route)).toEqual([
         '/admin/expenses',
+        '/admin/taxes',
+        '/admin/fiscal',
+        '/admin/invoicing',
+        '/admin/accounting',
+        '/admin/payroll',
         '/admin/fiscal/wizard',
-        '/admin/invoicing/activation',
-      ]);
-      const activation = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Finanzas')!
-        .children!.find((child) => child.label === 'Activar facturación electrónica')!;
-      expect(service.diagnose(activation).visible).toBe(true);
-    });
-
-    it('las entradas de configuración no suplantan al módulo de su key (Configuración, Facturación)', () => {
-      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' } }));
-      const tree = [...STORE_ADMIN_MENU_ITEMS];
-      expect(service.findItemByModuleKey(tree, 'settings')?.label).toBe('Configuración');
-      expect(service.findItemByModuleKey(tree, 'invoicing')?.label).toBe('Facturación');
-      expect(service.diagnoseModule('invoicing', tree).visible).toBe(true);
-    });
-
-    it('la bandeja de solo lectura se llama «Documentos recibidos», no «Facturación»', async () => {
-      permissions$.next(['invoicing:received:read']);
-      setFiscal(fiscalStatus({}));
-      const children = (await filtered()).find((item) => item.label === 'Finanzas')?.children ?? [];
-      const inbox = children.find((child) => child.route === '/admin/invoicing/received-documents');
-      expect(inbox?.label).toBe('Documentos recibidos');
-      expect(children.map((child) => child.label)).not.toContain('Facturación');
-    });
-
-    it('sin permiso fiscal ni propiedad no ve las entradas de configuración; cada permiso abre la suya', async () => {
-      owner = false;
-      roles = [];
-      setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
-
-      // The activation screen needs invoicing:write (dian-config) AND the
-      // fiscal status permission (wizard status, finalize): one alone 403s.
-      permissions$.next(['invoicing:write']);
-      setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
-
-      permissions$.next(['store:settings:fiscal_status:write']);
-      setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Asistente fiscal']);
-
-      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
-      setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-        'Gastos',
-        'Asistente fiscal',
-        'Activar facturación electrónica',
       ]);
     });
 
-    describe('rol personalizado: el permiso fiscal es del ámbito de la app, no intercambiable', () => {
-      const runWizardGuard = (): boolean =>
-        TestBed.runInInjectionContext(() => fiscalManagementGuard({} as any, {} as any) as boolean);
-
-      beforeEach(() => {
-        owner = false;
-        roles = ['admin'];
-      });
-
-      it('admin de tienda con solo el permiso fiscal de organización no ve ni abre la configuración fiscal', async () => {
-        permissions$.next(['invoicing:write', 'organization:settings:fiscal_status:write']);
-        setFiscal(fiscalStatus({}));
-        expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
-        expect(runWizardGuard()).toBe(false);
-        expect(navigateByUrl).toHaveBeenCalledWith('/admin/fiscal');
-      });
-
-      it('admin de tienda con el permiso fiscal de tienda (sin el de organización) ve y abre la configuración', async () => {
-        permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
-        setFiscal(fiscalStatus({}));
-        expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-          'Gastos',
-          'Asistente fiscal',
-          'Activar facturación electrónica',
-        ]);
-        expect(runWizardGuard()).toBe(true);
-      });
-
-      it('en el panel de organización vale el permiso de organización y no el de tienda', async () => {
-        appType.set('ORG_ADMIN');
-        permissions$.next(['store:settings:fiscal_status:write']);
-        setFiscal(fiscalStatus({}));
-        expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
-        expect(runWizardGuard()).toBe(false);
-
-        permissions$.next(['organization:settings:fiscal_status:write']);
-        setFiscal(fiscalStatus({}));
-        expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Asistente fiscal']);
-        expect(runWizardGuard()).toBe(true);
-      });
-    });
-
-    it('un rol de confianza con invoicing:write ve también «Activar facturación electrónica»', async () => {
-      owner = false;
-      roles = ['STORE_OWNER'];
-      permissions$.next(['invoicing:write']);
+    it('el selector real deja las keys fiscales con las tres áreas INACTIVE (antes las restaba)', () => {
       setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-        'Gastos',
-        'Asistente fiscal',
-        'Activar facturación electrónica',
-      ]);
-    });
-
-    it('los roles de confianza de fiscalManagementGuard ven «Asistente fiscal» sin el permiso explícito', async () => {
-      owner = false;
-      for (const role of ['super_admin', 'STORE_OWNER', 'ORG_OWNER']) {
-        roles = [role];
-        setFiscal(fiscalStatus({}));
-        expect(childLabels(await filtered(), 'Finanzas')).withContext(role).toEqual(['Gastos', 'Asistente fiscal']);
+      for (const key of ['invoicing', 'accounting', 'payroll', 'taxes', 'fiscal_operations']) {
+        expect(visibleModules$.value).withContext(key).toContain(key);
       }
     });
 
-    it('contabilidad activa y facturación inactiva: Operación fiscal y la entrada para activar facturación', async () => {
-      setFiscal(fiscalStatus({ accounting: { state: 'ACTIVE' } }));
-      const labels = childLabels(await filtered(), 'Finanzas');
-      expect(labels).toContain('Activar facturación electrónica');
-      expect(labels).toContain('Operación fiscal');
-      expect(labels).toContain('Contabilidad');
-      expect(labels).not.toContain('Asistente fiscal');
-      expect(labels).not.toContain('Facturación');
+    it('plan básico (QUI-1092, R3): el plan no esconde ningún módulo, también con la compuerta encendida', async () => {
+      gate.currentPlan.set({ code: 'vendix-basico', name: 'Vendix Básico', cycle: 'monthly' });
+      setFiscal(fiscalStatus({}));
+      expect(await childLabels()).toEqual(FINANZAS_ORDER);
+      gate.mode.set('enforce');
+      expect(await childLabels()).toEqual(FINANZAS_ORDER);
     });
 
-    it('wizard a medias con la etapa Impuestos lista: aparece Impuestos, nada operativo', async () => {
-      setFiscal(fiscalStatus({ invoicing: { state: 'WIP', completed: ['area_selection', 'legal_data', 'default_taxes'] } }));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-        'Gastos',
-        'Impuestos',
-        'Asistente fiscal',
-        'Activar facturación electrónica',
-      ]);
-    });
-
-    it('facturación activa: Impuestos, Operación fiscal y Facturación; sin Contabilidad ni Nómina', async () => {
-      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' } }));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-        'Gastos',
-        'Impuestos',
-        'Operación fiscal',
-        'Facturación',
-      ]);
-    });
-
-    it('solo nómina activa: Impuestos sigue oculto (nómina no pasa por esa etapa)', async () => {
-      setFiscal(fiscalStatus({ payroll: { state: 'ACTIVE' } }));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-        'Gastos',
-        'Operación fiscal',
-        'Activar facturación electrónica',
-        'Nómina',
-      ]);
-    });
-
-    it('todo activo (Pollo Árabe, asistente terminado): los mismos módulos de hoy, sin entradas de configuración', async () => {
-      const done: FiscalWizardStepId[] = ['area_selection', 'legal_data', 'default_taxes'];
-      setFiscal(fiscalStatus({
-        invoicing: { state: 'ACTIVE', completed: done },
-        accounting: { state: 'LOCKED', completed: done },
-        payroll: { state: 'ACTIVE', completed: done },
-      }));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
+    it('Pollo Árabe (todo activo): los mismos módulos de hoy más «Asistente fiscal»', async () => {
+      setFiscal(ALL_ACTIVE());
+      const labels = await childLabels();
+      expect(labels.filter((label) => label !== 'Asistente fiscal')).toEqual([
         'Gastos',
         'Impuestos',
         'Operación fiscal',
@@ -420,179 +381,400 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
         'Contabilidad',
         'Nómina',
       ]);
+      expect(labels).toContain('Asistente fiscal');
     });
 
-    it('Gastos no depende del wizard: un rol con solo expenses ve Finanzas > Gastos', async () => {
+    it('panel_ui sigue mandando: un rol con solo expenses ve Finanzas > Gastos', async () => {
       setUserKeys(['expenses']);
-      setFiscal(null);
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
+      setFiscal(fiscalStatus({}));
+      expect(await childLabels()).toEqual(['Gastos']);
     });
 
-    it('Canales sigue la key marketing_social_sales dentro de Configuración', async () => {
-      expect(childLabels(await filtered(), 'Configuración')).toContain('Canales');
-      setUserKeys(OWNER_KEYS.filter((key) => key !== 'marketing_social_sales'));
-      expect(childLabels(await filtered(), 'Configuración')).not.toContain('Canales');
+    it('Canales y Historial de cargas siguen sus keys en Configuración', async () => {
+      const configuracion = async () =>
+        (await filtered()).find((item) => item.label === 'Configuración')?.children?.map((child) => child.label);
+      expect(await configuracion()).toContain('Canales');
+      expect(await configuracion()).toContain('Historial de cargas');
+      setUserKeys(OWNER_KEYS.filter((key) => key !== 'marketing_social_sales' && key !== 'settings_general'));
+      expect(await configuracion()).not.toContain('Canales');
+      expect(await configuracion()).not.toContain('Historial de cargas');
     });
 
-    it('QUI-1004: Historial de cargas aparece en Configuración con la key settings_general', async () => {
-      expect(childLabels(await filtered(), 'Configuración')).toContain('Historial de cargas');
-      setUserKeys(OWNER_KEYS.filter((key) => key !== 'settings_general'));
-      expect(childLabels(await filtered(), 'Configuración')).not.toContain('Historial de cargas');
-    });
-
-    it('diagnose explica qué etapa falta y manda al wizard', () => {
-      setFiscal(null);
-      const impuestos = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Finanzas')!
-        .children!.find((child) => child.label === 'Impuestos')!;
-      const verdict = service.diagnose(impuestos);
-      expect(verdict.visible).toBe(false);
-      expect(verdict.blockedBy).toBe('fiscal_area');
-      expect(verdict.detail).toContain('«Impuestos»');
-      expect(verdict.fixPath).toBe('/admin/fiscal/wizard');
+    it('las entradas de configuración no suplantan al módulo de su key (Configuración, Facturación)', () => {
+      setFiscal(fiscalStatus({}));
+      const tree = [...STORE_ADMIN_MENU_ITEMS];
+      expect(service.findItemByModuleKey(tree, 'settings')?.label).toBe('Configuración');
+      expect(service.findItemByModuleKey(tree, 'invoicing')?.label).toBe('Facturación');
+      expect(service.diagnoseModule('invoicing', tree).visible).toBe(true);
     });
   });
 
-  describe('URL de las entradas de configuración por panelUiGuard (filtro real)', () => {
-    const runGuard = (url: string): Promise<boolean> =>
-      TestBed.runInInjectionContext(() =>
-        Promise.resolve(panelUiGuard({} as any, { url } as any) as Promise<boolean>),
-      );
-
-    it('no dueño con invoicing:write y el permiso fiscal, facturación INACTIVE, abre /admin/invoicing/activation', async () => {
+  describe('permisos del rol (F3-R3, F3-R5)', () => {
+    it('vendedor del seed (employee) sin permisos fiscales: no ve Finanzas en ningún estado', async () => {
       owner = false;
-      roles = [];
-      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
-      setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toContain('Activar facturación electrónica');
-
-      expect(await runGuard('/admin/invoicing/activation')).toBe(true);
-      expect(toast.info).not.toHaveBeenCalled();
-      expect(navigateByUrl).not.toHaveBeenCalled();
+      roles = ['employee'];
+      setUserKeys(['pos', 'products', 'orders', 'orders_sales', 'customers', 'restaurant_ops_tables']);
+      for (const state of FISCAL_STATES) {
+        setFiscal(state.block());
+        expect(await childLabels()).withContext(state.name).toEqual([]);
+      }
+      expect(service.diagnose(finanzasItem('Contabilidad')).blockedBy).toBe('user_panel_ui');
     });
 
-    it('no dueño con el permiso fiscal abre /admin/fiscal/wizard', async () => {
+    it('vendedor: por URL llega a «No tienes acceso a esta sección», no a la oferta', async () => {
       owner = false;
-      roles = [];
-      permissions$.next(['store:settings:fiscal_status:write']);
+      roles = ['employee'];
+      setUserKeys(['pos', 'products', 'orders', 'orders_sales', 'customers']);
       setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toContain('Asistente fiscal');
-
-      expect(await runGuard('/admin/fiscal/wizard')).toBe(true);
+      const cases: Array<[string, string]> = [
+        ['/admin/accounting', 'Contabilidad'],
+        ['/admin/payroll/runs', 'Nómina'],
+        ['/admin/invoicing', 'Facturación'],
+        ['/admin/taxes', 'Impuestos'],
+        ['/admin/fiscal', 'Operación fiscal'],
+      ];
+      for (const [url, section] of cases) {
+        navigateByUrl.calls.reset();
+        expect(await runGuard(url)).withContext(url).toBe(false);
+        expect(navigateByUrl).withContext(url).toHaveBeenCalledWith('/admin/no-access', { state: { section } });
+      }
       expect(toast.info).not.toHaveBeenCalled();
-      expect(navigateByUrl).not.toHaveBeenCalled();
     });
 
-    it('cada key de la URL de una entrada nueva pasa diagnoseModule para el no dueño con su permiso', () => {
+    it('sin permiso fiscal ni propiedad no ve «Asistente fiscal»; con el permiso lo ve también con áreas activas', async () => {
       owner = false;
       roles = [];
-      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
-      setFiscal(fiscalStatus({}));
-      const tree = [...STORE_ADMIN_MENU_ITEMS];
-      for (const url of ['/admin/invoicing/activation', '/admin/fiscal/wizard']) {
-        const keys = service.resolveKeysForRoute(url);
-        expect(keys.length).withContext(url).toBeGreaterThan(0);
-        for (const key of keys) {
-          expect(service.diagnoseModule(key).visible).withContext(`${url} sin árbol: ${key}`).toBe(true);
-          expect(service.diagnoseModule(key, tree).visible).withContext(`${url} con árbol: ${key}`).toBe(true);
+      for (const state of FISCAL_STATES) {
+        permissions$.next([]);
+        setFiscal(state.block());
+        expect(await childLabels()).withContext(state.name).not.toContain('Asistente fiscal');
+        permissions$.next(['store:settings:fiscal_status:write']);
+        setFiscal(state.block());
+        expect(await childLabels()).withContext(state.name).toContain('Asistente fiscal');
+      }
+    });
+
+    it('los roles de confianza de fiscalManagementGuard ven «Asistente fiscal» sin el permiso explícito', async () => {
+      owner = false;
+      for (const role of ['super_admin', 'STORE_OWNER', 'ORG_OWNER']) {
+        roles = [role];
+        setFiscal(ALL_ACTIVE());
+        expect(await childLabels()).withContext(role).toContain('Asistente fiscal');
+      }
+    });
+
+    describe('el permiso fiscal es del ámbito de la app, no intercambiable', () => {
+      const runWizardGuard = (): boolean =>
+        TestBed.runInInjectionContext(() => fiscalManagementGuard({} as never, {} as never) as boolean);
+
+      beforeEach(() => {
+        owner = false;
+        roles = ['admin'];
+      });
+
+      it('admin de tienda con solo el permiso fiscal de organización no ve ni abre el asistente; vuelve a Operación fiscal', async () => {
+        permissions$.next(['invoicing:write', 'organization:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(await childLabels()).not.toContain('Asistente fiscal');
+        expect(runWizardGuard()).toBe(false);
+        expect(navigateByUrl).toHaveBeenCalledWith('/admin/fiscal');
+      });
+
+      it('admin de tienda con el permiso fiscal de tienda ve y abre el asistente', async () => {
+        permissions$.next(['store:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(await childLabels()).toContain('Asistente fiscal');
+        expect(runWizardGuard()).toBe(true);
+      });
+
+      it('en el panel de organización vale el permiso de organización y no el de tienda (sin cambios hasta F6)', async () => {
+        appType.set('ORG_ADMIN');
+        permissions$.next(['store:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(await childLabels()).toEqual(['Gastos']);
+        expect(runWizardGuard()).toBe(false);
+
+        permissions$.next(['organization:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(await childLabels()).toEqual(['Gastos', 'Asistente fiscal']);
+        expect(runWizardGuard()).toBe(true);
+      });
+    });
+
+    describe('solo invoicing:received:read (F3-R2, F3-R5 · S8.3)', () => {
+      const shell = invoicingRoutes.find((route) => route.path === '' && route.data?.['moduleTabs']);
+      const tabs = (shell?.data?.['moduleTabs'] ?? []) as ModuleTab[];
+      const runTabGuard = (url: string) =>
+        TestBed.runInInjectionContext(() =>
+          moduleTabPermissionGuard({ parent: { data: shell!.data } } as never, { url } as never),
+        );
+
+      beforeEach(() => {
+        owner = false;
+        roles = [];
+        permissions$.next(['invoicing:received:read']);
+        setUserKeys(['invoicing']);
+      });
+
+      it('ve Facturación en cualquier estado, con solo la pestaña de documentos recibidos', async () => {
+        for (const state of FISCAL_STATES) {
+          setFiscal(state.block());
+          expect(await childLabels()).withContext(state.name).toEqual(['Facturación']);
+        }
+        const auth = TestBed.inject(AuthFacade);
+        expect(tabs.filter((tab) => canOpenModuleTab(tab, auth)).map((tab) => tab.id)).toEqual([
+          'received-documents',
+        ]);
+      });
+
+      it('una pestaña sin su permiso lleva a la que sí puede abrir; la suya abre', () => {
+        setFiscal(fiscalStatus({}));
+        expect(runTabGuard('/admin/invoicing/invoices')).toBe('/admin/invoicing/received-documents' as never);
+        expect(runTabGuard('/admin/invoicing/dian-config')).toBe('/admin/invoicing/received-documents' as never);
+        expect(runTabGuard('/admin/invoicing/received-documents')).toBe(true);
+      });
+
+      it('sin ninguna pestaña posible llega a «No tienes acceso a esta sección»', () => {
+        permissions$.next([]);
+        expect(runTabGuard('/admin/invoicing/invoices')).toBe(false);
+        expect(navigateByUrl).toHaveBeenCalledWith('/admin/no-access', { state: { section: 'Facturación' } });
+      });
+
+      it('el dueño ve todas las pestañas de Facturación', () => {
+        owner = true;
+        permissions$.next([]);
+        const auth = TestBed.inject(AuthFacade);
+        expect(tabs.every((tab) => canOpenModuleTab(tab, auth))).toBe(true);
+        expect(tabs.map((tab) => tab.id)).toContain('support-documents');
+        expect(tabs.map((tab) => tab.id)).toContain('resolutions');
+        expect(tabs.map((tab) => tab.id)).toContain('dian-config');
+      });
+    });
+  });
+
+  describe('URL directa (F3-R2, F3-R3, F3-R8)', () => {
+    const FISCAL_URLS = [
+      '/admin/taxes',
+      '/admin/fiscal',
+      '/admin/fiscal/dashboard',
+      '/admin/fiscal/wizard',
+      '/admin/accounting',
+      '/admin/accounting/journal-entries?page=2',
+      '/admin/payroll',
+      '/admin/invoicing',
+      '/admin/invoicing/invoices',
+      '/admin/invoicing/resolutions',
+      '/admin/invoicing/support-documents',
+      '/admin/invoicing/received-documents',
+      '/admin/invoicing/dian-config',
+      '/admin/invoicing/activation',
+    ];
+
+    it('el dueño abre toda URL fiscal en cualquier estado, sin aviso de etapa', async () => {
+      for (const state of FISCAL_STATES) {
+        setFiscal(state.block());
+        for (const url of FISCAL_URLS) {
+          expect(service.fiscalStageBlockForUrl(url)).withContext(`${state.name} ${url}`).toBeNull();
+          expect(await runGuard(url)).withContext(`${state.name} ${url}`).toBe(true);
         }
       }
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(navigateByUrl).not.toHaveBeenCalled();
     });
 
-    it('no dueño con invoicing en su panel pero sin invoicing:write no abre las pantallas de configuración por URL', async () => {
+    it('/admin/invoicing/activation responde a la key invoicing, como Facturación', () => {
+      expect(service.resolveKeysForRoute('/admin/invoicing/activation')).toEqual(['invoicing']);
+    });
+
+    it('un no dueño con las keys fiscales en su panel abre sus URL con las áreas INACTIVE', async () => {
       owner = false;
       roles = [];
-      permissions$.next(['store:settings:fiscal_status:write']);
+      permissions$.next(['invoicing:read', 'store:settings:fiscal_status:write']);
+      // `/admin/invoicing/resolutions` answers to its own key (role panel_ui, DT-1).
+      setUserKeys([...OWNER_KEYS, 'invoicing_resolutions']);
       setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).not.toContain('Activar facturación electrónica');
-      for (const url of ['/admin/invoicing/activation', '/admin/invoicing/dian-config', '/admin/invoicing/resolutions']) {
-        expect(await runGuard(url)).withContext(url).toBe(false);
+      for (const url of ['/admin/fiscal', '/admin/taxes', '/admin/accounting', '/admin/payroll', '/admin/invoicing/resolutions', '/admin/fiscal/wizard']) {
+        expect(await runGuard(url)).withContext(url).toBe(true);
       }
+      expect(toast.info).not.toHaveBeenCalled();
     });
 
-    it('no dueño de tienda con el permiso fiscal de organización no abre las pantallas de configuración por URL', async () => {
-      owner = false;
-      roles = ['admin'];
-      permissions$.next(['invoicing:write', 'organization:settings:fiscal_status:write']);
-      setFiscal(fiscalStatus({}));
-      for (const url of ['/admin/invoicing/activation', '/admin/invoicing/dian-config', '/admin/invoicing/resolutions']) {
-        expect(await runGuard(url)).withContext(url).toBe(false);
-      }
-    });
-
-    it('no dueño con solo invoicing:write no abre /admin/invoicing/activation (le falta el permiso fiscal)', async () => {
-      owner = false;
-      roles = [];
-      permissions$.next(['invoicing:write']);
-      setFiscal(fiscalStatus({}));
-      expect(await runGuard('/admin/invoicing/activation')).toBe(false);
-    });
-
-    it('facturación activa (Pollo Árabe): un no dueño con invoicing apagado en su panel ya no entra por URL a /admin/invoicing', async () => {
+    it('un no dueño con invoicing apagado en su panel no entra a Facturación por URL', async () => {
       owner = false;
       roles = [];
       permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
       setUserKeys(OWNER_KEYS.filter((key) => key !== 'invoicing'));
-      setFiscal(fiscalStatus({ invoicing: { state: 'ACTIVE' } }));
-      expect(childLabels(await filtered(), 'Finanzas')).not.toContain('Facturación');
+      setFiscal(ALL_ACTIVE());
+      expect(await childLabels()).not.toContain('Facturación');
       expect(await runGuard('/admin/invoicing')).toBe(false);
+      expect(await runGuard('/admin/invoicing/activation')).toBe(false);
 
       setUserKeys(OWNER_KEYS);
       expect(await runGuard('/admin/invoicing')).toBe(true);
     });
+  });
 
-    it('sin la key de Facturación en su panel, la activación sigue cerrada para el no dueño', async () => {
+  describe('diagnose y Vexi (F3-R10, F3-R11)', () => {
+    it('ningún ítem de Finanzas se reporta oculto por área o alcance fiscal en la tienda STORE', () => {
+      for (const state of FISCAL_STATES) {
+        setFiscal(state.block());
+        for (const label of FINANZAS_ORDER) {
+          const verdict = service.diagnose(finanzasItem(label));
+          expect(verdict.visible).withContext(`${state.name} ${label}`).toBe(true);
+          expect(verdict.detail).withContext(`${state.name} ${label}`).not.toContain('aparece cuando');
+        }
+      }
+    });
+
+    it('un rol sin la key ve la causa real (su panel), sin ids internos en el texto', () => {
       owner = false;
       roles = [];
-      permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
-      setUserKeys(OWNER_KEYS.filter((key) => key !== 'invoicing'));
+      setUserKeys(['pos']);
       setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).not.toContain('Activar facturación electrónica');
-      expect(await runGuard('/admin/invoicing/activation')).toBe(false);
+      for (const label of ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina']) {
+        const verdict = service.diagnose(finanzasItem(label));
+        expect(verdict.blockedBy).withContext(label).toBe('user_panel_ui');
+        expect(verdict.detail).withContext(label).not.toMatch(/\b(fiscal_area|fiscal_scope|panel_ui|STORE_ADMIN)\b/);
+      }
     });
   });
 
-  describe('URL directa', () => {
-    const blocked = (url: string) => service.fiscalStageBlockForUrl(url) !== null;
+  describe('tienda bajo ORGANIZATION: igual que hoy hasta F3b (F3-R7, DT-32)', () => {
+    beforeEach(() => setOrganizationScope('ORGANIZATION', fiscalStatus({})));
 
-    it('sin configuración bloquea las pantallas operativas y deja abiertas las de configuración', () => {
-      setFiscal(null);
-      expect(blocked('/admin/taxes')).toBe(true);
-      expect(blocked('/admin/fiscal')).toBe(true);
-      expect(blocked('/admin/fiscal/dashboard')).toBe(true);
-      expect(blocked('/admin/invoicing/invoices')).toBe(true);
-      expect(blocked('/admin/accounting/journal-entries?page=2')).toBe(true);
-      expect(blocked('/admin/payroll')).toBe(true);
-
-      expect(blocked('/admin/fiscal/wizard')).toBe(false);
-      expect(blocked('/admin/fiscal/activation')).toBe(false);
-      expect(blocked('/admin/invoicing/activation')).toBe(false);
-      expect(blocked('/admin/invoicing/dian-config')).toBe(false);
-      expect(blocked('/admin/invoicing/resolutions')).toBe(false);
-      expect(blocked('/admin/expenses')).toBe(false);
-      // A sibling prefix is not the gated module.
-      expect(blocked('/admin/taxesx')).toBe(false);
+    it('el dueño ve solo Gastos mientras la organización no completa sus etapas', async () => {
+      expect(await childLabels()).toEqual(['Gastos']);
     });
 
-    it('la bandeja de recibidos abre solo con el permiso de lectura', () => {
-      setFiscal(null);
-      expect(blocked('/admin/invoicing/received-documents')).toBe(true);
+    it('Impuestos aparece cuando la organización completa esa etapa', async () => {
+      setOrganizationScope('ORGANIZATION', fiscalStatus({ invoicing: { state: 'WIP', completed: ['default_taxes'] } }));
+      expect(await childLabels()).toEqual(['Gastos', 'Impuestos']);
+    });
+
+    it('el lector con invoicing:received:read conserva «Documentos recibidos»', async () => {
+      owner = false;
+      roles = [];
       permissions$.next(['invoicing:received:read']);
-      expect(blocked('/admin/invoicing/received-documents/12')).toBe(false);
-      expect(blocked('/admin/invoicing/invoices')).toBe(true);
+      setUserKeys(['invoicing']);
+      const children = await finanzas();
+      expect(children.map((child) => child.label)).toEqual(['Documentos recibidos']);
+      expect(children[0].route).toBe('/admin/invoicing/received-documents');
     });
 
-    it('cada etapa completada abre su URL', () => {
-      setFiscal(fiscalStatus({ invoicing: { state: 'WIP', completed: ['default_taxes'] } }));
-      expect(blocked('/admin/taxes')).toBe(false);
-      expect(blocked('/admin/fiscal')).toBe(true);
-
-      setFiscal(fiscalStatus({ accounting: { state: 'ACTIVE' } }));
-      expect(blocked('/admin/taxes')).toBe(false);
-      expect(blocked('/admin/fiscal/dashboard')).toBe(false);
-      expect(blocked('/admin/accounting/journal-entries')).toBe(false);
-      expect(blocked('/admin/invoicing/invoices')).toBe(true);
-      expect(blocked('/admin/payroll')).toBe(true);
+    it('las URL fiscales siguen cerradas, también para el dueño', async () => {
+      for (const url of ['/admin/taxes', '/admin/fiscal', '/admin/accounting', '/admin/invoicing/invoices', '/admin/payroll']) {
+        expect(service.fiscalStageBlockForUrl(url)).withContext(url).not.toBeNull();
+        navigateByUrl.calls.reset();
+        expect(await runGuard(url)).withContext(url).toBe(false);
+      }
+      expect(service.fiscalStageBlockForUrl('/admin/fiscal/wizard')).toBeNull();
     });
+  });
+
+  /**
+   * F3-R6 (DT-33): no seed role loses a Finanzas entry it sees today. `BEFORE`
+   * is what each role saw before F3 in each fiscal state (develop at #1616,
+   * same seed presets: users.seed.ts panel_ui, permissions-roles.seed.ts);
+   * after F3 its list must contain it. The read-only inbox, labelled
+   * «Documentos recibidos» before, is the Facturación entry now (step 7).
+   */
+  describe('diferencial por rol del seed (antes ⊆ después)', () => {
+    const SEED_STORE_KEYS = [
+      'dashboard', 'pos', 'products', 'ecommerce', 'orders', 'orders_sales', 'orders_purchase_orders',
+      'inventory', 'customers', 'marketing', 'analytics', 'settings', 'settings_general',
+    ];
+    type RoleFixture = {
+      role: string;
+      owner: boolean;
+      keys: string[];
+      permissions: string[];
+      before: Record<'null' | 'inactive' | 'invoicing' | 'active', string[]>;
+    };
+    const SETUP = ['Asistente fiscal', 'Activar facturación electrónica'];
+    const ROLES: RoleFixture[] = [
+      {
+        role: 'owner',
+        owner: true,
+        keys: OWNER_KEYS,
+        permissions: [],
+        before: {
+          null: ['Gastos', ...SETUP],
+          inactive: ['Gastos', ...SETUP],
+          invoicing: ['Gastos', 'Impuestos', 'Operación fiscal', 'Facturación'],
+          active: ['Gastos', 'Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
+        },
+      },
+      {
+        role: 'admin',
+        owner: false,
+        keys: SEED_STORE_KEYS,
+        permissions: ['store:settings:fiscal_status:write', 'invoicing:read', 'invoicing:write', 'invoicing:received:read'],
+        before: { null: ['Asistente fiscal'], inactive: ['Asistente fiscal'], invoicing: [], active: [] },
+      },
+      {
+        role: 'manager',
+        owner: false,
+        keys: SEED_STORE_KEYS,
+        permissions: ['store:settings:fiscal_status:write', 'invoicing:read', 'invoicing:write', 'invoicing:received:read'],
+        before: { null: ['Asistente fiscal'], inactive: ['Asistente fiscal'], invoicing: [], active: [] },
+      },
+      {
+        role: 'supervisor',
+        owner: false,
+        keys: ['dashboard', 'pos', 'products', 'orders', 'orders_sales', 'inventory', 'customers', 'settings'],
+        permissions: [],
+        before: { null: [], inactive: [], invoicing: [], active: [] },
+      },
+      {
+        role: 'employee',
+        owner: false,
+        keys: ['pos', 'products', 'orders', 'orders_sales', 'customers', 'restaurant_ops_tables'],
+        permissions: [],
+        before: { null: [], inactive: [], invoicing: [], active: [] },
+      },
+      {
+        role: 'lector de documentos recibidos',
+        owner: false,
+        keys: ['invoicing'],
+        permissions: ['invoicing:received:read'],
+        before: {
+          null: ['Documentos recibidos'],
+          inactive: ['Documentos recibidos'],
+          invoicing: ['Facturación'],
+          active: ['Facturación'],
+        },
+      },
+    ];
+    const STATES: Array<[keyof RoleFixture['before'], () => FiscalStatusBlock | null]> = [
+      ['null', () => null],
+      ['inactive', () => fiscalStatus({})],
+      ['invoicing', () => fiscalStatus({ invoicing: { state: 'ACTIVE' } })],
+      ['active', ALL_ACTIVE],
+    ];
+
+    for (const fixture of ROLES) {
+      it(`${fixture.role}: no pierde ningún ítem de Finanzas`, async () => {
+        owner = fixture.owner;
+        roles = [fixture.role];
+        permissions$.next(fixture.permissions);
+        setUserKeys(fixture.keys);
+        for (const [name, block] of STATES) {
+          setFiscal(block());
+          const after = await childLabels();
+          // Same surfaces under the F3 names: the setup entry «Activar
+          // facturación electrónica» and the read-only «Documentos recibidos»
+          // are reached through Facturación now (its alias and its tabs).
+          const renamed: Record<string, string> = {
+            'Activar facturación electrónica': 'Facturación',
+            'Documentos recibidos': 'Facturación',
+          };
+          const expected = fixture.before[name].map((label) => renamed[label] ?? label);
+          for (const label of expected) {
+            expect(after).withContext(`${fixture.role} · ${name}`).toContain(label);
+          }
+        }
+      });
+    }
   });
 });
 

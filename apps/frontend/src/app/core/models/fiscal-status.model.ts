@@ -219,6 +219,48 @@ export const FISCAL_MANAGEMENT_TRUSTED_ROLES: readonly string[] = [
   'ORG_OWNER',
 ];
 
+/** What `canManageFiscal` reads from the auth facade. */
+export interface FiscalManagementAccess {
+  hasAnyRole(roles: string[]): boolean;
+  hasPermission(permission: string): boolean;
+  selectedAppType(): string | null | undefined;
+}
+
+/**
+ * "May manage fiscal setup in the current app": a trusted role or the fiscal
+ * management permission of the app (store or organization, never
+ * interchangeable). Single rule for `fiscalManagementGuard` (wizard route) and
+ * the «Asistente fiscal» sidebar entry.
+ */
+export function canManageFiscal(access: FiscalManagementAccess): boolean {
+  return (
+    access.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES]) ||
+    access.hasPermission(fiscalManagementPermissionFor(access.selectedAppType()))
+  );
+}
+
+/** Organization fields that decide its fiscal scope. */
+export interface FiscalScopeSource {
+  fiscal_scope?: string | null;
+  operating_scope?: string | null;
+  account_type?: string | null;
+}
+
+/**
+ * DT-17: the one default of `fiscal_scope` in the frontend (selectors, facade
+ * and menu filter). The column is NOT NULL (default STORE), so the fallbacks
+ * only apply to a payload without it.
+ */
+export function resolveFiscalScope(
+  organization: FiscalScopeSource | null | undefined,
+): 'STORE' | 'ORGANIZATION' {
+  const value =
+    organization?.fiscal_scope ??
+    organization?.operating_scope ??
+    (organization?.account_type === 'MULTI_STORE_ORG' ? 'ORGANIZATION' : 'STORE');
+  return value === 'ORGANIZATION' ? 'ORGANIZATION' : 'STORE';
+}
+
 /**
  * Placeholder for "may manage fiscal setup in the current app": resolved at
  * check time to `fiscalManagementPermissionFor(appType)` or a trusted role.

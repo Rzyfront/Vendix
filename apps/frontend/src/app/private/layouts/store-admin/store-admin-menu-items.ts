@@ -730,20 +730,17 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // Finanzas (formerly "Fiscal"): money and fiscal obligations. No panel_ui
     // key, same as the old group: it shows when any child is visible.
     // Gastos is always available and goes first, so opening the group lands
-    // on it. Every fiscal child below appears only once its stage of the
-    // fiscal wizard is complete: `FISCAL_STAGE_ROUTE_GATES`
-    // (fiscal-status.model.ts) maps each route to its stage, and both the
-    // sidebar filter and `panelUiGuard` read it, so a hidden entry does not
-    // open by URL either.
+    // on it.
     //
-    // Fiscal umbrella — one sidebar group consolidating every fiscal surface
-    // for stores that OWN their fiscal scope. Each child is a leaf whose
-    // module renders its own sub-sections as internal sticky-header tabs
-    // (invoicing/accounting/payroll shells + the fiscal compliance hub).
-    // The parent is scope-neutral so a permissioned reader can reach the
-    // received-documents-only fallback when the organization owns fiscal.
-    // The activation, accounting, payroll and full invoicing leaves remain
-    // scoped/gated; emission still appears only after invoicing is active.
+    // F3 (R1, R3): in a store that owns its fiscal scope every Finanzas module
+    // shows and opens in any plan and any state of the fiscal wizard
+    // (`MenuFilterService.isStoreFiscalOpen`); only the role's and the store's
+    // panel_ui decide, and inside each module the tabs follow the role's
+    // permissions. Emission stays blocked by its own checks, not by the menu.
+    //
+    // `requiredFiscalScope: 'STORE'` is TEMPORARY until F3b (DT-32): the store
+    // under an ORGANIZATION fiscal scope keeps today's menu and URLs (the
+    // read-only «Documentos recibidos» fallback included).
     label: 'Finanzas',
     icon: 'landmark',
     children: [
@@ -753,51 +750,24 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/expenses',
       },
       {
-        // Tax categories. Stage: "Impuestos" (default_taxes) of the wizard.
         label: 'Impuestos',
         icon: 'receipt',
         route: '/admin/taxes',
       },
       {
-        // Stage: any fiscal area finished (its hub only operates then; before
-        // that it is the activation panel, still reachable at
-        // /admin/fiscal/wizard and /admin/fiscal/activation).
+        // Before any area is active the hub shows the setup band above its
+        // tabs (F3-R4); it never replaces the module.
         label: 'Operación fiscal',
         icon: 'clipboard-list',
         route: '/admin/fiscal',
         requiredFiscalScope: 'STORE',
       },
       {
-        // Entry to the fiscal wizard while no area is active yet ("Operación
-        // fiscal" takes over afterwards). Same key and permission as the
-        // wizard route (MODULE_ROUTE_ALIASES.settings, fiscalManagementGuard).
-        label: 'Asistente fiscal',
-        icon: 'list-checks',
-        route: '/admin/fiscal/wizard',
-        panelUiKey: 'settings',
-        requiredFiscalScope: 'STORE',
-        hiddenWhenFiscalAreaActive: 'any',
-        fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
-      },
-      {
-        label: 'Activar facturación electrónica',
-        icon: 'zap',
-        route: '/admin/invoicing/activation',
-        // Same panel_ui key as "Facturación" (explicit key, not label-joined),
-        // read raw: the inactive-area filter drops it while it must show.
-        panelUiKey: 'invoicing',
-        requiredFiscalScope: 'STORE',
-        hiddenWhenFiscalAreaActive: 'invoicing',
-        // `invoicing:write` (dian-config) AND the fiscal status permission
-        // (wizard status, finalize): either one alone would 403.
-        fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/invoicing'),
-      },
-      {
         label: 'Facturación',
         icon: 'file-text',
         route: '/admin/invoicing',
         requiredFiscalScope: 'STORE',
-        requiresFiscalArea: 'invoicing',
+        // Only reached under an ORGANIZATION fiscal scope (temporary, F3b).
         fiscalReadFallback: {
           permission: 'invoicing:received:read',
           route: '/admin/invoicing/received-documents',
@@ -808,14 +778,24 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         icon: 'book-open',
         route: '/admin/accounting',
         requiredFiscalScope: 'STORE',
-        requiresFiscalArea: 'accounting',
       },
       {
         label: 'Nómina',
         icon: 'banknote',
         route: '/admin/payroll',
         requiredFiscalScope: 'STORE',
-        requiresFiscalArea: 'payroll',
+      },
+      {
+        // R8 (DT-86): entry to the fiscal wizard, also once areas are active.
+        // Same key and permission as the wizard route
+        // (MODULE_ROUTE_ALIASES.settings, fiscalManagementGuard); hidden from
+        // whoever cannot manage fiscal setup (DT-20).
+        label: 'Asistente fiscal',
+        icon: 'list-checks',
+        route: '/admin/fiscal/wizard',
+        panelUiKey: 'settings',
+        requiredFiscalScope: 'STORE',
+        fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
       },
     ],
   },

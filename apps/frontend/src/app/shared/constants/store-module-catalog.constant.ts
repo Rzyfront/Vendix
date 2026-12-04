@@ -245,11 +245,10 @@ export const MODULE_ROUTES: Record<string, string> = {
  */
 export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
   ecommerce: ['/admin/apps/ecommerce'],
-  // QUI-680: the DIAN activation wizard is fiscal onboarding, open on every
-  // plan (since QUI-1092 no plan blocks any module); the plan only stops the emission. Longest
-  // prefix wins over `invoicing: '/admin/invoicing'`, for the URL guard and the
-  // access gate alike.
-  invoicing_dian_config: ['/admin/invoicing/activation'],
+  // F3-R3: `/admin/invoicing/activation` answers to `invoicing` (the prefix
+  // `/admin/invoicing`), the same key as the Facturación entry, so whoever sees
+  // Facturación opens it. The access gate keeps its own plan-exempt index
+  // (`MODULE_GATE_ROUTES`).
   // QUI-680 (review P2-1): the fiscal wizard and its activation panel are
   // onboarding (they were `/admin/settings/fiscal`), open on every plan:
   // `settings` is plan exempt and wins over `fiscal_operations: '/admin/fiscal'`
