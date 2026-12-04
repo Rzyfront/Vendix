@@ -79,6 +79,7 @@ import { ExogenousValidationPanelComponent } from './components/exogenous-valida
             <select [(ngModel)]="selectedFormat" class="block w-64 rounded-md border border-border bg-[var(--color-surface)] text-text-primary shadow-sm focus:border-[var(--color-primary)] focus:ring-[var(--color-primary)] sm:text-sm px-3 py-2">
               <option value="1001">1001 - Retenciones practicadas</option>
               <option value="1005" disabled>1005 - IVA descontable y generado (bloqueado)</option>
+              <option value="1006" disabled>1006 - IVA generado (bloqueado)</option>
               <option value="1007">1007 - Ingresos recibidos</option>
               <option value="1008" disabled>1008 - Saldos cuentas por cobrar (bloqueado)</option>
               <option value="1009" disabled>1009 - Saldos cuentas por pagar (bloqueado)</option>
@@ -98,9 +99,9 @@ import { ExogenousValidationPanelComponent } from './components/exogenous-valida
             {{ downloadingAux() ? 'Descargando...' : 'Descargar auxiliar por tercero (Excel)' }}
           </button>
         </div>
-        @if (isBlocked(selectedFormat)) {
-          <p class="mt-3 text-sm text-text-secondary">{{ blockedNotice }}</p>
-        }
+        <p class="mt-3 text-sm text-text-secondary">
+          1005, 1006, 1008 y 1009 están bloqueados: {{ blockedNotice }}
+        </p>
       </div>
 
       <!-- Validation Panel -->

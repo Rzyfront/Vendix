@@ -155,9 +155,9 @@ interface ExogenousFormat {
             Descargar auxiliar por tercero (Excel)
           </app-button>
         </div>
-        @if (isBlocked(selectedFormat())) {
-          <p class="mt-3 text-sm text-text-secondary">{{ blockedNotice }}</p>
-        }
+        <p class="mt-3 text-sm text-text-secondary">
+          1005, 1006, 1008 y 1009 están bloqueados: {{ blockedNotice }}
+        </p>
       </app-card>
 
       <app-card [responsive]="true" [padding]="false" class="mt-3 block">
@@ -228,6 +228,7 @@ export class OrgExogenousComponent {
   readonly formats: ExogenousFormat[] = [
     { code: '1001', label: 'Retenciones practicadas' },
     { code: '1005', label: 'IVA descontable y generado' },
+    { code: '1006', label: 'IVA generado' },
     { code: '1007', label: 'Ingresos recibidos' },
     { code: '1008', label: 'Saldos cuentas por cobrar' },
     { code: '1009', label: 'Saldos cuentas por pagar' },
