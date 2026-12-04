@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import * as pg from 'pg';
 
@@ -151,7 +151,7 @@ async function main() {
 
   const pool = new pg.Pool({ connectionString });
   const adapter = new PrismaPg(pool);
-  const prisma = new PrismaClient({ adapter });
+  const prisma = new PrismaClient<Prisma.PrismaClientOptions>({ adapter });
 
   console.log('═'.repeat(70));
   console.log('🔧 STOCK RECONCILIATION SCRIPT');

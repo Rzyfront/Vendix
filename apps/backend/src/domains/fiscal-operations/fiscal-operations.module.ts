@@ -7,6 +7,7 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { AIToolRegistry } from '../../ai-engine/tools/ai-tool-registry';
 import { createFiscalTools } from '../../ai-engine/tools/domains/fiscal.tools';
 import { createFiscalVexTools } from '../../ai-engine/tools/domains/fiscal-vex.tools';
+import { createYearEndCloseVexTools } from '../../ai-engine/tools/domains/year-end-close-vex.tools';
 import { FiscalEmissionPendingService } from '@common/services/fiscal-emission-pending.service';
 import { WithholdingTaxModule } from '../store/withholding-tax/withholding-tax.module';
 import { WithholdingTaxService } from '../store/withholding-tax/withholding-tax.service';
@@ -138,6 +139,14 @@ export class FiscalOperationsModule implements OnModuleInit {
         evidenceService: this.evidence,
         withholdingTaxService: this.withholdingTax,
         planEmissionGate: this.planEmissionGate,
+      }),
+    );
+    // FV7 · TV7: Vex en el cierre de año (simular, cerrar y reabrir).
+    this.toolRegistry.registerMany(
+      createYearEndCloseVexTools({
+        contextResolver: this.contextResolver,
+        fiscalScopeService: this.fiscalScope,
+        closeService: this.closeService,
       }),
     );
   }
