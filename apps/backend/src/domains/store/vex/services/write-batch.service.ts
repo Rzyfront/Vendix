@@ -453,6 +453,9 @@ export class WriteBatchService {
       changes: consent.preview.changes,
       ...(consent.preview.message ? { message: consent.preview.message } : {}),
       ...(consent.preview.domain ? { domain: consent.preview.domain } : {}),
+      ...(consent.preview.fiscalResponsibility
+        ? { fiscalResponsibility: consent.preview.fiscalResponsibility }
+        : {}),
     };
     return {
       record: {

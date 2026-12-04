@@ -84,6 +84,23 @@ export interface ToolExecutionContext {
   deadlineMs?: number;
 }
 
+/**
+ * FV0 (RV0.1, RV0.2) — who answers for a fiscal or accounting write. Declared
+ * only on writes (`requiresConfirmation`); reads and exports never carry it,
+ * so a consultation never shows the responsibility notice (R8).
+ *  - `standard`: accounting data (entries, PUC, mappings, payroll, cartera).
+ *  - `strict`: fiscal data with effects before the DIAN (issuance,
+ *    declarations, withholding, fiscal identity): reinforced notice.
+ * `fiscal-responsibility-coverage.spec.ts` fails when a fiscal or accounting
+ * write lands without it.
+ */
+export type FiscalResponsibility = 'standard' | 'strict';
+
+export const FISCAL_RESPONSIBILITY_VALUES: readonly FiscalResponsibility[] = [
+  'standard',
+  'strict',
+];
+
 export interface RegisteredTool {
   name: string;
   domain: string;
@@ -125,6 +142,13 @@ export interface RegisteredTool {
   /** Written reason a public tool needs no permission. Required with `access`. */
   accessReason?: string;
   requiresConfirmation?: boolean;
+  /**
+   * FV0 — responsibility notice of a fiscal or accounting write. The registry
+   * copies it onto every `ToolPreview` it hands out, so the confirmation and
+   * batch cards show the notice without trusting the model. Only valid with
+   * `requiresConfirmation: true`.
+   */
+  fiscalResponsibility?: FiscalResponsibility;
   /**
    * Marks a write whose effect cannot be walked back (DIAN issuance/voids,
    * payments/refunds, payroll settlement, fiscal/cash/period closings,
@@ -266,6 +290,11 @@ export interface ToolPreview {
    * antes de reintentar con `discrepancy_reviewed=true`.
    */
   discrepancy?: DiscrepancySignal;
+  /**
+   * FV0 — stamped by the registry from the tool's declaration (never by the
+   * tool's own preview), so the card shows the responsibility notice.
+   */
+  fiscalResponsibility?: FiscalResponsibility;
 }
 
 export interface ToolRegistrationFn {

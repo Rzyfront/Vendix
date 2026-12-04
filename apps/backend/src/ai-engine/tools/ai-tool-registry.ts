@@ -5,7 +5,9 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AIToolDefinition } from '../interfaces/ai-provider.interface';
 import {
   DEFAULT_TOOL_VERSION,
+  FISCAL_RESPONSIBILITY_VALUES,
   RegisteredTool,
+  ToolPreview,
   ToolDeprecation,
   ToolExecutionContext,
   ToolExecutionResult,
@@ -48,6 +50,41 @@ export function toolAccessProblem(tool: RegisteredTool): string | null {
     return 'requiredPermissions has an empty entry';
   }
   return null;
+}
+
+/**
+ * FV0 (RV0.1): `fiscalResponsibility` only on writes — a read or an export
+ * never shows the responsibility notice (R8). `null` when valid.
+ */
+export function fiscalResponsibilityProblem(
+  tool: RegisteredTool,
+): string | null {
+  if (tool.fiscalResponsibility === undefined) return null;
+  if (!FISCAL_RESPONSIBILITY_VALUES.includes(tool.fiscalResponsibility))
+    return `unknown fiscalResponsibility "${String(tool.fiscalResponsibility)}"`;
+  if (
+    tool.requiresConfirmation !== true ||
+    tool.readOnly === true ||
+    tool.clientSide === true
+  )
+    return 'fiscalResponsibility is only valid on a confirmed write';
+  return null;
+}
+
+/**
+ * FV0 (RV0.2): copies the tool's declared responsibility onto its preview, so
+ * the confirmation and batch cards render the notice from the registry, never
+ * from what the tool's own preview (or the model) says. A preview without a
+ * declaration loses any `fiscalResponsibility` it tried to set itself.
+ */
+export function stampFiscalResponsibility(
+  tool: RegisteredTool,
+  preview: ToolPreview,
+): ToolPreview {
+  const { fiscalResponsibility: _ignored, ...rest } = preview;
+  return tool.fiscalResponsibility
+    ? { ...rest, fiscalResponsibility: tool.fiscalResponsibility }
+    : rest;
 }
 
 export interface ToolExecutionOptions {
@@ -110,6 +147,10 @@ export class AIToolRegistry {
     const accessProblem = toolAccessProblem(tool);
     if (accessProblem) {
       throw new Error(`Tool "${tool.name}" cannot be registered: ${accessProblem}`);
+    }
+    const fiscalProblem = fiscalResponsibilityProblem(tool);
+    if (fiscalProblem) {
+      throw new Error(`Tool "${tool.name}" cannot be registered: ${fiscalProblem}`);
     }
     if (this.tools.has(tool.name)) {
       this.logger.warn(`Tool "${tool.name}" is being overwritten`);
@@ -576,7 +617,8 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
-    const preview = await tool.preview(args, context);
+    const raw = await tool.preview(args, context);
+    const preview = raw ? stampFiscalResponsibility(tool, raw) : raw;
     if (!preview || preview.status === 'error')
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_005,
@@ -807,7 +849,7 @@ export class AIToolRegistry {
   ): Promise<void> {
     if (!confirmationToken) {
       const preview = tool.preview
-        ? await tool.preview(args, context)
+        ? await this.stampedPreview(tool, args, context)
         : undefined;
 
       // A preview that already knows the change is impossible must not hand
@@ -846,7 +888,7 @@ export class AIToolRegistry {
 
     if (expectedPreviewHash !== undefined) {
       const preview = tool.preview
-        ? await tool.preview(args, context)
+        ? await this.stampedPreview(tool, args, context)
         : undefined;
       if (
         !preview ||
@@ -875,6 +917,15 @@ export class AIToolRegistry {
         : `La confirmación de "${name}" expiró o ya se usó. Vuelve a proponer el cambio.`,
       { tool: name, reason: outcome } as any,
     );
+  }
+
+  private async stampedPreview(
+    tool: RegisteredTool,
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ): Promise<ToolPreview | undefined> {
+    const preview = await tool.preview!(args, context);
+    return preview ? stampFiscalResponsibility(tool, preview) : preview;
   }
 
   private toDefinition(tool: RegisteredTool): AIToolDefinition {

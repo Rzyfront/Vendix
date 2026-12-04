@@ -200,6 +200,7 @@ export function createFinanceOpsTools(
       },
       requiredPermissions: [PERM_FIXED_ASSETS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args) => {
         const year = Number(args?.year);
         const month = Number(args?.month);
@@ -374,6 +375,7 @@ export function createFinanceOpsTools(
       },
       requiredPermissions: [PERM_RECONCILIATION_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args) => {
         const reconciliation_id = Number(args?.reconciliation_id);
         if (!Number.isInteger(reconciliation_id) || reconciliation_id <= 0) {

@@ -703,6 +703,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const invoiceId = toPositiveInt(args.invoice_id);
         if (!invoiceId) {
@@ -861,6 +862,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
       preview: async (args, _context): Promise<ToolPreview> => {
         const invoiceId = toPositiveInt(args.invoice_id);
@@ -993,6 +995,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
       preview: async (args, _context): Promise<ToolPreview> => {
         const invoiceId = toPositiveInt(args.invoice_id);
@@ -1192,6 +1195,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const orderId = toPositiveInt(args.order_id);
         if (!orderId) {
@@ -1355,6 +1359,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const configId = toPositiveInt(args.config_id);
         if (!configId) {
@@ -1479,6 +1484,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const configId = toPositiveInt(args.config_id);
         if (!configId) {

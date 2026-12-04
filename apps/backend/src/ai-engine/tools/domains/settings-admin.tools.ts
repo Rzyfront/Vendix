@@ -538,6 +538,8 @@ export function createSettingsAdminTools(
       },
       requiredPermissions: [PERM_FISCAL_DATA_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      irreversible: true,
       preview: async (args) => {
         const patch = extractFiscalPatch(args ?? {});
         if (!patch) {
@@ -615,6 +617,8 @@ export function createSettingsAdminTools(
       },
       requiredPermissions: [PERM_FISCAL_STATUS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      irreversible: true,
       preview: async (args, context) => {
         const areas = args?.selected_areas;
         if (!Array.isArray(areas) || areas.length === 0) {
@@ -1084,6 +1088,8 @@ export function createSettingsAdminTools(
       },
       requiredPermissions: [PERM_FISCAL_SCOPE_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      irreversible: true,
       preview: async (args, context) => {
         const target_scope = args?.target_scope;
         const reason =
