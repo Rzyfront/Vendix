@@ -1,4 +1,4 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { Component, Injector, computed, inject, input } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 
 import { AlertBannerComponent } from '../alert-banner/alert-banner.component';
@@ -241,7 +241,14 @@ export class FiscalModuleNoticeComponent {
   private readonly accessGate = inject(AccessGateService);
   private readonly paywall = inject(PlanPaywallService);
   private readonly router = inject(Router);
-  private readonly authFacade = inject(AuthFacade);
+  private readonly injector = inject(Injector);
+  /**
+   * Session, read only by the setup band: the plan notice never needs it, so
+   * its consumers (organization panel, POS) do not have to provide it.
+   */
+  private get authFacade(): AuthFacade {
+    return this.injector.get(AuthFacade);
+  }
 
   readonly kind = input.required<'plan' | 'setup'>();
   /** Plan family (`kind: 'plan'` only). */

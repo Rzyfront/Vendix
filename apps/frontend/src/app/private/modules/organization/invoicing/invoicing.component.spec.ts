@@ -82,6 +82,16 @@ describe('OrgInvoicingComponent shell (F6-R4, F6-R6, F6-R11)', () => {
     expect(navigate.calls.mostRecent().args[1].queryParams).toEqual({});
   });
 
+  it('F4-R9: monta la banda de configuración de invoicing debajo del aviso de plan', () => {
+    const fixture = configure('ORGANIZATION', '/admin/invoicing/invoices', { store_id: '7' });
+    const host = (fixture).nativeElement as HTMLElement;
+    const plan = host.querySelector('app-org-fiscal-plan-notice')!;
+    const band = host.querySelector('app-org-fiscal-setup-notice')!;
+    expect(band).not.toBeNull();
+    expect(band.getAttribute('area')).toBe('invoicing');
+    expect(plan.compareDocumentPosition(band) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('marks the active tab from the URL', () => {
     const fixture = configure('ORGANIZATION', '/admin/invoicing/support-documents?store_id=7', { store_id: '7' });
     const active = fixture.componentInstance.headerActions().find((a) => a.variant === 'primary');

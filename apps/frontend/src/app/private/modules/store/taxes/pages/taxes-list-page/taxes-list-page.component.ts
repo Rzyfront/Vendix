@@ -43,6 +43,8 @@ import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
+import { OrgFiscalSetupNoticeComponent } from '../../../../organization/shared/components/org-fiscal-setup-notice.component';
+import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 type TaxesStats = TaxCategoryStats;
 
@@ -58,6 +60,8 @@ type TaxesStats = TaxCategoryStats;
   imports: [
     FormsModule,
     OrgFiscalScopeSelectorComponent,
+    OrgFiscalSetupNoticeComponent,
+    FiscalModuleNoticeComponent,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,

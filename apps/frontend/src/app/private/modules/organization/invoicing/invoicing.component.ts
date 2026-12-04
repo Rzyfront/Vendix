@@ -10,6 +10,7 @@ import {
 import type { FiscalNoticeFamily } from '../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { OrgFiscalPlanNoticeComponent } from '../shared/components/org-fiscal-plan-notice.component';
+import { OrgFiscalSetupNoticeComponent } from '../shared/components/org-fiscal-setup-notice.component';
 
 export type OrgInvoicingSection =
   | 'invoices'
@@ -31,7 +32,12 @@ export type OrgInvoicingSection =
 @Component({
   selector: 'vendix-org-invoicing',
   standalone: true,
-  imports: [RouterModule, StickyHeaderComponent, OrgFiscalPlanNoticeComponent],
+  imports: [
+    RouterModule,
+    StickyHeaderComponent,
+    OrgFiscalPlanNoticeComponent,
+    OrgFiscalSetupNoticeComponent,
+  ],
   template: `
     <div class="w-full">
       <app-sticky-header
@@ -52,6 +58,8 @@ export type OrgInvoicingSection =
             [storeId]="storeId()"
             [includesDianEvents]="includesDianEvents()"
           />
+          <!-- F4-R9: light setup band under the plan notice (F4-R13). -->
+          <app-org-fiscal-setup-notice area="invoicing" [storeId]="storeId()" />
         </div>
       }
 

@@ -16,6 +16,7 @@ import { filter, map, startWith } from 'rxjs/operators';
 
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { OrgFiscalPlanNoticeComponent } from '../shared/components/org-fiscal-plan-notice.component';
+import { OrgFiscalSetupNoticeComponent } from '../shared/components/org-fiscal-setup-notice.component';
 import {
   OrgEstablishmentSelection,
   OrgFiscalScopeSelectorComponent,
@@ -45,6 +46,7 @@ import {
     RouterModule,
     OrgFiscalScopeSelectorComponent,
     OrgFiscalPlanNoticeComponent,
+    OrgFiscalSetupNoticeComponent,
     StickyHeaderComponent,
   ],
   template: `
@@ -71,6 +73,8 @@ import {
 
       @if (!awaitingStore()) {
         <app-org-fiscal-plan-notice family="auto_accounting" [storeId]="selectedStoreNumber()" />
+        <!-- F4-R9: light setup band under the plan notice (F4-R13). -->
+        <app-org-fiscal-setup-notice area="accounting" [storeId]="selectedStoreNumber()" />
       }
 
       <div class="org-accounting-shell__body">

@@ -5,6 +5,12 @@ import { ActivatedRoute, provideRouter } from '@angular/router';
 import { FiscalCoreShellComponent } from './fiscal-core-shell.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import type { FiscalArea } from '../../../core/models/fiscal-status.model';
+import { AccessGateService } from '../../../core/services/access-gate.service';
+import { PlanPaywallService } from '../../../core/services/plan-paywall.service';
+import {
+  FISCAL_SETUP_COPY,
+  FiscalModuleNoticeComponent,
+} from '../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 /**
  * F3-R4 (R2, R6 · Q33/DT-66): Operación fiscal always shows its tabs. Without
@@ -33,15 +39,18 @@ describe('FiscalCoreShellComponent — pestañas siempre, banda de configuració
             selectedAppType: () => 'STORE_ADMIN',
           },
         },
+        { provide: AccessGateService, useValue: { planSwitch: () => null } },
+        { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
         {
           provide: ActivatedRoute,
           useValue: { pathFromRoot: [{ snapshot: { data: { fiscalApiScope: scope } } }] },
         },
       ],
     });
-    // JIT render without the child components: only this shell's template logic.
+    // JIT render with only the real setup band (F4 moved it into the common
+    // notice component); the rest of the children are out of this test.
     TestBed.overrideComponent(FiscalCoreShellComponent, {
-      set: { imports: [], schemas: [NO_ERRORS_SCHEMA] },
+      set: { imports: [FiscalModuleNoticeComponent], schemas: [NO_ERRORS_SCHEMA] },
     });
     const fixture = TestBed.createComponent(FiscalCoreShellComponent);
     fixture.detectChanges();
@@ -56,7 +65,7 @@ describe('FiscalCoreShellComponent — pestañas siempre, banda de configuració
 
   it('sin áreas activas: banda arriba de las pestañas, sin ventana emergente ni «Ahora no»', () => {
     const host = render();
-    const band = host.querySelector('app-alert-banner');
+    const band = host.querySelector('[data-testid="fiscal-setup-band"]');
     const header = host.querySelector('app-sticky-header');
     expect(band).not.toBeNull();
     expect(header).not.toBeNull();
@@ -67,7 +76,13 @@ describe('FiscalCoreShellComponent — pestañas siempre, banda de configuració
     expect(host.querySelector('app-modal')).toBeNull();
     expect(host.textContent).not.toContain('Ahora no');
     expect(host.querySelectorAll('app-alert-banner button').length).toBe(0);
-    expect(band!.getAttribute('heading')).toBe('Tu configuración fiscal está pendiente');
+    // F4 moved the band into the common component without changing its text.
+    expect(band!.textContent).toContain('Tu configuración fiscal está pendiente');
+    expect(band!.textContent).toContain(
+      'Puedes entrar y revisar todos los módulos. Para emitir documentos electrónicos y llevar la contabilidad automática, completa la configuración fiscal.',
+    );
+    expect(FISCAL_SETUP_COPY.fiscal.heading).toBe('Tu configuración fiscal está pendiente');
+    expect(host.querySelectorAll('button').length).toBe(0);
   });
 
   it('quien gestiona lo fiscal ve el enlace al asistente; los demás, a quién pedírselo', () => {
@@ -89,7 +104,7 @@ describe('FiscalCoreShellComponent — pestañas siempre, banda de configuració
   it('con un área activa: solo las pestañas, sin banda', () => {
     activeAreas.set(['invoicing']);
     const host = render();
-    expect(host.querySelector('app-alert-banner')).toBeNull();
+    expect(host.querySelector('[data-testid="fiscal-setup-band"]')).toBeNull();
     expect(host.querySelector('app-sticky-header')).not.toBeNull();
   });
 

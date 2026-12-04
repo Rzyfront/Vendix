@@ -22,6 +22,7 @@ import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../shared/utils/date.util';
 import { OrgFiscalPlanNoticeComponent } from '../shared/components/org-fiscal-plan-notice.component';
+import { OrgFiscalSetupNoticeComponent } from '../shared/components/org-fiscal-setup-notice.component';
 import { OrgFiscalScopeSelectorComponent } from '../shared/components/org-fiscal-scope-selector.component';
 import { OrgPayrollNavComponent } from './components/org-payroll-nav.component';
 import {
@@ -46,6 +47,7 @@ import {
     OrgFiscalScopeSelectorComponent,
     OrgFiscalPlanNoticeComponent,
     OrgPayrollNavComponent,
+    OrgFiscalSetupNoticeComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -58,6 +60,8 @@ import {
 
       @if (!awaitingStore()) {
         <app-org-fiscal-plan-notice family="payroll" [storeId]="selectedStoreId()" />
+        <!-- F4-R9: light setup band under the plan notice (F4-R13). -->
+        <app-org-fiscal-setup-notice area="payroll" [storeId]="selectedStoreId()" />
       }
 
       <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">

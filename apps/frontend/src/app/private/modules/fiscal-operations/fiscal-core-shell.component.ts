@@ -7,13 +7,13 @@ import {
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { ActivatedRoute, NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
+import { ActivatedRoute, NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { filter, map, startWith } from 'rxjs/operators';
 
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
-import { FiscalArea, canManageFiscal } from '../../../core/models/fiscal-status.model';
-import { AlertBannerComponent } from '../../../shared/components/alert-banner/alert-banner.component';
+import { FiscalArea } from '../../../core/models/fiscal-status.model';
+import { FiscalModuleNoticeComponent } from '../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 import { FiscalManagementPanelComponent } from '../../../shared/components/fiscal-management-panel/fiscal-management-panel.component';
 import {
   StickyHeaderActionButton,
@@ -114,9 +114,8 @@ function basePrefixForScope(scope: FiscalApiScope): string {
   imports: [
     CommonModule,
     RouterOutlet,
-    RouterLink,
     StickyHeaderComponent,
-    AlertBannerComponent,
+    FiscalModuleNoticeComponent,
     FiscalManagementPanelComponent,
   ],
   template: `
@@ -134,30 +133,13 @@ function basePrefixForScope(scope: FiscalApiScope): string {
       } @else {
         @if (showActivation()) {
           <!-- F3-R4: banda leve arriba de las pestañas; sin ventana emergente
-               y sin opción de ocultarla (DT-66). -->
-          <app-alert-banner
+               y sin opción de ocultarla (DT-66). F4 la lleva al componente
+               común sin cambiar su texto. -->
+          <app-fiscal-module-notice
             class="fiscal-shell__setup-band"
-            variant="info"
-            tone="token"
-            icon="list-checks"
-            heading="Tu configuración fiscal está pendiente"
-          >
-            Puedes entrar y revisar todos los módulos. Para emitir documentos
-            electrónicos y llevar la contabilidad automática, completa la
-            configuración fiscal.
-            @if (canManageFiscal()) {
-              <div bannerActions class="mt-2">
-                <a
-                  class="text-sm font-semibold underline"
-                  routerLink="/admin/fiscal/wizard"
-                >
-                  Abrir el asistente fiscal
-                </a>
-              </div>
-            } @else {
-              Pídele al propietario de la tienda que la complete.
-            }
-          </app-alert-banner>
+            kind="setup"
+            area="fiscal"
+          />
         }
         <!-- Capa OPERACIÓN: el shell es dueño del sticky-header con tabs. -->
         <app-sticky-header
@@ -236,11 +218,6 @@ export class FiscalCoreShellComponent {
   /** Organization panel only (unchanged until F6): the panel replaces the tabs. */
   readonly showActivationPanel = computed<boolean>(
     () => this.scope() === 'organization' && this.showActivation(),
-  );
-
-  /** Who may open the wizard sees the link; the rest are told whom to ask. */
-  readonly canManageFiscal = computed<boolean>(
-    () => this.authFacade.isOwner() || canManageFiscal(this.authFacade),
   );
 
   /** Título del sticky-header: tenants ven "Operación fiscal", plataforma ve "Fiscal Vendix". */
