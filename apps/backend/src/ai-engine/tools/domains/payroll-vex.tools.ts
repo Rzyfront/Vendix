@@ -55,7 +55,7 @@ import {
  */
 
 export interface PayrollVexToolDeps {
-  employeesService: Pick<EmployeesService, 'findAll' | 'create'>;
+  employeesService: Pick<EmployeesService, 'findAll' | 'create' | 'findByDocument'>;
   employeeFiscalProfileService: Pick<
     EmployeeFiscalProfileService,
     'findCurrent' | 'upsert'
@@ -421,19 +421,19 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
     const validated = toValidatedDto(CreateEmployeeDto, plain);
     if (!validated.ok) return validated;
 
-    // Mismo documento ya en esta tienda: no se duplica.
-    const existing: any = await deps.employeesService.findAll({
-      search: String(plain.document_number),
-      limit: 20,
-      page: 1,
-    } as any);
-    const clash = (existing?.data ?? []).find(
-      (e: any) => String(e.document_number ?? '').trim() === String(plain.document_number),
+    // Mismo criterio de documento que `createOrAssociate` (toda la
+    // organización): si ya existe, el alta actualizaría o asociaría en vez de
+    // crear. Desde Vex solo se crean empleados nuevos.
+    const existing = await deps.employeesService.findByDocument(
+      String(plain.document_type),
+      String(plain.document_number),
     );
-    if (clash) {
+    if (existing) {
       return {
         ok: false,
-        message: `${fullName(clash)} ya está registrado en esta tienda con el documento ${plain.document_number}. Si hay que cambiar algo, se edita desde Nómina > Empleados.`,
+        message: existing.in_current_store
+          ? `${existing.full_name} ya está registrado en esta tienda con el documento ${plain.document_type} ${plain.document_number}. Si hay que cambiar algo, se edita desde Nómina > Empleados.`
+          : `${existing.full_name} ya es empleado de otra tienda de tu empresa con el documento ${plain.document_type} ${plain.document_number}. Vincularlo a esta tienda se hace desde Nómina > Empleados, donde se confirma si aplica.`,
       };
     }
 
@@ -700,6 +700,21 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
       return {
         ok: false,
         message: `Aportes desconocidos: ${unknownKeys.join(', ')}. Los que se configuran son: ${Object.values(PARAFISCAL_LABELS).join(', ')}.`,
+      };
+    }
+    // Sí o no explícitos: un texto como "false" se volvería `true` al validar.
+    const notBoolean = [
+      ...(args.withholding_enabled !== undefined && typeof args.withholding_enabled !== 'boolean'
+        ? ['Retención en la fuente sobre salarios']
+        : []),
+      ...Object.entries(patchParafiscales)
+        .filter(([, value]) => typeof value !== 'boolean')
+        .map(([key]) => PARAFISCAL_LABELS[key]),
+    ];
+    if (notBoolean.length) {
+      return {
+        ok: false,
+        message: `Indica sí o no (true o false) en: ${notBoolean.join(', ')}.`,
       };
     }
     const pila = args.pila_operator === undefined ? undefined : cleanString(args.pila_operator);
@@ -977,12 +992,11 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
         return {
           applied: true,
           action: 'Nómina creada en borrador',
-          id: run?.id,
           payroll_number: run?.payroll_number,
           status: RUN_STATUS_LABELS[run?.status] ?? 'Borrador',
           period: `${isoDay(run?.period_start)} al ${isoDay(run?.period_end)}`,
           next_step:
-            'Para liquidarla usa calculate_payroll con esta nómina (el id es de uso interno; al usuario nómbrala por su número).',
+            'Para liquidarla, ubícala por su número con list_payroll_runs y usa calculate_payroll.',
         };
       }),
     },

@@ -121,6 +121,40 @@ export class EmployeesService {
     return employee;
   }
 
+  /**
+   * FV3 · TV3: whether a document already belongs to an employee of the
+   * organization (same lookup `createOrAssociate` uses) and if it is linked
+   * to the current store. Read-only: Vex's preview never creates, updates or
+   * associates by surprise.
+   */
+  async findByDocument(
+    document_type: string,
+    document_number: string,
+  ): Promise<{
+    full_name: string;
+    in_current_store: boolean;
+  } | null> {
+    const context = this.getContext();
+    const unscoped = this.prisma.withoutScope() as any;
+    const existing = await unscoped.employees.findFirst({
+      where: {
+        organization_id: context.organization_id,
+        document_type,
+        document_number,
+      },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    if (!existing) return null;
+    const relation = await unscoped.employee_stores.findFirst({
+      where: { employee_id: existing.id, store_id: context.store_id },
+      select: { id: true },
+    });
+    return {
+      full_name: `${existing.first_name ?? ''} ${existing.last_name ?? ''}`.trim(),
+      in_current_store: !!relation,
+    };
+  }
+
   async createOrAssociate(
     dto: CreateEmployeeDto,
   ): Promise<CreateOrAssociateResult> {

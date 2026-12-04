@@ -107,6 +107,11 @@ function build(over: { fiscal_scope?: string; employees?: any[]; runs?: any[] } 
         meta: {},
       })),
       create: jest.fn(async (dto: any) => ({ id: 999, employee_code: 'EMP-0009', ...dto })),
+      findByDocument: jest.fn(async (_type: string, number: string) => {
+        if (number === '1020304050') return { full_name: 'Ana Gómez', in_current_store: true };
+        if (number === '33444555') return { full_name: 'Marta Díaz', in_current_store: false };
+        return null;
+      }),
     },
     employeeFiscalProfileService: {
       findCurrent: jest.fn().mockResolvedValue({
@@ -288,6 +293,11 @@ describe('create_employee · vista previa, confirmación y auditoría', () => {
       const dup = await proposal(registry, 'create_employee', { ...NEW_EMPLOYEE, document_number: '1020304050' });
       expect(dup.preview.status).toBe('error');
       expect(dup.preview.message).toMatch(/Ana Gómez ya está registrado en esta tienda/);
+      // Empleado de otra tienda: el alta lo asociaría o fallaría; desde Vex no.
+      const elsewhere = await proposal(registry, 'create_employee', { ...NEW_EMPLOYEE, document_number: '33444555' });
+      expect(elsewhere.preview.status).toBe('error');
+      expect(elsewhere.preview.message).toMatch(/Marta Díaz ya es empleado de otra tienda/);
+      expect(deps.employeesService.findByDocument).toHaveBeenCalledWith('CC', '33444555');
 
       const fixed = await proposal(registry, 'create_employee', { ...NEW_EMPLOYEE, contract_type: 'fixed_term' });
       expect(fixed.preview.message).toMatch(/término fijo necesita la fecha de fin/);
@@ -408,6 +418,7 @@ describe('create_payroll_run · empleados y totales antes de confirmar', () => {
       expect(dto).toMatchObject({ frequency: 'monthly', period_start: '2026-11-01', period_end: '2026-11-30', payment_date: '2026-11-30' });
       expect(dto.store_id).toBeUndefined();
       expect(answer).toMatchObject({ applied: true, payroll_number: 'NOM-2026-0012', status: 'Borrador' });
+      expect(JSON.stringify(answer)).not.toMatch(/\b77\b/);
       expect(audit).toHaveLength(1);
       expect(audit[0].new_values).toMatchObject({ total_neto: expect.stringMatching(/3\.937\.025/) });
       expect(audit[0].metadata).toMatchObject({ action_label: 'Crear nómina', fiscal_responsibility: 'standard' });
@@ -496,6 +507,25 @@ describe('get_payroll_settings / update_payroll_settings', () => {
       expect(audit).toHaveLength(1);
       expect(audit[0].old_values).toEqual({ payment_frequency: 'Mensual', 'parafiscales.sena': 'Sí' });
       expect(audit[0].new_values).toMatchObject({ payment_frequency: 'Quincenal', 'parafiscales.sena': 'No' });
+    }));
+
+  it('un sí o no escrito como texto se rechaza en vez de ignorarse', () =>
+    scope(async () => {
+      const { deps, registry, confirmations } = build();
+      // El validador de esquema del registro lo frena antes de la vista previa…
+      const viaRegistry = JSON.parse(
+        await registry.executeTool('update_payroll_settings', { parafiscales: { sena: 'false' } }),
+      );
+      expect(viaRegistry.error).toMatch(/parafiscales\.sena.*booleano/);
+      // …y la herramienta lo rechaza por sí misma (un "false" se volvería true).
+      const tool = registry.get('update_payroll_settings')!;
+      const preview = await tool.preview!({ parafiscales: { sena: 'false' } }, ctx as any);
+      expect(preview).toMatchObject({
+        status: 'error',
+        message: 'Indica sí o no (true o false) en: SENA.',
+      });
+      expect(confirmations.issue).not.toHaveBeenCalled();
+      expect(writeCalls(deps)).toBe(0);
     }));
 
   it('si la nómina la configura la organización, la tienda solo consulta', () =>
