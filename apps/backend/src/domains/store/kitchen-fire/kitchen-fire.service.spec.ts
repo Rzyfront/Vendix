@@ -838,6 +838,31 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     }
   });
 
+  it('notas siempre visibles: el snapshot y la lista del KDS traen la nota de la orden y la nota de cada ítem', async () => {
+    const ticket = {
+      id: 1,
+      order: { order_number: 'ORD-1', notes: 'Cliente celíaco' },
+      items: [{ id: 5, notes: 'Sin cebolla', order_item: { is_takeaway: false } }],
+    };
+    prismaMock.kitchen_tickets = {
+      findMany: jest.fn().mockResolvedValue([ticket]),
+      count: jest.fn().mockResolvedValue(1),
+    };
+    jest.spyOn(service as any, 'getBusinessDate').mockResolvedValue('2026-09-22');
+
+    const snapshot = await service.getActiveTicketsSnapshot();
+    const list = await service.findTickets({ order_id: 100 });
+
+    expect(snapshot.data[0].order.notes).toBe('Cliente celíaco');
+    expect(list.data[0].items[0].notes).toBe('Sin cebolla');
+    for (const [query] of prismaMock.kitchen_tickets.findMany.mock.calls) {
+      expect(query.include.order.select.notes).toBe(true);
+      // `include` (no `select`) en los ítems: todas sus columnas, `notes` incluida.
+      expect(query.include.items.include).toBeDefined();
+      expect(query.include.items.select).toBeUndefined();
+    }
+  });
+
   it('consumes 3 leaf components (merma + sub-recipe + direct), flips flag, emits kitchen.fired with COGS', async () => {
     // Order has 1 prepared order_item (id=10, product=50) and the
     // operator asked to fire only that one. The other 2 items in the
@@ -2205,6 +2230,41 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       where: { id: 1 },
       data: { notes: 'Sin cebolla, bien cocido', updated_at: expect.any(Date) },
     });
+  });
+
+  // Regla "las notas siempre se ven": POS (cobro y cierre de mesa), mesa/QR,
+  // pedido programado (enviar a cocina), cambios de ítems y el envío manual de
+  // un pedido e-commerce llegan a `fireOrderItemsInTx` SIN `item_notes`. La
+  // nota que cada canal guardó en `order_items.notes` debe viajar al ticket.
+  it('copies the persisted order_items note to the kitchen ticket item when the fire carries no note override (every channel)', async () => {
+    const item = makeOrderItem(10, 50, 'prepared', false);
+    setupFireableContext([item]);
+
+    const txMock = buildFireTxMock({ orderItemId: 10 });
+    (txMock.order_items.findMany as jest.Mock).mockImplementation(async (args: any) =>
+      args?.where?.notes ? [{ id: 10, notes: 'Sin maní: alergia' }] : [],
+    );
+    (txMock as any).kitchen_tickets = {
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn().mockResolvedValue(makeTxTicket(77, 10, 50)),
+    };
+    prismaMock.$transaction.mockImplementation((cb: any) => cb(txMock));
+
+    const result = await service.fireOrderItems({ order_id: 100, order_item_ids: [10] });
+
+    expect(result.kitchen_ticket_id).toBe(77);
+    expect(txMock.order_items.findMany).toHaveBeenCalledWith({
+      where: { id: { in: [10] }, notes: { not: null } },
+      select: { id: true, notes: true },
+    });
+    expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: { notes: 'Sin maní: alergia', updated_at: expect.any(Date) },
+    });
+    // Sin override no se reescribe la nota del ítem de la orden.
+    expect(txMock.order_items.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ notes: expect.anything() }) }),
+    );
   });
 
   // --------------------------------------------------------------------------

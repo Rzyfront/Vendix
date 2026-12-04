@@ -1633,6 +1633,9 @@ export class ProductionOrdersService {
             order_number: true,
             state: true,
             customer_alias: true,
+            // Regla "las notas siempre se ven": la nota de la orden viaja al
+            // detalle de Producción y de Planta, sin importar el canal.
+            notes: true,
             users: { select: { first_name: true, last_name: true } },
             fulfillment_schedule: { select: { scheduled_start: true } },
           },
@@ -1756,6 +1759,7 @@ export class ProductionOrdersService {
               sale.customer_alias?.trim() ||
               null,
             due_at: sale.fulfillment_schedule?.scheduled_start ?? order.due_date ?? null,
+            notes: sale.notes?.trim() || null,
           }
         : null,
       order_lines: lines.map((line) => ({
@@ -2041,6 +2045,7 @@ export class ProductionOrdersService {
         select: {
           order_number: true,
           customer_alias: true,
+          notes: true,
           users: { select: { first_name: true, last_name: true } },
         },
       },
@@ -2148,6 +2153,8 @@ export class ProductionOrdersService {
         order_id: first.order_id ?? null,
         sale_order_number: first.sale_order?.order_number ?? null,
         customer_name,
+        // Nota de la orden de venta: la tarjeta del día la muestra siempre.
+        order_notes: first.sale_order?.notes?.trim() || null,
         due_at: anchor.toISOString(),
         status,
         carried_over: list.some((r) => dayOf(r) < date),
