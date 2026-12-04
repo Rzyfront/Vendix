@@ -37,6 +37,8 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
       'createDeclarationDraft',
       'recalculateDeclaration',
       'voidDeclaration',
+      'approveDeclaration',
+      'getDeclarationLines',
       'attachObligationEvidence',
       'updateObligationStatus',
     ]);
@@ -332,6 +334,85 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
       'store',
       jasmine.objectContaining({ declaration_type: 'inc' }),
     );
+  });
+
+  describe('advertencia de facturas recibidas sin calificar (TQ4.3 · paso 5)', () => {
+    const draftWithWarning = {
+      id: 31,
+      declaration_type: 'vat',
+      status: 'ready',
+      period_year: 2026,
+      period_month: 3,
+      period_start: '2026-03-01',
+      period_end: '2026-03-31',
+      validation_summary: {
+        errors: [],
+        warnings: [
+          {
+            code: 'RECEIVED_VAT_QUALIFICATION_PENDING',
+            message: '2 facturas recibidas quedaron fuera porque no están calificadas',
+            items: [
+              { document_number: 'FE-100', supplier_name: 'Proveedor Sur', supplier_nit: '900111111' },
+              { document_number: 'FE-200', supplier_name: 'Proveedor Norte', supplier_nit: '900222222' },
+            ],
+          },
+        ],
+      },
+    };
+    const expectedItems = [
+      'Factura FE-100 · Proveedor Sur · NIT 900111111',
+      'Factura FE-200 · Proveedor Norte · NIT 900222222',
+    ];
+    const itemsIn = (root: Element | null) =>
+      Array.from(root?.querySelectorAll('.declaration-warning-items li') ?? []).map((li) =>
+        li.textContent?.trim(),
+      );
+
+    it('el detalle del borrador muestra la advertencia y la lista por número y proveedor, sin ids', async () => {
+      setup('store', 'declarations');
+      service.getDeclarationLines.and.returnValue(of({ success: true, data: [] }) as never);
+      await settle();
+
+      fixture.componentInstance.loadDeclarationLines(draftWithWarning as never);
+      await settle();
+
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.textContent).toContain(
+        '2 facturas recibidas quedaron fuera porque no están calificadas',
+      );
+      expect(itemsIn(root)).toEqual(expectedItems);
+      expect(root.textContent).not.toContain('RECEIVED_VAT_QUALIFICATION_PENDING');
+    });
+
+    it('Aprobar con advertencias las muestra antes y solo aprueba al confirmar', async () => {
+      setup('store', 'declarations');
+      service.approveDeclaration.and.returnValue(of({ success: true, data: {} }) as never);
+      await settle();
+      const component = fixture.componentInstance;
+
+      component.approveDeclaration(draftWithWarning as never);
+      await settle();
+      expect(service.approveDeclaration).not.toHaveBeenCalled();
+      expect(component.approvalModalOpen()).toBe(true);
+      expect(itemsIn(fixture.nativeElement as HTMLElement)).toEqual(expectedItems);
+
+      component.confirmApproveDeclaration();
+      expect(service.approveDeclaration).toHaveBeenCalledWith('store', 31);
+      expect(component.approvalModalOpen()).toBe(false);
+    });
+
+    it('Aprobar sin advertencias aprueba directo, como antes', async () => {
+      setup('store', 'declarations');
+      service.approveDeclaration.and.returnValue(of({ success: true, data: {} }) as never);
+      await settle();
+
+      fixture.componentInstance.approveDeclaration({
+        ...draftWithWarning,
+        validation_summary: { errors: [], warnings: [] },
+      } as never);
+      expect(service.approveDeclaration).toHaveBeenCalledWith('store', 31);
+      expect(fixture.componentInstance.approvalModalOpen()).toBe(false);
+    });
   });
 
   it('Presentar sin radicado ni archivo no envía nada y lo pide', async () => {

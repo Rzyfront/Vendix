@@ -54,6 +54,7 @@ import {
   FiscalOverview,
   GenerateObligationsResult,
   POS_UNCOVERED_SALE_EVENT_TYPE,
+  DeclarationWarningView,
   TaxDeclarationDraft,
   TaxDeclarationLine,
 } from './interfaces/fiscal-operations.interface';
@@ -443,6 +444,21 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   </app-tooltip>
                 </div>
               </div>
+              @if (declarationWarnings(selectedDeclaration()); as warnings) {
+                @if (warnings.length) {
+                  <div class="space-y-2 px-4 pt-3 md:px-6">
+                    @for (warning of warnings; track $index) {
+                      <app-alert-banner variant="warning" [heading]="warning.message">
+                        <ul class="declaration-warning-items list-disc pl-5 text-sm">
+                          @for (item of warning.items; track $index) {
+                            <li>{{ item }}</li>
+                          }
+                        </ul>
+                      </app-alert-banner>
+                    }
+                  </div>
+                }
+              }
               <div class="px-2 pb-2 pt-3 md:p-4">
                 <app-responsive-data-view
                   [data]="declarationLines()"
@@ -837,6 +853,47 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
       </div>
     </app-modal>
 
+    <!-- Aprobar un borrador con advertencias: se muestran antes de aprobar
+         (TQ4.3 · RQ4.3), identificadas por número y proveedor, sin ids. -->
+    <app-modal
+      [(isOpen)]="approvalModalOpen"
+      title="Aprobar con advertencias"
+      size="md"
+    >
+      <div class="space-y-3">
+        @for (warning of declarationWarnings(approvalCandidate()); track $index) {
+          <app-alert-banner variant="warning" [heading]="warning.message">
+            <ul class="declaration-warning-items list-disc pl-5 text-sm">
+              @for (item of warning.items; track $index) {
+                <li>{{ item }}</li>
+              }
+            </ul>
+          </app-alert-banner>
+        }
+        <p class="text-sm text-text-secondary">
+          Si apruebas ahora, el borrador queda con los valores actuales.
+        </p>
+      </div>
+      <div slot="footer" class="flex justify-end gap-2">
+        <app-button
+          variant="outline"
+          size="sm"
+          [disabled]="working()"
+          (clicked)="approvalModalOpen.set(false)"
+        >
+          Cancelar
+        </app-button>
+        <app-button
+          variant="primary"
+          size="sm"
+          [disabled]="working()"
+          (clicked)="confirmApproveDeclaration()"
+        >
+          Aprobar de todos modos
+        </app-button>
+      </div>
+    </app-modal>
+
     <!-- Prevalidacion operativa: cualquier 4xx fiscal de una operacion del
          dashboard (generar obligaciones, aprobar/presentar, cierre, etc.) se
          explica con el mismo modal de requisitos del wizard, con CTA a la ruta
@@ -921,6 +978,8 @@ export class FiscalOperationsComponent {
   // --- Evidencia / presentar / anular ---------------------------------------
   readonly pendingAction = signal<PendingEvidenceAction | null>(null);
   readonly actionModalOpen = signal(false);
+  readonly approvalModalOpen = signal(false);
+  readonly approvalCandidate = signal<TaxDeclarationDraft | null>(null);
   readonly actionModalError = signal<string | null>(null);
   readonly actionFilingNumber = signal('');
   readonly actionReason = signal('');
@@ -1446,7 +1505,57 @@ export class FiscalOperationsComponent {
       });
   }
 
+  /**
+   * Readable warnings of a draft (`validation_summary.warnings`): the message
+   * and each item by number, supplier and NIT — never internal ids (DT-68).
+   */
+  declarationWarnings(
+    draft: TaxDeclarationDraft | null | undefined,
+  ): DeclarationWarningView[] {
+    const raw = draft?.validation_summary?.['warnings'];
+    if (!Array.isArray(raw)) return [];
+    const text = (value: unknown) =>
+      typeof value === 'string' && value.trim() ? value.trim() : null;
+    return raw.flatMap((warning) => {
+      if (!warning || typeof warning !== 'object') return [];
+      const entry = warning as Record<string, unknown>;
+      const message = text(entry['message']);
+      if (!message) return [];
+      const items = Array.isArray(entry['items'])
+        ? entry['items'].flatMap((item) => {
+            if (!item || typeof item !== 'object') return [];
+            const row = item as Record<string, unknown>;
+            const number = text(row['document_number']);
+            const supplier = text(row['supplier_name']);
+            const nit = text(row['supplier_nit']);
+            const parts = [
+              `Factura ${number ?? 'sin número'}`,
+              ...(supplier ? [supplier] : []),
+              ...(nit ? [`NIT ${nit}`] : []),
+            ];
+            return [parts.join(' · ')];
+          })
+        : [];
+      return [{ message, items }];
+    });
+  }
+
   approveDeclaration(item: TaxDeclarationDraft): void {
+    if (this.declarationWarnings(item).length) {
+      this.approvalCandidate.set(item);
+      this.approvalModalOpen.set(true);
+      return;
+    }
+    this.runApproveDeclaration(item);
+  }
+
+  confirmApproveDeclaration(): void {
+    const item = this.approvalCandidate();
+    this.approvalModalOpen.set(false);
+    if (item) this.runApproveDeclaration(item);
+  }
+
+  private runApproveDeclaration(item: TaxDeclarationDraft): void {
     this.working.set(true);
     this.service
       .approveDeclaration(this.apiScope(), item.id)

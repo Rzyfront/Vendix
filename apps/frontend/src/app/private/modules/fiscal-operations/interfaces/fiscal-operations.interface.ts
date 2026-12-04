@@ -106,6 +106,12 @@ export interface TaxDeclarationDraft {
   obligation?: FiscalObligation | null;
 }
 
+/** A non-blocking notice of a declaration draft, already readable (no ids). */
+export interface DeclarationWarningView {
+  message: string;
+  items: string[];
+}
+
 export interface TaxDeclarationLine {
   id: number;
   line_type: string;

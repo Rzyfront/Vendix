@@ -159,6 +159,7 @@ export class UpdateOrgFiscalDataDto {
       'Periodicidad de la declaración de IVA (art. 600 ET): bimestral o cuatrimestral; el IVA no es mensual. Solo aplica si el tenant es responsable de IVA (O-48). Sin ella, «Generar obligaciones» pide configurarla (FQ4).',
   })
   @IsOptional()
+  @Transform(blankToUndefined)
   @IsString()
   @IsIn(['bimonthly', 'four_monthly'], {
     message:
