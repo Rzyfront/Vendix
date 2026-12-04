@@ -8,6 +8,7 @@ import { FiscalRequirementsService } from '../../../../../../shared/services/fis
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { OrgInvoicingService, OrgResolutionRow } from '../../services/org-invoicing.service';
 import { OrgInvoiceResolutionsComponent } from './org-invoice-resolutions.component';
+import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 
 describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
   function configure(): void {
@@ -35,6 +36,16 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
           useValue: { queryParamMap: of(convertToParamMap({})) },
         },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['info', 'success']) },
+        {
+          provide: OrganizationStoresService,
+          useValue: {
+            getAllStores: () =>
+              of([
+                { id: 11, name: 'Tienda Norte' },
+                { id: 12, name: 'Tienda Sur' },
+              ]),
+          },
+        },
       ],
     });
   }
@@ -108,6 +119,86 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       cmp.submitResolution();
       const payload = service.updateResolution.calls.mostRecent().args[1] as any;
       expect(payload.technical_key).toBe('abc123');
+    });
+  });
+
+  describe('F8 · establecimiento', () => {
+    const base = {
+      document_type: 'sales_invoice',
+      resolution_number: '18764000001234',
+      range_from: 1,
+      range_to: 1000,
+      valid_from: '2026-01-01T00:00:00.000Z',
+      valid_to: '2027-01-01T00:00:00.000Z',
+      resolution_date: '2026-01-01T00:00:00.000Z',
+      is_active: true,
+    };
+
+    function setup() {
+      configure();
+      const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
+      const service = TestBed.inject(OrgInvoicingService) as jasmine.SpyObj<OrgInvoicingService>;
+      return { cmp, service };
+    }
+
+    it('la columna muestra las tiendas por nombre o «Sin asignar», nunca ids', () => {
+      const { cmp } = setup();
+      cmp.rows.set([
+        {
+          ...base,
+          id: 1,
+          prefix: 'FE',
+          current_number: 37,
+          establishment_store_ids: [11],
+          establishments: [{ store_name: 'Tienda Norte' }],
+        },
+        { ...base, id: 2, prefix: 'TB', current_number: 0, establishments: [] },
+        { ...base, id: 3, prefix: 'NC', current_number: 0, document_type: 'credit_note' },
+      ] as unknown as OrgResolutionRow[]);
+
+      const labels = cmp.filteredRows().map((row: any) => row.establishment_label);
+      expect(labels).toEqual(['Tienda Norte', 'Sin asignar', 'Toda la organización']);
+      expect(labels.join(' ')).not.toMatch(/\b11\b/);
+    });
+
+    it('el filtro por establecimiento deja solo las resoluciones de esa tienda', () => {
+      const { cmp } = setup();
+      cmp.rows.set([
+        { ...base, id: 1, prefix: 'FE', current_number: 37, establishment_store_ids: [11] },
+        { ...base, id: 2, prefix: 'TB', current_number: 0, establishment_store_ids: [12] },
+      ] as unknown as OrgResolutionRow[]);
+      cmp.filterValues.set({ establishment: '12' });
+
+      expect(cmp.filteredRows().map((row) => row.prefix)).toEqual(['TB']);
+      const config = cmp.filterConfigs().find((f) => f.key === 'establishment')!;
+      expect(config.options!.map((o) => o.label)).toEqual([
+        'Todas las tiendas',
+        'Tienda Norte',
+        'Tienda Sur',
+      ]);
+    });
+
+    it('el formulario envía las tiendas elegidas', () => {
+      const { cmp, service } = setup();
+      const row = {
+        ...base,
+        id: 2,
+        prefix: 'TB',
+        current_number: 0,
+        establishment_store_ids: [],
+      } as unknown as OrgResolutionRow;
+      cmp.openEditModal(row);
+      expect(cmp.showEstablishmentField()).toBeTrue();
+      cmp.establishmentControl.setValue([12]);
+      cmp.submitResolution();
+      const payload = service.updateResolution.calls.mostRecent().args[1] as any;
+      expect(payload.establishment_store_ids).toEqual([12]);
+    });
+
+    it('las series de notas no piden establecimiento', () => {
+      const { cmp } = setup();
+      cmp.openCreateModalForType('credit_note');
+      expect(cmp.showEstablishmentField()).toBeFalse();
     });
   });
 });
