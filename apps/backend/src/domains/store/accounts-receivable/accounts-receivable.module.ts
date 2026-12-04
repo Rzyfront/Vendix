@@ -18,10 +18,30 @@ import { AccountsPayableModule } from '../accounts-payable/accounts-payable.modu
 import { AccountsPayableService } from '../accounts-payable/accounts-payable.service';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createReceivablesPayablesTools } from '../../../ai-engine/tools/domains/receivables-payables.tools';
+import { createReceivablesVexTools } from '../../../ai-engine/tools/domains/receivables-vex.tools';
+// FV4 · TV4: el perfil de cobro edita al cliente con el servicio de la pantalla
+// de clientes. CustomersModule no importa este módulo, así que no hay ciclo DI.
+import { CustomersModule } from '../customers/customers.module';
+import { CustomersService } from '../customers/customers.service';
+import { S3Module } from '../../../common/services/s3.module';
+import { S3Service } from '../../../common/services/s3.service';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveStoreTimezone,
+} from '../../../common/utils/store-timezone.util';
 
 @Module({
   // EmailModule: recordatorio de cuota al cliente por correo.
-  imports: [PrismaModule, ResponseModule, AccountsPayableModule, CashRegistersModule, EmailModule],
+  imports: [
+    PrismaModule,
+    ResponseModule,
+    AccountsPayableModule,
+    CashRegistersModule,
+    EmailModule,
+    CustomersModule,
+    S3Module,
+  ],
   controllers: [AccountsReceivableController],
   providers: [
     AccountsReceivableService,
@@ -39,6 +59,11 @@ export class AccountsReceivableModule implements OnModuleInit {
     private readonly toolRegistry: AIToolRegistry,
     private readonly receivable: AccountsReceivableService,
     private readonly payable: AccountsPayableService,
+    private readonly aging: ArAgingService,
+    private readonly agreements: PaymentAgreementService,
+    private readonly customers: CustomersService,
+    private readonly s3: S3Service,
+    private readonly storePrisma: StorePrismaService,
   ) {}
 
   onModuleInit(): void {
@@ -46,6 +71,22 @@ export class AccountsReceivableModule implements OnModuleInit {
       createReceivablesPayablesTools({
         accountsReceivableService: this.receivable,
         accountsPayableService: this.payable,
+      }),
+    );
+    // FV4 · TV4: Vex en cartera (edades, estado de cuenta, exportación,
+    // perfil de cobro, acuerdo de pago y castigo) sobre los servicios de la
+    // pantalla. Sin cupo de crédito (R14).
+    this.toolRegistry.registerMany(
+      createReceivablesVexTools({
+        accountsReceivableService: this.receivable,
+        agingService: this.aging,
+        agreementService: this.agreements,
+        customersService: this.customers,
+        s3: this.s3,
+        storeTimezone: (store_id) =>
+          store_id
+            ? resolveStoreTimezone(this.storePrisma, store_id)
+            : Promise.resolve(DEFAULT_STORE_TIMEZONE),
       }),
     );
   }

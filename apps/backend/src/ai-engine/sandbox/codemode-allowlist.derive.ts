@@ -53,6 +53,8 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   export_subsidiary_ledger: 'builds an XLSX and uploads the file artifact to S3',
   // FV5 · TV5: exógena exportada a XLSX y subida a S3.
   export_exogenous_report: 'builds an XLSX and uploads the file artifact to S3',
+  // FV4 · TV4: the receivables export builds an XLSX and uploads it to S3.
+  export_receivables_report: 'builds an XLSX and uploads the file artifact to S3',
   list_entry_failures:
     'listUnresolved filters by organization and store since FQ1 (withoutScope() plus explicit tenant where); reopening in codemode waits for FV0 with its own test',
   get_employee_fiscal_profile:

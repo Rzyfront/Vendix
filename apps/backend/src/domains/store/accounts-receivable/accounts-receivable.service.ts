@@ -434,7 +434,11 @@ export class AccountsReceivableService {
   }
 
   // ─── WRITE OFF ─────────────────────────────────────────────
-  async writeOff(ar_id: number, user_id: number) {
+  /**
+   * `reason` (opcional, aditivo · FV4): el motivo queda en las notas de la
+   * cuenta y en el evento. La pantalla no lo envía y su nota no cambia.
+   */
+  async writeOff(ar_id: number, user_id: number, reason?: string) {
     const ar = await this.prisma.accounts_receivable.findFirst({
       where: { id: ar_id },
     });
@@ -458,7 +462,7 @@ export class AccountsReceivableService {
       data: {
         status: 'written_off',
         notes:
-          `${ar.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
+          `${ar.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]${reason?.trim() ? ` Motivo: ${reason.trim()}` : ''}`.trim(),
       },
     });
 
@@ -471,6 +475,7 @@ export class AccountsReceivableService {
       amount: Number(ar.balance),
       document_number: ar.document_number,
       user_id,
+      ...(reason?.trim() ? { reason: reason.trim() } : {}),
     });
 
     return updated;

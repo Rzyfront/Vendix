@@ -601,3 +601,37 @@ describe('fiscal-responsibility-coverage · FV5 (TV5) en el catálogo real', () 
     expect(tool?.requiredPermissions).toEqual(['store:exogenous:config:write']);
   });
 });
+
+describe('fiscal-responsibility-coverage · FV4 (TV4) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('las seis herramientas de cartera están en el catálogo con su contrato, sin cupo de crédito', () => {
+    // Consultas y exportación (N0): sin confirmación ni aviso (R8).
+    for (const name of [
+      'get_receivables_aging',
+      'get_customer_statement',
+      'export_receivables_report',
+    ]) {
+      const read = registry.get(name);
+      expect(read?.readOnly).toBe(true);
+      expect(read?.requiresConfirmation).toBeUndefined();
+      expect(read?.fiscalResponsibility).toBeUndefined();
+    }
+    // Perfil de cobro (N1): contable y reversible.
+    const profile = registry.get('update_customer_collection_profile');
+    expect(profile?.requiresConfirmation).toBe(true);
+    expect(profile?.fiscalResponsibility).toBe('standard');
+    expect(profile?.irreversible).toBeUndefined();
+    // Acuerdo de pago y castigo: de a uno, nunca en un lote.
+    for (const name of ['create_payment_agreement', 'write_off_receivable']) {
+      const write = registry.get(name);
+      expect(write?.requiresConfirmation).toBe(true);
+      expect(write?.fiscalResponsibility).toBe('standard');
+      expect(write?.irreversible).toBe(true);
+    }
+    // R14: ninguna herramienta de cupo de crédito en el catálogo.
+    expect(
+      registry.getAll().map((tool) => tool.name).filter((name) => /credit_limit|cupo/.test(name)),
+    ).toEqual([]);
+  });
+});
