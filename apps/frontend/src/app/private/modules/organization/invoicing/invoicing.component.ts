@@ -105,8 +105,11 @@ export class OrgInvoicingComponent {
     this.activeSection() === 'support-documents' ? 'support_document' : 'invoicing',
   );
 
-  /** R11: accepting/rejecting issued documents also needs the plan. */
-  readonly includesDianEvents = computed(() => this.activeSection() === 'received-documents');
+  /**
+   * F4-R5 / Q46: accepting/rejecting issued documents before the DIAN also
+   * needs the plan. Every invoicing section says so, except Documentos soporte.
+   */
+  readonly includesDianEvents = computed(() => this.activeSection() !== 'support-documents');
 
   /** Under STORE the page selector always picks a store; wait for it. */
   readonly showNotice = computed(

@@ -94,6 +94,8 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
     expect(notice.textContent).toContain(FISCAL_NOTICE_COPY.invoicing.title);
     expect(notice.textContent).toContain(FISCAL_NOTICE_COPY.invoicing.body);
     expect(notice.textContent).toContain(FISCAL_NOTICE_NEUTRAL_LINE);
+    // F4-R5 / Q46: accepting or rejecting before the DIAN also needs the plan.
+    expect(notice.textContent).toContain(FISCAL_NOTICE_DIAN_EVENTS_LINE);
     expect(notice.textContent).toContain('Ver planes y mejorar');
     const band = setup(host)!;
     expect(band.textContent).toContain('Aún no has configurado la facturación electrónica');
@@ -108,6 +110,7 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
       TestBed.resetTestingModule();
       const host = await render(invoicingRoutes, `/admin/invoicing/${tab}`);
       expect(plan(host)?.textContent).withContext(tab).toContain(FISCAL_NOTICE_COPY.invoicing.title);
+      expect(plan(host)?.textContent).withContext(tab).toContain(FISCAL_NOTICE_DIAN_EVENTS_LINE);
     }
   });
 
@@ -115,6 +118,7 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
     const host = await render(invoicingRoutes, '/admin/invoicing/support-documents');
     expect(plan(host)?.textContent).toContain(FISCAL_NOTICE_COPY.support_document.title);
     expect(plan(host)?.textContent).not.toContain(FISCAL_NOTICE_COPY.invoicing.title);
+    expect(plan(host)?.textContent).not.toContain(FISCAL_NOTICE_DIAN_EVENTS_LINE);
   });
 
   it('Buzón de facturas: sin aviso de emisión, solo lo que la DIAN pide (P-F4.3 A)', async () => {
@@ -127,6 +131,7 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
     const host = await render(payrollRoutes, '/admin/payroll/employees');
     expect(plan(host)?.textContent).toContain(FISCAL_NOTICE_COPY.payroll.title);
     expect(plan(host)?.textContent).toContain(FISCAL_NOTICE_NEUTRAL_LINE);
+    expect(plan(host)?.textContent).not.toContain(FISCAL_NOTICE_DIAN_EVENTS_LINE);
     expect(setup(host)?.textContent).toContain('Aún no has configurado la nómina');
   });
 

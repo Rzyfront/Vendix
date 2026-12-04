@@ -81,7 +81,13 @@ export interface ModuleFiscalNotice {
         <!-- F4-R13: plan notice on top, setup band under it. Neither can be
              dismissed and neither hides the module (R1, R2, R8). -->
         @if (noticeFamily(); as family) {
-          <app-fiscal-module-notice kind="plan" [family]="family" />
+          <!-- F4-R5 / Q46: Facturación also says that accepting or rejecting
+               before the DIAN needs the plan. -->
+          <app-fiscal-module-notice
+            kind="plan"
+            [family]="family"
+            [includesDianEvents]="family === 'invoicing'"
+          />
         }
         <app-fiscal-module-notice kind="setup" [area]="notice.area" />
       }
