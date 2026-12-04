@@ -30,7 +30,8 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
     cufe: 'abc123cufe',
     dian_status: 'accepted',
     transmission_status: 'accepted',
-    pdf_url: 'https://files.example/fe-101.pdf',
+    // The column stores the S3 key, not a URL (P1-1).
+    pdf_url: 'stores/7/invoices/11/invoice-FE-101.pdf',
     xml_document: '<Invoice/>',
     invoice_items: [
       { id: 1, description: 'Camisa', quantity: 2, unit_price: 500, total_amount: 1000 },
@@ -46,6 +47,7 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
       'getSummary',
       'getInvoices',
       'getInvoice',
+      'getInvoicePdfUrl',
     ]);
     service.getSummary.and.returnValue(
       of({
@@ -57,6 +59,9 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
       of({ success: true, data: [row], meta: { total: 1 } } as any),
     );
     service.getInvoice.and.returnValue(of({ success: true, data: detail } as any));
+    service.getInvoicePdfUrl.and.returnValue(
+      of({ success: true, data: { url: 'https://signed.example/fe-101.pdf?sig=1' } } as any),
+    );
     params = new BehaviorSubject(convertToParamMap(query));
     navigate = jasmine.createSpy('navigate').and.resolveTo(true);
     TestBed.configureTestingModule({
@@ -95,13 +100,30 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
         expect(html.querySelector('[data-testid="org-invoice-cufe"]')?.textContent).toContain(
           'abc123cufe',
         );
-        expect(
-          html.querySelector('[data-testid="org-invoice-pdf"]')?.getAttribute('href'),
-        ).toContain('fe-101.pdf');
+        expect(html.querySelector('[data-testid="org-invoice-pdf"]')?.textContent).toContain(
+          'Ver PDF',
+        );
         expect(html.querySelector('[data-testid="org-invoice-items"]')?.textContent).toContain(
           'Camisa',
         );
         expect(cmp.fiscalCells().some((c) => c.label === 'DIAN' && c.text === 'Aceptado')).toBeTrue();
+      });
+
+      it('P1-1: «Ver PDF» opens the signed URL and never puts the S3 key in the page', () => {
+        const fixture = configure(scope, query);
+        const cmp = fixture.componentInstance;
+        const popup = { opener: {} } as unknown as Window;
+        const open = spyOn(window, 'open').and.returnValue(popup);
+        cmp.selectInvoice(row as any);
+        fixture.detectChanges();
+
+        const html = fixture.nativeElement as HTMLElement;
+        expect(html.innerHTML).not.toContain('stores/7/invoices');
+        (html.querySelector('[data-testid="org-invoice-pdf"]') as HTMLButtonElement).click();
+
+        expect(service.getInvoicePdfUrl).toHaveBeenCalledWith(11, { store_id: 7 });
+        expect(open).toHaveBeenCalledWith('https://signed.example/fe-101.pdf?sig=1', '_blank');
+        expect(popup.opener).toBeNull();
       });
 
       it('F-08: the Facturado KPI reads the corrected summary total', () => {

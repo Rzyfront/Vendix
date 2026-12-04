@@ -156,6 +156,20 @@ export class OrgInvoicingService {
     );
   }
 
+  /**
+   * P1-1: `pdf_url` holds the S3 key, not a URL; this returns a short-lived
+   * signed URL (`GET organization/invoicing/invoices/:id/pdf`).
+   */
+  getInvoicePdfUrl(
+    id: number,
+    query?: Record<string, any>,
+  ): Observable<ApiResponse<{ url: string }>> {
+    return this.http.get<ApiResponse<{ url: string }>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/pdf`,
+      { params: this.toParams(query) },
+    );
+  }
+
   getResolutions(query?: Record<string, any>): Observable<ApiResponse<OrgResolutionRow[]>> {
     return this.http.get<ApiResponse<OrgResolutionRow[]>>(
       `${this.apiUrl}/organization/invoicing/resolutions`,

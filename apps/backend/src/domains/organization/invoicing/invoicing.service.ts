@@ -1,14 +1,20 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { invoice_status_enum, Prisma } from '@prisma/client';
 
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { FiscalScopeService, OrganizationFiscalScope } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { QueryOrgInvoiceDto } from './dto/query-org-invoice.dto';
+import { S3Service } from '../../../common/services/s3.service';
 
-/** Statuses of a document that was actually issued (F-08). */
-const ISSUED_INVOICE_STATUSES = ['validated', 'sent', 'accepted'];
+/**
+ * Statuses of a document that was actually issued to the DIAN (F-08).
+ * `validated` is excluded on purpose: it precedes transmission and can still
+ * be cancelled (`VALID_TRANSITIONS.validated = ['sent', 'cancelled']`), so a
+ * plan without emission would otherwise inflate «Facturado» (P2-5).
+ */
+const ISSUED_INVOICE_STATUSES: invoice_status_enum[] = ['sent', 'accepted'];
 /** Issued document types that add to «Facturado»; credit notes subtract. */
 const BILLED_POSITIVE_TYPES = ['sales_invoice', 'export_invoice', 'debit_note'];
 
@@ -38,6 +44,7 @@ export class OrgInvoicingService {
   constructor(
     private readonly orgPrisma: OrganizationPrismaService,
     private readonly fiscalScope: FiscalScopeService,
+    private readonly s3Service: S3Service,
   ) {}
 
   async findAll(query: QueryOrgInvoiceDto) {
@@ -93,13 +100,7 @@ export class OrgInvoicingService {
   async findOne(id: number, store_id?: number) {
     const scope = await this.resolveFiscalReadScope(store_id);
     const invoice = await this.orgPrisma.invoices.findFirst({
-      where: {
-        id,
-        ...(scope.store_id != null ? { store_id: scope.store_id } : {}),
-        ...(scope.store_id == null && scope.accounting_entity_id != null
-          ? { accounting_entity_id: scope.accounting_entity_id }
-          : {}),
-      },
+      where: this.buildInvoiceIdWhere(id, scope),
       include: {
         ...ORG_INVOICE_INCLUDE,
         invoice_items: true,
@@ -112,6 +113,41 @@ export class OrgInvoicingService {
     }
 
     return invoice;
+  }
+
+  /**
+   * P1-1: `invoices.pdf_url` stores the S3 key, not a URL. The organization
+   * gets a short-lived signed URL for an invoice inside its fiscal read scope.
+   * Read-only: it never generates a missing PDF (that stays in the store flow).
+   */
+  async getInvoicePdfUrl(id: number, store_id?: number): Promise<{ url: string }> {
+    const scope = await this.resolveFiscalReadScope(store_id);
+    const invoice = await this.orgPrisma.invoices.findFirst({
+      where: this.buildInvoiceIdWhere(id, scope),
+      select: { id: true, pdf_url: true },
+    });
+
+    if (!invoice) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
+    }
+    if (!invoice.pdf_url) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_PDF_001);
+    }
+
+    return { url: await this.s3Service.getPresignedUrl(invoice.pdf_url) };
+  }
+
+  private buildInvoiceIdWhere(
+    id: number,
+    scope: { store_id: number | null; accounting_entity_id: number | null },
+  ): Prisma.invoicesWhereInput {
+    return {
+      id,
+      ...(scope.store_id != null ? { store_id: scope.store_id } : {}),
+      ...(scope.store_id == null && scope.accounting_entity_id != null
+        ? { accounting_entity_id: scope.accounting_entity_id }
+        : {}),
+    };
   }
 
   async getSummary(query: QueryOrgInvoiceDto) {
@@ -128,12 +164,12 @@ export class OrgInvoicingService {
     });
 
     // F-08: «Facturado» (subtotal/tax/withholding/total) counts only issued
-    // documents (validated, sent, accepted) and nets credit notes out. Drafts,
-    // rejected, cancelled and voided documents, purchases and support
+    // documents (sent, accepted) and nets credit notes out. Drafts, validated
+    // (not transmitted yet), rejected, cancelled and voided documents, purchases and support
     // documents never inflate it. `invoice_count`, `by_status` and `by_store`
     // keep describing every document in scope.
     const issuedWhere: Prisma.invoicesWhereInput = {
-      AND: [where, { status: { in: ISSUED_INVOICE_STATUSES as any } }],
+      AND: [where, { status: { in: ISSUED_INVOICE_STATUSES } }],
     };
 
     const [totals, byStatus, byStore, issuedByType] = await Promise.all([

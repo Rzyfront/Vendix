@@ -921,6 +921,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_ACQUIRER_EMAIL_INVALID:
     'El correo del cliente no es válido (ej. cliente@dominio.com).',
   INVOICING_FIND_001: 'No se encontro la factura.',
+  INVOICING_PDF_001: 'Esta factura todavía no tiene PDF. Genéralo desde la tienda que la emitió.',
   INVOICING_FIND_002: 'No se encontro la resolucion de facturacion.',
   INVOICING_FIND_003: 'No se encontro la orden asociada.',
   INVOICING_FIND_004: 'No se encontro la orden de venta asociada.',

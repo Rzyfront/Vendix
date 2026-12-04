@@ -44,10 +44,16 @@ describe('OrgInvoicingService', () => {
       ...overrides.fiscalScope,
     };
 
+    const s3 = {
+      getPresignedUrl: jest.fn().mockResolvedValue('https://signed.example/invoice.pdf'),
+      ...overrides.s3,
+    };
+
     return {
-      service: new OrgInvoicingService(orgPrisma as any, fiscalScope as any),
+      service: new OrgInvoicingService(orgPrisma as any, fiscalScope as any, s3 as any),
       orgPrisma,
       fiscalScope,
+      s3,
     };
   };
 
@@ -213,7 +219,7 @@ describe('OrgInvoicingService', () => {
       expect(billedCall.where).toEqual({
         AND: [
           { accounting_entity_id: 42 },
-          { status: { in: ['validated', 'sent', 'accepted'] } },
+          { status: { in: ['sent', 'accepted'] } },
         ],
       });
     });
@@ -232,6 +238,18 @@ describe('OrgInvoicingService', () => {
         .map((call: any[]) => call[0])
         .find((arg: any) => arg.by[0] === 'invoice_type');
       expect(billedCall.where.AND[0]).toEqual({ store_id: 5 });
+    });
+
+    it('excludes validated documents: they have not been transmitted to the DIAN yet (P2-5)', async () => {
+      const { service, orgPrisma } = createService();
+      mockGroupBy(orgPrisma);
+
+      await runInContext(() => service.getSummary({} as any));
+
+      const billedCall = orgPrisma.invoices.groupBy.mock.calls
+        .map((call: any[]) => call[0])
+        .find((arg: any) => arg.by[0] === 'invoice_type');
+      expect(billedCall.where.AND[1].status.in).not.toContain('validated');
     });
 
     it('returns zero when nothing was issued', async () => {
@@ -296,6 +314,55 @@ describe('OrgInvoicingService', () => {
 
       expect(id).toBeNull();
       expect(client.accounting_entities.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getInvoicePdfUrl (P1-1)', () => {
+    it('signs the stored S3 key inside the fiscal read scope and never returns the key', async () => {
+      const { service, orgPrisma, s3 } = createService();
+      orgPrisma.invoices.findFirst.mockResolvedValue({
+        id: 3,
+        pdf_url: 'stores/5/invoices/3/invoice-FE1.pdf',
+      });
+
+      const result = await runInContext(() => service.getInvoicePdfUrl(3));
+
+      expect(result).toEqual({ url: 'https://signed.example/invoice.pdf' });
+      expect(s3.getPresignedUrl).toHaveBeenCalledWith('stores/5/invoices/3/invoice-FE1.pdf');
+      expect(orgPrisma.invoices.findFirst).toHaveBeenCalledWith({
+        where: { id: 3, accounting_entity_id: 42 },
+        select: { id: true, pdf_url: true },
+      });
+    });
+
+    it('STORE: scopes the lookup to the requested store', async () => {
+      const { service, orgPrisma } = createService({
+        fiscalScope: { requireFiscalScope: jest.fn().mockResolvedValue('STORE') },
+      });
+      orgPrisma.invoices.findFirst.mockResolvedValue({ id: 3, pdf_url: 'k.pdf' });
+
+      await runInContext(() => service.getInvoicePdfUrl(3, 5));
+
+      expect(orgPrisma.invoices.findFirst.mock.calls[0][0].where).toEqual({ id: 3, store_id: 5 });
+    });
+
+    it('answers INVOICING_FIND_001 for an invoice outside the scope', async () => {
+      const { service, s3 } = createService();
+
+      await expect(runInContext(() => service.getInvoicePdfUrl(99))).rejects.toMatchObject({
+        errorCode: 'INVOICING_FIND_001',
+      });
+      expect(s3.getPresignedUrl).not.toHaveBeenCalled();
+    });
+
+    it('answers INVOICING_PDF_001 when the invoice has no PDF yet (no generation from the organization)', async () => {
+      const { service, orgPrisma, s3 } = createService();
+      orgPrisma.invoices.findFirst.mockResolvedValue({ id: 3, pdf_url: null });
+
+      await expect(runInContext(() => service.getInvoicePdfUrl(3))).rejects.toMatchObject({
+        errorCode: 'INVOICING_PDF_001',
+      });
+      expect(s3.getPresignedUrl).not.toHaveBeenCalled();
     });
   });
 });

@@ -261,14 +261,18 @@ interface PageMeta {
 
             <div class="mt-4 flex flex-wrap items-center gap-3 text-sm">
               @if (full.pdf_url) {
-                <a
-                  class="min-h-11 inline-flex items-center font-medium text-primary underline"
-                  [href]="full.pdf_url"
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <button
+                  type="button"
+                  class="min-h-11 inline-flex items-center font-medium text-primary underline disabled:opacity-60"
+                  [disabled]="pdfLoading()"
+                  (click)="openPdf()"
                   data-testid="org-invoice-pdf"
-                  >Ver PDF</a
                 >
+                  {{ pdfLoading() ? 'Abriendo PDF…' : 'Ver PDF' }}
+                </button>
+                @if (pdfError(); as pdfMsg) {
+                  <span class="text-error" role="alert" data-testid="org-invoice-pdf-error">{{ pdfMsg }}</span>
+                }
               } @else {
                 <span class="text-text-secondary">PDF no disponible</span>
               }
@@ -331,6 +335,8 @@ export class OrgInvoiceListComponent {
   readonly detail = signal<OrgInvoiceDetail | null>(null);
   readonly detailLoading = signal(false);
   readonly detailError = signal<string | null>(null);
+  readonly pdfLoading = signal(false);
+  readonly pdfError = signal<string | null>(null);
   private detailRequestId = 0;
   private readonly searchBox = viewChild<InputsearchComponent>('searchBox');
 
@@ -594,6 +600,7 @@ export class OrgInvoiceListComponent {
   selectInvoice(invoice: OrgInvoiceRow): void {
     this.selectedInvoice.set(invoice);
     this.detail.set(null);
+    this.pdfError.set(null);
     this.detailError.set(null);
     this.detailLoading.set(true);
     const requestId = ++this.detailRequestId;
@@ -613,6 +620,43 @@ export class OrgInvoiceListComponent {
             this.errors.humanize(err, 'No se pudo cargar el detalle fiscal del documento.'),
           );
           this.detailLoading.set(false);
+        },
+      });
+  }
+
+  /**
+   * P1-1: `pdf_url` is the S3 key, not a URL. Ask the backend for a signed URL
+   * and open it; the key never goes into the page.
+   */
+  openPdf(): void {
+    const invoice = this.detail();
+    if (!invoice || this.pdfLoading()) return;
+    this.pdfLoading.set(true);
+    this.pdfError.set(null);
+    const storeId = invoice.store?.id ?? this.selectedStoreId();
+    this.service
+      .getInvoicePdfUrl(invoice.id, storeId ? { store_id: storeId } : undefined)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.pdfLoading.set(false);
+          const url = res.data?.url;
+          if (!url) {
+            this.pdfError.set('No se pudo abrir el PDF de la factura.');
+            return;
+          }
+          const popup = window.open(url, '_blank');
+          if (popup) {
+            popup.opener = null;
+          } else {
+            this.pdfError.set(
+              'El navegador bloqueó la ventana del PDF. Permite las ventanas emergentes para este sitio.',
+            );
+          }
+        },
+        error: (err) => {
+          this.pdfLoading.set(false);
+          this.pdfError.set(this.errors.humanize(err, 'No se pudo abrir el PDF de la factura.'));
         },
       });
   }
