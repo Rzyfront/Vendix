@@ -29,6 +29,7 @@ const PERMISSIONS = [
   'store:accounts_receivable:read',
   'store:accounts_receivable:agreement',
   'store:accounts_receivable:write_off',
+  'store:customers:read',
   'store:customers:update',
 ];
 const ctx = (permissions = PERMISSIONS) => ({
@@ -586,7 +587,12 @@ describe('update_customer_collection_profile · datos de cobro', () => {
           phone: '3001112233', // igual al actual: no viaja
         },
       );
+      // Solo cambia el correo; nombre y apellido viajan con su valor actual
+      // porque el servicio guarda `dto.first_name ?? ''` (un PATCH parcial
+      // dejaría al cliente sin nombre).
       expect(deps.customersService.update).toHaveBeenCalledWith(7, ANA.id, {
+        first_name: 'Ana',
+        last_name: 'Ruiz',
         email: 'cobros@ana.co',
       });
       expect(answer).toMatchObject({ applied: true, customer: 'Ana Ruiz' });
@@ -600,6 +606,25 @@ describe('update_customer_collection_profile · datos de cobro', () => {
         fiscal_responsibility: 'standard',
         irreversible: false,
       });
+    }));
+
+  it('vaciar el correo avisa que el cliente deja de recibir recordatorios por correo', () =>
+    scope(async () => {
+      const { registry } = build();
+      const { preview } = await proposal(
+        registry,
+        'update_customer_collection_profile',
+        { customer_id: ANA.id, email: '' },
+      );
+      expect(preview.changes).toEqual([
+        {
+          field: 'email',
+          label: 'Correo de cobro',
+          from: 'ana@old.co',
+          to: '(vacío)',
+        },
+      ]);
+      expect(preview.message).toMatch(/no recibe recordatorios por correo/);
     }));
 
   it('un correo inválido no emite token ni escribe', () =>

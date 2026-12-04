@@ -66,6 +66,7 @@ export interface ReceivablesVexToolDeps {
 const PERM_AR_READ = 'store:accounts_receivable:read';
 const PERM_AR_AGREEMENT = 'store:accounts_receivable:agreement';
 const PERM_AR_WRITE_OFF = 'store:accounts_receivable:write_off';
+const PERM_CUSTOMERS_READ = 'store:customers:read';
 const PERM_CUSTOMERS_UPDATE = 'store:customers:update';
 
 const DOMAIN = 'receivables-payables';
@@ -507,6 +508,12 @@ export function createReceivablesVexTools(
         name: string;
         current: { email: string | null; phone: string | null };
         patch: CollectionPatch;
+        /**
+         * Nombre y apellido actuales: `CustomersService.update` guarda
+         * `dto.first_name ?? ''`, así que un PATCH parcial los borraría. Se
+         * reenvían igual que en la edición masiva de clientes.
+         */
+        keep: { first_name: string; last_name: string };
       };
 
   const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -587,7 +594,17 @@ export function createReceivablesVexTools(
         message: `${name} ya tiene esos datos de cobro: no hay nada que cambiar.`,
       };
     }
-    return { ok: true, customer_id: id, name, current, patch: changed };
+    return {
+      ok: true,
+      customer_id: id,
+      name,
+      current,
+      patch: changed,
+      keep: {
+        first_name: customer.first_name ?? '',
+        last_name: customer.last_name ?? '',
+      },
+    };
   }
 
   const PROFILE_LABELS: Record<string, string> = {
@@ -679,7 +696,7 @@ export function createReceivablesVexTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Estado de cuenta de un cliente en la cartera de la tienda: datos de cobro (correo y teléfono), cada cuenta por cobrar (documento, emisión, vencimiento, estado, valor, abonado, saldo, días vencidos y rango de edad), sus abonos y sus acuerdos de pago con las cuotas, y los totales con la cartera abierta por edades. Pasa customer_id (de list_receivables o get_receivables_aging) o el nombre del cliente. No incluye cupo de crédito. Es una consulta: no pide confirmación.',
+        'Estado de cuenta de un cliente en la cartera de la tienda: datos de cobro (correo y teléfono), cada cuenta por cobrar (documento, emisión, vencimiento, estado, valor, abonado, saldo, días vencidos y rango de edad), sus abonos y sus acuerdos de pago activos (número, estado, cuotas y total), y los totales con la cartera abierta por edades. Pasa customer_id (de list_receivables o get_receivables_aging) o el nombre del cliente. No incluye cupo de crédito. Es una consulta: no pide confirmación.',
       parameters: {
         type: 'object',
         properties: {
@@ -818,7 +835,7 @@ export function createReceivablesVexTools(
       requiredPermissions: [PERM_AR_READ],
       handler: guard(async (args, context) => {
         let customer_id: number | undefined;
-        if (args.customer_id !== undefined || cleanString(args.customer_name)) {
+        if (args.customer_id != null || cleanString(args.customer_name)) {
           const resolved = await resolveCustomer(args);
           if (!resolved.ok) return resolved.result;
           customer_id = resolved.customer_id;
@@ -999,7 +1016,8 @@ export function createReceivablesVexTools(
         },
         required: ['customer_id'],
       },
-      requiredPermissions: [PERM_CUSTOMERS_UPDATE],
+      // Como la pantalla: leer al cliente (GET) y editarlo (PATCH).
+      requiredPermissions: [PERM_CUSTOMERS_READ, PERM_CUSTOMERS_UPDATE],
       requiresConfirmation: true,
       fiscalResponsibility: 'standard',
       preview: async (args, context): Promise<ToolPreview> => {
@@ -1016,7 +1034,10 @@ export function createReceivablesVexTools(
             from: (plan.current as Record<string, unknown>)[field] ?? '(vacío)',
             to: to ?? '(vacío)',
           })),
-          message: 'Los próximos recordatorios de cobro usarán estos datos.',
+          message:
+            plan.patch.email === null
+              ? 'Los próximos recordatorios de cobro usarán estos datos. Sin correo, el cliente no recibe recordatorios por correo ni puede entrar con él a la tienda en línea.'
+              : 'Los próximos recordatorios de cobro usarán estos datos.',
           domain: DOMAIN,
         };
       },
@@ -1026,7 +1047,7 @@ export function createReceivablesVexTools(
         await deps.customersService.update(
           context.store_id!,
           plan.customer_id,
-          plan.patch as any,
+          { ...plan.keep, ...plan.patch } as any,
         );
         return {
           applied: true,
