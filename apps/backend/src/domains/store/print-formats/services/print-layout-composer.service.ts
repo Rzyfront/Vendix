@@ -2157,8 +2157,11 @@ export class PrintLayoutComposerService {
     const doc = data.document || ({} as any);
     const notes = doc.notes;
     const terms = doc.terms_and_conditions;
+    // Nota informal de la mesa (QUI-898): solo en la comanda de cocina.
+    const tableNote =
+      mode !== 'tokenized' && doc.is_kitchen_ticket === true ? doc.table_note : undefined;
 
-    if (mode !== 'tokenized' && !notes && !terms) return '';
+    if (mode !== 'tokenized' && !notes && !terms && !tableNote) return '';
 
     const blocks: string[] = [];
     const notesLabel =
@@ -2172,6 +2175,12 @@ export class PrintLayoutComposerService {
         : this.compiler.escapeHtml(notes);
       blocks.push(
         `<div class="notes-block" data-element-id="f_notes" data-token="document.notes"><div class="notes-label">${notesLabel}</div><div class="notes-body">${val}</div></div>`,
+      );
+    }
+
+    if (tableNote) {
+      blocks.push(
+        `<div class="notes-block" data-element-id="f_table_note" data-token="document.table_note"><div class="notes-label">Nota de la mesa</div><div class="notes-body">${this.compiler.escapeHtml(tableNote)}</div></div>`,
       );
     }
 

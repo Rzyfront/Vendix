@@ -259,7 +259,7 @@
 
           <!-- QUI-898 — notas informales de la mesa -->
           @if (!isClosed() || session()?.informal_notes) {
-            <app-card title="Notas de la mesa" subtitle="No se cobran ni van a cocina" [responsivePadding]="true" class="informal-notes-card">
+            <app-card title="Notas de la mesa" subtitle="No se cobran; cocina las ve con el pedido" [responsivePadding]="true" class="informal-notes-card">
               @if (isClosed()) {
                 <p class="informal-notes__readonly">{{ session()?.informal_notes }}</p>
               } @else {

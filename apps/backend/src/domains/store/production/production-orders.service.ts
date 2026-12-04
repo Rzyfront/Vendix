@@ -72,6 +72,10 @@ import {
   resolveLocalDateOnlyRange,
 } from '../../../common/utils/store-timezone.util';
 import {
+  LATEST_TABLE_SESSION_NOTE_SELECT,
+  tableNoteFrom,
+} from '../kitchen-fire/kitchen-table-note.util';
+import {
   CreateProductionOrderDto,
   UpdateProductionOrderDto,
   CompleteProductionOrderDto,
@@ -1638,6 +1642,8 @@ export class ProductionOrdersService {
             notes: true,
             users: { select: { first_name: true, last_name: true } },
             fulfillment_schedule: { select: { scheduled_start: true } },
+            // Nota informal de la mesa (QUI-898): llega a Producción y Planta.
+            table_sessions: LATEST_TABLE_SESSION_NOTE_SELECT,
           },
         })
       : null;
@@ -1760,6 +1766,7 @@ export class ProductionOrdersService {
               null,
             due_at: sale.fulfillment_schedule?.scheduled_start ?? order.due_date ?? null,
             notes: sale.notes?.trim() || null,
+            table_note: tableNoteFrom(sale.table_sessions),
           }
         : null,
       order_lines: lines.map((line) => ({
@@ -2047,6 +2054,8 @@ export class ProductionOrdersService {
           customer_alias: true,
           notes: true,
           users: { select: { first_name: true, last_name: true } },
+          // Nota informal de la mesa (QUI-898) para la tarjeta del día.
+          table_sessions: LATEST_TABLE_SESSION_NOTE_SELECT,
         },
       },
     } satisfies Prisma.production_ordersSelect;
@@ -2155,6 +2164,7 @@ export class ProductionOrdersService {
         customer_name,
         // Nota de la orden de venta: la tarjeta del día la muestra siempre.
         order_notes: first.sale_order?.notes?.trim() || null,
+        table_note: tableNoteFrom(first.sale_order?.table_sessions),
         due_at: anchor.toISOString(),
         status,
         carried_over: list.some((r) => dayOf(r) < date),

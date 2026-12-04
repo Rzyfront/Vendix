@@ -28,6 +28,7 @@ import {
   StatsComponent,
   StickyHeaderActionButton,
   StickyHeaderComponent,
+  TableNotePillComponent,
   ToastService,
 } from '../../../../../../../shared/components';
 import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
@@ -91,6 +92,7 @@ const NO_TIME_KEY = 'no-time';
     ProductionOrderDetailModalComponent,
     ProductionDaySuppliesComponent,
     ProductionSessionBarComponent,
+    TableNotePillComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -273,6 +275,8 @@ const NO_TIME_KEY = 'no-time';
                             </div>
                           </div>
                           <div class="flex flex-wrap items-center gap-1.5">
+                            <!-- QUI-898 — nota informal de la mesa: píldora + tooltip. -->
+                            <app-table-note-pill [note]="card.table_note" />
                             @if (card.carried_over) {
                               <app-badge variant="warning" size="xs">
                                 Viene de un día anterior

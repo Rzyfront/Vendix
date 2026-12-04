@@ -198,6 +198,9 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
         table_number: tableName,
         waiter_name: waiterName,
         notes: order?.notes?.trim() || undefined,
+        // Nota informal de la mesa (QUI-898): llega a cocina como las demás
+        // notas, desde la última sesión de la orden (ya cargada arriba).
+        table_note: session?.informal_notes?.trim() || undefined,
         is_kitchen_ticket: true,
         order_number: order?.order_number ? String(order.order_number) : '',
         daily_number: ticket.daily_number || 0,

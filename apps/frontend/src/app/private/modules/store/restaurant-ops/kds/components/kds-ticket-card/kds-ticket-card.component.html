@@ -24,6 +24,8 @@
           <app-icon name="square" [size]="12" /> {{ tableLabel() }}
         </span>
       }
+      <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
+      <app-table-note-pill [note]="ticket().order?.table_note" />
       @if (customerName()) {
         <span class="kds-card__client" [attr.title]="customerName()"><app-icon name="user" [size]="12" />{{ customerName() }}</span>
       }
