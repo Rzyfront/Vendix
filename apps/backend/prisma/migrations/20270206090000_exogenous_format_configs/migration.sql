@@ -7,7 +7,7 @@
 --                  exogenous_config_audit (new)
 -- Expected row changes: inserts the Vendix system templates for fiscal year 2026:
 --                  10 rows in exogenous_format_templates (1001, 1003, 1005, 1006, 1007,
---                  1008, 1009, 1010, 1012, 2276) and 38 rows in exogenous_concept_templates.
+--                  1008, 1009, 1010, 1012, 2276) and 40 rows in exogenous_concept_templates.
 --                  No existing row is read, updated or deleted.
 -- Destructive operations: none
 -- FK/cascade risk: none (every new FK is ON DELETE RESTRICT; no inbound FK to existing tables)
@@ -165,7 +165,11 @@ END $$;
 --        laborales tanto en el catálogo de Vendix como en el Decreto 2650
 --        (allí en otro orden), por eso 5011 toma las tres.
 --   5002/5004/5005 toman honorarios, servicios y arrendamientos de 51 y 52.
---   5016 toma el resto de 51 y 52, sin depreciaciones (5160/5260),
+--   5015 «Impuestos solicitados como deducción» toma 5115 y 5215
+--        «Impuestos» completos (industria y comercio, predial, timbres, ICA,
+--        otros); se reportan con el NIT de la entidad que los recauda.
+--   5016 toma el resto de 51 y 52, sin impuestos (5115/5215, van a 5015),
+--        sin depreciaciones (5160/5260),
 --        amortizaciones (5165/5265) ni provisiones (5199/5299), que no son
 --        pagos o abonos a un tercero, y sin 529505, que en el catálogo de
 --        Vendix es «Faltantes de Inventario» (costing.service.ts) y no un
@@ -193,6 +197,15 @@ END $$;
 --   5007 excluye 1499 (provisiones) y 1450 (anticipos a empleados, que la
 --        nómina descuenta) y 5008 excluye 1592 (depreciación acumulada): su
 --        débito es un ajuste, un anticipo o una baja, no una compra.
+--   5007 toma los débitos de 1435, pero el motor también debita 143505 en
+--        ajustes de inventario, producción terminada, traslados entre bodegas
+--        y entre empresas y devoluciones de despacho (1410 y 1430 solo se
+--        mueven por producción). El generador debe tomar para 5007 solo la
+--        recepción de compras y excluir por fuente (source_type) esos otros
+--        asientos, igual que con la liquidación del IVA en 1005/1006.
+--   ret_iva queda sin regla en todos los conceptos: 236705 «IVA Retenido
+--        por Pagar» (donde se asienta la ReteIVA practicada) no distingue
+--        el concepto del pago; lo asigna el contador en su copia.
 -- Demás formatos, por nombre de la cuenta en el PUC de Vendix:
 --   1003 1309 «Retención en la fuente por IVA» → 135515 «IVA Retenido».
 --        1302..1308 quedan sin regla: el motor asienta toda la retefuente
@@ -211,6 +224,13 @@ END $$;
 --        4002 «Otros ingresos brutos».
 --   1008 1317 «Otras cuentas por cobrar» toma 1310, 1330, 1345, 1360, 1365 y
 --        1380; 1355 (anticipos de impuestos) no se reporta.
+--   1009 2202 «Pasivos con compañías vinculadas, accionistas y socios» toma
+--        2310 A Casa Matriz, 2315 A Compañías Vinculadas, 2355 Deudas con
+--        Accionistas o Socios y 2360 Dividendos o Participaciones por Pagar;
+--        2206 «Demás pasivos» toma el resto de 23 sin ellas.
+--        2805 «Anticipos y Avances Recibidos» queda sin concepto, pendiente
+--        del contador: no se confirmó contra el anexo de la Resolución 000162
+--        en qué concepto del 1009 se reportan los anticipos de clientes.
 --   1010 toma 3105 y 3115 «Aportes Sociales» (sociedades limitadas).
 --   1012 1115 toma 1205 Acciones y 1210 Cuotas o Partes de Interés Social;
 --        1120 «Bonos» queda sin regla: Vendix no tiene cuenta de bonos.
@@ -295,7 +315,14 @@ ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5016', 'Demás costos y deducciones', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "51", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "52", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5105", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5110", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5120", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5160", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5165", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5199", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5205", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5210", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5220", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5235", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5260", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5265", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5299", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "529505", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 10
+SELECT t."id", '5015', 'Impuestos solicitados como deducción', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5115", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5215", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 10
+FROM "exogenous_format_templates" t
+WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
+ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
+
+INSERT INTO "exogenous_concept_templates"
+  ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
+SELECT t."id", '5016', 'Demás costos y deducciones', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "51", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "52", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5105", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5110", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5115", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5120", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5160", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5165", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5199", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5205", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5210", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5215", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5220", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5235", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5260", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5265", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5299", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "529505", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 11
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
@@ -451,28 +478,35 @@ ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '2203', 'Obligaciones financieras', 'ACCOUNTING', NULL, '[{"column_code": "saldo", "account_pattern": "21", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 1
+SELECT t."id", '2202', 'Pasivos con compañías vinculadas, accionistas y socios', 'ACCOUNTING', NULL, '[{"column_code": "saldo", "account_pattern": "2310", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}, {"column_code": "saldo", "account_pattern": "2315", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}, {"column_code": "saldo", "account_pattern": "2355", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}, {"column_code": "saldo", "account_pattern": "2360", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 1
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1009' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '2204', 'Pasivos por impuestos, gravámenes y tasas', 'ACCOUNTING', NULL, '[{"column_code": "saldo", "account_pattern": "24", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 2
+SELECT t."id", '2203', 'Obligaciones financieras', 'ACCOUNTING', NULL, '[{"column_code": "saldo", "account_pattern": "21", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 2
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1009' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '2205', 'Pasivos laborales', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "saldo", "account_pattern": "25", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 3
+SELECT t."id", '2204', 'Pasivos por impuestos, gravámenes y tasas', 'ACCOUNTING', NULL, '[{"column_code": "saldo", "account_pattern": "24", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 3
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1009' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '2206', 'Demás pasivos', 'ACCOUNTING', NULL, '[{"column_code": "saldo", "account_pattern": "23", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 4
+SELECT t."id", '2205', 'Pasivos laborales', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "saldo", "account_pattern": "25", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 4
+FROM "exogenous_format_templates" t
+WHERE t."fiscal_year" = 2026 AND t."format_code" = '1009' AND t."version" = 1
+ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
+
+INSERT INTO "exogenous_concept_templates"
+  ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
+SELECT t."id", '2206', 'Demás pasivos', 'ACCOUNTING', NULL, '[{"column_code": "saldo", "account_pattern": "23", "match_type": "PREFIX", "exclude": false, "movement": "BALANCE_AT_CUTOFF"}, {"column_code": "saldo", "account_pattern": "2310", "match_type": "PREFIX", "exclude": true, "movement": "BALANCE_AT_CUTOFF"}, {"column_code": "saldo", "account_pattern": "2315", "match_type": "PREFIX", "exclude": true, "movement": "BALANCE_AT_CUTOFF"}, {"column_code": "saldo", "account_pattern": "2355", "match_type": "PREFIX", "exclude": true, "movement": "BALANCE_AT_CUTOFF"}, {"column_code": "saldo", "account_pattern": "2360", "match_type": "PREFIX", "exclude": true, "movement": "BALANCE_AT_CUTOFF"}]'::jsonb, 5
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1009' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;

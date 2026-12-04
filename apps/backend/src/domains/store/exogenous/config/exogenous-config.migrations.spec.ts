@@ -8,8 +8,8 @@ import { getColombiaPucAccounts } from '../../../../common/services/data/colombi
  * registra en el PR; aquí se fija lo que no puede cambiar sin que se note.
  */
 const MIGRATIONS = join(__dirname, '../../../../../prisma/migrations');
-const M7 = readFileSync(join(MIGRATIONS, '20270205090000_exogenous_format_configs/migration.sql'), 'utf8');
-const M8 = readFileSync(join(MIGRATIONS, '20270205090100_exogenous_report_generations/migration.sql'), 'utf8');
+const M7 = readFileSync(join(MIGRATIONS, '20270206090000_exogenous_format_configs/migration.sql'), 'utf8');
+const M8 = readFileSync(join(MIGRATIONS, '20270206090100_exogenous_report_generations/migration.sql'), 'utf8');
 
 const FIRST_DELIVERY = ['1001', '1003', '1005', '1006', '1007', '1008', '1009', '1010', '1012', '2276'];
 
@@ -74,6 +74,7 @@ describe('M7 — plantilla 1001: cada cuenta en un solo concepto (P1 · TF1.1)',
     ['512010', '5005'], ['522005', '5005'],
     ['530520', '5006'], ['143505', '5007'], ['152805', '5008'],
     ['513005', '5016'], ['519595', '5016'], ['524505', '5016'], ['529595', '5016'],
+    ['511505', '5015'], ['511515', '5015'], ['511570', '5015'], ['511595', '5015'], ['521505', '5015'],
   ])('la cuenta %s va solo al concepto %s', (account, code) => {
     expect(conceptsOf(account)).toEqual([code]);
   });
@@ -151,8 +152,8 @@ describe('M7 — todos los formatos usan las cuentas con el nombre del PUC de Ve
     return leaves.filter((a) => rules.some((r) => !r.exclude && hit(r, a)) && !rules.some((r) => r.exclude && hit(r, a)));
   };
 
-  it('lee los 38 conceptos de los 10 formatos', () => {
-    expect(concepts).toHaveLength(38);
+  it('lee los 40 conceptos de los 10 formatos', () => {
+    expect(concepts).toHaveLength(40);
     expect(new Set(concepts.map((c) => c.format)).size).toBe(10);
   });
 
@@ -208,6 +209,37 @@ describe('M7 — todos los formatos usan las cuentas con el nombre del PUC de Ve
     expect(takes('5007', 'pago_deducible', 'DEBIT')).not.toContain('145005');
   });
 
+  it('1001: 5015 toma los impuestos de 5115 y 5215, que ya no caen en 5016', () => {
+    expect([puc.get('5115'), puc.get('5215')]).toEqual(['Impuestos', 'Impuestos']);
+    expect(takes('5015', 'pago_deducible', 'DEBIT')).toEqual(
+      leaves.filter((a) => a.startsWith('5115') || a.startsWith('5215')),
+    );
+    expect(takes('5016', 'pago_deducible', 'DEBIT').filter((a) => /^5[12]15/.test(a))).toEqual([]);
+  });
+
+  it('1009: 2202 toma casa matriz, vinculadas, socios y dividendos; 2206 ya no', () => {
+    expect([puc.get('2310'), puc.get('2315'), puc.get('2355'), puc.get('2360')]).toEqual([
+      'A Casa Matriz',
+      'A Compañías Vinculadas',
+      'Deudas con Accionistas o Socios',
+      'Dividendos o Participaciones por Pagar',
+    ]);
+    const related = ['231005', '231505', '235505', '235510', '236005'];
+    expect(takes('2202', 'saldo', 'BALANCE_AT_CUTOFF')).toEqual(related);
+    for (const a of related) expect(takes('2206', 'saldo', 'BALANCE_AT_CUTOFF')).not.toContain(a);
+  });
+
+  it('1009: 2805 «Anticipos y Avances Recibidos» queda fuera, pendiente del contador', () => {
+    expect(puc.get('2805')).toBe('Anticipos y Avances Recibidos');
+    const used = concepts.filter((c) => c.format === '1009').flatMap((c) => c.rules.map((r) => r.account_pattern));
+    expect(used.some((p) => '280505'.startsWith(p))).toBe(false);
+    expect(M7).toContain('2805 «Anticipos y Avances Recibidos» queda sin concepto');
+  });
+
+  it('M7 deja escrito que 5007 excluye por fuente los débitos de 1435 que no son compras', () => {
+    expect(M7).toMatch(/5007[\s\S]{0,200}source_type/);
+  });
+
   it('2276 incluye el personal de ventas (5205) en salarios y prestaciones', () => {
     expect(takes('2276', 'salarios', 'DEBIT')).toEqual(['510506', '510512', '510515', '520506', '520515']);
     expect(takes('2276', 'prestaciones', 'DEBIT')).toEqual([
@@ -231,7 +263,7 @@ describe('M8 — cada generación es un registro nuevo (R3 · DT-50)', () => {
 
 describe('M9 — la llave vieja solo cubre lo generado con el motor anterior (P2-1 · DT-50)', () => {
   const M9 = readFileSync(
-    join(MIGRATIONS, '20270205090200_exogenous_reports_legacy_unique_partial/migration.sql'),
+    join(MIGRATIONS, '20270206090200_exogenous_reports_legacy_unique_partial/migration.sql'),
     'utf8',
   );
 
