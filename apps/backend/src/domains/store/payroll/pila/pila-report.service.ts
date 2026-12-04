@@ -46,6 +46,9 @@ const IBC_CEILING_SMMLV = 25;
 const EXONERATION_THRESHOLD_SMMLV = 10;
 /** Días base de un mes de cotización PILA. */
 const PILA_DAYS_PER_MONTH = 30;
+
+/** Share of the 1 % FSP base that goes to the solidarity subaccount (50 %). */
+const FSP_SOLIDARITY_SHARE = 0.5;
 /**
  * Tipos de documento válidos para el cotizante en el archivo tipo 2
  * (Res. 2388/2016, campo 3 registro tipo 2).
@@ -117,7 +120,13 @@ export class PilaReportService {
     const run_ids = runs.map((run: { id: number }) => run.id);
 
     if (run_ids.length === 0) {
-      return { year, month, employees: [], totals: this.emptyTotals() };
+      return {
+        year,
+        month,
+        employees: [],
+        totals: this.emptyTotals(),
+        warnings: [],
+      };
     }
 
     // SMMLV vigente del período: base para topes de IBC y umbral de exoneración.
@@ -305,7 +314,13 @@ export class PilaReportService {
       a.full_name.localeCompare(b.full_name),
     );
 
-    return { year, month, employees, totals: this.buildTotals(employees) };
+    return {
+      year,
+      month,
+      employees,
+      totals: this.buildTotals(employees),
+      warnings: this.collectMissingDataWarnings(employees),
+    };
   }
 
   /**
@@ -628,25 +643,39 @@ export class PilaReportService {
   }
 
   /**
-   * FSP del item: subcuentas de solidaridad y subsistencia que guarda el
-   * motor. Items sin desglose pero con `fsp` se reportan en solidaridad.
+   * FSP del item repartido en las subcuentas del archivo PILA (campos 51/52).
+   *
+   * FQ3 r1 · P2-4: el 1 % que pagan los afiliados desde 4 SMMLV se reparte
+   * 50 % solidaridad y 50 % subsistencia (Ley 100/1993 art. 27, modificado por
+   * la Ley 797/2003 art. 8; Decreto 3771/2007). El adicional desde 16 SMMLV
+   * (0,2 %–1 %) va solo a subsistencia. El motor guarda la «base» del 1 % en
+   * `solidarity_fund_amount` y el adicional en `subsistence_fund_amount`; aquí
+   * la mitad de esa base pasa a subsistencia. Items viejos con solo `fsp`
+   * (sin desglose) se reparten por mitades. El total por cotizante no cambia.
+   * Por confirmar con el contador.
    */
   private splitFsp(deductions: Record<string, unknown>): {
     solidarity: number;
     subsistence: number;
   } {
-    const solidarity = this.num(deductions.solidarity_fund_amount);
-    const subsistence = this.num(deductions.subsistence_fund_amount);
-    if (solidarity === 0 && subsistence === 0) {
-      return { solidarity: this.num(deductions.fsp), subsistence: 0 };
-    }
-    return { solidarity, subsistence };
+    const base = this.num(deductions.solidarity_fund_amount);
+    const additional = this.num(deductions.subsistence_fund_amount);
+    const total =
+      base === 0 && additional === 0 ? this.num(deductions.fsp) : base + additional;
+    const one_percent = base === 0 && additional === 0 ? total : base;
+    const solidarity = this.round(one_percent * FSP_SOLIDARITY_SHARE);
+    return { solidarity, subsistence: this.round(total - solidarity) };
   }
 
-  /** Código de administradora PILA (≤ 6 alfanuméricos) o '' si el dato es un nombre. */
+  /**
+   * Código de administradora PILA o '' si el dato no lo es. Los códigos
+   * llevan al menos un dígito y caben en 6 posiciones: «EPS010», «230301»,
+   * «25-14» (Colpensiones), «CCF22». Un nombre («SURA», «Nueva EPS») no es un
+   * código y el operador rechaza la planilla (FQ3 r1 · P2-3).
+   */
   private adminCode(value: string | null | undefined): string {
     const code = (value || '').trim().toUpperCase();
-    return /^[A-Z0-9]{1,6}$/.test(code) ? code : '';
+    return /^(?=.*\d)[A-Z0-9-]{1,6}$/.test(code) ? code : '';
   }
 
   /**
@@ -1056,15 +1085,21 @@ export class PilaReportService {
   ): string[] {
     const warnings: string[] = [];
     for (const emp of employees) {
-      const missing: string[] = [];
-      if (!emp.pension_admin_code) missing.push('fondo de pensiones');
-      if (!emp.health_admin_code) missing.push('EPS');
-      if (!emp.ccf_code) missing.push('caja de compensación');
-      if (!emp.work_department_code || !emp.work_municipality_code) {
-        missing.push('ubicación laboral');
+      const codes: string[] = [];
+      if (!emp.pension_admin_code) codes.push('fondo de pensiones (p. ej. «230301»)');
+      if (!emp.health_admin_code) codes.push('EPS (p. ej. «EPS010»)');
+      if (!emp.ccf_code) codes.push('caja de compensación (p. ej. «CCF22»)');
+      const parts: string[] = [];
+      if (codes.length > 0) {
+        parts.push(
+          `falta el código PILA de ${codes.join(', ')}: en la ficha del empleado va el código de la administradora, no su nombre`,
+        );
       }
-      if (missing.length > 0) {
-        warnings.push(`${emp.full_name}: falta ${missing.join(', ')}`);
+      if (!emp.work_department_code || !emp.work_municipality_code) {
+        parts.push('falta la ubicación laboral (departamento y municipio)');
+      }
+      if (parts.length > 0) {
+        warnings.push(`${emp.full_name}: ${parts.join('; ')}`);
       }
     }
     return warnings;

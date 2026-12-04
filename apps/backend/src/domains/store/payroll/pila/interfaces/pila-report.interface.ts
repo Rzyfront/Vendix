@@ -133,6 +133,11 @@ export interface PilaPeriodReport {
   month: number;
   employees: PilaEmployeeContribution[];
   totals: PilaPeriodTotals;
+  /**
+   * FQ3 r1 · P2-3: mandatory type-2 data the file would carry empty or
+   * invalid (administrator codes, work location). Shown before downloading.
+   */
+  warnings?: string[];
 }
 
 export interface PilaCsvExport {

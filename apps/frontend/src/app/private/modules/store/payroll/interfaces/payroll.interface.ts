@@ -722,6 +722,8 @@ export interface PilaReport {
   month: number;
   employees: PilaEmployeeRow[];
   totals: PilaTotals;
+  /** Mandatory data the flat file would carry empty or invalid (FQ3 r1 · P2-3). */
+  warnings?: string[];
 }
 
 // ── PILA Submissions (tracking de generación/exportación) ──────────────
