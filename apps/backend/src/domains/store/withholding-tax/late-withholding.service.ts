@@ -337,10 +337,11 @@ export class LateWithholdingService {
     if (!allowed) {
       throw new VendixHttpException(ErrorCodes.WHT_LATE_ALREADY_RESOLVED);
     }
-    if (
-      late.status === 'pending' &&
-      (await this.purchaseBalance(late.purchase_order_id)) > 0.005
-    ) {
+    // Siempre se lee el saldo: además de la guarda de saldo, confirma que la
+    // compra es visible para esta tienda (si no, WHT_LATE_NOT_FOUND), también
+    // para las diferidas.
+    const balance = await this.purchaseBalance(late.purchase_order_id);
+    if (late.status === 'pending' && balance > 0.005) {
       throw new VendixHttpException(ErrorCodes.WHT_LATE_PURCHASE_HAS_BALANCE);
     }
     if (action === 'not_applicable' && !trimmed) {
