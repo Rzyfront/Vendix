@@ -112,6 +112,9 @@ describe('/api/v1/received-invoices (recepción de facturas de proveedores)', ()
       const first = await create(noCufe);
       const second = await create(noCufe);
       expect(second.out).toMatchObject({ id: first.out.id, duplicate: true });
+      // Like the inbox key, NIT and number match regardless of case.
+      const lower = await create(body((b) => { delete b.document_key; b.invoice_number = 'fe-4521'; }));
+      expect(lower.out).toMatchObject({ id: first.out.id, duplicate: true });
       const otherNumber = await create(body((b) => { delete b.document_key; b.invoice_number = 'FE-4522'; }));
       expect(otherNumber.out.duplicate).toBe(false);
       expect(kit.db.received).toHaveLength(2);

@@ -229,9 +229,9 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
             r.accounting_entity_id === where.accounting_entity_id &&
             (where.document_key
               ? r.document_key === where.document_key
-              : r.issuer_tax_id === where.issuer_tax_id &&
+              : r.issuer_tax_id.toLowerCase() === where.issuer_tax_id.equals.toLowerCase() &&
                 r.document_type === where.document_type &&
-                r.invoice_number === where.invoice_number),
+                r.invoice_number.toLowerCase() === where.invoice_number.equals.toLowerCase()),
         ) ?? null,
       ),
     },
@@ -451,9 +451,9 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     r.accounting_entity_id === ctx.accounting_entity_id &&
     (d.document_key
       ? r.document_key === d.document_key.toLowerCase()
-      : r.issuer_tax_id === d.issuer_tax_id &&
+      : r.issuer_tax_id.toLowerCase() === d.issuer_tax_id.toLowerCase() &&
         r.document_type === d.document_type &&
-        r.invoice_number === d.invoice_number);
+        r.invoice_number.toLowerCase() === d.invoice_number.toLowerCase());
   const receive = (ctx: any, d: any, source: string) => {
     const existing = db.received.find((r) => sameIdentity(r, ctx, d));
     if (existing) {

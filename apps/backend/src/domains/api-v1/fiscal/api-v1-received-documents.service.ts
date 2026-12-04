@@ -234,9 +234,10 @@ export class ApiV1ReceivedDocumentsService {
         ...(key
           ? { document_key: key }
           : {
-              issuer_tax_id: dto.issuer_tax_id.trim(),
+              // The inbox key lowercases NIT and number: match it.
+              issuer_tax_id: { equals: dto.issuer_tax_id.trim(), mode: 'insensitive' as const },
               document_type: dto.document_type,
-              invoice_number: dto.invoice_number.trim(),
+              invoice_number: { equals: dto.invoice_number.trim(), mode: 'insensitive' as const },
               issue_date: new Date(`${dto.issue_date.slice(0, 10)}T00:00:00.000Z`),
             }),
       },
