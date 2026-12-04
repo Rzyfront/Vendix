@@ -73,10 +73,14 @@ describe('ApiV1 webhook events (isolation and duplicates)', () => {
     expect(t.deliveries()).toHaveLength(0);
   });
 
-  it('documents /v1 does not expose publish nothing', async () => {
+  it('un documento soporte emitido por /v1 sí publica a las suscripciones live del comercio', async () => {
     const t = setup();
     await t.listener.onAccepted({ invoice_id: 300, store_id: 10 });
-    expect(t.deliveries()).toHaveLength(0);
+    // #1648: el documento soporte ya se emite por la API, así que publica
+    // issued + accepted solo a la suscripción live de la tienda 10.
+    const deliveries = t.deliveries();
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries.every((d: { subscription_id?: number }) => d.subscription_id === 1)).toBe(true);
   });
 
   it('rejection publishes issued + rejected to subscribers of each', async () => {
