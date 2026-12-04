@@ -8736,11 +8736,21 @@ export class AutoEntryService {
       ),
     ]);
 
+    // F9-R5 (plan r6): a transfer between two stores of the same entity is a
+    // document of several stores, so its header carries no store and it reads
+    // as «Sin establecimiento (organización)» («Traslados internos»), never as
+    // the store that happened to send the event.
+    const between_stores =
+      data.from_store_id != null &&
+      data.to_store_id != null &&
+      data.from_store_id !== data.to_store_id;
+
     return this.createAutoEntry({
       source_type: 'stock_transfer',
       source_id: data.transfer_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Transferencia de inventario ${data.transfer_number}`,
+      store_id: between_stores ? undefined : data.store_id,
+      description: `Transferencia de inventario ${data.transfer_number}`,
       lines,
       user_id: data.user_id,
     });

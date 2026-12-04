@@ -177,3 +177,69 @@ describe('JournalEntryFlowService.void · store of the reversal lines (F9-R5)', 
     ]);
   });
 });
+
+describe('AutoEntryService.onStockTransferCompleted · transfer between stores (F9-R5)', () => {
+  const build = () => {
+    const service = new AutoEntryService(
+      {} as any,
+      {} as any,
+      {
+        isIntercompanyTransfer: jest.fn().mockResolvedValue(false),
+        getFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION'),
+      } as any,
+      {
+        isAreaEnabled: jest.fn().mockResolvedValue(true),
+        isSubflowEnabled: jest.fn().mockResolvedValue(true),
+      } as any,
+      { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+    );
+    jest
+      .spyOn(service as any, 'resolveAccountLine')
+      .mockImplementation(async (...args: any[]) => ({
+        account_code: args[1],
+        description: args[2],
+        debit_amount: args[3],
+        credit_amount: args[4],
+      }));
+    const createAutoEntry = jest
+      .spyOn(service, 'createAutoEntry')
+      .mockResolvedValue({ id: 1 } as any);
+    return { service, createAutoEntry };
+  };
+  const transfer = {
+    transfer_id: 70,
+    transfer_number: 'TR-0070',
+    organization_id: 1,
+    from_location_id: 1,
+    to_location_id: 2,
+    total_cost: 300,
+  };
+
+  it('Norte → Sur: the header carries no store («Sin establecimiento»), amounts unchanged', async () => {
+    const { service, createAutoEntry } = build();
+    await service.onStockTransferCompleted({
+      ...transfer,
+      store_id: 11,
+      from_store_id: 11,
+      to_store_id: 12,
+    });
+    const arg = createAutoEntry.mock.calls[0][0];
+    expect(arg.store_id).toBeUndefined();
+    expect(arg).toMatchObject({ source_type: 'stock_transfer', source_id: 70 });
+    expect(arg.lines.map((l: any) => [l.debit_amount, l.credit_amount])).toEqual([
+      [300, 0],
+      [0, 300],
+    ]);
+  });
+
+  it('between locations of the same store: keeps the store (previous behavior)', async () => {
+    const { service, createAutoEntry } = build();
+    await service.onStockTransferCompleted({
+      ...transfer,
+      store_id: 11,
+      from_store_id: 11,
+      to_store_id: 11,
+    });
+    expect(createAutoEntry.mock.calls[0][0].store_id).toBe(11);
+  });
+});
