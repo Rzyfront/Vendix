@@ -27,13 +27,25 @@ export const ESTABLISHMENTS_INCLUDE = {
   },
 } as const;
 
+/** Fila que devuelve {@link ESTABLISHMENTS_INCLUDE}. */
+export interface EstablishmentAssignmentRow {
+  store_id: number;
+  store?: { name: string | null } | null;
+}
+
 /**
  * Proyecta las asignaciones a la forma pública: `establishment_store_ids` (el
  * formulario los necesita para editar; no se muestran) y `establishments`
  * con el nombre de cada tienda.
+ *
+ * `T & {...}` y no `T extends { establishments?: ... }`: ese último es un tipo
+ * «débil» (todo opcional) y TS rechaza con TS2559 cualquier argumento sin una
+ * propiedad en común, como la salida de `toPublicResolution()` cuando la fila
+ * viene de un cliente transaccional sin tipar. Con la intersección se sigue
+ * comprobando la forma de `establishments` cuando la fila la declara.
  */
-export function withEstablishments<T extends { establishments?: any[] }>(
-  row: T,
+export function withEstablishments<T extends object>(
+  row: T & { establishments?: EstablishmentAssignmentRow[] | null },
 ): Omit<T, 'establishments'> & {
   establishment_store_ids: number[];
   establishments: Array<{ store_name: string }>;

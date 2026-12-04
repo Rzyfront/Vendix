@@ -574,7 +574,7 @@ describe('F8 · selección por establecimiento', () => {
     );
     expect(noteCall[0].where).not.toHaveProperty('establishments');
     expect(
-      result.items.find((i: any) => i.document_type === 'sales_invoice').source,
+      result.items.find((i: any) => i.document_type === 'sales_invoice')!.source,
     ).toBe('none');
   });
 
