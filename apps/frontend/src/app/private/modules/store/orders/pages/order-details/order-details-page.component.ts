@@ -443,6 +443,41 @@ export const ORDER_DELIVERY_CONFIG: Record<
   other: { label: 'Otro', icon: 'box' },
 };
 
+/**
+ * Tarjeta «Dirección de entrega» sin dirección: solo un envío (domicilio u
+ * `other`) pide agregarla. Mostrador, recogida y mesa no llevan dirección,
+ * así que muestran un indicador corto sin acción. `null` = pedir dirección.
+ */
+export function addresslessDeliveryNotice(
+  deliveryType: string | null | undefined,
+): { label: string; icon: string } | null {
+  switch (deliveryType || 'direct_delivery') {
+    case 'direct_delivery':
+      return { label: 'Entrega en mostrador', icon: ORDER_DELIVERY_CONFIG.direct_delivery.icon };
+    case 'pickup':
+      return { label: ORDER_DELIVERY_CONFIG.pickup.label, icon: ORDER_DELIVERY_CONFIG.pickup.icon };
+    case 'dine_in':
+      return { label: ORDER_DELIVERY_CONFIG.dine_in.label, icon: ORDER_DELIVERY_CONFIG.dine_in.icon };
+    default:
+      return null;
+  }
+}
+
+/**
+ * «Despachar Orden» solo tiene sentido si la orden puede generar remisión o
+ * es envío a domicilio. Una orden de mostrador nunca genera remisión: el botón
+ * quedaba pintado y deshabilitado para siempre. La entrega en mano la cubren
+ * «Entregar» / «Entregar todo».
+ */
+export function hideDeadDispatchButton(
+  buttons: OrderActionConfig[],
+  canGenerateRemision: boolean,
+  isHomeDelivery: boolean,
+): OrderActionConfig[] {
+  if (canGenerateRemision || isHomeDelivery) return buttons;
+  return buttons.filter((b) => b.id !== 'dispatch-order');
+}
+
 /** Fila de ítem precalculada por `itemRows` (P3 de la ronda r2 del PR #1539). */
 interface OrderItemRowView {
   menu: OrderItemMenuAction[];
@@ -2512,6 +2547,11 @@ export class OrderDetailsPageComponent {
     );
   });
 
+  /** Indicador corto de la tarjeta de dirección cuando la entrega no la usa. */
+  readonly addresslessNotice = computed(() =>
+    addresslessDeliveryNotice(this.order()?.delivery_type),
+  );
+
   readonly blockedByMissingAddress = computed<boolean>(() => {
     const o = this.order();
     if (!o) return false;
@@ -2838,7 +2878,11 @@ export class OrderDetailsPageComponent {
       'cancel',
     ]);
     const invoiceLocked = this.invoiceLocked();
-    const buttons = buildOrderActionButtons(order).filter(
+    const buttons = hideDeadDispatchButton(
+      buildOrderActionButtons(order),
+      this.canGenerateRemision(),
+      this.requiresDispatchFlow(),
+    ).filter(
       (b) =>
         !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
         // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
