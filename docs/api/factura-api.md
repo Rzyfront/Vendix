@@ -146,7 +146,7 @@ Si la DIAN rechaza el documento o la emisión falla, el documento queda creado. 
 
 ## 5. Llave de prueba (simulación)
 
-Con una llave `vdx_test_…`, la API responde con la misma forma que en producción y valida el cuerpo igual (422). El documento es ficticio y viene marcado:
+Con una llave `vdx_test_…`, la API responde con la misma forma que en producción y valida igual (400/422). El documento es ficticio y viene marcado:
 
 - `test: true` y `environment: "test"`.
 - id `test_…`, número `PRUEBA-…` (`PRUEBA-NC-…` y `PRUEBA-ND-…` para las notas) y CUFE `TEST…`.
@@ -160,7 +160,7 @@ Además:
 - Las notas de prueba se emiten sobre una factura simulada (`related_invoice_id: "test_…"`).
 - Las listas con llave de prueba vienen vacías. Una llave de prueba no ve documentos de producción (404), y una de producción nunca recibe una simulación.
 
-**Importante:** la simulación no consulta el comercio. Lo que depende de él solo se valida con la llave de producción: el cliente por `customer_id`, `resolution_id`, `profile_id`, la configuración DIAN de producción y el plan con emisión. Por eso, un cuerpo aceptado en prueba aún puede fallar en producción.
+**Importante:** la simulación no consulta la DIAN ni numera, pero en `POST` sí valida la suscripción del comercio (ver §6). Fuera de eso no consulta sus datos: lo que depende de ellos solo se valida con la llave de producción: el cliente por `customer_id`, `resolution_id`, `profile_id`, la configuración DIAN de producción y el plan con emisión. Por eso, un cuerpo aceptado en prueba aún puede fallar en producción.
 
 ## 6. Errores
 
@@ -172,10 +172,15 @@ Cuerpo de error:
 
 | HTTP | `error_code` | Cuándo |
 | --- | --- | --- |
+| 400 | `INVOICING_ACQUIRER_EMAIL_REQUIRED` | Factura sin `customer_id` cuyo comprador identificado no trae correo. También con llave de prueba. |
+| 400 | `INVOICING_ACQUIRER_EMAIL_INVALID` | El correo del comprador no es válido. También con llave de prueba. |
+| 400 | (validación de `:id`) | Con llave de producción, el `:id` de la ruta no es un entero. Con llave de prueba, un id que no es `test_…` responde 404. |
 | 401 | `API_KEY_INVALID` | Llave inválida, revocada, vencida o con un prefijo que no corresponde a su ambiente. |
 | 403 | `AUTH_PERM_001` | La llave no tiene el scope de la operación. El mensaje es el genérico «Access denied». |
-| 403 | `SUBSCRIPTION_*` | La suscripción del comercio está bloqueada (sin pago o vencida). Aplica a cualquier llave. |
+| 402 | `SUBSCRIPTION_*` | Solo en `POST`, con cualquier llave: suscripción suspendida, bloqueada, en borrador o con plan retirado (`SUBSCRIPTION_002`, `_008`, `_009`, `_011`). |
+| 403 | `SUBSCRIPTION_*` | Solo en `POST`, con cualquier llave: suscripción cancelada, vencida o sin plan (`SUBSCRIPTION_003`, `_004`). |
 | 403 | `PLAN_MODULE_NOT_INCLUDED` | Al emitir con llave de producción, el plan del comercio no incluye la emisión o venció. |
+| 404 | `SUBSCRIPTION_001` | Solo en `POST`, con cualquier llave: el comercio no tiene suscripción. |
 | 404 | `API_V1_DOCUMENT_NOT_FOUND` | El documento no existe, es de otro comercio o es de otro ambiente. |
 | 409 | `API_V1_IDEMPOTENCY_CONFLICT` | Se reusó una `Idempotency-Key` con otro cuerpo. |
 | 409 | `API_V1_IDEMPOTENCY_IN_PROGRESS` | Ya hay una solicitud en curso con esa llave. |
@@ -185,5 +190,7 @@ Cuerpo de error:
 | 422 | `API_V1_VALIDATION` | Cuerpo inválido; `details.fields` trae los errores por campo. |
 | 422 | `API_V1_IDEMPOTENCY_KEY_REQUIRED` | Falta `Idempotency-Key` o tiene más de 80 caracteres. |
 | 429 | `API_KEY_RATE_LIMITED` | Más de 120 peticiones por minuto con la llave. |
+
+Las lecturas (`GET`) hoy no se bloquean por suscripción.
 
 Una emisión en producción puede devolver además códigos `INVOICING_*` del motor de facturación, ya sea en el error HTTP o dentro de `emission.error_code`.
