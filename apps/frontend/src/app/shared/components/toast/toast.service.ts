@@ -141,6 +141,18 @@ export class ToastService {
   }
 
   /**
+   * F2-R15 · aviso guiado de un bloqueo por datos (lo pinta el interceptor).
+   * Igual que `approvalWarning`, el toast de error de la pantalla con el mismo
+   * mensaje, justo después, se descarta para no decir lo mismo dos veces.
+   * `suffix` se agrega al texto visible sin cambiar la clave de descarte.
+   */
+  guidedWarning(msg: string, options: ToastOptions & { suffix?: string } = {}) {
+    const { suffix, ...rest } = options;
+    this.lastGateWarning = { message: msg, at: Date.now() };
+    this.warning(suffix ? `${msg} ${suffix}` : msg, rest);
+  }
+
+  /**
    * Resuelve título, duración, acción y número de soporte de un toast de
    * error o advertencia. Con acción o número de soporte no hay cierre
    * automático: quien debe pulsar o copiar necesita tiempo ilimitado.

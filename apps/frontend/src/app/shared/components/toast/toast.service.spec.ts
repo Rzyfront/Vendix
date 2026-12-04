@@ -84,4 +84,25 @@ describe('ToastService — duraciones y opciones (FQ2 · RQ2.6)', () => {
     expect(service.toasts().length).toBe(1);
     expect(service.toasts()[0].variant).toBe('warning');
   });
+
+  // F2-R15: guided warning of a data block; the screen's same error is dropped.
+  it('guidedWarning shows one warning with its action and drops the same error right after', () => {
+    const onClick = jasmine.createSpy('onClick');
+    service.guidedWarning('Así no va a funcionar la emisión: falta X.', {
+      action: { label: 'Completar configuración', onClick },
+    });
+    service.error('Así no va a funcionar la emisión: falta X.');
+    expect(service.toasts().length).toBe(1);
+    expect(service.toasts()[0].variant).toBe('warning');
+    expect(service.toasts()[0].action?.label).toBe('Completar configuración');
+  });
+
+  it('guidedWarning with suffix shows it but still drops the plain error', () => {
+    service.guidedWarning('Falta X.', { suffix: 'Pídele al administrador que complete la configuración fiscal.' });
+    service.error('Falta X.');
+    expect(service.toasts().length).toBe(1);
+    expect(service.toasts()[0].description).toBe(
+      'Falta X. Pídele al administrador que complete la configuración fiscal.',
+    );
+  });
 });
