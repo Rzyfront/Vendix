@@ -1,16 +1,8 @@
-import { NO_ERRORS_SCHEMA } from '@angular/core';
-import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { By } from '@angular/platform-browser';
+import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import {
-  DialogService,
-  StickyHeaderComponent,
-  ToastService,
-  TooltipComponent,
-} from '../../../../../../../shared/components/index';
-import { CompleteOrderModalComponent } from '../../components/complete-order-modal/complete-order-modal.component';
+import { DialogService, ToastService } from '../../../../../../../shared/components/index';
 import { ManufacturingOrder } from '../../../interfaces';
 import { ManufacturingOrdersService, ManufacturingSettingsService } from '../../../services';
 import { ProductionOrdersService } from '../../../../restaurant-ops/production/services/production-orders.service';
@@ -158,57 +150,6 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
   });
 
   it('notas siempre visibles: en una tienda de restaurante también lee la venta por el endpoint de Planta', () => {
-  describe('indicadores cortos con tooltip', () => {
-    let fixture: ComponentFixture<OrderDetailPageComponent>;
-    const render = (order: ManufacturingOrder, shortages: { missing: number }[] = []) => {
-      TestBed.overrideComponent(OrderDetailPageComponent, {
-        remove: { imports: [StickyHeaderComponent, CompleteOrderModalComponent] },
-        add: { schemas: [NO_ERRORS_SCHEMA] },
-      });
-      fixture = TestBed.createComponent(OrderDetailPageComponent);
-      fixture.detectChanges();
-      requests[1].next(order);
-      fixture.componentInstance.shortages.set(
-        shortages.map((s, i) => ({ product_id: i + 1, name: 'Harina', required: 2, available: 1, ...s })) as never,
-      );
-      fixture.detectChanges();
-      return fixture.nativeElement as HTMLElement;
-    };
-    const tooltipOf = (pill: Element | null | undefined): string =>
-      fixture.debugElement
-        .queryAll(By.directive(TooltipComponent))
-        .find((d) => !!pill && (d.nativeElement as HTMLElement).contains(pill))
-        ?.componentInstance.content() ?? '';
-
-    it('con faltantes muestra la píldora «Faltan insumos» y el motivo en el tooltip', () => {
-      const el = render(orderOf(1, { status: 'released' }), [{ missing: 1 }]);
-      const pill = el.querySelector('[data-testid="shortages-pill"]');
-      expect(pill?.textContent?.trim()).toBe('Faltan insumos');
-      expect(tooltipOf(pill)).toContain('Hay insumos sin stock suficiente para producir esta orden');
-      expect(el.querySelector('[data-testid="stock-ok-pill"]')).toBeNull();
-    });
-
-    it('sin faltantes muestra la píldora «Stock completo»', () => {
-      const el = render(orderOf(1, { status: 'released' }));
-      const pill = el.querySelector('[data-testid="stock-ok-pill"]');
-      expect(pill?.textContent?.trim()).toBe('Stock completo');
-      expect(tooltipOf(pill)).toContain('Hay stock suficiente de todos los insumos');
-    });
-
-    it('una planta inactiva se marca con la píldora «Inactiva»', () => {
-      const el = render(orderOf(1, { plant: { id: 3, name: 'Norte', is_active: false } } as never));
-      const pill = el.querySelector('[data-testid="plant-inactive-pill"]');
-      expect(pill?.textContent?.trim()).toBe('Inactiva');
-      expect(tooltipOf(pill)).toContain('La planta de esta orden está inactiva');
-    });
-
-    it('sin líneas de insumos lo dice en corto', () => {
-      const el = render(orderOf(1));
-      expect(el.textContent).toContain('Sin líneas de insumos');
-    });
-  });
-
-  it('S23: en una tienda de restaurante la venta ligada se lee como antes', () => {
     isRestaurant = true;
     saleDetailOf.and.returnValue(
       of({
@@ -264,5 +205,55 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
 
     pending.next({ ...detail, sale_order: { ...detail.sale_order, notes: 'Nota nueva' } });
     expect(page.saleDetail()?.sale_order?.notes).toBe('Nota nueva');
+  });
+
+  describe('indicadores cortos con tooltip', () => {
+    let fixture: ComponentFixture<OrderDetailPageComponent>;
+    const render = (order: ManufacturingOrder, shortages: { missing: number }[] = []) => {
+      TestBed.overrideComponent(OrderDetailPageComponent, {
+        remove: { imports: [StickyHeaderComponent, CompleteOrderModalComponent] },
+        add: { schemas: [NO_ERRORS_SCHEMA] },
+      });
+      fixture = TestBed.createComponent(OrderDetailPageComponent);
+      fixture.detectChanges();
+      requests[1].next(order);
+      fixture.componentInstance.shortages.set(
+        shortages.map((s, i) => ({ product_id: i + 1, name: 'Harina', required: 2, available: 1, ...s })) as never,
+      );
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    };
+    const tooltipOf = (pill: Element | null | undefined): string =>
+      fixture.debugElement
+        .queryAll(By.directive(TooltipComponent))
+        .find((d) => !!pill && (d.nativeElement as HTMLElement).contains(pill))
+        ?.componentInstance.content() ?? '';
+
+    it('con faltantes muestra la píldora «Faltan insumos» y el motivo en el tooltip', () => {
+      const el = render(orderOf(1, { status: 'released' }), [{ missing: 1 }]);
+      const pill = el.querySelector('[data-testid="shortages-pill"]');
+      expect(pill?.textContent?.trim()).toBe('Faltan insumos');
+      expect(tooltipOf(pill)).toContain('Hay insumos sin stock suficiente para producir esta orden');
+      expect(el.querySelector('[data-testid="stock-ok-pill"]')).toBeNull();
+    });
+
+    it('sin faltantes muestra la píldora «Stock completo»', () => {
+      const el = render(orderOf(1, { status: 'released' }));
+      const pill = el.querySelector('[data-testid="stock-ok-pill"]');
+      expect(pill?.textContent?.trim()).toBe('Stock completo');
+      expect(tooltipOf(pill)).toContain('Hay stock suficiente de todos los insumos');
+    });
+
+    it('una planta inactiva se marca con la píldora «Inactiva»', () => {
+      const el = render(orderOf(1, { plant: { id: 3, name: 'Norte', is_active: false } } as never));
+      const pill = el.querySelector('[data-testid="plant-inactive-pill"]');
+      expect(pill?.textContent?.trim()).toBe('Inactiva');
+      expect(tooltipOf(pill)).toContain('La planta de esta orden está inactiva');
+    });
+
+    it('sin líneas de insumos lo dice en corto', () => {
+      const el = render(orderOf(1));
+      expect(el.textContent).toContain('Sin líneas de insumos');
+    });
   });
 });
