@@ -1056,6 +1056,17 @@ export class OrgInvoiceResolutionsComponent {
     return value ? value.slice(0, 10) : '';
   }
 
+  /**
+   * P2-2: under ORGANIZATION resolutions are saved with `store_id = null`, so a
+   * picked store filters by its F8 assignment (`establishment_store_id`);
+   * under STORE each store owns its resolutions (`store_id`).
+   */
+  private storeFilter(): Record<string, number> {
+    const storeId = this.selectedStoreId();
+    if (!storeId) return {};
+    return this.isOrgScope() ? { establishment_store_id: storeId } : { store_id: storeId };
+  }
+
   private loadData(): void {
     if (this.requiresStoreSelector() && !this.selectedStoreId()) {
       this.rows.set([]);
@@ -1071,7 +1082,7 @@ export class OrgInvoiceResolutionsComponent {
 
     this.service
       .getResolutions({
-        ...(this.selectedStoreId() ? { store_id: this.selectedStoreId() } : {}),
+        ...this.storeFilter(),
         ...(this.showArchived() ? { include_archived: true } : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))

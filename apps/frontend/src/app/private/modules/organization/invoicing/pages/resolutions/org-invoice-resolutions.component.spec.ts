@@ -11,7 +11,7 @@ import { OrgInvoiceResolutionsComponent } from './org-invoice-resolutions.compon
 import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 
 describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
-  function configure(): void {
+  function configure(scope: 'ORGANIZATION' | 'STORE' = 'ORGANIZATION'): void {
     const service = jasmine.createSpyObj<OrgInvoicingService>('OrgInvoicingService', [
       'getResolutions',
       'getResolutionsInUse',
@@ -27,7 +27,7 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: OrgInvoicingService, useValue: service },
-        { provide: AuthFacade, useValue: { fiscalScope: () => 'ORGANIZATION' } },
+        { provide: AuthFacade, useValue: { fiscalScope: () => scope } },
         { provide: ApiErrorService, useValue: { humanize: () => 'error' } },
         { provide: FiscalRequirementsService, useValue: { presentFiscalError: () => false } },
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
@@ -233,6 +233,25 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       const { cmp } = setup();
       cmp.openCreateModalForType('credit_note');
       expect(cmp.showEstablishmentField()).toBeFalse();
+    });
+  });
+
+  describe('P2-2 · tienda elegida en el selector', () => {
+    function lastQuery(scope: 'ORGANIZATION' | 'STORE') {
+      configure(scope);
+      const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
+      const service = TestBed.inject(OrgInvoicingService) as jasmine.SpyObj<OrgInvoicingService>;
+      cmp.selectedStoreId.set(11);
+      (cmp as unknown as { loadData(): void }).loadData();
+      return service.getResolutions.calls.mostRecent().args[0];
+    }
+
+    it('ORGANIZATION: filtra por las resoluciones asignadas a esa tienda, no por store_id (siempre null)', () => {
+      expect(lastQuery('ORGANIZATION')).toEqual({ establishment_store_id: 11 });
+    });
+
+    it('STORE: conserva el filtro por store_id de la tienda', () => {
+      expect(lastQuery('STORE')).toEqual({ store_id: 11 });
     });
   });
 });
