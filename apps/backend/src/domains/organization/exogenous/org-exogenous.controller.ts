@@ -18,10 +18,7 @@ import {
 import { ResponseService } from '../../../common/responses/response.service';
 
 import { OrgExogenousService } from './org-exogenous.service';
-import {
-  GenerateReportDto,
-  QueryReportsDto,
-} from '../../store/exogenous/dto';
+import { GenerateReportDto, QueryReportsDto } from '../../store/exogenous/dto';
 
 /**
  * Org-native DIAN exogenous controller. Mirrors `/store/exogenous` so the
@@ -32,8 +29,7 @@ import {
  * `fiscal_scope=STORE`.
  */
 @Controller('organization/exogenous')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgExogenousController {
   constructor(
     private readonly exogenousService: OrgExogenousService,
@@ -105,6 +101,8 @@ export class OrgExogenousController {
   }
 
   @Post('reports/:id/submit')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('accounting')
   @Permissions('organization:exogenous:submit')
   async submitReport(
     @Param('id', ParseIntPipe) id: number,

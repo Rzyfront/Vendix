@@ -8,6 +8,7 @@ import { AccessValidationService } from '@common/services/access-validation.serv
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { FiscalProcessReadinessService } from '@common/services/fiscal-process-readiness.service';
 import { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
 import { FiscalStatusMigrationService } from '@common/services/fiscal-status-migration.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
@@ -29,6 +30,7 @@ import { UserRoleAssignmentService } from '@common/services/user-role-assignment
     FiscalStatusResolverService,
     FiscalStatusMigrationService,
     FiscalGateService,
+    FiscalProcessReadinessService,
     FiscalInvoiceThresholdService,
     UserRoleAssignmentService,
   ],
@@ -45,6 +47,7 @@ import { UserRoleAssignmentService } from '@common/services/user-role-assignment
     FiscalStatusResolverService,
     FiscalStatusMigrationService,
     FiscalGateService,
+    FiscalProcessReadinessService,
     FiscalInvoiceThresholdService,
     UserRoleAssignmentService,
   ],

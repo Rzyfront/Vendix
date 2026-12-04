@@ -4628,6 +4628,41 @@ export async function seedPermissionsAndRoles(
       method: 'DELETE',
     },
 
+    // ──── Organization Accounting: presupuestos y activos fijos de la
+    // organización (store_id null) — F1 r4 P1-1 ────
+    {
+      name: 'organization:accounting:fixed_assets:read',
+      description: 'Leer activos fijos a nivel organización',
+      path: '/api/organization/accounting/fixed-assets',
+      method: 'GET',
+    },
+    {
+      name: 'organization:accounting:fixed_assets:write',
+      description:
+        'Editar, dar de baja y enajenar activos fijos de la organización',
+      path: '/api/organization/accounting/fixed-assets/:id',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:accounting:budgets:read',
+      description: 'Leer presupuestos a nivel organización',
+      path: '/api/organization/accounting/budgets',
+      method: 'GET',
+    },
+    {
+      name: 'organization:accounting:budgets:update',
+      description:
+        'Editar, aprobar, activar y cerrar presupuestos de la organización',
+      path: '/api/organization/accounting/budgets/:id',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:accounting:budgets:delete',
+      description: 'Eliminar presupuestos de la organización',
+      path: '/api/organization/accounting/budgets/:id',
+      method: 'DELETE',
+    },
+
     // Fiscal Operations (Store)
     {
       name: 'store:fiscal:dashboard:read',

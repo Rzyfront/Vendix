@@ -12,6 +12,10 @@ import {
 } from '@nestjs/common';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
+import {
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../common/guards/process-readiness.guard';
 import { ResponseService } from '@common/responses/response.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -45,9 +49,15 @@ import {
   FISCAL_RESPONSIBILITIES_CATALOG,
   FISCAL_RESPONSIBILITIES_CATALOG_VERSION,
 } from './constants/fiscal-responsibilities.catalog';
+import { ORGANIZATION_OWNED_LABEL } from '@common/helpers/store-visibility.helper';
+import {
+  isStoreViewOfEntity,
+  projectCloseSessionForStore,
+  projectDeclarationForStore,
+} from './services/fiscal-store-visibility.util';
 
 @Controller('store/fiscal')
-@UseGuards(PermissionsGuard)
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class StoreFiscalController {
   constructor(
     private readonly contextResolver: FiscalContextResolverService,
@@ -78,6 +88,18 @@ export class StoreFiscalController {
       );
     }
     const context = await this.contextResolver.resolveForStore();
+    // F1 · T1.3 (R9 · DT-78): bajo fiscal_scope ORGANIZATION la posición
+    // fiscal es del NIT y suma todas las tiendas; sus montos solo se ven en el
+    // panel de la organización.
+    if (isStoreViewOfEntity([context])) {
+      return this.response.success({
+        owner_scope: 'organization',
+        owner_label: ORGANIZATION_OWNED_LABEL,
+        amounts_available: false,
+        message:
+          'La posición fiscal es de la organización. Sus montos se consultan desde el panel de la organización.',
+      });
+    }
     return this.response.success(
       await this.declarations.preview(context, query),
     );
@@ -180,11 +202,15 @@ export class StoreFiscalController {
   }
 
   @Post('declarations/draft')
+  @RequireProcessReady('tax_declaration_draft')
   @Permissions('store:fiscal:declarations:write')
   async createDraft(@Body() dto: CreateTaxDeclarationDraftDto) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.created(
-      await this.declarations.createDraft(context, dto),
+      projectDeclarationForStore(
+        await this.declarations.createDraft(context, dto),
+        [context],
+      ),
     );
   }
 
@@ -211,7 +237,10 @@ export class StoreFiscalController {
   async recalculateDeclaration(@Param('id', ParseIntPipe) id: number) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.declarations.recalculateDraft([context], id),
+      projectDeclarationForStore(
+        await this.declarations.recalculateDraft([context], id),
+        [context],
+      ),
     );
   }
 
@@ -220,7 +249,10 @@ export class StoreFiscalController {
   async approveDeclaration(@Param('id', ParseIntPipe) id: number) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.declarations.approveDraft([context], id),
+      projectDeclarationForStore(
+        await this.declarations.approveDraft([context], id),
+        [context],
+      ),
     );
   }
 
@@ -232,7 +264,10 @@ export class StoreFiscalController {
   ) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.declarations.markSubmitted([context], id, dto),
+      projectDeclarationForStore(
+        await this.declarations.markSubmitted([context], id, dto),
+        [context],
+      ),
     );
   }
 
@@ -244,7 +279,10 @@ export class StoreFiscalController {
   ) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.declarations.voidDraft([context], id, dto.reason),
+      projectDeclarationForStore(
+        await this.declarations.voidDraft([context], id, dto.reason),
+        [context],
+      ),
     );
   }
 
@@ -256,7 +294,10 @@ export class StoreFiscalController {
   ) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.declarations.markRejected([context], id, dto.reason),
+      projectDeclarationForStore(
+        await this.declarations.markRejected([context], id, dto.reason),
+        [context],
+      ),
     );
   }
 
@@ -286,7 +327,10 @@ export class StoreFiscalController {
   async createCloseSession(@Body() dto: CreateFiscalCloseSessionDto) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.created(
-      await this.closeService.createCloseSession(context, dto),
+      projectCloseSessionForStore(
+        await this.closeService.createCloseSession(context, dto),
+        [context],
+      ),
     );
   }
 
@@ -304,7 +348,10 @@ export class StoreFiscalController {
   async runCloseChecks(@Param('id', ParseIntPipe) id: number) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.closeService.runChecks([context], id),
+      projectCloseSessionForStore(
+        await this.closeService.runChecks([context], id),
+        [context],
+      ),
     );
   }
 
@@ -313,7 +360,10 @@ export class StoreFiscalController {
   async approveClose(@Param('id', ParseIntPipe) id: number) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.closeService.approveClose([context], id),
+      projectCloseSessionForStore(
+        await this.closeService.approveClose([context], id),
+        [context],
+      ),
     );
   }
 
@@ -321,7 +371,12 @@ export class StoreFiscalController {
   @Permissions('store:fiscal:close:write')
   async close(@Param('id', ParseIntPipe) id: number) {
     const context = await this.contextResolver.resolveForStore();
-    return this.response.updated(await this.closeService.close([context], id));
+    return this.response.updated(
+      projectCloseSessionForStore(
+        await this.closeService.close([context], id),
+        [context],
+      ),
+    );
   }
 
   @Patch('close-sessions/:id/reopen')
@@ -332,7 +387,10 @@ export class StoreFiscalController {
   ) {
     const context = await this.contextResolver.resolveForStore();
     return this.response.updated(
-      await this.closeService.reopen([context], id, dto),
+      projectCloseSessionForStore(
+        await this.closeService.reopen([context], id, dto),
+        [context],
+      ),
     );
   }
 

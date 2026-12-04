@@ -13,10 +13,6 @@ import {
 
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../common/responses/response.service';
 
 import { OrgWithholdingTaxService } from './org-withholding-tax.service';
@@ -61,8 +57,7 @@ function resolveOptionalStoreId(raw?: string): number | undefined {
  * when `fiscal_scope=STORE` (read+write paths).
  */
 @Controller('organization/withholding-tax')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgWithholdingTaxController {
   constructor(
     private readonly withholdingTax: OrgWithholdingTaxService,
@@ -140,10 +135,7 @@ export class OrgWithholdingTaxController {
   ) {
     const store_id = resolveOptionalStoreId(storeIdRaw);
     const result = await this.withholdingTax.createUvt(body, store_id);
-    return this.responseService.success(
-      result,
-      'UVT value saved successfully',
-    );
+    return this.responseService.success(result, 'UVT value saved successfully');
   }
 
   // ===== Calculate =====
@@ -155,7 +147,10 @@ export class OrgWithholdingTaxController {
     @Query('store_id') storeIdRaw?: string,
   ) {
     const store_id = resolveOptionalStoreId(storeIdRaw);
-    const result = await this.withholdingTax.calculateWithholding(dto, store_id);
+    const result = await this.withholdingTax.calculateWithholding(
+      dto,
+      store_id,
+    );
     return this.responseService.success(result);
   }
 

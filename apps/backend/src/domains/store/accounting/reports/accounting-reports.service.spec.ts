@@ -39,7 +39,10 @@ describe('AccountingReportsService.resolveFiscalPeriod (QUI-722)', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
     };
-    const service = new AccountingReportsService(prisma as any);
+    const service = new AccountingReportsService(
+      prisma as any,
+      { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+    );
     return { service, prisma };
   };
 
@@ -93,12 +96,20 @@ describe('AccountingReportsService.resolveFiscalPeriod (QUI-722)', () => {
 
   it('throws when multiple periods match (refuses silent choice)', async () => {
     const { service } = buildService({
-      findMany: jest
-        .fn()
-        .mockResolvedValue([
-          { id: 1, name: 'period-A', start_date: new Date('2026-01-01'), end_date: new Date('2026-12-31') },
-          { id: 2, name: 'period-B', start_date: new Date('2026-06-01'), end_date: new Date('2026-12-31') },
-        ]),
+      findMany: jest.fn().mockResolvedValue([
+        {
+          id: 1,
+          name: 'period-A',
+          start_date: new Date('2026-01-01'),
+          end_date: new Date('2026-12-31'),
+        },
+        {
+          id: 2,
+          name: 'period-B',
+          start_date: new Date('2026-06-01'),
+          end_date: new Date('2026-12-31'),
+        },
+      ]),
     });
     await expect(
       callResolve(service, {
@@ -124,9 +135,7 @@ describe('AccountingReportsService.resolveFiscalPeriod (QUI-722)', () => {
 
   it('throws with accionable message when no dates and no fiscal_period_id', async () => {
     const { service } = buildService();
-    await expect(callResolve(service, {})).rejects.toThrow(
-      VendixHttpException,
-    );
+    await expect(callResolve(service, {})).rejects.toThrow(VendixHttpException);
   });
 
   it('infers status=open only (closed periods are ignored)', async () => {

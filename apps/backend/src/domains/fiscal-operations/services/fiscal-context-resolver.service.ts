@@ -17,6 +17,13 @@ export interface FiscalOperationsContext {
   operating_scope: OrganizationOperatingScope;
   accounting_entity_id: number;
   accounting_entity: any;
+  /**
+   * Tienda de la petición cuando viene del panel de tienda (la fija
+   * `resolveForStore`). `store_id` queda en null con fiscal_scope ORGANIZATION,
+   * así que el filtro por tienda (F1-R4) lee este campo. Ausente en
+   * peticiones de organización, jobs y listeners.
+   */
+  request_store_id?: number | null;
 }
 
 @Injectable()
@@ -33,11 +40,12 @@ export class FiscalContextResolverService {
       throw new BadRequestException('Store fiscal context is required');
     }
 
-    return this.resolve({
+    const resolved = await this.resolve({
       organization_id: context.organization_id,
       store_id: context.store_id,
       require_single_entity: true,
     });
+    return { ...resolved, request_store_id: context.store_id };
   }
 
   async resolveForOrganization(params?: {

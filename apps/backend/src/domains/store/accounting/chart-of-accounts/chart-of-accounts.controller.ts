@@ -1,10 +1,5 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-  SkipModuleFlowGuard,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards } from '@nestjs/common';
 import {
   Controller,
@@ -29,8 +24,7 @@ import { QueryAccountDto } from './dto/query-account.dto';
 import { SeedDefaultChartDto } from './dto/seed-default-chart.dto';
 
 @Controller('store/accounting/chart-of-accounts')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class ChartOfAccountsController {
   constructor(
     private readonly chart_of_accounts_service: ChartOfAccountsService,
@@ -52,7 +46,6 @@ export class ChartOfAccountsController {
    * `?tree=true` is not a page, so it keeps the plain success envelope.
    */
   @Get()
-  @SkipModuleFlowGuard() // bootstrap: wizard loadInitial() reads chart while module still WIP
   @Permissions('store:accounting:chart_of_accounts:read')
   async findAll(@Query() query_dto: QueryAccountDto) {
     if (query_dto.tree) {
@@ -73,7 +66,6 @@ export class ChartOfAccountsController {
   // --- Static routes BEFORE :id ---
 
   @Get('tree')
-  @SkipModuleFlowGuard() // bootstrap: wizard previews tree during chart setup
   @Permissions('store:accounting:chart_of_accounts:read')
   async getTree() {
     const result = await this.chart_of_accounts_service.getTree();
@@ -81,7 +73,6 @@ export class ChartOfAccountsController {
   }
 
   @Post('seed-default')
-  @SkipModuleFlowGuard() // bootstrap: wizard uses this to seed PUC and activate module
   @Permissions('store:accounting:chart_of_accounts:create')
   @HttpCode(HttpStatus.CREATED)
   async seedDefault(@Body() body: SeedDefaultChartDto) {
@@ -114,7 +105,6 @@ export class ChartOfAccountsController {
   }
 
   @Post()
-  @SkipModuleFlowGuard() // bootstrap: wizard may create individual PUC accounts before module is ACTIVE; ambiguous bootstrap-vs-daily-use, kept skipped because creating accounts is part of initial setup
   @Permissions('store:accounting:chart_of_accounts:create')
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() create_dto: CreateAccountDto) {

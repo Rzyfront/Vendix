@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { withStoreVisibility } from '../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -402,7 +404,9 @@ export class WithholdingTaxService {
       baseLine.amount,
     );
     const breakdown: WithholdingLine[] =
-      scaled.length > 0 ? [{ ...baseLine, amount: scaled[0].tax_amount }] : [baseLine];
+      scaled.length > 0
+        ? [{ ...baseLine, amount: scaled[0].tax_amount }]
+        : [baseLine];
 
     // Emit event for auto-entry creation (typed payload: role + type + counterparty
     // type + breakdown). The listener (`accounting-events.listener.ts:1016`) and
@@ -465,9 +469,16 @@ export class WithholdingTaxService {
       where.year = query.year;
     }
 
+    // F1 · T1.3 (R7): bajo ORGANIZATION la tienda solo ve sus retenciones.
+    const scoped_where = withStoreVisibility(
+      where,
+      'withholding_calculations',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
+
     const [data, total] = await Promise.all([
       this.prisma.withholding_calculations.findMany({
-        where,
+        where: scoped_where,
         include: {
           concept: { select: { name: true, code: true } },
           supplier: { select: { id: true, name: true, tax_id: true } },
@@ -485,7 +496,7 @@ export class WithholdingTaxService {
         skip: (page - 1) * limit,
         take: limit,
       }),
-      this.prisma.withholding_calculations.count({ where }),
+      this.prisma.withholding_calculations.count({ where: scoped_where }),
     ]);
 
     return { data, total, page, limit };
@@ -607,7 +618,10 @@ export class WithholdingTaxService {
       // (see vendix-prisma-scopes) — organization_id must be filtered
       // manually here to avoid leaking a customer's name across tenants.
       const customer = await this.prisma.users.findFirst({
-        where: { id: counterparty_id, organization_id: context.organization_id },
+        where: {
+          id: counterparty_id,
+          organization_id: context.organization_id,
+        },
         select: {
           first_name: true,
           last_name: true,
@@ -620,7 +634,8 @@ export class WithholdingTaxService {
           'Customer not found',
         );
       }
-      counterparty_name = `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim();
+      counterparty_name =
+        `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim();
       counterparty_nit = customer.document_number || '';
     } else {
       // Sin filtro de `state`: el certificado nombra a la contraparte de un
@@ -828,7 +843,8 @@ export class WithholdingTaxService {
     });
 
     return {
-      employee_name: `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim(),
+      employee_name:
+        `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim(),
       employee_document_type: employee.document_type || '',
       employee_document_number: employee.document_number || '',
       employer_name: employer?.legal_name || employer?.name || '',
@@ -836,8 +852,7 @@ export class WithholdingTaxService {
       year,
       total_salaries: Math.round(total_salaries * 100) / 100,
       total_health_deduction: Math.round(total_health_deduction * 100) / 100,
-      total_pension_deduction:
-        Math.round(total_pension_deduction * 100) / 100,
+      total_pension_deduction: Math.round(total_pension_deduction * 100) / 100,
       total_withholding: Math.round(total_withholding * 100) / 100,
       monthly_breakdown,
     };
@@ -851,6 +866,11 @@ export class WithholdingTaxService {
     const current_year = now.getFullYear();
     const current_month = now.getMonth();
     const start_of_month = new Date(current_year, current_month, 1);
+    const visible = withStoreVisibility(
+      {},
+      'withholding_calculations',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
 
     const [
       active_concepts,
@@ -869,6 +889,7 @@ export class WithholdingTaxService {
       }),
       this.prisma.withholding_calculations.aggregate({
         where: {
+          ...visible,
           year: current_year,
           created_at: { gte: start_of_month },
         },
@@ -877,6 +898,7 @@ export class WithholdingTaxService {
       }),
       this.prisma.withholding_calculations.aggregate({
         where: {
+          ...visible,
           year: current_year,
         },
         _sum: { withholding_amount: true, base_amount: true },

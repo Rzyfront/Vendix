@@ -1,18 +1,7 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards } from '@nestjs/common';
-import {
-  Controller,
-  Get,
-  Patch,
-  Body,
-  Param,
-  Query,
-} from '@nestjs/common';
+import { Controller, Get, Patch, Body, Param, Query } from '@nestjs/common';
 import { UnassignedPaymentsService } from './unassigned-payments.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { QueryUnassignedPaymentsDto } from './dto/query-unassigned-payments.dto';
@@ -32,8 +21,7 @@ import { AssignPaymentAccountDto } from './dto/assign-payment-account.dto';
  *  - PATCH /:payment_id/assign-account → asigna `bank_account_id`
  */
 @Controller('store/accounting/bank-reconciliation/payments')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class UnassignedPaymentsController {
   constructor(
     private readonly unassigned_payments_service: UnassignedPaymentsService,

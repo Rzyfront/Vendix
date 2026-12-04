@@ -11,6 +11,11 @@ import {
   canViewAllOrganizationBankAccounts,
   resolveBankAccountPolicy,
 } from '../../../../common/helpers/bank-account-availability.helper';
+import {
+  StoreVisibilityContext,
+  withStoreVisibility,
+} from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { BankAccountsService } from './bank-accounts.service';
 
@@ -67,6 +72,25 @@ export class ReconciliationService {
    * ORGANIZATION, solo un usuario de organización puede mutar conciliaciones
    * de cuentas de organización).
    */
+  /**
+   * F1-R4 (P1-2): bajo `fiscal_scope` ORGANIZATION el scope global trae los
+   * asientos de toda la entidad; la conciliación de una tienda solo cruza los
+   * suyos. En STORE y desde la organización el `where` queda igual.
+   */
+  entryVisibilityContext(): Promise<StoreVisibilityContext> {
+    return resolveStoreVisibilityContext(this.fiscalScopeService);
+  }
+
+  private async withEntryVisibility(
+    where: Prisma.accounting_entriesWhereInput,
+  ): Promise<Prisma.accounting_entriesWhereInput> {
+    return withStoreVisibility(
+      where,
+      'accounting_entries',
+      await this.entryVisibilityContext(),
+    );
+  }
+
   async assertCanModifyReconciliation(id: number) {
     const policy = await this.resolvePolicy();
     const reconciliation = await this.prisma.bank_reconciliations.findFirst({
@@ -196,7 +220,7 @@ export class ReconciliationService {
         .map((m) => m.accounting_entry_id!);
 
       unmatched_accounting = await this.prisma.accounting_entries.count({
-        where: {
+        where: await this.withEntryVisibility({
           status: 'posted' as any,
           entry_date: {
             gte: reconciliation.period_start,
@@ -210,7 +234,7 @@ export class ReconciliationService {
           ...(matched_entry_ids.length > 0 && {
             id: { notIn: matched_entry_ids },
           }),
-        },
+        }),
       });
     }
 

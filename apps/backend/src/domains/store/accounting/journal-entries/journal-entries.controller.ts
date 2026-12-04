@@ -1,9 +1,9 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../../../common/guards/process-readiness.guard';
 import { UseGuards } from '@nestjs/common';
 import {
   Controller,
@@ -26,8 +26,7 @@ import { UpdateJournalEntryDto } from './dto/update-journal-entry.dto';
 import { QueryJournalEntryDto } from './dto/query-journal-entry.dto';
 
 @Controller('store/accounting/journal-entries')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class JournalEntriesController {
   constructor(
     private readonly journal_entries_service: JournalEntriesService,
@@ -55,6 +54,7 @@ export class JournalEntriesController {
   }
 
   @Post()
+  @RequireProcessReady('manual_journal_entry')
   @Permissions('store:accounting:journal_entries:create')
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() create_dto: CreateJournalEntryDto) {
@@ -79,6 +79,7 @@ export class JournalEntriesController {
   }
 
   @Patch(':id/post')
+  @RequireProcessReady('manual_journal_entry')
   @Permissions('store:accounting:journal_entries:post')
   @HttpCode(HttpStatus.OK)
   async postEntry(@Param('id') id: string) {

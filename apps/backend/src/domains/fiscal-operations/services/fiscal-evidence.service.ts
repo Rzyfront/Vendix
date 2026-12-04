@@ -4,6 +4,11 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import {
+  mergeVisibility,
+  projectEvidenceForStore,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
+import {
   AttachFiscalEvidenceDto,
   FiscalListQueryDto,
 } from '../dto/fiscal-operations.dto';
@@ -36,11 +41,15 @@ export class FiscalEvidenceService {
         !Array.isArray(evidence.metadata)
           ? (evidence.metadata as Record<string, unknown>)
           : {};
-      return {
-        ...evidence,
-        source_type: metadata.source_type,
-        source_id: metadata.source_id,
-      };
+      // F1-R5 / R9: la evidencia del NIT llega a la tienda sin su metadata libre.
+      return projectEvidenceForStore(
+        {
+          ...evidence,
+          source_type: metadata.source_type,
+          source_id: metadata.source_id,
+        },
+        contexts,
+      );
     });
   }
 
@@ -225,72 +234,100 @@ export class FiscalEvidenceService {
   private whereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.fiscal_evidencesWhereInput {
+    const fragment = visibilityFragment('fiscal_evidences', contexts);
     if (contexts.length === 1) {
-      return {
-        organization_id: contexts[0].organization_id,
-        accounting_entity_id: contexts[0].accounting_entity_id,
-      };
+      return mergeVisibility(
+        {
+          organization_id: contexts[0].organization_id,
+          accounting_entity_id: contexts[0].accounting_entity_id,
+        },
+        fragment,
+      );
     }
 
-    return {
-      organization_id: contexts[0].organization_id,
-      accounting_entity_id: {
-        in: contexts.map((context) => context.accounting_entity_id),
+    return mergeVisibility(
+      {
+        organization_id: contexts[0].organization_id,
+        accounting_entity_id: {
+          in: contexts.map((context) => context.accounting_entity_id),
+        },
       },
-    };
+      fragment,
+    );
   }
 
   private obligationWhereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.fiscal_obligationsWhereInput {
+    const fragment = visibilityFragment('fiscal_obligations', contexts);
     if (contexts.length === 1) {
-      return {
-        organization_id: contexts[0].organization_id,
-        accounting_entity_id: contexts[0].accounting_entity_id,
-      };
+      return mergeVisibility(
+        {
+          organization_id: contexts[0].organization_id,
+          accounting_entity_id: contexts[0].accounting_entity_id,
+        },
+        fragment,
+      );
     }
 
-    return {
-      organization_id: contexts[0].organization_id,
-      accounting_entity_id: {
-        in: contexts.map((context) => context.accounting_entity_id),
+    return mergeVisibility(
+      {
+        organization_id: contexts[0].organization_id,
+        accounting_entity_id: {
+          in: contexts.map((context) => context.accounting_entity_id),
+        },
       },
-    };
+      fragment,
+    );
   }
 
   private declarationWhereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.tax_declaration_draftsWhereInput {
+    const fragment = visibilityFragment('tax_declaration_drafts', contexts);
     if (contexts.length === 1) {
-      return {
-        organization_id: contexts[0].organization_id,
-        accounting_entity_id: contexts[0].accounting_entity_id,
-      };
+      return mergeVisibility(
+        {
+          organization_id: contexts[0].organization_id,
+          accounting_entity_id: contexts[0].accounting_entity_id,
+        },
+        fragment,
+      );
     }
 
-    return {
-      organization_id: contexts[0].organization_id,
-      accounting_entity_id: {
-        in: contexts.map((context) => context.accounting_entity_id),
+    return mergeVisibility(
+      {
+        organization_id: contexts[0].organization_id,
+        accounting_entity_id: {
+          in: contexts.map((context) => context.accounting_entity_id),
+        },
       },
-    };
+      fragment,
+    );
   }
 
   private closeWhereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.fiscal_close_sessionsWhereInput {
+    const fragment = visibilityFragment('fiscal_close_sessions', contexts);
     if (contexts.length === 1) {
-      return {
-        organization_id: contexts[0].organization_id,
-        accounting_entity_id: contexts[0].accounting_entity_id,
-      };
+      return mergeVisibility(
+        {
+          organization_id: contexts[0].organization_id,
+          accounting_entity_id: contexts[0].accounting_entity_id,
+        },
+        fragment,
+      );
     }
 
-    return {
-      organization_id: contexts[0].organization_id,
-      accounting_entity_id: {
-        in: contexts.map((context) => context.accounting_entity_id),
+    return mergeVisibility(
+      {
+        organization_id: contexts[0].organization_id,
+        accounting_entity_id: {
+          in: contexts.map((context) => context.accounting_entity_id),
+        },
       },
-    };
+      fragment,
+    );
   }
 }

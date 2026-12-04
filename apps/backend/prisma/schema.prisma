@@ -9044,6 +9044,7 @@ model accounting_entries {
   @@index([organization_id, fiscal_period_id])
   @@index([accounting_entity_id, entry_number])
   @@index([accounting_entity_id])
+  @@index([accounting_entity_id, store_id, entry_date])
   @@index([source_type, source_id])
   @@index([organization_id, source_type, source_id, accounting_entity_id])
   @@index([organization_id, is_historical_consolidated])

@@ -15,6 +15,12 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import {
+  isStoreViewOfEntity,
+  mergeVisibility,
+  projectDeclarationForStore,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
+import {
   FISCAL_CLOSE_TYPES,
   FiscalCloseType,
   buildDateRangeFilter,
@@ -170,10 +176,23 @@ export class TaxDeclarationDraftService {
       this.prisma.tax_declaration_drafts.count({ where }),
     ]);
 
-    return { data, total, page, limit };
+    return {
+      data: data.map((row) => projectDeclarationForStore(row, contexts)),
+      total,
+      page,
+      limit,
+    };
   }
 
   async findOne(contexts: FiscalOperationsContext[], id: number) {
+    return projectDeclarationForStore(
+      await this.loadOne(contexts, id),
+      contexts,
+    );
+  }
+
+  /** Lectura sin proyección: la usan las acciones que necesitan la fila entera. */
+  private async loadOne(contexts: FiscalOperationsContext[], id: number) {
     const draft = await this.prisma.tax_declaration_drafts.findFirst({
       where: { ...this.whereForContexts(contexts), id },
       include: {
@@ -190,7 +209,10 @@ export class TaxDeclarationDraftService {
   }
 
   async getLines(contexts: FiscalOperationsContext[], id: number) {
-    await this.findOne(contexts, id);
+    const draft = await this.loadOne(contexts, id);
+    // F1-R5: las líneas traen bases e impuestos; una tienda no las ve en un
+    // borrador del NIT (lista vacía, no 403).
+    if (isStoreViewOfEntity(contexts) && draft.store_id == null) return [];
     return this.prisma.tax_declaration_lines.findMany({
       where: { declaration_id: id },
       orderBy: { id: 'asc' },
@@ -295,8 +317,10 @@ export class TaxDeclarationDraftService {
     context: FiscalOperationsContext,
     dto: CreateTaxDeclarationDraftDto,
   ) {
-    const { periodicity, period, calculation } =
-      await this.prepareCalculation(context, dto);
+    const { periodicity, period, calculation } = await this.prepareCalculation(
+      context,
+      dto,
+    );
     return {
       declaration_type: dto.declaration_type,
       organization_id: context.organization_id,
@@ -355,7 +379,7 @@ export class TaxDeclarationDraftService {
   }
 
   async recalculateDraft(contexts: FiscalOperationsContext[], id: number) {
-    const draft = await this.findOne(contexts, id);
+    const draft = await this.loadOne(contexts, id);
     if (LOCKED_DECLARATION_STATUSES.includes(draft.status)) {
       throw new BadRequestException(
         'Approved/submitted declarations cannot be recalculated in place',
@@ -396,7 +420,7 @@ export class TaxDeclarationDraftService {
   }
 
   async approveDraft(contexts: FiscalOperationsContext[], id: number) {
-    const draft = await this.findOne(contexts, id);
+    const draft = await this.loadOne(contexts, id);
     if (draft.status === 'approved') return draft;
     const summary = draft.validation_summary;
     const blockingErrors =
@@ -462,7 +486,9 @@ export class TaxDeclarationDraftService {
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
       throw new BadRequestException(recalculateMessage);
     }
-    const coverage = (snapshot as Record<string, unknown>)['received_vat_coverage'];
+    const coverage = (snapshot as Record<string, unknown>)[
+      'received_vat_coverage'
+    ];
     if (!coverage || typeof coverage !== 'object' || Array.isArray(coverage)) {
       throw new BadRequestException(recalculateMessage);
     }
@@ -475,12 +501,14 @@ export class TaxDeclarationDraftService {
       !Number.isInteger(undatedCount) ||
       (undatedCount as number) < 0 ||
       !sources.every((source) => {
-        if (!source || typeof source !== 'object' || Array.isArray(source)) return false;
+        if (!source || typeof source !== 'object' || Array.isArray(source))
+          return false;
         const item = source as Record<string, unknown>;
         return (
           Number.isInteger(item['id']) &&
           Number.isInteger(item['version']) &&
-          (item['source_hash'] === null || typeof item['source_hash'] === 'string')
+          (item['source_hash'] === null ||
+            typeof item['source_hash'] === 'string')
         );
       })
     ) {
@@ -492,7 +520,10 @@ export class TaxDeclarationDraftService {
         where: {
           organization_id: draft.organization_id,
           accounting_entity_id: draft.accounting_entity_id,
-          issue_date: buildDateRangeFilter(draft.period_start, draft.period_end),
+          issue_date: buildDateRangeFilter(
+            draft.period_start,
+            draft.period_end,
+          ),
         },
         select: { id: true, version: true, source_hash: true },
       }),
@@ -505,15 +536,22 @@ export class TaxDeclarationDraftService {
       }),
     ]);
     const sortSources = (
-      values: Array<{ id: number; version: number; source_hash: string | null }>,
-    ) => values
-      .map(({ id, version, source_hash }) => ({ id, version, source_hash }))
-      .sort((left, right) => left.id - right.id);
-    const frozenSources = sortSources(sources as Array<{
-      id: number;
-      version: number;
-      source_hash: string | null;
-    }>);
+      values: Array<{
+        id: number;
+        version: number;
+        source_hash: string | null;
+      }>,
+    ) =>
+      values
+        .map(({ id, version, source_hash }) => ({ id, version, source_hash }))
+        .sort((left, right) => left.id - right.id);
+    const frozenSources = sortSources(
+      sources as Array<{
+        id: number;
+        version: number;
+        source_hash: string | null;
+      }>,
+    );
     const current = sortSources(currentSources);
     if (
       currentUndatedCount !== undatedCount ||
@@ -528,7 +566,7 @@ export class TaxDeclarationDraftService {
     id: number,
     reason?: string,
   ) {
-    const draft = await this.findOne(contexts, id);
+    const draft = await this.loadOne(contexts, id);
     this.assertStatusTransition(draft.status, 'voided');
     if (draft.status === 'accepted' || draft.status === 'paid') {
       throw new BadRequestException(
@@ -572,7 +610,7 @@ export class TaxDeclarationDraftService {
     id: number,
     dto: MarkFiscalSubmittedDto,
   ) {
-    const draft = await this.findOne(contexts, id);
+    const draft = await this.loadOne(contexts, id);
     this.assertStatusTransition(draft.status, 'submitted');
     await this.assertEvidenceForDeclaration(
       draft,
@@ -606,7 +644,7 @@ export class TaxDeclarationDraftService {
   }
 
   async markAccepted(contexts: FiscalOperationsContext[], id: number) {
-    const draft = await this.findOne(contexts, id);
+    const draft = await this.loadOne(contexts, id);
     this.assertStatusTransition(draft.status, 'accepted');
     await this.assertEvidenceForDeclaration(draft, undefined, 'accepted');
     const accepted = await this.prisma.tax_declaration_drafts.update({
@@ -647,7 +685,7 @@ export class TaxDeclarationDraftService {
     id: number,
     reason?: string,
   ) {
-    const draft = await this.findOne(contexts, id);
+    const draft = await this.loadOne(contexts, id);
     if (draft.status === 'rejected') return draft;
     this.assertStatusTransition(draft.status, 'rejected');
 
@@ -851,13 +889,14 @@ export class TaxDeclarationDraftService {
       },
       orderBy: { issue_date: 'asc' },
     });
-    const undatedReceivedDocumentCount = await this.prisma.received_documents.count({
-      where: {
-        organization_id: context.organization_id,
-        accounting_entity_id: context.accounting_entity_id,
-        issue_date: null,
-      },
-    });
+    const undatedReceivedDocumentCount =
+      await this.prisma.received_documents.count({
+        where: {
+          organization_id: context.organization_id,
+          accounting_entity_id: context.accounting_entity_id,
+          issue_date: null,
+        },
+      });
 
     const invoices = await this.prisma.invoices.findMany({
       where: {
@@ -891,7 +930,11 @@ export class TaxDeclarationDraftService {
         const amount = this.parseFiniteMoney(tax.amount);
         const taxType = tax.tax_type as string | null;
         const isUnclassified = taxType == null || taxType === 'unclassified';
-        if (!amount || amount.lte(0) || (taxType !== 'iva' && !isUnclassified)) {
+        if (
+          !amount ||
+          amount.lte(0) ||
+          (taxType !== 'iva' && !isUnclassified)
+        ) {
           return false;
         }
         // `treatment` is mutable workflow state, not an immutable fiscal
@@ -901,7 +944,11 @@ export class TaxDeclarationDraftService {
       });
       const invalidOrNegativeVatTaxes = document.taxes.filter((tax) => {
         const taxType = tax.tax_type as string | null;
-        if (taxType !== 'iva' && taxType !== null && taxType !== 'unclassified') {
+        if (
+          taxType !== 'iva' &&
+          taxType !== null &&
+          taxType !== 'unclassified'
+        ) {
           return false;
         }
         const amount = this.parseFiniteMoney(tax.amount);
@@ -909,7 +956,9 @@ export class TaxDeclarationDraftService {
       });
       const headerTaxAmount = this.parseFiniteMoney(document.tax_amount);
       const hasUnrepresentedPositiveHeaderTax =
-        document.taxes.length === 0 && !!headerTaxAmount && headerTaxAmount.gt(0);
+        document.taxes.length === 0 &&
+        !!headerTaxAmount &&
+        headerTaxAmount.gt(0);
       if (
         positiveUnqualifiedTaxes.length > 0 ||
         invalidOrNegativeVatTaxes.length > 0 ||
@@ -918,12 +967,16 @@ export class TaxDeclarationDraftService {
         receivedQualificationPendingDocuments.push({
           code: 'RECEIVED_VAT_QUALIFICATION_PENDING',
           received_document_id: document.id,
-          received_tax_ids: [...new Set([
-            ...positiveUnqualifiedTaxes.map((tax) => tax.id),
-            ...invalidOrNegativeVatTaxes.map((tax) => tax.id),
-          ])],
-          has_unrepresented_positive_header_tax: hasUnrepresentedPositiveHeaderTax,
-          message: 'Received supplier taxes require immutable fiscal qualification before VAT inclusion.',
+          received_tax_ids: [
+            ...new Set([
+              ...positiveUnqualifiedTaxes.map((tax) => tax.id),
+              ...invalidOrNegativeVatTaxes.map((tax) => tax.id),
+            ]),
+          ],
+          has_unrepresented_positive_header_tax:
+            hasUnrepresentedPositiveHeaderTax,
+          message:
+            'Received supplier taxes require immutable fiscal qualification before VAT inclusion.',
         });
       }
     }
@@ -1102,7 +1155,9 @@ export class TaxDeclarationDraftService {
           state: 'unknown',
           definitive_payable: null,
           counted_received_tax_ids: [],
-          in_period_received_document_ids: receivedDocuments.map((document) => document.id),
+          in_period_received_document_ids: receivedDocuments.map(
+            (document) => document.id,
+          ),
           in_period_received_sources: receivedDocuments.map((document) => ({
             id: document.id,
             version: document.version,
@@ -1112,7 +1167,9 @@ export class TaxDeclarationDraftService {
             fiscal_status: document.fiscal_status,
           })),
           undated_received_document_count: undatedReceivedDocumentCount,
-          pending_or_unclassified_positive_tax_ids: [...receivedQualificationPendingTaxIds],
+          pending_or_unclassified_positive_tax_ids: [
+            ...receivedQualificationPendingTaxIds,
+          ],
         },
         invoice_count: invoices.length,
         counted_invoice_ids: lines
@@ -1137,7 +1194,12 @@ export class TaxDeclarationDraftService {
           })),
           { code: 'SOURCE_COVERAGE_UNKNOWN' },
           ...(undatedReceivedDocumentCount > 0
-            ? [{ code: 'SOURCE_COVERAGE_UNDATED', undated_received_document_count: undatedReceivedDocumentCount }]
+            ? [
+                {
+                  code: 'SOURCE_COVERAGE_UNDATED',
+                  undated_received_document_count: undatedReceivedDocumentCount,
+                },
+              ]
             : []),
         ],
         errors: [...validationErrors, ...receivedQualificationPendingDocuments],
@@ -1221,10 +1283,8 @@ export class TaxDeclarationDraftService {
         incRows.reduce((sum, tax) => sum + Number(tax.tax_amount || 0), 0) *
         sign;
       const incBase =
-        incRows.reduce(
-          (sum, tax) => sum + Number(tax.taxable_amount || 0),
-          0,
-        ) * sign;
+        incRows.reduce((sum, tax) => sum + Number(tax.taxable_amount || 0), 0) *
+        sign;
 
       generated += incTax;
       taxableBase += incBase;
@@ -1563,7 +1623,11 @@ export class TaxDeclarationDraftService {
         // 3) Último intento: si municipality_code tiene >5 chars y no matchea,
         // intentar con los primeros 5 (Divipola). Esto cubre casos donde la
         // captura devuelve 8/10 chars pero la tabla tarifaria usa 5.
-        if (!rate && municipalityNormalized && municipalityNormalized !== municipalityCode) {
+        if (
+          !rate &&
+          municipalityNormalized &&
+          municipalityNormalized !== municipalityCode
+        ) {
           if (storeCiiu) {
             rate = await this.prisma.ica_municipal_rates.findFirst({
               where: {
@@ -2051,7 +2115,9 @@ export class TaxDeclarationDraftService {
     if (unclassifiedSuffered.length > 0) {
       warnings.push({
         code: 'UNCLASSIFIED_SUFFERED_WITHHOLDING',
-        withholding_calculation_ids: unclassifiedSuffered.map((item) => item.id),
+        withholding_calculation_ids: unclassifiedSuffered.map(
+          (item) => item.id,
+        ),
         excluded_amount: unclassifiedAmount,
         message:
           'Withholdings without withholding_type were excluded from income-tax credits and require classification.',
@@ -2141,19 +2207,26 @@ export class TaxDeclarationDraftService {
   private whereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.tax_declaration_draftsWhereInput {
+    const fragment = visibilityFragment('tax_declaration_drafts', contexts);
     if (contexts.length === 1) {
-      return {
-        organization_id: contexts[0].organization_id,
-        accounting_entity_id: contexts[0].accounting_entity_id,
-      };
+      return mergeVisibility(
+        {
+          organization_id: contexts[0].organization_id,
+          accounting_entity_id: contexts[0].accounting_entity_id,
+        },
+        fragment,
+      );
     }
 
-    return {
-      organization_id: contexts[0].organization_id,
-      accounting_entity_id: {
-        in: contexts.map((context) => context.accounting_entity_id),
+    return mergeVisibility(
+      {
+        organization_id: contexts[0].organization_id,
+        accounting_entity_id: {
+          in: contexts.map((context) => context.accounting_entity_id),
+        },
       },
-    };
+      fragment,
+    );
   }
 
   private assertStatusTransition(

@@ -1,5 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { ReportQueryDto } from './dto/report-query.dto';
@@ -13,7 +16,25 @@ import { Logger } from '@nestjs/common';
 export class AccountingReportsService {
   private readonly logger = new Logger(AccountingReportsService.name);
 
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly fiscalScope: FiscalScopeService,
+  ) {}
+
+  /**
+   * F1 · T1.3 (R4, R7): bajo fiscal_scope ORGANIZATION los reportes de una
+   * tienda suman solo sus asientos, nunca los de la tienda hermana ni los de
+   * la entidad. En STORE la consulta queda idéntica.
+   */
+  private async visibleEntries(
+    where: Prisma.accounting_entriesWhereInput,
+  ): Promise<Prisma.accounting_entriesWhereInput> {
+    return withStoreVisibility(
+      where,
+      'accounting_entries',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
+  }
 
   /**
    * Trial Balance: sums debit/credit by account for a fiscal period
@@ -36,7 +57,7 @@ export class AccountingReportsService {
 
     // Get all posted entries for the period
     const entries = await this.prisma.accounting_entries.findMany({
-      where: entry_where,
+      where: await this.visibleEntries(entry_where),
       select: { id: true },
     });
 
@@ -236,7 +257,7 @@ export class AccountingReportsService {
     };
 
     const entries = await this.prisma.accounting_entries.findMany({
-      where: entry_where,
+      where: await this.visibleEntries(entry_where),
       select: { id: true },
     });
 
@@ -432,7 +453,7 @@ export class AccountingReportsService {
     };
 
     const entries = await this.prisma.accounting_entries.findMany({
-      where: entry_where,
+      where: await this.visibleEntries(entry_where),
       select: { id: true },
     });
     const entry_ids = entries.map((e) => e.id);
@@ -592,7 +613,7 @@ export class AccountingReportsService {
     };
 
     const entries = await this.prisma.accounting_entries.findMany({
-      where: entry_where,
+      where: await this.visibleEntries(entry_where),
       select: { id: true },
     });
     const entry_ids = entries.map((e) => e.id);

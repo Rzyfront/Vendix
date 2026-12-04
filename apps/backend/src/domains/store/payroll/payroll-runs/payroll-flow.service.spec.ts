@@ -667,7 +667,11 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),
         $executeRaw: jest.fn().mockResolvedValue(1),
         payroll_runs: {
-          findFirst: jest.fn(async ({ where }: any) => (runs[where.id] ? { ...runs[where.id] } : null)),
+          // F1 · T1.3: getPayrollRun wraps the id in the store-visibility AND.
+          findFirst: jest.fn(async ({ where }: any) => {
+            const id = where.id ?? where.AND?.find((c: any) => c.id)?.id;
+            return runs[id] ? { ...runs[id] } : null;
+          }),
           update: jest.fn(async ({ where, data }: any) => {
             runs[where.id] = { ...runs[where.id], ...data };
             return { ...runs[where.id] };

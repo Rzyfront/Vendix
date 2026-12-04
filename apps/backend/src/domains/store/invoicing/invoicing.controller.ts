@@ -35,10 +35,7 @@ import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
-import {
-  QueryInvoiceDto,
-  QueryInvoiceStatsDto,
-} from './dto/query-invoice.dto';
+import { QueryInvoiceDto, QueryInvoiceStatsDto } from './dto/query-invoice.dto';
 import { QueryExchangeRateDto } from './dto/query-exchange-rate.dto';
 import {
   CreateCreditNoteDto,
@@ -60,8 +57,7 @@ import { CreatePurchaseOrderSupportDocumentDto } from './dto/create-purchase-ord
  * criterio que `pos/pos-fiscal.controller.ts`.
  */
 @Controller('store/invoicing')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('invoicing')
+@UseGuards(PermissionsGuard)
 export class InvoicingController {
   constructor(
     private readonly invoicing_service: InvoicingService,
@@ -192,6 +188,8 @@ export class InvoicingController {
   }
 
   @Post('purchase-orders/:purchaseOrderId/support-document')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.CREATED)
   async createPurchaseOrderSupportDocument(
@@ -233,15 +231,22 @@ export class InvoicingController {
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() create_dto: CreateInvoiceDto) {
-    const options = { require_acquirer_email: create_dto.emit_immediately === true };
+    const options = {
+      require_acquirer_email: create_dto.emit_immediately === true,
+    };
     const { invoice: result, replayed } = create_dto.client_request_id
       ? await this.invoicing_service.createIdempotently(create_dto, options)
-      : { invoice: await this.invoicing_service.create(create_dto, options), replayed: false };
+      : {
+          invoice: await this.invoicing_service.create(create_dto, options),
+          replayed: false,
+        };
 
     // Recuperar nunca vuelve a validar/enviar. El primer POST puede seguir en vuelo.
     if (replayed) {
-      return this.response_service.success({ ...result, idempotency_replayed: true },
-        'Factura existente recuperada; consulta su estado antes de reintentar la emisión.');
+      return this.response_service.success(
+        { ...result, idempotency_replayed: true },
+        'Factura existente recuperada; consulta su estado antes de reintentar la emisión.',
+      );
     }
 
     // `emit_immediately: true` — la factura YA está creada; acá se intenta
@@ -304,6 +309,8 @@ export class InvoicingController {
    * crédito una orden sin cobrar (sin él, una orden con saldo responde 409).
    */
   @Post('orders/:orderId/emit')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.OK)
   async emitOrder(
@@ -320,10 +327,15 @@ export class InvoicingController {
 
   /** Igual que `orders/:orderId/emit`, para una cuenta del reparto financiero. */
   @Post('financial-accounts/:accountId/emit')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.OK)
-  async emitFinancialAccount(@Param('accountId', ParseIntPipe) account_id: number) {
-    const result = await this.one_shot_emission.emitFinancialAccount(account_id);
+  async emitFinancialAccount(
+    @Param('accountId', ParseIntPipe) account_id: number,
+  ) {
+    const result =
+      await this.one_shot_emission.emitFinancialAccount(account_id);
     return this.response_service.success(result, result.message ?? undefined);
   }
 
@@ -341,9 +353,15 @@ export class InvoicingController {
   @Post('from-financial-account/:accountId')
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.CREATED)
-  async createFromFinancialAccount(@Param('accountId', ParseIntPipe) accountId: number) {
-    const invoice = await this.invoicing_service.createFromFinancialAccount(accountId);
-    return this.response_service.success(invoice, 'Factura de cuenta creada correctamente');
+  async createFromFinancialAccount(
+    @Param('accountId', ParseIntPipe) accountId: number,
+  ) {
+    const invoice =
+      await this.invoicing_service.createFromFinancialAccount(accountId);
+    return this.response_service.success(
+      invoice,
+      'Factura de cuenta creada correctamente',
+    );
   }
 
   @Post('from-sales-order/:salesOrderId')
@@ -447,6 +465,8 @@ export class InvoicingController {
   }
 
   @Post(':id/events')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.OK)
   async registerDianEvent(
@@ -509,7 +529,10 @@ export class InvoicingController {
     @Param('id', ParseIntPipe) id: number,
     @Query() query: NoteContextQueryDto,
   ) {
-    const result = await this.credit_notes_service.getNoteContext(id, query.note_type);
+    const result = await this.credit_notes_service.getNoteContext(
+      id,
+      query.note_type,
+    );
     return this.response_service.success(result);
   }
 
@@ -533,7 +556,11 @@ export class InvoicingController {
     );
   }
 
+  // Validar numera el borrador sin número y gasta un consecutivo DIAN que no
+  // se devuelve: conserva la guarda de área como la emisión (P2-2, F1-R3).
   @Patch(':id/validate')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   async validate(@Param('id', ParseIntPipe) id: number) {
     await this.invoicing_service.assertPersistedAcquirerEmail(id);
@@ -550,6 +577,8 @@ export class InvoicingController {
    * ver `CreditNotesService.issueNote`. El flujo manual queda intacto.
    */
   @Post(':id/issue')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.OK)
   async issueNote(@Param('id', ParseIntPipe) id: number) {
@@ -558,6 +587,8 @@ export class InvoicingController {
   }
 
   @Patch(':id/send')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   async send(@Param('id', ParseIntPipe) id: number) {
     await this.invoicing_service.assertPersistedAcquirerEmail(id);
@@ -566,6 +597,8 @@ export class InvoicingController {
   }
 
   @Patch(':id/accept')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   async accept(@Param('id', ParseIntPipe) id: number) {
     const result = await this.invoice_flow_service.accept(id);
@@ -576,6 +609,8 @@ export class InvoicingController {
   }
 
   @Patch(':id/reject')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   async reject(@Param('id', ParseIntPipe) id: number) {
     const result = await this.invoice_flow_service.reject(id);

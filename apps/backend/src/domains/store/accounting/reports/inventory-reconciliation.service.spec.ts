@@ -38,7 +38,10 @@ describe('InventoryReconciliationService', () => {
       ...overrides.prisma,
     };
 
-    const service = new InventoryReconciliationService(prisma as any);
+    const service = new InventoryReconciliationService(
+      prisma as any,
+      { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+    );
     return { service, prisma, base_prisma_client };
   };
 
