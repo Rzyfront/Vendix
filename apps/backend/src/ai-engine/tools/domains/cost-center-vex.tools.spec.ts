@@ -59,7 +59,7 @@ const ITEMS = [
 ];
 
 function build(over: { items?: any[] } = {}) {
-  const prisma = {
+  const db = {
     payroll_items: { findMany: jest.fn(async () => over.items ?? ITEMS) },
     employees: {
       findMany: jest.fn(async () => [
@@ -80,8 +80,8 @@ function build(over: { items?: any[] } = {}) {
       .fn()
       .mockResolvedValue({ name: 'Tech Solutions SAS', tax_id: '900123456-7' }),
   };
-  const reports = new PayrollReportsService(prisma as any, fiscalScope as any);
-  const exporter = new PayrollReportsExportService(reports, prisma as any, fiscalScope as any);
+  const reports = new PayrollReportsService(db as any, fiscalScope as any);
+  const exporter = new PayrollReportsExportService(reports, db as any, fiscalScope as any);
   const s3 = {
     uploadFile: jest.fn().mockResolvedValue('ok'),
     getPresignedUrl: jest.fn().mockResolvedValue('https://signed.example/file'),
@@ -91,7 +91,7 @@ function build(over: { items?: any[] } = {}) {
   registry.registerMany(
     createCostCenterVexTools({ payrollReports: reports, payrollReportsExport: exporter, s3 }),
   );
-  return { prisma, reports, s3, registry, confirmations };
+  return { db, reports, s3, registry, confirmations };
 }
 
 async function read(registry: AIToolRegistry, tool: string, args: Record<string, unknown> = {}) {
@@ -120,7 +120,7 @@ describe('contrato de las herramientas de centro de costo (FV6)', () => {
 describe('list_cost_centers', () => {
   it('lista los tres centros con su grupo PUC y empleados activos, sin ids', () =>
     scope(async () => {
-      const { registry, prisma, confirmations } = build();
+      const { registry, db, confirmations } = build();
       const answer = await read(registry, 'list_cost_centers');
       expect(answer.cost_centers).toEqual([
         { name: 'Administrativo', puc_group: expect.stringMatching(/^51 /), active_employees: 1 },
@@ -129,7 +129,7 @@ describe('list_cost_centers', () => {
       ]);
       expect(answer.note).toMatch(/no se pueden crear/);
       // Mismo alcance de los reportes: activos de ESTA tienda.
-      expect(prisma.employees.findMany).toHaveBeenCalledWith(
+      expect(db.employees.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
             organization_id: 2,
@@ -145,11 +145,11 @@ describe('list_cost_centers', () => {
   it('sin el permiso de empleados → 403 y no consulta nada', () =>
     scope(
       async () => {
-        const { registry, prisma } = build();
+        const { registry, db } = build();
         const error: any = await registry.executeTool('list_cost_centers', {}).catch((e) => e);
         expect(error?.getStatus?.()).toBe(403);
         expect(error?.errorCode).toBe('AI_AGENT_004');
-        expect(prisma.employees.findMany).not.toHaveBeenCalled();
+        expect(db.employees.findMany).not.toHaveBeenCalled();
       },
       { permissions: ['store:payroll:read'] },
     ));
@@ -158,14 +158,14 @@ describe('list_cost_centers', () => {
 describe('get_cost_center_report', () => {
   it('agrupa por centro de costo y suma lo mismo que «Nómina por empleado»', () =>
     scope(async () => {
-      const { registry, reports, prisma } = build();
+      const { registry, reports, db } = build();
       const answer = await read(registry, 'get_cost_center_report', {
         date_from: '2026-01-01',
         date_to: '2026-11-30',
       });
 
       // Misma consulta de la pantalla: corridas válidas de la tienda en el rango.
-      expect(prisma.payroll_items.findMany).toHaveBeenCalledWith(
+      expect(db.payroll_items.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
             payroll_run: {
@@ -214,23 +214,23 @@ describe('get_cost_center_report', () => {
 
   it('fechas mal escritas o invertidas → mensaje claro y no consulta', () =>
     scope(async () => {
-      const { registry, prisma } = build();
+      const { registry, db } = build();
       expect(await read(registry, 'get_cost_center_report', { date_from: '01/11/2026' })).toEqual({
         error: 'Las fechas van como AAAA-MM-DD.',
       });
       expect(
         await read(registry, 'get_cost_center_report', { date_from: '2026-12-01', date_to: '2026-11-01' }),
       ).toEqual({ error: 'La fecha «desde» es posterior a la fecha «hasta».' });
-      expect(prisma.payroll_items.findMany).not.toHaveBeenCalled();
+      expect(db.payroll_items.findMany).not.toHaveBeenCalled();
     }));
 
   it('sin el permiso de reportes de nómina → 403', () =>
     scope(
       async () => {
-        const { registry, prisma } = build();
+        const { registry, db } = build();
         const error: any = await registry.executeTool('get_cost_center_report', {}).catch((e) => e);
         expect(error?.getStatus?.()).toBe(403);
-        expect(prisma.payroll_items.findMany).not.toHaveBeenCalled();
+        expect(db.payroll_items.findMany).not.toHaveBeenCalled();
       },
       { permissions: ['store:payroll:employees:read'] },
     ));
