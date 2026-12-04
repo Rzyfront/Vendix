@@ -670,7 +670,7 @@ export class FiscalCloseService {
           track_inventory: true,
           product_type: { not: 'service' },
           state: { not: 'archived' },
-          store: {
+          stores: {
             organization_id: session.organization_id,
             ...(session.store_id ? { id: session.store_id } : {}),
           },

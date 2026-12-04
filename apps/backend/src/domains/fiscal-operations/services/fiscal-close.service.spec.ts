@@ -1,4 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { FiscalCloseService } from './fiscal-close.service';
 
 describe('FiscalCloseService runChecks', () => {
@@ -466,5 +468,113 @@ describe('FiscalCloseService evaluateChecks — inventory valuation', () => {
 
   it('passes when tracked products have a valuation snapshot', async () => {
     expect((await inventoryCheck(3, 1)).status).toBe('passed');
+  });
+});
+
+describe('FiscalCloseService evaluateChecks — queries match the Prisma schema', () => {
+  // Mocked delegates accept any `where`, so a misnamed field or relation only
+  // fails against a real database. Parse the real schema and walk every
+  // `where` the checks build, so a wrong name fails here instead.
+  const schemaText = readFileSync(
+    join(__dirname, '../../../../prisma/schema.prisma'),
+    'utf8',
+  );
+  const models = new Map<string, Map<string, string>>();
+  for (const match of schemaText.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)) {
+    const fields = new Map<string, string>();
+    for (const line of match[2].split('\n')) {
+      const field = line.trim().match(/^(\w+)\s+(\w+)/);
+      if (field && !line.trim().startsWith('//')) fields.set(field[1], field[2]);
+    }
+    models.set(match[1], fields);
+  }
+  const RELATION_FILTERS = new Set(['is', 'isNot', 'some', 'every', 'none']);
+  const LOGICAL = new Set(['AND', 'OR', 'NOT']);
+
+  const unknownFields = (model: string, where: unknown, path = model): string[] => {
+    const fields = models.get(model);
+    if (!fields) return [`${path} (unknown model)`];
+    if (!where || typeof where !== 'object') return [];
+    const errors: string[] = [];
+    for (const [key, value] of Object.entries(where as Record<string, unknown>)) {
+      if (LOGICAL.has(key)) {
+        for (const nested of Array.isArray(value) ? value : [value]) {
+          errors.push(...unknownFields(model, nested, `${path}.${key}`));
+        }
+        continue;
+      }
+      const type = fields.get(key);
+      if (!type) {
+        errors.push(`${path}.${key}`);
+        continue;
+      }
+      if (models.has(type) && value && typeof value === 'object') {
+        const filters = Object.keys(value as object).filter((k) => RELATION_FILTERS.has(k));
+        const targets = filters.length
+          ? filters.map((k) => (value as Record<string, unknown>)[k])
+          : [value];
+        for (const target of targets) {
+          errors.push(...unknownFields(type, target, `${path}.${key}`));
+        }
+      }
+    }
+    return errors;
+  };
+
+  it.each([
+    ['store close', 2],
+    ['organization close', null],
+  ])('opens the %s of a month with inventory products using valid fields', async (_label, storeId) => {
+    const session = {
+      organization_id: 1,
+      store_id: storeId,
+      accounting_entity_id: 77,
+      period_year: 2026,
+      period_month: 3,
+      period_start: new Date('2026-03-01T00:00:00.000Z'),
+      period_end: new Date('2026-03-31T00:00:00.000Z'),
+    };
+    const delegates = [
+      'fiscal_transmissions',
+      'payroll_runs',
+      'bank_reconciliations',
+      'inventory_valuation_snapshots',
+      'fiscal_obligations',
+      'accounting_entries',
+      'accounts_receivable',
+      'accounts_payable',
+      'products',
+    ];
+    const prisma: Record<string, Record<string, jest.Mock>> = {
+      accounting_entry_lines: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    for (const name of delegates) {
+      prisma[name] = { count: jest.fn().mockResolvedValue(name === 'products' ? 4 : 0) };
+    }
+    const service = new FiscalCloseService(
+      prisma as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+
+    const checks = await (service as any).evaluateChecks(session);
+
+    const errors: string[] = [];
+    for (const [model, methods] of Object.entries(prisma)) {
+      for (const method of Object.values(methods)) {
+        for (const [args] of method.mock.calls) {
+          errors.push(...unknownFields(model, args?.where));
+        }
+      }
+    }
+    expect(errors).toEqual([]);
+    const productWhere = prisma.products.count.mock.calls[0][0].where;
+    expect(productWhere.stores).toEqual({
+      organization_id: 1,
+      ...(storeId ? { id: storeId } : {}),
+    });
+    expect(
+      checks.find((c: any) => c.check_key === 'inventory_valuation_complete').status,
+    ).toBe('failed');
   });
 });

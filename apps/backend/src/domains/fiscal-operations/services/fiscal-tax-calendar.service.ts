@@ -103,6 +103,12 @@ export const FQ4_OBLIGATION_TYPES = [
   'simple_annual_return',
 ] as const;
 
+/** Every obligation type the calendar can resolve: Prisma enum plus FQ4 types. */
+const SUPPORTED_OBLIGATION_TYPES: ReadonlySet<string> = new Set<string>([
+  ...Object.values(fiscal_obligation_type_enum),
+  ...FQ4_OBLIGATION_TYPES,
+]);
+
 /** Types whose deadline comes from the national DIAN calendar. */
 export const DIAN_CALENDAR_OBLIGATION_TYPES: ReadonlySet<string> = new Set([
   'vat_return',
@@ -240,12 +246,7 @@ export class FiscalTaxCalendarService {
     if (input.periodicity != null && !FISCAL_CLOSE_TYPES.includes(input.periodicity)) {
       throw new BadRequestException('Unsupported fiscal periodicity');
     }
-    if (
-      ![
-        ...Object.values(fiscal_obligation_type_enum),
-        ...FQ4_OBLIGATION_TYPES,
-      ].includes(input.type as string)
-    ) {
+    if (!SUPPORTED_OBLIGATION_TYPES.has(input.type)) {
       throw new BadRequestException('Unsupported fiscal obligation type');
     }
     if (
