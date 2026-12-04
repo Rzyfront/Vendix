@@ -11,6 +11,7 @@ import { SubscriptionAccessService } from '../../../core/services/subscription-a
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { IndustryPaywallService } from '../../../core/services/industry-paywall.service';
 import { panelUiGuard } from '../../../core/guards/panel-ui.guard';
+import { fiscalManagementGuard } from '../../../core/guards/fiscal-management.guard';
 import { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
 import type {
   FiscalArea,
@@ -95,6 +96,7 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
   const activeAreas = signal<FiscalArea[]>([]);
   const status = signal<FiscalStatusBlock | null>(null);
   const rawPanelUi = signal<Record<string, boolean>>({});
+  const appType = signal<string | null>('STORE_ADMIN');
 
   /**
    * Like the real `selectVisibleModules`: the user's keys minus the fiscal
@@ -145,6 +147,7 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
     userKeys = OWNER_KEYS;
     activeAreas.set([]);
     status.set(null);
+    appType.set('STORE_ADMIN');
     publishKeys();
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
@@ -163,6 +166,7 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       userIndustries: signal(['retail']),
       userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: rawPanelUi,
+      selectedAppType: appType,
       storeHasPqrs: signal(false),
       hasPermission: (permission: string) => permissions$.value.includes(permission),
       isModuleVisible: (key: string) => visibleModules$.value.includes(key),
@@ -298,20 +302,46 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       ]);
     });
 
-    it('el permiso fiscal de organización equivale al de tienda (igual que fiscalManagementGuard)', async () => {
-      owner = false;
-      roles = [];
-      permissions$.next(['organization:settings:fiscal_status:write']);
-      setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Asistente fiscal']);
+    describe('rol personalizado: el permiso fiscal es del ámbito de la app, no intercambiable', () => {
+      const runWizardGuard = (): boolean =>
+        TestBed.runInInjectionContext(() => fiscalManagementGuard({} as any, {} as any) as boolean);
 
-      permissions$.next(['invoicing:write', 'organization:settings:fiscal_status:write']);
-      setFiscal(fiscalStatus({}));
-      expect(childLabels(await filtered(), 'Finanzas')).toEqual([
-        'Gastos',
-        'Asistente fiscal',
-        'Activar facturación electrónica',
-      ]);
+      beforeEach(() => {
+        owner = false;
+        roles = ['admin'];
+      });
+
+      it('admin de tienda con solo el permiso fiscal de organización no ve ni abre la configuración fiscal', async () => {
+        permissions$.next(['invoicing:write', 'organization:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
+        expect(runWizardGuard()).toBe(false);
+        expect(navigateByUrl).toHaveBeenCalledWith('/admin/fiscal');
+      });
+
+      it('admin de tienda con el permiso fiscal de tienda (sin el de organización) ve y abre la configuración', async () => {
+        permissions$.next(['invoicing:write', 'store:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(childLabels(await filtered(), 'Finanzas')).toEqual([
+          'Gastos',
+          'Asistente fiscal',
+          'Activar facturación electrónica',
+        ]);
+        expect(runWizardGuard()).toBe(true);
+      });
+
+      it('en el panel de organización vale el permiso de organización y no el de tienda', async () => {
+        appType.set('ORG_ADMIN');
+        permissions$.next(['store:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos']);
+        expect(runWizardGuard()).toBe(false);
+
+        permissions$.next(['organization:settings:fiscal_status:write']);
+        setFiscal(fiscalStatus({}));
+        expect(childLabels(await filtered(), 'Finanzas')).toEqual(['Gastos', 'Asistente fiscal']);
+        expect(runWizardGuard()).toBe(true);
+      });
     });
 
     it('un rol de confianza con invoicing:write ve también «Activar facturación electrónica»', async () => {
@@ -474,6 +504,16 @@ describe('STORE_ADMIN menu — Finanzas por etapa del wizard fiscal', () => {
       permissions$.next(['store:settings:fiscal_status:write']);
       setFiscal(fiscalStatus({}));
       expect(childLabels(await filtered(), 'Finanzas')).not.toContain('Activar facturación electrónica');
+      for (const url of ['/admin/invoicing/activation', '/admin/invoicing/dian-config', '/admin/invoicing/resolutions']) {
+        expect(await runGuard(url)).withContext(url).toBe(false);
+      }
+    });
+
+    it('no dueño de tienda con el permiso fiscal de organización no abre las pantallas de configuración por URL', async () => {
+      owner = false;
+      roles = ['admin'];
+      permissions$.next(['invoicing:write', 'organization:settings:fiscal_status:write']);
+      setFiscal(fiscalStatus({}));
       for (const url of ['/admin/invoicing/activation', '/admin/invoicing/dian-config', '/admin/invoicing/resolutions']) {
         expect(await runGuard(url)).withContext(url).toBe(false);
       }

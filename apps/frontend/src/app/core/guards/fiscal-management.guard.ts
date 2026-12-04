@@ -3,26 +3,27 @@ import { CanActivateFn, Router } from '@angular/router';
 
 import { AuthFacade } from '../store/auth/auth.facade';
 import { ToastService } from '../../shared/components/toast/toast.service';
-import { FISCAL_MANAGEMENT_PERMISSIONS } from '../models/fiscal-status.model';
-
-/**
- * Roles trusted to run the fiscal wizard without the explicit permission.
- * `MenuFilterService` applies the same rule to the "Asistente fiscal" entry so
- * the sidebar and this guard never disagree.
- */
-export const FISCAL_MANAGEMENT_TRUSTED_ROLES = ['owner', 'super_admin', 'STORE_OWNER', 'ORG_OWNER'];
+import {
+  FISCAL_MANAGEMENT_TRUSTED_ROLES,
+  fiscalManagementPermissionFor,
+} from '../models/fiscal-status.model';
 
 const DENIED_MESSAGE =
   'Solicita al propietario activar el manejo fiscal en la organización.';
 
+/**
+ * Wizard routes: a trusted role, or the fiscal management permission of the
+ * current app (store permission in STORE_ADMIN, organization permission in
+ * ORG_ADMIN), the one its fiscal-status endpoints check.
+ */
 export const fiscalManagementGuard: CanActivateFn = () => {
   const authFacade = inject(AuthFacade);
   const router = inject(Router);
   const toast = inject(ToastService);
 
   if (
-    authFacade.hasAnyRole(FISCAL_MANAGEMENT_TRUSTED_ROLES) ||
-    authFacade.hasAnyPermission([...FISCAL_MANAGEMENT_PERMISSIONS])
+    authFacade.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES]) ||
+    authFacade.hasPermission(fiscalManagementPermissionFor(authFacade.selectedAppType()))
   ) {
     return true;
   }

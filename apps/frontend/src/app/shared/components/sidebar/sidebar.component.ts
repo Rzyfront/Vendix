@@ -117,7 +117,7 @@ export interface MenuItem {
    * exactly when a setup entry must show, so its key is read from the raw
    * per-app panel_ui instead (industry, store-wide and store-type ceilings
    * still apply). Only the owner or a user meeting EVERY requirement sees it
-   * (a requirement may list equivalent alternatives); see
+   * (the fiscal management one resolves to the current app's permission); see
    * `FISCAL_STAGE_ROUTE_GATES.setupPermissions`.
    */
   fiscalSetupPermissions?: readonly FiscalSetupRequirement[];

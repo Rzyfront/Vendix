@@ -10,7 +10,9 @@ import {
   FiscalStatusBlock,
   FiscalStatusReadResult,
   FiscalWizardStepId,
+  FiscalStatusScope,
   fiscalAreaHasPendingSignal,
+  fiscalStatusScopeFor,
 } from '../models/fiscal-status.model';
 import { WizardPrefill } from '../models/wizard-prefill.model';
 import { parseApiError } from '../utils/parse-api-error';
@@ -76,8 +78,8 @@ export class FiscalActivationWizardService {
    *
    * Lowercase to plug directly into URL segments.
    */
-  readonly userScope = computed<'store' | 'organization'>(() =>
-    this.authFacade.selectedAppType() === 'ORG_ADMIN' ? 'organization' : 'store',
+  readonly userScope = computed<FiscalStatusScope>(() =>
+    fiscalStatusScopeFor(this.authFacade.selectedAppType()),
   );
 
   readonly stepSequence = computed(() =>
@@ -505,11 +507,7 @@ export class FiscalActivationWizardService {
   }
 
   private baseUrl(): string {
-    const scope =
-      this.authFacade.selectedAppType() === 'ORG_ADMIN'
-        ? 'organization'
-        : 'store';
-    return `${environment.apiUrl}/${scope}/settings/fiscal-status`;
+    return `${environment.apiUrl}/${this.userScope()}/settings/fiscal-status`;
   }
 
   /**
