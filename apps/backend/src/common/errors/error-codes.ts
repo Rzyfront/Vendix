@@ -333,9 +333,10 @@ export const ErrorCodes = {
       'Elige la tienda a la que pertenece el impuesto e inténtalo de nuevo.',
   },
   /** FQ2 (RQ2.3) — la tienda indicada no es de esta organización. */
+  // F7-R1: a store of another organization is a 404 that does not reveal it exists.
   TAX_STORE_NOT_IN_ORGANIZATION_001: {
     code: 'TAX_STORE_NOT_IN_ORGANIZATION_001',
-    httpStatus: 400,
+    httpStatus: 404,
     devMessage:
       'La tienda elegida no pertenece a esta organización. Elige una de tus tiendas.',
   },

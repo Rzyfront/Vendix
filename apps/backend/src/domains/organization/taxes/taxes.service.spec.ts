@@ -83,4 +83,17 @@ describe('OrgTaxesService (FQ5) — tipo fiscal e Incluido', () => {
     expect(data.organization_id).toBe(10);
     expect(data.tax_rates.create.store_id).toBeNull();
   });
+
+  it('F7-R1: bajo alcance STORE, una tienda de otra organización responde 404 y no crea nada', async () => {
+    base.stores.findFirst = jest.fn().mockResolvedValue(null);
+    const fiscalScope: any = { requireFiscalScope: jest.fn().mockResolvedValue('STORE') };
+    service = new OrgTaxesService({ withoutScope: () => base } as any, fiscalScope);
+    await expect(
+      service.create({ name: 'IVA 19%', rate: 19, store_id: 99 } as any, {}),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(base.stores.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 99, organization_id: 10 }) }),
+    );
+    expect(base.tax_categories.create).not.toHaveBeenCalled();
+  });
 });
