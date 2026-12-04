@@ -7,7 +7,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { map, switchMap } from 'rxjs/operators';
@@ -30,6 +30,12 @@ import {
 import type { BadgeVariant } from '../../../shared/components/index';
 import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../shared/components/toast/toast.service';
+import { ApiMissingListComponent } from '../../../shared/components/api-missing-list/api-missing-list.component';
+import { toApiErrorView } from '../../../core/utils/api-error-view';
+import type {
+  ApiMissingItem,
+  ApiSuggestedAction,
+} from '../../../core/utils/parse-api-error';
 import { FiscalRequirementsService } from '../../../shared/services/fiscal-requirements.service';
 import { formatDateOnlyUTC } from '../../../shared/utils/date.util';
 import {
@@ -68,6 +74,7 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
   standalone: true,
   imports: [
     AlertBannerComponent,
+    ApiMissingListComponent,
     BadgeComponent,
     ButtonComponent,
     CardComponent,
@@ -77,6 +84,7 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
     IconComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
+    RouterLink,
     SaveRequirementsModalComponent,
     SelectorComponent,
     TooltipComponent,
@@ -101,8 +109,18 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
   template: `
     <section class="w-full space-y-4 pb-6">
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="Operación fiscal">
+        <app-alert-banner variant="danger" heading="Operación fiscal">
           {{ msg }}
+          <app-api-missing-list [items]="errorMissing()" />
+          @if (errorAction(); as action) {
+            <div bannerActions class="mt-2">
+              <a
+                class="text-sm font-semibold underline underline-offset-2"
+                [routerLink]="action.route"
+                >{{ action.label }}</a
+              >
+            </div>
+          }
         </app-alert-banner>
       }
 
@@ -759,6 +777,8 @@ export class FiscalOperationsComponent {
   readonly loading = signal(false);
   readonly working = signal(false);
   readonly errorMessage = signal<string | null>(null);
+  readonly errorAction = signal<ApiSuggestedAction | null>(null);
+  readonly errorMissing = signal<ApiMissingItem[]>([]);
 
   // --- ResponsiveDataView configuration -----------------------------------
   // Status badges use a `custom` colorFn returning theme hex so both the
@@ -1200,7 +1220,7 @@ export class FiscalOperationsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.declarationLines.set(response.data || []),
-        error: () => this.handleError('No se pudieron cargar las líneas'),
+        error: (err) => this.handleError('No se pudieron cargar las líneas', err),
         complete: () => this.working.set(false),
       });
   }
@@ -1609,12 +1629,14 @@ export class FiscalOperationsComponent {
   private loadOverview(): void {
     this.loading.set(true);
     this.errorMessage.set(null);
+    this.errorAction.set(null);
+    this.errorMissing.set([]);
     this.service
       .getOverview(this.apiScope())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.overview.set(response.data),
-        error: () => this.handleError('No se pudo cargar el resumen fiscal'),
+        error: (err) => this.handleError('No se pudo cargar el resumen fiscal', err),
         complete: () => this.loading.set(false),
       });
   }
@@ -1625,7 +1647,7 @@ export class FiscalOperationsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.obligations.set(response.data || []),
-        error: () => this.handleError('No se pudieron cargar las obligaciones'),
+        error: (err) => this.handleError('No se pudieron cargar las obligaciones', err),
       });
   }
 
@@ -1635,8 +1657,8 @@ export class FiscalOperationsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.declarations.set(response.data || []),
-        error: () =>
-          this.handleError('No se pudieron cargar las declaraciones'),
+        error: (err) =>
+          this.handleError('No se pudieron cargar las declaraciones', err),
       });
   }
 
@@ -1646,7 +1668,7 @@ export class FiscalOperationsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.closeSessions.set(response.data || []),
-        error: () => this.handleError('No se pudieron cargar los cierres'),
+        error: (err) => this.handleError('No se pudieron cargar los cierres', err),
       });
   }
 
@@ -1656,7 +1678,7 @@ export class FiscalOperationsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.evidence.set(response.data || []),
-        error: () => this.handleError('No se pudieron cargar las evidencias'),
+        error: (err) => this.handleError('No se pudieron cargar las evidencias', err),
       });
   }
 
@@ -1666,7 +1688,7 @@ export class FiscalOperationsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.history.set(response.data || []),
-        error: () => this.handleError('No se pudo cargar el historial fiscal'),
+        error: (err) => this.handleError('No se pudo cargar el historial fiscal', err),
       });
   }
 
@@ -1687,10 +1709,10 @@ export class FiscalOperationsComponent {
           this.uncoveredTotal.set(response.meta.total);
           this.uncoveredLoading.set(false);
         },
-        error: () => {
+        error: (err) => {
           if (this.uncoveredPage() !== page) return;
           this.uncoveredLoading.set(false);
-          this.handleError('No se pudieron cargar las ventas sin documento fiscal');
+          this.handleError('No se pudieron cargar las ventas sin documento fiscal', err);
         },
       });
   }
@@ -1707,9 +1729,12 @@ export class FiscalOperationsComponent {
     };
   }
 
-  private handleError(message: string): void {
-    this.errorMessage.set(message);
-    this.toast.error(message);
+  /**
+   * Error de carga. Con el error original (`err`) se muestra el mensaje real
+   * del código con su acción; sin él, el texto fijo de la pantalla.
+   */
+  private handleError(message: string, err?: unknown): void {
+    this.showError(err, message);
     this.loading.set(false);
     this.working.set(false);
   }
@@ -1718,7 +1743,8 @@ export class FiscalOperationsComponent {
    * Manejo de error de una operacion fiscal disparada por el usuario. Si el
    * error es traducible a requisitos fiscales, abre el modal compartido (con
    * CTA a la config correcta) y suprime el toast crudo; si no, cae al toast +
-   * banner de siempre.
+   * banner con el mensaje real del servidor (FQ2 · O-04), y solo si no hay
+   * ninguno usa el texto fijo de la acción.
    */
   private presentOrHandle(err: unknown, message: string): void {
     this.loading.set(false);
@@ -1726,8 +1752,26 @@ export class FiscalOperationsComponent {
     if (this.fiscalReq.presentFiscalError(err)) {
       return;
     }
-    this.errorMessage.set(message);
-    this.toast.error(message);
+    this.showError(err, message);
+  }
+
+  /**
+   * FQ2 (RQ2.9) · Mensaje real del código (catálogo o servidor en español) con
+   * su acción sugerida y su lista «qué falta»; el texto fijo solo si el error
+   * no trae nada presentable. En 5xx el toast muestra el número de soporte.
+   */
+  private showError(err: unknown, fallback: string): void {
+    const view = toApiErrorView(err, fallback);
+    const action = view.suggestedAction;
+    this.errorMessage.set(view.message);
+    this.errorAction.set(action);
+    this.errorMissing.set(view.missing);
+    this.toast.error(view.message, {
+      action: action
+        ? { label: action.label, onClick: () => void this.router.navigateByUrl(action.route) }
+        : undefined,
+      requestId: view.requestId ?? undefined,
+    });
   }
 
   private apiScope(): FiscalApiScope {

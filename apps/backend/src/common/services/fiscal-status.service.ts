@@ -993,7 +993,7 @@ export class FiscalStatusService {
     if (selectedAreas.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_STATUS_WIZARD_STEP_INVALID,
-        'At least one fiscal area is required',
+        'Elige al menos un área fiscal (por ejemplo facturación electrónica) para continuar.',
       );
     }
     const sequence = buildFiscalWizardSequence(selectedAreas);

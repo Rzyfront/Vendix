@@ -1,11 +1,12 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { switchMap } from 'rxjs/operators';
+import { EMPTY, Subject, merge } from 'rxjs';
+import { catchError, map, switchMap } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
-  AlertBannerComponent,
   CardComponent,
+  EmptyStateComponent,
   FilterConfig,
   FilterValues,
   InputsearchComponent,
@@ -17,7 +18,7 @@ import {
   TableAction,
   TableColumn,
 } from '../../../../../../shared/components/index';
-import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { toApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
@@ -36,8 +37,8 @@ interface PageMeta {
   selector: 'vendix-org-journal-entries',
   standalone: true,
   imports: [
-    AlertBannerComponent,
     CardComponent,
+    EmptyStateComponent,
     InputsearchComponent,
     OptionsDropdownComponent,
     PaginationComponent,
@@ -85,12 +86,6 @@ interface PageMeta {
         />
       </div>
 
-      @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudieron cargar los asientos">
-          {{ msg }}
-        </app-alert-banner>
-      }
-
       <app-card [responsive]="true" [padding]="false">
         <div
           class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
@@ -129,6 +124,17 @@ interface PageMeta {
         </div>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
+          @if (errorMessage()) {
+            <!-- FQ2 (RQ2.8): la carga falló; nunca «Sin asientos». -->
+            <app-empty-state
+              mode="error"
+              title="No pudimos cargar los asientos"
+              [description]="errorMessage()"
+              [requestId]="errorRequestId()"
+              [errorStatus]="errorStatus()"
+              (retry)="reload()"
+            />
+          } @else {
           <app-responsive-data-view
             [data]="rows()"
             [columns]="tableColumns"
@@ -145,8 +151,9 @@ interface PageMeta {
             (rowClick)="selectEntry($event)"
             (emptyClearFiltersClick)="clearFilters()"
           />
+          }
 
-          @if (meta().totalPages > 1) {
+          @if (meta().totalPages > 1 && !errorMessage()) {
             <div class="mt-4 flex justify-center border-t border-border pt-3">
               <app-pagination
                 [currentPage]="meta().page"
@@ -190,7 +197,6 @@ interface PageMeta {
 })
 export class OrgJournalEntriesComponent {
   private readonly service = inject(OrgAccountingService);
-  private readonly errors = inject(ApiErrorService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -200,6 +206,10 @@ export class OrgJournalEntriesComponent {
   readonly rows = signal<JournalEntryRow[]>([]);
   readonly selectedEntry = signal<JournalEntryRow | null>(null);
   readonly errorMessage = signal<string | null>(null);
+  /** Estado HTTP y número de soporte del último fallo de carga (5xx). */
+  readonly errorStatus = signal<number | null>(null);
+  readonly errorRequestId = signal<string | null>(null);
+  private readonly retry$ = new Subject<void>();
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 25, totalPages: 1 });
@@ -308,11 +318,17 @@ export class OrgJournalEntriesComponent {
 
   constructor() {
     this.currency.loadCurrency();
-    this.route.queryParamMap
+    // Las recargas («Reintentar») releen los parámetros actuales de la ruta.
+    merge(
+      this.route.queryParamMap,
+      this.retry$.pipe(map(() => this.route.snapshot.queryParamMap)),
+    )
       .pipe(
         switchMap((params) => {
           this.loading.set(true);
           this.errorMessage.set(null);
+          this.errorStatus.set(null);
+          this.errorRequestId.set(null);
           const page = Number(params.get('page') || 1);
           const storeId = params.get('store_id');
           const search = params.get('search') || '';
@@ -325,31 +341,41 @@ export class OrgJournalEntriesComponent {
             ...(entryType ? { entry_type: entryType } : {}),
           });
 
-          return this.service.getJournalEntries({
-            page: Number.isFinite(page) && page > 0 ? page : 1,
-            limit: 25,
-            ...(storeId ? { store_id: storeId } : {}),
-            ...(search ? { search } : {}),
-            ...(status ? { status } : {}),
-            ...(entryType ? { entry_type: entryType } : {}),
-          });
+          return this.service
+            .getJournalEntries({
+              page: Number.isFinite(page) && page > 0 ? page : 1,
+              limit: 25,
+              ...(storeId ? { store_id: storeId } : {}),
+              ...(search ? { search } : {}),
+              ...(status ? { status } : {}),
+              ...(entryType ? { entry_type: entryType } : {}),
+            })
+            .pipe(
+              // El error se atiende aquí dentro para que la suscripción siga viva y
+              // «Reintentar» (o un cambio de filtro) pueda volver a cargar.
+              catchError((err) => {
+                const view = toApiErrorView(err, 'No se pudieron cargar los asientos.');
+                this.errorMessage.set(view.message);
+                this.errorStatus.set(view.status);
+                this.errorRequestId.set(view.requestId);
+                this.rows.set([]);
+                this.loading.set(false);
+                return EMPTY;
+              }),
+            );
         }),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe({
-        next: (res) => {
-          this.rows.set(res?.data ?? []);
-          this.meta.set(this.normalizeMeta(res?.meta));
-          this.loading.set(false);
-        },
-        error: (err) => {
-          this.errorMessage.set(
-            this.errors.humanize(err, 'No se pudieron cargar los asientos.'),
-          );
-          this.rows.set([]);
-          this.loading.set(false);
-        },
+      .subscribe((res) => {
+        this.rows.set(res?.data ?? []);
+        this.meta.set(this.normalizeMeta(res?.meta));
+        this.loading.set(false);
       });
+  }
+
+  /** «Reintentar» tras un fallo de carga. */
+  reload(): void {
+    this.retry$.next();
   }
 
   onSearch(search: string): void {

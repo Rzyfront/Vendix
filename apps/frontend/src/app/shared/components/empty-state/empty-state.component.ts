@@ -1,5 +1,6 @@
-import { Component, input, output } from '@angular/core';
+import { Component, computed, input, output } from '@angular/core';
 import { NgStyle } from '@angular/common';
+import { RouterLink } from '@angular/router';
 
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
@@ -7,7 +8,7 @@ import { IconComponent } from '../icon/icon.component';
 @Component({
   selector: 'app-empty-state',
   standalone: true,
-  imports: [NgStyle, ButtonComponent, IconComponent],
+  imports: [NgStyle, RouterLink, ButtonComponent, IconComponent],
   template: `
     <div
       class="empty-state-container"
@@ -16,22 +17,54 @@ import { IconComponent } from '../icon/icon.component';
     >
       <div class="empty-state-icon" [ngStyle]="iconBgStyle">
         <app-icon
-          [name]="icon()"
+          [name]="effectiveIcon()"
           [size]="size() === 'xsm' ? 24 : size() === 'sm' ? 32 : 48"
           class="empty-state-icon-svg"
           [ngStyle]="iconColorStyle"
         ></app-icon>
       </div>
 
-      <h3 class="empty-state-title">{{ title() }}</h3>
+      <h3 class="empty-state-title">{{ effectiveTitle() }}</h3>
 
-      @if (description()) {
-        <p class="empty-state-description">{{ description() }}</p>
+      @if (effectiveDescription()) {
+        <p class="empty-state-description">{{ effectiveDescription() }}</p>
       }
 
-      @if (showActionButton() || showRefreshButton() || showClearFilters()) {
+      @if (supportRequestId(); as supportId) {
+        <p class="empty-state-support" data-testid="empty-state-support">
+          Si el problema continúa, comparte este número con soporte:
+          <strong>{{ supportId }}</strong>
+        </p>
+      }
+
+      @if (
+        (mode() === 'empty' &&
+          (showActionButton() ||
+            showRefreshButton() ||
+            showClearFilters() ||
+            secondaryActionText() ||
+            linkLabel())) ||
+        mode() === 'filtered' ||
+        mode() === 'error'
+      ) {
         <div class="empty-state-actions">
-          @if (showActionButton() && actionButtonText()) {
+          @if (mode() === 'error') {
+            <app-button variant="primary" size="sm" (clicked)="retry.emit()">
+              <app-icon name="refresh-cw" [size]="16" slot="icon"></app-icon>
+              Reintentar
+            </app-button>
+          }
+          @if (mode() === 'filtered') {
+            <app-button
+              variant="outline"
+              size="sm"
+              (clicked)="clearFilters.emit()"
+            >
+              <app-icon name="x" [size]="16" slot="icon"></app-icon>
+              Limpiar filtros
+            </app-button>
+          }
+          @if (mode() === 'empty' && showActionButton() && actionButtonText()) {
             <app-button
               variant="primary"
               size="sm"
@@ -47,7 +80,21 @@ import { IconComponent } from '../icon/icon.component';
               {{ actionButtonText() }}
             </app-button>
           }
-          @if (showRefreshButton()) {
+          @if (mode() === 'empty' && secondaryActionText()) {
+            <app-button
+              variant="outline"
+              size="sm"
+              (clicked)="secondaryActionClick.emit()"
+            >
+              {{ secondaryActionText() }}
+            </app-button>
+          }
+          @if (mode() === 'empty' && linkLabel() && linkRoute()) {
+            <a class="empty-state-link" [routerLink]="linkRoute()">{{
+              linkLabel()
+            }}</a>
+          }
+          @if (mode() === 'empty' && showRefreshButton()) {
             <app-button
               variant="outline"
               size="sm"
@@ -57,7 +104,7 @@ import { IconComponent } from '../icon/icon.component';
               Actualizar
             </app-button>
           }
-          @if (showClearFilters()) {
+          @if (mode() === 'empty' && showClearFilters()) {
             <app-button
               variant="outline"
               size="sm"
@@ -126,6 +173,20 @@ import { IconComponent } from '../icon/icon.component';
         line-height: 1.5;
       }
 
+      .empty-state-support {
+        color: var(--color-text-secondary, #6b7280);
+        font-size: 0.75rem;
+        margin-bottom: 1rem;
+      }
+
+      .empty-state-link {
+        color: var(--color-primary);
+        font-size: 0.875rem;
+        font-weight: 600;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+
       .empty-state-actions {
         display: flex;
         flex-direction: column;
@@ -187,8 +248,25 @@ export class EmptyStateComponent {
   readonly iconColor = input<
     'default' | 'success' | 'warning' | 'error' | 'primary'
   >('default');
-  readonly title = input('No hay datos');
-  readonly description = input('No se encontraron registros.');
+  /**
+   * FQ2 (RQ2.8) · Qué estado cuenta la pantalla:
+   *  - `empty`: no hay registros todavía (acción para crear/configurar y enlace).
+   *  - `filtered`: hay registros, pero los filtros no traen ninguno.
+   *  - `error`: la carga falló; nunca se debe decir «Sin datos» si la API falló.
+   */
+  readonly mode = input<'empty' | 'filtered' | 'error'>('empty');
+  /** Vacío = texto propio del `mode` (en `empty`: «No hay datos»). */
+  readonly title = input('');
+  readonly description = input<string | null>(null);
+  /** `error`: número de soporte (`request_id`); se muestra si el error es 5xx o no se informa el estado. */
+  readonly requestId = input<string | null>(null);
+  /** `error`: estado HTTP, para mostrar el número de soporte solo en 5xx. */
+  readonly errorStatus = input<number | null>(null);
+  /** `empty`: acción secundaria (por ejemplo «Importar») y su salida. */
+  readonly secondaryActionText = input('');
+  /** `empty`: enlace de navegación (por ejemplo «Ir a configuración»). */
+  readonly linkLabel = input('');
+  readonly linkRoute = input<string | unknown[] | null>(null);
   readonly actionButtonText = input('Crear Nuevo');
   readonly actionButtonIcon = input<string>('');
   readonly showActionButton = input(true);
@@ -196,8 +274,54 @@ export class EmptyStateComponent {
   readonly showClearFilters = input(false);
 
   readonly actionClick = output<void>();
+  readonly secondaryActionClick = output<void>();
+  /** `error`: «Reintentar». */
+  readonly retry = output<void>();
+  /** `filtered`: «Limpiar filtros». */
+  readonly clearFilters = output<void>();
   readonly refreshClick = output<void>();
   readonly clearFiltersClick = output<void>();
+
+  readonly effectiveTitle = computed(() => {
+    const own = this.title();
+    if (own) return own;
+    switch (this.mode()) {
+      case 'filtered':
+        return 'No hay resultados con estos filtros';
+      case 'error':
+        return 'No pudimos cargar los datos';
+      default:
+        return 'No hay datos';
+    }
+  });
+
+  readonly effectiveDescription = computed(() => {
+    const own = this.description();
+    if (own !== null) return own;
+    switch (this.mode()) {
+      case 'filtered':
+        return 'Prueba con otros filtros o límpialos para ver todos los registros.';
+      case 'error':
+        return 'Revisa tu conexión e inténtalo de nuevo.';
+      default:
+        return 'No se encontraron registros.';
+    }
+  });
+
+  readonly effectiveIcon = computed(() => {
+    const own = this.icon();
+    if (own !== 'inbox') return own;
+    if (this.mode() === 'error') return 'alert-triangle';
+    if (this.mode() === 'filtered') return 'search-x';
+    return own;
+  });
+
+  readonly supportRequestId = computed(() => {
+    const id = this.requestId()?.trim();
+    if (this.mode() !== 'error' || !id) return null;
+    const status = this.errorStatus();
+    return status === null || status >= 500 ? id : null;
+  });
 
   private colorMap: Record<string, { bg: string; fg: string }> = {
     default: {

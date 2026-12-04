@@ -9,6 +9,8 @@ import {
   CreateTaxCategoryDto,
   UpdateTaxCategoryDto,
 } from '../interfaces';
+import { toApiErrorView } from '../../../../../core/utils/api-error-view';
+import { TaxRequestError } from './tax-request-error';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -128,26 +130,16 @@ export class TaxesService {
   private handleError(error: any): Observable<never> {
     // eslint-disable-next-line no-console
     console.error('TaxesService Error:', error);
-    let message = 'Error al procesar la solicitud';
-    const apiMessage = error?.error?.message;
-    if (apiMessage) {
-      message =
-        typeof apiMessage === 'string'
-          ? apiMessage
-          : Array.isArray(apiMessage)
-            ? apiMessage.join(', ')
-            : message;
-    } else if (error?.status === 401) {
-      message = 'No autorizado';
-    } else if (error?.status === 403) {
-      message = 'No tienes permisos suficientes';
-    } else if (error?.status === 404) {
-      message = 'Impuesto no encontrado';
-    } else if (error?.status === 409) {
-      message = 'Ya existe un impuesto con ese nombre';
-    } else if (typeof error?.status === 'number' && error.status >= 500) {
-      message = 'Error del servidor. Inténtalo más tarde';
-    }
-    return throwError(() => message);
+    // FQ2 (RQ2.3): el 4xx real del backend se entrega con su mensaje y acción.
+    const status = error?.status;
+    const fallback =
+      status === 401
+        ? 'No autorizado'
+        : status === 403
+          ? 'No tienes permisos suficientes'
+          : status === 404
+            ? 'Impuesto no encontrado'
+            : 'Error al procesar la solicitud';
+    return throwError(() => new TaxRequestError(toApiErrorView(error, fallback)));
   }
 }

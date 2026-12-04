@@ -770,7 +770,7 @@
         @if (alreadyInProduction()) {
           <app-alert-banner
             variant="success"
-            title="La plataforma emite en producción"
+            heading="La plataforma emite en producción"
             message="La configuración está en ambiente de producción y la DIAN la reporta habilitada. No hay nada que promover."
           />
         } @else {
@@ -813,7 +813,7 @@
             @if (report.ready) {
               <app-alert-banner
                 variant="success"
-                title="Todos los requisitos están cubiertos"
+                heading="Todos los requisitos están cubiertos"
                 message="Puedes pasar la plataforma a producción."
               />
             } @else {

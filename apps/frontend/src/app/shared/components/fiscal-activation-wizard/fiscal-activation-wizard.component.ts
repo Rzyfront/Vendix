@@ -20,6 +20,7 @@ import {
 } from '../../../core/models/fiscal-status.model';
 import { StickyHeaderComponent } from '../sticky-header/sticky-header.component';
 import { AlertBannerComponent } from '../alert-banner/alert-banner.component';
+import { ApiMissingListComponent } from '../api-missing-list/api-missing-list.component';
 import {
   StepsLineComponent,
   StepsLineItem,
@@ -45,6 +46,7 @@ import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.co
     RouterModule,
     StickyHeaderComponent,
     AlertBannerComponent,
+    ApiMissingListComponent,
     StepsLineComponent,
     FiscalAreaSelectionStepComponent,
     FiscalLegalDataStepComponent,
@@ -90,6 +92,7 @@ import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.co
         @if (service.error()) {
           <div class="error-banner" role="alert" aria-live="assertive">
             {{ service.error() }}
+            <app-api-missing-list [items]="service.errorMissing()" />
           </div>
         }
 

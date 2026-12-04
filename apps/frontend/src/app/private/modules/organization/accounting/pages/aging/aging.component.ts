@@ -75,7 +75,7 @@ type AgingBreakdownRow = AgingReport['breakdown'][number];
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudo cargar el reporte de antigüedad">
+        <app-alert-banner variant="danger" heading="No se pudo cargar el reporte de antigüedad">
           {{ msg }}
         </app-alert-banner>
       }

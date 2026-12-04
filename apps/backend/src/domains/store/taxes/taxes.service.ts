@@ -2,7 +2,6 @@ import {
   Injectable,
   NotFoundException,
   ForbiddenException,
-  BadRequestException,
 } from '@nestjs/common';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 
@@ -267,9 +266,7 @@ export class TaxesService {
   async create(createTaxCategoryDto: CreateTaxCategoryDto, user: any) {
     const context = await this.getFiscalContext();
     if (context.fiscal_scope === 'ORGANIZATION') {
-      throw new BadRequestException(
-        'Taxes are managed at organization level for this organization.',
-      );
+      throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
 
     // Idempotent upsert-by-(store_id, name). The fiscal wizard's "use Colombian
@@ -399,9 +396,7 @@ export class TaxesService {
   ) {
     const context = await this.getFiscalContext();
     if (context.fiscal_scope === 'ORGANIZATION') {
-      throw new BadRequestException(
-        'Taxes are managed at organization level for this organization.',
-      );
+      throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
     await this.findOne(id, user);
     return this.prisma.tax_categories.update({
@@ -413,9 +408,7 @@ export class TaxesService {
   async remove(id: number, user: any) {
     const context = await this.getFiscalContext();
     if (context.fiscal_scope === 'ORGANIZATION') {
-      throw new BadRequestException(
-        'Taxes are managed at organization level for this organization.',
-      );
+      throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
     await this.findOne(id, user);
 
@@ -431,6 +424,15 @@ export class TaxesService {
         `No se puede eliminar la categoría: la usan ${shipping_rates_in_use} tarifa(s) de envío. Quita el impuesto de esas tarifas primero.`,
         { tax_category_id: id, shipping_rates_in_use },
       );
+    }
+
+    // FQ2 (RQ2.3): las asignaciones producto-impuesto son FK sin cascada;
+    // se avisa con un 409 claro en vez de dejar escapar el error de la base.
+    const products_in_use = await this.prisma.product_tax_assignments.count({
+      where: { tax_category_id: id },
+    });
+    if (products_in_use > 0) {
+      throw new VendixHttpException(ErrorCodes.TAX_CATEGORY_IN_USE_001);
     }
 
     return this.prisma.tax_categories.delete({ where: { id } });

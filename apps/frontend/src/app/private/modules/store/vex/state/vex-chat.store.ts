@@ -57,6 +57,7 @@ import {
   VexPlanStepStatus,
   VexUiBlock,
 } from '../models/vex.models';
+import { isUnclassifiedDataError } from '../../../../../core/utils/parse-api-error';
 
 /** Optimistic placeholder only: the generated title replaces it after the first turn. */
 const TITLE_MAX_LENGTH = 40;
@@ -921,8 +922,10 @@ export class VexChatStore {
       await firstValueFrom(this.api.purgeConversation(numeric));
     } catch (error) {
       const status = (error as { status?: number } | null)?.status;
-      if (status === 409) return 'running';
-      if (status === 404) {
+      // P1-1: solo el 409/404 de negocio; la red de seguridad de datos cae al
+      // fallo genérico (no «sigue corriendo» ni «olvida la conversación»).
+      if (status === 409 && !isUnclassifiedDataError(error)) return 'running';
+      if (status === 404 && !isUnclassifiedDataError(error)) {
         this.forgetConversation(id);
         this.toast.error(VEX_COPY.store.purge_missing, VEX_COPY.store.purge_failed);
         return 'failed';

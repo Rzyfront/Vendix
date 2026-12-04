@@ -29,6 +29,8 @@ import {
   ToggleComponent,
 } from '../../../../../../shared/components';
 import { TaxesService } from '../../services/taxes.service';
+import { taxErrorView } from '../../services/tax-request-error';
+import { Router } from '@angular/router';
 import {
   CreateTaxCategoryDto,
   TAX_FISCAL_TYPE_OPTIONS,
@@ -173,6 +175,7 @@ export class TaxFormModalComponent {
   private destroyRef = inject(DestroyRef);
   private service = inject(TaxesService);
   private toast = inject(ToastService);
+  private router = inject(Router);
 
   /** Visibilidad two-way del modal. */
   readonly isOpen = model<boolean>(false);
@@ -324,7 +327,14 @@ export class TaxFormModalComponent {
 
   private onError(err: unknown, fallback: string): void {
     this.saving.set(false);
-    this.toast.error(typeof err === 'string' ? err : fallback);
+    const view = taxErrorView(err, fallback);
+    const action = view.suggestedAction;
+    this.toast.error(view.message, {
+      action: action
+        ? { label: action.label, onClick: () => void this.router.navigateByUrl(action.route) }
+        : undefined,
+      requestId: view.requestId ?? undefined,
+    });
   }
 
   private close(): void {

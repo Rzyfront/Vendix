@@ -32,6 +32,7 @@ import type { StickyHeaderActionButton, StickyHeaderBadgeColor } from '../../../
 import type { TimelineStep } from '../../../../../../shared/components/timeline/timeline.interfaces';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { isUnclassifiedDataError } from '../../../../../../core/utils/parse-api-error';
 
 const STATUS_BADGE_COLORS: Record<ContractStatus, StickyHeaderBadgeColor> = {
   draft: 'gray',
@@ -728,7 +729,12 @@ export class ContractDetailComponent {
         error: (err: ContractApiError | Error) => {
           const status = err instanceof ContractApiError ? err.status : null;
           const code = err instanceof ContractApiError ? err.code : null;
-          if (status === 409 || code === CONTRACT_INVOICE_ERROR_CODE) {
+          // P1-1: un 409 de la red de seguridad de datos (p. ej. número de
+          // factura repetido) no es «ya tiene factura AIU»: va por el error normal.
+          if (
+            (status === 409 && !isUnclassifiedDataError(err)) ||
+            code === CONTRACT_INVOICE_ERROR_CODE
+          ) {
             const message = `Este contrato ya tiene factura AIU (${CONTRACT_INVOICE_ERROR_CODE})`;
             this.invoiceError.set(message);
             this.toastService.error(message);

@@ -96,7 +96,7 @@ import { ApiErrorService } from '../../../../../../core/services/api-error.servi
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudo cargar el stock">
+        <app-alert-banner variant="danger" heading="No se pudo cargar el stock">
           {{ msg }}
         </app-alert-banner>
       }

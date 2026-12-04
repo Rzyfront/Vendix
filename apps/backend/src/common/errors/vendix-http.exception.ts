@@ -18,11 +18,21 @@ export class VendixHttpException extends HttpException {
     detail?: string,
     details?: VendixHttpExceptionDetails,
   ) {
+    // FQ2 (RQ2.1): `suggested_action`/`field` de la entrada se fusionan en
+    // `details` sin pisar lo que pase el llamador.
+    const entryDetails: VendixHttpExceptionDetails = {
+      ...(entry.suggested_action && { suggested_action: entry.suggested_action }),
+      ...(entry.field && { field: entry.field }),
+    };
+    const merged =
+      Object.keys(entryDetails).length > 0
+        ? { ...entryDetails, ...(details ?? {}) }
+        : details;
     super(
       {
         error_code: entry.code,
         message: detail || entry.devMessage,
-        ...(details && { details }),
+        ...(merged && { details: merged }),
       },
       entry.httpStatus,
     );

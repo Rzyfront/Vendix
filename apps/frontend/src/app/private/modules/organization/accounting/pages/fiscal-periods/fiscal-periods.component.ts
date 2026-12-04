@@ -75,7 +75,7 @@ import {
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudieron cargar los periodos">
+        <app-alert-banner variant="danger" heading="No se pudieron cargar los periodos">
           {{ msg }}
         </app-alert-banner>
       }

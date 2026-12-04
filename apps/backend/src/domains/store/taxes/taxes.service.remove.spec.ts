@@ -7,9 +7,13 @@ describe('TaxesService.remove — categoría usada por tarifas de envío', () =>
   let service: TaxesService;
 
   beforeEach(() => {
-    base = { shipping_rates: { count: jest.fn() } };
+    base = {
+      shipping_rates: { count: jest.fn() },
+      product_tax_assignments: { count: jest.fn().mockResolvedValue(0) },
+    };
     prisma = {
       withoutScope: () => base,
+      product_tax_assignments: base.product_tax_assignments,
       tax_categories: {
         findFirst: jest.fn().mockResolvedValue({ id: 7 }),
         delete: jest.fn().mockResolvedValue({ id: 7 }),

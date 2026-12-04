@@ -11,7 +11,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
-import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { toApiErrorView } from '../../../../../../core/utils/api-error-view';
+import type {
+  ApiMissingItem,
+  ApiSuggestedAction,
+} from '../../../../../../core/utils/parse-api-error';
+import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
+import { ApiMissingListComponent } from '../../../../../../shared/components/api-missing-list/api-missing-list.component';
 
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DianConfig } from '../../interfaces/invoice.interface';
@@ -76,6 +82,8 @@ interface AxisStats {
   selector: 'vendix-dian-config',
   standalone: true,
   imports: [
+    AlertBannerComponent,
+    ApiMissingListComponent,
     RouterLink,
     CardComponent,
     ButtonComponent,
@@ -150,9 +158,22 @@ interface AxisStats {
             Cargando habilitaciones…
           </div>
         } @else if (loadError(); as message) {
-          <app-card>
-            <p class="text-sm text-[var(--color-error)]">{{ message }}</p>
-          </app-card>
+          <app-alert-banner variant="danger" heading="No se pudo leer el estado de las habilitaciones">
+            <span class="text-sm">{{ message }}</span>
+            <app-api-missing-list [items]="loadErrorMissing()" />
+            <div bannerActions class="mt-2 flex flex-wrap items-center gap-3">
+              @if (loadErrorAction(); as action) {
+                <a
+                  class="text-sm font-semibold underline underline-offset-2"
+                  [routerLink]="action.route"
+                  >{{ action.label }}</a
+                >
+              }
+              <app-button size="sm" variant="outline" (clicked)="loadReadiness()">
+                Reintentar
+              </app-button>
+            </div>
+          </app-alert-banner>
         } @else {
           @if (showActivationCta()) {
             <div class="mb-4 flex flex-col gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -265,6 +286,8 @@ export class DianConfigComponent {
   // ── State ─────────────────────────────────────────────────
   readonly loading = signal(true);
   readonly loadError = signal<string | null>(null);
+  readonly loadErrorAction = signal<ApiSuggestedAction | null>(null);
+  readonly loadErrorMissing = signal<ApiMissingItem[]>([]);
   readonly axes = signal<FiscalReadinessAxis[]>([]);
   readonly fiscalScope = signal<string | null>(null);
   readonly receptionScopeReady = computed(() => this.fiscalScope() === 'STORE' || this.fiscalScope() === 'ORGANIZATION');
@@ -363,14 +386,20 @@ export class DianConfigComponent {
           this.fiscalScope.set(payload?.fiscal_scope ?? null);
           this.axes.set(this.orderAxes(payload?.axes ?? []));
           this.loadError.set(null);
+          this.loadErrorAction.set(null);
+          this.loadErrorMissing.set([]);
           this.loading.set(false);
         },
         error: (err: any) => {
-          this.axes.set([]);
-          this.loadError.set(
-            extractApiErrorMessage(err) ||
-              'No se pudo leer el estado de las habilitaciones DIAN.',
+          // FQ2 · F-15: el mensaje real del código con su acción; nunca «sin datos».
+          const view = toApiErrorView(
+            err,
+            'No se pudo leer el estado de las habilitaciones DIAN.',
           );
+          this.axes.set([]);
+          this.loadError.set(view.message);
+          this.loadErrorAction.set(view.suggestedAction);
+          this.loadErrorMissing.set(view.missing);
           this.loading.set(false);
         },
       });
@@ -434,10 +463,11 @@ export class DianConfigComponent {
           this.isWizardOpen.set(true);
         },
         error: (err: any) => {
-          this.toast.error(
-            extractApiErrorMessage(err) ||
-              'No se pudo abrir la configuración de esta habilitación.',
+          const view = toApiErrorView(
+            err,
+            'No se pudo abrir la configuración de esta habilitación.',
           );
+          this.toast.error(view.message, { requestId: view.requestId ?? undefined });
         },
       });
   }

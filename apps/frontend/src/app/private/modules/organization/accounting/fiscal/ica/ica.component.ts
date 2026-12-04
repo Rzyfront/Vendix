@@ -75,13 +75,13 @@ import { IcaRate, IcaResolvedRate, OrgIcaService } from './services/org-ica.serv
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudieron cargar las tarifas ICA">
+        <app-alert-banner variant="danger" heading="No se pudieron cargar las tarifas ICA">
           {{ msg }}
         </app-alert-banner>
       }
 
       @if (resolvedRate(); as rate) {
-        <app-alert-banner variant="info" title="Tarifa ICA del alcance fiscal" class="mt-3 block">
+        <app-alert-banner variant="info" heading="Tarifa ICA del alcance fiscal" class="mt-3 block">
           Municipio: <strong>{{ rate.municipality_name }}</strong>
           | Código: {{ rate.municipality_code }}
           | Tarifa: <strong>{{ rate.rate_per_mil }}‰</strong>

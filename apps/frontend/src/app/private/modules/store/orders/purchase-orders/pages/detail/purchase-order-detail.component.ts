@@ -167,7 +167,7 @@ interface ReceiveLine {
 
       <div class="max-w-[1400px] mx-auto px-2 md:px-4 py-3 md:py-4">
         @if (errorMessage(); as msg) {
-          <app-alert-banner variant="danger" title="Error" customClasses="mb-3">
+          <app-alert-banner variant="danger" heading="Error" customClasses="mb-3">
             {{ msg }}
           </app-alert-banner>
         }

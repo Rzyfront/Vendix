@@ -13,6 +13,7 @@ import { environment } from '../../../../../../environments/environment';
 import type { ReceivedDocumentsScope } from './received-documents.interface';
 import type { CancelDocumentReceptionRunInput, CreateDocumentReceptionConnectionInput, DocumentReceptionConnection, DocumentReceptionConnectionType, DocumentReceptionRun, RequestDocumentReceptionSyncInput, UpdateDocumentReceptionConnectionInput } from './document-reception-connections.interface';
 import { DocumentReceptionConnectionsService } from './document-reception-connections.service';
+import { isUnclassifiedDataError } from '../../../../../core/utils/parse-api-error';
 
 const STORE_PAGE_SIZE = 200;
 const CONNECTION_PAGE_SIZE = 25;
@@ -347,7 +348,7 @@ export class DocumentReceptionConnectionsComponent {
       },
       error: (err: unknown) => {
         const status = this.statusCode(err);
-        if (status === 409 && this.formMode() === 'edit') {
+        if (status === 409 && this.formMode() === 'edit' && !isUnclassifiedDataError(err)) {
           this.conflict.set(true);
           this.saveError.set('La conexión cambió en el servidor. Recarga la versión actual antes de guardar nuevamente.');
           return;
@@ -564,6 +565,9 @@ export class DocumentReceptionConnectionsComponent {
     return typeof error === 'object' && error !== null && 'status' in error ? Number((error as { status?: unknown }).status) : 0;
   }
   private describeFailure(error: unknown, fallback: string): string {
+    // P1-1: la red de seguridad de datos (SYS_DUPLICATE/IN_USE/RECORD_MISSING)
+    // trae su propio mensaje; no la confundas con «la conexión/ejecución cambió».
+    if (isUnclassifiedDataError(error)) return describeApiFailure(error).message || fallback;
     const status = this.statusCode(error);
     if (status === 400) return describeApiFailure(error).message || 'Revisa los datos ingresados.';
     if (status === 403) return 'Tu usuario no tiene permiso para esta acción de conexiones de recepción.';

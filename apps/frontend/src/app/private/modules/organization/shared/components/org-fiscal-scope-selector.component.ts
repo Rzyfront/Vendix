@@ -58,7 +58,7 @@ import { StoreListItem } from '../../stores/interfaces/store.interface';
 
         @if (errorMessage(); as msg) {
           <div class="pt-2">
-            <app-alert-banner variant="danger" title="No se pudo cargar el alcance fiscal">
+            <app-alert-banner variant="danger" heading="No se pudo cargar el alcance fiscal">
               {{ msg }}
             </app-alert-banner>
           </div>
@@ -66,7 +66,7 @@ import { StoreListItem } from '../../stores/interfaces/store.interface';
 
         @if (requiresStoreSelector() && stores().length === 0 && !loadingStores() && !errorMessage()) {
           <div class="pt-2">
-            <app-alert-banner variant="warning" title="Sin tiendas fiscales">
+            <app-alert-banner variant="warning" heading="Sin tiendas fiscales">
               No hay tiendas activas para consultar flujos fiscales individuales.
             </app-alert-banner>
           </div>

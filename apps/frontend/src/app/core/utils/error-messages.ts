@@ -14,7 +14,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   WORKFLOW_APPROVAL_REQUIRED: 'Esta operación necesita aprobación y no puede hacerse por esta ruta.',
 
   // System
-  SYS_INTERNAL_001: 'Ocurrio un error inesperado. Intente de nuevo.',
+  SYS_INTERNAL_001: 'Ocurrió un error inesperado. Intente de nuevo.',
   SYS_VALIDATION_001: 'Los datos ingresados no son validos.',
   SYS_NOT_FOUND_001: 'El recurso solicitado no fue encontrado.',
   SYS_FORBIDDEN_001: 'No tiene permisos para realizar esta accion.',
@@ -1183,7 +1183,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
    * ambos y los detalles llevan la lista de `concept_id`s malos.
    */
   INVOICING_WITHHOLDING_002:
-    'Alguna retención declarada referencia conceptos que no existen, están inactivos o pertenecen a otra tienda. El detalle lista los `concept_id`s en cuestión; revisa la lista de conceptos en Contabilidad → Retenciones y reemplaza los que falten o no apliquen.',
+    'Alguna retención declarada referencia conceptos que no existen, están inactivos o pertenecen a otra tienda. Revisa la lista de conceptos en Contabilidad → Retenciones y reemplaza los que falten o no apliquen.',
   INVOICING_WITHHOLDING_003:
     'La retención declarada no cuadra con la base y la tarifa: la diferencia entre el importe y `base × rate` supera 1 centavo. Una diferencia mayor ya no es truncado, es un dato mal capturado. Revisa la base, la tarifa o el importe y vuelve a enviar.',
 
@@ -1527,6 +1527,187 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PLATFORM_CRM_006: 'La tienda no existe o no se puede enlazar.',
   PLATFORM_CRM_007: 'Esa tienda ya está enlazada a otro cliente del CRM.',
   PLATFORM_CRM_008: 'Una tienda de esa organización ya está enlazada a otro cliente del CRM.',
+
+  // FQ2 (RQ2.4) · Códigos financieros (facturación, DIAN, impuestos,
+  // contabilidad, documento soporte, asistente fiscal). Cada texto dice qué
+  // pasó y qué hacer, sin identificadores internos (R4).
+  SYS_DUPLICATE_001:
+    'Ya existe un registro con ese valor. Cambia el dato repetido e inténtalo de nuevo.',
+  SYS_RECORD_MISSING_001:
+    'No encontramos el registro que buscas. Puede que se haya eliminado. Recarga la pantalla.',
+  SYS_IN_USE_001:
+    'No se puede completar porque otro registro lo está usando. Quita ese uso e inténtalo de nuevo.',
+  FISCAL_PROCESS_NOT_READY:
+    'Falta completar la configuración fiscal para continuar. Revisa la lista de pendientes y complétalos.',
+  FISCAL_SEND_IN_PROGRESS:
+    'Esta factura ya se está enviando a la DIAN. Espera unos segundos y revisa su estado antes de reintentar.',
+  FISCAL_INC_NOT_RESPONSIBLE_001:
+    'Tu negocio no es responsable del impuesto al consumo (INC), por eso no se puede asignar ni cobrar. Revisa las responsabilidades fiscales en la configuración fiscal.',
+  EMAIL_RECEPTION_FISCAL_GATE:
+    'Completa la configuración fiscal de tu negocio para recibir facturas.',
+  PLATFORM_FISCAL_SCOPE_MISSING:
+    'Falta definir la organización de la plataforma para facturar. Avisa al administrador de la plataforma.',
+  PRINT_FISCAL_STRUCTURE_VIOLATION_001:
+    'La plantilla de factura electrónica no cumple la representación gráfica que exige la DIAN. Restaura la plantilla predeterminada o corrige los campos obligatorios.',
+
+  // Impuestos
+  TAX_CATEGORY_IN_USE_001:
+    'Este impuesto está en uso por productos. Quítalo de esos productos o desactívalo en lugar de eliminarlo.',
+  TAX_MANAGED_BY_ORGANIZATION_001:
+    'Los impuestos de esta organización se administran a nivel de la organización. Haz el cambio desde el panel de la organización.',
+  TAX_STORE_NOT_IN_ORGANIZATION_001:
+    'La tienda elegida no pertenece a esta organización. Elige una de tus tiendas.',
+  TAX_STORE_REQUIRED_001:
+    'Elige la tienda a la que pertenece el impuesto e inténtalo de nuevo.',
+  ORD_EDIT_TAX_BREAKDOWN_LOCKED_001:
+    'Esta orden ya tiene sus impuestos calculados y no se pueden reemplazar sus productos. Cancela la orden y créala de nuevo si necesitas cambiarlos.',
+  ORD_ITEM_TAX_CATEGORY_UNRESOLVABLE_001:
+    'Un producto de la orden tiene una categoría de impuesto que ya no existe. Asígnale un impuesto vigente al producto e inténtalo de nuevo.',
+  ORD_SHIPPING_TAX_REPAIR_BLOCKED_001:
+    'El impuesto del envío no se puede corregir en el estado actual de la orden.',
+  POS_CUSTOM_ITEM_TAX_CATEGORY_UNRESOLVABLE_001:
+    'El producto personalizado tiene una categoría de impuesto que no existe en esta tienda. Elige un impuesto vigente.',
+  POS_TABLE_LINE_TAX_UNRESOLVABLE_001:
+    'Un producto de la cuenta perdió su impuesto asignado. Vuelve a asignarle un impuesto en el catálogo antes de continuar.',
+  NOTE_TAX_TYPE_UNRESOLVABLE_001:
+    'No se pudo determinar de qué tipo es uno de los impuestos de la nota. Revisa los impuestos de la factura original.',
+  REF_TAX_BREAKDOWN_MISSING_001:
+    'No se pueden reconstruir con seguridad los impuestos de esta devolución. Revisa la factura original antes de continuar.',
+  VENDOR_SUPPORT_DOCUMENT_TAX_UNCLASSIFIABLE_001:
+    'El impuesto del documento soporte no coincide con ninguna tarifa de IVA vigente para el valor capturado. Revisa el impuesto de cada línea.',
+  CUSTOMER_INVALID_FISCAL_RESPONSIBILITY:
+    'Las responsabilidades fiscales del cliente incluyen códigos que no existen en el RUT. Elígelas de la lista.',
+  CUSTOMER_NIT_DV_MISMATCH:
+    'El dígito de verificación no corresponde al NIT digitado. Revísalo e inténtalo de nuevo.',
+  ORG_TAX_ID_CONFLICT_001:
+    'Otra organización ya está registrada con este NIT. Revisa el número o contacta a soporte.',
+  API_PARTNER_FISCAL_SCOPE_STORE_REQUIRED:
+    'Tu organización factura con un NIT único: la configuración DIAN por comercio solo aplica a la operación fiscal por tienda.',
+  API_PARTNER_ONBOARDING_INVALID_TAX_ID:
+    'El NIT no es válido. Escríbelo solo con números (por ejemplo 900123456 o 900123456-8).',
+
+  // Facturación electrónica
+  INVOICING_ACQUIRER_DOCUMENT_TYPE_REQUIRED:
+    'El cliente tiene número de documento y nombre, pero falta el tipo de documento. Indícalo para emitir la factura.',
+  INVOICING_AIU_007:
+    'El documento mezcla dos formas de declarar el AIU: una línea de contrato completa y líneas de administración, imprevistos y utilidad. Usa solo una de las dos.',
+  INVOICING_BULK_EMISSION_FAILED_001:
+    'La emisión de la factura no se completó. Revisa el detalle de la orden e inténtalo de nuevo.',
+  INVOICING_BULK_HOLDER_INCOMPLETE_001:
+    'El cliente de la orden no tiene datos suficientes para una factura a su nombre. Completa sus datos e inténtalo de nuevo.',
+  INVOICING_CREDIT_CUSTOMER_REQUIRED_001:
+    'Asigna un cliente identificado para facturar a crédito.',
+  INVOICING_CREDIT_DUE_DATE_001:
+    'La fecha de vencimiento no puede ser anterior a hoy.',
+  INVOICING_CREDIT_NOTE_001:
+    'La nota crédito supera el saldo que aún se puede acreditar de la factura original.',
+  INVOICING_CREDIT_ORDER_STATE_001:
+    'La orden está cancelada o reembolsada y no se puede facturar a crédito.',
+  INVOICING_CREDIT_PARTIAL_PAYMENT_001:
+    'La orden tiene abonos; registra el saldo o anula los abonos para facturar a crédito.',
+  INVOICING_DATA_REQUEST_005:
+    'Este cliente ya tiene registrado un tipo de documento distinto al que enviaste en el formulario. Corrígelo o actualiza el cliente.',
+  INVOICING_DELIVERY_001:
+    'Falta el correo de destino o no tiene un formato válido. Corrígelo e inténtalo de nuevo.',
+  INVOICING_DELIVERY_002:
+    'No se puede enviar una factura en borrador; primero debe emitirse.',
+  INVOICING_DELIVERY_003:
+    'El proveedor de correo no pudo enviar la factura. Inténtalo de nuevo en unos minutos.',
+  INVOICING_DOCUMENT_TYPE_UNSUPPORTED_V1:
+    'Este tipo de documento todavía no está disponible en la facturación de la plataforma.',
+  INVOICING_FISCAL_COVERAGE_001:
+    'Esta venta se cobró sin un documento fiscal emitido. Emite la factura o el documento equivalente.',
+  INVOICING_NOTE_LIMIT_001:
+    'La nota crédito supera lo que aún se puede acreditar de la línea o de la factura original.',
+  INVOICING_NOTE_SOURCE_001:
+    'No se encontró, o es ambigua, la línea de la factura que corrige esta nota. Elige la línea correcta de la factura original.',
+  INVOICING_PLATFORM_READINESS_001:
+    'La factura de la plataforma todavía no tiene número fiscal asignado, por eso no se puede transmitir.',
+  INVOICING_PLATFORM_READINESS_002:
+    'La factura de la plataforma aún no se ha emitido a la DIAN, por eso no tiene CUFE.',
+  INVOICING_PROFILE_006:
+    'El perfil de facturación está inactivo y no se puede usar para emitir una factura nueva. Actívalo o elige otro perfil.',
+  INVOICING_PROFILE_008:
+    'El tipo de operación de la factura no coincide con el del perfil de facturación elegido. Elige un perfil del mismo tipo.',
+  INVOICING_PROFILE_009:
+    'El perfil de facturación aún no tiene una versión guardada, por eso no se puede emitir con él. Guárdalo e inténtalo de nuevo.',
+  INVOICING_PROFILE_010:
+    'Una cuenta del perfil de facturación no existe en el plan de cuentas vigente o es una cuenta de agrupación que no recibe movimientos. Corrige la cuenta en el perfil.',
+  INVOICING_RESOLUTION_017:
+    'El rango de numeración se cruza con otra resolución del mismo emisor, prefijo y tipo de documento. Ajusta el rango.',
+  INVOICING_SUPPORT_PO_001:
+    'La orden de compra no tiene todos los datos obligatorios para el documento soporte. Completa los datos del proveedor y de las líneas.',
+  INVOICING_SUPPORT_PO_002:
+    'La orden de compra ya tiene un documento soporte vigente.',
+  INVOICING_TENANT_FISCAL_DATA_INCOMPLETE:
+    'Faltan datos fiscales del emisor: razón social, NIT, dígito de verificación, dirección, régimen o responsabilidades. Complétalos en la configuración fiscal.',
+  INVOICING_TENANT_NOT_FOUND:
+    'La tienda u organización de la factura no existe o no pertenece a la plataforma.',
+  INVOICING_TRANSITION_001:
+    'La transmisión no se puede cancelar en el estado en que está.',
+  PO_DELETE_SUPPORT_DOCUMENT_001:
+    'La orden de compra tiene un documento soporte asociado y no se puede eliminar; cancélala si ya no la necesitas.',
+  API_V1_XML_NOT_AVAILABLE:
+    'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.',
+  DIAN_TEST_SET_009:
+    'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
+  DISPATCH_NOTE_VOID_INVOICED_REQUIRES_CREDIT_NOTE:
+    'La remisión ya está facturada y no se puede anular directamente. Emite una nota crédito o haz la devolución desde el detalle de la orden.',
+
+  // Contabilidad
+  ACC_CONFLICT_001:
+    'Esta operación contable entra en conflicto con el estado actual de los datos. Recarga la pantalla e inténtalo de nuevo.',
+  ACC_FIND_001: 'No encontramos la cuenta contable. Puede que se haya eliminado.',
+  ACC_FIND_002: 'No encontramos el asiento contable. Puede que se haya eliminado.',
+  ACC_FIND_003: 'No encontramos el periodo fiscal. Puede que se haya eliminado.',
+  ACC_PERM_001: 'No tienes permiso para ver o modificar este dato contable.',
+  ACC_VALIDATE_001:
+    'Los datos contables no son válidos. Revisa los campos marcados e inténtalo de nuevo.',
+  ACC_VALIDATE_002:
+    'El rango de fechas no es válido. La fecha inicial debe ser anterior a la final.',
+  CONSOLIDATION_ADJUSTMENTS_NOT_BALANCED:
+    'Los ajustes de consolidación no cuadran: el débito debe ser igual al crédito.',
+  CONSOLIDATION_NOT_MULTI_STORE:
+    'La consolidación solo está disponible para organizaciones con más de una tienda.',
+  CONSOLIDATION_SESSION_ALREADY_COMPLETED:
+    'Esta consolidación ya se completó y no se puede modificar.',
+  CONSOLIDATION_SESSION_NOT_DRAFT:
+    'Solo se puede iniciar una consolidación que esté en borrador.',
+  CONSOLIDATION_SESSION_NOT_FOUND:
+    'No encontramos la consolidación. Puede que se haya eliminado.',
+  BANK_RECONCILIATION_NOT_FOUND:
+    'No encontramos la conciliación bancaria. Puede que se haya eliminado.',
+  BANK_RECONCILIATION_ALREADY_COMPLETED:
+    'Esta conciliación bancaria ya se completó y no se puede modificar.',
+  BANK_RECONCILIATION_DIFFERENCE_NOT_ZERO:
+    'No se puede completar la conciliación: todavía hay una diferencia. Concilia los movimientos pendientes hasta que la diferencia sea cero.',
+  BANK_RECONCILIATION_CASH_METHOD_REJECTED:
+    'Este medio de pago no se liquida por una cuenta bancaria (por ejemplo, efectivo), por eso no se le puede asignar una.',
+  BANK_TRANSACTION_NOT_FOUND:
+    'No encontramos el movimiento bancario. Puede que se haya eliminado.',
+  BANK_TRANSACTION_ALREADY_RECONCILED:
+    'Este movimiento bancario ya está conciliado.',
+  UNSUPPORTED_STATEMENT_FORMAT:
+    'El formato del extracto bancario no es compatible. Sube un archivo en un formato admitido.',
+  FIXED_ASSET_NOT_FOUND:
+    'No encontramos el activo fijo. Puede que se haya eliminado.',
+  FIXED_ASSET_CATEGORY_NOT_FOUND:
+    'No encontramos la categoría del activo fijo. Elige otra.',
+  FIXED_ASSET_ALREADY_DISPOSED: 'Este activo ya fue dado de baja.',
+  FIXED_ASSET_FULLY_DEPRECIATED: 'Este activo ya está depreciado por completo.',
+  DEPRECIATION_ALREADY_EXISTS:
+    'Ya existe el asiento de depreciación de este periodo.',
+  DEPRECIATION_NO_OPEN_PERIOD:
+    'No hay un periodo fiscal abierto para la fecha de la depreciación. Abre el periodo e inténtalo de nuevo.',
+  BUDGET_NOT_FOUND: 'No encontramos el presupuesto. Puede que se haya eliminado.',
+  BUDGET_ALREADY_ACTIVE:
+    'Ya hay un presupuesto activo para este periodo y esta tienda. Ciérralo antes de activar otro.',
+  BUDGET_NOT_DRAFT: 'Solo se pueden modificar presupuestos en borrador.',
+  BUDGET_CANNOT_APPROVE: 'Solo se pueden aprobar presupuestos en borrador.',
+  BUDGET_CANNOT_ACTIVATE: 'Solo se pueden activar presupuestos aprobados.',
+  BUDGET_CANNOT_CLOSE: 'Solo se pueden cerrar presupuestos activos.',
+  INTERCOMPANY_TRANSACTION_NOT_FOUND:
+    'No encontramos la transacción entre empresas. Puede que se haya eliminado.',
 };
 
 export const EMPTY_CART_MESSAGE = 'El carrito está vacío.';
@@ -1534,4 +1715,4 @@ export const EMPTY_CART_INLINE_TITLE = 'Tu carrito está vacío';
 export const EMPTY_CART_INLINE_HINT =
   'Selecciona productos en el panel izquierdo';
 
-export const DEFAULT_ERROR_MESSAGE = 'Ocurrio un error. Intente de nuevo.';
+export const DEFAULT_ERROR_MESSAGE = 'Ocurrió un error. Intente de nuevo.';
