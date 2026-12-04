@@ -90,6 +90,14 @@ export const orgAccountingRoutes: Routes = [
             (c) => c.OrgJournalEntriesComponent,
           ),
       },
+      // F9: financial reports by establishment and consolidated.
+      {
+        path: 'reports',
+        loadComponent: () =>
+          import('./pages/reports/org-accounting-reports.component').then(
+            (c) => c.OrgAccountingReportsComponent,
+          ),
+      },
       {
         path: 'fiscal-periods',
         loadComponent: () =>
@@ -99,7 +107,7 @@ export const orgAccountingRoutes: Routes = [
       },
       // Consolidación — sesiones multi-tienda: listado + detalle (intercompañía
       // + reportes consolidados). El backend vive en
-      // store/accounting/consolidation y resuelve la organización del contexto.
+      // organization/accounting/consolidation (F9-R6) y resuelve la organización del contexto.
       {
         path: 'consolidation',
         loadComponent: () =>

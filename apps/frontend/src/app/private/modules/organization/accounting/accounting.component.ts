@@ -16,7 +16,10 @@ import { filter, map, startWith } from 'rxjs/operators';
 
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { OrgFiscalPlanNoticeComponent } from '../shared/components/org-fiscal-plan-notice.component';
-import { OrgFiscalScopeSelectorComponent } from '../shared/components/org-fiscal-scope-selector.component';
+import {
+  OrgEstablishmentSelection,
+  OrgFiscalScopeSelectorComponent,
+} from '../shared/components/org-fiscal-scope-selector.component';
 import {
   StickyHeaderComponent,
   StickyHeaderTab,
@@ -61,11 +64,13 @@ import {
 
       <app-org-fiscal-scope-selector
         [selectedStoreId]="selectedStoreId()"
-        (storeChange)="onFiscalStoreChange($event)"
+        [offerNoEstablishment]="offersNoEstablishment()"
+        [offerManagementConsolidated]="isReportsTab()"
+        (establishmentChange)="onFiscalStoreChange($event)"
       />
 
       @if (!awaitingStore()) {
-        <app-org-fiscal-plan-notice family="auto_accounting" [storeId]="selectedStoreId()" />
+        <app-org-fiscal-plan-notice family="auto_accounting" [storeId]="selectedStoreNumber()" />
       }
 
       <div class="org-accounting-shell__body">
@@ -102,14 +107,22 @@ export class OrgAccountingComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly auth = inject(AuthFacade);
 
-  readonly selectedStoreId = signal<number | null>(null);
+  readonly selectedStoreId = signal<OrgEstablishmentSelection>(null);
+  readonly selectedStoreNumber = computed(() => {
+    const id = this.selectedStoreId();
+    return typeof id === 'number' ? id : null;
+  });
 
   /**
    * F6-R2: under fiscal_scope STORE every request carries `store_id`, so the
    * tabs wait for the selector to pick a store instead of firing without it.
+   * F9-R1: the reports also read «Consolidación (de gestión)» without a store.
    */
   readonly awaitingStore = computed(
-    () => this.auth.fiscalScope() === 'STORE' && this.selectedStoreId() === null,
+    () =>
+      this.auth.fiscalScope() === 'STORE' &&
+      this.selectedStoreId() === null &&
+      !this.isReportsTab(),
   );
 
   readonly tabs = computed<StickyHeaderTab[]>(() => TAB_DEFINITIONS);
@@ -132,11 +145,21 @@ export class OrgAccountingComponent {
     return match?.id ?? TAB_DEFINITIONS[0]?.id ?? '';
   });
 
+  readonly isReportsTab = computed(() => this.activeTabId() === 'reports');
+  /** F9-R2: only the journal and the reports read «Sin establecimiento». */
+  readonly offersNoEstablishment = computed(() =>
+    ESTABLISHMENT_TABS.has(this.activeTabId()),
+  );
+
   constructor() {
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((params) => {
         const raw = params.get('store_id');
+        if (raw === 'none') {
+          this.selectedStoreId.set('none');
+          return;
+        }
         const storeId = raw ? Number(raw) : null;
         this.selectedStoreId.set(Number.isFinite(storeId) ? storeId : null);
       });
@@ -147,18 +170,21 @@ export class OrgAccountingComponent {
     const route = typeof target?.route === 'string' ? target.route : null;
     if (route) {
       const storeId = this.selectedStoreId();
+      // «Sin establecimiento» only travels to the views that read it.
+      const carried =
+        storeId === 'none' && !ESTABLISHMENT_TABS.has(tabId) ? null : storeId;
       void this.router.navigate([route], {
-        queryParams: storeId ? { store_id: storeId } : {},
+        queryParams: carried ? { store_id: carried } : {},
       });
     }
   }
 
-  onFiscalStoreChange(storeId: number | null): void {
+  onFiscalStoreChange(storeId: OrgEstablishmentSelection): void {
     this.selectedStoreId.set(storeId);
     this.syncStoreQueryParam(storeId);
   }
 
-  private syncStoreQueryParam(storeId: number | null): void {
+  private syncStoreQueryParam(storeId: OrgEstablishmentSelection): void {
     this.router.navigate([], {
       queryParams: { store_id: storeId || null },
       queryParamsHandling: 'merge',
@@ -166,6 +192,9 @@ export class OrgAccountingComponent {
     });
   }
 }
+
+/** Views that read «Sin establecimiento (organización)» (F9-R2). */
+const ESTABLISHMENT_TABS = new Set(['journal-entries', 'reports']);
 
 const TAB_DEFINITIONS: StickyHeaderTab[] = [
   {
@@ -181,6 +210,13 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
     shortLabel: 'Asientos',
     icon: 'book-open',
     route: '/admin/accounting/journal-entries',
+  },
+  {
+    id: 'reports',
+    label: 'Reportes',
+    shortLabel: 'Reportes',
+    icon: 'bar-chart',
+    route: '/admin/accounting/reports',
   },
   {
     id: 'fiscal-periods',
