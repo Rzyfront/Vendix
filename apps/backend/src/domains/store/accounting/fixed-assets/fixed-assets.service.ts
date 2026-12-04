@@ -405,19 +405,10 @@ export class FixedAssetsService {
         Number(asset.accumulated_depreciation) + monthly_amount;
       const new_book_value = Number(asset.acquisition_cost) - new_accumulated;
 
-      // Create depreciation entry and update asset in transaction
-      await this.prisma.$transaction(async (tx: any) => {
-        await tx.depreciation_entries.create({
-          data: {
-            fixed_asset_id: asset.id,
-            period_date,
-            depreciation_amount: new Prisma.Decimal(monthly_amount),
-            accumulated_total: new Prisma.Decimal(new_accumulated),
-            book_value: new Prisma.Decimal(new_book_value),
-            status: 'posted',
-          },
-        });
-
+      // Create depreciation entry and update asset in transaction.
+      // F1 r4 P1-1: only an asset still `active` advances; a retirement or
+      // disposal that lands after the read above stops its depreciation.
+      const posted = await this.prisma.$transaction(async (tx: any) => {
         const update_data: any = {
           accumulated_depreciation: new Prisma.Decimal(new_accumulated),
           updated_at: new Date(),
@@ -428,11 +419,26 @@ export class FixedAssetsService {
           update_data.status = 'fully_depreciated';
         }
 
-        await tx.fixed_assets.update({
-          where: { id: asset.id },
+        const moved = await tx.fixed_assets.updateMany({
+          where: { id: asset.id, status: 'active' },
           data: update_data,
         });
+        if (moved.count === 0) return false;
+
+        await tx.depreciation_entries.create({
+          data: {
+            fixed_asset_id: asset.id,
+            period_date,
+            depreciation_amount: new Prisma.Decimal(monthly_amount),
+            accumulated_total: new Prisma.Decimal(new_accumulated),
+            book_value: new Prisma.Decimal(new_book_value),
+            status: 'posted',
+          },
+        });
+        return true;
       });
+
+      if (!posted) continue;
 
       // Emit event for auto accounting entry
       this.event_emitter.emit('depreciation.posted', {

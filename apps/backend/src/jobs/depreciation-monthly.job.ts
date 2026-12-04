@@ -83,8 +83,26 @@ export class DepreciationMonthlyJob {
           const new_book_value =
             Math.round((cost - new_accumulated) * 100) / 100;
 
-          // Create entry and update asset
-          await this.prisma.$transaction(async (tx: any) => {
+          // Create entry and update asset.
+          // F1 r4 P1-1: the asset advances only while it is still `active`. A
+          // retirement or disposal that lands after the snapshot above stops
+          // the depreciation (no entry, no event) instead of being overwritten.
+          const posted = await this.prisma.$transaction(async (tx: any) => {
+            const update_data: any = {
+              accumulated_depreciation: new Prisma.Decimal(new_accumulated),
+              updated_at: new Date(),
+            };
+
+            if (new_book_value <= salvage) {
+              update_data.status = 'fully_depreciated';
+            }
+
+            const moved = await tx.fixed_assets.updateMany({
+              where: { id: asset.id, status: 'active' },
+              data: update_data,
+            });
+            if (moved.count === 0) return false;
+
             await tx.depreciation_entries.create({
               data: {
                 fixed_asset_id: asset.id,
@@ -95,21 +113,13 @@ export class DepreciationMonthlyJob {
                 status: 'posted',
               },
             });
-
-            const update_data: any = {
-              accumulated_depreciation: new Prisma.Decimal(new_accumulated),
-              updated_at: new Date(),
-            };
-
-            if (new_book_value <= salvage) {
-              update_data.status = 'fully_depreciated';
-            }
-
-            await tx.fixed_assets.update({
-              where: { id: asset.id },
-              data: update_data,
-            });
+            return true;
           });
+
+          if (!posted) {
+            skipped++;
+            continue;
+          }
 
           // Emit event for auto accounting entry
           this.event_emitter.emit('depreciation.posted', {

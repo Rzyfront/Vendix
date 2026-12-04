@@ -23,6 +23,11 @@ import { OrgAccountMappingsService } from './account-mappings/account-mappings.s
 import { OrgFiscalPeriodsController } from './fiscal-periods/fiscal-periods.controller';
 import { OrgFiscalPeriodsService } from './fiscal-periods/fiscal-periods.service';
 
+// F1 r4 P1-1: presupuestos y activos fijos de la organización (store_id null).
+import { OrgFixedAssetsController } from './legacy-records/org-fixed-assets.controller';
+import { OrgBudgetsController } from './legacy-records/org-budgets.controller';
+import { OrgLegacyRecordsService } from './legacy-records/org-legacy-records.service';
+
 // DefaultChartOfAccountsSeederService is provided & exported by StoreAccountingModule
 // (imported above) — no additional registration needed for the org gemelo endpoint.
 
@@ -43,6 +48,8 @@ import { OrgFiscalPeriodsService } from './fiscal-periods/fiscal-periods.service
     OrgJournalEntriesController,
     OrgAccountMappingsController,
     OrgFiscalPeriodsController,
+    OrgFixedAssetsController,
+    OrgBudgetsController,
   ],
   providers: [
     ModuleFlowGuard,
@@ -51,6 +58,7 @@ import { OrgFiscalPeriodsService } from './fiscal-periods/fiscal-periods.service
     OrgJournalEntriesService,
     OrgAccountMappingsService,
     OrgFiscalPeriodsService,
+    OrgLegacyRecordsService,
   ],
   exports: [
     OrgAccountingScopeService,

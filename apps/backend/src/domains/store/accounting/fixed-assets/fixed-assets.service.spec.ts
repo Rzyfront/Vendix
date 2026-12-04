@@ -137,9 +137,19 @@ describe('FixedAssetsService — activos de la organización', () => {
         ...extra.map((r) => ({ ...r })),
       ];
       const visible = (r: any) => r.store_id === null || r.store_id === 2;
+      // F1 r4 P1-1: the depreciation only advances rows still `active`.
       const tx = {
         depreciation_entries: { create: jest.fn() },
-        fixed_assets: { update: jest.fn() },
+        fixed_assets: {
+          updateMany: jest.fn(({ where, data }: any) => {
+            const row = rows.find(
+              (r) => r.id === where.id && r.status === where.status,
+            );
+            if (!row) return Promise.resolve({ count: 0 });
+            Object.assign(row, data);
+            return Promise.resolve({ count: 1 });
+          }),
+        },
       };
       const prisma: any = {
         fixed_assets: {
@@ -169,7 +179,11 @@ describe('FixedAssetsService — activos de la organización', () => {
             rows.push(row);
             return Promise.resolve(row);
           }),
-          update: jest.fn().mockResolvedValue({}),
+          update: jest.fn(({ where, data }: any) => {
+            const row = rows.find((r) => r.id === where.id);
+            Object.assign(row, data);
+            return Promise.resolve({ ...row });
+          }),
         },
         fixed_asset_categories: { findFirst: jest.fn() },
         depreciation_entries: {
@@ -234,9 +248,10 @@ describe('FixedAssetsService — activos de la organización', () => {
       const result: any = await asStore(() =>
         service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
       );
-      expect(tx.fixed_assets.update).toHaveBeenCalledTimes(1);
-      expect(tx.fixed_assets.update.mock.calls[0][0].where).toEqual({
+      expect(tx.fixed_assets.updateMany).toHaveBeenCalledTimes(1);
+      expect(tx.fixed_assets.updateMany.mock.calls[0][0].where).toEqual({
         id: 10,
+        status: 'active',
       });
       expect(emitter.emit).toHaveBeenCalledWith(
         'depreciation.posted',
@@ -293,8 +308,8 @@ describe('FixedAssetsService — activos de la organización', () => {
         await asStore(() =>
           service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
         );
-        expect(tx.fixed_assets.update.mock.calls.map((c: any) => c[0].where)).toEqual([
-          { id: 20 },
+        expect(tx.fixed_assets.updateMany.mock.calls.map((c: any) => c[0].where)).toEqual([
+          { id: 20, status: 'active' },
         ]);
       });
 
@@ -328,15 +343,15 @@ describe('FixedAssetsService — activos de la organización', () => {
         await asStore(() =>
           fromStore.service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
         );
-        expect(fromStore.tx.fixed_assets.update).not.toHaveBeenCalled();
+        expect(fromStore.tx.fixed_assets.updateMany).not.toHaveBeenCalled();
 
         const fromOrg = buildScoped([legacy]);
         await asOrg(() =>
           fromOrg.service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
         );
         expect(
-          fromOrg.tx.fixed_assets.update.mock.calls.map((c: any) => c[0].where),
-        ).toContainEqual({ id: 21 });
+          fromOrg.tx.fixed_assets.updateMany.mock.calls.map((c: any) => c[0].where),
+        ).toContainEqual({ id: 21, status: 'active' });
         expect(fromOrg.emitter.emit).toHaveBeenCalledWith(
           'depreciation.posted',
           expect.objectContaining({ asset_id: 21, store_id: null }),
@@ -359,6 +374,52 @@ describe('FixedAssetsService — activos de la organización', () => {
         const { service, prisma } = buildScoped([legacy]);
         await asOrg(() => service.update(21, { store_id: 2 } as any));
         expect(prisma.fixed_assets.update.mock.calls[0][0].data.store_id).toBe(2);
+      });
+
+      /** F1 r4 P1-1: un activo dado de baja o enajenado deja de depreciarse. */
+      it.each(writes.filter(([n]) => n !== 'update'))(
+        'sin evidencia: la organización hace %s y el activo deja de depreciarse',
+        async (_n, run) => {
+          const { service, prisma, tx, emitter } = buildScoped([legacy]);
+          await asOrg(() => run(service, 21));
+          expect(prisma.fixed_assets.update.mock.calls[0][0].data.status).toMatch(
+            /^(retired|disposed)$/,
+          );
+
+          const result: any = await asOrg(() =>
+            service.runMonthlyDepreciation({ year: 2026, month: 7 } as any),
+          );
+          expect(
+            tx.fixed_assets.updateMany.mock.calls.map((c: any) => c[0].where.id),
+          ).not.toContain(21);
+          expect(tx.depreciation_entries.create).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({ fixed_asset_id: 21 }),
+            }),
+          );
+          expect(emitter.emit).not.toHaveBeenCalledWith(
+            'depreciation.posted',
+            expect.objectContaining({ asset_id: 21 }),
+          );
+          expect(JSON.stringify(result.details)).not.toContain('"asset_id":21');
+        },
+      );
+
+      it('si la baja llega después de leer el activo, la depreciación no lo avanza ni emite', async () => {
+        const { service, prisma, tx, emitter } = buildScoped([
+          { ...legacy, status: 'disposed' },
+        ]);
+        // Lectura vieja: el activo todavía figuraba activo.
+        prisma.fixed_assets.findMany.mockResolvedValueOnce([{ ...legacy }]);
+        const result: any = await asOrg(() =>
+          service.runMonthlyDepreciation({ year: 2026, month: 7 } as any),
+        );
+        expect(tx.fixed_assets.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 21, status: 'active' } }),
+        );
+        expect(tx.depreciation_entries.create).not.toHaveBeenCalled();
+        expect(emitter.emit).not.toHaveBeenCalled();
+        expect(result.assets_processed).toBe(0);
       });
     });
   });
