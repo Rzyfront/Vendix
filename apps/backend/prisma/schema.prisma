@@ -1101,6 +1101,7 @@ model stores {
   support_tickets             support_tickets[]
   invoices                    invoices[]
   invoice_resolutions         invoice_resolutions[]
+  invoice_resolution_establishments invoice_resolution_establishments[]
   invoice_profiles            invoice_profiles[]
   accounting_entries          accounting_entries[]
   purchase_vat_contributions purchase_vat_contributions[]
@@ -8702,6 +8703,7 @@ model invoice_resolutions {
   accounting_entity accounting_entities @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict)
   archived_by       users?              @relation("invoice_resolutions_archived_by", fields: [archived_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "invoice_resolutions_archived_by_user_id_fkey")
   invoices          invoices[]
+  establishments    invoice_resolution_establishments[]
 
   @@index([store_id, is_active])
   @@index([accounting_entity_id, document_type, is_active])
@@ -8711,6 +8713,29 @@ model invoice_resolutions {
   // Prisma lo llamaría `invoice_resolutions_technical_key_fingerprint_idx` y
   // cada `migrate dev` posterior detectaría drift contra un índice que ya existe.
   @@index([technical_key_fingerprint], map: "idx_invoice_resolutions_technical_key_fingerprint")
+}
+
+/// F8 · Establecimientos (tiendas) que emiten con una resolución en modo
+/// fiscal ORGANIZATION. Sin fila para la tienda del contexto, la tienda no
+/// emite factura, documento soporte ni documento equivalente POS: no hay
+/// respaldo a una numeración compartida. Una resolución puede quedar asignada a
+/// varias tiendas (la migración de F8 asigna cada resolución a todas las tiendas
+/// que ya facturaban con ella). En modo STORE no se usa.
+/// FKs `ON DELETE RESTRICT`: ni la resolución ni la tienda se borran con una
+/// asignación viva (borrar la tienda responde `STORE_HAS_ASSIGNED_RESOLUTION`).
+model invoice_resolution_establishments {
+  id                    Int       @id @default(autoincrement())
+  invoice_resolution_id Int
+  store_id              Int
+  /// `manual` (asignada desde la organización) o `migration_f8` (backfill M1b).
+  source                String    @default("manual") @db.VarChar(20)
+  created_at            DateTime  @default(now()) @db.Timestamp(6)
+
+  invoice_resolution invoice_resolutions @relation(fields: [invoice_resolution_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_resolution_establishments_resolution_fkey")
+  store              stores              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_resolution_establishments_store_fkey")
+
+  @@unique([invoice_resolution_id, store_id], map: "invoice_resolution_establishments_resolution_store_key")
+  @@index([store_id], map: "idx_invoice_resolution_establishments_store")
 }
 
 /// Perfil de facturación: la cabeza MUTABLE de una configuración fiscal.
