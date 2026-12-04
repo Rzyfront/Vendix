@@ -27,19 +27,21 @@ const logger = new Logger('vexi-reporting');
 
 /**
  * Catálogo de reportes para A-1/A-2, espejo del registry del frontend
- * (`report-registry.ts`): 49 reportes con dataEndpoint, 29 con exportEndpoint.
+ * (`report-registry.ts`): 49 reportes con dataEndpoint, 32 con exportEndpoint
+ * (FV2 · TV2: las tres de nómina). `reporting.tools.spec.ts` amarra los
+ * contables, fiscales y de nómina al registro del frontend.
  *
- * Los 20 sin export devuelven `{error, next_step}` guiado en A-1 por diseño
+ * Los 17 sin export devuelven `{error, next_step}` guiado en A-1 por diseño
  * (el botón de descarga está oculto en la UI para esos reportes): no se
  * inventa ningún archivo. A-2 sí cubre los 49 porque todos tienen lectura.
  */
-interface ReportCatalogEntry {
+export interface ReportCatalogEntry {
   label: string;
   data: string;
   export?: string;
 }
 
-const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
+export const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'overview-summary': {
     label: 'Resumen general',
     data: 'store/analytics/overview/summary',
@@ -236,14 +238,17 @@ const REPORT_CATALOG: Record<string, ReportCatalogEntry> = {
   'payroll-summary': {
     label: 'Resumen de nómina',
     data: 'store/reports/payroll/summary',
+    export: 'store/reports/payroll/summary/export',
   },
   'payroll-by-employee': {
     label: 'Nómina por empleado',
     data: 'store/reports/payroll/by-employee',
+    export: 'store/reports/payroll/by-employee/export',
   },
   'payroll-provisions': {
     label: 'Provisiones laborales',
     data: 'store/reports/payroll/provisions',
+    export: 'store/reports/payroll/provisions/export',
   },
   'dispatch-remisiones': {
     label: 'Remisiones de despacho',
@@ -477,7 +482,7 @@ export function createReportingTools({ s3 }: ReportingToolDeps): RegisteredTool[
       domain: 'reporting',
       readOnly: true,
       description:
-        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque.',
+        'Genera el XLSX de un reporte y devuelve un enlace de descarga. Úsala SOLO cuando la persona pide explícitamente descargar o exportar el archivo ("descarga el XLSX", "expórtame las ventas"); para conversar sobre cifras o validar antes de actuar usa analyze_report. El archivo lo construye el propio endpoint de export, con las mismas columnas, totales y fechas en la zona horaria de la tienda que el módulo de Reportes. El enlace vence en 15 minutos: dilo al entregarlo. En turnos Vex, encadena con vex_render_file pasando s3_key (nunca download_url) para mostrar el archivo como bloque descargable: una URL firmada vence y jamás se persiste en un bloque. Descarga los reportes que tienen exportación en el módulo de Reportes, incluidos los fiscales (resumen de impuestos) y los de nómina (resumen, por empleado y provisiones); el balance de prueba, los estados financieros y el libro mayor no tienen descarga. Los asientos y el libro auxiliar se exportan con export_journal_entries y export_subsidiary_ledger.',
       parameters: {
         type: 'object',
         properties: {
