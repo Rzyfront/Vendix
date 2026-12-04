@@ -11,6 +11,12 @@ import {
   type WriteBatchStepRecord,
   type WriteBatchView,
 } from './write-batch.types';
+import {
+  fiscalModuleLabel,
+  fiscalToolLabel,
+  previewToBeforeAfter,
+} from './vex-fiscal-audit.labels';
+import type { ToolPreview } from '../../../../ai-engine/tools/interfaces/tool.interface';
 
 /** Audit action of one undo attempt (`audit_logs.action` is a free string). */
 export const AI_WRITE_BATCH_STEP_UNDONE = 'AI_WRITE_BATCH_STEP_UNDONE';
@@ -172,7 +178,7 @@ export class WriteBatchCompensationService {
       await this.persist(input, step.step_id, finalStep);
     }
 
-    await this.auditAttempt(input, step.tool, outcome);
+    await this.auditAttempt(input, step, outcome);
     return this.batches.getView(input.batchId, input.userId);
   }
 
@@ -216,26 +222,48 @@ export class WriteBatchCompensationService {
     );
   }
 
+  /**
+   * One row per undo attempt (T38). FV0 · TV0.3 (RV0.5): with the
+   * before/after of the undo — before = what the step left (its preview's
+   * "to"), after = what the undo restored (its "from") — redacted by
+   * `AuditService` by key. A failed undo leaves the "after" equal to "before".
+   */
   private async auditAttempt(
     input: { batchId: string; stepId: string; userId: number | undefined },
-    tool: string,
+    step: WriteBatchStepRecord,
     outcome: 'compensated' | 'compensation_failed',
   ): Promise<void> {
     try {
       const ctx = RequestContextService.getContext();
+      const projection = previewToBeforeAfter(step.preview as ToolPreview);
       await this.audit.log({
         userId: input.userId,
         storeId: ctx?.store_id,
         organizationId: ctx?.organization_id,
         action: AI_WRITE_BATCH_STEP_UNDONE,
         resource: AI_WRITE_BATCH_RESOURCE,
-        newValues: { outcome },
+        ...(step.preview ? { oldValues: projection.after } : {}),
+        newValues: {
+          ...(outcome === 'compensated' ? projection.before : projection.after),
+          outcome,
+        },
         metadata: {
           source: 'ai_agent',
           agent_key: 'vex',
           batch_id: input.batchId,
           step_id: input.stepId,
-          tool,
+          tool: step.tool,
+          ...(step.preview
+            ? { subject: step.preview.target, field_labels: projection.labels }
+            : {}),
+          ...(step.preview?.fiscalResponsibility
+            ? {
+                fiscal_responsibility: step.preview.fiscalResponsibility,
+                module: step.preview.domain ?? null,
+                module_label: fiscalModuleLabel(step.preview.domain),
+                action_label: fiscalToolLabel(step.tool),
+              }
+            : {}),
           outcome,
         },
       });

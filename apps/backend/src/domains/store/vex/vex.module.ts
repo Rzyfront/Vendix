@@ -32,6 +32,7 @@ import { createWriteBatchTools } from '../../../ai-engine/tools/domains/write-ba
 import { WriteBatchService } from './services/write-batch.service';
 import { WriteBatchExecutorService } from './services/write-batch-executor.service';
 import { WriteBatchCompensationService } from './services/write-batch-compensation.service';
+import { VexFiscalAuditService } from './services/vex-fiscal-audit.service';
 import { VexiVoiceConfirmationService } from '../vexi/vexi-voice-confirmation.service';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
@@ -70,6 +71,7 @@ import { randomUUID } from 'node:crypto';
     WriteBatchService,
     WriteBatchExecutorService,
     WriteBatchCompensationService,
+    VexFiscalAuditService,
     VexEnabledGuard,
     VexiActivityService,
   ],

@@ -24,6 +24,11 @@ import { validateToolArgs } from './tool-args.validator';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../domains/store/vexi/vexi-confirmation.service';
 import {
+  FISCAL_WRITE_APPLIED_EVENT,
+  FiscalWriteAppliedEvent,
+  isAppliedOutput,
+} from './fiscal-write-applied.event';
+import {
   AGENT_TOOL_DENIED_EVENT,
   AgentToolDeniedEvent,
   closedToolCatalog,
@@ -804,8 +809,20 @@ export class AIToolRegistry {
         `Executing tool: ${name} with args: ${JSON.stringify(publicSandboxArgs(tool.name, args)).substring(0, 200)}`,
       );
       agentDeadlineContext.getStore()?.assertCanStart();
+      // FV0 · TV0.3: the "before" of a fiscal write is its preview, taken
+      // right before the handler runs (never trusted for the write itself).
+      const fiscalBefore = tool.fiscalResponsibility
+        ? await this.safeFiscalPreview(tool, args, context)
+        : null;
       onHandlerStart?.();
       const result = await tool.handler(args, context);
+      if (tool.fiscalResponsibility && isAppliedOutput(result)) {
+        await this.emitFiscalWriteApplied(tool, args, context, {
+          preview: fiscalBefore,
+          output: result,
+          agentKey: options?.agentKey,
+        });
+      }
       // Only reached after the confirmation token was redeemed: a confirmed
       // in-process write that returned without failure IS applied.
       return tool.requiresConfirmation && tool.effectTransport !== 'http'
@@ -917,6 +934,54 @@ export class AIToolRegistry {
         : `La confirmación de "${name}" expiró o ya se usó. Vuelve a proponer el cambio.`,
       { tool: name, reason: outcome } as any,
     );
+  }
+
+  /** Preview for the audit row only; a failing preview never blocks the write. */
+  private async safeFiscalPreview(
+    tool: RegisteredTool,
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ): Promise<ToolPreview | null> {
+    if (!tool.preview) return null;
+    try {
+      return (await this.stampedPreview(tool, args, context)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * FV0 · TV0.3: one event per applied fiscal write. Awaited so the audit row
+   * lands before the response; a listener failure never undoes the write.
+   */
+  private async emitFiscalWriteApplied(
+    tool: RegisteredTool,
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+    input: { preview: ToolPreview | null; output: string; agentKey?: string },
+  ): Promise<void> {
+    if (!this.events) return;
+    const event: FiscalWriteAppliedEvent = {
+      tool: tool.name,
+      domain: tool.domain,
+      fiscalResponsibility: tool.fiscalResponsibility!,
+      irreversible: tool.irreversible === true,
+      args,
+      preview: input.preview,
+      output: input.output,
+      user_id: context.user_id,
+      store_id: context.store_id,
+      organization_id: context.organization_id,
+      conversation_id: context.conversation_id,
+      ...(input.agentKey ? { agent_key: input.agentKey } : {}),
+    };
+    try {
+      await this.events.emitAsync(FISCAL_WRITE_APPLIED_EVENT, event);
+    } catch (error) {
+      this.logger.warn(
+        `Fiscal audit event failed for "${tool.name}": ${(error as Error)?.message}`,
+      );
+    }
   }
 
   private async stampedPreview(
