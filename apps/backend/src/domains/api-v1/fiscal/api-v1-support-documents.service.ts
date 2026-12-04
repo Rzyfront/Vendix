@@ -303,16 +303,25 @@ export class ApiV1SupportDocumentsService {
     const tax_id = s.tax_id.trim();
     const existing = await this.suppliers.findIdByTaxId(tax_id);
     if (existing != null) return existing;
-    const created = await this.suppliers.create({
-      name: s.name.trim(),
-      code: `API-${tax_id}`.slice(0, 50),
-      tax_id,
-      document_type: s.document_type,
-      verification_digit: s.verification_digit,
-      email: s.email,
-      phone: s.phone,
-      address: s.address,
-    });
-    return created.id;
+    try {
+      const created = await this.suppliers.create({
+        name: s.name.trim(),
+        code: `API-${tax_id}`.slice(0, 50),
+        tax_id,
+        document_type: s.document_type,
+        verification_digit: s.verification_digit,
+        email: s.email,
+        phone: s.phone,
+        address: s.address,
+      });
+      return created.id;
+    } catch (err) {
+      // A concurrent request (another key) created it first: the unique
+      // supplier code (`API-<tax_id>`) refused this one. Reuse the winner.
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+      const winner = await this.suppliers.findIdByTaxId(tax_id);
+      if (winner == null) throw err;
+      return winner;
+    }
   }
 }

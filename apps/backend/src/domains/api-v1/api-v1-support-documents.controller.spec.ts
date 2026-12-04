@@ -117,6 +117,16 @@ describe('/api/v1/support-documents and /api/v1/support-adjustment-notes', () =>
       expect(byId.supplier).toMatchObject({ name: 'Por Id', tax_id: '222' });
     });
 
+    it('a supplier created concurrently by another request (unique code) is reused, not an error', async () => {
+      kit.suppliers.create.mockImplementationOnce(async () => {
+        kit.db.suppliers.push({ id: 950, store_id: 1, name: 'Ganador', tax_id: '1000000001' });
+        throw Object.assign(new Error('unique'), { code: 'P2002' });
+      });
+      const doc = await postSupport(live(), supportBody());
+      expect(doc.supplier).toMatchObject({ name: 'Ganador', tax_id: '1000000001' });
+      expect(kit.invoicing.createIdempotently.mock.calls[0][0].supplier_id).toBe(950);
+    });
+
     it('validation is a 422 by field and nothing reaches the core', async () => {
       const { supplier: _s, ...noSupplier } = supportBody();
       const cases: Array<[Record<string, unknown>, string]> = [
