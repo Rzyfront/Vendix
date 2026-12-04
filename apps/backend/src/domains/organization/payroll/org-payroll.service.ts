@@ -71,7 +71,7 @@ export function formatPayrollPeriod(period_start: string, period_end: string): s
   return `${sd} de ${MONTHS_ES[sm]} de ${sy} al ${ed} de ${MONTHS_ES[em]} de ${ey}`;
 }
 
-interface BreakdownTotals {
+export interface BreakdownTotals {
   employee_count: number;
   total_earnings: number;
   total_deductions: number;
@@ -104,7 +104,7 @@ const ITEM_EMPLOYEE_SELECT = {
   },
 };
 
-type ItemEmployee = {
+export type ItemEmployee = {
   id: number;
   first_name: string;
   last_name: string;
