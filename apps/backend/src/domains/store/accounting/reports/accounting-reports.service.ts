@@ -414,8 +414,10 @@ export class AccountingReportsService {
 
     // Opening balance: earlier periods, plus the part of this period before
     // `date_from` when the caller narrowed the range.
+    // F1: under fiscal_scope ORGANIZATION the opening balance only carries this
+    // store's entries, never a sibling store's or the entity's.
     const opening_entries = await this.prisma.accounting_entries.findMany({
-      where: {
+      where: await this.visibleEntries({
         ...entity_filter,
         status: { in: REPORT_ENTRY_STATUSES },
         OR: [
@@ -429,7 +431,7 @@ export class AccountingReportsService {
               ]
             : []),
         ],
-      },
+      }),
       select: { id: true },
     });
     let opening_balance = 0;
@@ -449,12 +451,12 @@ export class AccountingReportsService {
     }
 
     const entries = await this.prisma.accounting_entries.findMany({
-      where: {
+      where: await this.visibleEntries({
         fiscal_period_id,
         status: { in: REPORT_ENTRY_STATUSES },
         // store_id filter dropped (phase3-round2): StorePrismaService auto-scopes.
         ...this.dateRangeFilter(query),
-      },
+      }),
       select: { id: true },
     });
 
@@ -564,13 +566,15 @@ export class AccountingReportsService {
   /**
    * Sums debit and credit per account over the entries matching `entry_where`
    * (always read through the store-scoped client first, so tenant scoping is
-   * kept) and classifies each account by its PUC class.
+   * kept) and classifies each account by its PUC class. F1: the store filter
+   * applies here, so the trial balance, the balance sheet (cumulative and
+   * current year) and the income statement never add a sibling store's rows.
    */
   private async aggregateByAccount(
     entry_where: Prisma.accounting_entriesWhereInput,
   ): Promise<AccountBalanceRow[]> {
     const entries = await this.prisma.accounting_entries.findMany({
-      where: entry_where,
+      where: await this.visibleEntries(entry_where),
       select: { id: true },
     });
     if (entries.length === 0) return [];

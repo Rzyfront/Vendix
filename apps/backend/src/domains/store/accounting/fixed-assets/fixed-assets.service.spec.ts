@@ -527,6 +527,19 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     expect(events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted')).toHaveLength(1);
   });
 
+  it('a period being closed is rejected too, before any write', async () => {
+    const { prisma, tx, events, run } = build({ name: 'Enero 2027', status: 'closing' } as any);
+
+    await expect(run(1)).rejects.toMatchObject({
+      message: expect.stringContaining('El periodo Enero 2027 está en cierre: no se puede depreciar 01/2027.'),
+    });
+    expect(prisma.fiscal_periods.findFirst.mock.calls[0][0].where.status).toEqual({
+      in: ['closing', 'closed'],
+    });
+    expect(tx.depreciation_entries.create).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
   it('a closed period is rejected with a message and nothing is written', async () => {
     const { tx, events, run } = build({ name: 'Enero 2027' });
 

@@ -357,21 +357,23 @@ export class FixedAssetsService {
     const { year, month } = dto;
     const period_date = new Date(year, month - 1, 1); // First day of the month
 
-    // C-21: never depreciate over a closed period. Before, the depreciation
-    // row and the asset were updated and only the entry was rejected, so the
-    // books and the asset drifted apart silently.
+    // C-21: never depreciate over a closed (or closing) period. Before, the
+    // depreciation row and the asset were updated and only the entry was
+    // rejected, so the books and the asset drifted apart silently.
     const closed_period = await this.prisma.fiscal_periods.findFirst({
       where: {
-        status: 'closed',
+        status: { in: ['closing', 'closed'] },
         start_date: { lte: period_date },
         end_date: { gte: period_date },
       },
-      select: { name: true },
+      select: { name: true, status: true },
     });
     if (closed_period) {
+      const state =
+        closed_period.status === 'closing' ? 'está en cierre' : 'está cerrado';
       throw new VendixHttpException(
         ErrorCodes.ACC_CONFLICT_001,
-        `El periodo ${closed_period.name} está cerrado: no se puede depreciar ${String(month).padStart(2, '0')}/${year}. ` +
+        `El periodo ${closed_period.name} ${state}: no se puede depreciar ${String(month).padStart(2, '0')}/${year}. ` +
           'Deprecia un mes abierto o reabre el periodo.',
       );
     }
