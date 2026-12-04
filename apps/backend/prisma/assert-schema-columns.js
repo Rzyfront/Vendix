@@ -40,7 +40,7 @@ const { Client } = require('pg');
  */
 const REQUIRED_COLUMNS = [
   // --- Documento origen del asiento y tercero de la línea (FT1 · M4/M5,
-  // 20270205100000 y 20270205100100) ---
+  // 20270207090000 y 20270207090100) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, crear o
   // listar asientos (incluidos todos los automáticos) da 500.
   'accounting_entries.source_document_type',
