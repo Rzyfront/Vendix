@@ -819,6 +819,7 @@ model organizations {
   withholding_calculations withholding_calculations[]
   late_withholdings late_withholdings[]
   exogenous_reports        exogenous_reports[]
+  exogenous_configs        exogenous_configs[]
 
   // Invoice Retry Queue
   invoice_retry_queue invoice_retry_queue[]
@@ -8949,6 +8950,7 @@ model accounting_entities {
   fiscal_tax_credits             fiscal_tax_credits[]
   fiscal_tax_payments            fiscal_tax_payments[]
   received_buyer_event_enablements received_buyer_event_enablements[]
+  exogenous_configs             exogenous_configs[]
 
   @@unique([organization_id, store_id, scope, fiscal_scope], map: "accounting_entities_org_store_scope_fiscal_scope_key")
   @@index([organization_id, scope], map: "accounting_entities_organization_scope_idx")
@@ -10888,6 +10890,36 @@ enum withholding_role_enum {
   self
 }
 
+// FF1 (RF1.1): tipo de movimiento que toma una regla de la exógena.
+enum exogenous_movement_type_enum {
+  DEBIT
+  CREDIT
+  BALANCE_AT_CUTOFF
+  NET_DEBIT_CREDIT
+  NET_CREDIT_DEBIT
+}
+
+// FF1 (RF1.1): cómo se compara el código de cuenta de la regla.
+enum exogenous_account_match_enum {
+  EXACT
+  PREFIX
+}
+
+// FF1 (RF1.2 · DT-51): de dónde sale el dato de un concepto.
+enum exogenous_data_source_enum {
+  ACCOUNTING
+  PAYROLL
+}
+
+// FF1 (RF4.1): acciones del historial de la configuración.
+enum exogenous_config_action_enum {
+  CREATE_FROM_TEMPLATE
+  COPY_FROM_YEAR
+  UPDATE_CONCEPT
+  RESTORE_CONCEPT
+  RESTORE_FORMAT
+}
+
 enum exogenous_report_status_enum {
   draft
   generating
@@ -11628,6 +11660,119 @@ model exogenous_report_lines {
 
   @@index([report_id])
   @@index([report_id, third_party_nit])
+}
+
+// ── Configuración de formatos de exógena por año (FF1 · M7) ──────────
+// Plantilla oficial publicada por Vendix por año gravable (RF2.1 · DT-49).
+// Nunca se edita: un cambio de norma publica una versión nueva.
+model exogenous_format_templates {
+  id                     Int       @id @default(autoincrement())
+  fiscal_year            Int
+  format_code            String    @db.VarChar(10)
+  version                Int       @default(1)
+  format_version         String    @db.VarChar(10)
+  name                   String    @db.VarChar(255)
+  description            String?   @db.Text
+  dian_resolution        String    @db.VarChar(255)
+  // [{ code, name }] columnas del formato en el orden de la DIAN.
+  columns                Json
+  minor_amount_threshold Decimal?  @db.Decimal(15, 2)
+  generic_nit            String?   @db.VarChar(20)
+  is_system              Boolean   @default(true)
+  published_at           DateTime  @default(now()) @db.Timestamp(6)
+  created_at             DateTime  @default(now()) @db.Timestamp(6)
+
+  concepts exogenous_concept_templates[]
+  configs  exogenous_configs[]
+
+  @@unique([fiscal_year, format_code, version], map: "exogenous_format_templates_year_format_version_key")
+  @@index([fiscal_year])
+}
+
+// Concepto DIAN de una plantilla con su fuente por defecto y su alternativa
+// (RF1.2 · DT-51) y las reglas sugeridas por Vendix.
+model exogenous_concept_templates {
+  id                 Int                         @id @default(autoincrement())
+  format_template_id Int
+  concept_code       String                      @db.VarChar(10)
+  name               String                      @db.VarChar(255)
+  default_source     exogenous_data_source_enum  @default(ACCOUNTING)
+  alternative_source exogenous_data_source_enum?
+  // [{ column_code, account_pattern, match_type, exclude, movement }]
+  default_rules      Json                        @default("[]")
+  sort_order         Int                         @default(0)
+  created_at         DateTime                    @default(now()) @db.Timestamp(6)
+
+  format_template exogenous_format_templates @relation(fields: [format_template_id], references: [id], onDelete: Restrict)
+
+  @@unique([format_template_id, concept_code], map: "exogenous_concept_templates_template_concept_key")
+}
+
+// Copia de la empresa por entidad fiscal (NIT), año y formato (RF4.1 · A1).
+// `version` sube con cada cambio; el historial guarda cada versión.
+model exogenous_configs {
+  id                   Int       @id @default(autoincrement())
+  organization_id      Int
+  accounting_entity_id Int
+  fiscal_year          Int
+  format_code          String    @db.VarChar(10)
+  template_id          Int
+  version              Int       @default(1)
+  created_by_user_id   Int?
+  updated_by_user_id   Int?
+  created_at           DateTime  @default(now()) @db.Timestamp(6)
+  updated_at           DateTime  @default(now()) @db.Timestamp(6)
+
+  organization      organizations              @relation(fields: [organization_id], references: [id], onDelete: Restrict)
+  accounting_entity accounting_entities        @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict)
+  template          exogenous_format_templates @relation(fields: [template_id], references: [id], onDelete: Restrict)
+  rules             exogenous_config_rules[]
+  audit             exogenous_config_audit[]
+
+  @@unique([accounting_entity_id, fiscal_year, format_code], map: "exogenous_configs_entity_year_format_key")
+  @@index([organization_id, fiscal_year])
+}
+
+// Regla de la copia: concepto + columna ← cuenta (exacta o prefijo, con
+// exclusiones) y tipo de movimiento, o una fuente alternativa (RF1.1, RF1.2).
+model exogenous_config_rules {
+  id              Int                           @id @default(autoincrement())
+  config_id       Int
+  concept_code    String                        @db.VarChar(10)
+  column_code     String                        @db.VarChar(40)
+  source          exogenous_data_source_enum    @default(ACCOUNTING)
+  account_pattern String?                       @db.VarChar(20)
+  match_type      exogenous_account_match_enum  @default(PREFIX)
+  exclude         Boolean                       @default(false)
+  movement        exogenous_movement_type_enum?
+  // Campo de la fuente alternativa (p. ej. nómina) cuando source ≠ ACCOUNTING.
+  source_field    String?                       @db.VarChar(60)
+  sort_order      Int                           @default(0)
+  created_at      DateTime                      @default(now()) @db.Timestamp(6)
+
+  config exogenous_configs @relation(fields: [config_id], references: [id], onDelete: Restrict)
+
+  @@index([config_id, concept_code])
+}
+
+// Historial inmutable de la copia: quién, cuándo y qué cambió (RF4.1 · DT-49).
+model exogenous_config_audit {
+  id                   Int                          @id @default(autoincrement())
+  config_id            Int
+  organization_id      Int
+  accounting_entity_id Int
+  config_version       Int
+  action               exogenous_config_action_enum
+  concept_code         String?                      @db.VarChar(10)
+  before               Json?
+  after                Json?
+  user_id              Int?
+  created_at           DateTime                     @default(now()) @db.Timestamp(6)
+
+  config exogenous_configs @relation(fields: [config_id], references: [id], onDelete: Restrict)
+
+  @@index([config_id, created_at])
+  @@index([organization_id, accounting_entity_id])
 }
 
 // ── ICA por Municipio ─────────────────────────────────────
