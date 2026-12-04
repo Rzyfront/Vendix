@@ -294,6 +294,11 @@ export const accountingReducer = createReducer(
     status_filter,
     page: 1,
   })),
+  on(AccountingActions.setSourceStatusFilter, (state, { source_status_filter }) => ({
+    ...state,
+    source_status_filter,
+    page: 1,
+  })),
   on(AccountingActions.setPeriodFilter, (state, { period_filter }) => ({
     ...state,
     period_filter,
@@ -310,6 +315,7 @@ export const accountingReducer = createReducer(
     search: '',
     page: 1,
     status_filter: '',
+    source_status_filter: '',
     period_filter: null,
     date_from: '',
     date_to: '',

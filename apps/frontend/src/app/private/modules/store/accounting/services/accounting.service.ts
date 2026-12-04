@@ -7,6 +7,8 @@ import {
   CreateAccountDto,
   UpdateAccountDto,
   JournalEntry,
+  EntriesBySource,
+  SourceDocumentOption,
   CreateJournalEntryDto,
   UpdateJournalEntryDto,
   QueryJournalEntryDto,
@@ -126,6 +128,37 @@ export class AccountingService {
   deleteJournalEntry(id: number): Observable<ApiResponse<null>> {
     return this.http.delete<ApiResponse<null>>(
       this.getApiUrl(`journal-entries/${id}`),
+    );
+  }
+
+  /** FT1 · RT1.3: asientos de un documento (panel «Asientos contables»). */
+  getEntriesBySource(document_type: string, document_id: number): Observable<ApiResponse<EntriesBySource>> {
+    return this.http.get<ApiResponse<EntriesBySource>>(
+      this.getApiUrl('journal-entries/by-source'),
+      { params: { document_type, document_id: String(document_id) } },
+    );
+  }
+
+  /** FT1 · RT1.5: documentos existentes para el origen del asiento manual. */
+  searchSourceDocuments(query: { document_type: string; search?: string }): Observable<ApiResponse<SourceDocumentOption[]>> {
+    const params: Record<string, string> = { document_type: query.document_type };
+    if (query.search) params['search'] = query.search;
+    return this.http.get<ApiResponse<SourceDocumentOption[]>>(
+      this.getApiUrl('journal-entries/source-documents'),
+      { params },
+    );
+  }
+
+  getSourceDocumentTypes(): Observable<ApiResponse<Array<{ value: string; label: string }>>> {
+    return this.http.get<ApiResponse<Array<{ value: string; label: string }>>>(
+      this.getApiUrl('journal-entries/source-document-types'),
+    );
+  }
+
+  /** FT1 · RT1.4: conteo de asientos «Sin documento origen». */
+  getEntrySourceSummary(): Observable<ApiResponse<{ total: number; without_source: number; manual: number }>> {
+    return this.http.get<ApiResponse<{ total: number; without_source: number; manual: number }>>(
+      this.getApiUrl('journal-entries/source-summary'),
     );
   }
 

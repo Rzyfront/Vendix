@@ -1,13 +1,15 @@
-import { Component, input, output, inject, signal } from '@angular/core';
+import { Component, DestroyRef, input, output, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DecimalPipe } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, FormArray, Validators } from '@angular/forms';
 import { Store } from '@ngrx/store';
-import { Observable } from 'rxjs';
+import { Observable, Subject, debounceTime, switchMap, of, catchError, map } from 'rxjs';
+import { AccountingService } from '../../../services/accounting.service';
 
 import {
   FiscalPeriod,
   CreateJournalEntryDto,
+  SourceDocumentOption,
 } from '../../../interfaces/accounting.interface';
 import { createEntry } from '../../../state/actions/accounting.actions';
 import { selectOpenFiscalPeriods } from '../../../state/selectors/accounting.selectors';
@@ -74,6 +76,37 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
               [control]="form.get('entry_date')"
               [required]="true"
             ></app-input>
+          </div>
+
+          <!-- FT1 · RT1.5 (DT-46): origen solo de la lista de documentos existentes -->
+          <div class="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4" data-testid="source-document-picker">
+            <app-selector
+              label="Documento origen"
+              [options]="source_type_options()"
+              [value]="source_document_type()"
+              placeholder="Manual (sin documento)"
+              (valueChange)="onSourceTypeChange($event)"
+            ></app-selector>
+            @if (source_document_type()) {
+              <div class="md:col-span-2">
+                <app-selector
+                  label="Buscar documento"
+                  [searchable]="true"
+                  [remoteSearch]="true"
+                  searchPlaceholder="Número, tercero o fecha…"
+                  placeholder="Elige un documento de la lista"
+                  [options]="source_document_options()"
+                  [value]="source_document_id()"
+                  (searchChange)="onSourceSearch($event)"
+                  (valueChange)="onSourceDocumentChange($event)"
+                ></app-selector>
+                @if (!source_document_id()) {
+                  <p class="mt-1 text-xs text-text-secondary">
+                    Solo puedes elegir un documento existente; si no eliges ninguno, el asiento queda como «Manual».
+                  </p>
+                }
+              </div>
+            }
           </div>
 
           <div class="mt-4">
@@ -229,6 +262,15 @@ export class JournalEntryCreateComponent {
 
   private fb = inject(FormBuilder);
   private store = inject(Store);
+  private accountingService = inject(AccountingService);
+  private destroyRef = inject(DestroyRef);
+
+  // FT1 · RT1.5: origen elegido de la lista (nunca texto libre).
+  readonly source_type_options = signal<{ value: string; label: string }[]>([]);
+  readonly source_document_type = signal<string | null>(null);
+  readonly source_document_id = signal<number | null>(null);
+  readonly source_document_options = signal<{ value: number; label: string; description?: string }[]>([]);
+  private readonly source_search$ = new Subject<string>();
 
   // No `leaf_accounts$` here any more: the account cell of every line is an
   // `app-account-select`, which searches the chart of accounts server-side and
@@ -294,6 +336,59 @@ export class JournalEntryCreateComponent {
 
     const today = toLocalDateString();
     this.form.patchValue({ entry_date: today });
+
+    this.accountingService
+      .getSourceDocumentTypes()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => this.source_type_options.set(response.data ?? []),
+        error: () => this.source_type_options.set([]),
+      });
+
+    this.source_search$
+      .pipe(
+        debounceTime(250),
+        switchMap((search) => {
+          const document_type = this.source_document_type();
+          if (!document_type) return of([] as SourceDocumentOption[]);
+          return this.accountingService
+            .searchSourceDocuments({ document_type, search })
+            .pipe(
+              map((response) => response.data ?? []),
+              catchError(() => of([] as SourceDocumentOption[])),
+            );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((documents) => {
+        this.source_document_options.set(
+          documents.map((d) => ({
+            value: d.document_id,
+            label: d.display,
+            description: [d.third_party_name, d.document_date ? d.document_date.slice(0, 10) : null]
+              .filter(Boolean)
+              .join(' · ') || undefined,
+          })),
+        );
+      });
+  }
+
+  onSourceTypeChange(value: string | number | null): void {
+    this.source_document_type.set(value ? String(value) : null);
+    this.source_document_id.set(null);
+    this.source_document_options.set([]);
+    if (value) this.source_search$.next('');
+  }
+
+  onSourceSearch(term: string): void {
+    this.source_search$.next(term);
+  }
+
+  onSourceDocumentChange(value: string | number | null): void {
+    // Solo valores de la lista: el selector no admite texto libre.
+    const id = Number(value);
+    const known = this.source_document_options().some((o) => o.value === id);
+    this.source_document_id.set(known ? id : null);
   }
 
   createLineGroup() {
@@ -342,6 +437,12 @@ export class JournalEntryCreateComponent {
       fiscal_period_id: values.fiscal_period_id!,
       entry_date: values.entry_date!,
       description: values.description || undefined,
+      ...(this.source_document_type() && this.source_document_id()
+        ? {
+            source_document_type: this.source_document_type()!,
+            source_document_id: this.source_document_id()!,
+          }
+        : {}),
       lines: values.lines.map((line: any) => ({
         account_id: line.account_id,
         description: line.description || undefined,
@@ -364,6 +465,9 @@ export class JournalEntryCreateComponent {
       entry_date: toLocalDateString(),
       description: '',
     });
+    this.source_document_type.set(null);
+    this.source_document_id.set(null);
+    this.source_document_options.set([]);
     while (this.lines.length > 0) {
       this.lines.removeAt(0);
     }

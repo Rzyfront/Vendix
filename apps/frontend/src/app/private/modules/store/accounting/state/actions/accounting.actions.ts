@@ -262,6 +262,11 @@ export const setStatusFilter = createAction(
   '[Accounting] Set Status Filter',
   props<{ status_filter: string }>(),
 );
+/** FT1 · RT1.4: «Sin documento origen» / «Manual». */
+export const setSourceStatusFilter = createAction(
+  '[Accounting] Set Source Status Filter',
+  props<{ source_status_filter: '' | 'without_source' | 'manual' }>(),
+);
 export const setPeriodFilter = createAction(
   '[Accounting] Set Period Filter',
   props<{ period_filter: number | null }>(),

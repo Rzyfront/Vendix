@@ -31,6 +31,7 @@ import {
   getSettlementStatusBadgeVariant,
   getSettlementStatusLabel,
 } from '../settlement-labels';
+import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 interface BreakdownRow {
   concept: string;
@@ -41,6 +42,7 @@ interface BreakdownRow {
   selector: 'app-settlement-detail',
   standalone: true,
   imports: [
+    AccountingEntriesPanelComponent,
     ModalComponent,
     ButtonComponent,
     IconComponent,
@@ -226,6 +228,10 @@ interface BreakdownRow {
       }
 
       <!-- FOOTER -->
+      <!-- FT1 · RT1.3: asientos contables del documento -->
+      <div class="px-4 pb-4">
+        <vendix-accounting-entries-panel documentType="payroll_settlement" [documentId]="settlement()?.id" />
+      </div>
       <div slot="footer">
         <div class="flex items-center justify-between gap-3 w-full">
           <!-- Left: close -->

@@ -214,6 +214,12 @@ interface PageMeta {
               <p class="text-sm text-text-secondary">
                 {{ entry.description || 'Sin descripción' }}
               </p>
+              <p class="text-sm text-text-secondary" data-testid="entry-source">
+                Documento origen: {{ entry.source?.display || 'Sin documento origen' }}
+                @if (entry.source?.reversal_of_entry_number) {
+                  · Reversión de {{ entry.source?.reversal_of_entry_number }}
+                }
+              </p>
             </div>
             <div class="grid grid-cols-2 gap-4 text-sm md:text-right">
               <div>
@@ -232,6 +238,8 @@ interface PageMeta {
                 <thead>
                   <tr class="text-left text-text-secondary">
                     <th class="py-1 pr-2 font-medium">Cuenta</th>
+                    <th class="py-1 pr-2 font-medium">Tercero</th>
+                    <th class="py-1 pr-2 font-medium">Tienda</th>
                     <th class="py-1 pr-2 font-medium">Descripción</th>
                     <th class="py-1 pr-2 text-right font-medium">Débito</th>
                     <th class="py-1 text-right font-medium">Crédito</th>
@@ -241,6 +249,8 @@ interface PageMeta {
                   @for (line of entry.accounting_entry_lines; track line.id) {
                     <tr class="border-t border-border">
                       <td class="py-1 pr-2">{{ lineAccount(line) }}</td>
+                      <td class="py-1 pr-2">{{ line.third_party_display || '—' }}</td>
+                      <td class="py-1 pr-2">{{ line.store_name || entry.store?.name || 'Organización' }}</td>
                       <td class="py-1 pr-2">{{ line.description || '—' }}</td>
                       <td class="py-1 pr-2 text-right">{{ formatMoney(line.debit_amount) }}</td>
                       <td class="py-1 text-right">{{ formatMoney(line.credit_amount) }}</td>
@@ -305,6 +315,16 @@ export class OrgJournalEntriesComponent {
       ],
     },
     {
+      key: 'source_status',
+      label: 'Origen',
+      type: 'select',
+      options: [
+        { value: '', label: 'Todos los orígenes' },
+        { value: 'without_source', label: 'Sin documento origen' },
+        { value: 'manual', label: 'Manual' },
+      ],
+    },
+    {
       key: 'entry_type',
       label: 'Tipo',
       type: 'select',
@@ -341,6 +361,18 @@ export class OrgJournalEntriesComponent {
       label: 'Establecimiento',
       priority: 3,
       transform: (_value, row) => entryEstablishmentLabel(row),
+    },
+    {
+      key: 'entry_type_label',
+      label: 'Tipo',
+      priority: 3,
+      defaultValue: '—',
+    },
+    {
+      key: 'source',
+      label: 'Origen',
+      priority: 2,
+      transform: (value) => value?.display || 'Sin documento origen',
     },
     { key: 'description', label: 'Descripción', priority: 2, defaultValue: '—' },
     {
@@ -418,11 +450,13 @@ export class OrgJournalEntriesComponent {
           const search = params.get('search') || '';
           const status = params.get('status') || '';
           const entryType = params.get('entry_type') || '';
+          const sourceStatus = params.get('source_status') || '';
 
           this.searchTerm.set(search);
           this.filterValues.set({
             ...(status ? { status } : {}),
             ...(entryType ? { entry_type: entryType } : {}),
+            ...(sourceStatus ? { source_status: sourceStatus } : {}),
           });
 
           return this.service
@@ -433,6 +467,7 @@ export class OrgJournalEntriesComponent {
               ...(search ? { search } : {}),
               ...(status ? { status } : {}),
               ...(entryType ? { entry_type: entryType } : {}),
+              ...(sourceStatus ? { source_status: sourceStatus } : {}),
             })
             .pipe(
               // El error se atiende aquí dentro para que la suscripción siga viva y
@@ -474,6 +509,7 @@ export class OrgJournalEntriesComponent {
     this.updateQuery({
       status: (values['status'] as string) || null,
       entry_type: (values['entry_type'] as string) || null,
+      source_status: (values['source_status'] as string) || null,
       page: 1,
     });
   }
@@ -481,7 +517,7 @@ export class OrgJournalEntriesComponent {
   clearFilters(): void {
     this.searchTerm.set('');
     this.filterValues.set({});
-    this.updateQuery({ search: null, status: null, entry_type: null, page: 1 });
+    this.updateQuery({ search: null, status: null, entry_type: null, source_status: null, page: 1 });
   }
 
   changePage(page: number): void {
@@ -496,7 +532,8 @@ export class OrgJournalEntriesComponent {
     return !!(
       this.searchTerm() ||
       this.filterValues()['status'] ||
-      this.filterValues()['entry_type']
+      this.filterValues()['entry_type'] ||
+      this.filterValues()['source_status']
     );
   }
 

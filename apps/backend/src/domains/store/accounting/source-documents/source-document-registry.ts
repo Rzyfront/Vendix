@@ -117,7 +117,7 @@ export const SOURCE_DOCUMENT_TYPES: Record<
     route: (order_id) => ({ path: `/admin/orders/${order_id}` }),
   },
   return_order: {
-    label: 'Devolución',
+    label: 'Orden de devolución',
     selectable: true,
     route: (order_id) => ({ path: `/admin/orders/${order_id}` }),
   },
