@@ -28,6 +28,7 @@ import {
   isExogenousFormatBlocked,
 } from '../../../../store/exogenous/interfaces/exogenous.interface';
 import { OrgExogenousService } from './services/org-exogenous.service';
+import { ExogenousPreviewComponent } from '../../../../store/exogenous/preview/exogenous-preview.component';
 
 interface ExogenousFormat {
   readonly code: string;
@@ -50,6 +51,7 @@ interface ExogenousFormat {
     CardComponent,
     ResponsiveDataViewComponent,
     StatsComponent,
+    ExogenousPreviewComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -160,6 +162,9 @@ interface ExogenousFormat {
         </p>
       </app-card>
 
+      <!-- FF2 (RF3.1): vista previa del motor nuevo desde el libro -->
+      <app-exogenous-preview scope="organization" [storeId]="storeId()" />
+
       <app-card [responsive]="true" [padding]="false" class="mt-3 block">
         <div
           class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
@@ -203,7 +208,7 @@ export class OrgExogenousComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
-  private readonly storeId = toSignal(
+  protected readonly storeId = toSignal(
     this.route.queryParamMap.pipe(map((params) => params.get('store_id'))),
     { initialValue: this.route.snapshot.queryParamMap.get('store_id') },
   );

@@ -27,6 +27,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency/currenc
 import { extractApiError } from '../../../../shared/utils/http-error.util';
 import { downloadBlob } from '../../../../shared/utils/download-blob.util';
 import { ExogenousValidationPanelComponent } from './components/exogenous-validation-panel.component';
+import { ExogenousPreviewComponent } from './preview/exogenous-preview.component';
 
 @Component({
   selector: 'app-exogenous',
@@ -37,6 +38,7 @@ import { ExogenousValidationPanelComponent } from './components/exogenous-valida
     StatsComponent,
     ResponsiveDataViewComponent,
     ExogenousValidationPanelComponent,
+    ExogenousPreviewComponent,
   ],
   template: `
     <div class="w-full">
@@ -106,6 +108,9 @@ import { ExogenousValidationPanelComponent } from './components/exogenous-valida
 
       <!-- Validation Panel -->
       <app-exogenous-validation-panel [validation]="validation()"></app-exogenous-validation-panel>
+
+      <!-- FF2 (RF3.1): vista previa del motor nuevo desde el libro -->
+      <app-exogenous-preview scope="store" />
 
       <!-- Reports List -->
       <div class="bg-[var(--color-surface)] rounded-lg shadow mt-4">
