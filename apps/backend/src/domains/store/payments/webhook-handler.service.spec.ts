@@ -578,6 +578,25 @@ describe('WebhookHandlerService', () => {
       expect(warnLog).not.toHaveBeenCalledWith(expect.stringContaining('invoice auto-send failed'));
     });
 
+    // F5-R8 (Q6 = A) · fix P2-5: con el área activa y pendientes no sale
+    // nada a la DIAN; el borrador queda para envío manual y el log es `error`.
+    it('emisión retenida por pendientes ⇒ no valida ni envía, log de error con el código', async () => {
+      const { flow, invoicing } = setup();
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: 'pendientes',
+        code: 'INVOICING_PENDING_001',
+        alert: true,
+      });
+      const errorLog = jest.spyOn((service as any).logger, 'error');
+
+      await expect((service as any).confirmOrderPaid(1)).resolves.toBeUndefined();
+
+      expect(flow.validate).not.toHaveBeenCalled();
+      expect(flow.send).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[INVOICING_PENDING_001]'));
+    });
+
     it('no elegible por plan ⇒ sin marca ni intento de envío (igual que antes)', async () => {
       const { flow, invoicing } = setup();
       invoicing.getElectronicEmissionEligibility.mockResolvedValue({

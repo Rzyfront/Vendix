@@ -1013,6 +1013,31 @@ describe('CheckoutService - promotions and coupons', () => {
         expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[INVOICING_ENABLEMENT_001]'));
       });
 
+      // F5-R8 (Q6 = A) · fix P2-5: emisión retenida por pendientes.
+      it('emisión retenida por pendientes (INVOICING_PENDING_001) ⇒ orden creada y marcada «Factura sin emitir»', async () => {
+        const { errorLog } = arrange(vendixError('INVOICING_PENDING_001'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(result.invoice_id).toBeNull();
+        expect(storePrisma.orders.update).toHaveBeenCalledTimes(1);
+        expect(storePrisma.orders.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+        });
+        expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[INVOICING_PENDING_001]'));
+      });
+
+      it('área sin activar (INVOICING_AREA_001) ⇒ orden creada, sin marca', async () => {
+        arrange(vendixError('INVOICING_AREA_001'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+      });
+
       it('error genérico ⇒ igual que hoy: warn, sin marca, orden creada', async () => {
         const { warnLog, errorLog } = arrange(new Error('boom'));
 
