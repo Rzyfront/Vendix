@@ -158,6 +158,16 @@ END $$;
 -- Formatos de la primera entrega (A2 · DT-27). Cada plantilla cita la
 -- resolución DIAN y la versión del formato; los conceptos declaran su fuente
 -- por defecto (contabilidad) y la alternativa admitida (nómina) (R4 · DT-51).
+-- 1001: cada cuenta de gasto cae en un solo concepto (las copias de cada
+-- empresa heredan estas reglas, así que un doble conteo aquí se multiplica).
+--   5001 toma el personal (5105 y 5205) sin los aportes 68/69/70 y 72/75/78,
+--        que van a 5011 y 5010. 68/69/70 son salud, pensión y riesgos
+--        laborales tanto en el catálogo de Vendix como en el Decreto 2650
+--        (allí en otro orden), por eso 5011 toma las tres.
+--   5002/5004/5005 toman honorarios, servicios y arrendamientos de 51 y 52.
+--   5016 toma el resto de 51 y 52, sin depreciaciones (5160/5260),
+--        amortizaciones (5165/5265) ni provisiones (5199/5299), que no son
+--        pagos o abonos a un tercero, y sin 529505 (concepto 5003).
 INSERT INTO "exogenous_format_templates"
   ("fiscal_year", "format_code", "version", "format_version", "name", "dian_resolution", "columns", "minor_amount_threshold", "generic_nit", "is_system")
 VALUES (2026, '1001', 1, '10', 'Pagos o abonos en cuenta y retenciones practicadas', 'Resolución DIAN 000162 del 31 de octubre de 2023', '[{"code": "pago_deducible", "name": "Pago o abono en cuenta deducible"}, {"code": "pago_no_deducible", "name": "Pago o abono en cuenta no deducible"}, {"code": "iva_deducible", "name": "IVA mayor valor del costo o gasto deducible"}, {"code": "iva_no_deducible", "name": "IVA mayor valor del costo o gasto no deducible"}, {"code": "ret_renta", "name": "Retención en la fuente practicada en renta"}, {"code": "ret_renta_asumida", "name": "Retención en la fuente asumida en renta"}, {"code": "ret_iva", "name": "Retención en la fuente practicada IVA a responsables del IVA"}, {"code": "ret_iva_no_domiciliados", "name": "Retención en la fuente practicada IVA a no domiciliados"}]'::jsonb, 100000.00, '222222222', true)
@@ -165,14 +175,14 @@ ON CONFLICT ("fiscal_year", "format_code", "version") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5001', 'Salarios, prestaciones sociales y demás pagos laborales', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "pago_deducible", "account_pattern": "5105", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 0
+SELECT t."id", '5001', 'Salarios, prestaciones sociales y demás pagos laborales', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "pago_deducible", "account_pattern": "5105", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5205", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510568", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510569", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510570", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510572", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510575", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510578", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520568", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520569", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520570", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520572", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520575", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520578", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 0
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5002', 'Honorarios', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5110", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236515", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 1
+SELECT t."id", '5002', 'Honorarios', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5110", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5210", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236515", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 1
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
@@ -186,14 +196,14 @@ ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5004', 'Servicios', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236525", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 3
+SELECT t."id", '5004', 'Servicios', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5235", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236525", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 3
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5005', 'Arrendamientos', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5120", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236530", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 4
+SELECT t."id", '5005', 'Arrendamientos', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5120", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5220", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236530", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 4
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
@@ -221,21 +231,21 @@ ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5010', 'Aportes parafiscales al SENA, cajas de compensación e ICBF', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "pago_deducible", "account_pattern": "510572", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510575", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510578", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 8
+SELECT t."id", '5010', 'Aportes parafiscales al SENA, cajas de compensación e ICBF', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "pago_deducible", "account_pattern": "510572", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510575", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510578", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520572", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520575", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520578", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 8
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5011', 'Aportes a seguridad social (salud y pensiones)', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "pago_deducible", "account_pattern": "510569", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510570", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 9
+SELECT t."id", '5011', 'Aportes a seguridad social (salud, pensiones y riesgos laborales)', 'ACCOUNTING', 'PAYROLL'::"exogenous_data_source_enum", '[{"column_code": "pago_deducible", "account_pattern": "510568", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510569", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "510570", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520568", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520569", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "520570", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 9
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5016', 'Demás costos y deducciones', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "51", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5105", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5110", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5120", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 10
+SELECT t."id", '5016', 'Demás costos y deducciones', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "51", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "52", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5105", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5110", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5120", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5160", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5165", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5199", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5205", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5210", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5220", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5235", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5260", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5265", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5299", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "529505", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 10
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;

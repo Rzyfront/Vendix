@@ -11649,8 +11649,10 @@ model exogenous_reports {
   accounting_entity      accounting_entities?     @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict)
   exogenous_report_lines exogenous_report_lines[]
 
-  // Llave vieja: se retira en una migración aparte tras comprobar producción.
-  @@unique([organization_id, fiscal_year, format_code])
+  // Llave vieja acotada a lo generado con el motor anterior (M9): índice único
+  // parcial exogenous_reports_legacy_org_year_format_key sobre
+  // (organization_id, fiscal_year, format_code) WHERE generation_number IS NULL.
+  // Prisma no expresa índices parciales; vive solo en la migración.
   @@unique([accounting_entity_id, fiscal_year, format_code, generation_number], map: "exogenous_reports_entity_year_format_generation_key")
   @@index([config_id])
   @@index([organization_id, fiscal_year])
