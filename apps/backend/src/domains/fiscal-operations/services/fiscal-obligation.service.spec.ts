@@ -1024,8 +1024,8 @@ describe('FiscalObligationService', () => {
       expect(vat).toMatchObject({ periodicity: 'annual', due_date: new Date('2027-02-09T00:00:00.000Z') });
     });
 
-    it('ordinary yearly: income tax return in May; large taxpayer (O-13) in April', async () => {
-      const ordinary = build({ tax_responsibilities: ['O-49'] });
+    it('ordinary yearly: income tax return in May for a legal entity; large taxpayer (O-13) in April', async () => {
+      const ordinary = build({ tax_responsibilities: ['O-49'], person_type: 'JURIDICA' });
       const result = await run(ordinary.service, { period_year: 2026 });
       const income = result.obligations.find((o) => o.type === 'income_tax_return');
       expect(income.due_date).toEqual(new Date('2027-05-12T00:00:00.000Z'));
@@ -1035,6 +1035,68 @@ describe('FiscalObligationService', () => {
       const largeResult = await run(large.service, { period_year: 2026 });
       const largeIncome = largeResult.obligations.find((o) => o.type === 'income_tax_return');
       expect(largeIncome.due_date).toEqual(new Date('2027-04-09T00:00:00.000Z'));
+    });
+
+    it('ordinary natural person yearly: no income tax return with a legal-entity date, and says why (RQ4.8)', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-49'], person_type: 'NATURAL' });
+      const result = await run(service, { period_year: 2026 });
+
+      expect(result.can_proceed).toBe(true);
+      expect(types()).not.toContain('income_tax_return');
+      expect(types()).toContain('income_tax_precierre');
+      expect(result.items).toContainEqual({
+        key: 'income_tax',
+        label: 'Renta',
+        status: 'warning',
+        detail:
+          'Aún no tenemos el vencimiento de renta para personas naturales: no generamos la declaración de renta. Consúltalo en el calendario de la DIAN.',
+      });
+    });
+
+    it('ordinary without person type yearly: no income tax return and asks for it in Identidad fiscal', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-49'] });
+      const result = await run(service, { period_year: 2026 });
+
+      expect(types()).not.toContain('income_tax_return');
+      expect(result.items).toContainEqual(
+        expect.objectContaining({
+          key: 'income_tax',
+          status: 'warning',
+          detail:
+            'No sabemos si eres persona natural o jurídica: no generamos la declaración de renta. Indícalo en Identidad fiscal.',
+          action: expect.objectContaining({ label: 'Configurar en Identidad fiscal' }),
+        }),
+      );
+    });
+
+    it('explicit types (calendar job, AI, superadmin) obey the regime: SIMPLE gets no bimonthly VAT, ICA nor reteIVA (DT-59)', async () => {
+      const { service, types } = build({
+        tax_responsibilities: ['O-47', 'O-48'],
+        vat_periodicity: 'bimonthly',
+      });
+      const obligations = await RequestContextService.run(requestContext, () =>
+        service.generateForContext(context, {
+          period_year: 2026,
+          period_month: 4,
+          periodicity: 'bimonthly',
+          types: ['vat_return', 'ica_return', 'reteiva_return', 'reteica_return', 'simple_advance_payment'] as any,
+        }),
+      );
+
+      expect(types()).toEqual(['simple_advance_payment']);
+      expect(obligations.map((o: any) => o.type)).toEqual(['simple_advance_payment']);
+    });
+
+    it('explicit types: an ordinary taxpayer gets no SIMPLE obligations, a natural person no income tax', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-48'], person_type: 'NATURAL' });
+      await RequestContextService.run(requestContext, () =>
+        service.generateForContext(context, {
+          period_year: 2026,
+          types: ['simple_annual_return', 'income_tax_return', 'exogenous_report'] as any,
+        }),
+      );
+
+      expect(types()).toEqual(['exogenous_report']);
     });
 
     it('a year without calendar blocks in Spanish before creating anything', async () => {

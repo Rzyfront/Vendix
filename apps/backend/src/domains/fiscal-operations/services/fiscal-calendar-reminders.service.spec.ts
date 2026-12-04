@@ -144,6 +144,15 @@ function setup(options: { fiscalData?: Row; nit?: string | null; retention?: str
   };
 
   const obligationsService = {
+    // Same classification inputs as `FiscalObligationService.taxpayerProfile`.
+    taxpayerProfile: jest.fn(async () => {
+      const codes: string[] = fiscalData.tax_responsibilities ?? [];
+      return {
+        income_regime: codes.includes('O-47') ? 'SIMPLE' : 'ORDINARY',
+        person_type: fiscalData.person_type ?? null,
+        large_taxpayer: codes.includes('O-13'),
+      };
+    }),
     previewDeadline: jest.fn(async (_ctx: unknown, type: string, dto: Row) => deadline(type, dto)),
     detectDefaultTypes: jest.fn(async () => options.retention ?? []),
     generateForContext: jest.fn(async (_ctx: unknown, dto: Row) => {
@@ -298,6 +307,39 @@ describe('FiscalCalendarRemindersService — generación al guardar (F1/F2/F5)',
     expect(t.obligationsService.generateForContext).not.toHaveBeenCalled();
   });
 
+  it('el SIMPLE responsable de IVA con periodicidad bimestral no recibe IVA bimestral (DT-59)', async () => {
+    const t = setup({
+      fiscalData: { tax_responsibilities: ['O-47', 'O-48'], vat_periodicity: 'bimonthly' },
+      retention: ['withholding_return'],
+    });
+    const result = await t.service.onFiscalDataSaved(t.context, {
+      previous_periodicity: null,
+      saver_user_id: 10,
+      now: NOW,
+    });
+    expect(t.obligations.filter((o) => o.type === 'vat_return')).toHaveLength(0);
+    expect(
+      t.obligationsService.generateForContext.mock.calls.some(
+        ([, dto]: [unknown, Row]) => dto.types.includes('vat_return'),
+      ),
+    ).toBe(false);
+    // Lo que sí le aplica (retención en la fuente laboral) sigue llegando.
+    expect(t.obligations.map((o) => o.type)).toEqual(['withholding_return', 'withholding_return']);
+    expect(result.status).toBe('generated');
+
+    const daily = await t.service.syncContext(t.context, { now: NOW, mode: 'job' });
+    expect(daily.status).toBe('generated');
+    expect(t.obligations.filter((o) => o.type === 'vat_return')).toHaveLength(0);
+  });
+
+  it('la periodicidad «mensual» guardada no crea IVA mensual: pide elegir otra (RQ4.1)', async () => {
+    const t = setup({ fiscalData: { ...RESPONSIBLE, vat_periodicity: 'monthly' } });
+    const result = await t.service.syncContext(t.context, { now: NOW, mode: 'job' });
+    expect(result.status).toBe('no_periodicity');
+    expect(t.obligations).toHaveLength(0);
+    expect(t.obligationsService.generateForContext).not.toHaveBeenCalled();
+  });
+
   it('un superadmin que guarda la identidad del tenant no recibe avisos (no pertenece a la organización)', async () => {
     const t = setup();
     await t.service.onFiscalDataSaved(t.context, { previous_periodicity: null, saver_user_id: 999, now: NOW });
@@ -400,7 +442,11 @@ describe('FiscalCalendarRemindersService — cambio de periodicidad (F3)', () =>
     });
 
     const bimonthly = t.obligations.filter((o) => o.periodicity === 'bimonthly');
-    expect(bimonthly.map((o) => o.status)).toEqual(['pending', 'pending', 'blocked']);
+    // FQ4 (RQ4.1): ene-feb 2027 tiene fecha estimada: vuelve pendiente, no bloqueada.
+    expect(bimonthly.map((o) => o.status)).toEqual(['pending', 'pending', 'pending']);
+    expect(bimonthly.every((o) => o.blocking_reason === null)).toBe(true);
+    expect(bimonthly[2].due_date).not.toBeNull();
+    expect(bimonthly[2].due_date_verified).toBe(false);
     expect(bimonthly.every((o) => o.notes === null)).toBe(true);
     expect(t.reminders.filter((r) => r.fiscal_obligation_id === bimonthly[1].id)).toHaveLength(4);
   });

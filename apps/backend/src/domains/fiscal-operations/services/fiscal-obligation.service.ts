@@ -45,6 +45,11 @@ import {
 } from '@common/helpers/vat-responsibility.helper';
 import { tryResolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
 import { normalizeFiscalResponsibilityCode } from '@common/constants/fiscal-responsibilities';
+import {
+  FiscalPersonType,
+  normalizePersonType,
+  obligationAppliesToProfile,
+} from './fiscal-obligation-applicability.util';
 
 /** Meses en los que vence cada periodicidad de IVA (art. 600 ET). */
 const VAT_BIMONTHLY_MONTHS = [2, 4, 6, 8, 10, 12];
@@ -54,6 +59,7 @@ interface ContextFiscalData {
   tax_responsibilities?: unknown;
   vat_periodicity?: unknown;
   tax_regime?: unknown;
+  person_type?: unknown;
 }
 
 const CALENDAR_BLOCK_PREFIX = '[CALENDAR_UNVERIFIED]';
@@ -89,6 +95,8 @@ export interface TaxpayerProfile {
   inc_responsible: boolean;
   income_regime: IncomeRegime;
   large_taxpayer: boolean;
+  /** `fiscal_data.person_type`, or null when not declared. */
+  person_type: FiscalPersonType | null;
   /** Declared VAT periodicity, or null when missing or invalid (monthly). */
   vat_periodicity: 'bimonthly' | 'four_monthly' | null;
   /** Raw stored value, to explain an invalid one. */
@@ -446,6 +454,9 @@ export class FiscalObligationService {
         basePeriod,
         profile,
       );
+      // FQ4 (RQ4.6 · DT-59): explicit `types` (calendar job, AI, superadmin)
+      // obey the same regime rule as the default ones.
+      if (!obligationAppliesToProfile(type, periodicity, profile)) continue;
       const calendar = this.resolveDeadlineForProfile(
         profile,
         type,
@@ -745,6 +756,26 @@ export class FiscalObligationService {
       });
     }
 
+    if (
+      !period.period_month &&
+      profile.income_regime === 'ORDINARY' &&
+      !profile.large_taxpayer &&
+      profile.person_type !== 'JURIDICA'
+    ) {
+      items.push({
+        key: 'income_tax',
+        label: 'Renta',
+        status: 'warning',
+        detail:
+          profile.person_type === 'NATURAL'
+            ? 'Aún no tenemos el vencimiento de renta para personas naturales: no generamos la declaración de renta. Consúltalo en el calendario de la DIAN.'
+            : 'No sabemos si eres persona natural o jurídica: no generamos la declaración de renta. Indícalo en Identidad fiscal.',
+        ...(profile.person_type === 'NATURAL'
+          ? {}
+          : { action: identityAction }),
+      });
+    }
+
     if (profile.income_regime === 'SIMPLE') {
       items.push({
         key: 'simple_regime',
@@ -992,14 +1023,19 @@ export class FiscalObligationService {
         addType('simple_annual_return');
       } else {
         types.add('income_tax_precierre');
-        if (profile.income_regime === 'ORDINARY') {
-          // FQ4 (RQ4.8): renta de personas jurídicas / grandes contribuyentes.
-          addType('income_tax_return');
-        }
+        // FQ4 (RQ4.8): renta de personas jurídicas / grandes contribuyentes;
+        // `obligationAppliesToProfile` descarta a las personas naturales.
+        addType('income_tax_return');
       }
     }
 
-    return Array.from(types);
+    return Array.from(types).filter((type) =>
+      obligationAppliesToProfile(
+        type,
+        this.naturalPeriodicity(type, profile),
+        profile,
+      ),
+    );
   }
 
   /**
@@ -1041,6 +1077,9 @@ export class FiscalObligationService {
         (rawRegime != null &&
           rawRegime.toUpperCase().replace(/\s+/g, '_') ===
             'GRAN_CONTRIBUYENTE'),
+      person_type: normalizePersonType(
+        fiscalData?.person_type ?? identity.person_type,
+      ),
       vat_periodicity,
       raw_vat_periodicity: rawPeriodicity,
       taxpayer_regime,
@@ -1159,6 +1198,7 @@ export class FiscalObligationService {
         jurisdiction_key: 'CO-DIAN',
         taxpayer_regime: profile.taxpayer_regime,
         large_taxpayer: profile.large_taxpayer,
+        person_type: profile.person_type,
       });
     } catch (error) {
       if (error instanceof BadRequestException && /NIT/.test(error.message)) {

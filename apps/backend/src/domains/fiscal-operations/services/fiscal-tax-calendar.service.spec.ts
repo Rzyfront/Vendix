@@ -199,8 +199,27 @@ describe('FiscalTaxCalendarService', () => {
     ).toBe('Aún no tenemos el calendario de 2028.');
   });
 
-  it('VAT dates do not depend on the regime: SIMPLE, large taxpayers and SIMPLIFICADO get the official date', () => {
-    for (const taxpayer_regime of ['Régimen Simple', 'GRAN_CONTRIBUYENTE', 'SIMPLIFICADO']) {
+  it('never gives a bimonthly or four-monthly VAT date to the SIMPLE (art. 915 ET · DT-59)', () => {
+    for (const periodicity of ['bimonthly', 'four_monthly'] as const) {
+      const result = service.resolve({
+        type: 'vat_return',
+        period_year: 2026,
+        period_month: 4,
+        periodicity,
+        nit: nitForDigit(1),
+        jurisdiction_key: 'CO-DIAN',
+        taxpayer_regime: 'Régimen Simple',
+      });
+      expect(result.due_date).toBeNull();
+      expect(result.due_date_verified).toBe(false);
+      expect(result.warning).toBe(
+        'En el Régimen Simple el IVA se declara una vez al año (art. 915 ET), no por bimestre ni por cuatrimestre.',
+      );
+    }
+  });
+
+  it('bimonthly VAT dates do not depend on the ordinary regime: large taxpayers and SIMPLIFICADO get the official date', () => {
+    for (const taxpayer_regime of ['GRAN_CONTRIBUYENTE', 'SIMPLIFICADO']) {
       const result = service.resolve({
         type: 'vat_return',
         period_year: 2026,
@@ -311,6 +330,19 @@ describe('FiscalTaxCalendarService', () => {
     });
     expect(advance.due_date).not.toBeNull();
     expect(advance.due_date_verified).toBe(false);
+
+    const natural = service.resolve({
+      ...base,
+      type: 'income_tax_return' as any,
+      person_type: 'NATURAL',
+    });
+    expect(natural.due_date).toBeNull();
+    expect(natural.warning).toBe(
+      'Aún no tenemos el vencimiento de renta para personas naturales; consúltalo en el calendario de la DIAN.',
+    );
+    expect(
+      iso(service.resolve({ ...base, type: 'income_tax_return' as any, person_type: 'JURIDICA' }).due_date),
+    ).toBe('2027-05-12');
 
     const special = service.resolve({
       ...base,

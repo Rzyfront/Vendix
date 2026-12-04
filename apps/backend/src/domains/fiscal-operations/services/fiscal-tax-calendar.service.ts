@@ -37,6 +37,11 @@ export interface ResolveFiscalTaxCalendarInput {
   taxpayer_regime?: string | null;
   /** RUT O-13 or tax_regime GRAN_CONTRIBUYENTE (income-tax deadline). */
   large_taxpayer?: boolean;
+  /**
+   * `fiscal_data.person_type`. Natural persons file income tax on their own
+   * August-October calendar, which is not loaded yet.
+   */
+  person_type?: 'NATURAL' | 'JURIDICA' | null;
   configured_deadline_override?: ConfiguredFiscalDeadlineOverride | null;
 }
 
@@ -167,6 +172,24 @@ export class FiscalTaxCalendarService {
     }
 
     const regime = classifyIncomeRegime(input.taxpayer_regime);
+    if (
+      input.type === 'vat_return' &&
+      regime === 'SIMPLE' &&
+      input.periodicity !== 'annual'
+    ) {
+      return this.unknown(
+        'En el Régimen Simple el IVA se declara una vez al año (art. 915 ET), no por bimestre ni por cuatrimestre.',
+      );
+    }
+    if (
+      input.type === 'income_tax_return' &&
+      input.person_type === 'NATURAL' &&
+      !input.large_taxpayer
+    ) {
+      return this.unknown(
+        'Aún no tenemos el vencimiento de renta para personas naturales; consúltalo en el calendario de la DIAN.',
+      );
+    }
     const calendarYear = this.calendarYearFor(
       input.type,
       input.period_year,
