@@ -39,7 +39,9 @@ describe('JournalEntryFlowService.void', () => {
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
       $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
     };
-    const service = new JournalEntryFlowService(prisma);
+    // F1 · T1.3: the flow reads fiscal_scope for the store filter.
+    const fiscalScope = { getFiscalScope: jest.fn().mockResolvedValue('STORE') };
+    const service = new JournalEntryFlowService(prisma, fiscalScope as never);
 
     await RequestContextService.run(
       { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
