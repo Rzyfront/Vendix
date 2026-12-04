@@ -8,6 +8,8 @@ import { AccessGateService } from '../../../../../core/services/access-gate.serv
 import { PlanPaywallService } from '../../../../../core/services/plan-paywall.service';
 import { FiscalActivationWizardService } from '../../../../../core/services/fiscal-activation-wizard.service';
 import type { FiscalStatusBlock } from '../../../../../core/models/fiscal-status.model';
+import { FiscalPendingService } from '../../../../../core/services/fiscal-pending.service';
+import type { EmissionPending } from '../../../../../core/models/fiscal-pending.model';
 
 function block(state: string): FiscalStatusBlock {
   const value = { state, wizard: { completed_steps: [] } };
@@ -23,6 +25,8 @@ describe('OrgFiscalSetupNoticeComponent (F4-R9)', () => {
   const scope = signal<'STORE' | 'ORGANIZATION'>('ORGANIZATION');
   const entity = signal<FiscalStatusBlock | null>(block('INACTIVE'));
   const lastStatus = signal<unknown>(null);
+  const emissionPending = signal<EmissionPending>({});
+  const ensureFresh = jasmine.createSpy('ensureFresh').and.resolveTo();
   let loadStatus: jasmine.Spy;
 
   function render(storeId: number | null): HTMLElement {
@@ -50,6 +54,7 @@ describe('OrgFiscalSetupNoticeComponent (F4-R9)', () => {
           provide: FiscalActivationWizardService,
           useValue: { lastStatus, loading: signal(false), loadStatus },
         },
+        { provide: FiscalPendingService, useValue: { emissionPending, ensureFresh } },
       ],
     });
     const fixture = TestBed.createComponent(OrgFiscalSetupNoticeComponent);
@@ -66,6 +71,8 @@ describe('OrgFiscalSetupNoticeComponent (F4-R9)', () => {
     scope.set('ORGANIZATION');
     entity.set(block('INACTIVE'));
     lastStatus.set(null);
+    emissionPending.set({});
+    ensureFresh.calls.reset();
   });
 
   it('ORGANIZATION: usa el estado de la entidad y no pide el de las tiendas', () => {
@@ -100,5 +107,29 @@ describe('OrgFiscalSetupNoticeComponent (F4-R9)', () => {
     expect(loadStatus).toHaveBeenCalledTimes(1);
     TestBed.resetTestingModule();
     expect(band(render(11))).toBeNull();
+  });
+
+  it('F5-R15: tienda elegida ya activa con pendientes: la misma banda los muestra, del checklist de la organización', () => {
+    scope.set('STORE');
+    lastStatus.set({
+      store_statuses: [{ store_id: 12, store_name: 'Sur', fiscal_status: block('ACTIVE') }],
+    });
+    emissionPending.set({
+      invoicing: [
+        {
+          key: 'certificate',
+          label: 'Certificado digital',
+          family: 'invoicing',
+          blocks_emission: true,
+          action_route: '/admin/invoicing/activation',
+        },
+      ],
+    });
+    const host = render(12);
+    expect(ensureFresh).toHaveBeenCalledWith('organization', 12);
+    expect(band(host)).toBeNull();
+    expect(host.querySelector('[data-testid="fiscal-setup-notice"]')?.textContent).toContain(
+      'Falta: Certificado digital.',
+    );
   });
 });

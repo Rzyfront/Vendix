@@ -329,18 +329,19 @@ describe('FiscalModuleNoticeComponent (kind setup, F5 pendientes)', () => {
   let navigate: jasmine.Spy;
 
   function render(inputs: Record<string, unknown>) {
-    navigate = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
     TestBed.configureTestingModule({
       imports: [FiscalModuleNoticeComponent],
       providers: [
         provideZonelessChangeDetection(),
         { provide: AccessGateService, useValue: { planSwitch: () => null } },
         { provide: PlanPaywallService, useValue: { goToPlans: () => undefined } },
-        { provide: Router, useValue: { navigateByUrl: navigate } },
+        // Real router: the not-activated band links with RouterLink.
+        provideRouter([]),
         { provide: AuthFacade, useValue: authStub },
         { provide: FiscalPendingService, useValue: pendingStub },
       ],
     });
+    navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
     const fixture = TestBed.createComponent(FiscalModuleNoticeComponent);
     fixture.componentRef.setInput('kind', 'setup');
     for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
