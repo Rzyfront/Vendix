@@ -113,6 +113,8 @@ export async function voidEntryWithReversal(
       third_party_dv?: string | null;
       third_party_document_type?: string | null;
       store_id?: number | null;
+      /** FV6 · P-FV6.2 = A: centro de costo opcional por línea. */
+      cost_center_id?: number | null;
     }>;
   },
   actor: { organization_id: number; user_id?: number | null },
