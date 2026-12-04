@@ -142,4 +142,16 @@ describe('PayrollReportsService (RQ3.1)', () => {
     expect(rows).toHaveLength(3);
     expect(rows.find((r) => r.employee_name === 'Beto Bernal')!.severance).toBe(999);
   });
+
+  it('P3-5: STORE scope without a store in context fails closed with a 400 in Spanish, not a generic 500', async () => {
+    const service = build('STORE');
+    const run = RequestContextService.run(
+      { user_id: 9, organization_id: 1, is_owner: true, is_super_admin: false } as any,
+      () => service.getPayrollProvisions('2026-01-01', '2026-06-30'),
+    );
+    await expect(run).rejects.toMatchObject({
+      errorCode: 'STORE_CONTEXT_001',
+      message: expect.stringContaining('Abre los reportes de nómina desde una tienda'),
+    });
+  });
 });

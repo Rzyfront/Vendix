@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
+import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
   PAYROLL_REPORT_RUN_STATUSES,
   PayrollProvisionAmounts,
@@ -42,12 +43,22 @@ export class PayrollReportsService {
     store_id: number | null;
   }> {
     const { organization_id, store_id } = this.getContext();
-    if (!organization_id) throw new Error('Organization context required');
+    if (!organization_id) {
+      throw new VendixHttpException(
+        ErrorCodes.ORG_CONTEXT_001,
+        'No pudimos identificar tu organización. Vuelve a iniciar sesión e inténtalo de nuevo.',
+      );
+    }
     const scope = await this.fiscalScope.getFiscalScope(organization_id);
     if (scope !== 'STORE') return { organization_id, store_id: null };
     // Fail closed: a STORE fiscal scope without a store in context must never
     // fall back to the whole organization.
-    if (!store_id) throw new Error('Store context required');
+    if (!store_id) {
+      throw new VendixHttpException(
+        ErrorCodes.STORE_CONTEXT_001,
+        'Abre los reportes de nómina desde una tienda: tu organización lleva la nómina por tienda.',
+      );
+    }
     return { organization_id, store_id };
   }
 
