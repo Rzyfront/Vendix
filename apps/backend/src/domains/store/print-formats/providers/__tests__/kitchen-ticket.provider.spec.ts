@@ -94,7 +94,8 @@ describe('KitchenTicketDataProvider', () => {
     expect(args.where).toEqual({ order_id: 900, store_id: 3 });
     expect(args.orderBy).toEqual([{ fired_at: 'asc' }, { id: 'asc' }]);
     expect(args.include.items.where).toEqual({
-      status: { notIn: ['delivered', 'cancelled'] },
+      // QUI-761: un ticket `expired` es terminal y no debe imprimirse.
+      status: { notIn: ['delivered', 'cancelled', 'expired'] },
     });
     expect(data.items.map((i) => i.product_name)).toEqual(['Plato 1', 'Plato 3']);
   });
