@@ -4570,7 +4570,14 @@ export const ErrorCodes = {
     code: 'PAYROLL_WHT_REG_002',
     httpStatus: 409,
     devMessage:
-      'Esta nómina no necesita regularizar su retención: ya está registrada o se aprobó después del cambio.',
+      'Esta nómina no necesita regularizar su retención: no tiene retención en la fuente pendiente de registrar (se aprobó después del cambio, la DIAN ya la aceptó, ya se regularizó o no tiene retención).',
+  },
+  /** QUI-1125 · DT-88: the withholding tracking cutoff cannot be read (fail closed). */
+  PAYROLL_WHT_REG_003: {
+    code: 'PAYROLL_WHT_REG_003',
+    httpStatus: 409,
+    devMessage:
+      'No se puede verificar el corte de retención; contacta a soporte. Mientras tanto esta nómina no se puede marcar como pagada ni regularizar su retención.',
   },
   PAYROLL_CALC_001: {
     code: 'PAYROLL_CALC_001',

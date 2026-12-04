@@ -250,6 +250,25 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       );
     });
 
+    it('a paid run without its withholding gets a truthful notice and the retroactive regularization', async () => {
+      await setup('paid', false, false);
+      await setRun({ ...run('paid'), can_transmit: false, withholdings_regularization_required: true });
+
+      expect(text()).toContain('La retención de esta nómina pagada no está registrada');
+      expect(text()).toContain('no cambia el pago ni los asientos contables');
+      expect(text()).not.toContain('ya está registrada');
+      expect(el().querySelector('[data-testid="regularize-withholdings-open"]')).not.toBeNull();
+    });
+
+    it('an unverifiable cutoff tells the user to contact support', async () => {
+      await setup('approved', false, false);
+      await setRun({ ...run('approved'), can_transmit: false, withholdings_cutoff_unverifiable: true });
+
+      expect(el().querySelector('[data-testid="withholdings-cutoff-unverifiable"]')).not.toBeNull();
+      expect(text()).toContain('No se puede verificar el corte de retención');
+      expect(text()).toContain('Contacta a soporte');
+    });
+
     it('is not shown for a run that does not need it', async () => {
       await setup('approved', false, false);
       expect(text()).not.toContain('Regularizar retención');

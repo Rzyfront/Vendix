@@ -394,12 +394,22 @@ export const PAYROLL_PLAN_NOTICE =
           <!-- 7a. REGULARIZAR RETENCION (QUI-1125 · DT-88): aprobada antes de que se registrara la retención -->
           @if (needsWithholdingsRegularization) {
             <div class="mt-4 p-3 bg-warning-light rounded-xl border border-warning" data-testid="regularize-withholdings">
-              <p class="text-sm font-semibold text-text-primary">Esta nómina necesita regularizar su retención antes de pagarse</p>
-              <p class="text-xs text-text-secondary mt-1">
-                Se aprobó antes de que Vendix registrara la retención en la fuente de la nómina, así que su retención
-                no está en la declaración de retenciones. Tu contador la registra una sola vez con «Regularizar retención»;
-                después puedes marcarla como pagada. Queda registro de quién lo hizo.
-              </p>
+              @if (payrollRun()?.status === 'paid') {
+                <p class="text-sm font-semibold text-text-primary">La retención de esta nómina pagada no está registrada</p>
+                <p class="text-xs text-text-secondary mt-1" data-testid="regularize-withholdings-paid-note">
+                  Se aprobó antes de que Vendix registrara la retención en la fuente de la nómina, así que su retención
+                  no está en la declaración de retenciones. Tu contador puede registrarla una sola vez con «Regularizar retención»:
+                  no cambia el pago ni los asientos contables. Quedará en la declaración del mes en que se regularice;
+                  revisa con tu contador si debes corregir una declaración ya presentada. Queda registro de quién lo hizo.
+                </p>
+              } @else {
+                <p class="text-sm font-semibold text-text-primary">Esta nómina necesita regularizar su retención antes de pagarse</p>
+                <p class="text-xs text-text-secondary mt-1">
+                  Se aprobó antes de que Vendix registrara la retención en la fuente de la nómina, así que su retención
+                  no está en la declaración de retenciones. Tu contador la registra una sola vez con «Regularizar retención»;
+                  después puedes marcarla como pagada. Queda registro de quién lo hizo.
+                </p>
+              }
               @if (!regularizeConfirm()) {
                 <div class="mt-3">
                   <app-button variant="primary" size="sm" (clicked)="regularizeConfirm.set(true)"
@@ -424,6 +434,16 @@ export const PAYROLL_PLAN_NOTICE =
                   </app-button>
                 </div>
               }
+            </div>
+          }
+
+          <!-- 7a'. CORTE DE RETENCION ILEGIBLE (QUI-1125): no se paga sin verificarlo -->
+          @if (withholdingsCutoffUnverifiable) {
+            <div class="mt-4 p-3 bg-warning-light rounded-xl border border-warning" data-testid="withholdings-cutoff-unverifiable">
+              <p class="text-sm font-semibold text-text-primary">No se puede verificar el corte de retención</p>
+              <p class="text-xs text-text-secondary mt-1">
+                Contacta a soporte. Mientras tanto esta nómina no se puede marcar como pagada ni regularizar su retención.
+              </p>
             </div>
           }
 
@@ -832,6 +852,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   /** QUI-1125 · DT-88: backend rule, sent with the run detail. */
   get needsWithholdingsRegularization(): boolean {
     return !!this.payrollRun()?.withholdings_regularization_required;
+  }
+
+  /** QUI-1125: the cutoff cannot be read; payment is refused by the backend. */
+  get withholdingsCutoffUnverifiable(): boolean {
+    return !!this.payrollRun()?.withholdings_cutoff_unverifiable;
   }
 
   get canProcess(): boolean {

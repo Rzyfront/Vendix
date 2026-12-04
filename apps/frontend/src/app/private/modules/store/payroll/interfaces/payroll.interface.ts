@@ -72,9 +72,15 @@ export interface PayrollRun {
   /**
    * QUI-1125 · DT-88: approved before Vendix booked the labor withholding and
    * not regularized yet: it cannot be marked as paid until the accountant
-   * uses «Regularizar retención». Absent on list rows.
+   * uses «Regularizar retención» (a run already paid can be regularized
+   * retroactively). Absent on list rows.
    */
   withholdings_regularization_required?: boolean;
+  /**
+   * QUI-1125 · DT-88: the withholding tracking cutoff cannot be read, so the
+   * run cannot be paid nor regularized until support fixes it.
+   */
+  withholdings_cutoff_unverifiable?: boolean;
   /** Accounting side effects that did not complete (e.g. labor withholding). */
   accounting_warnings?: string[];
   items?: PayrollItem[];

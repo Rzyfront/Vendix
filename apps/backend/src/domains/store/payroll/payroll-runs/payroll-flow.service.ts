@@ -64,11 +64,36 @@ const WITHHOLDINGS_REGULARIZED_KEY = 'withholdings_regularized';
  */
 const PAYROLL_WITHHOLDINGS_CUTOFF_KEY = 'payroll_withholdings_tracking_from';
 
-/** QUI-1125: advisory-lock key (with the run id) serializing regularizations. */
+/**
+ * QUI-1125: advisory-lock key (with the run id) serializing every booking of a
+ * run's labor withholding: «Regularizar retención» and the booking on DIAN
+ * acceptance / approval / payment (`persistAcceptedRunWithholdings`).
+ */
 const PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY = 471209;
 
 /** Statuses from which a run can still be marked as paid. */
 const PAYROLL_PAYABLE_STATUSES: PayrollStatus[] = ['approved', 'sent', 'accepted'];
+
+/**
+ * QUI-1125 · DT-88: statuses whose missing withholding can be regularized.
+ * A run paid before the cutoff is included: regularizing only books its
+ * withholding (no journal entry, no status change), so it reaches the
+ * withholding declaration retroactively.
+ */
+const PAYROLL_REGULARIZABLE_STATUSES: PayrollStatus[] = [
+  ...PAYROLL_PAYABLE_STATUSES,
+  'paid',
+];
+
+/**
+ * QUI-1125 · DT-88: whether a run's labor withholding must be regularized.
+ * `cutoff_unverifiable`: the run may need it but the sealed cutoff cannot be
+ * read, so payment and regularization fail closed.
+ */
+type WithholdingsRegularizationState =
+  | 'not_needed'
+  | 'required'
+  | 'cutoff_unverifiable';
 
 /**
  * FQ3 r2 · P2-5: advisory-lock key (with the accounting entity id) that
@@ -403,14 +428,14 @@ export class PayrollFlowService {
     return {
       ...run,
       can_transmit,
-      withholdings_regularization_required:
-        await this.requiresWithholdingsRegularization(run as any),
+      ...(await this.describeWithholdingsRegularization(run as any)),
     };
   }
 
   /**
-   * QUI-1125 · DT-88: the sealed withholding tracking cutoff, or null when the
-   * migration has not run (no cutoff → nothing is blocked). Cached once read.
+   * QUI-1125 · DT-88: the sealed withholding tracking cutoff, or null when it
+   * is missing or cannot be read. Callers fail closed on null (the run is
+   * blocked, never paid unchecked). Only a successful read is cached.
    */
   private withholdings_cutoff?: Date;
   private async getWithholdingsTrackingFrom(): Promise<Date | null> {
@@ -424,12 +449,17 @@ export class PayrollFlowService {
         });
       const raw = (row?.value as Record<string, unknown> | null)?.sealed_at;
       const sealed_at = typeof raw === 'string' ? new Date(raw) : null;
-      if (!sealed_at || Number.isNaN(sealed_at.getTime())) return null;
+      if (!sealed_at || Number.isNaN(sealed_at.getTime())) {
+        this.logger.error(
+          `Payroll withholding cutoff '${PAYROLL_WITHHOLDINGS_CUTOFF_KEY}' is missing or invalid; runs that may need regularizing are blocked.`,
+        );
+        return null;
+      }
       this.withholdings_cutoff = sealed_at;
       return sealed_at;
     } catch (error) {
-      this.logger.warn(
-        `Payroll withholding cutoff could not be read; no run is blocked. ${(error as Error).message}`,
+      this.logger.error(
+        `Payroll withholding cutoff could not be read; runs that may need regularizing are blocked. ${(error as Error).message}`,
       );
       return null;
     }
@@ -438,31 +468,53 @@ export class PayrollFlowService {
   /**
    * QUI-1125 · DT-88 (Q2 = A): a run approved before the withholding tracking
    * cutoff whose labor withholding was never booked must be regularized by
-   * the accountant before it is paid. Not affected: runs approved after the
-   * cutoff, runs already booked (marker), runs DIAN accepted (booked on
-   * acceptance), runs without retention and runs no longer payable.
+   * the accountant (before it is paid, or retroactively when it was already
+   * paid). Not affected: runs approved after the cutoff, runs already booked
+   * (marker), runs DIAN accepted (booked on acceptance), runs without
+   * retention and runs not approved. When the cutoff cannot be read, a run
+   * that may need it is `cutoff_unverifiable` (fail closed).
    */
-  async requiresWithholdingsRegularization(run: {
+  async getWithholdingsRegularizationState(run: {
     status: string;
     approved_at?: Date | string | null;
     dian_status?: string | null;
     applied_rules?: unknown;
     payroll_items?: any[];
-  }): Promise<boolean> {
-    if (!PAYROLL_PAYABLE_STATUSES.includes(run.status as PayrollStatus)) {
-      return false;
+  }): Promise<WithholdingsRegularizationState> {
+    if (!PAYROLL_REGULARIZABLE_STATUSES.includes(run.status as PayrollStatus)) {
+      return 'not_needed';
     }
     const rules = (run.applied_rules as Record<string, unknown> | null) ?? {};
-    if (rules[WITHHOLDINGS_BOOKED_KEY]) return false;
-    if (run.dian_status === 'accepted') return false;
+    if (rules[WITHHOLDINGS_BOOKED_KEY]) return 'not_needed';
+    if (run.dian_status === 'accepted') return 'not_needed';
     const has_retention = (run.payroll_items ?? []).some(
       (item: any) => Number(item?.deductions?.retention || 0) > 0,
     );
-    if (!has_retention) return false;
+    if (!has_retention) return 'not_needed';
     const cutoff = await this.getWithholdingsTrackingFrom();
-    if (!cutoff) return false;
-    if (!run.approved_at) return true;
-    return new Date(run.approved_at).getTime() < cutoff.getTime();
+    if (!cutoff) return 'cutoff_unverifiable';
+    if (!run.approved_at) return 'required';
+    return new Date(run.approved_at).getTime() < cutoff.getTime()
+      ? 'required'
+      : 'not_needed';
+  }
+
+  /** Run-detail flags of {@link getWithholdingsRegularizationState}. */
+  private async describeWithholdingsRegularization(run: any) {
+    const state = await this.getWithholdingsRegularizationState(run);
+    return {
+      withholdings_regularization_required: state === 'required',
+      withholdings_cutoff_unverifiable: state === 'cutoff_unverifiable',
+    };
+  }
+
+  /** Refuses a run whose regularization state forbids paying/regularizing. */
+  private assertWithholdingsCutoffVerifiable(
+    state: WithholdingsRegularizationState,
+  ) {
+    if (state === 'cutoff_unverifiable') {
+      throw new VendixHttpException(ErrorCodes.PAYROLL_WHT_REG_003);
+    }
   }
 
   private emitPayrollDianAcceptedAccounting(run: any, user_id?: number) {
@@ -514,6 +566,11 @@ export class PayrollFlowService {
    * sendToDian from 'paid') sees previous_dian_status === 'accepted' and
    * skips — no duplicate calculations are ever created.
    *
+   * QUI-1125 · P2-1: the bookings and the marker are written in one
+   * transaction under the same per-run advisory lock as «Regularizar
+   * retención», re-reading the marker inside it, so a regularization and a
+   * DIAN acceptance at the same time book the withholding only once.
+   *
    * Failures are logged and swallowed: the DIAN acceptance already happened
    * and must never be rolled back because of a fiscal bookkeeping error.
    */
@@ -523,24 +580,43 @@ export class PayrollFlowService {
   ): Promise<boolean> {
     if (previous_dian_status === 'accepted') return true;
     // Already booked (on approval for a store that does not transmit,
-    // P-FQ3.1 = A): the rows exist, do not repeat. The run's own marker is
-    // the key — the accrual entry can exist without withholdings (pay before
-    // DIAN) or be missing while withholdings exist (accrual flow disabled).
+    // P-FQ3.1 = A, or regularized): the rows exist, do not repeat. The run's
+    // own marker is the key — the accrual entry can exist without
+    // withholdings (pay before DIAN) or be missing while withholdings exist
+    // (accrual flow disabled).
     if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return true;
+    const has_retention = (run.payroll_items || []).some(
+      (item: any) => Number(item?.deductions?.retention || 0) > 0,
+    );
+    if (!has_retention) return true;
 
     try {
-      const booked_ids = await this.bookRunWithholdings(this.prisma, run);
-      if (booked_ids === null) return true;
+      await this.prisma.$transaction(async (tx: any) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
+        const current = await tx.payroll_runs.findFirst({
+          where: { id: run.id },
+          select: { applied_rules: true },
+        });
+        const current_rules =
+          (current?.applied_rules as Record<string, unknown>) ??
+          (run.applied_rules as Record<string, unknown>) ??
+          {};
+        // Booked meanwhile (regularized or another acceptance): nothing more.
+        if (current_rules[WITHHOLDINGS_BOOKED_KEY]) return;
 
-      await this.prisma.payroll_runs.update({
-        where: { id: run.id },
-        data: {
-          applied_rules: {
-            ...((run.applied_rules as Record<string, unknown>) ?? {}),
-            [WITHHOLDINGS_BOOKED_KEY]: true,
-            [WITHHOLDINGS_BOOKED_IDS_KEY]: booked_ids,
-          } as any,
-        },
+        const booked_ids = await this.bookRunWithholdings(tx, run);
+        if (booked_ids === null) return;
+
+        await tx.payroll_runs.update({
+          where: { id: run.id },
+          data: {
+            applied_rules: {
+              ...current_rules,
+              [WITHHOLDINGS_BOOKED_KEY]: true,
+              [WITHHOLDINGS_BOOKED_IDS_KEY]: booked_ids,
+            } as any,
+          },
+        });
       });
       return true;
     } catch (error) {
@@ -894,8 +970,11 @@ export class PayrollFlowService {
     this.validateTransition(run.status, 'paid');
 
     // QUI-1125 · DT-88 (Q2 = A): approved before the withholding tracking
-    // cutoff and never booked → the accountant regularizes it first.
-    if (await this.requiresWithholdingsRegularization(run)) {
+    // cutoff and never booked → the accountant regularizes it first. When the
+    // cutoff cannot be read, fail closed: the run is not paid unchecked.
+    const regularization = await this.getWithholdingsRegularizationState(run);
+    this.assertWithholdingsCutoffVerifiable(regularization);
+    if (regularization === 'required') {
       throw new VendixHttpException(ErrorCodes.PAYROLL_WHT_REG_001);
     }
 
@@ -963,8 +1042,9 @@ export class PayrollFlowService {
   /**
    * QUI-1125 · DT-88 (Q2 = A): «Regularizar retención». Books, once, the labor
    * withholding of a run approved before the withholding tracking cutoff, so
-   * it reaches the withholding declaration and the run can be paid. Does not
-   * change the run's status, its calculation or its accounting entries.
+   * it reaches the withholding declaration and the run can be paid (or, when
+   * it was already paid, so it reaches it retroactively). Does not change the
+   * run's status, its calculation or its accounting entries.
    *
    * Idempotent: the bookings and the run's marker are written in one
    * transaction under a per-run advisory lock; a repeated call (or two at the
@@ -976,7 +1056,9 @@ export class PayrollFlowService {
     const context = this.getContext();
     const applied_rules = (run.applied_rules as Record<string, any>) ?? {};
 
-    if (!(await this.requiresWithholdingsRegularization(run))) {
+    const regularization = await this.getWithholdingsRegularizationState(run);
+    this.assertWithholdingsCutoffVerifiable(regularization);
+    if (regularization !== 'required') {
       // Already regularized: answer the same result, nothing is booked again.
       if (applied_rules[WITHHOLDINGS_REGULARIZED_KEY]) {
         return {
@@ -1009,7 +1091,9 @@ export class PayrollFlowService {
         if (
           !current ||
           current_rules[WITHHOLDINGS_BOOKED_KEY] ||
-          !PAYROLL_PAYABLE_STATUSES.includes(current.status as PayrollStatus)
+          !PAYROLL_REGULARIZABLE_STATUSES.includes(
+            current.status as PayrollStatus,
+          )
         ) {
           return { booked_ids: [], booked_now: false };
         }
