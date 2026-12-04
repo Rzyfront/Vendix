@@ -9,17 +9,26 @@ import {
   Query,
   HttpCode,
   HttpStatus,
+  UseGuards,
 } from '@nestjs/common';
 import { PayrollRunsService } from './payroll-runs.service';
 import { PayrollFlowService } from './payroll-flow.service';
 import { PayrollBankExportService } from '../bank-export/payroll-bank-export.service';
+import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
+import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { UpdatePayrollRunDto } from './dto/update-payroll-run.dto';
 import { QueryPayrollRunDto } from './dto/query-payroll-run.dto';
 import { ExportAchDto } from '../bank-export/dto/export-ach.dto';
 
+/**
+ * FQ1 · TQ1.2 (N-04): cada handler exige su permiso del seed
+ * (`store:payroll:runs:read|create|manage`). Antes no había guarda y
+ * cualquier usuario autenticado de la tienda listaba, aprobaba o pagaba.
+ */
 @Controller('store/payroll/runs')
+@UseGuards(PermissionsGuard)
 export class PayrollRunsController {
   constructor(
     private readonly payroll_runs_service: PayrollRunsService,
@@ -29,6 +38,7 @@ export class PayrollRunsController {
   ) {}
 
   @Get()
+  @Permissions('store:payroll:runs:read')
   async findAll(@Query() query_dto: QueryPayrollRunDto) {
     const result = await this.payroll_runs_service.findAll(query_dto);
     return this.response_service.paginated(
@@ -42,12 +52,14 @@ export class PayrollRunsController {
   // --- Static Routes (MUST be before :id) ---
 
   @Get('stats')
+  @Permissions('store:payroll:runs:read')
   async getStats() {
     const result = await this.payroll_runs_service.getStats();
     return this.response_service.success(result);
   }
 
   @Get('bank-export/banks')
+  @Permissions('store:payroll:runs:read')
   async getAvailableBanks() {
     const result = this.bank_export_service.getAvailableBanks();
     return this.response_service.success(result);
@@ -56,6 +68,7 @@ export class PayrollRunsController {
   // --- Parameter Routes ---
 
   @Get(':id')
+  @Permissions('store:payroll:runs:read')
   async findOne(@Param('id') id: string) {
     const result = await this.payroll_runs_service.findOne(+id);
     return this.response_service.success(result);
@@ -63,6 +76,7 @@ export class PayrollRunsController {
 
   @Post()
   @HttpCode(HttpStatus.CREATED)
+  @Permissions('store:payroll:runs:create')
   async create(@Body() create_dto: CreatePayrollRunDto) {
     const result = await this.payroll_runs_service.create(create_dto);
     return this.response_service.success(
@@ -72,6 +86,7 @@ export class PayrollRunsController {
   }
 
   @Patch(':id')
+  @Permissions('store:payroll:runs:manage')
   async update(
     @Param('id') id: string,
     @Body() update_dto: UpdatePayrollRunDto,
@@ -85,6 +100,7 @@ export class PayrollRunsController {
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @Permissions('store:payroll:runs:manage')
   async remove(@Param('id') id: string) {
     await this.payroll_runs_service.remove(+id);
     return this.response_service.success(
@@ -95,6 +111,7 @@ export class PayrollRunsController {
 
   @Post(':id/calculate')
   @HttpCode(HttpStatus.OK)
+  @Permissions('store:payroll:runs:manage')
   async calculate(@Param('id') id: string) {
     const result = await this.payroll_flow_service.calculate(+id);
     return this.response_service.success(
@@ -104,6 +121,7 @@ export class PayrollRunsController {
   }
 
   @Patch(':id/approve')
+  @Permissions('store:payroll:runs:manage')
   async approve(@Param('id') id: string) {
     const result = await this.payroll_flow_service.approve(+id);
     return this.response_service.success(
@@ -113,6 +131,7 @@ export class PayrollRunsController {
   }
 
   @Patch(':id/send')
+  @Permissions('store:payroll:runs:manage')
   async send(@Param('id') id: string) {
     const result = await this.payroll_flow_service.send(+id);
     return this.response_service.success(
@@ -122,6 +141,7 @@ export class PayrollRunsController {
   }
 
   @Patch(':id/pay')
+  @Permissions('store:payroll:runs:manage')
   async pay(@Param('id') id: string) {
     const result = await this.payroll_flow_service.pay(+id);
     return this.response_service.success(
@@ -131,6 +151,7 @@ export class PayrollRunsController {
   }
 
   @Patch(':id/cancel')
+  @Permissions('store:payroll:runs:manage')
   async cancel(@Param('id') id: string) {
     const result = await this.payroll_flow_service.cancel(+id);
     return this.response_service.success(
@@ -141,18 +162,21 @@ export class PayrollRunsController {
 
   @Post(':id/send-dian')
   @HttpCode(HttpStatus.OK)
+  @Permissions('store:payroll:runs:manage')
   async sendToDian(@Param('id') id: string) {
     const result = await this.payroll_flow_service.sendToDian(+id);
     return this.response_service.success(result, 'Payroll sent to DIAN');
   }
 
   @Get(':id/dian-status')
+  @Permissions('store:payroll:runs:read')
   async getDianStatus(@Param('id') id: string) {
     const result = await this.payroll_flow_service.getDianStatus(+id);
     return this.response_service.success(result);
   }
 
   @Get(':id/validate-bank-data')
+  @Permissions('store:payroll:runs:read')
   async validateBankData(@Param('id') id: string) {
     const result = await this.bank_export_service.validateEmployeeBankData(+id);
     return this.response_service.success(result);
@@ -160,6 +184,7 @@ export class PayrollRunsController {
 
   @Post(':id/items/:itemId/send-adjustment')
   @HttpCode(HttpStatus.OK)
+  @Permissions('store:payroll:runs:manage')
   async sendAdjustment(
     @Param('id') id: string,
     @Param('itemId') itemId: string,
@@ -189,6 +214,7 @@ export class PayrollRunsController {
 
   @Post(':id/export-ach')
   @HttpCode(HttpStatus.OK)
+  @Permissions('store:payroll:runs:manage')
   async exportAch(@Param('id') id: string, @Body() dto: ExportAchDto) {
     const result = await this.bank_export_service.exportBatch(
       +id,
