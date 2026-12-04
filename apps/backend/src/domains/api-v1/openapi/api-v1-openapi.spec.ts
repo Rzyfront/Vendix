@@ -22,6 +22,10 @@ import { validateV1Body } from '../fiscal/api-v1-validation';
 import { ApiV1TestModeService } from '../fiscal/api-v1-test-mode.service';
 import { filterFiscalDocument } from './api-v1-openapi.filter';
 import * as examples from './api-v1-openapi.examples';
+import { ApiV1WebhooksController } from '../webhooks/api-v1-webhooks.controller';
+import { V1CreateWebhookDto } from '../webhooks/api-v1-webhook.dto';
+import * as webhookExamples from '../webhooks/api-v1-webhook.openapi';
+import { API_V1_FISCAL_DESCRIPTION } from './api-v1-openapi.description';
 
 /** Metadata keys of @nestjs/swagger (its constants are not exported by the package). */
 const DECORATORS = {
@@ -57,6 +61,31 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
       '/v1/support-documents',
     ]);
     expect(out.tags!.map((t) => t.name)).toEqual(['Facturas', 'Notas débito']);
+  });
+
+  it('also keeps /v1/webhooks and its tag (post-piloto F4)', () => {
+    const doc: any = {
+      openapi: '3.0.0',
+      info: { title: 't', version: '1' },
+      paths: { '/v1/webhooks': {}, '/v1/webhooks/{id}/deliveries': {}, '/v1/webhooksX': {} },
+      tags: [{ name: 'Webhooks' }, { name: 'Flujos' }],
+    };
+    const out = filterFiscalDocument(doc);
+    expect(Object.keys(out.paths).sort()).toEqual(['/v1/webhooks', '/v1/webhooks/{id}/deliveries']);
+    expect(out.tags!.map((t) => t.name)).toEqual(['Webhooks']);
+    expect(Reflect.getMetadata(DECORATORS.API_TAGS, ApiV1WebhooksController)).toEqual(['Webhooks']);
+  });
+
+  it('documents how to subscribe, the signature and the retries, with a valid example and no credential', async () => {
+    await expect(
+      validateV1Body(V1CreateWebhookDto, webhookExamples.WEBHOOK_CREATE_EXAMPLE),
+    ).resolves.toBeDefined();
+    const text = JSON.stringify(webhookExamples);
+    expect(text).not.toMatch(/whsec_[A-Za-z0-9_-]{20,}/);
+    expect(text).not.toMatch(/vdx_(live|test)_[a-z0-9]{6}_[A-Za-z0-9]/);
+    for (const fragment of ['POST /v1/webhooks', 'X-Vendix-Signature', 'HMAC-SHA256', 'X-Vendix-Event-Id', '1 min, 5 min, 30 min, 2 h y 12 h', '`test: true`']) {
+      expect(API_V1_FISCAL_DESCRIPTION).toContain(fragment);
+    }
   });
 
   it('documents one example per document, and each example is a valid /v1 body', async () => {

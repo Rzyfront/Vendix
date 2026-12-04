@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import { ApiV1Module } from '../api-v1.module';
+import { API_V1_FISCAL_DESCRIPTION as DESCRIPTION } from './api-v1-openapi.description';
 import { filterFiscalDocument } from './api-v1-openapi.filter';
 
 export {
@@ -21,7 +22,7 @@ const DESCRIPTION = [
   '',
   '**Idempotencia:** `POST` de documentos exige `Idempotency-Key` (1 a 80 caracteres). La misma llave con el mismo cuerpo devuelve el mismo documento; con otro cuerpo responde 409 (con llave de prueba, otro cuerpo da otro documento simulado).',
   '',
-  '**Estado DIAN:** por consulta (`GET …/dian-status`). No hay webhooks en esta versión.',
+  '**Estado DIAN:** por consulta (`GET …/dian-status`) y por **webhooks** suscritos por el comercio (`/v1/webhooks`, firma HMAC y reintentos).',
   '',
   '**Límites:** 120 peticiones por minuto por llave (429 al pasarse); hasta 20 llaves activas por comercio.',
   '',

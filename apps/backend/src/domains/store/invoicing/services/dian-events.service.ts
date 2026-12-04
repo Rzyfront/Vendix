@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { InvoiceProviderResolver } from '../providers/invoice-provider-resolver.service';
@@ -131,6 +132,9 @@ export class DianEventsService {
     // por los specs que construyen con `new`; en la app siempre está.
     @Optional()
     private readonly planEmissionGate?: PlanEmissionGateService,
+    // Señal para los webhooks de /v1 (post-piloto F4). Opcional por los specs.
+    @Optional()
+    private readonly events?: EventEmitter2,
   ) {}
 
   /** Events already registered for an invoice, newest first. */
@@ -281,6 +285,16 @@ export class DianEventsService {
     this.logger.log(
       `RADIAN event ${event_code} for invoice #${invoice_id} (${invoice.invoice_number}): ${status} (CUDE ${result.cude})`,
     );
+
+    this.events?.emit('invoice.radian_event', {
+      invoice_id,
+      store_id: invoice.store_id,
+      event_row_id: persisted.id,
+      event_code,
+      cude: persisted.cude ?? null,
+      status,
+      issued_at: persisted.issued_at ?? null,
+    });
 
     return persisted;
   }

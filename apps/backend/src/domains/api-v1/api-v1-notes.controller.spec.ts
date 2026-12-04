@@ -251,6 +251,9 @@ describe('/api/v1/credit-notes and /api/v1/debit-notes', () => {
 
       const dn = await postNote(debit, ApiV1DebitNotesController, test(), noteBody(inv));
       expect(dn.number).toMatch(/^PRUEBA-ND-\d{8}$/);
+      // Each simulated note is published to test webhooks (S4).
+      expect(kit.webhookEvents.publishSimulation).toHaveBeenCalledWith(test().store_id, cn);
+      expect(kit.webhookEvents.publishSimulation).toHaveBeenCalledWith(test().store_id, dn);
       // A credit note id is not a debit note.
       const e = await failure(kit.call(debit, ApiV1DebitNotesController, 'get', test(), (req) => [req, cn.id]));
       expect(e.getStatus()).toBe(404);
