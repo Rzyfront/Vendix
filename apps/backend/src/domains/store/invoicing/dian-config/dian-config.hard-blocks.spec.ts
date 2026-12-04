@@ -1,5 +1,6 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { DianConfigService } from './dian-config.service';
+import { OrgDianConfigService } from '../../../organization/invoicing/dian-config/dian-config.service';
 
 /**
  * F5-R4 (A1 · DT-83): the wizard is permissive, but two DIAN validations still
@@ -212,6 +213,92 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       expect(error.errorCode).toBe('DIAN_CONFIG_005');
       expect(error.getStatus()).toBe(400);
       expect(prisma.dian_configurations.create).not.toHaveBeenCalled();
+    });
+
+    // Verifier B1: `test` saves any text and readiness only checks presence,
+    // so the stored values are judged on the way to production.
+    it('promoteToProduction with a stored "9547" → 400, the row stays in test', async () => {
+      const { service, prisma } = build({
+        config: { ...storeConfig, environment: 'test', software_id: '9547', test_set_id: UUID },
+      });
+      jest.spyOn(service, 'getProductionReadiness').mockResolvedValue({ ready: true, missing: [] } as any);
+
+      const error: any = await service.promoteToProduction(10).catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_005');
+      expect(error.getStatus()).toBe(400);
+      expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('promoteToProduction with stored UUIDs → promoted as before', async () => {
+      const { service, prisma } = build({
+        config: { ...storeConfig, environment: 'test', software_id: UUID, test_set_id: UUID },
+      });
+      jest.spyOn(service, 'getProductionReadiness').mockResolvedValue({ ready: true, missing: [] } as any);
+
+      await service.promoteToProduction(10);
+
+      expect(prisma.dian_configurations.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ environment: 'production', enablement_status: 'enabled' }),
+        }),
+      );
+    });
+  });
+
+  describe('organization-level PATCH', () => {
+    const UUID = '1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f';
+    const buildOrg = (config: any) => {
+      const client = {
+        dian_configurations: {
+          findFirst: jest.fn().mockResolvedValue(config),
+          update: jest.fn().mockImplementation(({ data }) => ({ ...config, ...data })),
+        },
+      };
+      const prisma: any = { withoutScope: jest.fn(() => client) };
+      const service = new OrgDianConfigService(
+        prisma,
+        { encrypt: jest.fn((v: string) => `enc:${v}`) } as any,
+        { resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }) } as any,
+      );
+      return { service, update: client.dian_configurations.update };
+    };
+    const orgConfig = {
+      id: 20,
+      organization_id: 1,
+      store_id: null,
+      environment: 'test',
+      software_id: '9547',
+      test_set_id: UUID,
+    };
+
+    beforeEach(() => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1 } as any);
+    });
+
+    // Verifier B2: the PATCH moves the row to production with a bad stored value.
+    it('environment → production with a stored "9547" → 400, nothing saved', async () => {
+      const { service, update } = buildOrg(orgConfig);
+
+      const error: any = await service
+        .update(20, { environment: 'production' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_005');
+      expect(error.getStatus()).toBe(400);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('in test: "9547" is saved (pending), and an empty Test Set ID never wipes the stored one', async () => {
+      const { service, update } = buildOrg({ ...orgConfig, software_id: '' });
+
+      await service.update(20, { software_id: '9547', test_set_id: '' } as any);
+
+      const data = update.mock.calls[0][0].data;
+      expect(data.software_id).toBe('9547');
+      expect(data).not.toHaveProperty('test_set_id');
     });
   });
 });

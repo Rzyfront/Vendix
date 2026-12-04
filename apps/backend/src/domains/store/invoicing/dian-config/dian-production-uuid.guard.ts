@@ -37,3 +37,25 @@ export function assertProductionDianUuids(
     { fields: invalid },
   );
 }
+
+/**
+ * Values to judge on an update. Normally only what the request writes, so a
+ * legacy production row with an older value can still be renamed or edited.
+ * When the update MOVES the row into production (only possible at org level;
+ * the store level refuses it and goes through `promoteToProduction`), the
+ * stored values are judged too: `test` accepted any text (verifier B2).
+ */
+export function productionUuidCandidates(
+  dto: { environment?: string | null; software_id?: string | null; test_set_id?: string | null },
+  stored: { environment?: string | null; software_id?: string | null; test_set_id?: string | null },
+): { software_id?: string | null; test_set_id?: string | null } {
+  const promoting =
+    dto.environment === 'production' && stored.environment !== 'production';
+  if (!promoting) {
+    return { software_id: dto.software_id, test_set_id: dto.test_set_id };
+  }
+  return {
+    software_id: dto.software_id || stored.software_id,
+    test_set_id: dto.test_set_id || stored.test_set_id,
+  };
+}

@@ -7,7 +7,10 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { assertProductionDianUuids } from './dian-production-uuid.guard';
+import {
+  assertProductionDianUuids,
+  productionUuidCandidates,
+} from './dian-production-uuid.guard';
 import { CreateDianConfigDto } from './dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from './dto/update-dian-config.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -614,7 +617,10 @@ export class DianConfigService {
       );
     }
     // P1-1: the shape is judged against the environment the row will end up in.
-    assertProductionDianUuids(dto.environment ?? config.environment, dto);
+    assertProductionDianUuids(
+      dto.environment ?? config.environment,
+      productionUuidCandidates(dto, config),
+    );
 
     const update_data: any = {};
 
@@ -1305,6 +1311,13 @@ export class DianConfigService {
         { dian_configuration_id: id, missing: readiness.missing },
       );
     }
+    // Fix P1-1 (verifier B1): `test` saves any text, and readiness only checks
+    // presence, so the stored values are judged here, on the way to production.
+    const stored = await this.prisma.dian_configurations.findFirst({
+      where: { id },
+      select: { software_id: true, test_set_id: true },
+    });
+    assertProductionDianUuids('production', stored ?? {});
 
     const updated = await this.prisma.dian_configurations.update({
       where: { id },

@@ -4,7 +4,10 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { assertProductionDianUuids } from '../../../store/invoicing/dian-config/dian-production-uuid.guard';
+import {
+  assertProductionDianUuids,
+  productionUuidCandidates,
+} from '../../../store/invoicing/dian-config/dian-production-uuid.guard';
 import { CreateDianConfigDto } from '../../../store/invoicing/dian-config/dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from '../../../store/invoicing/dian-config/dto/update-dian-config.dto';
 import { CertificateValidationResult } from '../../../store/invoicing/dian-config/certificates/certificate-issuer.interface';
@@ -329,7 +332,10 @@ export class OrgDianConfigService {
       throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_001);
     }
     // P1-1: same rule as the store-level service.
-    assertProductionDianUuids(dto.environment ?? config.environment, dto);
+    assertProductionDianUuids(
+      dto.environment ?? config.environment,
+      productionUuidCandidates(dto, config),
+    );
 
     const update_data: any = {};
     if (dto.name !== undefined) update_data.name = dto.name;
@@ -354,7 +360,8 @@ export class OrgDianConfigService {
         dto.software_pin,
       );
     if (dto.environment !== undefined) update_data.environment = dto.environment;
-    if (dto.test_set_id !== undefined) update_data.test_set_id = dto.test_set_id;
+    // Same as `software_id`: empty means "not yet", never a silent wipe.
+    if (dto.test_set_id) update_data.test_set_id = dto.test_set_id;
     // Same contract as the store-level service: '' withdraws the key and returns
     // the configuration to in-process custody. With `fiscal_scope=ORGANIZATION`
     // this is the ONLY path that can register the ARN, since store-level creation
