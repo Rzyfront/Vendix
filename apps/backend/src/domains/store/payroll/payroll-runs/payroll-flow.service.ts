@@ -1477,10 +1477,20 @@ export class PayrollFlowService {
    * Send payroll to DIAN using the DianPayrollProvider directly.
    * Only allowed when payroll run is in 'approved' or 'paid' status.
    * Processes each item individually — failures do not abort the batch.
+   *
+   * F7b · P-F7.1 = A: `options.skip_employee_ids` leaves out the employees the
+   * caller already judged as not transmittable (their store's plan does not
+   * include electronic payroll). A run with skipped employees is PARTIAL: it
+   * keeps its status (so the skipped ones can be sent after an upgrade) and
+   * books nothing on acceptance — «Marcar pagada» books it later.
    */
-  async sendToDian(id: number) {
+  async sendToDian(
+    id: number,
+    options?: { skip_employee_ids?: ReadonlySet<number> },
+  ) {
     const run = await this.getPayrollRun(id);
     await this.assertPlanIncludesPayroll(run);
+    const skip_employee_ids = options?.skip_employee_ids;
 
     // Only allow sending to DIAN from approved or paid status
     if (!['approved', 'paid'].includes(run.status)) {
@@ -1499,8 +1509,23 @@ export class PayrollFlowService {
       );
     }
 
+    const sendable_items = skip_employee_ids?.size
+      ? payroll_items.filter(
+          (item: any) => !skip_employee_ids.has(item.employee.id),
+        )
+      : payroll_items;
+    const skipped_count = payroll_items.length - sendable_items.length;
+    const is_partial = skipped_count > 0;
+
+    if (sendable_items.length === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'Ningún empleado de esta nómina se puede transmitir con el plan de su tienda.',
+      );
+    }
+
     // Map payroll items to provider format
-    const items = payroll_items.map((item: any) => ({
+    const items = sendable_items.map((item: any) => ({
       employee_id: item.employee.id,
       employee_code: item.employee.employee_code,
       document_type: item.employee.document_type,
@@ -1539,7 +1564,7 @@ export class PayrollFlowService {
 
     // If the run was approved and all items were sent successfully, transition to 'sent'
     const new_status: PayrollStatus =
-      run.status === 'approved' && provider_response.success
+      run.status === 'approved' && provider_response.success && !is_partial
         ? 'sent'
         : (run.status as PayrollStatus);
 
@@ -1547,11 +1572,11 @@ export class PayrollFlowService {
       where: { id },
       data: {
         status: new_status,
-        send_status: provider_response.success ? 'sent_ok' : 'sent_partial',
+        send_status:
+          provider_response.success && !is_partial ? 'sent_ok' : 'sent_partial',
         dian_status: provider_response.success ? 'accepted' : 'rejected',
-        accounting_status: provider_response.success
-          ? 'provisional'
-          : 'blocked',
+        accounting_status:
+          provider_response.success && !is_partial ? 'provisional' : 'blocked',
         provider_response: provider_response.raw_response as any,
         cune: provider_response.cune || null,
         xml_document: provider_response.xml_document || null,
@@ -1564,7 +1589,7 @@ export class PayrollFlowService {
       `Payroll run #${id} sent to DIAN: ${sent_count} sent, ${failed_count} failed`,
     );
 
-    if (provider_response.success) {
+    if (provider_response.success && !is_partial) {
       await this.persistAcceptedRunWithholdings(updated, run.dian_status);
       this.emitPayrollDianAcceptedAccounting(
         updated,
@@ -1575,6 +1600,7 @@ export class PayrollFlowService {
     return {
       payroll_run: updated,
       dian_summary: {
+        skipped: skipped_count,
         total_items: item_results.length,
         sent: sent_count,
         failed: failed_count,

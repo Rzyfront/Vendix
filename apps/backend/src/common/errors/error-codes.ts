@@ -4634,6 +4634,12 @@ export const ErrorCodes = {
     devMessage:
       'Uno o más empleados de esta nómina ya están en otra nómina del mismo periodo (aprobada, enviada o pagada). Quítalos de esta nómina o revierte la aprobación de la otra.',
   },
+  // F7b · T7.3 (F7-R12): una sola nómina de la organización por periodo.
+  PAYROLL_ORG_PERIOD_DUP_001: {
+    code: 'PAYROLL_ORG_PERIOD_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ya existe la nómina de ese periodo de la organización.',
+  },
   PAYROLL_REVERT_001: {
     code: 'PAYROLL_REVERT_001',
     httpStatus: 409,

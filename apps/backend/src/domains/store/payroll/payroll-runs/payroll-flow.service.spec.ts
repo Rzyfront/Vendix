@@ -1801,4 +1801,72 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       ).rejects.toMatchObject({ errorCode: 'PAYROLL_WHT_REG_001' });
     });
   });
+
+  describe('F7b · P-F7.1 = A: transmisión parcial por empleado', () => {
+    const ctx = { user_id: 9, organization_id: 1, store_id: undefined, is_owner: false, is_super_admin: false };
+    const twoEmployees = () => {
+      const base = runFixture({ store_id: null });
+      base.payroll_items = [
+        base.payroll_items[0],
+        {
+          ...base.payroll_items[0],
+          id: 501,
+          employee_id: 701,
+          employee: { ...base.payroll_items[0].employee, id: 701, document_number: '456', first_name: 'Grace' },
+        },
+      ];
+      return base;
+    };
+
+    it('sends only the employees not skipped and keeps the run approved, booking nothing on acceptance', async () => {
+      const run = twoEmployees();
+      const { service, dianProvider, prisma, eventEmitter } = createService(run);
+      dianProvider.sendPayroll.mockResolvedValue({
+        success: true,
+        message: 'ok',
+        raw_response: { results: [{ employee_document: '123', success: true, cune: 'C1' }] },
+      });
+
+      const result: any = await RequestContextService.run(ctx, () =>
+        service.sendToDian(run.id, { skip_employee_ids: new Set([701]) }),
+      );
+
+      const sent = dianProvider.sendPayroll.mock.calls[0][0];
+      expect(sent.items.map((i: any) => i.employee_id)).toEqual([700]);
+      expect(result.dian_summary.skipped).toBe(1);
+      const update = prisma.payroll_runs.update.mock.calls[0][0].data;
+      expect(update.status).toBe('approved');
+      expect(update.send_status).toBe('sent_partial');
+      expect(update.accounting_status).toBe('blocked');
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith('payroll.dian_accepted', expect.anything());
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('without skipped employees it behaves as before: every item is sent and the run moves to sent', async () => {
+      const run = twoEmployees();
+      const { service, dianProvider, prisma } = createService(run);
+      dianProvider.sendPayroll.mockResolvedValue({
+        success: true,
+        message: 'ok',
+        raw_response: { results: [] },
+      });
+
+      await RequestContextService.run(ctx, () => service.sendToDian(run.id));
+
+      expect(dianProvider.sendPayroll.mock.calls[0][0].items).toHaveLength(2);
+      expect(prisma.payroll_runs.update.mock.calls[0][0].data.status).toBe('sent');
+    });
+
+    it('refuses to send when every employee is skipped', async () => {
+      const run = twoEmployees();
+      const { service, dianProvider } = createService(run);
+
+      await expect(
+        RequestContextService.run(ctx, () =>
+          service.sendToDian(run.id, { skip_employee_ids: new Set([700, 701]) }),
+        ),
+      ).rejects.toMatchObject({ errorCode: 'PAYROLL_STATUS_001' });
+      expect(dianProvider.sendPayroll).not.toHaveBeenCalled();
+    });
+  });
 });

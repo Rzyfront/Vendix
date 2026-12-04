@@ -92,6 +92,8 @@ import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.
     AdvancesService,
     NoveltiesService,
     SettlementsService,
+    // F7b: the organization drives the contract settlements flow.
+    SettlementFlowService,
     PaystubService,
     PayrollBankExportService,
   ],

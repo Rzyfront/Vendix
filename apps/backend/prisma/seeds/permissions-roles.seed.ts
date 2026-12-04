@@ -4475,6 +4475,86 @@ export async function seedPermissionsAndRoles(
       method: 'GET',
     },
 
+    // F7b · T7.1b: nómina operada desde la organización (imita store:payroll:*).
+    {
+      name: 'organization:payroll:employees:read',
+      description: 'Leer empleados de la organización',
+      path: '/api/organization/payroll/employees',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:employees:create',
+      description: 'Crear empleados desde la organización',
+      path: '/api/organization/payroll/employees',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:employees:update',
+      description: 'Actualizar empleados desde la organización',
+      path: '/api/organization/payroll/employees',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:payroll:runs:read',
+      description: 'Leer nóminas de la organización',
+      path: '/api/organization/payroll/runs',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:runs:create',
+      description: 'Crear nóminas desde la organización',
+      path: '/api/organization/payroll/runs',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:runs:manage',
+      description: 'Gestionar nóminas de la organización (calcular, aprobar, transmitir, pagar, cancelar)',
+      path: '/api/organization/payroll/runs',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:payroll:novelties:read',
+      description: 'Leer novedades de nómina de la organización',
+      path: '/api/organization/payroll/novelties',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:novelties:create',
+      description: 'Crear novedades de nómina desde la organización',
+      path: '/api/organization/payroll/novelties',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:novelties:update',
+      description: 'Actualizar novedades de nómina desde la organización',
+      path: '/api/organization/payroll/novelties/:id',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:payroll:novelties:delete',
+      description: 'Eliminar novedades de nómina desde la organización',
+      path: '/api/organization/payroll/novelties/:id',
+      method: 'DELETE',
+    },
+    {
+      name: 'organization:payroll:settlements:read',
+      description: 'Leer liquidaciones de contrato de la organización',
+      path: '/api/organization/payroll/settlements',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:settlements:create',
+      description: 'Crear liquidaciones de contrato desde la organización',
+      path: '/api/organization/payroll/settlements',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:settlements:manage',
+      description: 'Gestionar liquidaciones de contrato de la organización',
+      path: '/api/organization/payroll/settlements',
+      method: 'PATCH',
+    },
+
     // ──── Organization Invoicing (DIAN) — fiscal wizard twin ────
     {
       name: 'organization:invoicing:dian:read',
