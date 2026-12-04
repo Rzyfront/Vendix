@@ -107,4 +107,33 @@ describe('OrgFiscalPlanNoticeComponent', () => {
     expect(notice(fixture)).toBeNull();
     expect(TestBed.inject(OrgStorePlanService).stores()).toEqual([]);
   });
+
+  it('P2-3: al volver al módulo tras mejorar el plan, relee los planes y el aviso desaparece sin recargar', () => {
+    const before = render(11);
+    expect(notice(before)).not.toBeNull();
+    before.destroy();
+
+    // Return from «Ver planes y mejorar»: the shell mounts the notice again.
+    const after = TestBed.createComponent(OrgFiscalPlanNoticeComponent);
+    after.componentRef.setInput('family', 'invoicing');
+    after.componentRef.setInput('storeId', 11);
+    after.detectChanges();
+    http
+      .expectOne((req) => req.url.endsWith('/organization/access-gate/stores'))
+      .flush({ data: [{ ...NORTE, switches: { electronic_emission_enabled: true } }, SUR] });
+    after.detectChanges();
+    expect(notice(after)).toBeNull();
+  });
+
+  it('P2-3: varios avisos montados a la vez comparten una sola lectura', () => {
+    const fixture = render(11);
+    const service = TestBed.inject(OrgStorePlanService);
+    service.ensureLoaded();
+    service.ensureLoaded();
+    const pending = http.match((req) => req.url.endsWith('/organization/access-gate/stores'));
+    expect(pending.length).toBe(1);
+    pending[0].flush({ data: [NORTE, SUR] });
+    // While refreshing, the last known plans stay (no flicker).
+    expect(notice(fixture)).not.toBeNull();
+  });
 });
