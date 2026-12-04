@@ -5547,6 +5547,13 @@ export const ErrorCodes = {
     devMessage:
       'Tu empresa aún no tiene su entidad fiscal (NIT) configurada; configúrala antes de la exógena.',
   },
+  // FF2 (RF3.1): detalle por celda de la vista previa.
+  EXOGENOUS_PREVIEW_CELL_NOT_FOUND: {
+    code: 'EXOGENOUS_PREVIEW_CELL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'Esa celda no tiene valor en la vista previa; vuelve a cargarla para ver los datos actuales.',
+  },
   EXOGENOUS_REPORT_EXISTS: {
     code: 'EXOGENOUS_REPORT_EXISTS',
     httpStatus: 409,

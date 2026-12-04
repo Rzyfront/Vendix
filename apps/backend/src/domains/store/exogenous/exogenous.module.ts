@@ -12,10 +12,18 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { ExogenousConfigController } from './config/exogenous-config.controller';
 import { ExogenousConfigService } from './config/exogenous-config.service';
 import { ExogenousConfigScopeService } from './config/exogenous-config-scope.service';
+import { ExogenousEngineService } from './engine/exogenous-engine.service';
+import { ExogenousValidationService } from './engine/exogenous-validation.service';
+import { ExogenousPreviewService } from './engine/exogenous-preview.service';
+import { ExogenousPreviewController } from './engine/exogenous-preview.controller';
 
 @Module({
   imports: [PrismaModule, ResponseModule, S3Module],
-  controllers: [ExogenousController, ExogenousConfigController],
+  controllers: [
+    ExogenousController,
+    ExogenousConfigController,
+    ExogenousPreviewController,
+  ],
   providers: [
     ExogenousService,
     ExogenousGeneratorService,
@@ -25,12 +33,16 @@ import { ExogenousConfigScopeService } from './config/exogenous-config-scope.ser
     FiscalScopeService,
     ExogenousConfigService,
     ExogenousConfigScopeService,
+    ExogenousEngineService,
+    ExogenousValidationService,
+    ExogenousPreviewService,
   ],
   exports: [
     ExogenousService,
     ExogenousGeneratorService,
     ExogenousConfigService,
     ExogenousConfigScopeService,
+    ExogenousPreviewService,
   ],
 })
 export class ExogenousModule {}

@@ -1,0 +1,359 @@
+import { computeNitDv, dianPartyId, onlyDigits } from '@common/utils/nit.util';
+import type {
+  CellLine,
+  EngineFormat,
+  EngineResult,
+  EngineRow,
+  EngineRule,
+  EngineThirdParty,
+  LedgerLine,
+  LedgerMismatch,
+  PayrollLine,
+  TrialBalanceAccount,
+} from './exogenous-engine.types';
+import type { ExogenousMovement } from '../config/exogenous-config.dto';
+
+/**
+ * Datos que la fuente «Nómina» sabe entregar por empleado (RF1.2 · DT-51).
+ * Una regla que pide otro dato no se calcula: la vista previa lo dice y
+ * bloquea (nunca un número inventado).
+ */
+export const PAYROLL_FIELDS: Record<string, string> = {
+  base_salary: 'Salario básico',
+  total_earnings: 'Total devengado',
+  total_deductions: 'Total deducciones',
+  total_employer_costs: 'Aportes y costos del empleador',
+  net_pay: 'Neto pagado',
+  health: 'Aporte a salud del empleado',
+  pension: 'Aporte a pensión del empleado',
+  retention: 'Retención en la fuente',
+};
+
+/** Nombre del renglón que agrupa las cuantías menores (NIT genérico). */
+export const MINOR_AMOUNTS_NAME = 'Cuantías menores';
+/** Tipo de documento DIAN 43: sin identificación / uso definido por la DIAN. */
+export const GENERIC_DOCUMENT_TYPE = '43';
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+export function matchesAccount(rule: EngineRule, code: string): boolean {
+  if (!rule.account_pattern) return false;
+  return rule.match_type === 'EXACT'
+    ? code === rule.account_pattern
+    : code.startsWith(rule.account_pattern);
+}
+
+/**
+ * Regla que decide una cuenta dentro de un concepto y columna: una exclusión
+ * gana siempre; si no, la regla de inclusión más específica (prefijo más
+ * largo). Así cada línea cuenta una sola vez por celda.
+ */
+export function ruleForAccount(
+  rules: EngineRule[],
+  code: string,
+): EngineRule | null {
+  let best: EngineRule | null = null;
+  for (const rule of rules) {
+    if (!matchesAccount(rule, code)) continue;
+    if (rule.exclude) return null;
+    if (
+      !best ||
+      (rule.account_pattern ?? '').length > (best.account_pattern ?? '').length
+    ) {
+      best = rule;
+    }
+  }
+  return best;
+}
+
+/** Valor que toma una línea según el tipo de movimiento de la regla (RF1.1). */
+export function movementAmount(
+  movement: ExogenousMovement,
+  amounts: { debit: number; credit: number; nature: 'debit' | 'credit' },
+  in_year: boolean,
+): number {
+  const { debit, credit, nature } = amounts;
+  if (movement === 'BALANCE_AT_CUTOFF') {
+    return nature === 'credit' ? credit - debit : debit - credit;
+  }
+  if (!in_year) return 0;
+  switch (movement) {
+    case 'DEBIT':
+      return debit;
+    case 'CREDIT':
+      return credit;
+    case 'NET_DEBIT_CREDIT':
+      return debit - credit;
+    case 'NET_CREDIT_DEBIT':
+      return credit - debit;
+    default:
+      return 0;
+  }
+}
+
+/** Reglas contables agrupadas por concepto y columna. */
+function groupAccountingRules(rules: EngineRule[]) {
+  const groups = new Map<string, EngineRule[]>();
+  for (const rule of rules) {
+    if (rule.source !== 'ACCOUNTING' || !rule.account_pattern) continue;
+    const key = `${rule.concept_code}|${rule.column_code}`;
+    groups.set(key, [...(groups.get(key) ?? []), rule]);
+  }
+  return groups;
+}
+
+/**
+ * FF2 · TF2.1 (R1, R4 · RF1.1, RF1.2): calcula un formato desde el libro.
+ *
+ * Por cada concepto y columna suma, por tercero, las líneas contabilizadas de
+ * las cuentas de sus reglas con el movimiento de la regla; las exclusiones se
+ * respetan. Los conceptos con fuente «Nómina» toman los ítems de nómina. Al
+ * final, el tercero cuyo valor no llega al tope de cuantías menores de la
+ * plantilla pasa al NIT genérico. Función pura: no lee ni escribe nada.
+ *
+ * El cuadre se mide contra el balance de prueba por cuenta (`trial`), un
+ * camino de cálculo independiente de la suma por tercero.
+ */
+export function computeExogenousFormat(input: {
+  format: EngineFormat;
+  ledger_lines: LedgerLine[];
+  payroll_lines: PayrollLine[];
+  trial: TrialBalanceAccount[];
+}): EngineResult {
+  const { format } = input;
+  const year_start = new Date(Date.UTC(format.fiscal_year, 0, 1));
+  const rows = new Map<string, EngineRow>();
+  const reported = new Map<string, number>();
+  const without_third_party = new Map<string, Set<string>>();
+
+  const rowFor = (concept_code: string, party: EngineThirdParty) => {
+    const key = `${concept_code}|${party.nit}`;
+    let row = rows.get(key);
+    if (!row) {
+      row = {
+        concept_code,
+        third_party: { ...party, refs: [...party.refs] },
+        cells: {},
+        lines: {},
+      };
+      rows.set(key, row);
+    } else {
+      if (!row.third_party.name && party.name) row.third_party.name = party.name;
+      if (!row.third_party.dv && party.dv) row.third_party.dv = party.dv;
+      if (!row.third_party.document_type && party.document_type) {
+        row.third_party.document_type = party.document_type;
+      }
+      for (const ref of party.refs) {
+        if (!row.third_party.refs.some((r) => r.type === ref.type && r.id === ref.id)) {
+          row.third_party.refs.push(ref);
+        }
+      }
+    }
+    return row;
+  };
+
+  const addToCell = (
+    row: EngineRow,
+    column_code: string,
+    amount: number,
+    line: CellLine,
+  ) => {
+    row.cells[column_code] = round2((row.cells[column_code] ?? 0) + amount);
+    (row.lines[column_code] ??= []).push(line);
+    const key = `${row.concept_code}|${column_code}`;
+    reported.set(key, round2((reported.get(key) ?? 0) + amount));
+  };
+
+  // ── Contabilidad ────────────────────────────────────────────────────────
+  const groups = groupAccountingRules(format.rules);
+  for (const [key, rules] of groups) {
+    const [concept_code, column_code] = key.split('|');
+    for (const line of input.ledger_lines) {
+      const rule = ruleForAccount(rules, line.account_code);
+      if (!rule?.movement) continue;
+      const amount = round2(
+        movementAmount(
+          rule.movement,
+          { debit: line.debit, credit: line.credit, nature: line.account_nature },
+          line.entry_date >= year_start,
+        ),
+      );
+      if (amount === 0) continue;
+
+      const nit = dianPartyId(line.third_party_tax_id, line.third_party_document_type);
+      if (!nit) {
+        const set = without_third_party.get(key) ?? new Set<string>();
+        set.add(line.account_code);
+        without_third_party.set(key, set);
+        continue;
+      }
+      const is_nit = ['31', 'NIT'].includes(
+        (line.third_party_document_type ?? '').trim().toUpperCase(),
+      );
+      const party: EngineThirdParty = {
+        nit,
+        dv: line.third_party_dv || (is_nit ? computeNitDv(nit) : null),
+        document_type: line.third_party_document_type,
+        name: (line.third_party_name ?? '').trim(),
+        is_generic: false,
+        refs:
+          line.third_party_type && line.third_party_id
+            ? [{ type: line.third_party_type, id: line.third_party_id }]
+            : [],
+      };
+      addToCell(rowFor(concept_code, party), column_code, amount, {
+        origin: 'ACCOUNTING',
+        date: line.entry_date,
+        document: line.source_reference,
+        document_type: line.source_document_type,
+        entry_number: line.entry_number,
+        account_code: line.account_code,
+        account_name: line.account_name,
+        description: line.line_description ?? line.entry_description,
+        third_party_nit: nit,
+        third_party_name: party.name,
+        debit: line.debit,
+        credit: line.credit,
+        amount,
+      });
+    }
+  }
+
+  // ── Nómina (fuente alternativa) ─────────────────────────────────────────
+  const missing_payroll_fields: EngineResult['missing_payroll_fields'] = [];
+  for (const rule of format.rules) {
+    if (rule.source !== 'PAYROLL') continue;
+    const field = rule.source_field ?? '';
+    if (!(field in PAYROLL_FIELDS)) {
+      missing_payroll_fields.push({ concept_code: rule.concept_code, source_field: field });
+      continue;
+    }
+    for (const item of input.payroll_lines) {
+      const amount = round2(item.values[field] ?? 0);
+      const nit = onlyDigits(item.employee_document_number);
+      if (amount === 0 || !nit) continue;
+      const party: EngineThirdParty = {
+        nit,
+        dv: null,
+        document_type: item.employee_document_type,
+        name: item.employee_name,
+        is_generic: false,
+        refs: [{ type: 'employee', id: item.employee_id }],
+      };
+      addToCell(rowFor(rule.concept_code, party), rule.column_code, amount, {
+        origin: 'PAYROLL',
+        date: item.period_end,
+        document: item.payroll_number,
+        document_type: 'payroll',
+        entry_number: null,
+        account_code: null,
+        account_name: null,
+        description: `${PAYROLL_FIELDS[field]} de la nómina ${item.payroll_number}`,
+        third_party_nit: nit,
+        third_party_name: item.employee_name,
+        debit: 0,
+        credit: 0,
+        amount,
+      });
+    }
+  }
+
+  // ── Cuadre contra el balance de prueba ──────────────────────────────────
+  const mismatches: LedgerMismatch[] = [];
+  for (const [key, rules] of groups) {
+    const [concept_code, column_code] = key.split('|');
+    let ledger_amount = 0;
+    for (const account of input.trial) {
+      const rule = ruleForAccount(rules, account.account_code);
+      if (!rule?.movement) continue;
+      const year_part = movementAmount(
+        rule.movement,
+        { debit: account.debit, credit: account.credit, nature: account.account_nature },
+        true,
+      );
+      const opening =
+        rule.movement === 'BALANCE_AT_CUTOFF'
+          ? movementAmount(
+              rule.movement,
+              {
+                debit: account.opening_debit,
+                credit: account.opening_credit,
+                nature: account.account_nature,
+              },
+              false,
+            )
+          : 0;
+      ledger_amount += year_part + opening;
+    }
+    ledger_amount = round2(ledger_amount);
+    const reported_amount = round2(reported.get(key) ?? 0);
+    const difference = round2(ledger_amount - reported_amount);
+    if (Math.abs(difference) >= 0.01) {
+      mismatches.push({
+        concept_code,
+        column_code,
+        ledger_amount,
+        reported_amount,
+        difference,
+        accounts_without_third_party: [...(without_third_party.get(key) ?? [])].sort(),
+      });
+    }
+  }
+
+  return {
+    rows: applyMinorAmounts(format, [...rows.values()]),
+    mismatches,
+    missing_payroll_fields,
+  };
+}
+
+/**
+ * Cuantías menores: el tercero cuyos valores del concepto quedan todos por
+ * debajo del tope de la plantilla se reporta sumado en el NIT genérico.
+ */
+function applyMinorAmounts(format: EngineFormat, rows: EngineRow[]): EngineRow[] {
+  const threshold = format.minor_amount_threshold;
+  const generic_nit = format.generic_nit;
+  const order = new Map(format.concepts.map((c, i) => [c.concept_code, i]));
+  const sort = (list: EngineRow[]) =>
+    list.sort(
+      (a, b) =>
+        (order.get(a.concept_code) ?? 999) - (order.get(b.concept_code) ?? 999) ||
+        Number(a.third_party.is_generic) - Number(b.third_party.is_generic) ||
+        a.third_party.nit.localeCompare(b.third_party.nit),
+    );
+  if (threshold == null || !generic_nit) return sort(rows);
+
+  const kept: EngineRow[] = [];
+  const generic = new Map<string, EngineRow>();
+  for (const row of rows) {
+    const values = Object.values(row.cells);
+    const is_minor = values.length > 0 && values.every((v) => Math.abs(v) < threshold);
+    if (!is_minor) {
+      kept.push(row);
+      continue;
+    }
+    let target = generic.get(row.concept_code);
+    if (!target) {
+      target = {
+        concept_code: row.concept_code,
+        third_party: {
+          nit: generic_nit,
+          dv: null,
+          document_type: GENERIC_DOCUMENT_TYPE,
+          name: MINOR_AMOUNTS_NAME,
+          is_generic: true,
+          refs: [],
+        },
+        cells: {},
+        lines: {},
+      };
+      generic.set(row.concept_code, target);
+    }
+    for (const [column, value] of Object.entries(row.cells)) {
+      target.cells[column] = round2((target.cells[column] ?? 0) + value);
+      target.lines[column] = [...(target.lines[column] ?? []), ...(row.lines[column] ?? [])];
+    }
+  }
+  return sort([...kept, ...generic.values()]);
+}
