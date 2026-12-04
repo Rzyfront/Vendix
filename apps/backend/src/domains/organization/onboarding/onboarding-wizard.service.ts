@@ -1904,10 +1904,10 @@ export class OnboardingWizardService {
       },
     });
     if (!user) {
-      throw new BadRequestException('User not found');
+      throw new BadRequestException('No encontramos tu usuario. Vuelve a iniciar sesión.');
     }
     if (!user.organization_id) {
-      throw new BadRequestException('User has no organization');
+      throw new BadRequestException('Tu usuario no tiene una organización asociada.');
     }
     const organizationId = user.organization_id;
 

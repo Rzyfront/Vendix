@@ -12,7 +12,7 @@ export const IDEMPOTENCY_HEADER: ApiHeaderOptions = {
 
 const DESCRIPTIONS: Record<keyof typeof ERROR_EXAMPLES, string> = {
   401: 'Llave inválida, revocada o vencida.',
-  403: 'La llave no tiene el scope, o el comercio no tiene su suscripción pagada o está vencida.',
+  403: '`AUTH_PERM_001` (mensaje «Access denied»): la llave no tiene el scope de la operación. `SUBSCRIPTION_003`/`_004` (solo en `POST`, con cualquier llave): suscripción cancelada, vencida o sin plan; otros bloqueos de suscripción responden 402 o 404 (ver la descripción general). `PLAN_MODULE_NOT_INCLUDED`: al emitir con llave de producción, el plan del comercio no incluye la emisión o venció.',
   404: 'Documento de otro comercio o de otro ambiente (una llave de prueba no ve documentos de producción ni una de producción los simulados), o inexistente.',
   409: 'Idempotency-Key reusada con otro cuerpo o en curso; llave de producción en un comercio sin configuración DIAN de producción.',
   422: 'Validación: details.fields trae los errores por campo.',

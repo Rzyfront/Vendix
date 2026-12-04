@@ -205,7 +205,7 @@ export class OnboardingWizardController {
   })
   @ApiResponse({
     status: 200,
-    description: 'API partner onboarding completed successfully',
+    description: 'Organización registrada como aliado de Vendix Factura API',
   })
   async setupApiPartner(
     @Req() req: AuthenticatedRequest,
@@ -215,13 +215,13 @@ export class OnboardingWizardController {
       const result = await this.wizardService.setupApiPartner(req.user.id, dto);
       return this.responseService.success(
         result,
-        'API partner onboarding completed successfully',
+        'Organización registrada como aliado de Vendix Factura API',
       );
     } catch (error) {
       // Conserva el `error_code` estable de las guardias del aliado.
       if (error instanceof VendixHttpException) throw error;
       return this.responseService.error(
-        error.message || 'Error setting up API partner',
+        error.message || 'No se pudo registrar la organización como aliado',
         error.response?.message || error.message,
         error.status || 400,
       );
