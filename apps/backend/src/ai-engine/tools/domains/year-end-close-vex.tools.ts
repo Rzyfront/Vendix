@@ -236,7 +236,9 @@ export function createYearEndCloseVexTools(
     ];
   }
 
-  function presentSimulation(sim: AnnualCloseSimulation) {
+  function presentSimulation(
+    sim: AnnualCloseSimulation,
+  ): Record<string, unknown> {
     const blocking = sim.checks.filter(
       (c) => c.blocking && c.status === 'failed',
     );
@@ -466,7 +468,10 @@ export function createYearEndCloseVexTools(
       requiresConfirmation: true,
       fiscalResponsibility: 'strict',
       irreversible: true,
-      preview: async (args, context): Promise<ToolPreview> => {
+      preview: async (
+        args: Record<string, any>,
+        context: ToolExecutionContext,
+      ): Promise<ToolPreview> => {
         const year = yearArg(args?.period_year);
         if (!year)
           return previewError(
@@ -618,7 +623,10 @@ export function createYearEndCloseVexTools(
       requiresConfirmation: true,
       fiscalResponsibility: 'strict',
       irreversible: true,
-      preview: async (args, context): Promise<ToolPreview> => {
+      preview: async (
+        args: Record<string, any>,
+        context: ToolExecutionContext,
+      ): Promise<ToolPreview> => {
         const plan = await planReopen(args ?? {}, context);
         if (!plan.ok) return previewError('Reabrir cierre', plan.message);
         const changes: ToolPreview['changes'] = [

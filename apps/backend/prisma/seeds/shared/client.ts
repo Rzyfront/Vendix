@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import * as pg from 'pg';
 
@@ -19,7 +19,7 @@ export function getPrismaClient(): PrismaClient {
 
   const pool = new pg.Pool({ connectionString });
   const adapter = new PrismaPg(pool);
-  prismaInstance = new PrismaClient({ adapter });
+  prismaInstance = new PrismaClient<Prisma.PrismaClientOptions>({ adapter });
 
   return prismaInstance;
 }

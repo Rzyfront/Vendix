@@ -88,15 +88,29 @@ export interface AnnualCloseSimulation {
   closing_entries: never[];
 }
 
+type EvaluatedFiscalCloseCheckStatus = 'failed' | 'warning' | 'passed';
+
+interface EvaluatedFiscalCloseCheck {
+  check_key: string;
+  title: string;
+  description: string;
+  blocking: boolean;
+  status: EvaluatedFiscalCloseCheckStatus;
+  result_summary: string;
+  metadata: Prisma.InputJsonObject;
+}
+
 /** A check result after keeping its audited manual override. */
-type CheckWithOverride<R extends { status: string; metadata?: unknown }> = Omit<
-  R,
-  'status' | 'metadata'
-> & {
-  status: R['status'] | 'manually_overridden';
-  metadata: R['metadata'] | Record<string, unknown>;
+interface FiscalCloseCheckWithOverride {
+  check_key: string;
+  title: string;
+  description: string;
+  blocking: boolean;
+  status: EvaluatedFiscalCloseCheckStatus | 'manually_overridden';
+  result_summary: string;
+  metadata: Prisma.InputJsonObject;
   preserveOverride: boolean;
-};
+}
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -572,23 +586,18 @@ export class FiscalCloseService {
    * A blocking check that still fails keeps its audited manual override
    * (same rule for the persisted re-check and for the annual simulation).
    */
-  private withPersistedOverrides<
-    R extends { check_key: string; blocking: boolean; status: string } & Record<
-      string,
-      any
-    >,
-  >(
-    results: R[],
+  private withPersistedOverrides(
+    results: EvaluatedFiscalCloseCheck[],
     existingChecks: Array<{
       check_key: string;
       status: string;
       metadata: unknown;
     }>,
-  ): Array<CheckWithOverride<R>> {
+  ): FiscalCloseCheckWithOverride[] {
     const existingByKey = new Map(
       existingChecks.map((check) => [check.check_key, check]),
     );
-    return results.map((result) => {
+    return results.map((result): FiscalCloseCheckWithOverride => {
       const existing = existingByKey.get(result.check_key);
       const preserveOverride =
         existing?.status === 'manually_overridden' &&
@@ -599,12 +608,12 @@ export class FiscalCloseService {
         return {
           ...result,
           preserveOverride: false,
-        } as unknown as CheckWithOverride<R>;
+        };
       }
 
       return {
         ...result,
-        status: 'manually_overridden' as const,
+        status: 'manually_overridden',
         preserveOverride: true,
         metadata: {
           ...((existing.metadata as Record<string, unknown> | null) ?? {}),
@@ -614,8 +623,8 @@ export class FiscalCloseService {
             metadata: result.metadata,
             checked_at: new Date().toISOString(),
           },
-        },
-      } as CheckWithOverride<R>;
+        } as Prisma.InputJsonObject,
+      };
     });
   }
 
@@ -801,7 +810,9 @@ export class FiscalCloseService {
     };
   }
 
-  private async evaluateChecks(session: any) {
+  private async evaluateChecks(
+    session: any,
+  ): Promise<EvaluatedFiscalCloseCheck[]> {
     const periodRange = buildDateRangeFilter(
       session.period_start,
       session.period_end,
@@ -955,7 +966,7 @@ export class FiscalCloseService {
     );
     const byKey: Record<
       string,
-      { count?: number; passed: boolean; metadata?: Record<string, unknown> }
+      { count?: number; passed: boolean; metadata?: Prisma.InputJsonObject }
     > = {
       dian_invoices_all_accepted: {
         count: pendingInvoices,
@@ -1017,7 +1028,7 @@ export class FiscalCloseService {
           ? `Revisión pendiente: ${result.count ?? 'diferencia detectada'}`
           : 'Sin hallazgos bloqueantes',
         metadata: result.metadata ?? { count: result.count ?? 0 },
-      } as const;
+      };
     });
   }
 

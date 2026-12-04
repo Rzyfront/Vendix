@@ -20,7 +20,7 @@ export abstract class BasePrismaService implements OnModuleInit {
     const pool = new Pool({ connectionString, max });
     const adapter = new PrismaPg(pool);
 
-    this.baseClient = new PrismaClient({
+    this.baseClient = new PrismaClient<Prisma.PrismaClientOptions>({
       adapter,
       log: ['error', 'warn'],
     });
