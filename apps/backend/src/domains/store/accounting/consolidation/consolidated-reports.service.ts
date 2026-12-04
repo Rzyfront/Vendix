@@ -21,6 +21,12 @@ export interface ConsolidationReportSource {
   getTrialBalance(q: { fiscal_period_id: number; store_id?: number }): Promise<any>;
   getBalanceSheet(q: { fiscal_period_id: number; store_id?: number }): Promise<any>;
   getIncomeStatement(q: { fiscal_period_id: number; store_id?: number }): Promise<any>;
+  /**
+   * Store whose adjustments this source may read (R2 / F9-R10). `undefined`
+   * = every adjustment of the session (organization panel); a number = only
+   * that store's adjustments, so a store never adds or sees a sibling's.
+   */
+  adjustmentsStoreId?(): number | undefined;
 }
 
 function round2(value: number): number {
@@ -66,6 +72,8 @@ export class ConsolidatedReportsService {
       getTrialBalance: (q) => this.accounting_reports.getTrialBalance(q),
       getBalanceSheet: (q) => this.accounting_reports.getBalanceSheet(q),
       getIncomeStatement: (q) => this.accounting_reports.getIncomeStatement(q),
+      // Fails closed: without a store in the context no adjustment matches.
+      adjustmentsStoreId: () => RequestContextService.getStoreId() ?? -1,
     };
   }
 
@@ -80,9 +88,13 @@ export class ConsolidatedReportsService {
     return session;
   }
 
-  private async getSessionAdjustments(session_id: number) {
+  private async getSessionAdjustments(
+    session_id: number,
+    source: ConsolidationReportSource,
+  ) {
+    const store_id = source.adjustmentsStoreId?.();
     return this.prisma.consolidation_adjustments.findMany({
-      where: { session_id },
+      where: { session_id, ...(store_id !== undefined ? { store_id } : {}) },
       include: {
         account: {
           select: { id: true, code: true, name: true },
@@ -141,7 +153,7 @@ export class ConsolidatedReportsService {
     source: ConsolidationReportSource = this.storeSource(),
   ) {
     const session = await this.getSessionWithPeriod(session_id);
-    const adjustments = await this.getSessionAdjustments(session_id);
+    const adjustments = await this.getSessionAdjustments(session_id, source);
 
     const combined = await source.getTrialBalance({
       fiscal_period_id: session.fiscal_period_id,
@@ -187,7 +199,7 @@ export class ConsolidatedReportsService {
     source: ConsolidationReportSource = this.storeSource(),
   ) {
     const session = await this.getSessionWithPeriod(session_id);
-    const adjustments = await this.getSessionAdjustments(session_id);
+    const adjustments = await this.getSessionAdjustments(session_id, source);
 
     const stores = await source.listStores(session.organization_id);
     const store_balances = await Promise.all(
@@ -263,7 +275,7 @@ export class ConsolidatedReportsService {
     source: ConsolidationReportSource = this.storeSource(),
   ) {
     const session = await this.getSessionWithPeriod(session_id);
-    const adjustments = await this.getSessionAdjustments(session_id);
+    const adjustments = await this.getSessionAdjustments(session_id, source);
 
     const stores = await source.listStores(session.organization_id);
     const store_statements = await Promise.all(

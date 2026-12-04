@@ -213,13 +213,8 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
     icon: 'piggy-bank',
     route: '/admin/accounting/budgets',
   },
-  {
-    id: 'consolidation',
-    label: 'Consolidación',
-    shortLabel: 'Consolid.',
-    icon: 'layers',
-    route: '/admin/accounting/consolidation',
-  },
+  // No 'consolidation' tab: the consolidated view is seen only from the
+  // organization panel (R2 / F9-R10); the store API answers 403.
   {
     id: 'reports',
     label: 'Reportes',

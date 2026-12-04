@@ -1,3 +1,4 @@
+import { RequestContextService } from '../../../common/context/request-context.service';
 import {
   createFinanceOpsTools,
   FinanceOpsToolDeps,
@@ -483,6 +484,35 @@ describe('finance-ops.tools · F-95..F-100', () => {
   });
 
   describe('F-100 get_consolidation_status', () => {
+    // The consolidation is read from the organization panel (R2 / F9-R10).
+    let ctxSpy: jest.SpyInstance;
+    beforeEach(() => {
+      ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 3, app_type: 'ORG_ADMIN' } as any);
+    });
+    afterEach(() => ctxSpy.mockRestore());
+
+    it('sad: desde una tienda → {error, next_step} sin leer sesiones ni ajustes', async () => {
+      ctxSpy.mockReturnValue({
+        organization_id: 3,
+        store_id: 7,
+        app_type: 'STORE_ADMIN',
+      } as any);
+      const { tools, deps } = buildTools();
+      for (const args of [{ session_id: 3 }, {}]) {
+        const out = await run(tools, 'get_consolidation_status', args);
+        expect(out.error).toBe(
+          'La consolidación se ve desde el panel de la organización.',
+        );
+        expect(out.next_step).toMatch('Organización');
+        expect(out.session).toBeUndefined();
+        expect(out.sessions).toBeUndefined();
+      }
+      expect(deps.consolidationService.findOneSession).not.toHaveBeenCalled();
+      expect(deps.consolidationService.findAllSessions).not.toHaveBeenCalled();
+    });
+
     it('happy: con session_id detalla la sesión', async () => {
       const { tools, deps } = buildTools();
       expect(
