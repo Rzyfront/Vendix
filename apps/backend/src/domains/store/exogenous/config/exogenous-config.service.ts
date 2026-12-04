@@ -287,14 +287,18 @@ export class ExogenousConfigService {
     });
   }
 
-  /** Historial de la copia: quién, cuándo y qué cambió (más reciente primero). */
+  /**
+   * Historial de la copia: quién, cuándo y qué cambió (más reciente primero).
+   * «Quién» va como nombre legible en `user_name` (RF4.1 · R9 · DT-68): la
+   * pantalla no debe resolver ni mostrar el id del usuario.
+   */
   async getHistory(
     ctx: ExogenousConfigContext,
     fiscal_year: number,
     format_code: string,
   ) {
     const config = await this.findConfigOrThrow(ctx, fiscal_year, format_code);
-    return this.prisma.exogenous_config_audit.findMany({
+    const rows = await this.prisma.exogenous_config_audit.findMany({
       where: {
         config_id: config.id,
         organization_id: ctx.organization_id,
@@ -302,6 +306,29 @@ export class ExogenousConfigService {
       },
       orderBy: { created_at: 'desc' },
     });
+    const user_ids = [
+      ...new Set(
+        rows
+          .map((row) => row.user_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+    const users = user_ids.length
+      ? await this.prisma.users.findMany({
+          where: { id: { in: user_ids } },
+          select: { id: true, first_name: true, last_name: true, username: true },
+        })
+      : [];
+    const names = new Map(
+      users.map((u) => [
+        u.id,
+        `${u.first_name ?? ''} ${u.last_name ?? ''}`.trim() || u.username,
+      ]),
+    );
+    return rows.map((row) => ({
+      ...row,
+      user_name: row.user_id == null ? null : (names.get(row.user_id) ?? null),
+    }));
   }
 
   private async findConfigOrThrow(

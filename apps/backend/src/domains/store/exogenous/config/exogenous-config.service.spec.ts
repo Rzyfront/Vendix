@@ -56,6 +56,9 @@ function makeDb() {
     rules: [] as Row[],
     audit: [] as Row[],
     templates: [TEMPLATE_2027] as Row[],
+    users: [
+      { id: 7, first_name: 'Laura', last_name: 'Gómez', username: 'lgomez' },
+    ] as Row[],
   };
   let next_id = 1000;
   const matches = (row: Row, where: Row = {}) =>
@@ -137,6 +140,11 @@ function makeDb() {
       updateMany: jest.fn(),
       delete: jest.fn(),
       deleteMany: jest.fn(),
+    },
+    users: {
+      findMany: jest.fn(async ({ where }: any) =>
+        db.users.filter((u) => where.id.in.includes(u.id)),
+      ),
     },
     $transaction: jest.fn(async (fn: (tx: any) => Promise<unknown>) => fn(prisma)),
   };
@@ -233,6 +241,21 @@ describe('ExogenousConfigService (FF1 · TF1.3)', () => {
 
     const history = await service.getHistory(ORG_A, 2027, '1001');
     expect(history.map((h: Row) => h.action).sort()).toEqual(['CREATE_FROM_TEMPLATE', 'UPDATE_CONCEPT']);
+  });
+
+  it('el historial dice quién cambió con su nombre, no con su id (RF4.1 · R9 · DT-68)', async () => {
+    await service.createFromTemplate(ORG_A, 2027, '1001');
+    await service.createFromTemplate({ ...ORG_A, accounting_entity_id: 11, user_id: null }, 2027, '1001');
+
+    const history = await service.getHistory(ORG_A, 2027, '1001');
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ action: 'CREATE_FROM_TEMPLATE', user_name: 'Laura Gómez' });
+    expect(prisma.users.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: [7] } } }),
+    );
+
+    const anonymous = await service.getHistory({ ...ORG_A, accounting_entity_id: 11 }, 2027, '1001');
+    expect(anonymous[0].user_name).toBeNull();
   });
 
   it('bloquea la configuración antes de leer y reemplazar las reglas (guardados simultáneos)', async () => {
