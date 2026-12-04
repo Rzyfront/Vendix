@@ -122,6 +122,20 @@ export class TaxesController {
 
   @ApiOperation({
     summary:
+      'Contar las categorías de impuesto de la tienda (todas las páginas)',
+  })
+  @Get('stats')
+  @Permissions('store:taxes:read')
+  async getStats() {
+    const stats = await this.taxesService.getStats();
+    return this.responseService.success(
+      stats,
+      'Estadísticas de impuestos obtenidas exitosamente',
+    );
+  }
+
+  @ApiOperation({
+    summary:
       'Ver el detalle de una categoría de impuesto',
   })
   @Get(':id')
@@ -169,9 +183,23 @@ export class TaxesController {
     @Param('id', ParseIntPipe) id: number,
     @Req() req: AuthenticatedRequest,
   ) {
-    await this.taxesService.remove(id, req.user);
-    return this.responseService.deleted(
-      'Categoría de impuesto eliminada exitosamente',
+    const tax = await this.taxesService.remove(id, req.user);
+    return this.responseService.updated(
+      tax,
+      'Categoría de impuesto archivada. Puedes restaurarla cuando quieras.',
+    );
+  }
+
+  @Post(':id/restore')
+  @Permissions('store:taxes:update')
+  async restore(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const tax = await this.taxesService.restore(id, req.user);
+    return this.responseService.updated(
+      tax,
+      'Categoría de impuesto restaurada',
     );
   }
 }

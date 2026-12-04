@@ -67,6 +67,8 @@ export interface TaxCategory {
    * `taxIsActive()` defaultea a `true`.
    */
   is_active?: boolean;
+  /** Fecha de archivo; `null` = activa (FQ5 RQ5.8). */
+  archived_at?: string | null;
 }
 
 export interface CreateTaxCategoryDto {
@@ -83,16 +85,26 @@ export interface CreateTaxCategoryDto {
 }
 
 /**
- * Campos seguros para `PATCH /store/taxes/:id`: solo columnas reales de
- * `tax_categories`. `rate`, `type`, `is_compound` y `sort_order` se excluyen
- * a propósito (viven en `tax_rates` o no son columnas; enviarlos rompería el
- * update de Prisma en el backend).
+ * Campos de `PATCH /store/taxes/:id`. El backend reparte cada campo a su tabla
+ * (`tax_categories` o `tax_rates`); `type` no se envía.
  */
 export interface UpdateTaxCategoryDto {
   name?: string;
   description?: string;
   tax_type?: TaxFiscalType;
   is_inclusive?: boolean;
+  /** Porcentaje en UI (19 = 19%); el backend lo guarda en `tax_rates` como fracción. */
+  rate?: number;
+}
+
+/** KPIs de `GET /store/taxes/stats`: cuentan todas las categorías, no la página. */
+export interface TaxCategoryStats {
+  total: number;
+  active: number;
+  iva: number;
+  inc: number;
+  exempt: number;
+  inclusive: number;
 }
 
 /** Query soportada de verdad por `findAll` (page/limit/search). */
@@ -100,6 +112,8 @@ export interface TaxCategoryQuery {
   page?: number;
   limit?: number;
   search?: string;
+  /** `inactive` = archivadas (FQ5 RQ5.8); por defecto el backend trae activas. */
+  status?: 'active' | 'inactive';
 }
 
 export const TAX_FISCAL_TYPE_LABELS: Record<TaxFiscalType, string> = {
@@ -139,16 +153,19 @@ export function taxRatePercent(category: TaxCategory): number | null {
   return Math.round(fraction * 10000) / 100;
 }
 
-/** `true` = precio ya trae el impuesto dentro. Gana la tasa, luego categoría. */
+/**
+ * `true` = precio ya trae el impuesto dentro. Misma precedencia que el POS
+ * (`catalogInclusiveDefault`): gana la categoría, luego la tasa.
+ */
 export function taxIsInclusive(category: TaxCategory): boolean {
   return (
-    taxFirstRate(category)?.is_inclusive ?? category.is_inclusive ?? false
+    category.is_inclusive ?? taxFirstRate(category)?.is_inclusive ?? false
   );
 }
 
-/** v1: sin columna de estado en backend, toda categoría lee como activa. */
+/** Activa = no archivada (`archived_at` NULL; FQ5 RQ5.8). */
 export function taxIsActive(category: TaxCategory): boolean {
-  return category.is_active !== false;
+  return !category.archived_at && category.is_active !== false;
 }
 
 /** "Exento" = tasa 0 (no existe `tax_type` exento en el backend). */

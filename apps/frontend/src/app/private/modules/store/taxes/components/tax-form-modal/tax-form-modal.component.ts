@@ -38,6 +38,7 @@ import {
   TaxFiscalType,
   UpdateTaxCategoryDto,
   taxFirstRate,
+  taxIsInclusive,
   taxRatePercent,
 } from '../../interfaces/tax-category.interface';
 
@@ -254,10 +255,11 @@ export class TaxFormModalComponent {
           tax_type: editing.tax_type ?? 'iva',
           rate: taxRatePercent(editing),
           is_compound: firstRate?.is_compound ?? false,
-          is_inclusive: editing.is_inclusive ?? firstRate?.is_inclusive ?? false,
+          // Same reader as the table and the POS picker: rate flag, then category.
+          is_inclusive: taxIsInclusive(editing),
         });
-        // v1: PATCH no toca tax_rates → tasa/compuesto no editables.
-        this.form.get('rate')?.disable();
+        // The backend persists the percentage on tax_rates; «compuesto» stays fixed.
+        this.form.get('rate')?.enable();
         this.form.get('is_compound')?.disable();
       } else {
         this.form.get('rate')?.enable();
@@ -277,12 +279,12 @@ export class TaxFormModalComponent {
     const editing = this.tax();
 
     if (editing) {
-      // Solo columnas reales de tax_categories (ver nota v1 del archivo).
       const dto: UpdateTaxCategoryDto = {
         name: raw.name.trim(),
         tax_type: raw.tax_type,
         is_inclusive: raw.is_inclusive,
       };
+      if (raw.rate != null) dto.rate = Number(raw.rate);
       const description = raw.description.trim();
       if (description) dto.description = description;
       this.service

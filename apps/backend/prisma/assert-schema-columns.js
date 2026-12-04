@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Archivar categorías de impuesto (20270127090000, FQ5 RQ5.8) ---
+  // Prisma nombra todas las columnas de tax_categories en cada SELECT: sin la
+  // migración, listar impuestos, el POS y los productos dan 500.
+  'tax_categories.archived_at',
   // --- Baja de comercio del aliado (20270125100000, Factura API C6) ---
   // Crear cualquier API key consulta esta tabla: sin la migración, crear
   // llaves (panel de tienda o de aliado) da 500.

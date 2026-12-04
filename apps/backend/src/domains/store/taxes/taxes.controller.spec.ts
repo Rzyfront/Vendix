@@ -3,7 +3,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { TaxesController } from './taxes.controller';
 import { TaxesService } from './taxes.service';
 
-describe('TaxesController (FQ2 · RQ2.3) — rechazos con 4xx real, nunca 200', () => {
+describe('TaxesController (FQ2 · RQ2.3, FQ5 · RQ5.8) — 4xx real y archivar sin borrar', () => {
   let base: any;
   let prisma: any;
   let controller: TaxesController;
@@ -19,7 +19,8 @@ describe('TaxesController (FQ2 · RQ2.3) — rechazos con 4xx real, nunca 200', 
       product_tax_assignments: base.product_tax_assignments,
       tax_categories: {
         findFirst: jest.fn().mockResolvedValue({ id: 7 }),
-        delete: jest.fn().mockResolvedValue({ id: 7 }),
+        update: jest.fn(({ data }) => Promise.resolve({ id: 7, ...data })),
+        delete: jest.fn(),
       },
     };
     const fiscalScope: any = {
@@ -39,16 +40,14 @@ describe('TaxesController (FQ2 · RQ2.3) — rechazos con 4xx real, nunca 200', 
 
   afterEach(() => jest.restoreAllMocks());
 
-  it('eliminar una categoría en uso por productos ⇒ 409 TAX_CATEGORY_IN_USE_001 y no se borra', async () => {
+  it('archivar una categoría en uso por productos la archiva (FQ5 RQ5.8), no la borra', async () => {
     base.product_tax_assignments.count.mockResolvedValue(3);
 
-    await expect(controller.remove(7, req)).rejects.toMatchObject({
-      status: 409,
-      response: expect.objectContaining({
-        error_code: 'TAX_CATEGORY_IN_USE_001',
-        message:
-          'Este impuesto está en uso por productos. Quítalo de esos productos o desactívalo en lugar de eliminarlo.',
-      }),
+    const result = await controller.remove(7, req);
+
+    expect(result).toMatchObject({
+      success: true,
+      message: 'Categoría de impuesto archivada. Puedes restaurarla cuando quieras.',
     });
     expect(prisma.tax_categories.delete).not.toHaveBeenCalled();
   });
@@ -62,14 +61,13 @@ describe('TaxesController (FQ2 · RQ2.3) — rechazos con 4xx real, nunca 200', 
     });
   });
 
-  it('un éxito conserva la forma de siempre', async () => {
-    const result = await controller.remove(7, req);
+  it('restaurar responde 200 con la categoría activa', async () => {
+    const result = await controller.restore(7, req);
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       success: true,
-      data: null,
-      message: 'Categoría de impuesto eliminada exitosamente',
+      data: { id: 7, archived_at: null },
+      message: 'Categoría de impuesto restaurada',
     });
-    expect(prisma.tax_categories.delete).toHaveBeenCalledWith({ where: { id: 7 } });
   });
 });

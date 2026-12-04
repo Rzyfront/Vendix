@@ -3871,6 +3871,8 @@ model tax_categories {
   // backward compatibility with all historical invoices. Per-line override
   // lives on `invoice_taxes.is_inclusive` and `invoice_items.is_inclusive`.
   is_inclusive            Boolean?                  @default(false)
+  // FQ5 (RQ5.8): «Archivar» marca la fecha en vez de borrar; NULL = activa.
+  archived_at             DateTime?                 @db.Timestamp(6)
   product_tax_assignments product_tax_assignments[]
   stores                  stores?                   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   organizations           organizations?            @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -3883,6 +3885,7 @@ model tax_categories {
   service_stations_reservation_fee service_stations[] @relation("service_stations_reservation_fee_tax_category")
 
   @@index([organization_id])
+  @@index([store_id, archived_at])
 }
 
 model tax_rates {

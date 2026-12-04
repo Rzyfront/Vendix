@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 
 import {
@@ -17,6 +18,12 @@ import {
   type ResolvedLineTotals,
   type TaxRateForResolution,
 } from './utils/tax-inclusive-math.util';
+import {
+  buildCategoryUpdateData,
+  buildRateUpdateData,
+  computeTaxStats,
+  archiveFilter,
+} from './utils/tax-category-persistence.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   FiscalScopeService,
@@ -281,17 +288,34 @@ export class TaxesService {
       select: { id: true },
     });
 
+    const is_inclusive = createTaxCategoryDto.is_inclusive ?? false;
+
     if (existing) {
-      return this.prisma.tax_categories.update({
+      // The upsert is the "edit" path of the fiscal wizard / manual re-create:
+      // percentage, kind and «Incluido» must be persisted, not silently dropped.
+      const updated = await this.prisma.tax_categories.update({
         where: { id: existing.id },
         data: {
           description: createTaxCategoryDto.description,
           tax_type: createTaxCategoryDto.tax_type ?? TaxFiscalType.IVA,
+          is_inclusive,
+          // Re-creating an archived category brings it back (RQ5.8).
+          archived_at: null,
         },
         include: {
           tax_rates: true,
         },
       });
+      await this.prisma.tax_rates.updateMany({
+        where: { tax_category_id: existing.id },
+        data: buildRateUpdateData({
+          rate: createTaxCategoryDto.rate,
+          is_compound: createTaxCategoryDto.is_compound,
+          sort_order: createTaxCategoryDto.sort_order,
+          is_inclusive,
+        }),
+      });
+      return updated;
     }
 
     return this.prisma.tax_categories.create({
@@ -299,6 +323,7 @@ export class TaxesService {
         name: createTaxCategoryDto.name,
         description: createTaxCategoryDto.description,
         tax_type: createTaxCategoryDto.tax_type ?? TaxFiscalType.IVA,
+        is_inclusive,
         store_id: context.store_id,
         tax_rates: {
           create: {
@@ -307,6 +332,7 @@ export class TaxesService {
             store_id: context.store_id,
             is_compound: createTaxCategoryDto.is_compound || false,
             priority: createTaxCategoryDto.sort_order || 0,
+            is_inclusive,
           },
         },
       },
@@ -316,11 +342,32 @@ export class TaxesService {
     });
   }
 
+  /**
+   * KPI counts over every category of the store (or organization, when the
+   * fiscal scope is ORGANIZATION) — never just the current page.
+   */
+  async getStats() {
+    const context = await this.getFiscalContext();
+    const categories =
+      context.fiscal_scope === 'ORGANIZATION'
+        ? await this.prisma.withoutScope().tax_categories.findMany({
+            where: {
+              organization_id: context.organization_id,
+              store_id: null,
+            },
+            include: { tax_rates: true },
+          })
+        : await this.prisma.tax_categories.findMany({
+            include: { tax_rates: true },
+          });
+    return computeTaxStats(categories);
+  }
+
   async findAll(query: TaxCategoryQueryDto) {
     const context = await this.getFiscalContext();
-    const { page = 1, limit = 10, search } = query;
+    const { page = 1, limit = 10, search, status } = query;
     const skip = (page - 1) * limit;
-    const where: any = {};
+    const where: any = { ...archiveFilter(status) };
 
     if (search)
       where.OR = [{ name: { contains: search, mode: 'insensitive' } }];
@@ -383,6 +430,7 @@ export class TaxesService {
     // Auto-scoped by StorePrismaService
     const taxCategory = await this.prisma.tax_categories.findFirst({
       where: { id },
+      include: { tax_rates: true },
     });
     if (!taxCategory) throw new VendixHttpException(ErrorCodes.CAT_FIND_001);
 
@@ -399,42 +447,56 @@ export class TaxesService {
       throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
     await this.findOne(id, user);
-    return this.prisma.tax_categories.update({
+
+    // `rate`, `is_compound` and `sort_order` are NOT columns of
+    // `tax_categories`: they live on `tax_rates`. `is_inclusive` lives on both.
+    const updated = await this.prisma.tax_categories.update({
       where: { id },
-      data: updateTaxCategoryDto,
+      data: buildCategoryUpdateData(updateTaxCategoryDto) as Prisma.tax_categoriesUpdateInput,
+      include: { tax_rates: true },
     });
+
+    const rateData = buildRateUpdateData(updateTaxCategoryDto);
+    if (Object.keys(rateData).length > 0) {
+      await this.prisma.tax_rates.updateMany({
+        where: { tax_category_id: id },
+        data: rateData,
+      });
+      return this.findOne(id, user);
+    }
+    return updated;
   }
 
+  /**
+   * FQ5 (RQ5.8 · I-08): «Archivar» no borra. La categoría deja de ofrecerse en
+   * los selectores (la lista por defecto solo trae activas) y se puede
+   * restaurar. Los productos que ya la tienen asignada la conservan: archivar
+   * no cambia lo que cobra el POS ni rompe las FKs de tarifas de envío.
+   */
   async remove(id: number, user: any) {
     const context = await this.getFiscalContext();
     if (context.fiscal_scope === 'ORGANIZATION') {
       throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
     await this.findOne(id, user);
-
-    // `shipping_rates.tax_category_id` es FK RESTRICT: sin este chequeo el
-    // borrado revienta con un error de FK opaco. Se cuenta sin scoping de
-    // tienda a propósito: la FK bloquea igual si la usa cualquier tarifa.
-    const shipping_rates_in_use = await this.prisma
-      .withoutScope()
-      .shipping_rates.count({ where: { tax_category_id: id } });
-    if (shipping_rates_in_use > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `No se puede eliminar la categoría: la usan ${shipping_rates_in_use} tarifa(s) de envío. Quita el impuesto de esas tarifas primero.`,
-        { tax_category_id: id, shipping_rates_in_use },
-      );
-    }
-
-    // FQ2 (RQ2.3): las asignaciones producto-impuesto son FK sin cascada;
-    // se avisa con un 409 claro en vez de dejar escapar el error de la base.
-    const products_in_use = await this.prisma.product_tax_assignments.count({
-      where: { tax_category_id: id },
+    return this.prisma.tax_categories.update({
+      where: { id },
+      data: { archived_at: new Date() },
+      include: { tax_rates: true },
     });
-    if (products_in_use > 0) {
-      throw new VendixHttpException(ErrorCodes.TAX_CATEGORY_IN_USE_001);
-    }
+  }
 
-    return this.prisma.tax_categories.delete({ where: { id } });
+  /** FQ5 (RQ5.8): devuelve una categoría archivada al catálogo activo. */
+  async restore(id: number, user: any) {
+    const context = await this.getFiscalContext();
+    if (context.fiscal_scope === 'ORGANIZATION') {
+      throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
+    }
+    await this.findOne(id, user);
+    return this.prisma.tax_categories.update({
+      where: { id },
+      data: { archived_at: null },
+      include: { tax_rates: true },
+    });
   }
 }

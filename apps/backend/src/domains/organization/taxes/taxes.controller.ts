@@ -105,6 +105,16 @@ export class OrgTaxesController {
     }
   }
 
+  @Get('stats')
+  @Permissions('organization:taxes:read')
+  async getStats(@Query() query: TaxCategoryQueryDto) {
+    const stats = await this.taxesService.getStats(query.store_id);
+    return this.responseService.success(
+      stats,
+      'Estadísticas de impuestos obtenidas exitosamente',
+    );
+  }
+
   @Get(':id')
   @Permissions('organization:taxes:read')
   async findOne(
@@ -142,9 +152,23 @@ export class OrgTaxesController {
     @Param('id', ParseIntPipe) id: number,
     @Req() req: AuthenticatedRequest,
   ) {
-    await this.taxesService.remove(id, req.user);
-    return this.responseService.deleted(
-      'Categoría de impuesto eliminada exitosamente',
+    const tax = await this.taxesService.remove(id, req.user);
+    return this.responseService.updated(
+      tax,
+      'Categoría de impuesto archivada. Puedes restaurarla cuando quieras.',
+    );
+  }
+
+  @Post(':id/restore')
+  @Permissions('organization:taxes:update')
+  async restore(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const tax = await this.taxesService.restore(id, req.user);
+    return this.responseService.updated(
+      tax,
+      'Categoría de impuesto restaurada',
     );
   }
 }

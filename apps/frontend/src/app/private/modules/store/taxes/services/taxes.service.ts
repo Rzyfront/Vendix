@@ -8,6 +8,7 @@ import {
   TaxCategoryQuery,
   CreateTaxCategoryDto,
   UpdateTaxCategoryDto,
+  TaxCategoryStats,
 } from '../interfaces';
 import { toApiErrorView } from '../../../../../core/utils/api-error-view';
 import { TaxRequestError } from './tax-request-error';
@@ -62,6 +63,7 @@ export class TaxesService {
     if (query.page != null) params = params.set('page', String(query.page));
     if (query.limit != null) params = params.set('limit', String(query.limit));
     if (query.search) params = params.set('search', query.search);
+    if (query.status) params = params.set('status', query.status);
 
     return this.http
       .get<PaginatedApiResponse<TaxCategory>>(
@@ -74,6 +76,16 @@ export class TaxesService {
   /** Lista plana (selectores y consumidores sin paginación). */
   list(query: TaxCategoryQuery = {}): Observable<TaxCategory[]> {
     return this.listPaginated(query).pipe(map((res) => res.data || []));
+  }
+
+  /** KPIs de todas las categorías de la tienda (no solo la página actual). */
+  getStats(): Observable<TaxCategoryStats> {
+    return this.http
+      .get<ApiResponse<TaxCategoryStats>>(`${this.apiUrl}${this.basePath}/stats`)
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
   }
 
   getById(id: number): Observable<TaxCategory> {
@@ -106,10 +118,24 @@ export class TaxesService {
       );
   }
 
+  /** «Archivar»: el backend marca la categoría como archivada, no la borra. */
   remove(id: number): Observable<void> {
     return this.http
       .delete<void>(`${this.apiUrl}${this.basePath}/${id}`)
       .pipe(catchError(this.handleError));
+  }
+
+  /** Devuelve una categoría archivada al catálogo activo (FQ5 RQ5.8). */
+  restore(id: number): Observable<TaxCategory> {
+    return this.http
+      .post<ApiResponse<TaxCategory>>(
+        `${this.apiUrl}${this.basePath}/${id}/restore`,
+        {},
+      )
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
   }
 
   /**

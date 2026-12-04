@@ -47,9 +47,14 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     service = jasmine.createSpyObj<TaxesService>('TaxesService', [
       'listPaginated',
       'remove',
+      'restore',
       'seedDefault',
+      'getStats',
     ]);
     service.listPaginated.and.returnValue(list as never);
+    service.getStats.and.returnValue(
+      of({ total: 25, active: 25, iva: 20, inc: 3, exempt: 2, inclusive: 9 }),
+    );
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -121,5 +126,31 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
 
     expect(fixture.componentInstance.emptyMode()).toBe('filtered');
     expect(text()).toContain('Limpiar filtros');
+  });
+
+  it('los KPIs vienen del backend (todas las páginas), no de la página actual (FQ5 · RQ5.8)', async () => {
+    setup(page);
+    await fixture.whenStable();
+
+    expect(service.getStats).toHaveBeenCalled();
+    expect(fixture.componentInstance.taxes().length).toBe(1);
+    expect(fixture.componentInstance.stats().total).toBe(25);
+    expect(fixture.componentInstance.stats().inclusive).toBe(9);
+  });
+
+  it('«Ver archivados» lista las archivadas y «Restaurar» las devuelve (FQ5 · RQ5.8)', async () => {
+    setup(page);
+    await fixture.whenStable();
+    expect(service.listPaginated.calls.mostRecent().args[0]?.status).toBe('active');
+
+    fixture.componentInstance.onActionClick('toggle-archived');
+    expect(service.listPaginated.calls.mostRecent().args[0]?.status).toBe('inactive');
+    const actions = fixture.componentInstance.tableActions();
+    expect(actions.map((a) => a.label)).toEqual(['Restaurar']);
+
+    service.restore.and.returnValue(of(tax) as never);
+    fixture.componentInstance.restoreTax(tax);
+    expect(service.restore).toHaveBeenCalledWith(7);
+    expect(toast.toasts().some((t) => t.variant === 'success')).toBeTrue();
   });
 });

@@ -29,9 +29,10 @@ import {
 
 import {
   TaxCategory,
+  TaxCategoryQuery,
   taxFiscalLabel,
+  TaxCategoryStats,
   taxIsActive,
-  taxIsExempt,
   taxIsInclusive,
   taxRatePercent,
 } from '../../interfaces';
@@ -40,14 +41,7 @@ import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
 
-interface TaxesStats {
-  total: number;
-  active: number;
-  iva: number;
-  inc: number;
-  exempt: number;
-  inclusive: number;
-}
+type TaxesStats = TaxCategoryStats;
 
 /**
  * Lista admin de impuestos (tax_categories). Espejo de
@@ -97,6 +91,8 @@ export class TaxesListPageComponent implements OnInit {
   readonly loadError = signal<ApiErrorView | null>(null);
 
   readonly searchTerm = signal('');
+  /** FQ5 (RQ5.8): `true` = la lista muestra las categorías archivadas. */
+  readonly showArchived = signal(false);
 
   /** Modal crear/editar: `null` = creación. */
   readonly modalOpen = signal(false);
@@ -113,6 +109,9 @@ export class TaxesListPageComponent implements OnInit {
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
     { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
+    this.showArchived()
+      ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
+      : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
     { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
     { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
   ]);
@@ -155,7 +154,17 @@ export class TaxesListPageComponent implements OnInit {
     },
   ];
 
-  readonly tableActions = computed<TableAction[]>(() => [
+  readonly tableActions = computed<TableAction[]>(() =>
+    this.showArchived()
+      ? [
+          {
+            label: 'Restaurar',
+            icon: 'rotate-ccw',
+            variant: 'info',
+            action: (item: TaxCategory) => this.restoreTax(item),
+          },
+        ]
+      : [
     {
       label: 'Editar',
       icon: 'edit',
@@ -164,11 +173,12 @@ export class TaxesListPageComponent implements OnInit {
     },
     {
       label: 'Archivar',
-      icon: 'trash-2',
+      icon: 'archive',
       variant: 'danger',
       action: (item: TaxCategory) => this.confirmDelete(item),
     },
-  ]);
+        ],
+  );
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'name',
@@ -213,9 +223,10 @@ export class TaxesListPageComponent implements OnInit {
     this.isLoading.set(true);
     this.loadError.set(null);
 
-    const query: { page: number; limit: number; search?: string } = {
+    const query: TaxCategoryQuery = {
       page: this.filters().page,
       limit: this.filters().limit,
+      status: this.showArchived() ? 'inactive' : 'active',
     };
     if (this.searchTerm()) {
       query.search = this.searchTerm();
@@ -229,7 +240,7 @@ export class TaxesListPageComponent implements OnInit {
           const data = response.data ?? [];
           this.taxes.set(data);
           this.totalItems.set(response.meta?.total ?? data.length);
-          this.recalculateStats(data);
+          this.loadStats();
           this.isLoading.set(false);
         },
         error: (error) => {
@@ -241,15 +252,16 @@ export class TaxesListPageComponent implements OnInit {
       });
   }
 
-  private recalculateStats(list: TaxCategory[]): void {
-    this.stats.set({
-      total: this.totalItems(),
-      active: list.filter((t) => taxIsActive(t)).length,
-      iva: list.filter((t) => (t.tax_type ?? 'iva') === 'iva').length,
-      inc: list.filter((t) => t.tax_type === 'inc').length,
-      exempt: list.filter((t) => taxIsExempt(t)).length,
-      inclusive: list.filter((t) => taxIsInclusive(t)).length,
-    });
+  /** KPIs from the backend: they count every category, not just this page. */
+  private loadStats(): void {
+    this.taxesService
+      .getStats()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (stats) => this.stats.set(stats),
+        // The list already loaded; a KPI failure must not hide it.
+        error: () => undefined,
+      });
   }
 
   onSearch(term: string): void {
@@ -276,6 +288,11 @@ export class TaxesListPageComponent implements OnInit {
         break;
       case 'seed':
         this.seedDefaults();
+        break;
+      case 'toggle-archived':
+        this.showArchived.update((value) => !value);
+        this.filters.update((f) => ({ ...f, page: 1 }));
+        this.loadTaxes();
         break;
       case 'refresh':
         this.loadTaxes();
@@ -308,8 +325,18 @@ export class TaxesListPageComponent implements OnInit {
       .seedDefault()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
-          this.toastService.success('Impuestos base cargados correctamente');
+        next: (result) => {
+          const created = (result as { categories_processed?: number } | null)
+            ?.categories_processed;
+          if (created === 0) {
+            this.toastService.info(
+              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC y falta el municipio para el ICA. Revisa tu configuración fiscal.',
+              undefined,
+              6000,
+            );
+          } else {
+            this.toastService.success('Impuestos base cargados según tu RUT');
+          }
           this.filters.update((f) => ({ ...f, page: 1 }));
           this.loadTaxes();
         },
@@ -324,7 +351,7 @@ export class TaxesListPageComponent implements OnInit {
     this.dialogService
       .confirm({
         title: 'Archivar Impuesto',
-        message: `¿Archivar "${tax.name}"? Esta acción lo elimina del catálogo de la tienda.`,
+        message: `¿Archivar "${tax.name}"? Dejará de ofrecerse al asignar impuestos; los productos que ya lo tienen siguen cobrándolo igual. Puedes restaurarlo desde «Ver archivados».`,
         confirmText: 'Archivar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',
@@ -346,9 +373,21 @@ export class TaxesListPageComponent implements OnInit {
           this.loadTaxes();
         },
         error: (error) => {
-          // 409 `TAX_CATEGORY_IN_USE_001`: toast rojo con la acción; el impuesto sigue en la tabla.
           this.showError(error, 'Error al archivar el impuesto');
         },
+      });
+  }
+
+  restoreTax(tax: TaxCategory): void {
+    this.taxesService
+      .restore(tax.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toastService.success(`«${tax.name}» volvió al catálogo activo`);
+          this.loadTaxes();
+        },
+        error: (error) => this.showError(error, 'Error al restaurar el impuesto'),
       });
   }
 
@@ -377,6 +416,7 @@ export class TaxesListPageComponent implements OnInit {
   );
 
   getEmptyStateTitle(): string {
+    if (this.showArchived() && !this.hasFilters) return 'No tienes impuestos archivados';
     return this.hasFilters
       ? 'Ningún impuesto coincide con tu búsqueda'
       : 'No tienes impuestos registrados';
