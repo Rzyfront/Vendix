@@ -16,7 +16,12 @@ import type { EmitReadinessFinding } from './invoice-flow/emit-readiness.contrac
 import { exceptionToFinding } from './utils/exception-to-finding.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
-import { InvoiceEmissionGateService } from './services/invoice-emission-gate.service';
+import {
+  InvoiceEmissionGateService,
+  emissionDocumentFor,
+} from './services/invoice-emission-gate.service';
+import { PlanEmissionDocument } from '../subscriptions/services/plan-emission-gate.service';
+import { EmissionPendingItem } from '@common/services/fiscal-process-readiness.service';
 import {
   CreateInvoiceDto,
   CreateInvoiceItemDto,
@@ -1061,16 +1066,23 @@ export class InvoicingService {
    * Encima de eso aplica `assertElectronicEmissionLive`: el área activa no basta
    * cuando el tenant ya configuró FE y su habilitación sigue en trámite.
    */
-  private async assertInvoicingAreaActive(context: {
-    organization_id?: number;
-    store_id?: number;
-  }): Promise<void> {
+  private async assertInvoicingAreaActive(
+    context: {
+      organization_id?: number;
+      store_id?: number;
+    },
+    invoice_type?: string | null,
+  ): Promise<void> {
     // Delega en `InvoiceEmissionGateService`. Los dos criterios vivían aquí como
     // métodos privados, y por eso el carril de notas de crédito —que está en
     // otro servicio— no los cruzaba: medido el 2026-08-24, la misma tienda daba
     // 403 al crear factura y 201 al crear nota de crédito, gastando consecutivo.
     // El nombre del método se conserva para no tocar los tres sitios de llamada.
-    await this.emissionGate.assertAreaActive(context);
+    // F2 (DT-4): plan → área → habilitación, con el texto del documento.
+    await this.emissionGate.assertAreaActive(
+      context,
+      emissionDocumentFor(invoice_type),
+    );
   }
 
   /**
@@ -1127,22 +1139,47 @@ export class InvoicingService {
     };
   }
 
-  async getElectronicEmissionEligibility(): Promise<{
+  /**
+   * F2-R7 (DT-39, DT-44): el candado de emisión (`InvoiceEmissionGateService`,
+   * plan → área → habilitación) preguntado en vez de impuesto. `reason` es el
+   * mensaje del primer candado que falla; `code` su `error_code`; `pending` lo
+   * que falta cuando son datos; `alert` dice si la venta merece la marca
+   * «Factura sin emitir» (solo con el área activa). En F2 no cambia qué ventas
+   * se contabilizan sin factura: solo el orden y el código del motivo.
+   */
+  async getElectronicEmissionEligibility(
+    document: PlanEmissionDocument = 'invoice',
+  ): Promise<{
     eligible: boolean;
     reason: string | null;
+    code: string | null;
+    pending?: EmissionPendingItem[];
+    alert: boolean;
   }> {
+    let context: NonNullable<ReturnType<typeof RequestContextService.getContext>>;
     try {
-      await this.assertInvoicingAreaActive(this.getContext());
-      return { eligible: true, reason: null };
+      context = this.getContext();
     } catch (error) {
+      // Como antes: sin contexto no se emite, y preguntar nunca lanza.
       return {
         eligible: false,
         reason:
           error instanceof Error && error.message.trim()
             ? error.message
             : 'Esta tienda no puede emitir documentos electrónicos todavía.',
+        code:
+          error instanceof VendixHttpException ? error.errorCode : null,
+        alert: false,
       };
     }
+    const result = await this.emissionGate.evaluate('invoicing', document, context);
+    return {
+      eligible: result.ready,
+      reason: result.reason,
+      code: result.code,
+      ...(result.pending.length > 0 && { pending: result.pending }),
+      alert: result.alert,
+    };
   }
 
   /**
@@ -1987,7 +2024,7 @@ export class InvoicingService {
     const prisma = options.transaction ?? this.prisma;
     this.assertNoteUsesSpecificRoute(dto.invoice_type);
     const context = this.getContext();
-    await this.assertInvoicingAreaActive(context);
+    await this.assertInvoicingAreaActive(context, dto.invoice_type);
     const accounting_entity_id =
       await this.resolveAccountingEntityIdForContext(context);
     const issue_date = new Date(dto.issue_date);

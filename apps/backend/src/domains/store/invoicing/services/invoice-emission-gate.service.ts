@@ -1,13 +1,102 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
-import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
+import {
+  EmissionEvaluation,
+  EmissionPendingItem,
+  FiscalProcessReadinessService,
+} from '@common/services/fiscal-process-readiness.service';
+import {
+  PlanEmissionDocument,
+  PlanEmissionFamily,
+  PlanEmissionGateService,
+} from '../../subscriptions/services/plan-emission-gate.service';
 
 export interface EmissionGateContext {
-  organization_id?: number;
-  store_id?: number;
+  organization_id?: number | null;
+  store_id?: number | null;
+}
+
+export interface EmissionGateOptions {
+  /** Number the merchant sees, for `document_event` messages (never an id). */
+  document_number?: string | null;
+  /**
+   * `false` skips the enablement step. `send`/`accept` on an already numbered
+   * document never asked for it and F2 does not add it (F2-R14).
+   */
+  enablement?: boolean;
+}
+
+/** `error_code` of a Vendix error, or `null` for anything else. */
+export function fiscalErrorCodeOf(error: unknown): string | null {
+  return error instanceof VendixHttpException ? error.errorCode : null;
+}
+
+/** F2-R4: which document of the S3 table an `invoice_type` emits. */
+export function emissionDocumentFor(
+  invoice_type: string | null | undefined,
+): PlanEmissionDocument {
+  switch (invoice_type) {
+    case 'credit_note':
+      return 'credit_note';
+    case 'debit_note':
+      return 'debit_note';
+    case 'support_document':
+      return 'support_document';
+    case 'support_adjustment_note':
+      return 'support_adjustment';
+    case 'pos_equivalent_document':
+    case 'equivalent_adjustment_note':
+      return 'pos_equivalent';
+    default:
+      return 'invoice';
+  }
+}
+
+/** F2-R5: the assistant every data block points to. */
+export const EMISSION_WIZARD_URL = '/admin/fiscal/wizard';
+
+/**
+ * F2-R5 · pending keys. They are the `PendingItem` keys of S7 so F5a reads the
+ * same names. Routes are frontend routes, without ids (DT-68).
+ */
+export const EMISSION_PENDING = {
+  area: {
+    key: 'fiscal.invoicing_area',
+    label: 'Activar la facturación electrónica',
+    action_route: EMISSION_WIZARD_URL,
+  },
+  certificate: {
+    key: 'dian.certificate',
+    label: 'Certificado digital',
+    action_route: '/admin/invoicing/activation',
+  },
+  enablement: {
+    key: 'dian.enablement',
+    label: 'Habilitación ante la DIAN en producción',
+    action_route: '/admin/invoicing/activation',
+  },
+} as const satisfies Record<string, EmissionPendingItem>;
+
+/** Cómo se nombra cada pendiente dentro de la frase «falta …». */
+const PENDING_PHRASE: Record<string, string> = {
+  [EMISSION_PENDING.area.key]: 'activar la facturación electrónica',
+  [EMISSION_PENDING.certificate.key]: 'el certificado digital',
+  [EMISSION_PENDING.enablement.key]: 'la habilitación ante la DIAN en producción',
+};
+
+/** «Así no va a funcionar la emisión: falta {lista}.» (F2-R5, R4). */
+export function emissionDataMessage(pending: EmissionPendingItem[]): string {
+  const labels = pending.map(
+    (p) => PENDING_PHRASE[p.key] ?? p.label.charAt(0).toLowerCase() + p.label.slice(1),
+  );
+  const list =
+    labels.length <= 1
+      ? labels.join('')
+      : `${labels.slice(0, -1).join(', ')} y ${labels[labels.length - 1]}`;
+  return `Así no va a funcionar la emisión: falta ${list}.`;
 }
 
 /**
@@ -30,8 +119,30 @@ export interface EmissionGateContext {
  * que sus tres sitios de llamada (`create`, `createFromOrder`,
  * `createFromSalesOrder`) no cambian.
  */
+/**
+ * F2-R5/F2-R8: el 403 `INVOICING_AREA_001` con lo que falta. Lo comparten este
+ * servicio y `InvoiceFlowService` (send/accept), para que el área inactiva se
+ * diga igual en los dos caminos.
+ */
+export function invoicingAreaError(
+  context: EmissionGateContext,
+  family: PlanEmissionFamily = 'invoicing',
+): VendixHttpException {
+  const pending = [{ ...EMISSION_PENDING.area }];
+  return new VendixHttpException(
+    ErrorCodes.INVOICING_AREA_001,
+    `${emissionDataMessage(pending)} Actívala en Configuración fiscal antes de emitir documentos.`,
+    {
+      family,
+      ...(context.store_id != null && { store_id: Number(context.store_id) }),
+      pending,
+      wizard_url: EMISSION_WIZARD_URL,
+    },
+  );
+}
+
 @Injectable()
-export class InvoiceEmissionGateService {
+export class InvoiceEmissionGateService implements OnModuleInit {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
@@ -40,48 +151,119 @@ export class InvoiceEmissionGateService {
     // contextos sin `SubscriptionsModule`; sin él no se consulta el plan.
     @Optional()
     private readonly planEmissionGate?: PlanEmissionGateService,
+    // F2-R6: el proceso `emission` de `isProcessReady` delega aquí. Se registra
+    // al iniciar el módulo para que haya un solo candado y no dos.
+    @Optional()
+    private readonly processReadiness?: FiscalProcessReadinessService,
   ) {}
 
+  onModuleInit(): void {
+    this.processReadiness?.registerEmissionEvaluator((ctx) =>
+      this.evaluate('invoicing', 'invoice', ctx),
+    );
+  }
+
   /**
-   * Primera compuerta: el área fiscal `invoicing` tiene que estar activa.
-   *
-   * El `ModuleFlowGuard` bloquea la entrada HTTP y `send()`/`accept()` ya validan
-   * en `InvoiceFlowService`, pero los creadores también se invocan por rutas
-   * internas que NO pasan por el controlador (invoice-data-requests, remisiones
-   * de despacho, futura auto-emisión POS). Sin esta compuerta esos llamadores
-   * crearían facturas saltándose el master switch `fiscal_status.invoicing`.
-   * Fail-closed ante área inactiva.
-   *
-   * Usa el MISMO criterio (ACTIVE || LOCKED, vía `FiscalGateService.isAreaEnabled`)
-   * y el MISMO error que `InvoiceFlowService.assertInvoicingAreaActive`, para no
-   * divergir del gate de send/accept.
-   *
-   * Después, y sólo con el área activa, el plan (QUI-680): el onboarding fiscal
-   * está abierto en todos los planes, pero emitir exige un plan que incluya
-   * `invoicing` (`PLAN_MODULE_NOT_INCLUDED`). El orden importa: una tienda sin
-   * área activa sigue viendo «actívala en Configuración fiscal», y la que ya
-   * completó el onboarding sin plan FE ve el mensaje del plan.
-   *
-   * Por último aplica `assertElectronicEmissionLive`: el área activa no basta
-   * cuando el tenant ya configuró FE y su habilitación sigue en trámite.
+   * F2 · el candado de emisión (DT-4): **(1) plan** de la tienda que emite
+   * (DT-73: `context.store_id` es la tienda del documento, también desde la
+   * organización) → 403 `PLAN_MODULE_NOT_INCLUDED`; **(2) datos**: área →
+   * `INVOICING_AREA_001`, habilitación → `INVOICING_ENABLEMENT_001`. La
+   * resolución la juzga después `InvoiceNumberGenerator` con sus códigos de F8,
+   * justo antes de numerar. El primer candado que falla responde; los
+   * siguientes no se evalúan.
    */
-  async assertAreaActive(context: EmissionGateContext): Promise<void> {
+  async assertCanEmit(
+    family: PlanEmissionFamily,
+    document: PlanEmissionDocument,
+    context: EmissionGateContext,
+    opts: EmissionGateOptions = {},
+  ): Promise<void> {
+    await this.planEmissionGate?.assertIncludes(
+      family,
+      {
+        organization_id: context.organization_id ?? null,
+        store_id: context.store_id ?? null,
+      },
+      { document, document_number: opts.document_number },
+    );
+    await this.assertInvoicingAreaEnabled(context, family);
+    if (opts.enablement !== false) {
+      await this.assertElectronicEmissionLive(context, family);
+    }
+  }
+
+  /**
+   * El mismo candado preguntado en vez de impuesto (F2-R6, F2-R7). No
+   * reimplementa nada: corre `assertCanEmit` y traduce el error.
+   * `alert` (DT-44) es `true` solo con el área activa y un pendiente o fallo
+   * real; plan sin emisión o área sin activar no marcan la venta.
+   */
+  async evaluate(
+    family: PlanEmissionFamily,
+    document: PlanEmissionDocument,
+    context: EmissionGateContext,
+  ): Promise<EmissionEvaluation> {
+    try {
+      await this.assertCanEmit(family, document, context);
+      return { ready: true, code: null, reason: null, pending: [], alert: false };
+    } catch (error) {
+      const code =
+        error instanceof VendixHttpException ? error.errorCode : null;
+      const response =
+        error instanceof VendixHttpException
+          ? (error.getResponse() as { details?: unknown })
+          : null;
+      const details = (response?.details ?? {}) as {
+        pending?: EmissionPendingItem[];
+        upgrade_url?: string | null;
+      };
+      const pending = details.pending ?? [];
+      return {
+        ready: false,
+        code,
+        upgrade_url: details.upgrade_url ?? null,
+        reason:
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : 'Esta tienda no puede emitir documentos electrónicos todavía.',
+        pending,
+        alert:
+          code !== ErrorCodes.PLAN_MODULE_NOT_INCLUDED.code &&
+          code !== ErrorCodes.INVOICING_AREA_001.code,
+      };
+    }
+  }
+
+  /**
+   * Alias conservado (F2-T2.1): los creadores de factura lo siguen llamando.
+   * Desde F2 es `assertCanEmit('invoicing', 'invoice', …)`: plan primero, luego
+   * área y habilitación (DT-4). Antes el área iba primero.
+   */
+  async assertAreaActive(
+    context: EmissionGateContext,
+    document: PlanEmissionDocument = 'invoice',
+  ): Promise<void> {
+    await this.assertCanEmit('invoicing', document, context);
+  }
+
+  /**
+   * El área fiscal `invoicing` tiene que estar activa. El `ModuleFlowGuard`
+   * bloquea la entrada HTTP, pero los creadores también se invocan por rutas
+   * internas que NO pasan por el controlador (invoice-data-requests, remisiones
+   * de despacho, auto-emisión POS). Fail-closed ante área inactiva, con el
+   * MISMO criterio (ACTIVE || LOCKED, vía `FiscalGateService.isAreaEnabled`)
+   * que `InvoiceFlowService` usa en send/accept.
+   */
+  async assertInvoicingAreaEnabled(
+    context: EmissionGateContext,
+    family: PlanEmissionFamily = 'invoicing',
+  ): Promise<void> {
     const enabled = await this.fiscalGate.isAreaEnabled(
       Number(context.organization_id),
       context.store_id != null ? Number(context.store_id) : null,
       'invoicing',
     );
-    if (!enabled) {
-      throw new VendixHttpException(
-        ErrorCodes.INVOICING_AREA_001,
-        'La facturación electrónica no está activa para esta tienda. ' +
-          'Actívala en Configuración fiscal antes de emitir documentos.',
-      );
-    }
-
-    await this.planEmissionGate?.assertIncludes('invoicing', context);
-
-    await this.assertElectronicEmissionLive(context);
+    if (!enabled) throw invoicingAreaError(context, family);
   }
 
   /**
@@ -113,6 +295,7 @@ export class InvoiceEmissionGateService {
    */
   async assertElectronicEmissionLive(
     context: EmissionGateContext,
+    family: PlanEmissionFamily = 'invoicing',
   ): Promise<void> {
     const organization_id = Number(context.organization_id);
     if (!Number.isFinite(organization_id)) return;
@@ -131,7 +314,12 @@ export class InvoiceEmissionGateService {
           configuration_type: 'invoicing',
         },
         orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
-        select: { environment: true, enablement_status: true },
+        select: {
+          environment: true,
+          enablement_status: true,
+          certificate_s3_key: true,
+          certificate_kms_key_id: true,
+        },
       });
 
     if (!config) return;
@@ -141,15 +329,30 @@ export class InvoiceEmissionGateService {
       config.enablement_status === 'enabled';
 
     if (!is_live) {
+      // F2-R5: qué falta, en palabras del comerciante y con la pantalla que lo
+      // resuelve. El certificado solo se nombra cuando de verdad no está.
+      const has_certificate = Boolean(
+        config.certificate_s3_key || config.certificate_kms_key_id,
+      );
+      const pending: EmissionPendingItem[] = [
+        ...(has_certificate ? [] : [{ ...EMISSION_PENDING.certificate }]),
+        { ...EMISSION_PENDING.enablement },
+      ];
       throw new VendixHttpException(
         ErrorCodes.INVOICING_ENABLEMENT_001,
-        'La facturación electrónica de esta tienda aún no está habilitada en producción ante la DIAN, así que no puede emitir documentos que consuman la numeración de la resolución. Completa el set de pruebas y activa producción.',
+        `${emissionDataMessage(pending)} La facturación electrónica de esta tienda aún no está habilitada en producción ante la DIAN, así que no puede emitir documentos que consuman la numeración de la resolución. Completa el set de pruebas y activa producción.`,
         // El ambiente sí es público —el comerciante lo eligió— y saber si está
         // en habilitación o en producción es justo lo que le dice qué paso le
-        // falta. `enablement_status` viaja por el mismo motivo.
+        // falta. `enablement_status` viaja por el mismo motivo. DT-3: los dos
+        // campos de antes se conservan; `family`, `pending` y `wizard_url` se
+        // agregan.
         {
           environment: config.environment,
           enablement_status: config.enablement_status,
+          family,
+          ...(context.store_id != null && { store_id: Number(context.store_id) }),
+          pending,
+          wizard_url: EMISSION_WIZARD_URL,
         },
       );
     }

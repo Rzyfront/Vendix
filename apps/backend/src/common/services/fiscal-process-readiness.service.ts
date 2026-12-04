@@ -6,14 +6,45 @@ import { FiscalScopeService } from './fiscal-scope.service';
  * F1 · T1.0 (R5 · DT-38) — procesos fiscales que escriben sin emitir.
  *
  * Ver, listar, exportar, configurar y guardar borradores no aparecen aquí: no
- * piden nada (F1-R1). La emisión tampoco: conserva `ModuleFlowGuard` y sus
- * candados hasta F2 (F1-R3).
+ * piden nada (F1-R1).
+ *
+ * F2 · T2.0 (F2-R6): `emission` es el candado de emisión (plan → área →
+ * habilitación) preguntado sin lanzar. No vive aquí: delega en
+ * `InvoiceEmissionGateService.evaluate`, que se registra al iniciar el módulo
+ * de facturación. Un solo candado, no dos.
  */
 export type FiscalProcess =
   | 'manual_journal_entry'
   | 'payroll_settlement'
   | 'withholding_apply'
-  | 'tax_declaration_draft';
+  | 'tax_declaration_draft'
+  | 'emission';
+
+/** F2-R5: un dato que falta para emitir (claves de `PendingItem`, S7). */
+export interface EmissionPendingItem {
+  key: string;
+  label: string;
+  action_route: string;
+}
+
+/** F2-R7: respuesta del candado de emisión sin lanzar. */
+export interface EmissionEvaluation {
+  ready: boolean;
+  /** `error_code` del primer candado que falló (DT-4), o `null`. */
+  code: string | null;
+  /** Mensaje del primer candado que falló, o `null`. */
+  reason: string | null;
+  pending: EmissionPendingItem[];
+  /** Ruta del catálogo de planes cuando lo que falla es el plan. */
+  upgrade_url?: string | null;
+  /** DT-44: marcar la venta solo con el área activa y un pendiente o fallo real. */
+  alert: boolean;
+}
+
+export type EmissionEvaluator = (ctx: {
+  organization_id: number;
+  store_id: number | null;
+}) => Promise<EmissionEvaluation>;
 
 /** Un requisito que falta, con la pantalla donde se completa (ruta del frontend, sin ids). */
 export interface FiscalProcessMissing {
@@ -56,6 +87,7 @@ export const FISCAL_PROCESS_LABELS: Record<FiscalProcess, string> = {
   payroll_settlement: 'liquidar la nómina',
   withholding_apply: 'aplicar una retención',
   tax_declaration_draft: 'preparar el borrador de la declaración',
+  emission: 'emitir documentos electrónicos',
 };
 
 /**
@@ -70,10 +102,17 @@ export const FISCAL_PROCESS_LABELS: Record<FiscalProcess, string> = {
  */
 @Injectable()
 export class FiscalProcessReadinessService {
+  private emissionEvaluator: EmissionEvaluator | null = null;
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
   ) {}
+
+  /** F2-R6: `InvoiceEmissionGateService` registra aquí su `evaluate`. */
+  registerEmissionEvaluator(evaluator: EmissionEvaluator): void {
+    this.emissionEvaluator = evaluator;
+  }
 
   async isProcessReady(
     process: FiscalProcess,
@@ -100,9 +139,47 @@ export class FiscalProcessReadinessService {
         return this.withholdingApply(ctx);
       case 'tax_declaration_draft':
         return this.taxDeclarationDraft(ctx);
+      case 'emission':
+        return this.emission(ctx);
       default:
         return [];
     }
+  }
+
+  /**
+   * F2-R6: el mismo candado de F2-R1 (plan → área → habilitación) sin lanzar.
+   * Sin evaluador registrado (contexto sin el módulo de facturación) no hay
+   * forma de afirmar que se puede emitir: es un error de cableado.
+   */
+  private async emission(
+    ctx: FiscalProcessContext,
+  ): Promise<FiscalProcessMissing[]> {
+    if (!this.emissionEvaluator) {
+      throw new Error(
+        'FiscalProcessReadinessService: emission evaluator not registered (InvoicingModule not loaded)',
+      );
+    }
+    const result = await this.emissionEvaluator({
+      organization_id: ctx.organization_id,
+      store_id: ctx.store_id,
+    });
+    if (result.ready) return [];
+    if (result.pending.length > 0) {
+      return result.pending.map((item) => ({
+        code: item.key,
+        message: item.label,
+        action_route: item.action_route,
+      }));
+    }
+    return [
+      {
+        code: result.code ?? 'EMISSION_BLOCKED',
+        message:
+          result.reason ??
+          'Esta tienda no puede emitir documentos electrónicos todavía.',
+        action_route: result.upgrade_url ?? '/admin/fiscal/wizard',
+      },
+    ];
   }
 
   private client() {

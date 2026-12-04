@@ -15,7 +15,7 @@ const prepared = {
   certificate_kms_key_id: 'private-kms', certificate_fingerprint: 'private-fingerprint',
 };
 
-function setup() {
+function setup(planEmissionGate?: { assertIncludes: jest.Mock }) {
   const tx = {
     $queryRaw: jest.fn((query: any) => Promise.resolve(
       query.sql?.includes('received_buyer_event_enablements')
@@ -42,7 +42,7 @@ function setup() {
     prepareDocumentEvent: jest.fn().mockResolvedValue(prepared),
     sendPreparedDocumentEvent: jest.fn().mockResolvedValue({ ...prepared, success: true, delivery_status: 'accepted', request_xml: prepared.signed_xml, response_xml: '<Response/>', errors: [] }),
   };
-  const service = new ReceivedBuyerEventDispatchService(prisma as unknown as GlobalPrismaService, reservations as unknown as ReceivedBuyerEventReservationService, payloads as unknown as ReceivedBuyerEventPayloadService, dian as unknown as DianDirectProvider);
+  const service = new ReceivedBuyerEventDispatchService(prisma as unknown as GlobalPrismaService, reservations as unknown as ReceivedBuyerEventReservationService, payloads as unknown as ReceivedBuyerEventPayloadService, dian as unknown as DianDirectProvider, planEmissionGate as never);
   return { service, tx, prisma, reservations, payloads, dian };
 }
 
@@ -200,5 +200,25 @@ describe('ReceivedBuyerEventDispatchService', () => {
     const h = setup(); h.tx.$queryRaw.mockReset().mockResolvedValueOnce([]);
     await expect(h.service.execute(context, 30, { event_code: '030', idempotency_key: 'once' })).resolves.toMatchObject({ status: 'unknown' });
     expect(h.dian.sendPreparedDocumentEvent).not.toHaveBeenCalled();
+  });
+
+  // P-F2.1 = A (Q46 = B · DT-72): buyer events on received invoices go to the
+  // DIAN, so they ask for the plan, before the reservation spends a number.
+  it('F2: plan without emission ⇒ the plan error, no reservation, zero DIAN calls', async () => {
+    const planDenied = Object.assign(new Error('plan'), { errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
+    const assertIncludes = jest.fn().mockRejectedValue(planDenied);
+    const h = setup({ assertIncludes });
+    await expect(h.service.execute(context, 30, { event_code: '030', idempotency_key: 'once' })).rejects.toBe(planDenied);
+    expect(assertIncludes).toHaveBeenCalledWith('invoicing', { organization_id: 5, store_id: 11 }, { document: 'received_event' });
+    expect(h.reservations.reserve).toHaveBeenCalledTimes(0);
+    expect(h.dian.prepareDocumentEvent).toHaveBeenCalledTimes(0);
+    expect(h.dian.sendPreparedDocumentEvent).toHaveBeenCalledTimes(0);
+  });
+
+  it('F2: plan with emission ⇒ dispatches as before', async () => {
+    const assertIncludes = jest.fn().mockResolvedValue(undefined);
+    const h = setup({ assertIncludes });
+    await expect(h.service.execute(context, 30, { event_code: '030', idempotency_key: 'once' })).resolves.toMatchObject({ status: 'accepted' });
+    expect(h.dian.sendPreparedDocumentEvent).toHaveBeenCalledTimes(1);
   });
 });

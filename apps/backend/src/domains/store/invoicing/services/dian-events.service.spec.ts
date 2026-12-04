@@ -73,9 +73,14 @@ describe('DianEventsService', () => {
     const resolver = { resolve: jest.fn().mockResolvedValue(provider) };
 
     return {
-      service: new DianEventsService(prisma as any, resolver as any),
+      service: new DianEventsService(
+        prisma as any,
+        resolver as any,
+        overrides.planEmissionGate,
+      ),
       prisma,
       sendDocumentEvent,
+      resolver,
     };
   }
 
@@ -351,5 +356,48 @@ describe('DianEventsService', () => {
     await expect(
       service.register(55, { event_code: DIAN_EVENT_CODES.ACKNOWLEDGEMENT }),
     ).rejects.toMatchObject({ errorCode: 'DIAN_EVENT_001' });
+  });
+
+  // F2-R3 (Q46 = B · DT-72): a RADIAN event touches the DIAN, so it asks for
+  // the plan of the store that issued the document, before anything else.
+  describe('F2 · plan gate', () => {
+    const planDenied = Object.assign(new Error('plan'), {
+      errorCode: 'PLAN_MODULE_NOT_INCLUDED',
+    });
+
+    it('plan without emission ⇒ the plan error, no row, zero provider calls', async () => {
+      const assertIncludes = jest.fn().mockRejectedValue(planDenied);
+      const { service, prisma, sendDocumentEvent, resolver } = createService({
+        planEmissionGate: { assertIncludes },
+      });
+
+      await expect(
+        service.register(55, { event_code: DIAN_EVENT_CODES.ACKNOWLEDGEMENT }),
+      ).rejects.toBe(planDenied);
+
+      expect(assertIncludes).toHaveBeenCalledWith(
+        'invoicing',
+        {
+          organization_id: acceptedInvoice.organization_id,
+          store_id: acceptedInvoice.store_id,
+        },
+        { document: 'document_event', document_number: acceptedInvoice.invoice_number },
+      );
+      expect(prisma.dian_document_events.create).not.toHaveBeenCalled();
+      expect(resolver.resolve).toHaveBeenCalledTimes(0);
+      expect(sendDocumentEvent).toHaveBeenCalledTimes(0);
+    });
+
+    it('plan with emission ⇒ same as before (event sent)', async () => {
+      const assertIncludes = jest.fn().mockResolvedValue(undefined);
+      const { service, sendDocumentEvent } = createService({
+        planEmissionGate: { assertIncludes },
+      });
+
+      await service.register(55, { event_code: DIAN_EVENT_CODES.ACKNOWLEDGEMENT });
+
+      expect(assertIncludes).toHaveBeenCalledTimes(1);
+      expect(sendDocumentEvent).toHaveBeenCalledTimes(1);
+    });
   });
 });

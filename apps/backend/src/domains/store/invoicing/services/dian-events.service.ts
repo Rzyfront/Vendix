@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { InvoiceProviderResolver } from '../providers/invoice-provider-resolver.service';
+import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
 import { DianDirectProvider } from '../providers/dian-direct/dian-direct.provider';
 import {
   DIAN_ENDORSEMENT_EVENT_CODES,
@@ -126,6 +127,10 @@ export class DianEventsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly resolver: InvoiceProviderResolver,
+    // Q46 = B · DT-72: un evento RADIAN toca la DIAN y pide el plan. Opcional
+    // por los specs que construyen con `new`; en la app siempre está.
+    @Optional()
+    private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   /** Events already registered for an invoice, newest first. */
@@ -147,6 +152,14 @@ export class DianEventsService {
     );
     const details = this.buildEventDetails(event_code, input);
     const invoice = await this.loadInvoiceOrThrow(invoice_id);
+
+    // F2 (DT-4, DT-72): the plan of the store that issued the document goes
+    // first. Before any row, consecutive or provider call.
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      { organization_id: invoice.organization_id, store_id: invoice.store_id },
+      { document: 'document_event', document_number: invoice.invoice_number },
+    );
 
     // An event references the document by CUFE inside the DIAN catalogue. Without
     // an accepted document that key does not exist there, so the event would be

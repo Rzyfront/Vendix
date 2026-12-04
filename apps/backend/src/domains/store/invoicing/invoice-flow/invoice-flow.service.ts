@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -119,7 +119,14 @@ import type {
   EmitReadinessVerdict,
 } from './emit-readiness.contract';
 import { FiscalProductionReadinessService } from '../providers/fiscal-production-readiness.service';
-import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
+import {
+  PlanEmissionDocument,
+  PlanEmissionGateService,
+} from '../../subscriptions/services/plan-emission-gate.service';
+import {
+  emissionDocumentFor,
+  invoicingAreaError,
+} from '../services/invoice-emission-gate.service';
 import {
   EMIT_READINESS_CTA,
   exceptionToFinding,
@@ -1152,32 +1159,38 @@ export class InvoiceFlowService {
    *
    * El ModuleFlowGuard ya bloquea la entrada HTTP, pero send()/accept()
    * también pueden ser invocados por rutas internas (reintentos en cola,
-   * futura auto-emisión desde POS) que no pasan por el controller. Solo
-   * responsables fiscales con `fiscal_status.invoicing` ACTIVE/LOCKED
-   * pueden transmitir/aceptar; fail-closed ante área inactiva.
+   * auto-emisión desde POS) que no pasan por el controller.
    *
-   * Con el área activa, el plan tiene que incluir la emisión (QUI-680,
-   * `PLAN_MODULE_NOT_INCLUDED`).
+   * F2 (DT-4): primero el plan (QUI-680, `PLAN_MODULE_NOT_INCLUDED`, con el
+   * texto del documento), después el área (`INVOICING_AREA_001`, F2-R8: antes
+   * era un `ForbiddenException` sin código). Fail-closed ante área inactiva.
+   * La habilitación no se pide aquí: el documento ya está numerado y F2 no
+   * agrega candados a send/accept (F2-R14).
    */
-  private async assertInvoicingAreaActive(invoice: {
-    organization_id: number | null;
-    store_id: number | null;
-  }): Promise<void> {
+  private async assertInvoicingAreaActive(
+    invoice: {
+      organization_id: number | null;
+      store_id: number | null;
+      invoice_type?: string | null;
+      invoice_number?: string | null;
+    },
+    document: PlanEmissionDocument = emissionDocumentFor(invoice.invoice_type),
+  ): Promise<void> {
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      {
+        organization_id: invoice.organization_id,
+        store_id: invoice.store_id,
+      },
+      { document, document_number: invoice.invoice_number ?? null },
+    );
+
     const enabled = await this.fiscal_gate.isAreaEnabled(
       Number(invoice.organization_id),
       invoice.store_id != null ? Number(invoice.store_id) : null,
       'invoicing',
     );
-    if (!enabled) {
-      throw new ForbiddenException(
-        'Fiscal area "invoicing" is inactive for this tenant',
-      );
-    }
-
-    await this.planEmissionGate?.assertIncludes('invoicing', {
-      organization_id: invoice.organization_id,
-      store_id: invoice.store_id,
-    });
+    if (!enabled) throw invoicingAreaError(invoice);
   }
 
   private getContext() {
@@ -1977,10 +1990,14 @@ export class InvoiceFlowService {
     // QUI-680: `validate()` puede numerar un borrador sin número (más abajo),
     // y un consecutivo gastado no se devuelve. Un borrador creado antes de
     // bajar a un plan sin FE no puede gastarlo: el plan se juzga antes.
-    await this.planEmissionGate?.assertIncludes('invoicing', {
-      organization_id: invoice.organization_id,
-      store_id: invoice.store_id,
-    });
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      {
+        organization_id: invoice.organization_id,
+        store_id: invoice.store_id,
+      },
+      { document: emissionDocumentFor(invoice.invoice_type) },
+    );
     await this.assertOrderPaidForEmission(invoice);
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,
@@ -5425,7 +5442,9 @@ export class InvoiceFlowService {
       await markContractFiscalAcceptance(this.prisma, invoice);
       return invoice;
     }
-    await this.assertInvoicingAreaActive(invoice);
+    // Q46 = B · DT-72: aceptar un documento ya emitido toca la DIAN y pide el
+    // plan; el documento no cambia de estado si el plan no lo incluye.
+    await this.assertInvoicingAreaActive(invoice, 'document_event');
     this.validateTransition(invoice.status, 'accepted');
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,
@@ -5520,6 +5539,16 @@ export class InvoiceFlowService {
 
   async reject(id: number) {
     const invoice = await this.getInvoice(id);
+    // Q46 = B · DT-72: rechazar un documento ya emitido pide el plan, igual que
+    // aceptarlo. Solo el plan: el área no se agrega aquí (F2-R14).
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      {
+        organization_id: invoice.organization_id,
+        store_id: invoice.store_id,
+      },
+      { document: 'document_event', document_number: invoice.invoice_number },
+    );
     this.validateTransition(invoice.status, 'rejected');
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,
