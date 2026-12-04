@@ -386,6 +386,13 @@ export class PayrollEffects {
           '[Payroll] Cancel Payroll Run Success': 'Nómina cancelada',
         };
         this.toastService.success(messages[action.type] || 'Operación exitosa');
+        // FQ3 r1 · P2-1: an accounting step that did not complete is shown,
+        // never swallowed.
+        const warnings = (action as { payrollRun?: { accounting_warnings?: string[] } })
+          .payrollRun?.accounting_warnings ?? [];
+        for (const warning of warnings) {
+          this.toastService.warning(warning, 'Revisa la contabilidad', 12000);
+        }
       }),
     ), { dispatch: false }
   );

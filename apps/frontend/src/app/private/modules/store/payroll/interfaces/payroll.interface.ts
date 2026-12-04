@@ -57,6 +57,14 @@ export interface PayrollRun {
   accounting_entry_id?: number | null;
   /** Rules snapshot; `withholdings_booked` marks withholdings already recorded. */
   applied_rules?: { withholdings_booked?: boolean } | null;
+  /**
+   * DT-41 · FQ3 r1: backend rule «transmits electronic payroll» = plan
+   * includes it AND the DIAN payroll enablement is active. Absent only on
+   * list rows; the detail and every state change carry it.
+   */
+  can_transmit?: boolean;
+  /** Accounting side effects that did not complete (e.g. labor withholding). */
+  accounting_warnings?: string[];
   items?: PayrollItem[];
   created_at: string;
   updated_at: string;

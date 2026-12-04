@@ -212,7 +212,12 @@ export const PAYROLL_PLAN_NOTICE =
 
                 @if (!canTransmit()) {
                   <p class="text-[11px] text-[var(--color-text-secondary)] mt-1" data-testid="payroll-plan-notice">
-                    Tu plan no incluye la nómina electrónica. {{ planNotice }}.
+                    @if (planBlocksPayroll()) {
+                      Tu plan no incluye la nómina electrónica.
+                    } @else {
+                      Tu tienda no tiene activa la habilitación de nómina electrónica ante la DIAN.
+                    }
+                    {{ planNotice }}.
                   </p>
                 }
 
@@ -453,7 +458,7 @@ export const PAYROLL_PLAN_NOTICE =
                 </app-button>
               } @else {
                 @if (!canTransmit() && payrollRun()?.status === 'approved') {
-                  <p class="hidden md:block max-w-xs text-[11px] leading-tight text-[var(--color-text-secondary)]" data-testid="payroll-pay-notice">
+                  <p class="max-w-xs text-[11px] leading-tight text-[var(--color-text-secondary)]" data-testid="payroll-pay-notice">
                     {{ planNotice }}
                   </p>
                 }
@@ -497,14 +502,23 @@ export class PayrollRunDetailComponent {
 
   readonly planNotice = PAYROLL_PLAN_NOTICE;
 
-  /**
-   * RQ3.12: the plan only stops SENDING to the DIAN. A store whose plan does
-   * not include electronic payroll goes from «Aprobada» straight to «Pagada».
-   * `null` (not defined / not loaded) never restricts.
-   */
-  readonly canTransmit = computed(
-    () => this.accessGate.planSwitch('electronic_emission_enabled') !== false,
+  /** The plan in force does not include electronic emission. */
+  readonly planBlocksPayroll = computed(
+    () => this.accessGate.planSwitch('electronic_emission_enabled') === false,
   );
+
+  /**
+   * DT-41 · FQ3 r1 P1-2: a store transmits electronic payroll only when its
+   * plan includes it AND its DIAN payroll enablement is active. The backend
+   * decides it (`can_transmit`, same rule that books the accrual on approval);
+   * a store that does not transmit goes from «Aprobada» straight to «Pagada».
+   * Before the detail loads (list row), only the plan switch is known.
+   */
+  readonly canTransmit = computed(() => {
+    const fromBackend = this.payrollRun()?.can_transmit;
+    if (typeof fromBackend === 'boolean') return fromBackend;
+    return !this.planBlocksPayroll();
+  });
   private store = inject(Store);
   private actions$ = inject(Actions);
   private destroyRef = inject(DestroyRef);

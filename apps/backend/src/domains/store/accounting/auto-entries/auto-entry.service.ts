@@ -29,6 +29,12 @@ import {
  * `auto_accounting_enabled`. The customer side of a SaaS charge
  * (`saas_subscription_expense`) does follow it.
  */
+/**
+ * FQ3 r1 · P1-1: advisory-lock namespace that serializes a payroll run's
+ * accrual (approval and payment can request it at the same time).
+ */
+const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
+
 const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_revenue',
   'saas_refund',
@@ -4541,10 +4547,15 @@ export class AutoEntryService {
 
   /**
    * Postea la CAUSACIÓN detallada de una corrida (una sola por
-   * `payroll_run_id`). Guarda anti-duplicado por corrida: si el run ya tiene
-   * `accounting_entry_id`, retorna sin re-emitir. `source_type` constante
-   * ('payroll.approved') + `source_id`=run_id hace que el guard de
-   * `postAutoEntry` refuerce la idempotencia a nivel de corrida.
+   * `payroll_run_id`). `source_type` constante ('payroll.approved') +
+   * `source_id`=run_id es la llave de idempotencia.
+   *
+   * FQ3 r1 · P1-1: aprobar y «Marcar pagada» pueden pedir la causación a la vez
+   * («Procesar completo»). Sin candado, los dos lectores veían
+   * `accounting_entry_id` nulo y posteaban dos causaciones (no hay `@@unique`
+   * por origen en `accounting_entries`). Por eso todo ocurre en UNA transacción
+   * serializada por corrida con `pg_advisory_xact_lock`, y la existencia se
+   * relee DENTRO del candado: el segundo en llegar ve el asiento del primero.
    */
   private async postPayrollAccrual(data: {
     payroll_run_id: number;
@@ -4553,53 +4564,96 @@ export class AutoEntryService {
     accounting_entity_id?: number;
     user_id?: number;
   }) {
-    const run = await this.prisma.withoutScope().payroll_runs.findFirst({
-      where: { id: data.payroll_run_id },
-      select: {
-        id: true,
-        accounting_entry_id: true,
-        accounting_entity_id: true,
-        payroll_number: true,
-      },
+    // Holder (not a narrowed `let`): assigned inside the transaction callback.
+    const pending: { event?: AutoEntryEventData } = {};
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${data.payroll_run_id}::integer)`;
+
+          const run = await tx.payroll_runs.findFirst({
+            where: { id: data.payroll_run_id },
+            select: {
+              id: true,
+              accounting_entry_id: true,
+              accounting_entity_id: true,
+              payroll_number: true,
+            },
+          });
+          const existing_id =
+            run?.accounting_entry_id ??
+            (await this.findPayrollAccrualEntryId(data.payroll_run_id, tx));
+          if (existing_id) {
+            this.logger.warn(
+              `Payroll accrual #${data.payroll_run_id}: causación ya existe ` +
+                `(entry #${existing_id}); skip (idempotencia por run_id)`,
+            );
+            return null;
+          }
+
+          const items = await this.loadPayrollAccrualItems(data.payroll_run_id);
+          if (items.length === 0) {
+            this.logger.warn(
+              `Payroll accrual #${data.payroll_run_id}: sin payroll_items; skip`,
+            );
+            return null;
+          }
+
+          const lines: (AutoEntryLine | null)[] = [];
+          for (const item of items) {
+            lines.push(
+              ...(await this.buildPayrollAccrualLinesForItem(
+                data.organization_id,
+                data.store_id,
+                item,
+              )),
+            );
+          }
+
+          const event_data: AutoEntryEventData = {
+            source_type: 'payroll.approved',
+            source_id: data.payroll_run_id,
+            organization_id: data.organization_id,
+            store_id: data.store_id,
+            accounting_entity_id:
+              data.accounting_entity_id ??
+              run?.accounting_entity_id ??
+              undefined,
+            description: `Nómina - Causación ${run?.payroll_number ?? 'del período'}`,
+            lines,
+            user_id: data.user_id,
+          };
+          pending.event = event_data;
+          return this.postAutoEntry(event_data, tx);
+        },
+        { timeout: 30000 },
+      );
+    } catch (error) {
+      // Same contract as `createAutoEntry`: never lose the entry silently.
+      if (pending.event) {
+        await this.entry_failure_service.recordFailure(
+          pending.event,
+          error as Error,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Id of the run's accrual entry. `payroll_runs.accounting_entry_id` is the
+   * fast path; the entry itself (`source_type` 'payroll.approved' +
+   * `source_id`) covers a writeback that did not reach the run.
+   */
+  private async findPayrollAccrualEntryId(
+    payroll_run_id: number,
+    db: Prisma.TransactionClient | ReturnType<StorePrismaService['withoutScope']>,
+  ): Promise<number | null> {
+    const entry = await (db as any).accounting_entries.findFirst({
+      where: { source_type: 'payroll.approved', source_id: payroll_run_id },
+      select: { id: true },
     });
-    if (run?.accounting_entry_id) {
-      this.logger.warn(
-        `Payroll accrual #${data.payroll_run_id}: causación ya existe ` +
-          `(entry #${run.accounting_entry_id}); skip (idempotencia por run_id)`,
-      );
-      return null;
-    }
-
-    const items = await this.loadPayrollAccrualItems(data.payroll_run_id);
-    if (items.length === 0) {
-      this.logger.warn(
-        `Payroll accrual #${data.payroll_run_id}: sin payroll_items; skip`,
-      );
-      return null;
-    }
-
-    const lines: (AutoEntryLine | null)[] = [];
-    for (const item of items) {
-      lines.push(
-        ...(await this.buildPayrollAccrualLinesForItem(
-          data.organization_id,
-          data.store_id,
-          item,
-        )),
-      );
-    }
-
-    return this.createAutoEntry({
-      source_type: 'payroll.approved',
-      source_id: data.payroll_run_id,
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      accounting_entity_id:
-        data.accounting_entity_id ?? run?.accounting_entity_id ?? undefined,
-      description: `Nómina - Causación ${run?.payroll_number ?? 'del período'}`,
-      lines,
-      user_id: data.user_id,
-    });
+    return entry?.id ?? null;
   }
 
   /**
@@ -4656,7 +4710,13 @@ export class AutoEntryService {
       // guarda el pago dejaría 2505/2370/2380 con saldo débito huérfano sin
       // el gasto contrapartida. Si la causación existe, accounting_entry_id
       // está seteado (writeback de createAutoEntry para source 'payroll.approved').
-      if (!run?.accounting_entry_id) {
+      const accrual_entry_id =
+        run?.accounting_entry_id ??
+        (await this.findPayrollAccrualEntryId(
+          data.payroll_run_id,
+          this.prisma.withoutScope(),
+        ));
+      if (!accrual_entry_id) {
         const msg =
           `Payroll paid #${data.payroll_run_id}: causación ausente; ` +
           `se omite el asiento de pago para no drenar pasivos sin causación`;

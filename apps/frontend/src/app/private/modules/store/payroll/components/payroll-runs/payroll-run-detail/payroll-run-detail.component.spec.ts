@@ -42,11 +42,18 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
   let store: MockStore;
   const emission = signal<boolean | null>(null);
 
-  const setup = async (status: PayrollRun['status'], canEmit: boolean | null) => {
+  const setup = async (
+    status: PayrollRun['status'],
+    canEmit: boolean | null,
+    canTransmit?: boolean,
+  ) => {
     emission.set(canEmit);
     fixture = TestBed.createComponent(PayrollRunDetailComponent);
     fixture.componentRef.setInput('isOpen', true);
-    fixture.componentRef.setInput('payrollRun', run(status));
+    fixture.componentRef.setInput(
+      'payrollRun',
+      canTransmit === undefined ? run(status) : { ...run(status), can_transmit: canTransmit },
+    );
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -130,6 +137,43 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     expect(text()).not.toContain('Cancelar esta nomina');
     await setup('approved', true);
     expect(text()).toContain('Cancelar esta nomina');
+  });
+
+  describe('FQ3 r1 · P1-2: «no transmite» = plan bloqueado || habilitación inactiva (criterio del backend)', () => {
+    it('plan completo SIN habilitación (can_transmit=false): «Marcar Pagada», paga y explica la habilitación', async () => {
+      await setup('approved', true, false);
+      expect(text()).toContain('Marcar Pagada');
+      expect(text()).not.toContain('Enviada');
+      expect(text()).toContain('no tiene activa la habilitación de nómina electrónica');
+      expect(text()).not.toContain('Tu plan no incluye la nómina electrónica');
+      fixture.componentInstance.onNextStep();
+      expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
+      expect(store.dispatch).not.toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
+    });
+
+    it('plan bloqueado (can_transmit=false): «Marcar Pagada» y el aviso del plan', async () => {
+      await setup('approved', false, false);
+      expect(text()).toContain('Marcar Pagada');
+      expect(text()).toContain('Tu plan no incluye la nómina electrónica');
+      fixture.componentInstance.onNextStep();
+      expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
+    });
+
+    it('plan completo y habilitación activa (can_transmit=true): envía a la DIAN', async () => {
+      await setup('approved', true, true);
+      expect(text()).not.toContain(LITERAL);
+      fixture.componentInstance.onNextStep();
+      expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
+    });
+
+    it('P3-1: la línea neutra junto a «Marcar Pagada» también se ve en móvil', async () => {
+      await setup('approved', true, false);
+      const notice = (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="payroll-pay-notice"]',
+      );
+      expect(notice).not.toBeNull();
+      expect(notice!.classList.contains('hidden')).toBeFalse();
+    });
   });
 
   it('never prints the internal run id', async () => {

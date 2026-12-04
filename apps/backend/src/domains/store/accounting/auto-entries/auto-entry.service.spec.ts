@@ -1168,32 +1168,169 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
 });
 
 describe('P-FQ3.1 payroll accrual idempotency per run', () => {
-  const build = (accounting_entry_id: number | null) => {
+  /**
+   * In-memory doubles of the rows the accrual and payment touch. `$transaction`
+   * only serializes callers that take the advisory lock (as Postgres does),
+   * so a missing lock shows up as a race in these specs.
+   */
+  const build = (initial_accounting_entry_id: number | null = null) => {
+    const db = {
+      run: {
+        id: 50,
+        accounting_entry_id: initial_accounting_entry_id as number | null,
+        accounting_entity_id: 77,
+        payroll_number: 'NOM-2026-0001',
+      },
+      entries: [] as Array<{ id: number; source_type: string; source_id: number }>,
+    };
+    const locks = new Map<string, Promise<void>>();
+    const lockCalls: unknown[][] = [];
+    const tables = {
+      payroll_runs: {
+        findFirst: jest.fn(async () => ({ ...db.run })),
+      },
+      accounting_entries: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          db.entries.find(
+            (e) => e.source_type === where.source_type && e.source_id === where.source_id,
+          ) ?? null,
+        ),
+      },
+      payroll_items: {
+        findMany: jest.fn(async () => [
+          {
+            id: 500,
+            employee_id: 700,
+            total_earnings: 1000,
+            total_deductions: 100,
+            net_pay: 900,
+            earnings: { total: 1000 },
+            deductions: { health: 40, pension: 40 },
+            employer_costs: { health: 85, pension: 120 },
+            employee: { id: 700, cost_center: 'administrative', first_name: 'Ada', last_name: 'L', document_number: '1' },
+          },
+        ]),
+      },
+    };
     const prisma: any = {
-      withoutScope: () => ({
-        payroll_runs: {
-          findFirst: jest.fn().mockResolvedValue({
-            id: 50,
-            accounting_entry_id,
-            accounting_entity_id: 77,
+      withoutScope: () => tables,
+      $transaction: jest.fn(async (cb: (tx: any) => Promise<unknown>) => {
+        let release: (() => void) | null = null;
+        const tx = {
+          ...tables,
+          $executeRaw: jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+            lockCalls.push([strings.join('?'), ...values]);
+            const key = values.join(':');
+            const previous = locks.get(key) ?? Promise.resolve();
+            const mine = new Promise<void>((resolve) => (release = resolve));
+            locks.set(key, previous.then(() => mine));
+            await previous;
           }),
-        },
-        payroll_items: { findMany: jest.fn().mockResolvedValue([]) },
+        };
+        try {
+          return await cb(tx);
+        } finally {
+          (release as (() => void) | null)?.();
+        }
       }),
     };
-    const service = new AutoEntryService(prisma, {} as any, {} as any, {} as any, {} as any);
-    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
-    return { service, create };
+    const failures = { recordFailure: jest.fn() };
+    const service = new AutoEntryService(prisma, {} as any, {} as any, {} as any, failures as any);
+    jest.spyOn(service as any, 'buildPayrollAccrualLinesForItem').mockResolvedValue([
+      { account_code: '510506', description: 'Sueldos', debit_amount: 1000, credit_amount: 0 },
+      { account_code: '250505', description: 'Nómina por pagar', debit_amount: 0, credit_amount: 1000 },
+    ]);
+    jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
+      async (_org: number, key: string, description: string, debit: number, credit: number) => ({
+        account_code: key, description, debit_amount: debit, credit_amount: credit,
+      }),
+    );
+    // The real posting yields to the event loop several times (account
+    // lookups, entry number, insert) before it writes the run back: that
+    // window is where approval and payment used to race.
+    const writeEntry = async (event: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const existing = db.entries.find(
+        (e) => e.source_type === event.source_type && e.source_id === event.source_id,
+      );
+      if (existing) return existing;
+      const entry = { id: 900 + db.entries.length, source_type: event.source_type, source_id: event.source_id };
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      db.entries.push(entry);
+      if (event.source_type === 'payroll.approved') db.run.accounting_entry_id = entry.id;
+      return entry;
+    };
+    const post = jest.spyOn(service, 'postAutoEntry').mockImplementation(writeEntry as any);
+    const create = jest.spyOn(service, 'createAutoEntry').mockImplementation(writeEntry as any);
+    const count = (source_type: string) =>
+      db.entries.filter((e) => e.source_type === source_type).length;
+    return { service, db, post, create, count, lockCalls, failures };
   };
+  const event = { payroll_run_id: 50, organization_id: 1, store_id: 2, user_id: 9 };
 
   it('does not post a second accrual when the run already has its entry (approval, then DIAN acceptance)', async () => {
-    const { service, create } = build(321);
-    const result = await service.onPayrollApproved({
-      payroll_run_id: 50,
-      organization_id: 1,
-      store_id: 2,
-    });
+    const { service, post, create } = build(321);
+    const result = await service.onPayrollApproved(event);
     expect(result).toBeNull();
+    expect(post).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('serializes the accrual per run with an advisory lock', async () => {
+    const { service, lockCalls } = build();
+    await service.onPayrollApproved(event);
+    expect(lockCalls).toEqual([
+      [expect.stringContaining('pg_advisory_xact_lock'), 471207, 50],
+    ]);
+  });
+
+  it('«Procesar completo»: approve and pay requested together → ONE accrual and ONE payment entry', async () => {
+    const { service, count } = build();
+
+    const [, paid] = await Promise.all([
+      service.onPayrollApproved(event),
+      service.onPayrollPaid(event),
+    ]);
+
+    expect(count('payroll.approved')).toBe(1);
+    expect(count('payroll.paid')).toBe(1);
+    expect(paid).toEqual({ created: 1, failed: 0, errors: [] });
+  });
+
+  it('payment first, approval right after → still ONE accrual and ONE payment entry', async () => {
+    const { service, count } = build();
+
+    await Promise.all([
+      service.onPayrollPaid(event),
+      service.onPayrollApproved(event),
+    ]);
+
+    expect(count('payroll.approved')).toBe(1);
+    expect(count('payroll.paid')).toBe(1);
+  });
+
+  it('the payment finds an accrual whose writeback did not reach the run and still posts', async () => {
+    const { service, db, count } = build();
+    db.entries.push({ id: 444, source_type: 'payroll.approved', source_id: 50 });
+
+    const paid = await service.onPayrollPaid(event);
+
+    expect(count('payroll.approved')).toBe(1);
+    expect(count('payroll.paid')).toBe(1);
+    expect(paid.failed).toBe(0);
+  });
+
+  it('a failed accrual is recorded for retry and does not drain liabilities', async () => {
+    const { service, post, count, failures } = build();
+    post.mockRejectedValueOnce(new Error('Subcuenta PUC ausente'));
+
+    const paid = await service.onPayrollPaid(event);
+
+    expect(failures.recordFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ source_type: 'payroll.approved', source_id: 50 }),
+      expect.any(Error),
+    );
+    expect(count('payroll.paid')).toBe(0);
+    expect(paid.failed).toBe(1);
   });
 });

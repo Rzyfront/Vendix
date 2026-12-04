@@ -78,7 +78,9 @@ export class PayrollRunsController {
   @Get(':id')
   @Permissions('store:payroll:runs:read')
   async findOne(@Param('id') id: string) {
-    const result = await this.payroll_runs_service.findOne(+id);
+    const run = await this.payroll_runs_service.findOne(+id);
+    // DT-41 · FQ3 r1 P1-2: the screen follows the backend transmission rule.
+    const result = await this.payroll_flow_service.withTransmission(run);
     return this.response_service.success(result);
   }
 

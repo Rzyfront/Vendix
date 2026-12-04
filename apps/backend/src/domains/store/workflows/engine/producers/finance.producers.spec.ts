@@ -136,7 +136,8 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
           findFirst: jest.fn().mockResolvedValue({ ...run, status }),
         },
       };
-      const emitter = { emit: jest.fn() };
+      // FQ3 r1: a run that cannot transmit awaits its accrual (emitAsync).
+      const emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
       const service = new PayrollFlowService(
         prisma as never,
         {} as never,

@@ -56,6 +56,15 @@ const STATUS_LABELS_ES: Record<string, string> = {
   cancelled: 'Cancelada',
 };
 
+/**
+ * FQ3 r1 · P2-1: shown when the labor withholding could not be recorded for
+ * the withholding declaration. It is retried when the run is marked as paid.
+ */
+const PAYROLL_WITHHOLDINGS_PENDING_WARNING =
+  'La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones; se vuelve a intentar al marcar la nómina como pagada.';
+const PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING =
+  'La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y pide a tu contador que la registre.';
+
 /** Concepto de retefuente laboral sembrado por withholding-tax.seed.ts */
 const LABOR_WITHHOLDING_CONCEPT_CODE = 'RTE_SALARIOS';
 
@@ -239,13 +248,11 @@ export class PayrollFlowService {
   }
 
   /**
-   * P-FQ3.1 = A: a store whose plan does not transmit electronic payroll
-   * (`PLAN_MODULE_NOT_INCLUDED`) books the accrual (expense + withholding) when
-   * the run is approved, so it can close payroll, accounting and the
-   * withholding declaration. Fail-open: no gate, or any other error, means the
-   * store is treated as transmitting and nothing changes for it.
+   * P-FQ3.1 = A: the plan does not include electronic payroll
+   * (`PLAN_MODULE_NOT_INCLUDED`). Fail-open: no gate, or any other error,
+   * means the plan is not what stops the store.
    */
-  private async isPayrollTransmissionBlocked(run: {
+  private async isPayrollPlanBlocked(run: {
     organization_id: number | null;
     store_id: number | null;
   }): Promise<boolean> {
@@ -261,18 +268,86 @@ export class PayrollFlowService {
     }
   }
 
+  /**
+   * FQ3 r1 · P1-2: the run's fiscal entity has an active DIAN electronic
+   * payroll enablement. «Active» is the same rule the DIAN payroll provider
+   * (and `FiscalProductionReadinessService.resolveOwnSoftwareConfig`) uses to
+   * transmit: in production, `enabled` in the production environment; outside
+   * production, `testing`/`test_set_passed`/`enabled`. Fail-open on a read
+   * error: the store keeps today's behaviour (treated as transmitting).
+   */
+  private async hasActivePayrollEnablement(run: {
+    organization_id: number | null;
+    accounting_entity_id?: number | null;
+  }): Promise<boolean> {
+    if (run.organization_id == null || run.accounting_entity_id == null) {
+      return false;
+    }
+    const production = process.env.NODE_ENV === 'production';
+    try {
+      const config = await this.prisma
+        .withoutScope()
+        .dian_configurations.findFirst({
+          where: {
+            organization_id: run.organization_id,
+            accounting_entity_id: run.accounting_entity_id,
+            configuration_type: 'payroll',
+            operation_mode: 'own_software',
+            enablement_status: {
+              in: production
+                ? ['enabled']
+                : ['testing', 'test_set_passed', 'enabled'],
+            },
+            ...(production && { environment: 'production' }),
+          },
+          select: { id: true },
+        });
+      return config != null;
+    } catch (error) {
+      this.logger.warn(
+        `Payroll run: could not read the DIAN payroll enablement; treated as transmitting. ${(error as Error).message}`,
+      );
+      return true;
+    }
+  }
+
+  /**
+   * DT-41 · FQ3 r1 P1-2: a store «transmits» electronic payroll only when its
+   * plan includes it AND its DIAN payroll enablement is active. The SAME rule
+   * decides the accrual on approval (backend) and «Marcar pagada» vs «Enviar»
+   * (frontend, through `can_transmit` in every run response).
+   */
+  async canTransmitPayroll(run: {
+    organization_id: number | null;
+    store_id: number | null;
+    accounting_entity_id?: number | null;
+  }): Promise<boolean> {
+    if (await this.isPayrollPlanBlocked(run)) return false;
+    return this.hasActivePayrollEnablement(run);
+  }
+
+  /** Run response with the transmission criterion the screen must follow. */
+  async withTransmission<
+    T extends {
+      organization_id: number | null;
+      store_id: number | null;
+      accounting_entity_id?: number | null;
+    },
+  >(run: T): Promise<T & { can_transmit: boolean }> {
+    return { ...run, can_transmit: await this.canTransmitPayroll(run) };
+  }
+
   private emitPayrollDianAcceptedAccounting(run: any, user_id?: number) {
     // The accrual is booked once per run (`payroll.approved` + run id). When
     // the store already booked it on approval, DIAN acceptance adds nothing.
     if (run.accounting_entry_id) return;
-    this.emitPayrollAccrualEvent('payroll.dian_accepted', run, user_id);
+    this.event_emitter.emit(
+      'payroll.dian_accepted',
+      this.buildAccrualPayload(run, user_id),
+    );
   }
 
-  private emitPayrollAccrualEvent(
-    event_name: 'payroll.approved' | 'payroll.dian_accepted',
-    run: any,
-    user_id?: number,
-  ) {
+  private buildAccrualPayload(run: any, user_id?: number) {
     // B1: propagar `total_retention` (SUM de `payroll_items.deductions.retention`)
     // para que el asiento segregue la retefuente laboral en 236505.
     const total_retention = (run.payroll_items || []).reduce(
@@ -280,7 +355,7 @@ export class PayrollFlowService {
         sum + Number(item?.deductions?.retention || 0),
       0,
     );
-    this.event_emitter.emit(event_name, {
+    return {
       payroll_run_id: run.id,
       organization_id: run.organization_id,
       store_id: run.store_id ?? undefined,
@@ -294,7 +369,7 @@ export class PayrollFlowService {
       total_retention,
       approved_by: user_id ?? run.approved_by_user_id,
       cost_center_breakdown: this.buildCostCenterBreakdown(run),
-    });
+    };
   }
 
   /**
@@ -317,19 +392,19 @@ export class PayrollFlowService {
   private async persistAcceptedRunWithholdings(
     run: any,
     previous_dian_status: string | null | undefined,
-  ): Promise<void> {
-    if (previous_dian_status === 'accepted') return;
+  ): Promise<boolean> {
+    if (previous_dian_status === 'accepted') return true;
     // Already booked (on approval for a store that does not transmit,
     // P-FQ3.1 = A): the rows exist, do not repeat. The run's own marker is
     // the key — the accrual entry can exist without withholdings (pay before
     // DIAN) or be missing while withholdings exist (accrual flow disabled).
-    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return;
+    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return true;
 
     try {
       const items = (run.payroll_items || []).filter(
         (item: any) => Number(item.deductions?.retention || 0) > 0,
       );
-      if (items.length === 0) return;
+      if (items.length === 0) return true;
 
       const year = new Date(run.period_start).getFullYear();
 
@@ -434,6 +509,7 @@ export class PayrollFlowService {
       this.logger.log(
         `Payroll run #${run.id}: persisted ${items.length} labor withholding calculation(s) for year ${year}`,
       );
+      return true;
     } catch (error) {
       // Never revert the DIAN acceptance because of this side effect.
       this.logger.error(
@@ -441,6 +517,7 @@ export class PayrollFlowService {
           `they will be missing from the withholding declaration until backfilled. ${(error as Error).message}`,
         (error as Error).stack,
       );
+      return false;
     }
   }
 
@@ -487,7 +564,7 @@ export class PayrollFlowService {
       `Payroll run #${id} calculated: ${calculations.length} employees`,
     );
 
-    return updated;
+    return updated ? this.withTransmission(updated) : updated;
   }
 
   /**
@@ -554,13 +631,31 @@ export class PayrollFlowService {
 
     this.logger.log(`Payroll run #${id} approved by user #${context.user_id}`);
 
-    // P-FQ3.1 = A: a store that cannot transmit books expense + withholding now.
-    if (await this.isPayrollTransmissionBlocked(updated)) {
-      await this.persistAcceptedRunWithholdings(updated, null);
-      this.emitPayrollAccrualEvent('payroll.approved', updated, context.user_id);
-    }
+    // P-FQ3.1 = A: a store that does not transmit books expense + withholding now.
+    const can_transmit = await this.canTransmitPayroll(updated);
+    if (can_transmit) return { ...updated, can_transmit };
 
-    return updated;
+    const withholdings_booked = await this.persistAcceptedRunWithholdings(
+      updated,
+      null,
+    );
+    // FQ3 r1 · P1-1: WAIT for the accrual before answering. «Procesar
+    // completo» pays as soon as approve answers; a fire-and-forget accrual
+    // raced the payment (double accrual or a lost payment entry). The listener
+    // swallows its own errors, so the approval never fails because of it.
+    await this.event_emitter.emitAsync(
+      'payroll.approved',
+      this.buildAccrualPayload(updated, context.user_id),
+    );
+
+    const booked = await this.getPayrollRun(id);
+    return {
+      ...booked,
+      can_transmit,
+      ...(!withholdings_booked && {
+        accounting_warnings: [PAYROLL_WITHHOLDINGS_PENDING_WARNING],
+      }),
+    };
   }
 
   /**
@@ -639,7 +734,7 @@ export class PayrollFlowService {
       );
     }
 
-    return updated;
+    return this.withTransmission(updated);
   }
 
   /**
@@ -650,6 +745,14 @@ export class PayrollFlowService {
     const run = await this.getPayrollRun(id);
 
     this.validateTransition(run.status, 'paid');
+
+    // FQ3 r1 · P2-1: a store that does not transmit retries the withholdings
+    // its approval could not book (or an approval from before this release).
+    // The marker keeps it idempotent; the DIAN path books on acceptance.
+    const can_transmit = await this.canTransmitPayroll(run);
+    const withholdings_booked = can_transmit
+      ? true
+      : await this.persistAcceptedRunWithholdings(run, run.dian_status);
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const paid = await tx.payroll_runs.update({
@@ -695,7 +798,13 @@ export class PayrollFlowService {
 
     this.logger.log(`Payroll run #${id} marked as paid`);
 
-    return updated;
+    return {
+      ...updated,
+      can_transmit,
+      ...(!withholdings_booked && {
+        accounting_warnings: [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING],
+      }),
+    };
   }
 
   /**
@@ -736,7 +845,7 @@ export class PayrollFlowService {
 
     this.logger.log(`Payroll run #${id} cancelled`);
 
-    return updated;
+    return this.withTransmission(updated);
   }
 
   /**

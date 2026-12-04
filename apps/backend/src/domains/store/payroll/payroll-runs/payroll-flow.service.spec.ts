@@ -57,8 +57,14 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     run: any,
     providerResponse: any = null,
     planEmissionGate?: any,
+    // FQ3 r1 · P1-2: active DIAN payroll enablement of the run's entity.
+    payrollEnablement: any = { id: 1 },
   ) => {
+    const dianConfigurations = {
+      findFirst: jest.fn().mockResolvedValue(payrollEnablement),
+    };
     const prisma: any = {
+      withoutScope: () => ({ dian_configurations: dianConfigurations }),
       // Flujos P1.1: approve/pay write the state and the event in a transaction.
       $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),
       payroll_runs: {
@@ -88,7 +94,12 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         create: jest.fn().mockResolvedValue({ id: 900 }),
       },
     };
-    const eventEmitter = { emit: jest.fn() };
+    // `payroll.approved` is awaited (emitAsync) so the accrual exists before
+    // approve answers; the other events stay fire-and-forget (emit).
+    const eventEmitter = {
+      emit: jest.fn(),
+      emitAsync: jest.fn().mockResolvedValue([]),
+    };
     const payrollProvider = {
       sendPayroll: jest.fn().mockResolvedValue(
         providerResponse ?? {
@@ -127,6 +138,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       eventEmitter,
       payrollProvider,
       dianProvider,
+      dianConfigurations,
     };
   };
 
@@ -145,7 +157,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       () => service.approve(run.id),
     );
 
-    expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+    expect(eventEmitter.emitAsync).not.toHaveBeenCalledWith(
       'payroll.approved',
       expect.anything(),
     );
@@ -221,7 +233,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
 
       await RequestContextService.run(ctx, () => service.approve(run.id));
 
-      const accrual = eventEmitter.emit.mock.calls.filter(
+      const accrual = eventEmitter.emitAsync.mock.calls.filter(
         ([name]: [string]) => name === 'payroll.approved',
       );
       expect(accrual).toHaveLength(1);
@@ -256,7 +268,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
 
       await RequestContextService.run(ctx, () => service.approve(run.id));
 
-      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+      expect(eventEmitter.emitAsync).not.toHaveBeenCalledWith(
         'payroll.approved',
         expect.anything(),
       );
@@ -270,7 +282,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
 
       await RequestContextService.run(ctx, () => service.approve(run.id));
 
-      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+      expect(eventEmitter.emitAsync).not.toHaveBeenCalledWith(
         'payroll.approved',
         expect.anything(),
       );
@@ -358,6 +370,214 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       );
       expect(accepted).toHaveLength(1);
       expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('FQ3 r1: «no transmite» = plan bloqueado || habilitación inactiva', () => {
+    const ctx = {
+      user_id: 9,
+      organization_id: 1,
+      store_id: 2,
+      is_owner: false,
+      is_super_admin: false,
+    };
+    const withRetention = (overrides: any = {}) => {
+      const base = runFixture(overrides);
+      base.payroll_items = [
+        {
+          ...base.payroll_items[0],
+          earnings: { total: 1000, base_salary: 1000 },
+          deductions: { total: 100, retention: 25 },
+        },
+      ];
+      return base;
+    };
+    const fullPlan = () => ({
+      assertIncludes: jest.fn().mockResolvedValue(undefined),
+    });
+    const blockedPlan = () => ({
+      assertIncludes: jest.fn().mockRejectedValue(
+        new VendixHttpException(
+          ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+          'Tu plan no incluye la nómina electrónica.',
+        ),
+      ),
+    });
+
+    it('P1-2: plan completo SIN habilitación de nómina → no transmite: aprobar registra gasto y retención, can_transmit=false', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const { service, eventEmitter, prisma, dianConfigurations } =
+        createService(run, null, fullPlan(), null);
+
+      const approved: any = await RequestContextService.run(ctx, () =>
+        service.approve(run.id),
+      );
+
+      expect(approved.can_transmit).toBe(false);
+      expect(
+        eventEmitter.emitAsync.mock.calls.filter(
+          ([name]: [string]) => name === 'payroll.approved',
+        ),
+      ).toHaveLength(1);
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      // The enablement is read for the run's own fiscal entity and payroll.
+      expect(dianConfigurations.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organization_id: 1,
+            accounting_entity_id: 77,
+            configuration_type: 'payroll',
+          }),
+        }),
+      );
+    });
+
+    it('P1-2: plan bloqueado (aunque haya habilitación) → no transmite: can_transmit=false y registra al aprobar', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const { service, eventEmitter } = createService(
+        run,
+        null,
+        blockedPlan(),
+        { id: 1 },
+      );
+
+      const approved: any = await RequestContextService.run(ctx, () =>
+        service.approve(run.id),
+      );
+
+      expect(approved.can_transmit).toBe(false);
+      expect(eventEmitter.emitAsync).toHaveBeenCalledWith(
+        'payroll.approved',
+        expect.objectContaining({ payroll_run_id: 50, total_retention: 25 }),
+      );
+    });
+
+    it('P1-2: plan completo Y habilitación activa → transmite: can_transmit=true y aprobar no registra nada', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const { service, eventEmitter, prisma } = createService(
+        run,
+        null,
+        fullPlan(),
+        { id: 1 },
+      );
+
+      const approved: any = await RequestContextService.run(ctx, () =>
+        service.approve(run.id),
+      );
+
+      expect(approved.can_transmit).toBe(true);
+      expect(eventEmitter.emitAsync).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('P1-2: la respuesta del detalle trae el mismo criterio que el backend', async () => {
+      const run = withRetention({ status: 'approved' });
+      const noEnablement = createService(run, null, fullPlan(), null);
+      const enabled = createService(run, null, fullPlan(), { id: 1 });
+
+      await expect(noEnablement.service.withTransmission(run)).resolves.toEqual(
+        expect.objectContaining({ id: 50, can_transmit: false }),
+      );
+      await expect(enabled.service.withTransmission(run)).resolves.toEqual(
+        expect.objectContaining({ id: 50, can_transmit: true }),
+      );
+    });
+
+    it('P1-1: aprobar NO responde hasta que el asiento de causación terminó', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const { service, eventEmitter } = createService(run, null, blockedPlan());
+      let finishAccrual: () => void = () => undefined;
+      eventEmitter.emitAsync.mockImplementation(
+        () => new Promise<void>((resolve) => (finishAccrual = resolve)),
+      );
+
+      let answered = false;
+      const approving = RequestContextService.run(ctx, () =>
+        service.approve(run.id),
+      ).then(() => (answered = true));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(eventEmitter.emitAsync).toHaveBeenCalledWith(
+        'payroll.approved',
+        expect.anything(),
+      );
+      expect(answered).toBe(false);
+
+      finishAccrual();
+      await approving;
+      expect(answered).toBe(true);
+    });
+
+    it('P2-1: si la retención no se registra al aprobar, la respuesta lo avisa', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const { service, prisma } = createService(run, null, blockedPlan());
+      prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+
+      const approved: any = await RequestContextService.run(ctx, () =>
+        service.approve(run.id),
+      );
+
+      expect(approved.accounting_warnings).toEqual([
+        expect.stringContaining('no llegó a la declaración de retenciones'),
+      ]);
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('P2-1: «Marcar pagada» reintenta la retención que la aprobación no registró, una sola vez', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: 321 });
+      const { service, prisma } = createService(run, null, blockedPlan());
+
+      const paid: any = await RequestContextService.run(ctx, () =>
+        service.pay(run.id),
+      );
+
+      expect(paid.status).toBe('paid');
+      expect(paid.accounting_warnings).toBeUndefined();
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(prisma.payroll_runs.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            applied_rules: expect.objectContaining({ withholdings_booked: true }),
+          },
+        }),
+      );
+    });
+
+    it('P2-1: «Marcar pagada» con la retención ya registrada no la repite', async () => {
+      const run = withRetention({
+        status: 'approved',
+        accounting_entry_id: 321,
+        applied_rules: { withholdings_booked: true },
+      });
+      const { service, prisma } = createService(run, null, blockedPlan());
+
+      await RequestContextService.run(ctx, () => service.pay(run.id));
+
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('P2-1: si el reintento al pagar también falla, la nómina queda pagada y la respuesta lo avisa', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: 321 });
+      const { service, prisma } = createService(run, null, blockedPlan());
+      prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+
+      const paid: any = await RequestContextService.run(ctx, () =>
+        service.pay(run.id),
+      );
+
+      expect(paid.status).toBe('paid');
+      expect(paid.accounting_warnings).toEqual([
+        expect.stringContaining('sigue sin llegar a la declaración'),
+      ]);
+    });
+
+    it('una tienda que transmite no reintenta retenciones al pagar (las registra la aceptación DIAN)', async () => {
+      const run = withRetention({ status: 'accepted', dian_status: 'accepted' });
+      const { service, prisma } = createService(run, null, fullPlan(), { id: 1 });
+
+      await RequestContextService.run(ctx, () => service.pay(run.id));
+
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
     });
   });
 
