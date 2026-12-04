@@ -2,6 +2,7 @@ import {
   Injectable,
   ConflictException,
 } from '@nestjs/common';
+import { assertStoreHasNoAssignedResolution } from '../../store/invoicing/utils/store-resolution-guard.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -579,6 +580,9 @@ export class StoresService {
         'Cannot delete store with existing users, products, or orders',
       );
     }
+
+    // F8 · una resolución asignada bloquea el borrado (FK RESTRICT).
+    await assertStoreHasNoAssignedResolution(this.prisma, id);
 
     return this.prisma.stores.delete({
       where: { id },
