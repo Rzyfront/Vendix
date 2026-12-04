@@ -323,6 +323,7 @@ export class FixedAssetsService {
       disposal_amount,
       book_value,
       gain_loss,
+      disposal_date: updated.disposal_date,
       user_id: context.user_id,
     });
 
@@ -355,6 +356,25 @@ export class FixedAssetsService {
     const context = this.getContext();
     const { year, month } = dto;
     const period_date = new Date(year, month - 1, 1); // First day of the month
+
+    // C-21: never depreciate over a closed period. Before, the depreciation
+    // row and the asset were updated and only the entry was rejected, so the
+    // books and the asset drifted apart silently.
+    const closed_period = await this.prisma.fiscal_periods.findFirst({
+      where: {
+        status: 'closed',
+        start_date: { lte: period_date },
+        end_date: { gte: period_date },
+      },
+      select: { name: true },
+    });
+    if (closed_period) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_CONFLICT_001,
+        `El periodo ${closed_period.name} está cerrado: no se puede depreciar ${String(month).padStart(2, '0')}/${year}. ` +
+          'Deprecia un mes abierto o reabre el periodo.',
+      );
+    }
 
     // Find all active assets for this organization
     // F1-R6: desde una tienda solo se deprecian los activos de la tienda; los
@@ -408,7 +428,7 @@ export class FixedAssetsService {
       // Create depreciation entry and update asset in transaction.
       // F1 r4 P1-1: only an asset still `active` advances; a retirement or
       // disposal that lands after the read above stops its depreciation.
-      const posted = await this.prisma.$transaction(async (tx: any) => {
+      const depreciation_entry = await this.prisma.$transaction(async (tx: any) => {
         const update_data: any = {
           accumulated_depreciation: new Prisma.Decimal(new_accumulated),
           updated_at: new Date(),
@@ -423,9 +443,9 @@ export class FixedAssetsService {
           where: { id: asset.id, status: 'active' },
           data: update_data,
         });
-        if (moved.count === 0) return false;
+        if (moved.count === 0) return null;
 
-        await tx.depreciation_entries.create({
+        return tx.depreciation_entries.create({
           data: {
             fixed_asset_id: asset.id,
             period_date,
@@ -435,15 +455,16 @@ export class FixedAssetsService {
             status: 'posted',
           },
         });
-        return true;
       });
 
-      if (!posted) continue;
+      if (!depreciation_entry) continue;
 
-      // Emit event for auto accounting entry
+      // Emit event for auto accounting entry. `depreciation_entry_id` is the
+      // per-asset-and-month idempotency key of the entry (C-09).
       this.event_emitter.emit('depreciation.posted', {
         asset_id: asset.id,
         asset_number: asset.asset_number,
+        depreciation_entry_id: depreciation_entry.id,
         organization_id: asset.organization_id,
         store_id: asset.store_id,
         amount: monthly_amount,

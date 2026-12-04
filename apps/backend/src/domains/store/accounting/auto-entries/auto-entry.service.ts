@@ -1356,6 +1356,7 @@ export class AutoEntryService {
       'service_deposit.refunded': 'auto_payment',
       'lodging.reservation_payment_retained': 'auto_payment',
       'depreciation.monthly': 'auto_depreciation',
+      'depreciation.period': 'auto_depreciation',
       'disposal.fixed_asset': 'auto_depreciation',
       'withholding.applied': 'auto_expense',
       payroll_item: 'auto_payroll',
@@ -7506,6 +7507,13 @@ export class AutoEntryService {
   async onDepreciationPosted(data: {
     asset_id: number;
     asset_number: string;
+    /**
+     * C-09: one entry per asset AND month. The idempotency key of new entries
+     * is the `depreciation_entries` row (unique per asset and period_date).
+     * Entries created before keep their legacy key `depreciation.monthly` +
+     * asset id (DT-30); callers without the row id keep that legacy key.
+     */
+    depreciation_entry_id?: number;
     organization_id: number;
     store_id?: number;
     amount: number;
@@ -7532,8 +7540,10 @@ export class AutoEntryService {
     ]);
 
     return this.createAutoEntry({
-      source_type: 'depreciation.monthly',
-      source_id: data.asset_id,
+      source_type: data.depreciation_entry_id
+        ? 'depreciation.period'
+        : 'depreciation.monthly',
+      source_id: data.depreciation_entry_id ?? data.asset_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       entry_date: data.period_date,
@@ -7562,6 +7572,8 @@ export class AutoEntryService {
     disposal_amount: number;
     book_value: number;
     gain_loss: number;
+    /** C-21: the entry is dated on the disposal, not on the click. */
+    disposal_date?: Date;
     user_id?: number;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
@@ -7637,6 +7649,7 @@ export class AutoEntryService {
     return this.createAutoEntry({
       source_type: 'disposal.fixed_asset',
       source_id: data.asset_id,
+      ...(data.disposal_date && { entry_date: data.disposal_date }),
       organization_id: data.organization_id,
       store_id: data.store_id,      description: `Baja de activo fijo ${data.asset_number}`,
       lines,

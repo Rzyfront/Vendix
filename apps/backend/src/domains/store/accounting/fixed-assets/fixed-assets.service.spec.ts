@@ -1,5 +1,7 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
+import { AutoEntryService } from '../auto-entries/auto-entry.service';
+import { DepreciationCalculatorService } from './depreciation-calculator.service';
 import { FixedAssetsService } from './fixed-assets.service';
 
 /** F1 · T1.4 (F1-R6, F1-R9, F1-R10) — activos fijos de la organización vistos desde la tienda. */
@@ -30,6 +32,7 @@ describe('FixedAssetsService — activos de la organización', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       depreciation_entries: { findMany: jest.fn().mockResolvedValue([]) },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const emitter = { emit: jest.fn() };
     return {
@@ -139,7 +142,9 @@ describe('FixedAssetsService — activos de la organización', () => {
       const visible = (r: any) => r.store_id === null || r.store_id === 2;
       // F1 r4 P1-1: the depreciation only advances rows still `active`.
       const tx = {
-        depreciation_entries: { create: jest.fn() },
+        depreciation_entries: {
+          create: jest.fn(({ data }: any) => Promise.resolve({ id: 500, ...data })),
+        },
         fixed_assets: {
           updateMany: jest.fn(({ where, data }: any) => {
             const row = rows.find(
@@ -186,6 +191,7 @@ describe('FixedAssetsService — activos de la organización', () => {
           }),
         },
         fixed_asset_categories: { findFirst: jest.fn() },
+        fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
         depreciation_entries: {
           findFirst: jest.fn().mockResolvedValue(null),
           findMany: jest.fn().mockResolvedValue([]),
@@ -422,5 +428,179 @@ describe('FixedAssetsService — activos de la organización', () => {
         expect(result.assets_processed).toBe(0);
       });
     });
+  });
+});
+
+/**
+ * FQ6 · RQ6.5 (C-09, C-21): one depreciation entry per asset AND month,
+ * repeating a month never duplicates, a closed period is rejected before any
+ * write, and the disposal entry is dated on `disposal_date`.
+ */
+describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
+  const ctx = {
+    user_id: 9,
+    organization_id: 1,
+    store_id: 2,
+    is_owner: false,
+    is_super_admin: false,
+  };
+
+  // In-memory asset and depreciation rows: the service really accumulates.
+  const build = (closed_period: { name: string } | null = null) => {
+    const asset = {
+      id: 5,
+      asset_number: 'AF-0005',
+      organization_id: 1,
+      store_id: 2,
+      status: 'active',
+      acquisition_cost: 12000,
+      salvage_value: 0,
+      useful_life_months: 12,
+      depreciation_method: 'straight_line',
+      accumulated_depreciation: 0,
+      depreciation_start_date: new Date('2027-01-01T00:00:00.000Z'),
+    };
+    const rows: any[] = [];
+    const tx: any = {
+      depreciation_entries: {
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: 100 + rows.length, ...data };
+          rows.push(row);
+          return row;
+        }),
+      },
+      fixed_assets: {
+        updateMany: jest.fn(async ({ data }: any) => {
+          asset.accumulated_depreciation = Number(data.accumulated_depreciation);
+          return { count: 1 };
+        }),
+      },
+    };
+    const prisma: any = {
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(closed_period) },
+      fixed_assets: { findMany: jest.fn(async () => [{ ...asset }]) },
+      depreciation_entries: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          rows.find(
+            (r) =>
+              r.fixed_asset_id === where.fixed_asset_id &&
+              r.period_date.getTime() === where.period_date.getTime(),
+          ) ?? null,
+        ),
+      },
+      $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
+    };
+    const events = { emit: jest.fn() };
+    const service = new FixedAssetsService(
+      prisma,
+      new DepreciationCalculatorService(),
+      events as any,
+    );
+    const run = (month: number) =>
+      RequestContextService.run(ctx, () =>
+        service.runMonthlyDepreciation({ year: 2027, month } as any),
+      );
+    return { service, prisma, events, rows, tx, run };
+  };
+
+  it('three months → three depreciation rows and three events, each with its own key', async () => {
+    const { events, rows, run } = build();
+
+    await run(1);
+    await run(2);
+    await run(3);
+
+    expect(rows).toHaveLength(3);
+    const emitted = events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted');
+    expect(emitted.map(([, payload]) => payload.depreciation_entry_id)).toEqual([100, 101, 102]);
+    expect(emitted.map(([, payload]) => payload.amount)).toEqual([1000, 1000, 1000]);
+  });
+
+  it('repeating a month does not duplicate the row nor the entry event', async () => {
+    const { events, rows, run } = build();
+
+    await run(1);
+    const second = await run(1);
+
+    expect(rows).toHaveLength(1);
+    expect(second.assets_processed).toBe(0);
+    expect(events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted')).toHaveLength(1);
+  });
+
+  it('a closed period is rejected with a message and nothing is written', async () => {
+    const { tx, events, run } = build({ name: 'Enero 2027' });
+
+    await expect(run(1)).rejects.toMatchObject({
+      message: expect.stringContaining('El periodo Enero 2027 está cerrado: no se puede depreciar 01/2027.'),
+    });
+    expect(tx.depreciation_entries.create).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+});
+
+describe('AutoEntryService depreciation and disposal keys · FQ6', () => {
+  const build = () => {
+    const service = Object.create(AutoEntryService.prototype);
+    service.resolveAccountLine = jest.fn(async (_org: number, key: string, description: string, debit: number, credit: number) => ({
+      account_code: key,
+      description,
+      debit_amount: debit,
+      credit_amount: credit,
+    }));
+    service.createAutoEntry = jest.fn(async (data: any) => data);
+    return service as AutoEntryService & { createAutoEntry: jest.Mock };
+  };
+
+  it('each month is keyed by its depreciation row, so months 2 and 3 are not skipped as duplicates', async () => {
+    const service = build();
+    for (const [id, month] of [[100, 0], [101, 1], [102, 2]]) {
+      await service.onDepreciationPosted({
+        asset_id: 5,
+        asset_number: 'AF-0005',
+        depreciation_entry_id: id,
+        organization_id: 1,
+        store_id: 2,
+        amount: 1000,
+        period_date: new Date(Date.UTC(2027, month, 1)),
+      });
+    }
+
+    const keys = service.createAutoEntry.mock.calls.map(([d]: any) => `${d.source_type}#${d.source_id}`);
+    expect(keys).toEqual(['depreciation.period#100', 'depreciation.period#101', 'depreciation.period#102']);
+  });
+
+  it('without the row id it keeps the legacy key of existing entries (DT-30)', async () => {
+    const service = build();
+    await service.onDepreciationPosted({
+      asset_id: 5,
+      asset_number: 'AF-0005',
+      organization_id: 1,
+      amount: 1000,
+      period_date: new Date(Date.UTC(2027, 0, 1)),
+    });
+
+    expect(service.createAutoEntry.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ source_type: 'depreciation.monthly', source_id: 5 }),
+    );
+  });
+
+  it('the disposal entry is dated on disposal_date', async () => {
+    const service = build();
+    const disposal_date = new Date('2027-02-14T00:00:00.000Z');
+    await service.onFixedAssetDisposed({
+      asset_id: 5,
+      asset_number: 'AF-0005',
+      organization_id: 1,
+      acquisition_cost: 12000,
+      accumulated_depreciation: 3000,
+      disposal_amount: 0,
+      book_value: 9000,
+      gain_loss: -9000,
+      disposal_date,
+    });
+
+    expect(service.createAutoEntry.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ source_type: 'disposal.fixed_asset', entry_date: disposal_date }),
+    );
   });
 });
