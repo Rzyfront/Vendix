@@ -229,11 +229,15 @@ export class BulkImportService {
       );
     }
 
-    const rowOffset = Math.max(0, dto.row_offset ?? 0);
-    const rowLimit = Math.min(
-      BULK_IMPORT_MAX_RECORDS,
-      Math.max(1, dto.row_limit ?? BULK_IMPORT_MAX_RECORDS),
-    );
+    // With a whole-file cap (chat import) windows are ignored: the file is
+    // analysed from its first row up to the cap, or refused.
+    const rowOffset = opts.maxTotalRows ? 0 : Math.max(0, dto.row_offset ?? 0);
+    const rowLimit = opts.maxTotalRows
+      ? Math.min(BULK_IMPORT_MAX_RECORDS, opts.maxTotalRows)
+      : Math.min(
+          BULK_IMPORT_MAX_RECORDS,
+          Math.max(1, dto.row_limit ?? BULK_IMPORT_MAX_RECORDS),
+        );
 
     // FV0 · TV0.8 (R6 · RV0.8): a fiscal import from the chat is analysed
     // whole or not at all — never in windows — and above the cap it is

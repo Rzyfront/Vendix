@@ -202,6 +202,16 @@ describe('Vex · archivos en el chat para nómina (TV0.8)', () => {
       expect(recording.writes).toEqual([]);
     }));
 
+  it('desde el chat no hay tandas: row_offset/row_limit se ignoran y se analiza el archivo completo', () =>
+    run(async () => {
+      attach([1, 2, 3, 4].map(employeeRow));
+      const out = JSON.parse(
+        await bulkEmployees({ attachment_id: 'att_5', row_offset: 2, row_limit: 1 }),
+      );
+      expect(out.error).toBeUndefined();
+      expect(out.summary.valid_rows + out.summary.invalid_rows).toBe(4);
+    }));
+
   it('confirmar importa con el importador existente de empleados', () =>
     run(async () => {
       attach([1, 2, 3].map(employeeRow));
