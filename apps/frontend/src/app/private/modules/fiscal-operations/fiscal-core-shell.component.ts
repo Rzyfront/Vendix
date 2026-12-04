@@ -7,12 +7,13 @@ import {
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { ActivatedRoute, NavigationEnd, Router, RouterOutlet } from '@angular/router';
+import { ActivatedRoute, NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { filter, map, startWith } from 'rxjs/operators';
 
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
-import { FiscalArea } from '../../../core/models/fiscal-status.model';
+import { FiscalArea, canManageFiscal } from '../../../core/models/fiscal-status.model';
+import { AlertBannerComponent } from '../../../shared/components/alert-banner/alert-banner.component';
 import { FiscalManagementPanelComponent } from '../../../shared/components/fiscal-management-panel/fiscal-management-panel.component';
 import {
   StickyHeaderActionButton,
@@ -100,11 +101,12 @@ function basePrefixForScope(scope: FiscalApiScope): string {
 /**
  * Single entry-point for the fiscal module.
  *
- * Renders either the *activation layer* (`FiscalManagementPanel` +
- * wizard CTA) when no fiscal area is in ACTIVE/LOCKED state, or the
- * *operation layer* (6 fiscal tabs + sticky-header) when at least one
- * area is already active. The decision is reactive — it follows the
- * `fiscalStatus` signal exposed by `AuthFacade`.
+ * Always renders the *operation layer* (fiscal tabs + sticky-header). F3-R4
+ * (R2, R6 · DT-66): while no fiscal area is ACTIVE/LOCKED, a light,
+ * informative band sits above the tabs offering the guided setup. It is always
+ * shown in that state, has no way to dismiss it, opens no modal and never
+ * replaces the module. The full activation panel stays at `activation`.
+ * The organization panel keeps today's full activation layer until F6.
  */
 @Component({
   selector: 'app-fiscal-core-shell',
@@ -112,7 +114,9 @@ function basePrefixForScope(scope: FiscalApiScope): string {
   imports: [
     CommonModule,
     RouterOutlet,
+    RouterLink,
     StickyHeaderComponent,
+    AlertBannerComponent,
     FiscalManagementPanelComponent,
   ],
   template: `
@@ -123,13 +127,38 @@ function basePrefixForScope(scope: FiscalApiScope): string {
         <div class="fiscal-shell__body">
           <router-outlet />
         </div>
-      } @else if (showActivation()) {
-        <!-- Sin áreas fiscales activas: el panel de manejo fiscal es el
-             empty-state guiado (sus tarjetas por área ya enlazan al wizard).
-             Va directo al slot, SIN wrapper con padding/CTA encima, para que
-             su app-sticky-header quede pegado a la parte superior del slot. -->
+      } @else if (showActivationPanel()) {
+        <!-- Panel de organización (F6, sin cambios en F3): sin áreas activas el
+             panel de manejo fiscal sigue siendo el estado vacío guiado. -->
         <app-fiscal-management-panel />
       } @else {
+        @if (showActivation()) {
+          <!-- F3-R4: banda leve arriba de las pestañas; sin ventana emergente
+               y sin opción de ocultarla (DT-66). -->
+          <app-alert-banner
+            class="fiscal-shell__setup-band"
+            variant="info"
+            tone="token"
+            icon="list-checks"
+            heading="Tu configuración fiscal está pendiente"
+          >
+            Puedes entrar y revisar todos los módulos. Para emitir documentos
+            electrónicos y llevar la contabilidad automática, completa la
+            configuración fiscal.
+            @if (canManageFiscal()) {
+              <div bannerActions class="mt-2">
+                <a
+                  class="text-sm font-semibold underline"
+                  routerLink="/admin/fiscal/wizard"
+                >
+                  Abrir el asistente fiscal
+                </a>
+              </div>
+            } @else {
+              Pídele al propietario de la tienda que la complete.
+            }
+          </app-alert-banner>
+        }
         <!-- Capa OPERACIÓN: el shell es dueño del sticky-header con tabs. -->
         <app-sticky-header
           [title]="shellTitle()"
@@ -203,6 +232,16 @@ export class FiscalCoreShellComponent {
       (area) => status[area]?.state !== 'ACTIVE' && status[area]?.state !== 'LOCKED',
     );
   });
+
+  /** Organization panel only (unchanged until F6): the panel replaces the tabs. */
+  readonly showActivationPanel = computed<boolean>(
+    () => this.scope() === 'organization' && this.showActivation(),
+  );
+
+  /** Who may open the wizard sees the link; the rest are told whom to ask. */
+  readonly canManageFiscal = computed<boolean>(
+    () => this.authFacade.isOwner() || canManageFiscal(this.authFacade),
+  );
 
   /** Título del sticky-header: tenants ven "Operación fiscal", plataforma ve "Fiscal Vendix". */
   readonly shellTitle = computed<string>(() =>
@@ -322,7 +361,7 @@ export class FiscalCoreShellComponent {
   }
 
   onActionClicked(actionId: string): void {
-    if (this.showActivation()) return;
+    if (this.showActivationPanel()) return;
     this.headerActionsBus.trigger(actionId);
   }
 
