@@ -1,9 +1,5 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards } from '@nestjs/common';
 import { Controller, Get, Query } from '@nestjs/common';
 import { AccountingReportsService } from './accounting-reports.service';
@@ -15,8 +11,7 @@ import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 @Controller('store/accounting/reports')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class AccountingReportsController {
   constructor(
     private readonly accounting_reports_service: AccountingReportsService,
@@ -91,14 +86,12 @@ export class AccountingReportsController {
 
     if (has_third_party_mode) {
       const result =
-        await this.accounting_reports_service.getSubsidiaryLedgerByThirdParty(
-          {
-            third_party_type: query_dto.third_party_type!,
-            third_party_id: query_dto.third_party_id!,
-            date_from: query_dto.date_from,
-            date_to: query_dto.date_to,
-          },
-        );
+        await this.accounting_reports_service.getSubsidiaryLedgerByThirdParty({
+          third_party_type: query_dto.third_party_type!,
+          third_party_id: query_dto.third_party_id!,
+          date_from: query_dto.date_from,
+          date_to: query_dto.date_to,
+        });
       return this.response_service.success(result);
     }
 

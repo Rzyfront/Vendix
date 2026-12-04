@@ -170,3 +170,61 @@ describe('Fiscal history store isolation', () => {
     expect(events.count).toHaveBeenCalledWith({ where });
   });
 });
+
+/**
+ * F1 · T1.3 (F1-R5 · R9): la posición fiscal del NIT no llega con montos a
+ * una tienda bajo fiscal_scope ORGANIZATION; en STORE sale como hoy.
+ */
+describe('StoreFiscalController.getTaxPosition (F1 T1.3)', () => {
+  function build(fiscal_scope: 'STORE' | 'ORGANIZATION') {
+    const context = {
+      organization_id: 10,
+      store_id: fiscal_scope === 'STORE' ? 20 : null,
+      request_store_id: 20,
+      accounting_entity_id: 77,
+      fiscal_scope,
+      operating_scope: fiscal_scope,
+    } as FiscalOperationsContext;
+    const declarations = {
+      preview: jest.fn().mockResolvedValue({ total_payable: 500 }),
+    };
+    const response = { success: jest.fn((data) => ({ data })) };
+    const controller = new StoreFiscalController(
+      { resolveForStore: jest.fn().mockResolvedValue(context) } as any,
+      {} as any,
+      {} as any,
+      declarations as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      response as any,
+    );
+    return { controller, declarations };
+  }
+
+  it('ORGANIZATION: sin montos, rotulada «De la organización»', async () => {
+    const { controller, declarations } = build('ORGANIZATION');
+    const result: any = await controller.getTaxPosition({} as any);
+    expect(declarations.preview).not.toHaveBeenCalled();
+    expect(result.data).toMatchObject({
+      owner_scope: 'organization',
+      owner_label: 'De la organización',
+      amounts_available: false,
+    });
+    expect(Object.keys(result.data).sort()).toEqual([
+      'amounts_available',
+      'message',
+      'owner_label',
+      'owner_scope',
+    ]);
+  });
+
+  it('STORE: la misma salida que la base', async () => {
+    const { controller, declarations } = build('STORE');
+    const result: any = await controller.getTaxPosition({} as any);
+    expect(declarations.preview).toHaveBeenCalled();
+    expect(result.data).toEqual({ total_payable: 500 });
+  });
+});

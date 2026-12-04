@@ -17,9 +17,9 @@ import {
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../../../common/guards/process-readiness.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 
 import { OrgJournalEntriesService } from './journal-entries.service';
@@ -33,8 +33,7 @@ import { QueryJournalEntryDto } from '../../../store/accounting/journal-entries/
  * `runWithStoreContext` and delegate to the existing store services.
  */
 @Controller('organization/accounting/journal-entries')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class OrgJournalEntriesController {
   constructor(
     private readonly journalEntries: OrgJournalEntriesService,
@@ -61,6 +60,7 @@ export class OrgJournalEntriesController {
   }
 
   @Post()
+  @RequireProcessReady('manual_journal_entry')
   @Permissions('organization:accounting:journal_entries:create')
   @HttpCode(HttpStatus.CREATED)
   async create(
@@ -91,6 +91,7 @@ export class OrgJournalEntriesController {
   }
 
   @Patch(':id/post')
+  @RequireProcessReady('manual_journal_entry')
   @Permissions('organization:accounting:journal_entries:post')
   @HttpCode(HttpStatus.OK)
   async postEntry(

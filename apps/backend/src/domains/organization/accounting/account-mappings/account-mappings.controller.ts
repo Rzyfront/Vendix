@@ -12,11 +12,6 @@ import {
 
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-  SkipModuleFlowGuard,
-} from '../../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 
 import { OrgAccountMappingsService } from './account-mappings.service';
@@ -36,8 +31,7 @@ import {
  * ORGANIZATION mode).
  */
 @Controller('organization/accounting/mappings')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgAccountMappingsController {
   constructor(
     private readonly mappings: OrgAccountMappingsService,
@@ -53,14 +47,12 @@ export class OrgAccountMappingsController {
    * render the mapping form.
    */
   @Get('keys')
-  @SkipModuleFlowGuard() // bootstrap: wizard renders the mapping form while module is still WIP
   @Permissions('organization:accounting:account_mappings:read')
   getMappingKeys() {
     return this.responseService.success(buildMappingKeyCatalog());
   }
 
   @Get()
-  @SkipModuleFlowGuard() // bootstrap: wizard reads current mapping state during setup
   @Permissions('organization:accounting:account_mappings:read')
   async getMappings(
     @Query('prefix') prefix?: string,
@@ -72,7 +64,6 @@ export class OrgAccountMappingsController {
   }
 
   @Put()
-  @SkipModuleFlowGuard() // bootstrap: wizard bulk-upserts mappings to satisfy ACTIVE requirements
   @Permissions('organization:accounting:account_mappings:update')
   async bulkUpsertMappings(@Body() dto: UpsertAccountMappingDto) {
     const result = await this.mappings.bulkUpsertMappings(
@@ -86,7 +77,6 @@ export class OrgAccountMappingsController {
   }
 
   @Post('reset')
-  @SkipModuleFlowGuard() // bootstrap: wizard may reset mappings to defaults during setup
   @Permissions('organization:accounting:account_mappings:create')
   @HttpCode(HttpStatus.OK)
   async resetToDefaults(@Body() dto: ResetAccountMappingDto) {

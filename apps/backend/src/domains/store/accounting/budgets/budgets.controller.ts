@@ -1,9 +1,5 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards } from '@nestjs/common';
 import {
   Controller,
@@ -27,8 +23,7 @@ import { QueryBudgetDto } from './dto/query-budget.dto';
 import { VarianceQueryDto } from './dto/variance-query.dto';
 
 @Controller('store/accounting/budgets')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class BudgetsController {
   constructor(
     private readonly budgets_service: BudgetsService,

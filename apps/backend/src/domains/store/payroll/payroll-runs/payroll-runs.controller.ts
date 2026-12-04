@@ -15,6 +15,10 @@ import { PayrollRunsService } from './payroll-runs.service';
 import { PayrollFlowService } from './payroll-flow.service';
 import { PayrollBankExportService } from '../bank-export/payroll-bank-export.service';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
+import {
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../../../common/guards/process-readiness.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
@@ -29,7 +33,7 @@ import { ExportAchDto } from '../bank-export/dto/export-ach.dto';
  * cualquier usuario autenticado de la tienda listaba, aprobaba o pagaba.
  */
 @Controller('store/payroll/runs')
-@UseGuards(PermissionsGuard)
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class PayrollRunsController {
   constructor(
     private readonly payroll_runs_service: PayrollRunsService,
@@ -121,6 +125,7 @@ export class PayrollRunsController {
   }
 
   @Post(':id/calculate')
+  @RequireProcessReady('payroll_settlement')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:payroll:runs:manage')
   async calculate(@Param('id') id: string) {
@@ -132,6 +137,7 @@ export class PayrollRunsController {
   }
 
   @Patch(':id/approve')
+  @RequireProcessReady('payroll_settlement')
   @Permissions('store:payroll:runs:manage')
   async approve(@Param('id') id: string) {
     const result = await this.payroll_flow_service.approve(+id);

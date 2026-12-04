@@ -10,10 +10,6 @@ import {
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { AiScanJobService } from '@common/ai-scan-jobs/ai-scan-job.service';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
@@ -40,8 +36,7 @@ import { ScanInvoiceDraftDto } from './dto/scan-invoice-draft.dto';
  * borrador — nada se crea ni se emite.
  */
 @Controller('store/invoicing/scan-draft')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('invoicing')
+@UseGuards(PermissionsGuard)
 export class InvoiceDraftScanController {
   constructor(
     private readonly scanner: InvoiceDraftScannerService,
