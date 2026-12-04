@@ -14,6 +14,7 @@ import {
   StoreDashboardDto,
 } from './dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { prepareStoreDeletionResolutions } from '../invoicing/utils/store-resolution-guard.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -322,6 +323,10 @@ export class StoresService {
     if (activeOrders > 0) {
       throw new BadRequestException('Cannot delete store with active orders');
     }
+
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
+    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
+    await prepareStoreDeletionResolutions(this.prisma.withoutScope(), id);
 
     // Eliminar registros relacionados que podrían causar violación de FK
     await this.prisma.login_attempts.deleteMany({

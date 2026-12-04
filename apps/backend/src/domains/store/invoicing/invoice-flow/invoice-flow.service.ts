@@ -2000,6 +2000,9 @@ export class InvoiceFlowService {
         await this.invoice_number_generator.generateNextNumber({
           document_type,
           accounting_entity_id: invoice.accounting_entity_id,
+          // F8 · la tienda de la FACTURA, no la de la petición: en modo
+          // organización la resolución se elige por la tienda que emite.
+          store_id: invoice.store_id,
         });
       invoice = await this.prisma.invoices.update({
         where: { id },

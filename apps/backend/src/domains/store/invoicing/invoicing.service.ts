@@ -31,7 +31,14 @@ import { QueryInvoiceDto } from './dto/query-invoice.dto';
 import {
   InvoiceNumberGenerator,
 } from './utils/invoice-number-generator';
-import { findActiveResolution } from './utils/resolution-selection.util';
+import {
+  buildEstablishmentResolutionMissing,
+  resolveEstablishmentFilter,
+} from './utils/establishment-resolution.util';
+import {
+  activeResolutionWhere,
+  findActiveResolution,
+} from './utils/resolution-selection.util';
 import { projectInternalSeries } from './utils/resolutions-in-use.util';
 import { RESOLUTION_PUBLIC_SELECT } from './utils/technical-key.util';
 import { InvoiceRetryQueueService } from './services/invoice-retry-queue.service';
@@ -2629,6 +2636,7 @@ export class InvoicingService {
         accounting_entity_id,
         document_type,
         dto.resolution_id,
+        context.store_id ?? null,
       );
 
     // La ficha VIVA del adquiriente, con el mismo `select` que `send()` lee.
@@ -2974,18 +2982,34 @@ export class InvoicingService {
     accounting_entity_id: number,
     document_type: string,
     requested_resolution_id?: number | null,
+    store_id: number | null = null,
   ): Promise<{
     resolution: Record<string, any> | null;
     projected_number: string;
     resolution_secret: StoredTechnicalKey | null;
   }> {
     const now = new Date();
-    const row = await findActiveResolution(this.prisma.withoutScope(), {
+    const client = this.prisma.withoutScope();
+    // F8 · misma selección que el generador: en modo ORGANIZATION solo la
+    // resolución asignada a la tienda, y el mismo rechazo si no la hay.
+    const establishment = await resolveEstablishmentFilter(client, {
+      accounting_entity_id,
+      document_type,
+      store_id,
+    });
+    const row = await findActiveResolution(client, {
       accounting_entity_id,
       document_type,
       now,
       resolution_id: requested_resolution_id,
+      establishment,
     });
+    if (!row && establishment.required) {
+      throw await buildEstablishmentResolutionMissing(client, {
+        store_id: establishment.store_id,
+        document_type,
+      });
+    }
 
     const effective = row ?? (await this.peekInternalSeries(
       accounting_entity_id,
@@ -4990,15 +5014,25 @@ export class InvoicingService {
   ): Promise<number | undefined> {
     if (preferred_id == null) return undefined;
     const now = new Date();
-    const preferred = await this.prisma.invoice_resolutions.findFirst({
-      where: {
-        id: preferred_id,
+    // F8 · la preferida solo vale si está asignada a la tienda (modo
+    // ORGANIZATION); si no, se cae a la selección automática, que ya respeta
+    // la asignación.
+    const establishment = await resolveEstablishmentFilter(
+      this.prisma.withoutScope(),
+      {
         accounting_entity_id,
         document_type,
-        is_active: true,
-        valid_from: { lte: now },
-        valid_to: { gte: now },
+        store_id: this.getContext().store_id ?? null,
       },
+    );
+    const preferred = await this.prisma.invoice_resolutions.findFirst({
+      where: activeResolutionWhere({
+        accounting_entity_id,
+        document_type,
+        now,
+        resolution_id: preferred_id,
+        establishment,
+      }),
       select: { id: true, current_number: true, range_to: true },
     });
     if (preferred && preferred.current_number < preferred.range_to) {

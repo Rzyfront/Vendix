@@ -72,6 +72,9 @@ export interface OrgResolutionRow {
   store_id?: number | null;
   store?: { id: number; name: string; slug: string } | null;
   _count?: { invoices: number };
+  /** F8 · Tiendas que emiten con esta resolución (modo organización). */
+  establishment_store_ids?: number[];
+  establishments?: Array<{ store_name: string }>;
 }
 
 export interface OrgResolutionPayload {
@@ -87,6 +90,8 @@ export interface OrgResolutionPayload {
   valid_to: string;
   is_active?: boolean;
   technical_key?: string | null;
+  /** F8 · Tiendas asignadas (solo factura, documento soporte y POS). */
+  establishment_store_ids?: number[];
 }
 
 export interface OrgDianConfigRow {

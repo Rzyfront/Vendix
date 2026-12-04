@@ -792,9 +792,11 @@ describe('InvoiceFlowService support documents', () => {
         service.validate(100),
       );
 
+      // F8 · la tienda de la factura elige la resolución en modo organización.
       expect(numberGenerator.generateNextNumber).toHaveBeenCalledWith({
         document_type: 'sales_invoice',
         accounting_entity_id: 77,
+        store_id: numberlessDraft.store_id,
       });
       expect(prisma.invoices.update).toHaveBeenCalledWith({
         where: { id: 100 },

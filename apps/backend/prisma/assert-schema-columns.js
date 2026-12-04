@@ -403,6 +403,9 @@ const REQUIRED_COLUMNS = [
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
   'fiscal_scope_audit_log',
+  // F8 (migración 20270204100000): sin la tabla, toda emisión de factura,
+  // documento soporte o POS en modo ORGANIZATION revienta con 500.
+  'invoice_resolution_establishments',
   // CP-pos-smart-search E.4 — telemetría CTR (migración
   // 20260917131000_add_pos_search_selections): el POS la escribe en cada
   // agregar-al-carrito bajo search (fire-and-forget). Sin la tabla, el
@@ -488,6 +491,10 @@ const REQUIRED_INDEXES = ['refunds_ar_payment_id_key'];
 const REQUIRED_FOREIGN_KEYS = [
   'refunds_ar_payment_id_fkey',
   'fiscal_transmissions_related_transmission_id_fkey',
+  // F8: ON DELETE RESTRICT. Sin estas FKs, borrar una tienda dejaría
+  // asignaciones huérfanas en vez de responder STORE_HAS_ASSIGNED_RESOLUTION.
+  'invoice_resolution_establishments_resolution_fkey',
+  'invoice_resolution_establishments_store_fkey',
 ];
 
 /**

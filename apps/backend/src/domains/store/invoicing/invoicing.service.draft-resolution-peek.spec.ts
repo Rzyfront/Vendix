@@ -15,12 +15,24 @@ import { InvoicingService } from './invoicing.service';
  * conteo de `Tests:`).
  */
 describe('InvoicingService.peekResolutionForDraft — serie interna proyectada', () => {
-  const buildService = (findFirst: jest.Mock) => {
+  const buildService = (
+    findFirst: jest.Mock,
+    entity: { fiscal_scope: string; store_id: number | null } = {
+      fiscal_scope: 'STORE',
+      store_id: 9,
+    },
+  ) => {
     const service = Object.create(
       InvoicingService.prototype,
     ) as InvoicingService;
     (service as any).prisma = {
-      withoutScope: () => ({ invoice_resolutions: { findFirst } }),
+      withoutScope: () => ({
+        invoice_resolutions: { findFirst },
+        accounting_entities: { findUnique: jest.fn().mockResolvedValue(entity) },
+        stores: {
+          findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sur' }),
+        },
+      }),
     };
     return service;
   };
@@ -143,5 +155,25 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
     // serie: `provisionInternalSeries` se niega igual.
     expect(result.resolution).toBeNull();
     expect(findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('F8 · tienda sin resolución asignada en modo ORGANIZATION: la vista previa rechaza igual que la emisión', async () => {
+    const findFirst = jest.fn().mockResolvedValue(null);
+    const service = buildService(findFirst, {
+      fiscal_scope: 'ORGANIZATION',
+      store_id: null,
+    });
+
+    const error = await peek(service, 77, 'sales_invoice', undefined, 12).catch(
+      (e: any) => e,
+    );
+
+    expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
+    expect(error.getResponse().message).toContain(
+      'Esta tienda (Tienda Sur) no puede emitir «Factura electrónica de venta» porque no tiene una resolución asignada.',
+    );
+    expect(findFirst.mock.calls[0][0].where.establishments).toEqual({
+      some: { store_id: 12 },
+    });
   });
 });

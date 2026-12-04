@@ -18,6 +18,10 @@ import {
   lockResolutionSeries,
 } from './resolution-selection.util';
 import { RANGE_BOUND } from '../resolutions/dto/create-resolution.dto';
+import {
+  buildEstablishmentResolutionMissing,
+  resolveEstablishmentFilter,
+} from './establishment-resolution.util';
 
 type FiscalDocumentType =
   | 'sales_invoice'
@@ -153,13 +157,31 @@ export class InvoiceNumberGenerator {
     const updated = await client.$transaction(async (tx: any) => {
       await lockResolutionSeries(tx, { accounting_entity_id, document_type });
 
-      const resolution =
-        (await findActiveResolution(tx, {
-          accounting_entity_id,
+      // F8 · Modo ORGANIZATION: solo la resolución asignada a esta tienda. Sin
+      // respaldo a una sin asignar; si no hay, se rechaza antes de numerar.
+      const establishment = await resolveEstablishmentFilter(tx, {
+        accounting_entity_id,
+        document_type,
+        store_id,
+      });
+
+      const assigned = await findActiveResolution(tx, {
+        accounting_entity_id,
+        document_type,
+        now: new Date(),
+        resolution_id: normalized.resolution_id,
+        establishment,
+      });
+
+      if (!assigned && establishment.required) {
+        throw await buildEstablishmentResolutionMissing(tx, {
+          store_id: establishment.store_id,
           document_type,
-          now: new Date(),
-          resolution_id: normalized.resolution_id,
-        })) ??
+        });
+      }
+
+      const resolution =
+        assigned ??
         (await this.provisionInternalSeries(tx, {
           accounting_entity_id,
           organization_id,

@@ -14,6 +14,7 @@ import {
   ErrorCodes,
   FiscalScopeBlockerCode,
   FiscalScopeBlockerCodes,
+  NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS,
   VendixHttpException,
 } from '../errors';
 import {
@@ -228,7 +229,13 @@ export class FiscalScopeMigrationService {
       }
 
       const hadBlockers = inTxPreview.blockers.length > 0;
-      const canForce = inTxPreview.direction === 'DOWN' && force === true;
+      // F8 · DT-79: el inicio de periodo y las resoluciones asignadas con
+      // numeración usada no se pueden forzar.
+      const hasNonForceable = inTxPreview.blockers.some((b) =>
+        NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS.includes(b.code),
+      );
+      const canForce =
+        inTxPreview.direction === 'DOWN' && force === true && !hasNonForceable;
 
       if (hadBlockers && !canForce) {
         throw new ConflictException({
@@ -396,6 +403,72 @@ export class FiscalScopeMigrationService {
 
     await this.collectPendingPayrollBlockers(organization_id, client, preview);
     await this.collectPendingWithholdingBlockers(organization_id, client, preview);
+    await this.collectPeriodStartBlockers(organization_id, client, preview);
+
+    // F8 (F8-P2 = B): en modo organización ninguna tienda emite factura,
+    // documento soporte ni POS sin una resolución asignada explícitamente; el
+    // cambio no asigna nada por su cuenta.
+    preview.warnings.push(
+      'En modo organización, cada tienda factura solo con la resolución que la organización le asigne en Facturación → Resoluciones. Hasta asignarla, la tienda no podrá emitir factura, documento soporte ni documento equivalente POS.',
+    );
+  }
+
+  /**
+   * F8 · DT-79 (Q42): el modo fiscal solo cambia al inicio de un periodo, con
+   * los meses anteriores cerrados y sin pendientes en la cola de asientos.
+   * «Inicio de periodo» = en el mes en curso (hora de Colombia) la
+   * organización todavía no emitió ningún documento fiscal.
+   */
+  private async collectPeriodStartBlockers(
+    organization_id: number,
+    client: any,
+    preview: FiscalScopeMigrationPreview,
+  ) {
+    const month_start = startOfCurrentMonthBogota(new Date());
+
+    const documentsThisMonth = await client.invoices.count({
+      where: {
+        organization_id,
+        status: { not: 'draft' },
+        issue_date: { gte: month_start },
+      },
+    });
+    if (documentsThisMonth > 0) {
+      preview.blockers.push({
+        code: FiscalScopeBlockerCodes.NOT_PERIOD_START,
+        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. Programa el cambio para el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.`,
+        details: { count: documentsThisMonth },
+      });
+    }
+
+    const previousOpen = await client.fiscal_periods.count({
+      where: {
+        organization_id,
+        status: { in: ['open', 'closing'] },
+        end_date: { lt: month_start },
+      },
+    });
+    if (previousOpen > 0) {
+      preview.blockers.push({
+        code: FiscalScopeBlockerCodes.PREVIOUS_PERIODS_OPEN,
+        message: `Hay ${previousOpen} periodos fiscales de meses anteriores sin cerrar. Ciérralos antes de cambiar de modo.`,
+        details: {
+          count: previousOpen,
+          remediation_link: '/admin/accounting/fiscal-periods',
+        },
+      });
+    }
+
+    const pendingEntries = await client.accounting_entry_failures.count({
+      where: { organization_id, resolved_at: null },
+    });
+    if (pendingEntries > 0) {
+      preview.blockers.push({
+        code: FiscalScopeBlockerCodes.PENDING_ACCOUNTING_ENTRIES,
+        message: `Hay ${pendingEntries} asientos contables pendientes en la cola. Resuélvelos antes de cambiar de modo.`,
+        details: { count: pendingEntries },
+      });
+    }
   }
 
   private async collectDownBlockers(
@@ -532,6 +605,52 @@ export class FiscalScopeMigrationService {
 
     await this.collectPendingPayrollBlockers(organization_id, client, preview);
     await this.collectPendingWithholdingBlockers(organization_id, client, preview);
+
+    await this.collectDownPeriodAndResolutionBlockers(
+      organization_id,
+      client,
+      preview,
+    );
+  }
+
+  /** F8 · Bloqueos de DT-79 de organización a tienda. */
+  private async collectDownPeriodAndResolutionBlockers(
+    organization_id: number,
+    client: any,
+    preview: FiscalScopeMigrationPreview,
+  ) {
+    await this.collectPeriodStartBlockers(organization_id, client, preview);
+
+    // F8 · DT-79: de organización a tienda se bloquea mientras haya
+    // resoluciones asignadas a establecimientos con numeración usada.
+    // «Numeración usada» = el cursor alcanzó el piso del rango (misma regla
+    // que `RES_005`); Prisma no compara dos columnas, por eso se filtra aquí.
+    const assigned: Array<{
+      prefix: string | null;
+      current_number: number;
+      range_from: number;
+    }> = await client.invoice_resolutions.findMany({
+      where: {
+        organization_id,
+        archived_at: null,
+        establishments: { some: {} },
+      },
+      select: { prefix: true, current_number: true, range_from: true },
+    });
+    const assignedInUse = assigned.filter(
+      (r) => r.current_number >= r.range_from,
+    );
+    if (assignedInUse.length > 0) {
+      preview.blockers.push({
+        code: FiscalScopeBlockerCodes.ASSIGNED_RESOLUTIONS_IN_USE,
+        message: `Tienes ${assignedInUse.length} resoluciones asignadas a establecimientos con numeración usada; archívalas o solicita nuevas resoluciones para cada tienda antes de cambiar de modo`,
+        details: {
+          count: assignedInUse.length,
+          prefixes: assignedInUse.map((r) => r.prefix ?? ''),
+          remediation_link: '/admin/invoicing/resolutions',
+        },
+      });
+    }
   }
 
   private async applyUpMutations(organization_id: number, tx: any) {
@@ -669,4 +788,16 @@ export class FiscalScopeMigrationService {
       );
     }
   }
+}
+
+/**
+ * Primer instante del mes en curso en Colombia (UTC-5, sin horario de
+ * verano), expresado en UTC.
+ */
+export function startOfCurrentMonthBogota(now: Date): Date {
+  const BOGOTA_OFFSET_MS = 5 * 60 * 60 * 1000;
+  const local = new Date(now.getTime() - BOGOTA_OFFSET_MS);
+  return new Date(
+    Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) + BOGOTA_OFFSET_MS,
+  );
 }

@@ -1,4 +1,9 @@
 import { Injectable } from '@nestjs/common';
+import {
+  buildEstablishmentResolutionMissing,
+  resolveEstablishmentFilter,
+} from '../utils/establishment-resolution.util';
+import { establishmentCondition } from '../utils/resolution-selection.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { certificateNitMatches } from '../dian-config/certificates/nit-match.util';
@@ -1424,7 +1429,19 @@ export class FiscalProductionReadinessService {
     const document_type =
       params.document_type ?? this.defaultDocumentType(params.configuration_type);
     const now = new Date();
-    const resolution = await this.prisma.withoutScope().invoice_resolutions.findFirst({
+    const client = this.prisma.withoutScope();
+    // F8 · misma regla que el generador: en modo ORGANIZATION, para una
+    // tienda concreta solo cuenta la resolución asignada a ella. Sin tienda
+    // (preparación de la organización) se mira la entidad completa.
+    const establishment =
+      params.store_id != null
+        ? await resolveEstablishmentFilter(client, {
+            accounting_entity_id: params.accounting_entity_id,
+            document_type,
+            store_id: params.store_id,
+          })
+        : ({ required: false } as const);
+    const resolution = await client.invoice_resolutions.findFirst({
       where: {
         organization_id: params.organization_id,
         accounting_entity_id: params.accounting_entity_id,
@@ -1432,9 +1449,17 @@ export class FiscalProductionReadinessService {
         is_active: true,
         valid_from: { lte: now },
         valid_to: { gte: now },
+        ...establishmentCondition(establishment),
       },
       select: { id: true, current_number: true, range_to: true },
     });
+
+    if (!resolution && establishment.required) {
+      throw await buildEstablishmentResolutionMissing(client, {
+        store_id: establishment.store_id,
+        document_type,
+      });
+    }
 
     if (!resolution) {
       throw new VendixHttpException(ErrorCodes.FISCAL_RESOLUTION_MISSING, undefined, {

@@ -2,6 +2,7 @@ import {
   internalSeriesPrefixFor,
   type FiscalDocumentType,
 } from '../fiscal-document-requirements';
+import type { EstablishmentFilter } from './establishment-resolution.util';
 
 /**
  * LA regla única de selección de resolución de numeración.
@@ -15,6 +16,10 @@ import {
  *
  * Regla: la resolución ACTIVA, VIGENTE y NO ARCHIVADA más recientemente creada
  * de la entidad contable y el tipo. Puro: sin Nest ni acceso a datos propio.
+ *
+ * F8: con `establishment` requerido (modo ORGANIZATION, tipos con resolución
+ * DIAN) solo cuentan las resoluciones asignadas a esa tienda. Sin respaldo a
+ * una sin asignar. Ver `establishment-resolution.util.ts`.
  */
 
 export const ACTIVE_RESOLUTION_ORDER_BY = { created_at: 'desc' } as const;
@@ -33,12 +38,27 @@ export interface ActiveResolutionWhereParams {
   document_type: FiscalDocumentType | string;
   now: Date;
   resolution_id?: number | null;
+  /** F8 · Filtro por establecimiento; omitido = sin filtro (modo STORE, notas). */
+  establishment?: EstablishmentFilter;
+}
+
+/**
+ * Condición de asignación. Con tienda requerida y ausente, una condición que
+ * no cumple ninguna fila: no hay resolución utilizable, jamás la compartida.
+ */
+export function establishmentCondition(filter?: EstablishmentFilter) {
+  if (!filter?.required) return {};
+  if (filter.store_id == null) {
+    return { establishments: { some: { id: { lt: 0 } } } };
+  }
+  return { establishments: { some: { store_id: filter.store_id } } };
 }
 
 /** `where` de la resolución activa y vigente (opcionalmente una concreta). */
 export function activeResolutionWhere(params: ActiveResolutionWhereParams) {
   const { accounting_entity_id, document_type, now, resolution_id } = params;
   return {
+    ...establishmentCondition(params.establishment),
     accounting_entity_id,
     document_type: document_type as FiscalDocumentType,
     is_active: true,
