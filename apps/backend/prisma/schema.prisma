@@ -681,6 +681,7 @@ model order_events {
 }
 
 model organizations {
+  cost_centers         cost_centers[]
   platform_crm_links   platform_crm_links[]
   workflow_definitions workflow_definitions[]
   workflow_instance_comments workflow_instance_comments[]
@@ -994,6 +995,7 @@ model organization_payment_policies {
 }
 
 model stores {
+  cost_centers               cost_centers[]
   accounting_entry_lines     accounting_entry_lines[]              @relation("accounting_entry_lines_store")
   platform_crm_links         platform_crm_links[]                  @relation("platform_crm_links_store")
   platform_crm_links_linked_store platform_crm_links[]             @relation("platform_crm_links_linked_store")
@@ -9147,17 +9149,21 @@ model accounting_entry_lines {
   third_party_document_type String? @db.VarChar(10)
   /// F9 · M5a: store of the line; null on old lines (read via COALESCE with the header).
   store_id           Int?
+  /// FV6 fix1 (P-FV6.2 = A): centro de costo opcional de la línea.
+  cost_center_id     Int?
   created_at         DateTime? @default(now()) @db.Timestamp(6)
 
-  entry   accounting_entries @relation(fields: [entry_id], references: [id], onDelete: Cascade)
-  account chart_of_accounts  @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  store   stores?            @relation("accounting_entry_lines_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  entry       accounting_entries @relation(fields: [entry_id], references: [id], onDelete: Cascade)
+  account     chart_of_accounts  @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store       stores?            @relation("accounting_entry_lines_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cost_center cost_centers?      @relation(fields: [cost_center_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([entry_id])
   @@index([account_id])
   @@index([third_party_tax_id], map: "accounting_entry_lines_third_party_tax_id_idx")
   @@index([third_party_type, third_party_id], map: "accounting_entry_lines_third_party_lookup_idx")
   @@index([store_id])
+  @@index([cost_center_id])
 }
 
 // ===== PAYROLL DOMAIN =====
@@ -9183,6 +9189,9 @@ model employees {
   position            String?                  @db.VarChar(100)
   department          String?                  @db.VarChar(100)
   cost_center         cost_center_enum         @default(administrative)
+  /// FV6 fix1 (P-FV6.1 = A): centro de costo de la tienda. `cost_center`
+  /// queda como el grupo de gasto (51/52/72) del centro y se mantiene igual.
+  cost_center_id      Int?
   base_salary         Decimal                  @db.Decimal(12, 2)
   payment_frequency   payroll_frequency_enum   @default(monthly)
   bank_name           String?                  @db.VarChar(100)
@@ -9209,10 +9218,35 @@ model employees {
   payroll_novelties       payroll_novelties[]
   service_providers       service_providers[]
   employee_fiscal_profile employee_fiscal_profiles?
+  cost_center_ref         cost_centers?             @relation(fields: [cost_center_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([organization_id, employee_code])
   @@unique([organization_id, document_type, document_number])
   @@index([organization_id, status])
+  @@index([cost_center_id])
+}
+
+/// FV6 fix1 (P-FV6.1 = A): centros de costo de cada tienda. Se siembran
+/// Administrativo, Ventas y Operativo; `kind` es el grupo de gasto de la
+/// nómina (51/52/72) que usa la causación. No se borran: se desactivan.
+model cost_centers {
+  id              Int              @id @default(autoincrement())
+  organization_id Int
+  store_id        Int
+  code            String           @db.VarChar(20)
+  name            String           @db.VarChar(100)
+  kind            cost_center_enum @default(administrative)
+  is_active       Boolean          @default(true)
+  created_at      DateTime         @default(now()) @db.Timestamp(6)
+  updated_at      DateTime         @default(now()) @updatedAt @db.Timestamp(6)
+
+  organization           organizations            @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store                  stores                   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  employees              employees[]
+  accounting_entry_lines accounting_entry_lines[]
+
+  @@unique([store_id, code])
+  @@index([organization_id])
 }
 
 model employee_stores {

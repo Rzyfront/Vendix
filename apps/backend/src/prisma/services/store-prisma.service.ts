@@ -156,6 +156,8 @@ export class StorePrismaService extends BasePrismaService {
     // F4 T31: memoria de la tienda de Vex. `store_id` propio y NO nullable:
     // sin este registro un recuerdo sería legible por id desde otra tienda.
     'ai_agent_memories',
+    // FV6 fix1: centros de costo, `store_id` propio y NO nullable.
+    'cost_centers',
     'dispatch_notes',
     'employee_stores',
     'accounts_receivable',
@@ -1700,6 +1702,10 @@ export class StorePrismaService extends BasePrismaService {
   // Payroll models
   get employees() {
     return this.scoped_client.employees;
+  }
+
+  get cost_centers() {
+    return this.scoped_client.cost_centers;
   }
 
   get employee_stores() {
