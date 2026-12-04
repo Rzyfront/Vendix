@@ -174,6 +174,23 @@ export class ManufacturingOrdersController {
     return this.responseService.updated(result, 'Orden de producción reiniciada');
   }
 
+  /**
+   * "Las notas siempre se ven": the sale a Planta order serves, with the sale
+   * note and every sale line (note and add-ons). Same data as the restaurant
+   * detail (`store/production-orders/:id`), behind this controller's
+   * `manufacturing_orders` guard so a manufacturing-only store can read it.
+   * Only the sale context is returned, never the production order costs.
+   */
+  @Get(':id/sale-detail')
+  @Permissions('store:manufacturing:orders:read')
+  async saleDetail(@Param('id', ParseIntPipe) id: number) {
+    const detail = await this.productionOrders.getDetail(id);
+    return this.responseService.success(
+      { sale_order: detail.sale_order, order_lines: detail.order_lines },
+      'Pedido de venta obtenido exitosamente',
+    );
+  }
+
   @Get(':id/shortages')
   @Permissions('store:manufacturing:orders:read')
   async shortages(@Param('id', ParseIntPipe) id: number) {

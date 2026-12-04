@@ -239,14 +239,22 @@ export class OrderDetailPageComponent implements OnInit {
     }
     if (!this.auth.isRestaurant()) {
       // Planta-only store: the restaurant endpoint (`store/production-orders/:id`)
-      // fails its industry guard. The manufacturing order already carries the
-      // sale link; the lines and add-ons need a manufacturing detail endpoint.
+      // fails its industry guard. Show the sale link right away, then load the
+      // sale note and lines (notes, add-ons) from Planta's own endpoint.
       this.saleDetail.set({
         sale_order: order.sale_order
           ? { ...order.sale_order, customer_name: null, due_at: null }
           : null,
         order_lines: [],
       });
+      this.saleDetailSub = this.ordersService
+        .getSaleDetail(order.id)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (detail) => this.saleDetail.set(detail),
+          // Optional context: keep the bare sale link.
+          error: () => undefined,
+        });
       return;
     }
     this.saleDetailSub = this.productionOrdersService

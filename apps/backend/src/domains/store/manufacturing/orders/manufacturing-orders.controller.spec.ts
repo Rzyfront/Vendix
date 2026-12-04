@@ -95,6 +95,28 @@ describe('ManufacturingOrdersController — shared production day and stream', (
     ).toEqual(['store:manufacturing:orders:update']);
   });
 
+  it('notas siempre visibles: GET :id/sale-detail devuelve solo la venta (con su nota) y sus líneas (con nota), con el permiso de lectura de Planta', async () => {
+    const detail = {
+      id: 5,
+      lines: [{ id: 1, unit_cost: 99 }],
+      sale_order: { id: 77, order_number: 'ORD-77', notes: 'Empacar por separado' },
+      order_lines: [{ order_item_id: 501, quantity: 2, notes: 'Sin nueces', addons: [] }],
+    };
+    (production as any).getDetail = jest.fn().mockResolvedValue(detail);
+
+    const res: any = await controller.saleDetail(5);
+
+    expect((production as any).getDetail).toHaveBeenCalledWith(5);
+    // Solo el contexto de la venta: nada del costo de la orden de producción.
+    expect(res.data).toEqual({
+      sale_order: detail.sale_order,
+      order_lines: detail.order_lines,
+    });
+    expect(
+      Reflect.getMetadata(PERMISSIONS_KEY, ManufacturingOrdersController.prototype.saleDetail),
+    ).toEqual(['store:manufacturing:orders:read']);
+  });
+
   it('day and stream use the Planta read permission under the manufacturing industry guard', () => {
     const proto = ManufacturingOrdersController.prototype;
     expect(Reflect.getMetadata(PERMISSIONS_KEY, proto.findDay)).toEqual([
