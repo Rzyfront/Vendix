@@ -16,6 +16,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
+import { TableNotePillComponent } from '../../../../../../../shared/components/table-note-pill/table-note-pill.component';
 import {
   itemHasActiveRecipe,
   itemInactiveRecipeId,
@@ -75,6 +76,7 @@ interface RecipeLoadState {
     IconComponent,
     BadgeComponent,
     ProductProfileModalComponent,
+    TableNotePillComponent,
   ],
   templateUrl: './kds-ticket-detail-modal.component.html',
   styleUrl: './kds-ticket-detail-modal.component.scss',

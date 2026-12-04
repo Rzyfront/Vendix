@@ -33,6 +33,13 @@
           <div>
             <p class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)]">Mesa</p>
             <p class="font-semibold text-[var(--color-text-primary)]">{{ t.table_id }}</p>
+            <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
+            <app-table-note-pill [note]="t.order?.table_note" />
+          </div>
+        } @else if (t.order?.table_note) {
+          <div>
+            <p class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)]">Mesa</p>
+            <app-table-note-pill [note]="t.order?.table_note" />
           </div>
         }
         <div>

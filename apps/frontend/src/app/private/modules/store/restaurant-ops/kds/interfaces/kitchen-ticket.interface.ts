@@ -226,6 +226,11 @@ export interface KitchenTicket {
      * (`items[].notes`): alergias generales, entrega, preparación.
      */
     notes?: string | null;
+    /**
+     * Nota informal de la mesa (`table_sessions.informal_notes`, QUI-898),
+     * aplanada por el backend desde la última sesión de la orden.
+     */
+    table_note?: string | null;
     users?: { first_name: string; last_name: string } | null;
   } | null;
   /**

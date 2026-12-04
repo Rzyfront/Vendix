@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { IconComponent } from '../../../../../../../shared/components';
+import { IconComponent, TableNotePillComponent } from '../../../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import {
   ProductionOrderComponent,
@@ -18,7 +18,7 @@ import {
   selector: 'app-production-sale-lines',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent],
+  imports: [RouterLink, IconComponent, TableNotePillComponent],
   template: `
     @if (saleOrder(); as so) {
       <div
@@ -35,6 +35,8 @@ import {
           <p class="text-text-secondary truncate">
             {{ so.customer_name || 'Cliente general' }}
           </p>
+          <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
+          <app-table-note-pill [note]="so.table_note" />
         </div>
         @if (dueLabel(); as due) {
           <p class="text-text-secondary text-xs md:text-sm">Entrega: {{ due }}</p>

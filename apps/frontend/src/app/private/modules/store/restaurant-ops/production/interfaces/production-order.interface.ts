@@ -68,6 +68,8 @@ export interface ProductionOrderSaleOrder {
   due_at: string | null;
   /** Note of the sale order (any channel); always shown in kitchen views. */
   notes?: string | null;
+  /** Informal table note of the sale (QUI-898), null when none. */
+  table_note?: string | null;
 }
 
 export interface ProductionOrderComponent {
@@ -265,6 +267,8 @@ export interface ProductionDayCard {
   customer_name: string | null;
   /** Note of the sale order (any channel); always shown. Null for manual cards. */
   order_notes?: string | null;
+  /** Informal table note of the sale (QUI-898), null when none. */
+  table_note?: string | null;
   /** ISO; the delivery / planned time of the card. */
   due_at: string | null;
   status: ProductionDayCardStatus;

@@ -80,6 +80,7 @@ export { IconPickerComponent } from './icon-picker/icon-picker.component';
 export { InputsearchComponent } from './inputsearch/inputsearch.component';
 export { TableComponent } from './table/table.component';
 export { TooltipComponent } from './tooltip/tooltip.component';
+export { TableNotePillComponent } from './table-note-pill/table-note-pill.component';
 export { SelectorComponent } from './selector/selector.component';
 export { MultiSelectorComponent } from './multi-selector/multi-selector.component';
 export {
