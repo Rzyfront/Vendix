@@ -675,7 +675,28 @@ export class OrgInvoiceResolutionsComponent {
         const storeId = params.get('store_id');
         this.selectedStoreId.set(storeId ? Number(storeId) : null);
         this.loadData();
+
+        const create = params.get('create');
+        if (create) {
+          this.openCreateFromLink(create, params.get('establishment_store_id'));
+          this.updateQuery({ create: null, establishment_store_id: null });
+        }
       });
+  }
+
+  /**
+   * P1-2 (F8) · Enlace del bloqueo `ESTABLISHMENT_002`: abre el alta de una
+   * resolución NUEVA con la tienda ya marcada. Nunca reutiliza una existente.
+   */
+  openCreateFromLink(type: string, establishmentStoreId: string | null): void {
+    this.openCreateModalForType(
+      isFiscalDocumentType(type) ? type : 'sales_invoice',
+    );
+    if (!this.resolutionModalOpen() || !this.showEstablishmentField()) return;
+    const storeId = Number(establishmentStoreId);
+    if (Number.isInteger(storeId) && storeId > 0) {
+      this.establishmentControl.setValue([storeId]);
+    }
   }
 
   onFiscalStoreChange(storeId: number | null): void {

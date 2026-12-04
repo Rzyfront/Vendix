@@ -195,6 +195,40 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       expect(payload.establishment_store_ids).toEqual([12]);
     });
 
+    it('P1-2 · el enlace del bloqueo abre el alta de una resolución nueva con la tienda marcada', () => {
+      const { cmp, service } = setup();
+      cmp.openCreateFromLink('sales_invoice', '12');
+
+      expect(cmp.resolutionModalOpen()).toBeTrue();
+      expect(cmp.editingResolution()).toBeNull();
+      expect(cmp.resolutionForm.controls.document_type.value).toBe('sales_invoice');
+      expect(cmp.establishmentControl.value).toEqual([12]);
+      expect(service.updateResolution).not.toHaveBeenCalled();
+    });
+
+    it('P1-2 · al llegar con ?create=…&establishment_store_id=… abre el alta y limpia la URL', () => {
+      configure();
+      TestBed.overrideProvider(ActivatedRoute, {
+        useValue: {
+          queryParamMap: of(
+            convertToParamMap({ create: 'sales_invoice', establishment_store_id: '12' }),
+          ),
+        },
+      });
+      const router = TestBed.inject(Router);
+      const navigate = spyOn(router, 'navigate').and.returnValue(Promise.resolve(true));
+      const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
+
+      expect(cmp.resolutionModalOpen()).toBeTrue();
+      expect(cmp.establishmentControl.value).toEqual([12]);
+      expect(navigate.calls.mostRecent().args[1]).toEqual(
+        jasmine.objectContaining({
+          queryParams: { create: null, establishment_store_id: null },
+          replaceUrl: true,
+        }),
+      );
+    });
+
     it('las series de notas no piden establecimiento', () => {
       const { cmp } = setup();
       cmp.openCreateModalForType('credit_note');

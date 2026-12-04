@@ -85,8 +85,27 @@ async function storeLabel(client: any, store_id: number | null): Promise<string>
 }
 
 /**
+ * Pantalla de la organización donde se crea la resolución nueva, con el alta
+ * abierta para el tipo y la tienda (`org-invoice-resolutions.component`).
+ */
+export function establishmentResolutionCreateLink(params: {
+  store_id: number | null;
+  document_type: FiscalDocumentType | string;
+}): string {
+  const query = new URLSearchParams({ create: String(params.document_type) });
+  if (params.store_id != null) {
+    query.set('establishment_store_id', String(params.store_id));
+  }
+  return `/admin/invoicing/resolutions?${query.toString()}`;
+}
+
+/**
  * `INVOICING_RESOLUTION_ESTABLISHMENT_002`: la tienda no tiene resolución
  * asignada para el tipo. Se lanza ANTES de tocar `current_number`.
+ *
+ * P1-2 (F8): la única salida es que la organización cree una resolución NUEVA
+ * para la tienda y se la asigne. Una resolución que ya consumió numeración no
+ * se amplía a otra tienda (`RES_005`) y el sistema no crea resoluciones solo.
  */
 export async function buildEstablishmentResolutionMissing(
   client: any,
@@ -97,20 +116,24 @@ export async function buildEstablishmentResolutionMissing(
 ): Promise<VendixHttpException> {
   const store_name = await storeLabel(client, params.store_id);
   const { label } = requirementsFor(params.document_type as FiscalDocumentType);
+  const remediation_link = establishmentResolutionCreateLink(params);
   return new VendixHttpException(
     ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_002,
-    `Tu organización aún no asignó una resolución a esta tienda (${store_name}). ` +
-      `Para emitir «${label}», la organización debe asignarle una resolución vigente en ` +
-      'Facturación → Resoluciones. No se asignó numeración.',
+    `Esta tienda (${store_name}) no puede emitir «${label}» porque no tiene una resolución asignada. ` +
+      'La organización debe crear una resolución nueva para esta tienda y asignársela en ' +
+      'Organización → Facturación → Resoluciones. Una resolución que ya usó numeración no se puede ' +
+      'asignar a otra tienda. No se asignó numeración.',
     {
       store_name,
       document_type: params.document_type,
       document_label: label,
+      remediation_link,
       pending: [
         {
           code: 'establishment.resolution',
-          label: `Asignar una resolución de «${label}» a ${store_name}`,
+          label: `Crear una resolución nueva de «${label}» y asignarla a ${store_name}`,
           where: 'Organización → Facturación → Resoluciones',
+          link: remediation_link,
         },
       ],
     },

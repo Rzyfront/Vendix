@@ -134,12 +134,24 @@ describe('InvoiceNumberGenerator', () => {
 
         expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
         expect(error.getStatus()).toBe(403);
-        expect(error.getResponse().message).toContain(
-          'Tu organización aún no asignó una resolución a esta tienda (Tienda Sur).',
+        const { message, details } = error.getResponse();
+        // P1-2: dice por qué se bloquea y que la salida es crear y asignar una
+        // resolución NUEVA (la compartida con numeración usada no se reasigna).
+        expect(message).toContain(
+          'Esta tienda (Tienda Sur) no puede emitir',
         );
-        expect(error.getResponse().message).not.toMatch(/\b12\b/);
-        expect(error.getResponse().details.pending).toEqual([
-          expect.objectContaining({ code: 'establishment.resolution' }),
+        expect(message).toContain('porque no tiene una resolución asignada');
+        expect(message).toContain(
+          'La organización debe crear una resolución nueva para esta tienda y asignársela en Organización → Facturación → Resoluciones.',
+        );
+        expect(message).toContain(
+          'Una resolución que ya usó numeración no se puede asignar a otra tienda.',
+        );
+        expect(message).not.toMatch(/\b12\b/);
+        const link = `/admin/invoicing/resolutions?create=${document_type}&establishment_store_id=12`;
+        expect(details.remediation_link).toBe(link);
+        expect(details.pending).toEqual([
+          expect.objectContaining({ code: 'establishment.resolution', link }),
         ]);
         expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledTimes(1);
         expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();

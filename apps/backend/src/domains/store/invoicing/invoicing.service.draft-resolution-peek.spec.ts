@@ -170,7 +170,7 @@ describe('InvoicingService.peekResolutionForDraft — serie interna proyectada',
 
     expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
     expect(error.getResponse().message).toContain(
-      'Tu organización aún no asignó una resolución a esta tienda (Tienda Sur).',
+      'Esta tienda (Tienda Sur) no puede emitir «Factura electrónica de venta» porque no tiene una resolución asignada.',
     );
     expect(findFirst.mock.calls[0][0].where.establishments).toEqual({
       some: { store_id: 12 },
