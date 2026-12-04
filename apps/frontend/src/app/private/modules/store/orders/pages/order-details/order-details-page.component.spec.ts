@@ -13,6 +13,7 @@ import {
   isManualPaymentPending, isOrderSplitLocked, OrderDetailsPageComponent,
   productionDetailTarget,
   getUnpaidBalanceForFinish, hasUnregisteredOrderBalance, buildOrderWithholdingSettlement,
+  addresslessDeliveryNotice, hideDeadDispatchButton,
 } from './order-details-page.component';
 import { Order, OrderItem, OrderEvent } from '../../interfaces/order.interface';
 import {
@@ -1064,5 +1065,44 @@ describe('M1 — la retención de una venta saldada no es deuda del cliente', ()
     expect(hasUnregisteredOrderBalance(order)).toBeTrue();
     expect(getUnpaidBalanceForFinish(order)).toBe(2500);
     expect(hasUnregisteredOrderBalance(withheldOrder({ payment_form: '2' }))).toBeFalse();
+  });
+});
+
+/**
+ * Detalle de una orden de mostrador: sin «Despachar Orden» muerto y sin pedir
+ * dirección de entrega. Domicilio queda igual que antes.
+ */
+describe('Detalle de orden de mostrador — entrega coherente', () => {
+  const dispatchOrder = {
+    state: 'processing',
+    available_actions: [
+      { code: 'dispatch_order', label_key: 'ORD_ACTION_DISPATCH_ORDER', enabled: false },
+      { code: 'confirm_delivery', label_key: 'ORD_ACTION_CONFIRM_DELIVERY', enabled: true },
+    ],
+  };
+
+  it('mostrador (sin remisión posible): no pinta «Despachar Orden»', () => {
+    const buttons = buildOrderActionButtons({ ...dispatchOrder, delivery_type: 'direct_delivery' } as any);
+    const ids = hideDeadDispatchButton(buttons, false, false).map((b) => b.id);
+    expect(ids).not.toContain('dispatch-order');
+    expect(ids).toContain('finish');
+  });
+
+  it('domicilio: «Despachar Orden» se sigue pintando como hoy', () => {
+    const buttons = buildOrderActionButtons({ ...dispatchOrder, delivery_type: 'home_delivery' } as any);
+    expect(hideDeadDispatchButton(buttons, true, true)).toEqual(buttons);
+    expect(hideDeadDispatchButton(buttons, false, true).map((b) => b.id)).toContain('dispatch-order');
+  });
+
+  it('mostrador sin dirección dice «Entrega en mostrador», sin acción de agregar', () => {
+    expect(addresslessDeliveryNotice('direct_delivery')).toEqual({ label: 'Entrega en mostrador', icon: 'package' });
+    expect(addresslessDeliveryNotice(undefined)?.label).toBe('Entrega en mostrador');
+    expect(addresslessDeliveryNotice('pickup')?.label).toBe('Recogida en tienda');
+    expect(addresslessDeliveryNotice('dine_in')?.label).toBe('Consumo en mesa');
+  });
+
+  it('domicilio sin dirección sigue pidiendo agregarla', () => {
+    expect(addresslessDeliveryNotice('home_delivery')).toBeNull();
+    expect(addresslessDeliveryNotice('other')).toBeNull();
   });
 });
