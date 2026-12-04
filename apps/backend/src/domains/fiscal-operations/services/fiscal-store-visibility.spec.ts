@@ -401,6 +401,112 @@ describe('FiscalAuditService store visibility', () => {
   });
 });
 
+describe('P1-1 · NIT amounts never reach the store through history or evidence metadata', () => {
+  const entityEvent = {
+    id: 10,
+    store_id: null,
+    event_type: 'fiscal.declaration.generated',
+    resource_type: 'tax_declaration_draft',
+    metadata: {
+      declaration_type: 'vat',
+      period_year: 2026,
+      period_month: 11,
+      line_count: 4,
+      total_payable: 500,
+      totals: { total: 500 },
+    },
+  };
+  const ownEvent = {
+    id: 11,
+    store_id: 5,
+    event_type: 'fiscal.transmission.sent',
+    resource_type: 'fiscal_transmission',
+    metadata: { total_payable: 42 },
+  };
+  const buildAudit = () => {
+    const events = {
+      findMany: jest.fn().mockResolvedValue([entityEvent, ownEvent]),
+      count: jest.fn().mockResolvedValue(2),
+    };
+    return new FiscalAuditService({ fiscal_operation_events: events } as any);
+  };
+
+  it('store under ORGANIZATION: NIT event keeps type and period, drops total_payable and any other key, and is labelled', async () => {
+    const result: any = await buildAudit().list([storeUnderOrg], {} as any, {
+      store_id: 5,
+    });
+    const nit = result.data.find((row: any) => row.id === 10);
+    expect(nit.metadata).toEqual({
+      declaration_type: 'vat',
+      period_year: 2026,
+      period_month: 11,
+    });
+    expect(JSON.stringify(nit)).not.toContain('500');
+    expect(nit.owner_label).toBe(ORGANIZATION_OWNED_LABEL);
+    // Lo de la propia tienda sale como hoy.
+    expect(result.data.find((row: any) => row.id === 11)).toEqual(ownEvent);
+  });
+
+  it.each([
+    ['organization request', orgRequest],
+    ['fiscal_scope STORE', storeScope],
+  ])('%s: events come out untouched (F1-R10)', async (_name, context) => {
+    const result: any = await buildAudit().list([context], {} as any);
+    expect(result.data).toEqual([entityEvent, ownEvent]);
+  });
+
+  const entityEvidence = {
+    id: 20,
+    store_id: null,
+    metadata: {
+      source_type: 'tax_declaration_draft',
+      source_id: 1,
+      amount: 500,
+    },
+  };
+
+  it('store under ORGANIZATION: NIT evidence in the evidence list keeps only its source', async () => {
+    const prisma = {
+      fiscal_evidences: {
+        findMany: jest.fn().mockResolvedValue([entityEvidence]),
+      },
+    };
+    const service = new FiscalEvidenceService(prisma as any, {} as any);
+    const [row]: any[] = await service.list([storeUnderOrg], {} as any);
+    expect(row.metadata).toEqual({
+      source_type: 'tax_declaration_draft',
+      source_id: 1,
+    });
+    expect(row.owner_label).toBe(ORGANIZATION_OWNED_LABEL);
+    const [orgRow]: any[] = await service.list([orgRequest], {} as any);
+    expect(orgRow.metadata).toEqual(entityEvidence.metadata);
+  });
+
+  it('store under ORGANIZATION: evidence nested in a NIT declaration and obligation drops its amounts', async () => {
+    const draft = {
+      id: 1,
+      store_id: null,
+      total_payable: 500,
+      evidence: entityEvidence,
+      obligation: { id: 3, store_id: null, evidence: entityEvidence },
+    };
+    const prisma = {
+      tax_declaration_drafts: { findFirst: jest.fn().mockResolvedValue(draft) },
+    };
+    const service = new TaxDeclarationDraftService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const row: any = await service.findOne([storeUnderOrg], 1);
+    expect(row.evidence.metadata).not.toHaveProperty('amount');
+    expect(row.obligation.evidence.metadata).not.toHaveProperty('amount');
+    expect(JSON.stringify(row)).not.toContain('500');
+  });
+});
+
 describe('FiscalFlowStateService store visibility', () => {
   const build = () => {
     const prisma: any = {

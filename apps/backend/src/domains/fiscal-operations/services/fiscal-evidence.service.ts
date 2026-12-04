@@ -5,6 +5,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import {
   mergeVisibility,
+  projectEvidenceForStore,
   visibilityFragment,
 } from './fiscal-store-visibility.util';
 import {
@@ -40,11 +41,15 @@ export class FiscalEvidenceService {
         !Array.isArray(evidence.metadata)
           ? (evidence.metadata as Record<string, unknown>)
           : {};
-      return {
-        ...evidence,
-        source_type: metadata.source_type,
-        source_id: metadata.source_id,
-      };
+      // F1-R5 / R9: la evidencia del NIT llega a la tienda sin su metadata libre.
+      return projectEvidenceForStore(
+        {
+          ...evidence,
+          source_type: metadata.source_type,
+          source_id: metadata.source_id,
+        },
+        contexts,
+      );
     });
   }
 

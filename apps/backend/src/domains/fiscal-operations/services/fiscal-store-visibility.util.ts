@@ -114,6 +114,9 @@ export function projectObligationForStore<T extends Record<string, any>>(
 ): T {
   if (!isStoreViewOfEntity(contexts) || !isEntityRow(row)) return row;
   const projected: Record<string, any> = omit(row, OBLIGATION_AMOUNT_FIELDS);
+  if (projected.evidence) {
+    projected.evidence = projectEvidenceForStore(projected.evidence, contexts);
+  }
   if (Array.isArray(projected.declaration_drafts)) {
     projected.declaration_drafts = projected.declaration_drafts.map((d: any) =>
       projectDeclarationForStore(d, contexts),
@@ -141,6 +144,9 @@ export function projectDeclarationForStore<T extends Record<string, any>>(
       contexts,
     );
   }
+  if (projected.evidence) {
+    projected.evidence = projectEvidenceForStore(projected.evidence, contexts);
+  }
   return labelOwned(projected) as T;
 }
 
@@ -160,4 +166,80 @@ export function projectCloseSessionForStore<T extends Record<string, any>>(
     );
   }
   return labelOwned(projected) as T;
+}
+
+/**
+ * Claves de `metadata` que una tienda puede leer en un evento del NIT: tipo,
+ * periodo, periodicidad, jurisdicción y estado (R9). Es lista de permitidas,
+ * no de prohibidas: una clave nueva con montos (`total_payable`, `totals`,
+ * `revenue`, `debit`…) queda fuera sin que nadie tenga que acordarse.
+ */
+export const STORE_VISIBLE_ENTITY_EVENT_METADATA_KEYS = [
+  'declaration_type',
+  'obligation_type',
+  'type',
+  'period_year',
+  'period_month',
+  'period_quarter',
+  'periodicity',
+  'jurisdiction_key',
+  'status',
+  'dian_status',
+] as const;
+
+/** Claves de `metadata` de una evidencia del NIT que la tienda puede leer. */
+export const STORE_VISIBLE_ENTITY_EVIDENCE_METADATA_KEYS = [
+  'source_type',
+  'source_id',
+] as const;
+
+function pickMetadata(
+  metadata: unknown,
+  allowed: readonly string[],
+): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return null;
+  }
+  const source = metadata as Record<string, unknown>;
+  const picked: Record<string, unknown> = {};
+  for (const key of allowed) {
+    if (key in source) picked[key] = source[key];
+  }
+  return Object.keys(picked).length > 0 ? picked : null;
+}
+
+/**
+ * Evento de Operación fiscal del NIT visto por una tienda (P1-1 · R9): sale
+ * rotulado y con `metadata` reducida a la lista permitida, sin montos.
+ */
+export function projectEventForStore<T extends Record<string, any>>(
+  row: T,
+  contexts: FiscalOperationsContext[],
+): T {
+  if (!isStoreViewOfEntity(contexts) || !isEntityRow(row)) return row;
+  return labelOwned({
+    ...row,
+    metadata: pickMetadata(
+      row.metadata,
+      STORE_VISIBLE_ENTITY_EVENT_METADATA_KEYS,
+    ),
+  }) as T;
+}
+
+/**
+ * Evidencia del NIT vista por una tienda: `metadata` la escribe quien adjunta
+ * (texto libre, puede traer valores), así que solo sale su origen.
+ */
+export function projectEvidenceForStore<T extends Record<string, any>>(
+  row: T,
+  contexts: FiscalOperationsContext[],
+): T {
+  if (!isStoreViewOfEntity(contexts) || !isEntityRow(row)) return row;
+  return labelOwned({
+    ...row,
+    metadata: pickMetadata(
+      row.metadata,
+      STORE_VISIBLE_ENTITY_EVIDENCE_METADATA_KEYS,
+    ),
+  }) as T;
 }

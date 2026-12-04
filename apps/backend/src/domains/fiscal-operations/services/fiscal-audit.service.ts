@@ -4,7 +4,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalHistoryQueryDto } from '../dto/fiscal-operations.dto';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
-import { visibilityFragment } from './fiscal-store-visibility.util';
+import {
+  projectEventForStore,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
 
 interface FiscalAuditResource {
   id?: number;
@@ -153,7 +156,13 @@ export class FiscalAuditService {
       this.prisma.fiscal_operation_events.count({ where }),
     ]);
 
-    return { data, total, page, limit };
+    // F1-R5 / R9: los eventos del NIT llegan a la tienda sin montos.
+    return {
+      data: data.map((row) => projectEventForStore(row, contexts)),
+      total,
+      page,
+      limit,
+    };
   }
 
   private buildEventData(
