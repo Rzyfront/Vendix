@@ -1,6 +1,6 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 
 import { ReportViewerComponent } from './report-viewer.component';
 import { ReportDefinition } from '../../interfaces/report.interface';
@@ -153,5 +153,136 @@ describe('ReportViewerComponent — reporte sin permiso (QUI-699)', () => {
     expect(host.querySelectorAll('app-stats').length).toBe(4);
     expect(host.querySelector('[data-testid="report-forbidden"]')).toBeNull();
     expect(host.querySelector('app-responsive-data-view')).not.toBeNull();
+  });
+});
+
+describe('ReportViewerComponent — acciones, error de carga y enlaces (FQ3)', () => {
+  let fixture: ComponentFixture<ReportViewerComponent>;
+  let host: HTMLElement;
+
+  const base: ReportDefinition = {
+    ...payrollReport,
+    id: 'payroll-summary-test',
+    exportEndpoint: undefined,
+    pdfEndpoint: undefined,
+    dataFilters: undefined,
+  };
+
+  beforeEach(async () => {
+    TestBed.overrideComponent(ReportViewerComponent, {
+      set: { imports: [EmptyStateComponent], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    await TestBed.configureTestingModule({
+      imports: [ReportViewerComponent],
+      providers: [provideZonelessChangeDetection()],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(ReportViewerComponent);
+    host = fixture.nativeElement as HTMLElement;
+  });
+
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('sin acciones ni filtros no pinta el botón «Acciones»', async () => {
+    fixture.componentRef.setInput('report', base);
+    fixture.componentRef.setInput('data', [{ employee: 'Ana' }]);
+    await fixture.whenStable();
+
+    expect(fixture.componentInstance.exportActions()).toEqual([]);
+    expect(host.querySelector('app-options-dropdown')).toBeNull();
+  });
+
+  it('con exportación declara XLSX y PDF y los emite por separado', async () => {
+    fixture.componentRef.setInput('report', {
+      ...base,
+      exportEndpoint: 'store/reports/payroll/summary/export',
+      pdfEndpoint: 'store/reports/payroll/summary/export-pdf',
+    });
+    fixture.componentRef.setInput('data', [{ employee: 'Ana' }]);
+    await fixture.whenStable();
+
+    const comp = fixture.componentInstance;
+    expect(comp.exportActions().map((a) => a.label)).toEqual(['Exportar XLSX', 'Exportar PDF']);
+    expect(host.querySelector('app-options-dropdown')).not.toBeNull();
+
+    const xlsx = jasmine.createSpy('xlsx');
+    const pdf = jasmine.createSpy('pdf');
+    comp.exportClick.subscribe(xlsx);
+    comp.exportPdfClick.subscribe(pdf);
+    comp.onActionsDropdownClick('export-pdf');
+    expect(pdf).toHaveBeenCalledTimes(1);
+    expect(xlsx).not.toHaveBeenCalled();
+    comp.onActionsDropdownClick('export-xlsx');
+    expect(xlsx).toHaveBeenCalledTimes(1);
+  });
+
+  it('una carga fallida pinta el banner con «Reintentar», nunca «Sin datos», y reintenta', async () => {
+    fixture.componentRef.setInput('report', base);
+    fixture.componentRef.setInput('data', null);
+    fixture.componentRef.setInput('error', 'Error al cargar el reporte');
+    await fixture.whenStable();
+
+    const banner = host.querySelector('[data-testid="report-load-error"]');
+    expect(banner).not.toBeNull();
+    expect(banner!.textContent).toContain('Reintentar');
+    expect(host.querySelector('app-responsive-data-view')).toBeNull();
+    expect(host.textContent).not.toContain('Sin datos');
+    expect(host.querySelectorAll('app-stats').length).toBe(0);
+
+    const retry = jasmine.createSpy('retry');
+    fixture.componentInstance.retryClick.subscribe(retry);
+    const button = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Reintentar'),
+    )!;
+    button.click();
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin error muestra la tabla y no el banner', async () => {
+    fixture.componentRef.setInput('report', base);
+    fixture.componentRef.setInput('data', [{ employee: 'Ana' }]);
+    fixture.componentRef.setInput('error', null);
+    await fixture.whenStable();
+
+    expect(host.querySelector('[data-testid="report-load-error"]')).toBeNull();
+    expect(host.querySelector('app-responsive-data-view')).not.toBeNull();
+  });
+
+  it('«Ver nómina» navega a la corrida por query param y solo existe si la fila trae su id', async () => {
+    fixture.componentRef.setInput('report', {
+      ...base,
+      rowAction: { label: 'Ver nómina', icon: 'eye', route: '/admin/payroll/runs', idKey: 'run_id', queryParam: 'run' },
+    });
+    fixture.componentRef.setInput('data', [{ run_id: 7 }]);
+    await fixture.whenStable();
+
+    const router = TestBed.inject(Router);
+    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+    const [action] = fixture.componentInstance.rowActions()!;
+    expect(action.label).toBe('Ver nómina');
+    expect(action.show!({ run_id: 7 })).toBeTrue();
+    expect(action.show!({})).toBeFalse();
+    action.action({ run_id: 7 });
+    expect(navigate).toHaveBeenCalledWith(['/admin/payroll/runs'], { queryParams: { run: 7 } });
+  });
+
+  it('el registro de nómina expone los 3 reportes con XLSX y PDF, y «Resumen» con estado, frecuencia, pago y enlace', () => {
+    for (const id of ['payroll-summary', 'payroll-by-employee', 'payroll-provisions']) {
+      const def = getReportById(id)!;
+      expect(def.exportEndpoint).toBe(`${def.dataEndpoint}/export`);
+      expect(def.pdfEndpoint).toBe(`${def.dataEndpoint}/export-pdf`);
+      expect(def.defaultRangeMonthsBack).toBe(1);
+    }
+    const keys = (id: string) => getReportById(id)!.columns.map((c) => c.key);
+    expect(keys('payroll-summary')).toEqual(
+      jasmine.arrayContaining(['status_label', 'frequency_label', 'payment_date']),
+    );
+    expect(keys('payroll-summary')).not.toContain('status');
+    expect(getReportById('payroll-summary')!.rowAction!.label).toBe('Ver nómina');
+    expect(keys('payroll-by-employee')).toEqual(jasmine.arrayContaining(['payroll_period', 'worked_days']));
+    // Ningún id interno como columna visible.
+    for (const id of ['payroll-summary', 'payroll-by-employee', 'payroll-provisions']) {
+      expect(keys(id).some((k) => k === 'id' || k.endsWith('_id'))).toBeFalse();
+    }
   });
 });

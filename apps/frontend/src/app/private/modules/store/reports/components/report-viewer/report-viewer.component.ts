@@ -1,5 +1,5 @@
 import { Component, input, output, computed, signal, effect, inject } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { ReportColumn, ReportDefinition } from '../../interfaces/report.interface';
 import { aggregateStat } from './aggregate-stat';
 import { ReportDataAdapterService } from '../../services/report-data-adapter.service';
@@ -26,6 +26,7 @@ import {
   TableColumn,
   ItemListCardConfig,
 } from '../../../../../../shared/components';
+import type { TableAction } from '../../../../../../shared/components/table/table.component';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 
 interface StatCard {
@@ -188,7 +189,7 @@ function formatStatValue(value: any, type: string): string | number {
       }
 
       <!-- 1. Stats strip (sticky on mobile) -->
-      @if (!isForbidden() && statsCards().length > 0) {
+      @if (!isForbidden() && !hasLoadError() && statsCards().length > 0) {
         <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
           @for (stat of statsCards(); track stat.title) {
             <app-stats
@@ -269,6 +270,7 @@ function formatStatValue(value: any, type: string): string | number {
                 (valueChange)="onHeaderDateRangeChange($event)"
               ></vendix-date-range-filter>
             }
+            @if (exportActions().length > 0 || filterConfigs().length > 0) {
             <app-options-dropdown
               [panelFit]="true"
               [filters]="filterConfigs()"
@@ -283,6 +285,7 @@ function formatStatValue(value: any, type: string): string | number {
               (clearAllFilters)="onFiltersDropdownClearAll()"
               (actionClick)="onActionsDropdownClick($event)"
             ></app-options-dropdown>
+            }
           </div>
         </div>
 
@@ -290,6 +293,14 @@ function formatStatValue(value: any, type: string): string | number {
         <div class="p-4 space-y-3">
           @if (isForbidden()) {
             <!-- Sin permiso no hay cuerpo: el aviso vive arriba (bloque 0). -->
+          } @else if (hasLoadError()) {
+            <!-- La carga falló: nunca «Sin datos». Banner con «Reintentar». -->
+            <div data-testid="report-load-error" role="alert">
+              <app-empty-state
+                mode="error"
+                (retry)="retryClick.emit()"
+              />
+            </div>
           } @else if (report()?.type === 'nested') {
             <app-nested-report
               [data]="data()!"
@@ -301,6 +312,7 @@ function formatStatValue(value: any, type: string): string | number {
               [columns]="tableColumns()"
               [cardConfig]="cardConfig()"
               [loading]="loading()"
+              [actions]="rowActions()"
               [striped]="true"
               tableSize="sm"
               emptyMessage="Sin datos disponibles para este reporte"
@@ -326,7 +338,7 @@ function formatStatValue(value: any, type: string): string | number {
         </div>
 
         <!-- Pagination — inside the table card, after the data view. -->
-        @if (!loading() && !isForbidden() && computedTotalItems() > 0) {
+        @if (!loading() && !isForbidden() && !hasLoadError() && computedTotalItems() > 0) {
           <div class="mt-4 flex justify-center">
             <app-pagination
               [currentPage]="currentPage()"
@@ -345,12 +357,38 @@ function formatStatValue(value: any, type: string): string | number {
 })
 export class ReportViewerComponent {
   private readonly adapter = inject(ReportDataAdapterService);
+  private readonly router = inject(Router);
+
+  /** Carga fallida (y no es un 403, que tiene su propio aviso). */
+  readonly hasLoadError = computed<boolean>(
+    () => !!this.error() && !this.isForbidden() && !this.loading(),
+  );
+
+  /** «Ver nómina» y similares: una acción por fila hacia otra pantalla. */
+  readonly rowActions = computed<TableAction[] | undefined>(() => {
+    const rowAction = this.report()?.rowAction;
+    if (!rowAction) return undefined;
+    return [
+      {
+        label: rowAction.label,
+        icon: rowAction.icon ?? 'eye',
+        variant: 'ghost',
+        show: (row) => row?.[rowAction.idKey] != null,
+        action: (row) =>
+          void this.router.navigate([rowAction.route], {
+            queryParams: { [rowAction.queryParam]: row[rowAction.idKey] },
+          }),
+      },
+    ];
+  });
 
   readonly report = input<ReportDefinition | null>(null);
   readonly data = input<any[] | null>(null);
   readonly summaryData = input<Record<string, any> | null>(null);
   readonly loading = input<boolean>(false);
   readonly isForbidden = input<boolean>(false);
+  /** Mensaje de la última carga fallida (store `error`); con valor se pinta el banner «Reintentar». */
+  readonly error = input<string | null>(null);
   readonly currentPage = input<number>(1);
   readonly totalPages = input<number>(0);
   readonly totalItems = input<number>(0);
@@ -359,6 +397,9 @@ export class ReportViewerComponent {
   readonly dateRangeChange = output<any>();
   readonly pageChange = output<number>();
   readonly exportClick = output<void>();
+  readonly exportPdfClick = output<void>();
+  /** «Reintentar» del banner de error de carga. */
+  readonly retryClick = output<void>();
   readonly refreshClick = output<void>();
   /**
    * Filtros de datos declarados por el reporte (`ReportDefinition.dataFilters`:
@@ -530,6 +571,13 @@ export class ReportViewerComponent {
         icon: 'download',
       });
     }
+    if (this.report()?.pdfEndpoint) {
+      actions.push({
+        action: 'export-pdf',
+        label: 'Exportar PDF',
+        icon: 'file-text',
+      });
+    }
     return actions;
   });
 
@@ -538,6 +586,8 @@ export class ReportViewerComponent {
       this.refreshClick.emit();
     } else if (action === 'export-xlsx') {
       this.exportClick.emit();
+    } else if (action === 'export-pdf') {
+      this.exportPdfClick.emit();
     }
   }
 

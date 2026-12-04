@@ -14,6 +14,9 @@ import { formatCellDate } from './report-builder';
 export const XLSX_CONTENT_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
+/** MIME type for `.pdf`. */
+export const PDF_CONTENT_TYPE = 'application/pdf';
+
 /**
  * Control chars + filename-hostile characters (`< > : " / \ | ? *`) + whitespace.
  * NOTE: only `\x00-\x1f` is a range; the rest are literal, so digits/letters are
@@ -117,6 +120,24 @@ export function sendXlsxReport(
   const safeName = sanitizeFilename(filename);
   res.set({
     'Content-Type': XLSX_CONTENT_TYPE,
+    'Content-Disposition': `attachment; filename="${safeName}"`,
+    'Content-Length': buffer.length,
+  });
+  res.end(buffer);
+}
+
+/**
+ * Writes a PDF buffer to the HTTP response as a file download (same headers
+ * convention as {@link sendXlsxReport}).
+ */
+export function sendPdfReport(
+  res: Response,
+  buffer: Buffer,
+  filename: string,
+): void {
+  const safeName = sanitizeFilename(filename);
+  res.set({
+    'Content-Type': PDF_CONTENT_TYPE,
     'Content-Disposition': `attachment; filename="${safeName}"`,
     'Content-Length': buffer.length,
   });

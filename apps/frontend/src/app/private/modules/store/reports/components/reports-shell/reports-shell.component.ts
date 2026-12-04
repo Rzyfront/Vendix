@@ -135,6 +135,15 @@ export class ReportsShellComponent {
       moduleKey: 'expenses',
       route: '/admin/expenses',
     },
+    // Resumen de nómina: lleva directo a las corridas (el resto de reportes de
+    // nómina usa el default de la categoría: /admin/payroll).
+    'payroll-summary': {
+      id: 'view-module',
+      label: 'Ver nómina',
+      icon: 'banknote',
+      moduleKey: 'payroll',
+      route: '/admin/payroll/runs',
+    },
     'cash-sessions': {
       id: 'view-module',
       label: 'Ver Cajas',
@@ -147,7 +156,7 @@ export class ReportsShellComponent {
   /** Category-level default actions. */
   private readonly CATEGORY_ACTION_DEFAULTS: Record<string, { id: string; label: string; icon: string; moduleKey?: string; route?: string }> = {
     accounting: { id: 'view-module', label: 'Ver Contabilidad', icon: 'scale', moduleKey: 'accounting', route: '/admin/accounting' },
-    payroll: { id: 'view-module', label: 'Ver Nomina', icon: 'banknote', moduleKey: 'payroll', route: '/admin/payroll' },
+    payroll: { id: 'view-module', label: 'Ver nómina', icon: 'banknote', moduleKey: 'payroll', route: '/admin/payroll' },
     hospitality: { id: 'view-module', label: 'Ver Recepción', icon: 'concierge-bell', moduleKey: 'hospitality_reservations', route: '/admin/hospitality/front-desk' },
   };
 

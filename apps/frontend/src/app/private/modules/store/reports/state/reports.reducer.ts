@@ -111,14 +111,20 @@ export const reportsReducer = createReducer(
     exporting: true,
   })),
 
+  on(ReportsActions.exportReportPdf, (state) => ({
+    ...state,
+    exporting: true,
+  })),
+
   on(ReportsActions.exportReportSuccess, (state) => ({
     ...state,
     exporting: false,
   })),
 
-  on(ReportsActions.exportReportFailure, (state, { error }) => ({
+  // Un export fallido avisa con su toast; NO es un error de carga: guardarlo en
+  // `error` pintaría el banner «Reintentar» sobre datos que sí cargaron.
+  on(ReportsActions.exportReportFailure, (state) => ({
     ...state,
     exporting: false,
-    error,
   })),
 );

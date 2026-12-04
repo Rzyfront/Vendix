@@ -1,10 +1,34 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
+import {
+  PAYROLL_REPORT_RUN_STATUSES,
+  PayrollProvisionAmounts,
+  addProvisions,
+  buildProvisionRow,
+  payrollDay,
+  payrollFrequencyLabel,
+  payrollPeriodLabel,
+  payrollRunPeriodFilter,
+  payrollStatusLabel,
+} from '../../../../common/reports/payroll-report.shared';
 
+/**
+ * Reportes de nómina de la tienda.
+ *
+ * - El rango se aplica a `period_end` de la corrida: 6 meses = suma de sus 6
+ *   corridas válidas.
+ * - Con `fiscal_scope` STORE solo cuentan las corridas y los empleados de la
+ *   tienda en contexto (`payroll_runs.store_id`, `employee_stores`); con
+ *   ORGANIZATION la nómina es una sola para toda la organización.
+ */
 @Injectable()
 export class PayrollReportsService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly fiscalScope: FiscalScopeService,
+  ) {}
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -12,43 +36,62 @@ export class PayrollReportsService {
     return context;
   }
 
+  /** Alcance de la consulta: organización y, si el fiscal es STORE, la tienda. */
+  private async resolveScope(): Promise<{
+    organization_id: number;
+    store_id: number | null;
+  }> {
+    const { organization_id, store_id } = this.getContext();
+    const scope = await this.fiscalScope.getFiscalScope(organization_id);
+    return {
+      organization_id,
+      store_id: scope === 'STORE' && store_id ? store_id : null,
+    };
+  }
+
+  private buildRunWhere(
+    scope: { organization_id: number; store_id: number | null },
+    dateFrom?: string,
+    dateTo?: string,
+  ) {
+    return {
+      organization_id: scope.organization_id,
+      ...(scope.store_id ? { store_id: scope.store_id } : {}),
+      status: { in: [...PAYROLL_REPORT_RUN_STATUSES] },
+      ...payrollRunPeriodFilter(dateFrom, dateTo),
+    };
+  }
+
   /**
    * Reporte: Resumen de Nomina
    * Totales por periodo: devengados, deducciones, costos patronales, neto
    */
   async getPayrollSummary(dateFrom?: string, dateTo?: string) {
-    const { organization_id } = this.getContext();
-
-    const where: any = {
-      organization_id,
-      status: { in: ['approved', 'paid', 'sent', 'accepted'] },
-    };
-
-    if (dateFrom || dateTo) {
-      where.period_start = {};
-      if (dateFrom) where.period_start.gte = new Date(dateFrom);
-      if (dateTo) where.period_start.lte = new Date(dateTo);
-    }
+    const scope = await this.resolveScope();
 
     const runs = await this.prisma.payroll_runs.findMany({
-      where,
-      orderBy: { period_start: 'desc' },
+      where: this.buildRunWhere(scope, dateFrom, dateTo),
+      orderBy: { period_end: 'desc' },
       include: {
         _count: { select: { payroll_items: true } },
       },
     });
 
     return runs.map((run) => ({
-      period: `${run.period_start.toISOString().split('T')[0]} - ${run.period_end.toISOString().split('T')[0]}`,
+      // Solo para el enlace «Ver nómina» de la pantalla; no se muestra ni se exporta.
+      run_id: run.id,
+      period: payrollPeriodLabel(run.period_start, run.period_end),
       payroll_number: run.payroll_number,
       frequency: run.frequency,
+      frequency_label: payrollFrequencyLabel(run.frequency),
       status: run.status,
+      status_label: payrollStatusLabel(run.status),
       total_earnings: Number(run.total_earnings),
       total_deductions: Number(run.total_deductions),
       employer_costs: Number(run.total_employer_costs),
       net_pay: Number(run.total_net_pay),
       employee_count: run._count.payroll_items,
-      payment_date: run.payment_date?.toISOString().split('T')[0] || null,
+      payment_date: payrollDay(run.payment_date),
     }));
   }
 
@@ -57,22 +100,11 @@ export class PayrollReportsService {
    * Detalle de cada empleado en el periodo seleccionado
    */
   async getPayrollByEmployee(dateFrom?: string, dateTo?: string) {
-    const { organization_id } = this.getContext();
-
-    const runWhere: any = {
-      organization_id,
-      status: { in: ['approved', 'paid', 'sent', 'accepted'] },
-    };
-
-    if (dateFrom || dateTo) {
-      runWhere.period_start = {};
-      if (dateFrom) runWhere.period_start.gte = new Date(dateFrom);
-      if (dateTo) runWhere.period_start.lte = new Date(dateTo);
-    }
+    const scope = await this.resolveScope();
 
     const items = await this.prisma.payroll_items.findMany({
       where: {
-        payroll_run: runWhere,
+        payroll_run: this.buildRunWhere(scope, dateFrom, dateTo),
       },
       include: {
         employee: {
@@ -100,7 +132,10 @@ export class PayrollReportsService {
       employee_name: `${item.employee.first_name} ${item.employee.last_name}`,
       position: item.employee.position || '—',
       department: item.employee.department || '—',
-      payroll_period: `${item.payroll_run.period_start.toISOString().split('T')[0]} - ${item.payroll_run.period_end.toISOString().split('T')[0]}`,
+      payroll_period: payrollPeriodLabel(
+        item.payroll_run.period_start,
+        item.payroll_run.period_end,
+      ),
       base_salary: Number(item.base_salary),
       worked_days: item.worked_days,
       earnings: Number(item.total_earnings),
@@ -111,16 +146,39 @@ export class PayrollReportsService {
 
   /**
    * Reporte: Provisiones Laborales
-   * Cesantias, intereses, primas y vacaciones acumuladas por empleado
+   * Cesantias, intereses, primas y vacaciones del rango por empleado: la suma
+   * de las provisiones de todas las corridas válidas del rango.
    */
   async getPayrollProvisions(dateFrom?: string, dateTo?: string) {
-    const { organization_id } = this.getContext();
+    const scope = await this.resolveScope();
 
-    // Get active employees
+    const items = await this.prisma.payroll_items.findMany({
+      where: { payroll_run: this.buildRunWhere(scope, dateFrom, dateTo) },
+      select: { employee_id: true, provisions: true },
+    });
+
+    const provisionsByEmployee = new Map<number, PayrollProvisionAmounts>();
+    for (const item of items) {
+      provisionsByEmployee.set(
+        item.employee_id,
+        addProvisions(provisionsByEmployee.get(item.employee_id), item.provisions),
+      );
+    }
+
+    // Con fiscal STORE solo empleados asignados a la tienda en contexto: ni
+    // los de otra tienda ni sus filas en $0.
+    const storeFilter = scope.store_id
+      ? { employee_stores: { some: { store_id: scope.store_id } } }
+      : {};
+
     const employees = await this.prisma.employees.findMany({
       where: {
-        organization_id,
-        status: 'active',
+        organization_id: scope.organization_id,
+        ...storeFilter,
+        OR: [
+          { status: 'active' },
+          { id: { in: [...provisionsByEmployee.keys()] } },
+        ],
       },
       select: {
         id: true,
@@ -132,57 +190,8 @@ export class PayrollReportsService {
       orderBy: { last_name: 'asc' },
     });
 
-    // Get latest payroll items with provisions for each employee
-    const employeeIds = employees.map((e) => e.id);
-
-    const runWhere: any = {
-      organization_id,
-      status: { in: ['approved', 'paid', 'sent', 'accepted'] },
-    };
-
-    if (dateFrom || dateTo) {
-      runWhere.period_start = {};
-      if (dateFrom) runWhere.period_start.gte = new Date(dateFrom);
-      if (dateTo) runWhere.period_start.lte = new Date(dateTo);
-    }
-
-    const latestItems = await this.prisma.payroll_items.findMany({
-      where: {
-        employee_id: { in: employeeIds },
-        payroll_run: runWhere,
-      },
-      orderBy: { created_at: 'desc' },
-      select: {
-        employee_id: true,
-        provisions: true,
-      },
-    });
-
-    // Group provisions by employee (take latest)
-    const provisionsByEmployee = new Map<number, any>();
-    for (const item of latestItems) {
-      if (!provisionsByEmployee.has(item.employee_id) && item.provisions) {
-        provisionsByEmployee.set(item.employee_id, item.provisions);
-      }
-    }
-
-    return employees.map((emp) => {
-      const prov = provisionsByEmployee.get(emp.id) || {};
-      const severance = Number(prov.severance || 0);
-      const severanceInterest = Number(prov.severance_interest || 0);
-      const bonus = Number(prov.bonus || 0);
-      const vacation = Number(prov.vacation || 0);
-
-      return {
-        employee_name: `${emp.first_name} ${emp.last_name}`,
-        hire_date: emp.hire_date.toISOString().split('T')[0],
-        base_salary: Number(emp.base_salary),
-        severance: severance,
-        severance_interest: severanceInterest,
-        bonus: bonus,
-        vacation: vacation,
-        total_provisions: severance + severanceInterest + bonus + vacation,
-      };
-    });
+    return employees.map((emp) =>
+      buildProvisionRow(emp, provisionsByEmployee.get(emp.id)),
+    );
   }
 }

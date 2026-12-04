@@ -19,6 +19,7 @@ import { ReportsDataService } from '../services/reports-data.service';
 import { getReportById } from '../config/report-registry';
 import { ReportExportService } from '../services/report-export.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { toLocalDateString } from '../../../../../shared/utils/date.util';
 
 /** Translate UI data filters once for both screen requests and complete exports. */
 function reportExtraParams(dataFilters: Record<string, string | null>): Record<string, string> {
@@ -47,13 +48,43 @@ export class ReportsEffects {
   selectReportAndLoad$ = createEffect(() =>
     this.actions$.pipe(
       ofType(ReportsActions.selectReport),
+      withLatestFrom(this.store.select(selectDateRange)),
       // QUI-543: a report with its own long TTL (`cacheTtlMs`) keeps its pages
       // when the user comes back; "Actualizar" still clears it on demand.
-      tap(({ reportId }) => {
+      tap(([{ reportId }]) => {
         if (!getReportById(reportId)?.cacheTtlMs) {
           this.reportsDataService.clearCache(reportId);
         }
       }),
+      map(([{ reportId }, dateRange]) => {
+        // Rango por defecto sin tocar («Este mes»): un reporte que declara
+        // `defaultRangeMonthsBack` arranca desde el mes anterior para no
+        // mostrar «Sin datos» los primeros días del mes. El cambio de rango
+        // ya dispara la carga (reloadOnFilterChange$).
+        const monthsBack = getReportById(reportId)?.defaultRangeMonthsBack;
+        if (monthsBack && dateRange?.preset === 'thisMonth') {
+          const now = new Date();
+          return ReportsActions.setDateRange({
+            dateRange: {
+              start_date: toLocalDateString(
+                new Date(now.getFullYear(), now.getMonth() - monthsBack, 1),
+              ),
+              end_date: toLocalDateString(now),
+              preset: 'custom',
+            },
+          });
+        }
+        return ReportsActions.loadReportData();
+      }),
+    ),
+  );
+
+  /** «Reintentar» tras un error de carga: sin caché, misma consulta. */
+  retryLoad$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(ReportsActions.retryLoadReportData),
+      withLatestFrom(this.store.select(selectSelectedReport)),
+      tap(([, report]) => this.reportsDataService.clearCache(report?.id)),
       map(() => ReportsActions.loadReportData()),
     ),
   );
@@ -179,6 +210,41 @@ export class ReportsEffects {
         ).pipe(
           tap((blob) => {
             this.reportExportService.downloadBlob(blob, report.exportFilename);
+            this.toastService.success('Reporte exportado correctamente');
+          }),
+          map(() => ReportsActions.exportReportSuccess()),
+          catchError((error) =>
+            of(
+              ReportsActions.exportReportFailure({
+                error: error.error?.message || error.message || 'Error al exportar el reporte',
+              }),
+            ),
+          ),
+        );
+      }),
+    ),
+  );
+
+  exportReportPdf$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(ReportsActions.exportReportPdf),
+      withLatestFrom(
+        this.store.select(selectSelectedReport),
+        this.store.select(selectDateRange),
+        this.store.select(selectDataFilters),
+      ),
+      switchMap(([, report, dateRange, dataFilters]) => {
+        if (!report || !report.pdfEndpoint) {
+          return of(ReportsActions.exportReportFailure({ error: 'Este reporte no admite exportación a PDF' }));
+        }
+
+        return this.reportsDataService.exportFromBackend(
+          report.pdfEndpoint,
+          report.requiresDateRange ? dateRange : undefined,
+          reportExtraParams(dataFilters),
+        ).pipe(
+          tap((blob) => {
+            this.reportExportService.downloadBlob(blob, report.exportFilename, 'pdf');
             this.toastService.success('Reporte exportado correctamente');
           }),
           map(() => ReportsActions.exportReportSuccess()),

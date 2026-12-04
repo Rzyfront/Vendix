@@ -220,4 +220,67 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
       expect(data.clearCache).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe('FQ3 reportes de nómina', () => {
+    it('con el rango sin tocar («Este mes») arranca desde el mes anterior para no mostrar «Sin datos» a inicio de mes', () => {
+      state = { ...state, dateRange: { start_date: '2026-12-01', end_date: '2026-12-03', preset: 'thisMonth' } };
+      store.setState({ reports: state });
+      const results: Action[] = [];
+      subscriptions.add(effects.selectReportAndLoad$.subscribe(action => results.push(action)));
+      send(ReportsActions.selectReport({ reportId: 'payroll-summary' }));
+
+      const now = new Date();
+      const firstOfPrevious = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      expect(results.length).toBe(1);
+      expect(results[0]).toEqual(ReportsActions.setDateRange({
+        dateRange: {
+          start_date: `${firstOfPrevious.getFullYear()}-${pad(firstOfPrevious.getMonth() + 1)}-01`,
+          end_date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+          preset: 'custom',
+        },
+      }));
+    });
+
+    it('un rango elegido por la persona se respeta', () => {
+      const results: Action[] = [];
+      subscriptions.add(effects.selectReportAndLoad$.subscribe(action => results.push(action)));
+      send(ReportsActions.selectReport({ reportId: 'payroll-summary' }));
+      expect(results).toEqual([ReportsActions.loadReportData()]);
+    });
+
+    it('«Reintentar» limpia la caché del reporte y vuelve a cargar', () => {
+      state = { ...state, selectedReportId: 'payroll-summary' };
+      store.overrideSelector(selectSelectedReport, getReportById('payroll-summary')!);
+      store.refreshState();
+      const results: Action[] = [];
+      subscriptions.add(effects.retryLoad$.subscribe(action => results.push(action)));
+      send(ReportsActions.retryLoadReportData());
+      expect(data.clearCache).toHaveBeenCalledWith('payroll-summary');
+      expect(results).toEqual([ReportsActions.loadReportData()]);
+    });
+
+    it('exporta el PDF desde pdfEndpoint con el mismo rango y lo baja como .pdf', () => {
+      store.overrideSelector(selectSelectedReport, getReportById('payroll-summary')!);
+      store.refreshState();
+      const results: Action[] = [];
+      subscriptions.add(effects.exportReportPdf$.subscribe(action => results.push(action)));
+      send(ReportsActions.exportReportPdf());
+      expect(data.exportFromBackend).toHaveBeenCalledWith(
+        'store/reports/payroll/summary/export-pdf', range, jasmine.any(Object));
+      const blob = new Blob(['%PDF-']);
+      exports[0].next(blob);
+      expect(exporter.downloadBlob).toHaveBeenCalledWith(blob, 'resumen-nomina', 'pdf');
+      expect(results).toEqual([ReportsActions.exportReportSuccess()]);
+    });
+
+    it('un export fallido no guarda error de carga (no pinta «Reintentar» sobre datos cargados)', () => {
+      const next = reportsReducer(
+        { ...initialReportsState, error: null, exporting: true },
+        ReportsActions.exportReportFailure({ error: 'x' }),
+      );
+      expect(next.error).toBeNull();
+      expect(next.exporting).toBeFalse();
+    });
+  });
 });
