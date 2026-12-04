@@ -9059,6 +9059,14 @@ model accounting_entries {
   created_at                 DateTime?                    @default(now()) @db.Timestamp(6)
   updated_at                 DateTime?                    @default(now()) @db.Timestamp(6)
   is_historical_consolidated Boolean                      @default(false)
+  /// FT1 · M4: documento de negocio que originó el asiento (catálogo
+  /// SourceDocumentRegistry). source_type/source_id no se tocan (DT-30).
+  source_document_type       String?                      @db.VarChar(40)
+  source_document_id         Int?
+  /// Número legible del documento al contabilizar (p. ej. FE-1045).
+  source_reference           String?                      @db.VarChar(80)
+  /// Asiento original cuando este es su reversión.
+  reversal_of_entry_id       Int?
 
   organization                organizations                 @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   store                       stores?                       @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -9080,6 +9088,8 @@ model accounting_entries {
   received_document_links     received_document_links[]      @relation("received_document_link_accounting_entry")
   fiscal_tax_credits          fiscal_tax_credits[]           @relation("fiscal_tax_credits_accounting_entry")
   fiscal_tax_payments         fiscal_tax_payments[]          @relation("fiscal_tax_payments_accounting_entry")
+  reversal_of_entry           accounting_entries?            @relation("accounting_entry_reversal", fields: [reversal_of_entry_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  reversal_entries            accounting_entries[]           @relation("accounting_entry_reversal")
 
   @@index([organization_id, entry_date])
   @@index([organization_id, fiscal_period_id])
@@ -9089,6 +9099,8 @@ model accounting_entries {
   @@index([source_type, source_id])
   @@index([organization_id, source_type, source_id, accounting_entity_id])
   @@index([organization_id, is_historical_consolidated])
+  @@index([organization_id, source_document_type, source_document_id], map: "accounting_entries_source_document_idx")
+  @@index([reversal_of_entry_id])
 }
 
 /// Cola de observabilidad de asientos automáticos fallidos. Cuando
