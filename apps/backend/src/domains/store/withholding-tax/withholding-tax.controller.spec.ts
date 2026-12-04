@@ -24,7 +24,11 @@ const EXPECTED: Record<string, string[]> = {
   'GET uvt-values': ['withholding:read'],
   'POST uvt-values': ['withholding:write'],
   'POST calculate': ['withholding:read'],
-  'POST preview': ['withholding:read', 'store:pos:access'],
+  'POST preview': [
+    'withholding:read',
+    'store:pos:access',
+    'store:cash_registers:open_session',
+  ],
   'POST apply/:invoiceId': ['withholding:write'],
   'GET calculations': ['withholding:read'],
   'GET certificates/employee/:employeeId': ['withholding:read'],
@@ -54,11 +58,31 @@ describe('WithholdingTaxController — guardas y permisos (TQ1.3 (I-11))', () =>
     expect(names.filter((n) => !SEED.includes(`name: '${n}'`))).toEqual([]);
   });
 
-  it('el POS (store:pos:access) conserva la vista previa de la retención', () => {
-    const preview = routes.find((r) => r.route === 'POST preview');
-    expect(preview?.permissions).toContain('store:pos:access');
-    const cashier_block = SEED.match(/const cashierPermissions = [\s\S]*?\n  \);/)?.[0] ?? '';
-    expect(cashier_block).toContain('store:pos:access');
-    expect(cashier_block).not.toContain('withholding:read');
+  // RQ1.8: todos los roles del seed que cobran en el POS siguen viendo la
+  // retención del carrito. La guarda evalúa con OR, así que basta con que el
+  // rol tenga uno de los permisos del handler.
+  const POS_ROLE_BLOCKS: Record<string, RegExp> = {
+    cashier: /const cashierPermissions = [\s\S]*?\n  \);/,
+    employee: /const employeePermissions = [\s\S]*?\n  \);/,
+    carrier: /const carrierPermissions = [\s\S]*?\n  \);/,
+    waiter: /const waiterPermissionNames: string\[\] = \[[\s\S]*?\n  \];/,
+  };
+
+  it.each(Object.keys(POS_ROLE_BLOCKS))(
+    'el rol %s del seed pasa la vista previa de la retención (POST preview)',
+    (role) => {
+      const block = SEED.match(POS_ROLE_BLOCKS[role])?.[0] ?? '';
+      expect(block).not.toBe('');
+      const preview = routes.find((r) => r.route === 'POST preview');
+      const granted = (preview?.permissions ?? []).filter((n) => block.includes(`'${n}'`));
+      expect(granted.length).toBeGreaterThan(0);
+    },
+  );
+
+  it('employee no recibe withholding:read: la vista previa no abre el resto del módulo', () => {
+    const block = SEED.match(POS_ROLE_BLOCKS.employee)?.[0] ?? '';
+    expect(block).not.toContain("'withholding:read'");
+    const others = routes.filter((r) => r.route !== 'POST preview');
+    expect(others.every((r) => !r.permissions.some((n) => block.includes(`'${n}'`)))).toBe(true);
   });
 });

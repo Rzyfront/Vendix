@@ -150,11 +150,19 @@ export class WithholdingTaxController {
   // ===== Preview (no persistence) =====
 
   @Post('preview')
-  // FQ1 · TQ1.3: el POS calcula la retención del carrito con este endpoint.
-  // Al activarse PermissionsGuard, `cashier` y `carrier` (sin
-  // `withholding:read`) perderían la retención en pantalla mientras el cobro
-  // sigue saliendo neto; con `store:pos:access` conservan lo de hoy.
-  @Permissions('withholding:read', 'store:pos:access')
+  // FQ1 · TQ1.3 / RQ1.8: el POS calcula la retención del carrito con este
+  // endpoint (solo calcula, no persiste). Al activarse PermissionsGuard, los
+  // roles que cobran sin `withholding:read` perderían la retención en pantalla
+  // (el frontend convierte el 403 en retención 0) mientras el cobro sigue
+  // saliendo. La guarda evalúa con OR; cada rol de POS del seed tiene uno:
+  // `cashier`/`waiter` → `store:pos:access`; `employee` y `carrier` → abrir
+  // turno de caja (`store:cash_registers:open_session`). `store:payments:process`
+  // no sirve: el filtro del seed lo nombra, pero no existe como permiso.
+  @Permissions(
+    'withholding:read',
+    'store:pos:access',
+    'store:cash_registers:open_session',
+  )
   async previewWithholding(@Body() dto: PreviewWithholdingDto) {
     const result = await this.withholding_tax_service.previewWithholding(dto);
     return this.response_service.success(result);

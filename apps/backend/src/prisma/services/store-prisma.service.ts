@@ -1027,11 +1027,47 @@ export class StorePrismaService extends BasePrismaService {
   }
 
   /**
+   * FQ1 · P2-2: `fiscal_scope` memorizado por petición. La clave es el objeto
+   * del AsyncLocalStorage de esa petición (o de esa ejecución aislada de
+   * Vex), así que muere con ella y nunca se comparte entre peticiones. Se
+   * guarda la promesa para que los agregados en paralelo (`Promise.all` del
+   * resumen de cuentas por pagar) hagan una sola consulta.
+   */
+  private readonly fiscal_scope_by_request = new WeakMap<
+    object,
+    Map<number, Promise<'STORE' | 'ORGANIZATION' | null>>
+  >();
+
+  /**
    * `fiscal_scope` efectivo de la organización (con el mismo respaldo de
    * siempre: `operating_scope` y luego `account_type`). `null` si la
-   * organización no existe.
+   * organización no existe. Dentro de una petición se consulta una vez; sin
+   * AsyncLocalStorage (jobs, o el respaldo estático de `getContext()`, que
+   * es el contexto de la última petición) se consulta siempre, para no
+   * arrastrar un valor viejo.
    */
-  private async resolveFiscalScope(
+  private resolveFiscalScope(
+    organization_id: number,
+  ): Promise<'STORE' | 'ORGANIZATION' | null> {
+    const request_store = RequestContextService.asyncLocalStorage.getStore();
+    if (!request_store) return this.loadFiscalScope(organization_id);
+
+    let by_organization = this.fiscal_scope_by_request.get(request_store);
+    if (!by_organization) {
+      by_organization = new Map();
+      this.fiscal_scope_by_request.set(request_store, by_organization);
+    }
+    const cached = by_organization.get(organization_id);
+    if (cached) return cached;
+
+    const pending = this.loadFiscalScope(organization_id);
+    by_organization.set(organization_id, pending);
+    // Un fallo no queda memorizado: la siguiente consulta lo reintenta.
+    pending.catch(() => by_organization.delete(organization_id));
+    return pending;
+  }
+
+  private async loadFiscalScope(
     organization_id: number,
   ): Promise<'STORE' | 'ORGANIZATION' | null> {
     const organization = await this.baseClient.organizations.findUnique({

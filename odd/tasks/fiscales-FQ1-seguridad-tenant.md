@@ -46,7 +46,7 @@ Frases textuales. Cuando la frase es una respuesta a una pregunta, se cita la Q,
 - **RQ1.4** (R2, R6 · N-04) Corridas de nómina, reglas de nómina y PILA exigen `PermissionsGuard` y un `@Permissions` del seed en cada handler. Sin permiso de nómina → 403 en listar corridas, pagar una corrida y PILA; el dueño → 200.
 - **RQ1.5** (R2, R6 · I-11) Retenciones y exógena exigen `PermissionsGuard` (sus `@Permissions` se evalúan) y los `:id` de exógena usan `ParseIntPipe`. Un usuario sin el permiso → 403.
 - **RQ1.6** (R2, R5, R6 · K-07) Con `fiscal_scope` STORE, la tienda A no lista, no abre, no paga, no programa ni castiga cuentas por pagar de la tienda B (ni sus pagos ni sus programaciones). ORGANIZATION queda como hoy (T1.4).
-- **RQ1.7** (R6 · K-25, parte de seguridad) `sort_by` de cuentas por cobrar y por pagar acepta solo una lista blanca; fuera de ella → 400 con mensaje en español. Los parámetros numéricos de ruta de los dos controladores de Cartera usan `ParseIntPipe` (400, no 500).
+- **RQ1.7** (R6 · K-25, parte de seguridad) `sort_by` de cuentas por cobrar y por pagar acepta solo una lista blanca; fuera de ella → 400 con mensaje en español. `sort_order` también se valida con lista blanca (`asc`/`desc`) como parte de la misma validación de entrada (un valor inválido daba 500); queda sujeto a la pregunta P3. Los parámetros numéricos de ruta de los dos controladores de Cartera usan `ParseIntPipe` (400, no 500).
 - **RQ1.8** (R1, R3 · no regresión) Quien hoy opera con su rol sigue operando: dueño, administrador y gerente → 200 en todo lo anterior; todos los roles del seed que cobran en el POS (`cashier`, `waiter`, `employee`, `carrier`) siguen viendo la retención del carrito (`POST /store/withholding-tax/preview` → 200). Contratos: solo se agrega el código `ACC_ENTRY_FAILURE_NOT_FOUND`; no cambia ninguna forma de respuesta.
 - **RQ1.9** (R4) Ningún mensaje que FQ1 agrega o reescribe muestra identificadores internos (id de fallo, de cuenta, de documento).
 
@@ -71,7 +71,7 @@ Frases textuales. Cuando la frase es una respuesta a una pregunta, se cita la Q,
 | `payroll/runs/**` (17 handlers) | `PermissionsGuard` en la clase | `store:payroll:runs:read` (lecturas), `:create` (crear), `:manage` (editar, calcular, aprobar, enviar, pagar, cancelar, DIAN, ajuste, ACH) | 403 `AUTH_PERM_001` |
 | `payroll/rules/**` (5) | ídem | `store:payroll:rules:read|update` | 403 |
 | `payroll/pila/**` (5) | ídem | los `@Permissions` que ya declaraba | 403 |
-| `withholding-tax/**` (14) | ídem | `withholding:read|write|delete`; `preview`: `withholding:read` o un permiso que tengan todos los roles de POS | 403 |
+| `withholding-tax/**` (14) | ídem | `withholding:read|write|delete`; `preview`: `withholding:read`, `store:pos:access` (cajero, mesero) o `store:cash_registers:open_session` (vendedor, domiciliario) | 403 |
 | `exogenous/**` (8) | ídem + `ParseIntPipe` en `:id` | `exogenous:read|write` | 403 / 400 |
 | `accounts-payable/**`, `accounts-receivable/**` | ya existía; `ParseIntPipe` en `:id` y `:scheduleId`; DTO con `@IsIn` | sin cambio (R5) | 400 (validación) / 404 |
 
@@ -89,7 +89,7 @@ Frases textuales. Cuando la frase es una respuesta a una pregunta, se cita la Q,
 | `ai-engine/tools/domains/accounting.tools.spec.ts` (caso nuevo) | RQ1.2 (Vex) |
 | `domains/store/payroll/payroll-runs/payroll-runs.controller.spec.ts`, `…/calculation/payroll-rules.controller.spec.ts`, `…/pila/pila-report.controller.spec.ts` (nuevos, reflexión + nombres del seed) | RQ1.4 |
 | `domains/store/withholding-tax/withholding-tax.controller.spec.ts`, `domains/store/exogenous/exogenous.controller.spec.ts` (nuevos) | RQ1.5 |
-| caso por rol del seed sobre `preview` (falta) | RQ1.8 |
+| `withholding-tax.controller.spec.ts`: un caso por rol de POS del seed (`cashier`, `employee`, `carrier`, `waiter`) sobre `preview` | RQ1.8 |
 | `prisma/services/store-prisma.service.spec.ts` (casos nuevos), `domains/store/accounts-payable/accounts-payable.service.spec.ts` (nuevo, sobre el scoping real) | RQ1.6 |
 | `domains/store/accounts-{payable,receivable}/dto/a{p,r}-query.dto.spec.ts` (nuevos) | RQ1.7 |
 | `curl` en vivo con dueño, vendedor, cajero y otra organización (pasos 1-6) | RQ1.2, RQ1.4, RQ1.5, RQ1.8 |
@@ -98,7 +98,7 @@ Frases textuales. Cuando la frase es una respuesta a una pregunta, se cita la Q,
 
 - **Roles que pierden acceso al activar `PermissionsGuard`.** Esperado: supervisor, vendedor y cajero sin permisos de nómina reciben 403 en corridas (lo pide TQ1.2). No esperado: cualquier rol que cobra en el POS sin `withholding:read` perdería la retención en pantalla y el cobro saldría sin ella sin aviso (el frontend convierte el 403 en retención 0). RQ1.8 lo impide; se verifica rol por rol contra el seed.
 - **Cuentas por pagar de la organización (`store_id null`) en STORE.** Todas las tiendas las siguen viendo y pagando como hoy; con NIT por tienda, pagar una cuenta de la organización desde una tienda cruza entidades fiscales (pregunta P1).
-- **Costo.** El filtro de K-07 consulta `organizations` en cada consulta de cuentas por pagar; T1.4 debe cachear el `fiscal_scope` antes de ampliar el mapa.
+- **Costo.** El filtro de K-07 consulta `organizations` una vez por petición: `resolveFiscalScope` memoriza la promesa por objeto del AsyncLocalStorage; sin ALS (jobs) consulta siempre. Un cambio de `fiscal_scope` se ve en la petición siguiente.
 - **Fuga vigente fuera de FQ1.** Con `fiscal_scope` STORE, `payroll_runs` (tiene `store_id`) se filtra solo por organización: la tienda A ve y opera corridas de B (pregunta P2).
 - **Contrato.** Solo se agrega un código; la app móvil no consume estos endpoints.
 - **Prueba diferencial.** Para cada endpoint tocado, comparar código HTTP por rol del seed antes y después; toda diferencia fuera de «sin permiso → 403» es regresión.
@@ -141,3 +141,5 @@ Por qué A: la regla de no mostrar identificadores aplica a lo que dice Vex, y F
 - **L1** (3-dic, encargo de esta fase, literal) «Escribir el ODD de la fase FQ1 y validar lo ya implementado contra él … No cambies código de producción: tu entrega es el ODD y un informe de validación.»
 - **L2** (3-dic) Fuentes: `PREGUNTAS-RAFAEL.md`; plan §1.2, §2.3, §5.1-§5.4 (DT-37, DT-38, DT-43, DT-68) y §8 FQ1 (TQ1.1-TQ1.5); `AUDITORIA-FINANCIERA.md` (C-04, N-04, I-11, K-07, K-25); `REVIEW-FQ1.md`.
 - **L3** (3-dic) Validación del PR #1613 contra este documento: `~/.openclaw/tmp/encargos/modulos-fiscales/VALIDACION-FQ1.md`. Huecos abiertos: RQ1.8 (rol `employee` pierde la retención del POS), verificación en vivo pendiente, CI «Backend Tests» en rojo por un worker de Jest terminado (SIGTERM) en `store-prisma.service.spec.ts`.
+- **L4** (3-dic, encargo fix1, literal) «**P1-1 (regresión) · El rol `employee` pierde la vista previa de retención en el POS.** … Inclúyelo donde corresponda (guarda o `@Permissions`) y agrega el caso al spec para que los tres roles sigan viendo la vista previa.» y, sobre P3: «**No la quites**: es una lista blanca de seguridad … Déjala documentada como parte del requisito de validación de entrada del ODD y anota la pregunta para Rafael.»
+- **L5** (3-dic) Fix1. `preview` acepta además `store:cash_registers:open_session`: el permiso que propuso la review (`store:payments:process`) no existe en el seed (el filtro de `employee` lo nombra, pero no hay fila), y `carrier` tampoco tenía `store:pos:access` aunque el comentario anterior lo daba por cubierto. Spec por rol del seed: 4/4 roles de POS pasan; `employee` sigue sin `withholding:read` y sin el resto del módulo. P2-2: `fiscal_scope` memorizado por petición. P3-2: nota de codemode corregida. RQ1.7 documenta `sort_order` (P3 sigue abierta). Verificación en vivo (`curl`) sigue pendiente: procedimiento en `RESULTADO-FQ1-fix1.md`.

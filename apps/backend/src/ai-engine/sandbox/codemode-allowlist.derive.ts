@@ -45,7 +45,7 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   get_report: 'loopback HTTP fetch of the report endpoints, outside the registry ALS',
   get_pila_flatfile: 'generates a file artifact instead of reading rows',
   list_entry_failures:
-    'queries accounting_entry_failures via withoutScope() without store/organization filter; pending tenant-scoped listUnresolved with tests',
+    'listUnresolved filters by organization and store since FQ1 (withoutScope() plus explicit tenant where); reopening in codemode waits for FV0 with its own test',
   get_employee_fiscal_profile:
     'creates missing employee_fiscal_profiles rows in getOrCreate() and queries via withoutScope() filtering only by organization_id',
   list_tables:

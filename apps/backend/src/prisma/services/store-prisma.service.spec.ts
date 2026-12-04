@@ -175,6 +175,59 @@ describe('StorePrismaService', () => {
       expect((service as any).baseClient.organizations.findUnique).not.toHaveBeenCalled();
     });
 
+    describe('fiscal_scope memorizado por petición (P2-2)', () => {
+      function setup() {
+        const findUnique = jest.fn().mockResolvedValue({ fiscal_scope: 'STORE' });
+        (service as any).baseClient = { organizations: { findUnique } };
+        const query = jest.fn().mockResolvedValue(null);
+        const scope = (model: string) =>
+          (service as any).applyStoreScoping(model, 'findMany', { where: {} }, query);
+        return { findUnique, query, scope };
+      }
+      const ctx = () => ({ organization_id: 1, store_id: 70 }) as any;
+
+      it('dentro de una petición consulta organizations una sola vez', async () => {
+        const { findUnique, query, scope } = setup();
+        await RequestContextService.run(ctx(), () =>
+          Promise.all([
+            scope('accounts_payable'),
+            scope('accounts_payable'),
+            scope('ap_payments'),
+            scope('ap_payment_schedules'),
+          ]),
+        );
+        expect(findUnique).toHaveBeenCalledTimes(1);
+        expect(query.mock.calls[0][0].where).toEqual({ organization_id: 1, ...STORE_FILTER });
+      });
+
+      it('cada petición consulta de nuevo (no se comparte entre peticiones)', async () => {
+        const { findUnique, query, scope } = setup();
+        await RequestContextService.run(ctx(), () => scope('accounts_payable'));
+        findUnique.mockResolvedValue({ fiscal_scope: 'ORGANIZATION' });
+        await RequestContextService.run(ctx(), () => scope('accounts_payable'));
+        expect(findUnique).toHaveBeenCalledTimes(2);
+        expect(query.mock.calls[1][0].where).toEqual({ organization_id: 1 });
+      });
+
+      it('sin AsyncLocalStorage no memoriza', async () => {
+        const { findUnique, scope } = setup();
+        jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx());
+        await scope('accounts_payable');
+        await scope('accounts_payable');
+        expect(findUnique).toHaveBeenCalledTimes(2);
+      });
+
+      it('un fallo de la consulta no queda memorizado', async () => {
+        const { findUnique, scope } = setup();
+        findUnique.mockRejectedValueOnce(new Error('db down'));
+        await RequestContextService.run(ctx(), async () => {
+          await expect(scope('accounts_payable')).rejects.toThrow('db down');
+          await scope('accounts_payable');
+        });
+        expect(findUnique).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it('la relación compartida del scope no se muta entre llamadas', async () => {
       await scopedWhere('ap_payments', 'findMany', { where: {} }, 'STORE');
       await expect(
