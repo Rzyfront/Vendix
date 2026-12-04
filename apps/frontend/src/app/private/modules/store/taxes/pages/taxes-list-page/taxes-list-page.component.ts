@@ -41,6 +41,7 @@ import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
+import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
 
 type TaxesStats = TaxCategoryStats;
 
@@ -55,6 +56,7 @@ type TaxesStats = TaxCategoryStats;
   standalone: true,
   imports: [
     FormsModule,
+    OrgFiscalScopeSelectorComponent,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
@@ -233,6 +235,22 @@ export class TaxesListPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    // Organization panel: the establishment selector emits first (a store
+    // under fiscal_scope STORE, null for the NIT) and that loads the list.
+    if (this.isOrganization) return;
+    this.loadTaxes();
+  }
+
+  /**
+   * F6 (B1 of the verifier): under fiscal_scope STORE the organization reads
+   * the taxes of one store (`organization/taxes` answers TAX_STORE_REQUIRED
+   * without it when there are several); under ORGANIZATION, the NIT's (null).
+   */
+  readonly selectedStoreId = signal<number | null>(null);
+
+  onFiscalStoreChange(storeId: number | null): void {
+    this.selectedStoreId.set(storeId);
+    this.filters.update((f) => ({ ...f, page: 1 }));
     this.loadTaxes();
   }
 
@@ -244,6 +262,7 @@ export class TaxesListPageComponent implements OnInit {
       page: this.filters().page,
       limit: this.filters().limit,
       status: this.showArchived() ? 'inactive' : 'active',
+      ...(this.isOrganization && this.selectedStoreId() ? { store_id: this.selectedStoreId()! } : {}),
     };
     if (this.searchTerm()) {
       query.search = this.searchTerm();
@@ -271,8 +290,9 @@ export class TaxesListPageComponent implements OnInit {
 
   /** KPIs from the backend: they count every category, not just this page. */
   private loadStats(): void {
+    const storeId = this.isOrganization ? this.selectedStoreId() ?? undefined : undefined;
     this.taxesService
-      .getStats()
+      .getStats(storeId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (stats) => this.stats.set(stats),

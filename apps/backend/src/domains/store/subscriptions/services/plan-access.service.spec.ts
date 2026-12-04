@@ -164,6 +164,27 @@ describe('PlanAccessService', () => {
     await expect(build({ orgStores: [1] }).svc.storesPlanState(null)).resolves.toEqual([]);
   });
 
+  it('F6: a store whose plan fails does not hide the others (fail-open per store)', async () => {
+    const { svc, switches } = build({
+      planByStore: { 1: 'boom', 2: 'empresarial-pro-monthly' },
+      orgStores: [1, 2],
+    });
+    const base = switches.switchesFor.getMockImplementation();
+    switches.switchesFor.mockImplementation(async (code: string) => {
+      if (code === 'boom') throw new Error('plan table down');
+      return base(code);
+    });
+    await expect(svc.storesPlanState(9)).resolves.toEqual([
+      { store_id: 1, store_name: 'Norte', current_plan: null, switches: NONE },
+      {
+        store_id: 2,
+        store_name: 'Sur',
+        current_plan: { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', cycle: 'monthly' },
+        switches: SWITCHES['empresarial-pro-monthly'],
+      },
+    ]);
+  });
+
   it('organization: a switch is off only when every active store has it off', async () => {
     const { svc } = build({
       planByStore: { 1: 'vendix-impulsa', 2: 'empresarial-pro-monthly' },

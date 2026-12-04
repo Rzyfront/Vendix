@@ -64,7 +64,9 @@ import {
         (storeChange)="onFiscalStoreChange($event)"
       />
 
-      <app-org-fiscal-plan-notice family="auto_accounting" [storeId]="selectedStoreId()" />
+      @if (!awaitingStore()) {
+        <app-org-fiscal-plan-notice family="auto_accounting" [storeId]="selectedStoreId()" />
+      }
 
       <div class="org-accounting-shell__body">
         @if (!awaitingStore()) {

@@ -196,7 +196,16 @@ export class PlanAccessService {
     });
     return Promise.all(
       stores.map(async (store) => {
-        const { current, switches } = await this.switchesForStore(store.id);
+        const { current, switches } = await this.switchesForStore(store.id).catch(
+          (error: unknown) => {
+            this.logger.warn(
+              `store plan failed for store=${store.id}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+            return { current: null, switches: undefinedSwitches() };
+          },
+        );
         return {
           store_id: store.id,
           store_name: store.name,

@@ -52,7 +52,9 @@ import {
         (storeChange)="onFiscalStoreChange($event)"
       />
 
-      <app-org-fiscal-plan-notice family="payroll" [storeId]="selectedStoreId()" />
+      @if (!(auth.fiscalScope() === 'STORE' && selectedStoreId() === null)) {
+        <app-org-fiscal-plan-notice family="payroll" [storeId]="selectedStoreId()" />
+      }
 
       <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
         <app-stats

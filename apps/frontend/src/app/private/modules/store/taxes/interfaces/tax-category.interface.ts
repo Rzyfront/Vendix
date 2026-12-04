@@ -114,6 +114,8 @@ export interface TaxCategoryQuery {
   search?: string;
   /** `inactive` = archivadas (FQ5 RQ5.8); por defecto el backend trae activas. */
   status?: 'active' | 'inactive';
+  /** Organization panel under fiscal_scope STORE: the store whose taxes to read (F6). */
+  store_id?: number;
 }
 
 export const TAX_FISCAL_TYPE_LABELS: Record<TaxFiscalType, string> = {

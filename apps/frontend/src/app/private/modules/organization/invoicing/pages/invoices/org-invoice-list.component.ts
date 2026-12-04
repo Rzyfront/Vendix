@@ -72,7 +72,7 @@ interface PageMeta {
           iconColor="text-blue-500"
           [loading]="loading()"
         />
-        @if (kind !== 'support') {
+        @if (kind === 'invoices') {
         <app-stats
           title="Facturado"
           [value]="formatMoney(summary()?.total_amount)"

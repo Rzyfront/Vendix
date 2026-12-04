@@ -4,7 +4,7 @@
     title="Impuestos"
     [subtitle]="
       isOrganization
-        ? 'Categorías de impuesto de la organización (IVA, INC, exentos)'
+        ? 'Categorías de impuesto (IVA, INC, exentos) del establecimiento o de la organización'
         : 'Gestiona las categorías de impuesto de tu tienda (IVA, INC, exentos)'
     "
     icon="receipt"
@@ -12,6 +12,17 @@
     [actions]="headerActions()"
     (actionClicked)="onActionClick($event)"
   />
+
+  @if (isOrganization) {
+    <!-- F6: under fiscal_scope STORE always a store; under ORGANIZATION the NIT -->
+    <app-org-fiscal-scope-selector
+      [selectedStoreId]="selectedStoreId()"
+      [showHeader]="false"
+      [allowConsolidated]="false"
+      [entityLevel]="true"
+      (storeChange)="onFiscalStoreChange($event)"
+    />
+  }
 
   <!-- Stats Grid -->
   <div
