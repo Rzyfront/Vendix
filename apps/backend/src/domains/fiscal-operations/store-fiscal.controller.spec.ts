@@ -228,3 +228,67 @@ describe('StoreFiscalController.getTaxPosition (F1 T1.3)', () => {
     expect(result.data).toEqual({ total_payable: 500 });
   });
 });
+
+/**
+ * F1 · T1.3 (F1-R5 · R9, verificación A1): las respuestas de escritura de una
+ * declaración o un cierre del NIT tampoco llevan montos a la tienda.
+ */
+describe('StoreFiscalController: escrituras sin montos del NIT (F1 T1.3)', () => {
+  const context = {
+    organization_id: 10,
+    store_id: null,
+    request_store_id: 20,
+    accounting_entity_id: 77,
+    fiscal_scope: 'ORGANIZATION',
+    operating_scope: 'ORGANIZATION',
+  } as FiscalOperationsContext;
+  const declaration = {
+    id: 1,
+    store_id: null,
+    status: 'draft',
+    total_payable: 900,
+    balance_due: 900,
+    lines: [{ tax_amount: 1 }],
+  };
+  const session = { id: 2, store_id: null, status: 'open', summary: { total: 5 } };
+  const response = {
+    created: jest.fn((data) => ({ data })),
+    updated: jest.fn((data) => ({ data })),
+  };
+  const controller = new StoreFiscalController(
+    { resolveForStore: jest.fn().mockResolvedValue(context) } as any,
+    {} as any,
+    {} as any,
+    {
+      createDraft: jest.fn().mockResolvedValue(declaration),
+      approveDraft: jest.fn().mockResolvedValue(declaration),
+    } as any,
+    { close: jest.fn().mockResolvedValue(session) } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    response as any,
+  );
+
+  it('crear y aprobar el borrador devuelven la declaración sin montos ni líneas', async () => {
+    for (const result of [
+      await controller.createDraft({} as any),
+      await controller.approveDeclaration(1),
+    ] as any[]) {
+      expect(result.data).toEqual({
+        id: 1,
+        store_id: null,
+        status: 'draft',
+        owner_scope: 'organization',
+        owner_label: 'De la organización',
+      });
+    }
+  });
+
+  it('cerrar devuelve el cierre sin resumen', async () => {
+    const result: any = await controller.close(2);
+    expect(result.data.summary).toBeUndefined();
+    expect(result.data.owner_label).toBe('De la organización');
+  });
+});
