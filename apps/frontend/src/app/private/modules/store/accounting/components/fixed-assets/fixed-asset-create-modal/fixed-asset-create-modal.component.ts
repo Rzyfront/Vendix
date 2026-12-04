@@ -1,4 +1,4 @@
-import {Component, input, output, inject, effect, signal, DestroyRef} from '@angular/core';
+import {Component, input, output, inject, effect, signal, computed, untracked, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 
@@ -49,7 +49,7 @@ import {
             <app-selector
               label="Categoria"
               formControlName="category_id"
-              [options]="category_options"
+              [options]="category_options()"
               placeholder="Seleccionar categoria"
               (valueChange)="onCategoryChange($event)"
             ></app-selector>
@@ -170,14 +170,14 @@ export class FixedAssetCreateModalComponent {
     { value: 'declining_balance', label: 'Saldo Decreciente' },
   ];
 
-  get category_options() {
-    return [
-      { value: null as any, label: 'Sin categoria' },
-      ...this.categories()
-        .filter((c) => c.is_active)
-        .map((c) => ({ value: c.id, label: c.name })),
-    ];
-  }
+  // computed (not a getter): a getter returns a new array on every change
+  // detection pass and re-feeds the selector's options input each time.
+  readonly category_options = computed(() => [
+    { value: null as number | null, label: 'Sin categoria' },
+    ...this.categories()
+      .filter((c) => c.is_active)
+      .map((c) => ({ value: c.id as number | null, label: c.name })),
+  ]);
 
   form = this.fb.group({
     name: ['', [Validators.required]],
@@ -195,6 +195,7 @@ export class FixedAssetCreateModalComponent {
   constructor() {
     effect(() => {
       const ea = this.editAsset();
+      untracked(() => {
       if (ea) {
         this.form.patchValue({
           name: ea.name,
@@ -211,6 +212,7 @@ export class FixedAssetCreateModalComponent {
       } else if (ea === null) {
         this.resetForm();
       }
+      });
     });
   }
 
