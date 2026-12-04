@@ -33,6 +33,26 @@ export const EXOGENOUS_PREVIEW_TEXTS = {
   cellLoading: 'Cargando líneas...',
   minorAmounts: 'Cuantías menores',
   blockedSuffix: ' (bloqueado)',
+  /** EXO-T0: cómo se mide el tope de cuantías menores. */
+  minorBasis: {
+    legend: 'Tope de cuantías menores',
+    help:
+      'Define cuándo un tercero se reporta sumado en el NIT genérico de cuantías menores.',
+    defaultTag: '(predeterminado)',
+    saving: 'Guardando...',
+    options: {
+      total_tercero: {
+        label: 'Sobre el total del tercero',
+        description:
+          'Suma todo lo pagado o abonado al tercero en el formato. Si el total queda por debajo del tope, va a cuantías menores.',
+      },
+      por_columna: {
+        label: 'Por columna',
+        description:
+          'Compara cada valor por separado. El tercero va a cuantías menores si todos sus valores quedan por debajo del tope.',
+      },
+    },
+  },
   lineColumns: {
     date: 'Fecha',
     thirdParty: 'Tercero',
@@ -49,5 +69,6 @@ export const EXOGENOUS_PREVIEW_TEXTS = {
     cell: 'No se pudieron cargar las líneas de la celda.',
     export: 'No se pudo exportar la vista previa.',
     create: 'No se pudo crear la configuración.',
+    minorBasis: 'No se pudo guardar cómo se mide el tope de cuantías menores.',
   },
 } as const;

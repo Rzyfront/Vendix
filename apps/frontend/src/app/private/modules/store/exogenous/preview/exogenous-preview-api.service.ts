@@ -5,6 +5,7 @@ import { environment } from '../../../../../../environments/environment';
 import {
   ExogenousCellDetail,
   ExogenousConfigSummary,
+  ExogenousMinorAmountBasis,
   ExogenousPreview,
   ExogenousPreviewScope,
 } from './exogenous-preview.interface';
@@ -56,6 +57,21 @@ export class ExogenousPreviewApiService {
     return this.http.post<ApiEnvelope<unknown>>(
       `${this.base(scope)}/config/${year}/${format_code}`,
       {},
+      { params: this.params(store_id) },
+    );
+  }
+
+  /** EXO-T0: cambia cómo se mide el tope de cuantías menores del formato. */
+  updateMinorAmountBasis(
+    scope: ExogenousPreviewScope,
+    year: number,
+    format_code: string,
+    minor_amount_basis: ExogenousMinorAmountBasis,
+    store_id: string | null,
+  ) {
+    return this.http.put<ApiEnvelope<unknown>>(
+      `${this.base(scope)}/config/${year}/${format_code}/minor-amount-basis`,
+      { minor_amount_basis },
       { params: this.params(store_id) },
     );
   }

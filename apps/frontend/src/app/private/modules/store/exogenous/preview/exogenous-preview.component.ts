@@ -4,6 +4,7 @@ import { Subscription, forkJoin } from 'rxjs';
 import {
   AlertBannerComponent,
   ButtonComponent,
+  IconComponent,
   ModalComponent,
 } from '../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
@@ -16,6 +17,8 @@ import { EXOGENOUS_PREVIEW_TEXTS } from './exogenous-preview.texts';
 import {
   ExogenousCellDetail,
   ExogenousCellLine,
+  DEFAULT_MINOR_AMOUNT_BASIS,
+  ExogenousMinorAmountBasis,
   ExogenousPreview,
   ExogenousPreviewRow,
   ExogenousPreviewScope,
@@ -26,7 +29,11 @@ interface FormatOption {
   name: string;
   configured: boolean;
   blocked: boolean;
+  /** Solo formatos configurados: cómo se mide su tope de cuantías menores. */
+  minor_amount_basis: ExogenousMinorAmountBasis;
 }
+
+const MINOR_BASIS_OPTIONS: ExogenousMinorAmountBasis[] = ['total_tercero', 'por_columna'];
 
 /**
  * FF2 · TF2.3 (R1 · RF3.1, RF3.2, RF3.3; R9 · DT-68): vista previa de la
@@ -37,7 +44,7 @@ interface FormatOption {
 @Component({
   selector: 'app-exogenous-preview',
   standalone: true,
-  imports: [AlertBannerComponent, ButtonComponent, ModalComponent],
+  imports: [AlertBannerComponent, ButtonComponent, IconComponent, ModalComponent],
   template: `
     <section class="bg-[var(--color-surface)] rounded-lg shadow mt-4 p-4" data-testid="exogenous-preview">
       <h2 class="text-lg font-semibold text-text-primary">{{ t.title }}</h2>
@@ -84,6 +91,37 @@ interface FormatOption {
           </app-button>
         }
       </div>
+
+      @if (selectedConfigured()) {
+        <fieldset class="mt-4 rounded-md border border-border p-3" data-testid="minor-basis">
+          <legend class="px-1 text-sm font-medium text-text-primary">{{ t.minorBasis.legend }}</legend>
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary mb-2">
+            <app-icon name="info" [size]="14" class="mt-px shrink-0" />
+            <span>{{ t.minorBasis.help }}</span>
+          </p>
+          <div class="flex flex-col md:flex-row gap-3">
+            @for (basis of minorBasisOptions; track basis) {
+              <label class="flex flex-1 items-start gap-2 rounded-md border border-border p-2 text-sm"
+                [class.cursor-pointer]="canWrite() && !savingBasis()"
+                [attr.data-testid]="'minor-basis-' + basis">
+                <input type="radio" name="exo-minor-basis" class="mt-1" [value]="basis"
+                  [checked]="selectedBasis() === basis" [disabled]="!canWrite() || savingBasis()"
+                  (change)="onMinorBasisChange(basis)" />
+                <span>
+                  <span class="font-medium text-text-primary">{{ t.minorBasis.options[basis].label }}</span>
+                  @if (basis === defaultBasis) {
+                    <span class="ml-1 text-xs text-text-secondary">{{ t.minorBasis.defaultTag }}</span>
+                  }
+                  <span class="block text-xs text-text-secondary">{{ t.minorBasis.options[basis].description }}</span>
+                </span>
+              </label>
+            }
+          </div>
+          @if (savingBasis()) {
+            <p class="mt-2 text-xs text-text-secondary">{{ t.minorBasis.saving }}</p>
+          }
+        </fieldset>
+      }
 
       @if (formatOptions().length > 0 && !hasConfigs()) {
         <p class="mt-3 text-sm text-text-secondary">{{ t.noConfigs }}</p>
@@ -258,6 +296,9 @@ export class ExogenousPreviewComponent {
   readonly loading = signal(false);
   readonly exporting = signal(false);
   readonly creating = signal(false);
+  readonly savingBasis = signal(false);
+  readonly minorBasisOptions = MINOR_BASIS_OPTIONS;
+  readonly defaultBasis = DEFAULT_MINOR_AMOUNT_BASIS;
   readonly errorMessage = signal<string | null>(null);
   readonly cellOpen = signal(false);
   readonly cellLoading = signal(false);
@@ -268,6 +309,14 @@ export class ExogenousPreviewComponent {
   readonly hasConfigs = computed(() => this.formatOptions().some((o) => o.configured));
   readonly selectedConfigured = computed(
     () => this.formatOptions().find((o) => o.code === this.formatCode())?.configured ?? false,
+  );
+  /** Valor elegido mientras se guarda; al terminar (bien o mal) manda el guardado. */
+  private readonly pendingBasis = signal<ExogenousMinorAmountBasis | null>(null);
+  readonly selectedBasis = computed(
+    () =>
+      this.pendingBasis() ??
+      this.formatOptions().find((o) => o.code === this.formatCode())?.minor_amount_basis ??
+      DEFAULT_MINOR_AMOUNT_BASIS,
   );
   readonly cellSubtitle = computed(() => {
     const c = this.cell();
@@ -315,12 +364,14 @@ export class ExogenousPreviewComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ templates, configs }) => {
-          const configured = new Set((configs.data ?? []).map((c) => c.format_code));
+          const configured = new Map((configs.data ?? []).map((c) => [c.format_code, c]));
           const options = (templates.data ?? []).map((tpl) => ({
             code: tpl.format_code,
             name: tpl.name,
             configured: configured.has(tpl.format_code),
             blocked: isExogenousFormatBlocked(tpl.format_code),
+            minor_amount_basis:
+              configured.get(tpl.format_code)?.minor_amount_basis ?? DEFAULT_MINOR_AMOUNT_BASIS,
           }));
           this.formatOptions.set(options);
           const current = options.find((o) => o.code === this.formatCode() && !o.blocked);
@@ -345,6 +396,34 @@ export class ExogenousPreviewComponent {
         error: (err) => {
           this.creating.set(false);
           this.fail(err, this.t.errors.create);
+        },
+      });
+  }
+
+  /** EXO-T0: guarda cómo se mide el tope; la vista previa anterior deja de valer. */
+  onMinorBasisChange(basis: ExogenousMinorAmountBasis): void {
+    const code = this.formatCode();
+    if (!this.canWrite() || basis === this.selectedBasis()) return;
+    this.errorMessage.set(null);
+    this.pendingBasis.set(basis);
+    this.savingBasis.set(true);
+    this.api
+      .updateMinorAmountBasis(this.scope(), this.year(), code, basis, this.storeId())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.formatOptions.update((options) =>
+            options.map((o) => (o.code === code ? { ...o, minor_amount_basis: basis } : o)),
+          );
+          this.pendingBasis.set(null);
+          this.savingBasis.set(false);
+          this.preview.set(null);
+        },
+        error: (err) => {
+          // El radio vuelve al valor guardado.
+          this.pendingBasis.set(null);
+          this.savingBasis.set(false);
+          this.fail(err, this.t.errors.minorBasis);
         },
       });
   }
