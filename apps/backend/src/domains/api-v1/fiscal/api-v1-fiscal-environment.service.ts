@@ -44,10 +44,19 @@ export class ApiV1FiscalEnvironmentService {
     private readonly fiscalScope: FiscalScopeService,
   ) {}
 
+  /**
+   * `configuration_type` is the DIAN habilitación of the document: `invoicing`
+   * for invoices and their notes, `support_document` for support documents
+   * and their adjustment notes (same mapping as `invoice-flow`
+   * `configurationType`).
+   */
   async assertCanEmit(
     principal: Pick<ApiKeyPrincipal, 'environment' | 'store_id' | 'organization_id'>,
-    /** `payroll`: the electronic payroll configuration `DianPayrollProvider` sends with. */
-    configuration_type: 'invoicing' | 'payroll' = 'invoicing',
+    /**
+     * `payroll`: the electronic payroll configuration `DianPayrollProvider`
+     * sends with.
+     */
+    configuration_type: 'invoicing' | 'support_document' | 'payroll' = 'invoicing',
   ): Promise<void> {
     if (principal.environment !== 'live') {
       throw new Error('Test keys are simulated (P26): they never reach the real emission.');

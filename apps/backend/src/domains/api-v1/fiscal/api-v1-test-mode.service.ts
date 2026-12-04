@@ -6,10 +6,12 @@ import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { assertManualAcquirerEmail } from '../../store/invoicing/utils/acquirer-email.util';
 import type { CreateInvoiceDto } from '../../store/invoicing/dto/create-invoice.dto';
 import type { ApiKeyPrincipal } from '../../store/integrations/api-keys/api-key-auth.service';
-import type {
-  V1DianResponse,
-  V1Document,
-  V1DocumentKind,
+import {
+  isSupportKind,
+  type V1DianResponse,
+  type V1Document,
+  type V1DocumentKind,
+  type V1Party,
 } from './api-v1-documents.service';
 import { requestHash } from './api-v1-idempotency.service';
 import type { V1Emission } from './api-v1-fiscal.util';
@@ -38,7 +40,21 @@ const SIGNATURE_BYTES = 16;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const HASH_RE = /^[0-9a-f]{24}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const KINDS: readonly V1DocumentKind[] = ['invoice', 'credit_note', 'debit_note'];
+const KINDS: readonly V1DocumentKind[] = [
+  'invoice',
+  'credit_note',
+  'debit_note',
+  'support_document',
+  'support_adjustment_note',
+];
+/** Kinds that carry their own counterpart (`i` is null). */
+const ROOT_KINDS: readonly V1DocumentKind[] = ['invoice', 'support_document'];
+/** The document a note must be issued over. */
+const PARENT_KIND: Partial<Record<V1DocumentKind, V1DocumentKind>> = {
+  credit_note: 'invoice',
+  debit_note: 'invoice',
+  support_adjustment_note: 'support_document',
+};
 /** Simulated amounts never go beyond this (the DTOs cap far below). */
 const MAX_AMOUNT = 1e15;
 /** Longest text a seed carries (same cut on creation and on decoding). */
@@ -48,6 +64,8 @@ const NUMBER_PREFIX: Record<V1DocumentKind, string> = {
   invoice: TEST_NUMBER_PREFIX,
   credit_note: `${TEST_NUMBER_PREFIX}NC-`,
   debit_note: `${TEST_NUMBER_PREFIX}ND-`,
+  support_document: `${TEST_NUMBER_PREFIX}DS-`,
+  support_adjustment_note: `${TEST_NUMBER_PREFIX}NAS-`,
 };
 
 /**
@@ -65,7 +83,10 @@ interface DocSeed {
   dd: string | null;
   /** currency */
   c: string;
-  /** customer name, tax id, email (null on notes: they come from `i`) */
+  /**
+   * counterpart name, tax id, email (the buyer; the seller on support
+   * documents). Null on notes: they come from `i`.
+   */
   n: string | null;
   t: string | null;
   e: string | null;
@@ -176,11 +197,11 @@ function testSeedOf(raw: unknown): TestSeed | null {
   const o = raw as Record<string, unknown>;
   if (o.v !== 1 || !Number.isSafeInteger(o.s) || (o.s as number) <= 0) return null;
   const s = o.s as number;
-  if (doc.k === 'invoice') {
+  if (ROOT_KINDS.includes(doc.k)) {
     return o.i === null && doc.cc === null ? { v: 1, s, ...doc, i: null } : null;
   }
   const i = docSeedOf(o.i);
-  if (!i || i.k !== 'invoice' || doc.n !== null || doc.t !== null || doc.e !== null) {
+  if (!i || i.k !== PARENT_KIND[doc.k] || doc.n !== null || doc.t !== null || doc.e !== null) {
     return null;
   }
   return { v: 1, s, ...doc, i };
@@ -414,15 +435,47 @@ export class ApiV1TestModeService {
   }
 
   /**
+   * Simulated support document of an already validated body. The seller is
+   * the inline `supplier`; with `supplier_id` (a stored supplier, which a
+   * test key never reads) its name and tax id are null.
+   */
+  supportDocument(
+    principal: Pick<ApiKeyPrincipal, 'store_id'>,
+    key: string,
+    body: Record<string, unknown>,
+    dto: CreateInvoiceDto,
+    supplier?: { name?: string; tax_id?: string; email?: string },
+  ): V1TestDocument & { emission: V1Emission } {
+    const seed = canonicalSeed(
+      principal.store_id,
+      {
+        k: 'support_document',
+        h: this.hashOf(principal.store_id, 'support_document', key, body),
+        d: dateOnly(dto.issue_date) ?? '1970-01-01',
+        dd: dateOnly(dto.due_date),
+        c: cut(dto.currency, TEXT_MAX.c) ?? 'COP',
+        n: cut(supplier?.name, TEXT_MAX.n),
+        t: cut(supplier?.tax_id, TEXT_MAX.t),
+        e: cut(supplier?.email, TEXT_MAX.e),
+        ...totalsOf(dto.items),
+        cc: null,
+      },
+      null,
+    );
+    return { ...this.toDocument(seed, this.encodeId(seed)), emission: this.emission() };
+  }
+
+  /**
    * Simulated note. `related` is the raw `related_invoice_id` of the body: it
-   * must be a simulated invoice of the same store (a test key never sees
+   * must be a simulated invoice (a simulated support document for a
+   * support adjustment note) of the same store (a test key never sees
    * live documents, like on reads), otherwise 404. The note carries the
    * customer of that invoice; its amounts are those of its own items (the
    * invoice's tax ratio applied to their subtotal), or the whole invoice
    * when the body has no items (full note).
    */
   note(
-    kind: 'credit_note' | 'debit_note',
+    kind: 'credit_note' | 'debit_note' | 'support_adjustment_note',
     principal: Pick<ApiKeyPrincipal, 'store_id'>,
     key: string,
     body: Record<string, unknown>,
@@ -434,7 +487,7 @@ export class ApiV1TestModeService {
     },
     related: unknown,
   ): V1TestDocument & { emission: V1Emission } {
-    const invoice = this.seedOf(principal, related, ['invoice']);
+    const invoice = this.seedOf(principal, related, [PARENT_KIND[kind]!]);
     let amounts = { st: invoice.st, tx: invoice.tx, tt: invoice.tt };
     if (dto.items?.length) {
       const { st } = totalsOf(dto.items);
@@ -499,7 +552,9 @@ export class ApiV1TestModeService {
     const number = this.numberOf(seed);
     const cufe = this.cufeOf(seed);
     const at = `${seed.d}T12:00:00.000Z`;
-    const buyer = seed.i ?? seed;
+    const holder = seed.i ?? seed;
+    const party: V1Party = { name: holder.n, tax_id: holder.t, email: holder.e };
+    const support = isSupportKind(seed.k);
     return {
       id,
       kind: seed.k,
@@ -516,7 +571,8 @@ export class ApiV1TestModeService {
       subtotal: seed.st,
       tax_total: seed.tx,
       total: seed.tt,
-      customer: { name: buyer.n, tax_id: buyer.t, email: buyer.e },
+      customer: support ? { name: null, tax_id: null, email: null } : party,
+      ...(support ? { supplier: party } : {}),
       // Rebuilt from the carried invoice: the same id the client sent.
       related_invoice_id: seed.i ? this.encodeId(canonicalSeed(seed.s, seed.i, null)) : null,
       note_concept_code: seed.cc,
@@ -572,13 +628,22 @@ export class ApiV1TestModeService {
   ): string {
     const doc = this.find(principal, id, kinds);
     const root =
-      doc.kind === 'credit_note' ? 'CreditNote' : doc.kind === 'debit_note' ? 'DebitNote' : 'Invoice';
-    const typeTag =
-      doc.kind === 'credit_note'
-        ? '<cbc:CreditNoteTypeCode>91</cbc:CreditNoteTypeCode>'
+      doc.kind === 'credit_note' || doc.kind === 'support_adjustment_note'
+        ? 'CreditNote'
         : doc.kind === 'debit_note'
-          ? ''
-          : '<cbc:InvoiceTypeCode>01</cbc:InvoiceTypeCode>';
+          ? 'DebitNote'
+          : 'Invoice';
+    const typeTag = {
+      invoice: '<cbc:InvoiceTypeCode>01</cbc:InvoiceTypeCode>',
+      credit_note: '<cbc:CreditNoteTypeCode>91</cbc:CreditNoteTypeCode>',
+      debit_note: '',
+      support_document: '<cbc:InvoiceTypeCode>05</cbc:InvoiceTypeCode>',
+      support_adjustment_note: '<cbc:CreditNoteTypeCode>95</cbc:CreditNoteTypeCode>',
+    }[doc.kind];
+    const support = isSupportKind(doc.kind);
+    // On a support document the counterpart is the seller.
+    const partyTag = support ? 'AccountingSupplierParty' : 'AccountingCustomerParty';
+    const party = (support ? doc.supplier : doc.customer) ?? doc.customer;
     const money = (tag: string, v: number | null) =>
       `<cbc:${tag} currencyID="${xmlEscape(doc.currency)}">${(v ?? 0).toFixed(2)}</cbc:${tag}>`;
     return [
@@ -588,15 +653,15 @@ export class ApiV1TestModeService {
       '  <cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID>',
       '  <cbc:ProfileExecutionID>2</cbc:ProfileExecutionID>',
       `  <cbc:ID>${xmlEscape(doc.number)}</cbc:ID>`,
-      `  <cbc:UUID schemeName="CUFE-SHA384">${xmlEscape(doc.cufe)}</cbc:UUID>`,
+      `  <cbc:UUID schemeName="${support ? 'CUDS' : 'CUFE'}-SHA384">${xmlEscape(doc.cufe)}</cbc:UUID>`,
       `  <cbc:IssueDate>${xmlEscape(doc.issue_date?.slice(0, 10))}</cbc:IssueDate>`,
       typeTag ? `  ${typeTag}` : null,
       `  <cbc:Note>${xmlEscape(`${TEST_WATERMARK}. ${TEST_NOTICE}`)}</cbc:Note>`,
       `  <cbc:DocumentCurrencyCode>${xmlEscape(doc.currency)}</cbc:DocumentCurrencyCode>`,
-      '  <cac:AccountingCustomerParty><cac:Party>',
-      `    <cac:PartyName><cbc:Name>${xmlEscape(doc.customer.name)}</cbc:Name></cac:PartyName>`,
-      `    <cac:PartyTaxScheme><cbc:CompanyID>${xmlEscape(doc.customer.tax_id)}</cbc:CompanyID></cac:PartyTaxScheme>`,
-      '  </cac:Party></cac:AccountingCustomerParty>',
+      `  <cac:${partyTag}><cac:Party>`,
+      `    <cac:PartyName><cbc:Name>${xmlEscape(party.name)}</cbc:Name></cac:PartyName>`,
+      `    <cac:PartyTaxScheme><cbc:CompanyID>${xmlEscape(party.tax_id)}</cbc:CompanyID></cac:PartyTaxScheme>`,
+      `  </cac:Party></cac:${partyTag}>`,
       '  <cac:LegalMonetaryTotal>',
       `    ${money('LineExtensionAmount', doc.subtotal)}`,
       `    ${money('TaxExclusiveAmount', doc.subtotal)}`,
@@ -617,19 +682,22 @@ export class ApiV1TestModeService {
     kinds: readonly V1DocumentKind[],
   ): { url: string; test: true } {
     const doc = this.find(principal, id, kinds);
-    const title =
-      doc.kind === 'credit_note'
-        ? 'Nota crédito electrónica'
-        : doc.kind === 'debit_note'
-          ? 'Nota débito electrónica'
-          : 'Factura electrónica de venta';
+    const title = {
+      invoice: 'Factura electrónica de venta',
+      credit_note: 'Nota crédito electrónica',
+      debit_note: 'Nota débito electrónica',
+      support_document: 'Documento soporte electrónico',
+      support_adjustment_note: 'Nota de ajuste al documento soporte',
+    }[doc.kind];
+    const support = isSupportKind(doc.kind);
+    const party = (support ? doc.supplier : doc.customer) ?? doc.customer;
     const pdf = buildPdf([
       `${title} · ${TEST_WATERMARK}`,
       `Número: ${doc.number}`,
       `Fecha de emisión: ${doc.issue_date?.slice(0, 10) ?? ''}`,
-      `Cliente: ${doc.customer.name ?? ''}  ${doc.customer.tax_id ?? ''}`,
+      `${support ? 'Proveedor' : 'Cliente'}: ${party.name ?? ''}  ${party.tax_id ?? ''}`,
       `Subtotal: ${doc.subtotal ?? 0}  Impuestos: ${doc.tax_total ?? 0}  Total: ${doc.total ?? 0} ${doc.currency ?? ''}`,
-      `CUFE: ${doc.cufe?.slice(0, 48) ?? ''}`,
+      `${support ? 'CUDS' : 'CUFE'}: ${doc.cufe?.slice(0, 48) ?? ''}`,
       `      ${doc.cufe?.slice(48) ?? ''}`,
       'Documento simulado con una llave de prueba (vdx_test_).',
       'No consumió numeración ni se envió a la DIAN.',

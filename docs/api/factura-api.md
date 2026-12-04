@@ -1,10 +1,10 @@
 # Vendix Factura API — guía del aliado
 
-API REST para que el software de un aliado emita, ante la DIAN, la factura electrónica, las notas crédito y débito y la nómina electrónica de cada uno de sus comercios.
+API REST para que el software de un aliado emita, ante la DIAN, la factura electrónica, las notas crédito y débito, el documento soporte y su nota de ajuste, y la nómina electrónica de cada uno de sus comercios.
 
 - **Referencia interactiva (OpenAPI):** `https://<host-de-vendix>/api-docs/factura-api`. Se genera del código, así que es la fuente de verdad de campos y ejemplos.
 - **URL base:** `https://<host-de-vendix>/api/v1`.
-- **Alcance de v1:** factura de venta, nota crédito, nota débito y nómina electrónica individual (ya liquidada por el aliado). El documento soporte y las notas de ajuste de nómina aún no están en esta API.
+- **Alcance de v1:** factura de venta, nota crédito, nota débito, documento soporte, nota de ajuste al documento soporte y nómina electrónica individual (ya liquidada por el aliado). Las notas de ajuste de nómina aún no están en esta API.
 
 ## 1. Flujo del aliado en el panel
 
@@ -65,8 +65,10 @@ También se acepta el header `X-Api-Key: <llave>`. La llave identifica al comerc
 | `POST payroll-documents` | write | Emite la nómina electrónica de un empleado, ya liquidada (ver «Nómina electrónica»). Exige `Idempotency-Key`. |
 | `GET payroll-documents` | read | Lista paginada (`page`, `limit` ≤ 100, `status`, `period_from`, `period_to`, `employee_document`). |
 | `GET payroll-documents/:id`, `/xml` | read | Detalle y XML firmado de la nómina. |
+| `POST support-documents`, `GET support-documents`, `GET support-documents/:id`, `/pdf`, `/xml` | write / read | Documento soporte: compra a un proveedor no obligado a facturar (ver §4). |
+| `POST support-adjustment-notes`, `GET support-adjustment-notes`, `GET support-adjustment-notes/:id`, `/pdf`, `/xml` | write / read | Nota de ajuste sobre un documento soporte aceptado (`related_invoice_id`). |
 
-Para conocer el estado DIAN de una nota, consulta `GET credit-notes/:id` o `GET debit-notes/:id`: no tienen un `dian-status` propio. No hay webhooks: el estado se consulta.
+Para conocer el estado DIAN de una nota o de un documento soporte, consulta su `GET …/:id`: no tienen un `dian-status` propio. No hay webhooks: el estado se consulta.
 
 ### Idempotencia
 
@@ -212,12 +214,80 @@ Respuesta (201):
 - `rejected`: los datos no son válidos para la DIAN; la misma llave devuelve el mismo rechazo sin reenviarlo. Para corregirlo, envía un documento nuevo con otra llave.
 - `pending` por una caída del servidor (creado sin número, o numerado sin enviar): pasados 5 minutos, la misma llave lo numera si hace falta y lo envía, sobre el mismo documento. Antes de eso responde 409 `API_V1_IDEMPOTENCY_IN_PROGRESS` o el documento en `pending` mientras el primer intento sigue en curso.
 
+### Documento soporte
+
+Se emite cuando el comercio compra a un proveedor que no está obligado a facturar. El adquiriente es el comercio de la llave; el vendedor es el proveedor. Por eso el cuerpo es el de la factura, con estas diferencias:
+
+- El proveedor va en `supplier` (en línea) o en `supplier_id` (un proveedor que el comercio ya tiene). Hay que enviar exactamente uno; sin proveedor, o con los dos, la API responde 422.
+- `supplier` lleva `name`, `document_type` (código DIAN: `31` NIT, `13` cédula, `22` cédula de extranjería…), `tax_id` (sin puntos, guiones ni DV) y, opcionales, `verification_digit`, `email`, `phone` y `address` (`address_line1`, `city`, `state_province`, `country_code`, `municipality_code`). Si el tipo es NIT y viene el DV, se valida con el módulo 11 de la DIAN.
+- Si el comercio ya tiene un proveedor con ese `tax_id`, se usa ese. Si no, se crea con los datos enviados.
+- No se aceptan `customer_id`, `inline_customer` ni los campos `customer_*`: responden 422.
+- La respuesta trae el vendedor en `supplier` y `customer` vacío. El `cufe` es el CUDS.
+- La llave de producción exige una configuración DIAN de producción para documento soporte (habilitación propia, distinta de la de factura).
+
+```http
+POST /api/v1/support-documents
+Authorization: Bearer vdx_live_ab12cd_<secreto>
+Idempotency-Key: 0b9f8d3e-5a41-4c7e-8e0f-7d2c1a9b6e54
+Content-Type: application/json
+```
+
+```json
+{
+  "issue_date": "2026-12-03",
+  "payment_form": "1",
+  "currency": "COP",
+  "supplier": {
+    "name": "Proveedor de Ejemplo",
+    "document_type": "13",
+    "tax_id": "1000000000",
+    "email": "proveedor@ejemplo.co",
+    "address": { "address_line1": "Calle 1 # 2-3", "city": "Bogotá", "state_province": "Bogotá D.C.", "country_code": "CO", "municipality_code": "11001" }
+  },
+  "items": [{ "description": "Servicio de transporte", "quantity": 1, "unit_price": 80000 }]
+}
+```
+
+Respuesta `201` (resumida):
+
+```json
+{
+  "success": true,
+  "message": "Documento soporte creado y enviado a la DIAN.",
+  "data": {
+    "id": 201,
+    "kind": "support_document",
+    "number": "DS1",
+    "status": "accepted",
+    "cufe": "<cuds>",
+    "customer": { "name": null, "tax_id": null, "email": null },
+    "supplier": { "name": "Proveedor de Ejemplo", "tax_id": "1000000000", "email": null },
+    "total": 80000,
+    "emission": { "attempted": true, "success": true, "phase": null, "error_code": null, "message": null }
+  }
+}
+```
+
+### Nota de ajuste al documento soporte
+
+Se emite sobre un documento soporte del mismo comercio que la DIAN ya aceptó. Toma el proveedor del documento original, así que no lleva `supplier`, `supplier_id` ni `customer_*`.
+
+```json
+{
+  "related_invoice_id": 201,
+  "issue_date": "2026-12-04",
+  "items": [{ "description": "Ajuste por menor valor del servicio", "quantity": 1, "unit_price": 10000 }]
+}
+```
+
+Un documento de otro comercio, o una factura en lugar de un documento soporte, responde 404.
+
 ## 5. Llave de prueba (simulación)
 
 Con una llave `vdx_test_…`, la API responde con la misma forma que en producción y valida igual (400/422). El documento es ficticio y viene marcado:
 
 - `test: true` y `environment: "test"`.
-- id `test_…`, número `PRUEBA-…` (`PRUEBA-NC-…` y `PRUEBA-ND-…` para las notas) y CUFE `TEST…`.
+- id `test_…`, número `PRUEBA-…` (`PRUEBA-NC-…` y `PRUEBA-ND-…` para las notas, `PRUEBA-DS-…` para el documento soporte y `PRUEBA-NAS-…` para su nota de ajuste) y CUFE `TEST…`.
 - PDF con la marca de agua «PRUEBA · SIN VALIDEZ FISCAL» y XML con un comentario de simulación.
 
 Además:
@@ -225,11 +295,12 @@ Además:
 - No consume numeración ni resoluciones, no se guarda y no se envía a la DIAN.
 - El envío por correo responde `simulated: true` sin enviar nada.
 - `GET` sobre un id `test_…` (y `/pdf`, `/xml`, `/dian-status`) regenera el mismo documento.
-- Las notas de prueba se emiten sobre una factura simulada (`related_invoice_id: "test_…"`).
+- Las notas de prueba se emiten sobre una factura simulada (`related_invoice_id: "test_…"`), y la nota de ajuste sobre un documento soporte simulado.
+- El documento soporte de prueba no crea el proveedor ni registra nada en contabilidad. Con `supplier_id`, la simulación no lee el proveedor guardado: `supplier` viene vacío.
 - Las listas con llave de prueba vienen vacías. Una llave de prueba no ve documentos de producción (404), y una de producción nunca recibe una simulación.
 - Nómina electrónica: la respuesta trae número `PRUEBA-NE-…` y CUNE `TEST…`, y valida igual (422 y 400 si no cuadra). La simulación de nómina no se guarda: el `POST` devuelve el documento completo y `GET` sobre su id responde 404.
 
-**Importante:** la simulación no consulta la DIAN ni numera, pero en `POST` sí valida la suscripción del comercio (ver §6). Fuera de eso no consulta sus datos: lo que depende de ellos solo se valida con la llave de producción: el cliente por `customer_id`, `resolution_id`, `profile_id`, la configuración DIAN de producción y el plan con emisión. Por eso, un cuerpo aceptado en prueba aún puede fallar en producción.
+**Importante:** la simulación no consulta la DIAN ni numera, pero en `POST` sí valida la suscripción del comercio (ver §6). Fuera de eso no consulta sus datos: lo que depende de ellos solo se valida con la llave de producción: el cliente por `customer_id`, el proveedor por `supplier_id`, `resolution_id`, `profile_id`, la configuración DIAN de producción y el plan con emisión. Por eso, un cuerpo aceptado en prueba aún puede fallar en producción.
 
 ## 6. Errores
 
@@ -251,10 +322,10 @@ Cuerpo de error:
 | 403 | `SUBSCRIPTION_*` | Solo en `POST`, con cualquier llave: suscripción cancelada, vencida o sin plan (`SUBSCRIPTION_003`, `_004`). |
 | 403 | `PLAN_MODULE_NOT_INCLUDED` | Al emitir con llave de producción, el plan del comercio no incluye la emisión o venció. |
 | 404 | `SUBSCRIPTION_001` | Solo en `POST`, con cualquier llave: el comercio no tiene suscripción. |
-| 404 | `API_V1_DOCUMENT_NOT_FOUND` | El documento no existe, es de otro comercio o es de otro ambiente. |
+| 404 | `API_V1_DOCUMENT_NOT_FOUND` | El documento no existe, es de otro comercio o es de otro ambiente. También el documento original de una nota que no es del tipo esperado (factura para notas crédito y débito, documento soporte para la nota de ajuste). |
 | 409 | `API_V1_IDEMPOTENCY_CONFLICT` | Se reusó una `Idempotency-Key` con otro cuerpo. |
 | 409 | `API_V1_IDEMPOTENCY_IN_PROGRESS` | Ya hay una solicitud en curso con esa llave. |
-| 409 | `API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG` | Llave de producción en un comercio sin configuración DIAN de producción. |
+| 409 | `API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG` | Llave de producción en un comercio sin configuración DIAN de producción (de factura, o de documento soporte al emitir documento soporte o nota de ajuste). |
 | 409 | `API_V1_LIVE_KEY_TEST_CONFIG_IN_USE` | La configuración DIAN predeterminada del comercio es la de habilitación. |
 | 409 | `API_V1_XML_NOT_AVAILABLE` | El documento aún no tiene XML. |
 | 422 | `API_V1_VALIDATION` | Cuerpo inválido; `details.fields` trae los errores por campo. |

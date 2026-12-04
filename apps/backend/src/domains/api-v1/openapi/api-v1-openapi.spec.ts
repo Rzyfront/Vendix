@@ -11,8 +11,13 @@ import {
   ApiV1DebitNotesController,
 } from '../api-v1-notes.controller';
 import { ApiV1PayrollController } from '../api-v1-payroll.controller';
+import {
+  ApiV1SupportAdjustmentNotesController,
+  ApiV1SupportDocumentsController,
+} from '../api-v1-support-documents.controller';
 import { ApiV1WorkflowsController } from '../api-v1-workflows.controller';
 import { V1CreatePayrollDocumentDto } from '../dto/api-v1-payroll.dto';
+import { V1SupportDocumentDto } from '../dto/api-v1-support.dto';
 import { validateV1Body } from '../fiscal/api-v1-validation';
 import { ApiV1TestModeService } from '../fiscal/api-v1-test-mode.service';
 import { filterFiscalDocument } from './api-v1-openapi.filter';
@@ -34,6 +39,8 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
         '/v1/invoices/{id}/xml': {},
         '/v1/credit-notes': {},
         '/v1/debit-notes/{id}': {},
+        '/v1/support-documents': {},
+        '/v1/support-adjustment-notes/{id}/xml': {},
         '/v1/workflows/instances': {},
         '/store/invoicing': {},
         '/v1/invoicesX': {},
@@ -46,6 +53,8 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
       '/v1/debit-notes/{id}',
       '/v1/invoices',
       '/v1/invoices/{id}/xml',
+      '/v1/support-adjustment-notes/{id}/xml',
+      '/v1/support-documents',
     ]);
     expect(out.tags!.map((t) => t.name)).toEqual(['Facturas', 'Notas débito']);
   });
@@ -86,6 +95,8 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
     expect(tags(ApiV1InvoicesController)).toEqual(['Facturas']);
     expect(tags(ApiV1CreditNotesController)).toEqual(['Notas crédito']);
     expect(tags(ApiV1DebitNotesController)).toEqual(['Notas débito']);
+    expect(tags(ApiV1SupportDocumentsController)).toEqual(['Documentos soporte']);
+    expect(tags(ApiV1SupportAdjustmentNotesController)).toEqual(['Notas de ajuste']);
     expect(tags(ApiV1WorkflowsController)).toBeUndefined();
   });
 
@@ -148,5 +159,41 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
     ).resolves.toBeDefined();
     expect(examples.CREDIT_NOTE_TEST_REQUEST_EXAMPLE.related_invoice_id).toMatch(/^test_/);
     expect(examples.DEBIT_NOTE_TEST_REQUEST_EXAMPLE.related_invoice_id).toMatch(/^test_/);
+  });
+
+  it('documents the support document and its adjustment note with valid bodies and the simulator keys', async () => {
+    const bodyOf = (ctrl: any) =>
+      Reflect.getMetadata(DECORATORS.API_PARAMETERS, ctrl.prototype.create).find(
+        (p: any) => p.in === 'body',
+      ).examples;
+    expect(Object.values(bodyOf(ApiV1SupportDocumentsController))[0]).toMatchObject({
+      value: examples.SUPPORT_DOCUMENT_REQUEST_EXAMPLE,
+    });
+    expect(Object.values(bodyOf(ApiV1SupportAdjustmentNotesController))[0]).toMatchObject({
+      value: examples.SUPPORT_ADJUSTMENT_NOTE_REQUEST_EXAMPLE,
+    });
+    for (const body of [examples.SUPPORT_DOCUMENT_REQUEST_EXAMPLE, examples.SUPPORT_DOCUMENT_BY_ID_REQUEST_EXAMPLE]) {
+      await expect(
+        validateV1Body(V1SupportDocumentDto, { ...body, invoice_type: 'support_document' }),
+      ).resolves.toBeDefined();
+    }
+    await expect(
+      validateV1Body(CreateInvoiceDto, { ...examples.SUPPORT_ADJUSTMENT_NOTE_REQUEST_EXAMPLE, invoice_type: 'support_adjustment_note' }),
+    ).resolves.toBeDefined();
+
+    const config = { get: (k: string) => (k === 'JWT_SECRET' ? 'openapi-spec-secret' : undefined) } as unknown as ConfigService;
+    const { supplier, ...core } = await validateV1Body(V1SupportDocumentDto, {
+      ...examples.SUPPORT_DOCUMENT_REQUEST_EXAMPLE,
+      invoice_type: 'support_document',
+    });
+    const sim = new ApiV1TestModeService(config).supportDocument({ store_id: 1 }, 'k', examples.SUPPORT_DOCUMENT_REQUEST_EXAMPLE, core as CreateInvoiceDto, supplier);
+    const keys = (o: object) => Object.keys(o).sort();
+    expect(keys(examples.SUPPORT_DOCUMENT_TEST_RESPONSE_EXAMPLE.data)).toEqual(keys(sim));
+    expect(keys(examples.SUPPORT_DOCUMENT_RESPONSE_EXAMPLE.data)).toEqual(keys(sim));
+    expect(keys(examples.SUPPORT_ADJUSTMENT_NOTE_TEST_RESPONSE_EXAMPLE.data)).toEqual(keys(sim));
+    expect(sim.number).toMatch(/^PRUEBA-DS-/);
+    expect(examples.SUPPORT_DOCUMENT_TEST_RESPONSE_EXAMPLE.data.number).toMatch(/^PRUEBA-DS-/);
+    expect(examples.SUPPORT_ADJUSTMENT_NOTE_TEST_RESPONSE_EXAMPLE.data.number).toMatch(/^PRUEBA-NAS-/);
+    expect(examples.SUPPORT_ADJUSTMENT_NOTE_TEST_REQUEST_EXAMPLE.related_invoice_id).toMatch(/^test_/);
   });
 });

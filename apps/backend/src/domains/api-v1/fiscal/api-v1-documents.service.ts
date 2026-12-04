@@ -9,8 +9,25 @@ export const V1_DOCUMENT_TYPES = {
   invoice: 'sales_invoice',
   credit_note: 'credit_note',
   debit_note: 'debit_note',
+  support_document: 'support_document',
+  support_adjustment_note: 'support_adjustment_note',
 } as const;
 export type V1DocumentKind = keyof typeof V1_DOCUMENT_TYPES;
+
+/** Kinds whose counterpart is the seller (`supplier`), not the buyer. */
+export const V1_SUPPORT_KINDS: readonly V1DocumentKind[] = [
+  'support_document',
+  'support_adjustment_note',
+];
+export const isSupportKind = (kind: V1DocumentKind) =>
+  V1_SUPPORT_KINDS.includes(kind);
+
+/** A party of a `/v1` document (buyer or seller). */
+export interface V1Party {
+  name: string | null;
+  tax_id: string | null;
+  email: string | null;
+}
 
 const KIND_BY_TYPE: Record<string, V1DocumentKind> = Object.fromEntries(
   Object.entries(V1_DOCUMENT_TYPES).map(([k, t]) => [t, k as V1DocumentKind]),
@@ -49,7 +66,13 @@ export interface V1Document {
   subtotal: number | null;
   tax_total: number | null;
   total: number | null;
-  customer: { name: string | null; tax_id: string | null; email: string | null };
+  /** Buyer. On support documents the buyer is the store itself: all null. */
+  customer: V1Party;
+  /**
+   * Seller, only on support documents and their adjustment notes (the
+   * supplier not obliged to invoice). Absent on every other kind.
+   */
+  supplier?: V1Party;
   related_invoice_id: number | string | null;
   note_concept_code: string | null;
   sent_at: string | null;
@@ -58,9 +81,18 @@ export interface V1Document {
 }
 
 export function toV1Document(row: Record<string, any>): V1Document {
+  const kind = KIND_BY_TYPE[row.invoice_type] ?? 'invoice';
+  // The core keeps the counterpart snapshot in `customer_*`; on a support
+  // document that counterpart is the seller.
+  const party: V1Party = {
+    name: row.customer_name ?? null,
+    tax_id: row.customer_tax_id ?? null,
+    email: row.customer_email ?? null,
+  };
+  const support = isSupportKind(kind);
   return {
     id: row.id,
-    kind: KIND_BY_TYPE[row.invoice_type] ?? 'invoice',
+    kind,
     environment: 'live',
     test: false,
     number: row.invoice_number ?? null,
@@ -74,11 +106,8 @@ export function toV1Document(row: Record<string, any>): V1Document {
     subtotal: num(row.subtotal_amount),
     tax_total: num(row.tax_amount),
     total: num(row.total_amount),
-    customer: {
-      name: row.customer_name ?? null,
-      tax_id: row.customer_tax_id ?? null,
-      email: row.customer_email ?? null,
-    },
+    customer: support ? { name: null, tax_id: null, email: null } : party,
+    ...(support ? { supplier: party } : {}),
     related_invoice_id: row.related_invoice_id ?? null,
     note_concept_code: row.note_concept_code ?? null,
     sent_at: iso(row.sent_at),

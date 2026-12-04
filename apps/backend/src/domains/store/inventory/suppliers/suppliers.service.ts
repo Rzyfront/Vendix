@@ -121,6 +121,22 @@ export class SuppliersService {
     return supplier;
   }
 
+  /**
+   * Id of the supplier with exactly this `tax_id` in the operating scope (any
+   * state: a support document may be issued to an inactive supplier), oldest
+   * first; null when there is none. Used by `/v1` support documents to reuse
+   * the supplier instead of creating a duplicate.
+   */
+  async findIdByTaxId(tax_id: string): Promise<number | null> {
+    const scopeWhere = await this.getSupplierScopeWhere();
+    const row = await this.prisma.suppliers.findFirst({
+      where: { ...scopeWhere, tax_id },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    return row?.id ?? null;
+  }
+
   async findAll(query: SupplierQueryDto) {
     const scopeWhere = await this.getSupplierScopeWhere();
     const where: any = {

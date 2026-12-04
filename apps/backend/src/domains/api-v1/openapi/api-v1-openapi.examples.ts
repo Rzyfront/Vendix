@@ -228,6 +228,133 @@ export const PDF_TEST_EXAMPLE = {
   data: { url: 'data:application/pdf;base64,<pdf-con-marca-de-agua-PRUEBA>', test: true },
 };
 
+/**
+ * Support document (purchase to a seller not obliged to invoice): the buyer
+ * is the key's store, so `customer` is null and the seller is `supplier`.
+ */
+export const SUPPORT_DOCUMENT_REQUEST_EXAMPLE = {
+  issue_date: '2026-12-03',
+  payment_form: '1',
+  currency: 'COP',
+  supplier: {
+    name: 'Proveedor de Ejemplo',
+    document_type: '13',
+    tax_id: '1000000000',
+    email: 'proveedor@ejemplo.co',
+    address: {
+      address_line1: 'Calle 1 # 2-3',
+      city: 'Bogotá',
+      state_province: 'Bogotá D.C.',
+      country_code: 'CO',
+      municipality_code: '11001',
+    },
+  },
+  items: [
+    {
+      description: 'Servicio de transporte',
+      quantity: 1,
+      unit_price: 80000,
+    },
+  ],
+  notes: 'Compra 5678 del software del aliado',
+};
+
+export const SUPPORT_DOCUMENT_BY_ID_REQUEST_EXAMPLE = {
+  issue_date: '2026-12-03',
+  supplier_id: 42,
+  items: [{ description: 'Servicio de transporte', quantity: 1, unit_price: 80000 }],
+};
+
+export const SUPPORT_ADJUSTMENT_NOTE_REQUEST_EXAMPLE = {
+  related_invoice_id: 201,
+  issue_date: '2026-12-04',
+  items: [{ description: 'Ajuste por menor valor del servicio', quantity: 1, unit_price: 10000 }],
+  notes: 'Ajuste de la compra 5678',
+};
+
+const SUPPLIER_EXAMPLE = {
+  name: 'Proveedor de Ejemplo',
+  tax_id: '1000000000',
+  email: null,
+};
+const NO_CUSTOMER = { name: null, tax_id: null, email: null };
+
+export const SUPPORT_DOCUMENT_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Documento soporte creado y enviado a la DIAN.',
+  data: {
+    ...DOCUMENT_BASE,
+    id: 201,
+    kind: 'support_document',
+    number: 'DS1',
+    cufe: '<cuds-de-96-caracteres-hex>',
+    subtotal: 80000,
+    tax_total: 0,
+    total: 80000,
+    customer: NO_CUSTOMER,
+    supplier: SUPPLIER_EXAMPLE,
+    related_invoice_id: null,
+    emission: EMISSION_OK,
+  },
+};
+
+export const SUPPORT_ADJUSTMENT_NOTE_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Nota de ajuste creada y enviada a la DIAN.',
+  data: {
+    ...SUPPORT_DOCUMENT_RESPONSE_EXAMPLE.data,
+    id: 202,
+    kind: 'support_adjustment_note',
+    number: 'NAS1',
+    issue_date: '2026-12-04T00:00:00.000Z',
+    subtotal: 10000,
+    total: 10000,
+    related_invoice_id: 201,
+  },
+};
+
+export const TEST_SUPPORT_DOCUMENT_ID = 'test_<id-simulado-del-documento-soporte>';
+
+export const SUPPORT_DOCUMENT_TEST_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Documento soporte de prueba simulado: sin validez fiscal, no se envió a la DIAN.',
+  data: {
+    ...TEST_DOCUMENT_BASE,
+    id: TEST_SUPPORT_DOCUMENT_ID,
+    kind: 'support_document',
+    number: 'PRUEBA-DS-00013579',
+    qr_code: 'NumFac=PRUEBA-DS-00013579\nCUFE=TEST<92-caracteres-hex>\nPRUEBA · SIN VALIDEZ FISCAL',
+    subtotal: 80000,
+    tax_total: 0,
+    total: 80000,
+    customer: NO_CUSTOMER,
+    supplier: { ...SUPPLIER_EXAMPLE, email: 'proveedor@ejemplo.co' },
+    related_invoice_id: null,
+    emission: TEST_EMISSION,
+  },
+};
+
+export const SUPPORT_ADJUSTMENT_NOTE_TEST_REQUEST_EXAMPLE = {
+  ...SUPPORT_ADJUSTMENT_NOTE_REQUEST_EXAMPLE,
+  related_invoice_id: TEST_SUPPORT_DOCUMENT_ID,
+};
+
+export const SUPPORT_ADJUSTMENT_NOTE_TEST_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Nota de ajuste de prueba simulada: sin validez fiscal, no se envió a la DIAN.',
+  data: {
+    ...SUPPORT_DOCUMENT_TEST_RESPONSE_EXAMPLE.data,
+    id: 'test_<id-simulado-de-la-nota-de-ajuste>',
+    kind: 'support_adjustment_note',
+    number: 'PRUEBA-NAS-00024680',
+    qr_code: 'NumFac=PRUEBA-NAS-00024680\nCUFE=TEST<92-caracteres-hex>\nPRUEBA · SIN VALIDEZ FISCAL',
+    issue_date: '2026-12-04T00:00:00.000Z',
+    subtotal: 10000,
+    total: 10000,
+    related_invoice_id: TEST_SUPPORT_DOCUMENT_ID,
+  },
+};
+
 /** `examples` map of a response with its live and test variants. */
 export const liveAndTest = (live: unknown, test: unknown) => ({
   produccion: { summary: 'Llave de producción (vdx_live_…)', value: live },
