@@ -52,7 +52,7 @@ interface DefaultTaxTemplate {
  *
  * HTTP-triggered, tenant-scoped seeder for the Colombian default tax
  * catalogue (IVA 19/5/0 for VAT-responsible, INC 8% for INC-responsible, ICA of the
- * entity's own municipality; never withholdings). Created so the
+ * entity's own municipality, plus the generic 2.5% withholding as before). Created so the
  * fiscal-activation wizard can offer a one-click "Use Colombian defaults"
  * option without forcing operators to type the rates by hand.
  *

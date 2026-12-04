@@ -105,22 +105,26 @@ export class CreateTaxCategoryDto {
   @Min(1)
   organization_id?: number;
 
+  // No initializers here: `UpdateTaxCategoryDto` is a `PartialType` of this
+  // class and `@nestjs/mapped-types` copies initializers, so every PATCH that
+  // omitted a field would reset it (compound, priority, «Incluido»). The create
+  // services apply the defaults explicitly (`?? false`, `|| 0`).
   @IsBoolean()
   @IsOptional()
-  is_inclusive?: boolean = false;
+  is_inclusive?: boolean;
 
   @IsBoolean()
   @IsOptional()
-  is_compound?: boolean = false;
+  is_compound?: boolean;
 
   @IsInt()
   @IsOptional()
   @Min(0)
-  sort_order?: number = 0;
+  sort_order?: number;
 
   @IsEnum(TaxStatus)
   @IsOptional()
-  status?: TaxStatus = TaxStatus.ACTIVE;
+  status?: TaxStatus;
 }
 
 // Update Tax Category DTO

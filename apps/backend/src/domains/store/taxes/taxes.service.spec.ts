@@ -105,4 +105,16 @@ describe('TaxesService (FQ5) — persistencia de «Incluido», porcentaje y KPIs
     });
     expect(prisma.tax_categories.findMany.mock.calls[0][0]).not.toHaveProperty('take');
   });
+
+  it('PATCH parcial no reinicia compuesto, prioridad ni «Incluido» (FQ5 · B1)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { plainToInstance } = require('class-transformer');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { UpdateTaxCategoryDto } = require('./dto');
+    const dto = plainToInstance(UpdateTaxCategoryDto, { name: 'Renombrado' });
+    expect(dto.is_compound).toBeUndefined();
+    expect(dto.sort_order).toBeUndefined();
+    expect(dto.is_inclusive).toBeUndefined();
+    expect(dto.status).toBeUndefined();
+  });
 });
