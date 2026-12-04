@@ -123,7 +123,8 @@ export const STORE_VISIBILITY_EXCLUSIONS: Record<string, Reason> = {
   'domains/received-documents/services/received-buyer-event-enablement.service.ts':
     'configuración del NIT completa en lectura',
   // Lecturas por un registro de la tienda ya aislado (orden, pago, compra,
-  // cuenta bancaria visible por QUI-1061, corrida ya validada con el helper).
+  // corrida ya validada con el helper). La conciliación bancaria ya no está
+  // aquí: filtra sus asientos con el helper (P1-2 de la revisión r1).
   'domains/store/payments/payments.service.ts':
     'lectura por un registro de la tienda ya aislado',
   'domains/store/orders/purchase-orders/purchase-orders.service.ts':
@@ -131,10 +132,6 @@ export const STORE_VISIBILITY_EXCLUSIONS: Record<string, Reason> = {
   'domains/store/orders/order-flow/services/refund-calculation.service.ts':
     'lectura por un registro de la tienda ya aislado',
   'domains/store/orders/services/order-shipping-tax-repair.service.ts':
-    'lectura por un registro de la tienda ya aislado',
-  'domains/store/accounting/bank-reconciliation/reconciliation.service.ts':
-    'lectura por un registro de la tienda ya aislado',
-  'domains/store/accounting/bank-reconciliation/reconciliation-matching.service.ts':
     'lectura por un registro de la tienda ya aislado',
   'domains/store/payroll/calculation/payroll-calculation.service.ts':
     'lectura por un registro de la tienda ya aislado',

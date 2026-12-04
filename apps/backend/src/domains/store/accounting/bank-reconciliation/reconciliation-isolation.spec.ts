@@ -221,4 +221,135 @@ describe('ReconciliationService & ReconciliationMatchingService isolation (QUI-1
       },
     });
   });
+
+  describe('F1 P1-2 · entries of the sister store never reach the reconciliation (fiscal_scope ORGANIZATION)', () => {
+    // Organización D con un solo NIT: Norte (10) y Sur (20) comparten la
+    // subcuenta de bancos 5. El scope global trae los asientos de la entidad;
+    // el mock aplica el `where` como lo haría la base.
+    const norteEntry = {
+      id: 1,
+      store_id: 10,
+      entry_date: new Date('2026-11-05'),
+      description: 'Consignación Norte',
+      accounting_entry_lines: [
+        { account_id: 5, debit_amount: 70, credit_amount: 0 },
+      ],
+    };
+    const surEntry = {
+      id: 2,
+      store_id: 20,
+      entry_date: new Date('2026-11-10'),
+      description: 'Consignación Sur',
+      accounting_entry_lines: [
+        { account_id: 5, debit_amount: 300, credit_amount: 0 },
+      ],
+    };
+    const applyStoreFilter = (where: any) =>
+      [norteEntry, surEntry].filter((row) => {
+        const parts: any[] = where?.AND ?? [];
+        const storePart = parts.find((part) => 'store_id' in part);
+        const idPart = where?.id ?? parts.find((part) => 'id' in part)?.id;
+        if (typeof idPart === 'number' && row.id !== idPart) return false;
+        return storePart ? row.store_id === storePart.store_id : true;
+      });
+    const reconciliation = {
+      id: 15,
+      bank_account_id: 100,
+      status: 'in_progress',
+      difference: 0,
+      period_start: new Date('2026-11-01'),
+      period_end: new Date('2026-11-30'),
+      bank_account: { id: 100, store_id: 10, chart_account_id: 5 },
+      matches: [],
+    };
+
+    beforeEach(() => {
+      fiscalScopeService.getFiscalScope.mockResolvedValue('ORGANIZATION');
+      setContext({
+        store_id: 10,
+        organization_id: 1,
+        user_id: 3,
+        roles: ['store_admin'],
+      });
+      bankAccountsService.findOne.mockResolvedValue({
+        id: 100,
+        store_id: 10,
+        can_edit: true,
+      });
+      prisma.bank_reconciliations.findFirst.mockResolvedValue(reconciliation);
+      prisma.bank_reconciliation_matches.findMany.mockResolvedValue([]);
+      prisma.accounting_entries.findMany.mockImplementation(
+        async ({ where }: any) => applyStoreFilter(where),
+      );
+      prisma.accounting_entries.count.mockImplementation(
+        async ({ where }: any) => applyStoreFilter(where).length,
+      );
+      prisma.accounting_entries.findFirst = jest.fn(
+        async ({ where }: any) => applyStoreFilter(where)[0] ?? null,
+      );
+      prisma.bank_reconciliation_matches.create.mockResolvedValue({ id: 9 });
+      jest
+        .spyOn(reconciliationService, 'recalculateBalance')
+        .mockResolvedValue(undefined as any);
+    });
+
+    it('autoMatch of Norte never suggests the Sur entry, even when amount and date fit', async () => {
+      prisma.bank_transactions.findMany.mockResolvedValue([
+        {
+          id: 50,
+          type: 'credit',
+          amount: 300,
+          transaction_date: new Date('2026-11-10'),
+          description: 'Consignación Sur',
+        },
+      ]);
+
+      const result = await matchingService.autoMatch(15);
+
+      expect(result.total_matched).toBe(0);
+      expect(prisma.bank_reconciliation_matches.create).not.toHaveBeenCalled();
+      const where = prisma.accounting_entries.findMany.mock.calls[0][0].where;
+      expect(where.AND[1]).toEqual({ store_id: 10 });
+    });
+
+    it('findOne of Norte counts only its own unmatched entries', async () => {
+      prisma.bank_transactions.count.mockResolvedValue(0);
+
+      const result: any = await reconciliationService.findOne(15);
+
+      expect(result.summary.unmatched_accounting).toBe(1);
+      expect(
+        prisma.accounting_entries.count.mock.calls[0][0].where.AND[1],
+      ).toEqual({ store_id: 10 });
+    });
+
+    it('manualMatch of Norte with the Sur entry id answers as not found', async () => {
+      prisma.bank_transactions.findFirst.mockResolvedValue({ id: 50 });
+
+      await expect(
+        matchingService.manualMatch(15, {
+          bank_transaction_id: 50,
+          accounting_entry_id: 2,
+        }),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.ACC_FIND_002.code });
+      expect(prisma.bank_reconciliation_matches.create).not.toHaveBeenCalled();
+
+      await matchingService.manualMatch(15, {
+        bank_transaction_id: 50,
+        accounting_entry_id: 1,
+      });
+      expect(prisma.bank_reconciliation_matches.create).toHaveBeenCalled();
+    });
+
+    it('fiscal_scope STORE: the entries where is the base one (no store fragment)', async () => {
+      fiscalScopeService.getFiscalScope.mockResolvedValue('STORE');
+      prisma.bank_transactions.findMany.mockResolvedValue([]);
+
+      await matchingService.autoMatch(15);
+
+      const where = prisma.accounting_entries.findMany.mock.calls[0][0].where;
+      expect(where.AND).toBeUndefined();
+      expect(where.status).toBe('posted');
+    });
+  });
 });
