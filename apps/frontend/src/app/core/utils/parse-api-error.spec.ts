@@ -1,6 +1,8 @@
 import { DEFAULT_ERROR_MESSAGE, ERROR_MESSAGES } from './error-messages';
 import { extractApiErrorMessage, NETWORK_ERROR_MESSAGE } from './api-error-handler';
 import {
+  isDomainErrorStatus,
+  isUnclassifiedDataError,
   parseApiError,
   parseApiErrorAsync,
   readApiMissing,
@@ -127,5 +129,43 @@ describe('extractApiErrorMessage (FQ2 · siempre por parseApiError)', () => {
     expect(
       extractApiErrorMessage(http(400, { message: 'El correo ya está registrado en otra cuenta.' })),
     ).toBe('El correo ya está registrado en otra cuenta.');
+  });
+});
+
+describe('isUnclassifiedDataError / isDomainErrorStatus (FQ2 · P1-1)', () => {
+  const http = (status: number, error_code?: string) => ({
+    status,
+    error: { statusCode: status, ...(error_code ? { error_code } : {}), message: 'x' },
+  });
+
+  it('reconoce los tres códigos de la red de seguridad de datos', () => {
+    expect(isUnclassifiedDataError(http(409, 'SYS_DUPLICATE_001'))).toBeTrue();
+    expect(isUnclassifiedDataError(http(409, 'SYS_IN_USE_001'))).toBeTrue();
+    expect(isUnclassifiedDataError(http(404, 'SYS_RECORD_MISSING_001'))).toBeTrue();
+  });
+
+  it('un 409/404 de negocio, sin código o con SYS_NOT_FOUND_001, no es red de seguridad', () => {
+    expect(isUnclassifiedDataError(http(409))).toBeFalse();
+    expect(isUnclassifiedDataError(http(409, 'SYS_CONFLICT_001'))).toBeFalse();
+    expect(isUnclassifiedDataError(http(404, 'SYS_NOT_FOUND_001'))).toBeFalse();
+    expect(isUnclassifiedDataError(null)).toBeFalse();
+  });
+
+  it('lee el código de errores ya normalizados por un servicio', () => {
+    expect(isUnclassifiedDataError({ status: 409, code: 'SYS_IN_USE_001' })).toBeTrue();
+    expect(isUnclassifiedDataError({ errorCode: 'SYS_DUPLICATE_001' })).toBeTrue();
+    expect(
+      isUnclassifiedDataError({ original: { status: 404, error: { error_code: 'SYS_RECORD_MISSING_001' } } }),
+    ).toBeTrue();
+  });
+
+  it('isDomainErrorStatus: el status cuenta solo si el error es de negocio', () => {
+    expect(isDomainErrorStatus(http(409), 409)).toBeTrue();
+    expect(isDomainErrorStatus(http(409, 'RECEIVED_DOC_VERSION_001'), 409)).toBeTrue();
+    expect(isDomainErrorStatus(http(409, 'SYS_DUPLICATE_001'), 409)).toBeFalse();
+    expect(isDomainErrorStatus(http(404, 'SYS_RECORD_MISSING_001'), 404)).toBeFalse();
+    expect(isDomainErrorStatus(http(404, 'SYS_NOT_FOUND_001'), 404)).toBeTrue();
+    expect(isDomainErrorStatus(http(500), 409)).toBeFalse();
+    expect(isDomainErrorStatus({ original: { status: 404 } }, 404)).toBeTrue();
   });
 });

@@ -1,11 +1,11 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, provideRouter } from '@angular/router';
-import { of, Subject } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { ContractDetailComponent } from './contract-detail.component';
-import { ContractsService } from '../../services/contracts.service';
+import { ContractApiError, ContractsService } from '../../services/contracts.service';
 
 describe('ContractDetailComponent — lectura del snapshot administrativo', () => {
   let service: jasmine.SpyObj<ContractsService>;
@@ -202,5 +202,38 @@ describe('ContractDetailComponent — lectura del snapshot administrativo', () =
     expect(fixture.componentInstance.contract().invoice.status).toBe('draft');
     expect(fixture.componentInstance.contract().invoice.total_amount).toBe(123.45);
     expect(navigate).toHaveBeenCalledWith(['/admin/invoicing/invoices'], { queryParams: { invoiceId: 99 } });
+  });
+  describe('error al generar la factura AIU (FQ2 · P1-1)', () => {
+    const generateWith = (error: ContractApiError) => {
+      service.getContractById.and.returnValue(of({
+        id: 8, store_id: 2, contract_number: 'CT-8', quotation_id: 4, status: 'active', created_at: null, updated_at: null,
+        invoice: null,
+        economic: {
+          schema_version: 1, contract_object: null, direct_cost: null, contract_value: null, aiu_value: null,
+          invoice_profile: { profile_id: 45, version: 2, name: 'AIU', config: {} }, quotation_profile: null,
+          invoice_lines: [], totals: null, aiu: null,
+        },
+      } as any));
+      fixture.componentInstance.reload();
+      fixture.detectChanges();
+      const toast = TestBed.inject(ToastService) as unknown as { error: jasmine.Spy };
+      toast.error.calls.reset();
+      service.generateContractInvoice.and.returnValue(throwError(() => error));
+      fixture.componentInstance.generateInvoice();
+      return toast.error;
+    };
+
+    it('409 sin código de la red de seguridad sigue diciendo que ya tiene factura AIU', () => {
+      const toastError = generateWith(new ContractApiError('Conflicto', null, 409));
+      expect(fixture.componentInstance.invoiceError()).toContain('ya tiene factura AIU');
+      expect(toastError).toHaveBeenCalledWith(jasmine.stringContaining('ya tiene factura AIU'));
+    });
+
+    it('409 SYS_DUPLICATE_001 muestra el mensaje real y no afirma que ya tiene factura', () => {
+      const real = 'Ya existe un registro con ese valor. Cambia el dato repetido e inténtalo de nuevo. (SYS_DUPLICATE_001)';
+      const toastError = generateWith(new ContractApiError(real, 'SYS_DUPLICATE_001', 409));
+      expect(fixture.componentInstance.invoiceError()).toBe(real);
+      expect(toastError).toHaveBeenCalledWith(real);
+    });
   });
 });

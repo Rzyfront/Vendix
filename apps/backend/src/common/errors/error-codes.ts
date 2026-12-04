@@ -258,6 +258,18 @@ export const ErrorCodes = {
     devMessage:
       'Ya existe un registro con ese valor. Cambia el dato repetido e inténtalo de nuevo.',
   },
+  /**
+   * FQ2 (RQ2.2, fix P1-1) — Prisma P2025 escapado de un servicio a 404, con
+   * código propio: `SYS_NOT_FOUND_001` lo lanzan ~190 servicios a propósito, y
+   * el frontend necesita distinguir «el servicio dijo que no existe» de «la base
+   * no encontró un registro que la operación necesitaba».
+   */
+  SYS_RECORD_MISSING_001: {
+    code: 'SYS_RECORD_MISSING_001',
+    httpStatus: 404,
+    devMessage:
+      'No encontramos el registro que buscas. Puede que se haya eliminado.',
+  },
   /** FQ2 (RQ2.2) — Prisma P2003 (llave foránea: otro registro lo usa) a 409. */
   SYS_IN_USE_001: {
     code: 'SYS_IN_USE_001',

@@ -222,6 +222,40 @@ describe('ActiveRouteStore — assigned routes (QUI-660)', () => {
       expect(store.loadError()).toBeNull();
     });
 
+    it('P1-1: 404 SYS_RECORD_MISSING_001 (data safety net) keeps the assigned route selected and exposes loadError', () => {
+      poolRoute = route(1, true);
+      assigned = [route(7, false)];
+      store.resolve();
+      store.select(7);
+
+      getMyActiveRoute.and.callFake((id?: number | null) =>
+        id == null
+          ? of(activeResponse(poolRoute))
+          : throwError(() => apiError('SYS_RECORD_MISSING_001', 404)),
+      );
+      store.refresh();
+
+      expect(store.selectedRouteId()).toBe(7);
+      expect(store.loadError()).toBe('No encontrada');
+    });
+
+    it('plain 404 without code still means "no active route" (previous behavior)', () => {
+      poolRoute = route(1, true);
+      assigned = [route(7, false)];
+      store.resolve();
+      store.select(7);
+
+      getMyActiveRoute.and.callFake((id?: number | null) =>
+        id == null
+          ? of(activeResponse(poolRoute))
+          : throwError(() => apiError(null, 404)),
+      );
+      store.refresh();
+
+      expect(store.selectedRouteId()).toBeNull();
+      expect(store.activeRoute()?.id).toBe(1);
+    });
+
     it('network error on the assigned route → keeps the selection with an empty state, exposes loadError', () => {
       poolRoute = route(1, true);
       assigned = [route(7, false)];

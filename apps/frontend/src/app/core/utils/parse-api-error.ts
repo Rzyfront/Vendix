@@ -406,6 +406,62 @@ export function readApiErrorRequestId(error: unknown): string | null {
   return readNonEmptyString(body?.['request_id']) ?? readNonEmptyString(e['request_id']);
 }
 
+/**
+ * FQ2 · P1-1 (revisión r1) — códigos con los que el filtro global responde un
+ * error de datos que un servicio dejó escapar (Prisma P2002/P2003/P2025). Ningún
+ * servicio los usa para otra cosa: un 409/404 con uno de ellos NO es el
+ * conflicto ni el «no existe» de negocio que una pantalla espera.
+ */
+export const UNCLASSIFIED_DATA_ERROR_CODES: readonly string[] = [
+  'SYS_DUPLICATE_001',
+  'SYS_IN_USE_001',
+  'SYS_RECORD_MISSING_001',
+];
+
+/**
+ * `true` cuando el error es la red de seguridad de datos del filtro global.
+ * Acepta el `HttpErrorResponse` crudo (`error.error.error_code`), el cuerpo
+ * (`error_code`) y los errores ya normalizados por un servicio (`errorCode`,
+ * `code`, `original`).
+ */
+export function isUnclassifiedDataError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const e = error as Record<string, unknown>;
+  const body = asRecord(e['error']);
+  const original = asRecord(e['original']);
+  const candidates = [
+    body?.['error_code'],
+    e['error_code'],
+    e['errorCode'],
+    e['code'],
+    asRecord(original?.['error'])?.['error_code'],
+    original?.['error_code'],
+  ];
+  return candidates.some(
+    (code) => typeof code === 'string' && UNCLASSIFIED_DATA_ERROR_CODES.includes(code),
+  );
+}
+
+/**
+ * Lee el status HTTP de un error crudo o normalizado (`status`, o el del
+ * `original` que guardó el servicio); `null` si no hay.
+ */
+export function readApiErrorStatus(error: unknown): number | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const e = error as Record<string, unknown>;
+  const status = Number(e['status'] ?? asRecord(e['original'])?.['status']);
+  return Number.isFinite(status) && status > 0 ? status : null;
+}
+
+/**
+ * `true` solo si el error tiene ese status Y es de negocio: un 409/404 de la
+ * red de seguridad de datos no cuenta. Úsalo en las ramas que, por el status,
+ * cambian el estado de la pantalla (modo conflicto, «ya no existe», detener).
+ */
+export function isDomainErrorStatus(error: unknown, status: number): boolean {
+  return readApiErrorStatus(error) === status && !isUnclassifiedDataError(error);
+}
+
 /** Aplica el orden documentado en {@link parseApiError}. */
 function resolveUserMessage(
   devMessage: unknown,

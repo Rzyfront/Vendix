@@ -1533,6 +1533,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // pasó y qué hacer, sin identificadores internos (R4).
   SYS_DUPLICATE_001:
     'Ya existe un registro con ese valor. Cambia el dato repetido e inténtalo de nuevo.',
+  SYS_RECORD_MISSING_001:
+    'No encontramos el registro que buscas. Puede que se haya eliminado. Recarga la pantalla.',
   SYS_IN_USE_001:
     'No se puede completar porque otro registro lo está usando. Quita ese uso e inténtalo de nuevo.',
   FISCAL_PROCESS_NOT_READY:

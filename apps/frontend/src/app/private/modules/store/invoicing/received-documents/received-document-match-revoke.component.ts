@@ -14,6 +14,7 @@ import type {
   ReceivedDocumentsScope,
 } from './received-documents.interface';
 import { ReceivedDocumentsService } from './received-documents.service';
+import { isUnclassifiedDataError } from '../../../../../core/utils/parse-api-error';
 
 type RevokeForm = FormGroup<{ reason: FormControl<string> }>;
 
@@ -124,7 +125,7 @@ export class ReceivedDocumentMatchRevokeComponent {
         error: (failure: unknown) => {
           const status = typeof failure === 'object' && failure !== null && 'status' in failure ? Number((failure as { status?: unknown }).status) : 0;
           this.confirmationOpen.set(false);
-          if (status === 409) {
+          if (status === 409 && !isUnclassifiedDataError(failure)) {
             this.conflict.set(true);
             this.error.set('La versión del documento o la asignación cambió. Recarga el detalle antes de volver a intentarlo.');
             return;

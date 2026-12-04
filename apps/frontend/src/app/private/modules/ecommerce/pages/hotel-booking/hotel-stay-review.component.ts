@@ -17,6 +17,7 @@ import {
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { HotelBookingService, HotelStayReview } from '../../services/hotel-booking.service';
 import { apiMessage, formatDateOnly } from './hotel-date.util';
+import { isUnclassifiedDataError } from '../../../../../core/utils/parse-api-error';
 
 /** Same cap as the API. */
 const MAX_COMMENT = 1000;
@@ -225,7 +226,7 @@ export class HotelStayReviewComponent implements OnInit {
         error: (err: { status?: number }) => {
           this.saving.set(false);
           // Already rated (another tab): show what the hotel received.
-          if (err?.status === 409) {
+          if (err?.status === 409 && !isUnclassifiedDataError(err)) {
             this.load();
             return;
           }

@@ -224,7 +224,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       /**
        * FQ2 (RQ2.2) — red de seguridad para los errores de datos que un servicio
        * dejó escapar: único repetido (P2002 ⇒ 409), registro inexistente
-       * (P2025 ⇒ 404) y llave foránea (P2003 ⇒ 409). Antes eran 500 y el
+       * (P2025 ⇒ 404) y llave foránea (P2003 ⇒ 409), cada uno con su
+       * `error_code` propio (SYS_DUPLICATE_001 / SYS_RECORD_MISSING_001 /
+       * SYS_IN_USE_001). Antes eran 500 y el
        * usuario veía «Internal server error». El texto crudo de Prisma (tabla,
        * columna, invocación) solo va al log.
        */
@@ -232,14 +234,14 @@ export class AllExceptionsFilter implements ExceptionFilter {
         exception.code === 'P2002'
           ? ErrorCodes.SYS_DUPLICATE_001
           : exception.code === 'P2025'
-            ? ErrorCodes.SYS_NOT_FOUND_001
+            ? ErrorCodes.SYS_RECORD_MISSING_001
             : ErrorCodes.SYS_IN_USE_001;
+      // Cada rama lleva SIEMPRE su `error_code` propio (nunca uno que un
+      // servicio también lance): así el frontend distingue esta red de
+      // seguridad de un 409/404 de negocio (P1-1 de la revisión r1).
       status = entry.httpStatus;
       errorCode = entry.code;
-      message =
-        exception.code === 'P2025'
-          ? 'No encontramos el registro que buscas. Puede que se haya eliminado.'
-          : entry.devMessage;
+      message = entry.devMessage;
       if (exception.code === 'P2002') {
         const field = readableUniqueField(exception.meta);
         if (field) details = { field };

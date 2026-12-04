@@ -175,7 +175,7 @@ describe('AllExceptionsFilter — mapeo Prisma P2002/P2025/P2003 y 500 genérico
     expect(res.body.details).toEqual({ field: 'correo electrónico' });
   });
 
-  it('P2025 ⇒ 404 SYS_NOT_FOUND_001 con el mensaje exacto y sin texto de Prisma', () => {
+  it('P2025 ⇒ 404 SYS_RECORD_MISSING_001 con el mensaje exacto y sin texto de Prisma', () => {
     const { host, res } = makeHost();
 
     filter.catch(
@@ -184,7 +184,7 @@ describe('AllExceptionsFilter — mapeo Prisma P2002/P2025/P2003 y 500 genérico
     );
 
     expect(res.statusCode).toBe(404);
-    expect(res.body.error_code).toBe('SYS_NOT_FOUND_001');
+    expect(res.body.error_code).toBe('SYS_RECORD_MISSING_001');
     expect(res.body.message).toBe(
       'No encontramos el registro que buscas. Puede que se haya eliminado.',
     );
@@ -207,6 +207,24 @@ describe('AllExceptionsFilter — mapeo Prisma P2002/P2025/P2003 y 500 genérico
       'No se puede completar porque otro registro lo está usando.',
     );
     expect(JSON.stringify(res.body)).not.toContain('product_tax_assignments');
+  });
+
+  // P1-1 (revisión r1): el frontend tiene ~90 ramas `status === 409|404`.
+  // Para que un consumidor no confunda esta red de seguridad con su conflicto
+  // de negocio, el 409/404 SIEMPRE lleva un `error_code` que ningún servicio
+  // usa para otra cosa (ni SYS_NOT_FOUND_001 ni SYS_CONFLICT_001).
+  it.each([
+    ['P2002', 409, 'SYS_DUPLICATE_001'],
+    ['P2003', 409, 'SYS_IN_USE_001'],
+    ['P2025', 404, 'SYS_RECORD_MISSING_001'],
+  ])('%s ⇒ %i lleva siempre su error_code propio (%s), aun sin meta', (code, status, errorCode) => {
+    const { host, res } = makeHost();
+
+    filter.catch(prismaError(code, RAW), host as any);
+
+    expect(res.statusCode).toBe(status);
+    expect(res.body.error_code).toBe(errorCode);
+    expect(['SYS_NOT_FOUND_001', 'SYS_CONFLICT_001']).not.toContain(res.body.error_code);
   });
 
   it('los 4xx de Prisma no se reportan al bot', () => {
