@@ -63,6 +63,44 @@ describe('FiscalRulesService', () => {
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.run(requestContext as any, fn);
 
+  describe('list', () => {
+    const contexts = [{ organization_id: 1, accounting_entity_id: 7 }] as any;
+
+    it('hides archived rule sets by default and appends Vendix defaults', async () => {
+      const { service, prisma } = createService();
+
+      const result = await service.list(contexts, { year: 2026 } as any);
+
+      expect(prisma.fiscal_rule_sets.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: { not: 'archived' } }),
+        }),
+      );
+      expect(result.length).toBeGreaterThan(0);
+    });
+
+    it('returns archived rule sets (and no defaults) when status=archived', async () => {
+      const archived = { ...draftRow, status: 'archived' };
+      const { service, prisma } = createService({
+        fiscal_rule_sets: {
+          findMany: jest.fn().mockResolvedValue([archived]),
+        },
+      });
+
+      const result = await service.list(contexts, {
+        year: 2026,
+        status: 'archived',
+      } as any);
+
+      expect(prisma.fiscal_rule_sets.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ status: 'archived' }),
+        }),
+      );
+      expect(result).toEqual([archived]);
+    });
+  });
+
   describe('createRuleSet', () => {
     it('creates a draft rule set scoped to the context organization', async () => {
       const { service, prisma } = createService();

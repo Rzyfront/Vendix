@@ -416,3 +416,55 @@ describe('FiscalCloseService terminal sessions', () => {
     },
   );
 });
+
+describe('FiscalCloseService evaluateChecks — inventory valuation', () => {
+  const session = {
+    organization_id: 1,
+    store_id: 2,
+    accounting_entity_id: 77,
+    period_year: 2026,
+    period_month: 3,
+    period_start: new Date('2026-03-01T00:00:00.000Z'),
+    period_end: new Date('2026-03-31T00:00:00.000Z'),
+  };
+
+  const build = (trackedProducts: number, snapshots: number) => {
+    const count = (n = 0) => jest.fn().mockResolvedValue(n);
+    const prisma = {
+      fiscal_transmissions: { count: count() },
+      payroll_runs: { count: count() },
+      bank_reconciliations: { count: count() },
+      inventory_valuation_snapshots: { count: count(snapshots) },
+      fiscal_obligations: { count: count() },
+      accounting_entries: { count: count() },
+      accounting_entry_lines: { findMany: jest.fn().mockResolvedValue([]) },
+      accounts_receivable: { count: count() },
+      accounts_payable: { count: count() },
+      products: { count: count(trackedProducts) },
+    };
+    const service = new FiscalCloseService(
+      prisma as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    return { service, prisma };
+  };
+
+  const inventoryCheck = async (tracked: number, snapshots: number) => {
+    const { service } = build(tracked, snapshots);
+    const checks = await (service as any).evaluateChecks(session);
+    return checks.find((c: any) => c.check_key === 'inventory_valuation_complete');
+  };
+
+  it('passes for a service business with no inventory-tracked products', async () => {
+    expect((await inventoryCheck(0, 0)).status).toBe('passed');
+  });
+
+  it('still fails when there are tracked products and no valuation', async () => {
+    expect((await inventoryCheck(3, 0)).status).toBe('failed');
+  });
+
+  it('passes when tracked products have a valuation snapshot', async () => {
+    expect((await inventoryCheck(3, 1)).status).toBe('passed');
+  });
+});

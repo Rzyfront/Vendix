@@ -551,6 +551,7 @@ export class FiscalCloseService {
       postedLines,
       overdueAr,
       overdueAp,
+      inventoryTrackedProducts,
     ] = await Promise.all([
       this.prisma.fiscal_transmissions.count({
         where: {
@@ -662,6 +663,19 @@ export class FiscalCloseService {
           due_date: { lt: session.period_end },
         },
       }),
+      // Service-only businesses (no inventory-tracked products) have nothing
+      // to value, so the valuation check must not block their close.
+      this.prisma.products.count({
+        where: {
+          track_inventory: true,
+          product_type: { not: 'service' },
+          state: { not: 'archived' },
+          store: {
+            organization_id: session.organization_id,
+            ...(session.store_id ? { id: session.store_id } : {}),
+          },
+        },
+      }),
     ]);
 
     const debit = postedLines.reduce(
@@ -698,7 +712,7 @@ export class FiscalCloseService {
       },
       inventory_valuation_complete: {
         count: inventorySnapshots,
-        passed: inventorySnapshots > 0,
+        passed: inventoryTrackedProducts === 0 || inventorySnapshots > 0,
       },
       tax_declarations_ready: {
         count: openDeclarationObligations,
