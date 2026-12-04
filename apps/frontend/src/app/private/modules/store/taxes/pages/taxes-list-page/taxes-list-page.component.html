@@ -2,19 +2,27 @@
   <!-- Sticky Header -->
   <app-sticky-header
     title="Impuestos"
-    subtitle="Gestiona las categorías de impuesto de tu tienda (IVA, INC, exentos)"
+    [subtitle]="
+      isOrganization
+        ? 'Categorías de impuesto (IVA, INC, exentos) del establecimiento o de la organización'
+        : 'Gestiona las categorías de impuesto de tu tienda (IVA, INC, exentos)'
+    "
     icon="receipt"
     variant="glass"
-    [actions]="[
-      {
-        id: 'create',
-        label: 'Nuevo Impuesto',
-        icon: 'plus',
-        variant: 'primary',
-      },
-    ]"
+    [actions]="headerActions()"
     (actionClicked)="onActionClick($event)"
   />
+
+  @if (isOrganization) {
+    <!-- F6: under fiscal_scope STORE always a store; under ORGANIZATION the NIT -->
+    <app-org-fiscal-scope-selector
+      [selectedStoreId]="selectedStoreId()"
+      [showHeader]="false"
+      [allowConsolidated]="false"
+      [entityLevel]="true"
+      (storeChange)="onFiscalStoreChange($event)"
+    />
+  }
 
   <!-- Stats Grid -->
   <div
@@ -23,7 +31,7 @@
     <app-stats
       title="Total Impuestos"
       [value]="stats().total"
-      smallText="Categorías en la tienda"
+      [smallText]="isOrganization ? 'Categorías en la organización' : 'Categorías en la tienda'"
       iconName="receipt"
       iconBgColor="bg-blue-100"
       iconColor="text-blue-600"
@@ -109,7 +117,7 @@
         [requestId]="loadError()?.requestId ?? null"
         [errorStatus]="loadError()?.status ?? null"
         actionButtonText="Cargar Impuestos Base"
-        [showActionButton]="true"
+        [showActionButton]="!readOnly"
         [showRefreshButton]="true"
         (actionClick)="seedDefaults()"
         (refreshClick)="loadTaxes()"

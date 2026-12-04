@@ -52,6 +52,28 @@ export interface OrgInvoiceRow {
   } | null;
 }
 
+/** Full invoice from `GET organization/invoicing/invoices/:id` (F-08). */
+export interface OrgInvoiceDetail extends OrgInvoiceRow {
+  subtotal_amount?: string | number | null;
+  withholding_amount?: string | number | null;
+  cufe?: string | null;
+  pdf_url?: string | null;
+  xml_document?: string | null;
+  transmission_status?: string | null;
+  dian_status?: string | null;
+  send_status?: string | null;
+  accounting_status?: string | null;
+  notes?: string | null;
+  invoice_items?: Array<{
+    id: number;
+    description: string;
+    quantity: string | number;
+    unit_price: string | number;
+    tax_amount?: string | number | null;
+    total_amount: string | number;
+  }>;
+}
+
 export interface OrgResolutionRow {
   id: number;
   resolution_number: string;
@@ -127,9 +149,23 @@ export class OrgInvoicingService {
     );
   }
 
-  getInvoice(id: number, query?: Record<string, any>): Observable<ApiResponse<OrgInvoiceRow>> {
-    return this.http.get<ApiResponse<OrgInvoiceRow>>(
+  getInvoice(id: number, query?: Record<string, any>): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.get<ApiResponse<OrgInvoiceDetail>>(
       `${this.apiUrl}/organization/invoicing/invoices/${id}`,
+      { params: this.toParams(query) },
+    );
+  }
+
+  /**
+   * P1-1: `pdf_url` holds the S3 key, not a URL; this returns a short-lived
+   * signed URL (`GET organization/invoicing/invoices/:id/pdf`).
+   */
+  getInvoicePdfUrl(
+    id: number,
+    query?: Record<string, any>,
+  ): Observable<ApiResponse<{ url: string }>> {
+    return this.http.get<ApiResponse<{ url: string }>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/pdf`,
       { params: this.toParams(query) },
     );
   }

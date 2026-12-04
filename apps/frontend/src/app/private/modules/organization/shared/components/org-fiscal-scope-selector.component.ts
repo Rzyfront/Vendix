@@ -29,19 +29,24 @@ import { StoreListItem } from '../../stores/interfaces/store.interface';
       />
     }
 
-    @if (requiresStoreSelector() || loadingStores() || errorMessage()) {
+    @if (showSelector() || loadingStores() || errorMessage()) {
       <section class="w-full px-2 md:px-4">
-        @if (requiresStoreSelector()) {
+        @if (showSelector()) {
           <div class="mb-2 rounded-lg border border-border bg-surface px-3 py-3 shadow-sm">
           <label class="flex w-full flex-col gap-1 text-xs text-text-secondary md:max-w-xs">
-            Tienda fiscal
+            Establecimiento
             <select
               class="min-h-11 rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary"
-              [value]="currentStoreId() || ''"
+              data-testid="org-fiscal-store-select"
+              [value]="currentStoreId() ?? ''"
               [disabled]="loadingStores() || stores().length === 0"
               (change)="onStoreChange($event)"
             >
-              <option value="">Selecciona una tienda</option>
+              @if (offersConsolidated()) {
+                <option value="">Todos (consolidado)</option>
+              } @else if (stores().length === 0) {
+                <option value="">Selecciona una tienda</option>
+              }
               @for (store of stores(); track store.id) {
                 <option [value]="store.id">{{ store.name }}</option>
               }
@@ -52,7 +57,7 @@ import { StoreListItem } from '../../stores/interfaces/store.interface';
 
         @if (loadingStores()) {
           <div class="py-3">
-            <app-spinner [center]="true" text="Cargando tiendas fiscales..." />
+            <app-spinner [center]="true" text="Cargando tiendas..." />
           </div>
         }
 
@@ -83,6 +88,17 @@ export class OrgFiscalScopeSelectorComponent {
 
   readonly selectedStoreId = input<number | null>(null);
   readonly showHeader = input(true);
+  /**
+   * F6-R5 (R4): «Todos (consolidado)» where it applies (lists and reports).
+   * Only under fiscal_scope ORGANIZATION; in STORE the selector always sends a
+   * store (F6-R2, the read endpoints answer 400 without `store_id`).
+   */
+  readonly allowConsolidated = input(true);
+  /**
+   * Screens of the NIT itself (DIAN configuration): under ORGANIZATION there is
+   * nothing to pick, so no selector and `null`; under STORE it still picks.
+   */
+  readonly entityLevel = input(false);
   readonly storeChange = output<number | null>();
 
   readonly initialized = signal(false);
@@ -93,6 +109,13 @@ export class OrgFiscalScopeSelectorComponent {
 
   readonly fiscalScope = computed(() => this.auth.fiscalScope());
   readonly requiresStoreSelector = computed(() => this.fiscalScope() === 'STORE');
+  readonly offersConsolidated = computed(
+    () => !this.requiresStoreSelector() && this.allowConsolidated(),
+  );
+  /** F6-R5: the selector shows in both scopes once there are stores to pick. */
+  readonly showSelector = computed(
+    () => this.requiresStoreSelector() || this.stores().length > 0,
+  );
   readonly scopeSubtitle = computed(() =>
     this.requiresStoreSelector()
       ? 'Fiscal individual por tienda'
@@ -105,9 +128,9 @@ export class OrgFiscalScopeSelectorComponent {
     this.requiresStoreSelector() ? 'green' : 'blue',
   );
   readonly selectedStoreName = computed(() => {
-    if (!this.requiresStoreSelector()) return '';
     const store = this.stores().find((item) => item.id === this.currentStoreId());
-    return store ? `Tienda fiscal: ${store.name}` : '';
+    if (store) return `Establecimiento: ${store.name}`;
+    return this.requiresStoreSelector() ? '' : 'Todos los establecimientos';
   });
 
   constructor() {
@@ -123,12 +146,11 @@ export class OrgFiscalScopeSelectorComponent {
       if (!organization || this.initialized()) return;
 
       this.initialized.set(true);
-      if (this.requiresStoreSelector()) {
-        this.loadStores();
+      if (!this.requiresStoreSelector() && this.entityLevel()) {
+        this.emitStore(null);
         return;
       }
-
-      this.emitStore(null);
+      this.loadStores();
     });
   }
 
@@ -148,8 +170,12 @@ export class OrgFiscalScopeSelectorComponent {
         next: (res) => {
           const stores = (res?.data ?? []) as unknown as StoreListItem[];
           const requested = this.selectedStoreId();
-          const selected =
-            stores.find((store) => store.id === requested)?.id ?? stores[0]?.id ?? null;
+          const requestedStore = stores.find((store) => store.id === requested)?.id ?? null;
+          // STORE (and ORGANIZATION without «Todos»): always a store.
+          // ORGANIZATION with «Todos»: the requested store or the consolidated view.
+          const selected = this.offersConsolidated()
+            ? requestedStore
+            : (requestedStore ?? stores[0]?.id ?? null);
 
           this.stores.set(stores);
           this.loadingStores.set(false);

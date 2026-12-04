@@ -172,6 +172,51 @@ export class PlanAccessService {
   }
 
   /**
+   * F6 (R9 · DT-73): the plan of each active store of the organization, so
+   * the organization panel evaluates the plan notice with the plan of the
+   * store chosen in its establishment selector (never the union above).
+   * Fail-open per store: an unresolvable plan comes back with `null`
+   * switches, which never restrict.
+   */
+  async storesPlanState(
+    organizationId: number | null | undefined,
+  ): Promise<
+    Array<{
+      store_id: number;
+      store_name: string;
+      current_plan: CurrentPlan | null;
+      switches: PlanSwitches;
+    }>
+  > {
+    if (!organizationId) return [];
+    const stores = await this.globalPrisma.stores.findMany({
+      where: { organization_id: organizationId, is_active: true },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+    return Promise.all(
+      stores.map(async (store) => {
+        const { current, switches } = await this.switchesForStore(store.id).catch(
+          (error: unknown) => {
+            this.logger.warn(
+              `store plan failed for store=${store.id}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+            return { current: null, switches: undefinedSwitches() };
+          },
+        );
+        return {
+          store_id: store.id,
+          store_name: store.name,
+          current_plan: current,
+          switches,
+        };
+      }),
+    );
+  }
+
+  /**
    * QUI-680b: emission capability of the plan in force of a store, read from
    * the plan configuration (`electronic_emission_enabled`). `enabled` is
    * `null` when the store has no resolvable plan or the plan leaves it

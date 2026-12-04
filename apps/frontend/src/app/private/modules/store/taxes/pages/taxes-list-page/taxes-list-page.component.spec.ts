@@ -13,6 +13,10 @@ import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { OrganizationStoresService } from '../../../../organization/stores/services/organization-stores.service';
 
 /**
  * FQ2 (RQ2.3) — el frontend de Impuestos lee el 4xx real por el canal `error`
@@ -43,7 +47,9 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     );
   }
 
-  function setup(list: unknown) {
+  const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('ORGANIZATION');
+
+  function setup(list: unknown, config?: { basePath: string; readOnly: boolean; scope: 'store' | 'organization' }) {
     service = jasmine.createSpyObj<TaxesService>('TaxesService', [
       'listPaginated',
       'remove',
@@ -62,6 +68,13 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: TaxesService, useValue: service },
+        ...(config ? [{ provide: TAXES_API_CONFIG, useValue: config }] : []),
+        { provide: AuthFacade, useValue: { fiscalScope, userOrganization: signal({ id: 1 }) } },
+        {
+          provide: OrganizationStoresService,
+          useValue: { getStores: () => of({ data: [{ id: 11, name: 'Norte' }, { id: 12, name: 'Sur' }] }) },
+        },
+        { provide: ApiErrorService, useValue: { humanize: (_e: unknown, f: string) => f } },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
         {
           provide: CurrencyFormatService,
@@ -152,5 +165,74 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     fixture.componentInstance.restoreTax(tax);
     expect(service.restore).toHaveBeenCalledWith(7);
     expect(toast.toasts().some((t) => t.variant === 'success')).toBeTrue();
+  });
+
+  describe('F6-R4 · organización en lectura (I-04)', () => {
+    const ORG = { basePath: '/organization/taxes', readOnly: true, scope: 'organization' as const };
+
+    it('fiscal_scope ORGANIZATION: lee las del NIT, sin selector y sin store_id', async () => {
+      fiscalScope.set('ORGANIZATION');
+      setup(page, ORG);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(service.listPaginated).toHaveBeenCalledTimes(1);
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active' });
+      expect(fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]')).toBeNull();
+    });
+
+    it('B1 · fiscal_scope STORE con varias tiendas: selector «Establecimiento» sin «Todos» y siempre con store_id', async () => {
+      fiscalScope.set('STORE');
+      setup(page, ORG);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active', store_id: 11 });
+      expect(service.getStats).toHaveBeenCalledWith(11);
+      const select = fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]') as HTMLSelectElement;
+      expect(Array.from(select.options).map((o) => o.textContent?.trim())).toEqual(['Norte', 'Sur']);
+      select.value = '12';
+      select.dispatchEvent(new Event('change'));
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active', store_id: 12 });
+      // KPIs follow the chosen store (organization/taxes/stats answers TAX_STORE_REQUIRED without it).
+      expect(service.getStats).toHaveBeenCalledWith(12);
+    });
+
+    it('ORGANIZATION: lista las categorías sin crear, cargar base, editar ni archivar', async () => {
+      fiscalScope.set('ORGANIZATION');
+      setup(page, ORG);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const component = fixture.componentInstance;
+      expect(component.taxes().length).toBe(1);
+      expect(component.headerActions()).toEqual([]);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh']);
+      expect(component.tableActions()).toEqual([]);
+      component.onActionClick('create');
+      component.onActionClick('seed');
+      component.onRowClick(tax);
+      expect(component.modalOpen()).toBeFalse();
+      expect(service.seedDefault).not.toHaveBeenCalled();
+      expect(text()).toContain('del establecimiento o de la organización');
+    });
+
+    it('ORGANIZATION sin categorías: estado vacío guiado sin «Cargar Impuestos Base»', async () => {
+      fiscalScope.set('ORGANIZATION');
+      setup(of({ success: true, data: [], meta: { total: 0, page: 1, limit: 10 } }), ORG);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(text()).toContain('La organización no tiene impuestos registrados');
+      expect(text()).not.toContain('Cargar Impuestos Base');
+    });
+
+    it('STORE (sin configuración): conserva crear, cargar base, editar y archivar', async () => {
+      setup(page);
+      await fixture.whenStable();
+      const component = fixture.componentInstance;
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active' });
+      expect(fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]')).toBeNull();
+      expect(component.readOnly).toBeFalse();
+      expect(component.headerActions().map((a) => a.id)).toEqual(['create']);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'seed', 'create']);
+      expect(component.tableActions().map((a) => a.label)).toEqual(['Editar', 'Archivar']);
+    });
   });
 });

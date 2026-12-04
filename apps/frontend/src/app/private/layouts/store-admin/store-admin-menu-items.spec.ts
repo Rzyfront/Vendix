@@ -488,16 +488,20 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         expect(runWizardGuard()).toBe(true);
       });
 
-      it('en el panel de organización vale el permiso de organización y no el de tienda (sin cambios hasta F6)', async () => {
+      // F6 (R2, R3 · DT-37): the organization panel has no wizard-stage gate,
+      // so the other Finanzas entries no longer depend on the stage there; what
+      // this case pins is unchanged: only the organization permission opens the
+      // wizard in the organization panel.
+      it('en el panel de organización vale el permiso de organización y no el de tienda (F6: sin compuerta de etapa)', async () => {
         appType.set('ORG_ADMIN');
         permissions$.next(['store:settings:fiscal_status:write']);
         setFiscal(fiscalStatus({}));
-        expect(await childLabels()).toEqual(['Gastos']);
+        expect(await childLabels()).not.toContain('Asistente fiscal');
         expect(runWizardGuard()).toBe(false);
 
         permissions$.next(['organization:settings:fiscal_status:write']);
         setFiscal(fiscalStatus({}));
-        expect(await childLabels()).toEqual(['Gastos', 'Asistente fiscal']);
+        expect(await childLabels()).toContain('Asistente fiscal');
         expect(runWizardGuard()).toBe(true);
       });
     });

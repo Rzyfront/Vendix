@@ -102,6 +102,31 @@ describe('OrganizationAdminLayoutComponent', () => {
     document.documentElement.classList.remove('vx-admin-shell-lock'),
   );
 
+  it('DT-16 (S5): the org layout mounts the module plan paywall next to the fiscal gate', () => {
+    const annotations = (OrganizationAdminLayoutComponent as unknown as {
+      __annotations__?: Array<{ template?: string; imports?: unknown[] }>;
+    }).__annotations__ ?? [];
+    const template = annotations.map((a) => a.template ?? '').join('');
+    expect(template).toContain('<app-plan-paywall-outlet />');
+    expect(template).toContain('<app-fiscal-gate-outlet />');
+  });
+
+  it('F6: the org menu has one «Fiscal» group with its six children', () => {
+    const component = create(null);
+    const items = menuFilter.filterMenuItems.calls.mostRecent().args[0] as MenuItem[];
+    const fiscal = items.filter((item) => item.label === 'Fiscal');
+    expect(fiscal.length).toBe(1);
+    expect(fiscal[0].children?.map((child) => child.label)).toEqual([
+      'Operación fiscal',
+      'Facturación',
+      'Impuestos',
+      'Contabilidad',
+      'Nómina',
+      'Asistente fiscal',
+    ]);
+    expect(component).toBeTruthy();
+  });
+
   it('without route data it keeps today org menu, title and stores', () => {
     const layout = create(null);
     const labels = layout.filteredMenuItems().map((i) => i.label);

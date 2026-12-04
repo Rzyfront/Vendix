@@ -45,4 +45,15 @@ export class OrgInvoicingController {
     return this.responseService.success(data, 'Factura obtenida');
   }
 
+  /** P1-1: signed URL of the stored PDF; the S3 key never reaches the client. */
+  @Get('invoices/:id/pdf')
+  @Permissions('organization:invoicing:read')
+  async getPdf(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const storeId = storeIdRaw ? Number(storeIdRaw) : undefined;
+    const data = await this.invoicingService.getInvoicePdfUrl(id, storeId);
+    return this.responseService.success(data, 'URL del PDF obtenida');
+  }
 }

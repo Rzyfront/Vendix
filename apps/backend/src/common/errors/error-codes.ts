@@ -2934,6 +2934,11 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Invoice not found',
   },
+  INVOICING_PDF_001: {
+    code: 'INVOICING_PDF_001',
+    httpStatus: 404,
+    devMessage: 'La factura todavía no tiene PDF generado.',
+  },
   INVOICING_FIND_002: {
     code: 'INVOICING_FIND_002',
     httpStatus: 404,

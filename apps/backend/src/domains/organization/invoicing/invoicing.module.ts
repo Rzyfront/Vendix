@@ -3,6 +3,7 @@ import { OrgDianConfigModule } from './dian-config/dian-config.module';
 import { OrgInvoiceResolutionsModule } from './invoice-resolutions/invoice-resolutions.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { ResponseModule } from '../../../common/responses/response.module';
+import { S3Module } from '../../../common/services/s3.module';
 import { OrgInvoicingController } from './invoicing.controller';
 import { OrgInvoicingService } from './invoicing.service';
 import { ReceivedDocumentsModule as SharedReceivedDocumentsModule } from '../../received-documents/received-documents.module';
@@ -13,6 +14,7 @@ import { OrganizationDocumentReceptionConnectionsController } from '../../receiv
   imports: [
     PrismaModule,
     ResponseModule,
+    S3Module,
     OrgDianConfigModule,
     OrgInvoiceResolutionsModule,
     SharedReceivedDocumentsModule,

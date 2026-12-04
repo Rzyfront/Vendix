@@ -14,6 +14,8 @@ import {
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { filter, map, startWith } from 'rxjs/operators';
 
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { OrgFiscalPlanNoticeComponent } from '../shared/components/org-fiscal-plan-notice.component';
 import { OrgFiscalScopeSelectorComponent } from '../shared/components/org-fiscal-scope-selector.component';
 import {
   StickyHeaderComponent,
@@ -36,7 +38,12 @@ import {
 @Component({
   selector: 'vendix-org-accounting',
   standalone: true,
-  imports: [RouterModule, OrgFiscalScopeSelectorComponent, StickyHeaderComponent],
+  imports: [
+    RouterModule,
+    OrgFiscalScopeSelectorComponent,
+    OrgFiscalPlanNoticeComponent,
+    StickyHeaderComponent,
+  ],
   template: `
     <section class="org-accounting-shell">
       <app-sticky-header
@@ -57,8 +64,14 @@ import {
         (storeChange)="onFiscalStoreChange($event)"
       />
 
+      @if (!awaitingStore()) {
+        <app-org-fiscal-plan-notice family="auto_accounting" [storeId]="selectedStoreId()" />
+      }
+
       <div class="org-accounting-shell__body">
-        <router-outlet></router-outlet>
+        @if (!awaitingStore()) {
+          <router-outlet></router-outlet>
+        }
       </div>
     </section>
   `,
@@ -87,8 +100,17 @@ export class OrgAccountingComponent {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
 
   readonly selectedStoreId = signal<number | null>(null);
+
+  /**
+   * F6-R2: under fiscal_scope STORE every request carries `store_id`, so the
+   * tabs wait for the selector to pick a store instead of firing without it.
+   */
+  readonly awaitingStore = computed(
+    () => this.auth.fiscalScope() === 'STORE' && this.selectedStoreId() === null,
+  );
 
   readonly tabs = computed<StickyHeaderTab[]>(() => TAB_DEFINITIONS);
 

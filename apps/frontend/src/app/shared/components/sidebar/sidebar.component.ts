@@ -122,6 +122,13 @@ export interface MenuItem {
    */
   fiscalSetupPermissions?: readonly FiscalSetupRequirement[];
   /**
+   * F6 (DT-1, DT-33): the item shows only to the owner or a user holding at
+   * least one of these exact seed permissions. Used by the organization panel
+   * fiscal modules, whose panel_ui layer is audit-only, so a user without any
+   * fiscal permission sees no fiscal entry. Never invent names here.
+   */
+  permissionAnyOf?: readonly string[];
+  /**
    * Narrow read-only route used when the fiscal owner cannot access the full
    * module yet. It never enables the emission module or changes fiscal state.
    */

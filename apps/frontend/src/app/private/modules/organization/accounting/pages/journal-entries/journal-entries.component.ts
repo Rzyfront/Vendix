@@ -22,6 +22,7 @@ import { toApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
+  JournalEntryLineRow,
   JournalEntryRow,
   OrgAccountingService,
 } from '../../services/org-accounting.service';
@@ -173,7 +174,7 @@ interface PageMeta {
           <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
             <div>
               <h3 class="text-base font-semibold text-text-primary">
-                {{ entry.entry_number || ('Asiento #' + entry.id) }}
+                {{ entry.entry_number || 'Asiento sin número' }}
               </h3>
               <p class="text-sm text-text-secondary">
                 {{ entry.description || 'Sin descripción' }}
@@ -189,6 +190,32 @@ interface PageMeta {
                 <p class="font-semibold text-text-primary">{{ formatMoney(entry.total_credit) }}</p>
               </div>
             </div>
+          </div>
+          <div class="mt-4 overflow-x-auto" data-testid="entry-lines">
+            @if (entry.accounting_entry_lines?.length) {
+              <table class="w-full text-sm">
+                <thead>
+                  <tr class="text-left text-text-secondary">
+                    <th class="py-1 pr-2 font-medium">Cuenta</th>
+                    <th class="py-1 pr-2 font-medium">Descripción</th>
+                    <th class="py-1 pr-2 text-right font-medium">Débito</th>
+                    <th class="py-1 text-right font-medium">Crédito</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (line of entry.accounting_entry_lines; track line.id) {
+                    <tr class="border-t border-border">
+                      <td class="py-1 pr-2">{{ lineAccount(line) }}</td>
+                      <td class="py-1 pr-2">{{ line.description || '—' }}</td>
+                      <td class="py-1 pr-2 text-right">{{ formatMoney(line.debit_amount) }}</td>
+                      <td class="py-1 text-right">{{ formatMoney(line.credit_amount) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            } @else {
+              <p class="text-sm text-text-secondary">Este asiento no tiene líneas registradas.</p>
+            }
           </div>
         </app-card>
       }
@@ -296,7 +323,7 @@ export class OrgJournalEntriesComponent {
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'entry_number',
-    titleTransform: (item) => item?.entry_number || `Asiento #${item?.id}`,
+    titleTransform: (item) => item?.entry_number || 'Asiento sin número',
     subtitleTransform: (item) => item?.description || 'Sin descripción',
     avatarFallbackIcon: 'file-text',
     avatarShape: 'square',
@@ -423,6 +450,12 @@ export class OrgJournalEntriesComponent {
   asNumber(value: string | number | undefined | null): number {
     if (value === null || value === undefined) return 0;
     return typeof value === 'number' ? value : Number(value) || 0;
+  }
+
+  lineAccount(line: JournalEntryLineRow): string {
+    const code = line.account?.code;
+    const name = line.account?.name;
+    return [code, name].filter(Boolean).join(' · ') || '—';
   }
 
   statusLabel(status: string): string {

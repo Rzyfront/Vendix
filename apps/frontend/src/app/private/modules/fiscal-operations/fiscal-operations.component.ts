@@ -1082,7 +1082,9 @@ export class FiscalOperationsComponent {
     { key: 'period_year', label: 'Periodo', priority: 2, transform: (_v, r) => this.periodLabel(r) },
     { key: 'accounting_entity', label: 'Entidad fiscal', priority: 3, transform: (_v, r) => this.entityLabel(r) },
     { key: 'due_date', label: 'Vencimiento', priority: 2, transform: (_v, r) => this.dueDateLabel(r) },
-    { key: 'final_amount', label: 'Monto', align: 'right', priority: 2, transform: (_v, r) => this.money(r.final_amount || r.estimated_amount) },
+    // Keyed by `currency` (never null): the table skips `transform` for a null value, and
+    // an obligation without a final amount must still show its estimated amount.
+    { key: 'currency', label: 'Monto', align: 'right', priority: 2, transform: (_v, r) => this.obligationAmount(r) },
     { key: 'status', label: 'Estado', align: 'center', priority: 1, badgeConfig: this.statusBadge, transform: (v) => this.statusLabel(String(v ?? '')) },
     { key: 'blocking_reason', label: 'Detalle', priority: 3, transform: (_v, r) => this.obligationDetail(r) },
   ];
@@ -1111,10 +1113,10 @@ export class FiscalOperationsComponent {
       { key: 'due_date', label: 'Vence', icon: 'calendar-clock', transform: (_v, i) => this.dueDateLabel(i) },
       { key: 'blocking_reason', label: 'Detalle', icon: 'info', transform: (_v, i) => this.obligationDetail(i) },
     ],
-    footerKey: 'final_amount',
+    footerKey: 'currency',
     footerLabel: 'Monto',
     footerStyle: 'prominent',
-    footerTransform: (_v, i) => this.money(i.final_amount || i.estimated_amount),
+    footerTransform: (_v, i) => this.obligationAmount(i),
   };
 
   readonly declarationColumns: TableColumn[] = [
@@ -1896,6 +1898,15 @@ export class FiscalOperationsComponent {
 
   formatDate(value?: string | null): string {
     return value ? formatDateOnlyUTC(value) : '-';
+  }
+
+  /**
+   * Final amount, else the estimated one. A projection without amounts (the
+   * NIT's obligations seen from a store, R12 · DT-78) shows «—», never «$0».
+   */
+  obligationAmount(row: { final_amount?: string | number | null; estimated_amount?: string | number | null }): string {
+    const value = row.final_amount || row.estimated_amount;
+    return value === null || value === undefined || value === '' ? '—' : this.money(value);
   }
 
   money(value?: string | number | null): string {

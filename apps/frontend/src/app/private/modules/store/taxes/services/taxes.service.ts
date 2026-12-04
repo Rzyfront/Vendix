@@ -12,6 +12,7 @@ import {
 } from '../interfaces';
 import { toApiErrorView } from '../../../../../core/utils/api-error-view';
 import { TaxRequestError } from './tax-request-error';
+import { TAXES_API_CONFIG } from './taxes-api.token';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -52,7 +53,8 @@ interface PaginatedApiResponse<T> {
 @Injectable({ providedIn: 'root' })
 export class TaxesService {
   private readonly apiUrl = environment.apiUrl;
-  private readonly basePath = '/store/taxes';
+  /** `store/taxes` by default; the organization panel provides its own (F6). */
+  private readonly basePath = inject(TAXES_API_CONFIG).basePath;
   private http = inject(HttpClient);
 
   /** Lista paginada con envelope completo (la usa la página admin). */
@@ -64,6 +66,7 @@ export class TaxesService {
     if (query.limit != null) params = params.set('limit', String(query.limit));
     if (query.search) params = params.set('search', query.search);
     if (query.status) params = params.set('status', query.status);
+    if (query.store_id != null) params = params.set('store_id', String(query.store_id));
 
     return this.http
       .get<PaginatedApiResponse<TaxCategory>>(
@@ -79,9 +82,11 @@ export class TaxesService {
   }
 
   /** KPIs de todas las categorías de la tienda (no solo la página actual). */
-  getStats(): Observable<TaxCategoryStats> {
+  getStats(storeId?: number): Observable<TaxCategoryStats> {
+    // F6: under fiscal_scope STORE the organization reads one store's KPIs.
+    const params = storeId != null ? new HttpParams().set('store_id', String(storeId)) : undefined;
     return this.http
-      .get<ApiResponse<TaxCategoryStats>>(`${this.apiUrl}${this.basePath}/stats`)
+      .get<ApiResponse<TaxCategoryStats>>(`${this.apiUrl}${this.basePath}/stats`, { params })
       .pipe(
         map((res) => res.data),
         catchError(this.handleError),
