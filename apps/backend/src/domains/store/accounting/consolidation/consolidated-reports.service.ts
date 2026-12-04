@@ -108,26 +108,32 @@ export class ConsolidatedReportsService {
 
   /**
    * Apply consolidation adjustments to a trial balance.
-   * For each adjustment, add debit/subtract credit from the matching account balance.
+   * For each adjustment, add debit/subtract credit from the matching account
+   * balance. P3-2: the match is by PUC code when both sides have it, so an
+   * adjustment applies to a row merged by code from several NITs
+   * (`mergeByCode` keeps the first `account_id`); else by `account_id`.
    */
   private applyAdjustments(accounts: any[], adjustments: any[]) {
     const adj_map = new Map<
-      number,
+      string,
       { total_debit: number; total_credit: number }
     >();
+    const keyOf = (code: string | undefined | null, id: number) =>
+      code ? `code:${code}` : `id:${id}`;
 
     for (const adj of adjustments) {
-      const existing = adj_map.get(adj.account_id) || {
+      const key = keyOf(adj.account?.code, adj.account_id);
+      const existing = adj_map.get(key) || {
         total_debit: 0,
         total_credit: 0,
       };
       existing.total_debit += Number(adj.debit_amount);
       existing.total_credit += Number(adj.credit_amount);
-      adj_map.set(adj.account_id, existing);
+      adj_map.set(key, existing);
     }
 
     return accounts.map((account: any) => {
-      const adj = adj_map.get(account.account_id);
+      const adj = adj_map.get(keyOf(account.account_code, account.account_id));
       if (!adj) return { ...account };
 
       const adjusted_debit = account.total_debit + adj.total_debit;

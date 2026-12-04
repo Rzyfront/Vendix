@@ -20,6 +20,7 @@ import {
   TableColumn,
 } from '../../../../../../shared/components/index';
 import { toApiErrorView } from '../../../../../../core/utils/api-error-view';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
@@ -135,14 +136,16 @@ interface PageMeta {
                 (clearAllFilters)="clearFilters()"
               />
 
-              <app-button
-                variant="primary"
-                size="sm"
-                data-testid="journal-new-entry"
-                (clicked)="createOpen.set(true)"
-              >
-                Nuevo asiento
-              </app-button>
+              @if (canCreate()) {
+                <app-button
+                  variant="primary"
+                  size="sm"
+                  data-testid="journal-new-entry"
+                  (clicked)="createOpen.set(true)"
+                >
+                  Nuevo asiento
+                </app-button>
+              }
             </div>
           </div>
         </div>
@@ -260,6 +263,7 @@ export class OrgJournalEntriesComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly auth = inject(AuthFacade);
 
   readonly loading = signal(true);
   readonly rows = signal<JournalEntryRow[]>([]);
@@ -273,6 +277,10 @@ export class OrgJournalEntriesComponent {
   readonly filterValues = signal<FilterValues>({});
   readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 25, totalPages: 1 });
   readonly createOpen = signal(false);
+  /** P3-4: «Nuevo asiento» only for who may create (the API answers 403). */
+  readonly canCreate = computed(() =>
+    this.auth.hasPermission('organization:accounting:journal_entries:create'),
+  );
   /** F9-R2: establishment of the panel selector, and its label from the API. */
   readonly establishment = signal<OrgEstablishmentSelection>(null);
   readonly scopeLabel = signal('Todos (consolidado)');

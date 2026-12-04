@@ -177,4 +177,22 @@ describe('Consolidation from a store (R2 / F9-R10): store A never sees store B',
     expect(report.adjustments.map((a: any) => a.store.name)).toEqual(['Norte', 'Sur']);
     expect(cajaOf(report.consolidated.accounts).total_debit).toBe(2250000);
   });
+
+  it('P3-2: an adjustment applies by PUC code to a row merged from another NIT (different account_id)', async () => {
+    const { service } = buildService();
+    const merged = {
+      ...NORTE_TRIAL,
+      // `mergeByCode` kept the account_id of the first NIT (99), not 1.
+      accounts: NORTE_TRIAL.accounts.map((a) =>
+        a.account_code === '110505' ? { ...a, account_id: 99 } : a,
+      ),
+    };
+    const report = await service.getConsolidatedTrialBalance(7, {
+      listStores: async () => [],
+      getTrialBalance: async () => merged,
+      getBalanceSheet: async () => ({}),
+      getIncomeStatement: async () => ({}),
+    });
+    expect(cajaOf(report.consolidated.accounts).total_debit).toBe(500000 + 250000 + 1000000);
+  });
 });
