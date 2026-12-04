@@ -112,22 +112,85 @@ describe('ExogenousValidationService (TF2.2)', () => {
     expect(issue!.message).toContain('La fuente «Nómina» no trae el dato «cesantias_pagadas»');
   });
 
-  it('DV que no corresponde al NIT → bloqueante; sin tipo de documento → advertencia', () => {
+  it('DV que no corresponde al NIT, tercero sin tipo de documento o sin nombre → bloqueantes (P2-1)', () => {
     const validation = new ExogenousValidationService({} as never);
-    const party = (nit: string, dv: string | null, document_type: string | null) => ({
+    const party = (nit: string, dv: string | null, document_type: string | null, name = 'Tercero') => ({
       concept_code: '5002',
-      third_party: { nit, dv, document_type, name: 'Tercero', is_generic: false, refs: [] },
+      third_party: { nit, dv, document_type, name, is_generic: false, refs: [] },
       cells: { pago_deducible: 1 },
       lines: {},
     });
     const issues = validation.thirdPartyIdentity([
       party(NIT_A, '0', '31'),
       party('800200300', null, null),
+      party('1030405060', null, 'CC', '  '),
     ]);
     expect(issues.map((i) => [i.code, i.severity])).toEqual([
       ['DV_MISMATCH', 'blocking'],
-      ['MISSING_DOCUMENT_TYPE', 'warning'],
+      ['MISSING_DOCUMENT_TYPE', 'blocking'],
+      ['MISSING_NAME', 'blocking'],
     ]);
+    expect(issues[1].message).toBe(
+      'Tercero (NIT 800200300) no tiene tipo de documento registrado: completa los datos del tercero.',
+    );
+    expect(issues[2].message).toBe(
+      'El tercero con identificación 1030405060 no tiene nombre ni razón social registrado: completa los datos del tercero.',
+    );
+  });
+
+  it('P2-2: nómina sin el dato o empleado sin identificación → bloqueantes, nunca cero', () => {
+    const validation = new ExogenousValidationService({} as never);
+    const format = {
+      format_code: '2276',
+      columns: [{ code: 'salud', name: 'Aportes obligatorios a salud' }],
+    } as never;
+    const issues = validation.payrollValues(format, {
+      missing_payroll_values: [
+        { concept_code: '2276', column_code: 'salud', source_field: 'health', items: 5, examples: ['Ana (NOM-1)', 'Luis (NOM-1)', 'Eva (NOM-2)'] },
+      ],
+      payroll_without_identification: [
+        { concept_code: '2276', employee_name: 'Marta Ruiz', payroll_number: 'NOM-3', amount: 45_000 },
+      ],
+    } as never);
+    expect(issues.map((i) => [i.code, i.severity])).toEqual([
+      ['PAYROLL_VALUE_MISSING', 'blocking'],
+      ['PAYROLL_WITHOUT_IDENTIFICATION', 'blocking'],
+    ]);
+    expect(issues[0].message).toBe(
+      '5 ítems de nómina no traen el dato «Aporte a salud del empleado» que pide el concepto 2276, columna «Aportes obligatorios a salud», del formato 2276: Ana (NOM-1), Luis (NOM-1), Eva (NOM-2) y 2 más. No se toma como cero.',
+    );
+    expect(issues[1].message).toBe(
+      'Marta Ruiz tiene $45.000,00 en la nómina NOM-3 (concepto 2276), pero no tiene número de identificación: completa los datos del tercero.',
+    );
+  });
+
+  it('P2-3: identificación con letras en un tipo que no las admite → bloqueante «identificación no numérica»', async () => {
+    const validation = new ExogenousValidationService({} as never);
+    const [issue] = validation.nonNumericIdentifications({
+      non_numeric_identifications: [
+        { raw: 'AB-123.456', document_type: 'CC', name: 'Carlos Pérez', origin: 'ACCOUNTING', where: '511025' },
+      ],
+    } as never);
+    expect(issue).toMatchObject({ code: 'NON_NUMERIC_IDENTIFICATION', severity: 'blocking' });
+    expect(issue.message).toBe(
+      'Carlos Pérez tiene la identificación «AB-123.456», no numérica, y su tipo de documento (CC) no admite letras (cuenta 511025): identificación no numérica. Corrige el número o el tipo de documento; completa los datos del tercero.',
+    );
+  });
+
+  it('P2-2: con deducciones nulas en la nómina, la vista previa bloquea (de punta a punta)', async () => {
+    const db = createFakeExogenousDb(
+      buildLedger({
+        rules: [
+          { concept_code: '5001', column_code: 'pago_deducible', source: 'PAYROLL', source_field: 'pension' },
+          { concept_code: '5002', column_code: 'pago_deducible', account_pattern: '5110', movement: 'DEBIT' },
+        ],
+      }),
+    );
+    for (const item of db.tables.payroll_items) item.deductions = null;
+    const engine = new ExogenousEngineService(db.client, new ExogenousConfigService(db.client));
+    const { format, result } = await engine.compute(CTX, 2026, '1001');
+    const checked = await new ExogenousValidationService(db.client).validate(CTX, format, result);
+    expect(codes(checked.blocking)).toContain('PAYROLL_VALUE_MISSING');
   });
 
   it('el caso base solo bloquea por la dirección de B', async () => {

@@ -22,6 +22,12 @@ const num = (value: unknown): number => {
   const n = Number(value ?? 0);
   return Number.isFinite(n) ? n : 0;
 };
+/** Número o null si el dato no existe o no es un número (nunca 0 inventado). */
+const numOrNull = (value: unknown): number | null => {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
 
 export interface ExogenousComputation {
   format: EngineFormat;
@@ -318,7 +324,11 @@ export class ExogenousEngineService {
       const deductions =
         item.deductions && typeof item.deductions === 'object' && !Array.isArray(item.deductions)
           ? (item.deductions as Record<string, unknown>)
-          : {};
+          : null;
+      // Deducción que el ítem no trae (`deductions` nulo o sin la clave) → null,
+      // nunca 0: el motor lo distingue de un aporte que de verdad vale cero.
+      const deduction = (key: string): number | null =>
+        deductions && key in deductions ? numOrNull(deductions[key]) : null;
       return {
         item_id: item.id,
         payroll_number: item.payroll_run.payroll_number,
@@ -333,9 +343,9 @@ export class ExogenousEngineService {
           total_deductions: num(item.total_deductions),
           total_employer_costs: num(item.total_employer_costs),
           net_pay: num(item.net_pay),
-          health: num(deductions.health),
-          pension: num(deductions.pension),
-          retention: num(deductions.retention),
+          health: deduction('health'),
+          pension: deduction('pension'),
+          retention: deduction('retention'),
         },
       };
     });

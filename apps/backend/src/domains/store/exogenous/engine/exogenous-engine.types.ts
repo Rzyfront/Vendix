@@ -136,4 +136,33 @@ export interface EngineResult {
   missing_payroll_fields: Array<{ concept_code: string; source_field: string }>;
   /** Una misma línea tomada por dos conceptos en la misma columna (doble conteo). */
   duplicated_accounts: Array<{ account_code: string; column_code: string; concepts: string[] }>;
+  /**
+   * Dato de nómina que el ítem no trae (`deductions` nulo o sin la clave):
+   * nunca se toma como cero. Agrupado por concepto, columna y dato.
+   */
+  missing_payroll_values: Array<{
+    concept_code: string;
+    column_code: string;
+    source_field: string;
+    items: number;
+    examples: string[];
+  }>;
+  /** Empleado con valor en un concepto de nómina y sin identificación. */
+  payroll_without_identification: Array<{
+    concept_code: string;
+    employee_name: string;
+    payroll_number: string;
+    amount: number;
+  }>;
+  /**
+   * Identificación con letras en un tipo de documento que no las admite: no se
+   * convierte en otro número; la línea no se reporta y queda señalada.
+   */
+  non_numeric_identifications: Array<{
+    raw: string;
+    document_type: string | null;
+    name: string;
+    origin: 'ACCOUNTING' | 'PAYROLL';
+    where: string;
+  }>;
 }

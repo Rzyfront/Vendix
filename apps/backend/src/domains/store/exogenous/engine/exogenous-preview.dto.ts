@@ -6,8 +6,9 @@ export class ExogenousPreviewCellQueryDto {
   @MaxLength(10)
   concept_code!: string;
 
-  @Matches(/^\d{1,20}$/, {
-    message: 'El número de identificación del tercero debe tener solo dígitos.',
+  /** Dígitos, o letras y dígitos en los documentos que las admiten (pasaporte). */
+  @Matches(/^[A-Za-z0-9]{1,20}$/, {
+    message: 'El número de identificación del tercero debe tener solo letras y dígitos.',
   })
   nit!: string;
 

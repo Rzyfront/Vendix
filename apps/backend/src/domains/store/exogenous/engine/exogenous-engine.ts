@@ -37,25 +37,56 @@ export const GENERIC_DOCUMENT_TYPE = '43';
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
 /**
+ * Tipos de documento cuyo número admite letras (pasaporte, documento
+ * extranjero, PEP, PPT, NIT de otro país), en código DIAN o en el código corto
+ * que usan los terceros de Vendix. En el resto, una letra es un error del dato.
+ */
+export const ALPHANUMERIC_DOCUMENT_TYPES: ReadonlySet<string> = new Set([
+  '41',
+  '42',
+  '47',
+  '48',
+  '50',
+  'PP',
+  'PA',
+  'PASAPORTE',
+  'PASSPORT',
+  'NIT_EXTRANJERIA',
+  'DIE',
+  'PEP',
+  'PPT',
+]);
+
+/**
  * Identificación del tercero tal como va a la DIAN: sin puntos, sin guiones y
  * sin dígito de verificación. Con tipo NIT (31) o con guion (`900.123.456-7`,
  * aunque falte el tipo) se separa el DV; así el mismo tercero no queda partido
  * en dos renglones, uno con el DV pegado al número.
+ *
+ * Los tipos que admiten letras conservan el alfanumérico (`AB123456`). En los
+ * demás, una letra no se borra para dejar otro número: `non_numeric` lo señala
+ * y la línea se bloquea con «identificación no numérica».
  */
 export function thirdPartyIdentity(
   raw: string | null | undefined,
   document_type: string | null | undefined,
-): { nit: string; dv: string | null } {
+): { nit: string; dv: string | null; non_numeric: boolean } {
   const type = (document_type ?? '').trim().toUpperCase();
+  const compact = (raw ?? '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+  if (ALPHANUMERIC_DOCUMENT_TYPES.has(type)) {
+    return { nit: compact, dv: null, non_numeric: false };
+  }
+  if (/[A-Z]/.test(compact)) return { nit: '', dv: null, non_numeric: true };
   const is_nit = type === '31' || type === 'NIT';
   if (is_nit || (raw ?? '').includes('-')) {
     const parsed = normalizeNit(raw);
     return {
       nit: parsed.number,
       dv: parsed.provided_dv ?? (is_nit && parsed.number ? parsed.dv : null),
+      non_numeric: false,
     };
   }
-  return { nit: onlyDigits(raw), dv: null };
+  return { nit: onlyDigits(raw), dv: null, non_numeric: false };
 }
 
 export function matchesAccount(rule: EngineRule, code: string): boolean {
@@ -190,6 +221,11 @@ export function computeExogenousFormat(input: {
   };
   // Línea contable → conceptos que la tomaron en una misma columna.
   const taken = new Map<string, { account_code: string; column_code: string; concepts: Set<string> }>();
+  const non_numeric = new Map<string, EngineResult['non_numeric_identifications'][number]>();
+  const flagNonNumeric = (entry: EngineResult['non_numeric_identifications'][number]) => {
+    const key = `${entry.origin}|${entry.raw}|${entry.where}`;
+    if (!non_numeric.has(key)) non_numeric.set(key, entry);
+  };
 
   // ── Contabilidad ────────────────────────────────────────────────────────
   const groups = groupAccountingRules(format.rules);
@@ -220,6 +256,16 @@ export function computeExogenousFormat(input: {
         line.third_party_tax_id,
         line.third_party_document_type,
       );
+      if (identity.non_numeric) {
+        flagNonNumeric({
+          raw: (line.third_party_tax_id ?? '').trim(),
+          document_type: line.third_party_document_type,
+          name: (line.third_party_name ?? '').trim(),
+          origin: 'ACCOUNTING',
+          where: line.account_code,
+        });
+        continue;
+      }
       const nit = identity.nit;
       if (!nit) {
         const set = without_third_party.get(key) ?? new Set<string>();
@@ -258,6 +304,8 @@ export function computeExogenousFormat(input: {
 
   // ── Nómina (fuente alternativa) ─────────────────────────────────────────
   const missing_payroll_fields: EngineResult['missing_payroll_fields'] = [];
+  const missing_values = new Map<string, EngineResult['missing_payroll_values'][number]>();
+  const without_identification: EngineResult['payroll_without_identification'] = [];
   for (const rule of format.rules) {
     if (rule.source !== 'PAYROLL') continue;
     const field = rule.source_field ?? '';
@@ -266,12 +314,54 @@ export function computeExogenousFormat(input: {
       continue;
     }
     for (const item of input.payroll_lines) {
-      const amount = round2(item.values[field] ?? 0);
-      const nit = onlyDigits(item.employee_document_number);
-      if (amount === 0 || !nit) continue;
+      const value = item.values[field];
+      // Dato ausente ≠ cero: nunca se rellena (L4).
+      if (value == null) {
+        const key = `${rule.concept_code}|${rule.column_code}|${field}`;
+        const missing = missing_values.get(key) ?? {
+          concept_code: rule.concept_code,
+          column_code: rule.column_code,
+          source_field: field,
+          items: 0,
+          examples: [],
+        };
+        missing.items += 1;
+        const example = `${item.employee_name || 'Empleado sin nombre'} (${item.payroll_number})`;
+        if (missing.examples.length < 3 && !missing.examples.includes(example)) {
+          missing.examples.push(example);
+        }
+        missing_values.set(key, missing);
+        continue;
+      }
+      const amount = round2(value);
+      if (amount === 0) continue;
+      const identity = thirdPartyIdentity(
+        item.employee_document_number,
+        item.employee_document_type,
+      );
+      if (identity.non_numeric) {
+        flagNonNumeric({
+          raw: (item.employee_document_number ?? '').trim(),
+          document_type: item.employee_document_type,
+          name: item.employee_name,
+          origin: 'PAYROLL',
+          where: item.payroll_number,
+        });
+        continue;
+      }
+      const nit = identity.nit;
+      if (!nit) {
+        without_identification.push({
+          concept_code: rule.concept_code,
+          employee_name: item.employee_name,
+          payroll_number: item.payroll_number,
+          amount,
+        });
+        continue;
+      }
       const party: EngineThirdParty = {
         nit,
-        dv: null,
+        dv: identity.dv,
         document_type: item.employee_document_type,
         name: item.employee_name,
         is_generic: false,
@@ -342,6 +432,9 @@ export function computeExogenousFormat(input: {
     mismatches,
     missing_payroll_fields,
     duplicated_accounts: duplicatedAccounts(taken),
+    missing_payroll_values: [...missing_values.values()],
+    payroll_without_identification: without_identification,
+    non_numeric_identifications: [...non_numeric.values()],
   };
 }
 
@@ -364,6 +457,11 @@ function duplicatedAccounts(
 /**
  * Cuantías menores: el tercero cuyos valores del concepto quedan todos por
  * debajo del tope de la plantilla se reporta sumado en el NIT genérico.
+ *
+ * PREGUNTA ABIERTA (Q1, PR #1641): hoy el tope se mide por columna (cada celda
+ * bajo el tope). Si la DIAN lo mide sobre el total del tercero, 60.000 +
+ * 60.000 = 120.000 con tope 100.000 debe reportarse aparte. Pendiente de
+ * confirmar antes de FF4; no cambiar sin esa respuesta.
  */
 function applyMinorAmounts(format: EngineFormat, rows: EngineRow[]): EngineRow[] {
   const threshold = format.minor_amount_threshold;

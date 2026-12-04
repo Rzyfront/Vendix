@@ -3,6 +3,9 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { computeNitDv } from '@common/utils/nit.util';
 import type { ExogenousConfigContext } from '../config/exogenous-config.service';
 import { PAYROLL_FIELDS, matchesAccount } from './exogenous-engine';
+
+/** Cierre de los hallazgos de datos del tercero (L4: se dice y se bloquea). */
+export const COMPLETE_THIRD_PARTY = 'completa los datos del tercero';
 import type {
   EngineFormat,
   EngineResult,
@@ -26,6 +29,10 @@ export interface ExogenousIssue {
     | 'MISSING_ADDRESS'
     | 'DV_MISMATCH'
     | 'MISSING_DOCUMENT_TYPE'
+    | 'MISSING_NAME'
+    | 'NON_NUMERIC_IDENTIFICATION'
+    | 'PAYROLL_VALUE_MISSING'
+    | 'PAYROLL_WITHOUT_IDENTIFICATION'
     | 'LEDGER_MISMATCH'
     | 'DUPLICATED_ACCOUNT'
     | 'PAYROLL_FIELD_UNAVAILABLE';
@@ -66,10 +73,12 @@ const partyLabel = (row: EngineRow) =>
  *
  * Bloqueantes: cuenta de resultados con movimiento sin asignar a ningún
  * formato, concepto sin reglas, tercero sin dirección o municipio cuando el
- * formato los pide, DV que no corresponde al NIT, descuadre contra el balance
- * de prueba y dato que la fuente «Nómina» no trae. Advertencia: tercero sin
- * tipo de documento. Nunca se completa un dato que falta: se dice y se
- * bloquea. Mensajes en español con nombres y códigos legibles (DT-68).
+ * formato los pide, tercero sin tipo de documento o sin nombre, identificación
+ * no numérica en un tipo que no admite letras, DV que no corresponde al NIT,
+ * descuadre contra el balance de prueba, dato que la fuente «Nómina» no trae
+ * (ni como regla ni en el ítem) y empleado con valor sin identificación. Nunca
+ * se completa un dato que falta: se dice y se bloquea. Mensajes en español con
+ * nombres y códigos legibles (DT-68).
  */
 @Injectable()
 export class ExogenousValidationService {
@@ -84,6 +93,8 @@ export class ExogenousValidationService {
       ...(await this.unassignedAccounts(ctx, format.fiscal_year)),
       ...this.emptyConcepts(format),
       ...this.payrollFields(format, result),
+      ...this.payrollValues(format, result),
+      ...this.nonNumericIdentifications(result),
       ...this.ledgerMismatches(format, result),
       ...this.duplicatedAccounts(format, result),
       ...this.thirdPartyIdentity(result.rows),
@@ -194,6 +205,41 @@ export class ExogenousValidationService {
     }));
   }
 
+  /**
+   * Ítem de nómina sin el dato (deducciones nulas o sin la clave) y empleado
+   * con valor sin identificación: el valor no se rellena con cero ni se
+   * descarta en silencio.
+   */
+  payrollValues(format: EngineFormat, result: EngineResult): ExogenousIssue[] {
+    const column_name = new Map(format.columns.map((c) => [c.code, c.name]));
+    const missing = result.missing_payroll_values.map((m) => {
+      const more = m.items > m.examples.length ? ` y ${m.items - m.examples.length} más` : '';
+      return {
+        code: 'PAYROLL_VALUE_MISSING' as const,
+        severity: 'blocking' as const,
+        message: `${m.items === 1 ? 'Un ítem' : `${m.items} ítems`} de nómina no ${m.items === 1 ? 'trae' : 'traen'} el dato «${PAYROLL_FIELDS[m.source_field] ?? m.source_field}» que pide el concepto ${m.concept_code}, columna «${column_name.get(m.column_code) ?? m.column_code}», del formato ${format.format_code}: ${m.examples.join(', ')}${more}. No se toma como cero.`,
+        fix: { kind: 'payroll' as const, ref: m.concept_code, label: 'Recalcular o completar la nómina' },
+      };
+    });
+    const unidentified = result.payroll_without_identification.map((p) => ({
+      code: 'PAYROLL_WITHOUT_IDENTIFICATION' as const,
+      severity: 'blocking' as const,
+      message: `${p.employee_name || 'Empleado sin nombre'} tiene ${money(p.amount)} en la nómina ${p.payroll_number} (concepto ${p.concept_code}), pero no tiene número de identificación: ${COMPLETE_THIRD_PARTY}.`,
+      fix: { kind: 'third_party' as const, ref: p.payroll_number, label: 'Completar datos del empleado' },
+    }));
+    return [...missing, ...unidentified];
+  }
+
+  /** Identificación con letras en un tipo de documento que no las admite. */
+  nonNumericIdentifications(result: EngineResult): ExogenousIssue[] {
+    return result.non_numeric_identifications.map((n) => ({
+      code: 'NON_NUMERIC_IDENTIFICATION' as const,
+      severity: 'blocking' as const,
+      message: `${n.name || 'Tercero sin nombre'} tiene la identificación «${n.raw}», no numérica, y su tipo de documento (${n.document_type?.trim() || 'sin tipo'}) no admite letras (${n.origin === 'PAYROLL' ? `nómina ${n.where}` : `cuenta ${n.where}`}): identificación no numérica. Corrige el número o el tipo de documento; ${COMPLETE_THIRD_PARTY}.`,
+      fix: { kind: 'third_party' as const, ref: n.raw, label: 'Corregir la identificación del tercero' },
+    }));
+  }
+
   ledgerMismatches(format: EngineFormat, result: EngineResult): ExogenousIssue[] {
     const column_name = new Map(format.columns.map((c) => [c.code, c.name]));
     return result.mismatches.map((m) => {
@@ -226,7 +272,7 @@ export class ExogenousValidationService {
     }));
   }
 
-  /** DV que no corresponde al NIT (bloquea) y tipo de documento faltante. */
+  /** DV que no corresponde al NIT, tipo de documento o nombre faltante: bloquean. */
   thirdPartyIdentity(rows: EngineRow[]): ExogenousIssue[] {
     const seen = new Set<string>();
     const issues: ExogenousIssue[] = [];
@@ -238,8 +284,16 @@ export class ExogenousValidationService {
       if (!type) {
         issues.push({
           code: 'MISSING_DOCUMENT_TYPE',
-          severity: 'warning',
-          message: `${partyLabel(row)} no tiene tipo de documento registrado.`,
+          severity: 'blocking',
+          message: `${partyLabel(row)} no tiene tipo de documento registrado: ${COMPLETE_THIRD_PARTY}.`,
+          fix: { kind: 'third_party', ref: party.nit, label: 'Completar datos del tercero' },
+        });
+      }
+      if (!party.name.trim()) {
+        issues.push({
+          code: 'MISSING_NAME',
+          severity: 'blocking',
+          message: `El tercero con identificación ${party.nit} no tiene nombre ni razón social registrado: ${COMPLETE_THIRD_PARTY}.`,
           fix: { kind: 'third_party', ref: party.nit, label: 'Completar datos del tercero' },
         });
       }

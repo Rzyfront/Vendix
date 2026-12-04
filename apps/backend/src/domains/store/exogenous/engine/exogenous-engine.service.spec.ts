@@ -265,4 +265,77 @@ describe('computeExogenousFormat · tipos de movimiento (RF1.1)', () => {
     });
     expect(result.mismatches).toEqual([]);
   });
+  // ── FF2 fix1: datos que faltan se dicen, no se inventan (L4) ────────────
+  const payrollRule = (source_field: string) => ({
+    ...rule('5001', ''), account_pattern: null, source: 'PAYROLL' as const, movement: null, source_field,
+  });
+  const payrollItem = (over: Partial<{ employee_document_type: string | null; employee_document_number: string | null; employee_name: string; values: Record<string, number | null> }>) => ({
+    item_id: 1, payroll_number: 'NOM-1', period_end: new Date('2026-02-28T00:00:00Z'), employee_id: 7,
+    employee_document_type: 'CC', employee_document_number: '1010101010', employee_name: 'Elena',
+    values: {}, ...over,
+  });
+
+  it('P2-2: nómina con deducciones nulas no se rellena con cero; queda señalada y no se descarta', async () => {
+    const db = createFakeExogenousDb(
+      buildLedger({
+        rules: [{ concept_code: '5001', column_code: 'pago_deducible', source: 'PAYROLL', source_field: 'health' }],
+      }),
+    );
+    const engine = new ExogenousEngineService(db.client, new ExogenousConfigService(db.client));
+    for (const item of db.tables.payroll_items) item.deductions = null;
+    const { result } = await engine.compute(CTX, 2026, '1001');
+
+    expect(result.rows).toHaveLength(0);
+    expect(result.missing_payroll_values).toEqual([
+      { concept_code: '5001', column_code: 'pago_deducible', source_field: 'health', items: 1, examples: ['Elena Empleado (NOM-800)'] },
+    ]);
+  });
+
+  it('P2-2: «la clave no existe» ≠ «vale 0»; un empleado con valor sin identificación se señala', () => {
+    const result = computeExogenousFormat({
+      format: format1001([payrollRule('retention')]),
+      ledger_lines: [],
+      payroll_lines: [
+        payrollItem({ values: { retention: 0 } }),
+        payrollItem({ employee_name: 'Sin clave', values: {} }),
+        payrollItem({ employee_name: 'Sin documento', employee_document_number: null, values: { retention: 45_000 } }),
+      ],
+      trial: [],
+    });
+    expect(result.rows).toEqual([]);
+    expect(result.missing_payroll_values).toEqual([
+      { concept_code: '5001', column_code: 'pago', source_field: 'retention', items: 1, examples: ['Sin clave (NOM-1)'] },
+    ]);
+    expect(result.payroll_without_identification).toEqual([
+      { concept_code: '5001', employee_name: 'Sin documento', payroll_number: 'NOM-1', amount: 45_000 },
+    ]);
+  });
+
+  it('P2-3: un pasaporte conserva sus letras; en una cédula, la letra se señala y no se reporta otro número', () => {
+    const result = computeExogenousFormat({
+      format: format1001([rule('5002', '5110')]),
+      ledger_lines: [ledgerLine(1, 'AB123456', '41'), ledgerLine(2, 'AB-123.456', 'CC')],
+      payroll_lines: [payrollItem({ employee_document_type: 'PA', employee_document_number: 'xy 98765', values: { total_earnings: 10 } })],
+      trial,
+    });
+    expect(result.rows.map((r) => r.third_party.nit)).toEqual(['AB123456']);
+    expect(result.rows.some((r) => r.third_party.nit === '123456')).toBe(false);
+    expect(result.non_numeric_identifications).toEqual([
+      { raw: 'AB-123.456', document_type: 'CC', name: 'X SAS', origin: 'ACCOUNTING', where: '511025' },
+    ]);
+
+    const payroll = computeExogenousFormat({
+      format: format1001([payrollRule('total_earnings')]),
+      ledger_lines: [],
+      payroll_lines: [
+        payrollItem({ employee_document_type: 'PA', employee_document_number: 'xy 98765', values: { total_earnings: 10 } }),
+        payrollItem({ employee_document_type: 'CC', employee_document_number: 'C1020', values: { total_earnings: 10 } }),
+      ],
+      trial: [],
+    });
+    expect(payroll.rows.map((r) => r.third_party.nit)).toEqual(['XY98765']);
+    expect(payroll.non_numeric_identifications).toEqual([
+      { raw: 'C1020', document_type: 'CC', name: 'Elena', origin: 'PAYROLL', where: 'NOM-1' },
+    ]);
+  });
 });
