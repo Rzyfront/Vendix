@@ -1524,7 +1524,6 @@ export class PayrollFlowService {
   async sendToDian(id: number) {
     const run = await this.getPayrollRun(id);
     await this.assertPlanIncludesPayroll(run);
-    await this.assertPayrollEnablementReady(run);
 
     // Only allow sending to DIAN from approved or paid status
     if (!['approved', 'paid'].includes(run.status)) {
@@ -1533,6 +1532,8 @@ export class PayrollFlowService {
         `No se puede enviar a la DIAN una nómina «${STATUS_LABELS_ES[run.status] ?? run.status}». Debe estar «Aprobada» o «Pagada».`,
       );
     }
+    // F2-R9: data after the plan; the run's own state answers first, as before.
+    await this.assertPayrollEnablementReady(run);
 
     const payroll_items = run.payroll_items || [];
 
@@ -1645,7 +1646,6 @@ export class PayrollFlowService {
   ) {
     const run = await this.getPayrollRun(payroll_run_id);
     await this.assertPlanIncludesPayroll(run, 'payroll_adjustment');
-    await this.assertPayrollEnablementReady(run);
 
     // Adjustment notes can only be sent for runs already sent/accepted/paid
     if (!['sent', 'accepted', 'paid'].includes(run.status)) {
@@ -1654,6 +1654,8 @@ export class PayrollFlowService {
         `No se puede enviar una nota de ajuste desde una nómina «${STATUS_LABELS_ES[run.status] ?? run.status}». Debe estar «Enviada», «Aceptada» o «Pagada».`,
       );
     }
+    // F2-R9: data after the plan and the run's state.
+    await this.assertPayrollEnablementReady(run);
 
     const payroll_items = run.payroll_items || [];
     const item = payroll_items.find((i: any) => i.id === payroll_item_id);

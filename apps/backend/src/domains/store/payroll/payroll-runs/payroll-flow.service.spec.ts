@@ -1252,6 +1252,19 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     expect(prisma.withoutScope().dian_configurations.findFirst).not.toHaveBeenCalled();
   });
 
+  it('F2-R9: a draft run without enablement still answers PAYROLL_STATUS_001 (state before data, as before)', async () => {
+    const run = runFixture({ status: 'draft' });
+    const planEmissionGate = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
+    const { service } = createService(run, null, planEmissionGate, null);
+
+    await expect(
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        () => service.sendToDian(run.id),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PAYROLL_STATUS_001' });
+  });
+
   it('F2-R9: sendAdjustment without enablement ⇒ PAYROLL_PROVIDER_002, provider untouched', async () => {
     const run = runFixture({ status: 'accepted' });
     const planEmissionGate = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
