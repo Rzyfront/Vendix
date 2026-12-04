@@ -2,7 +2,7 @@ import {
   Injectable,
   ConflictException,
 } from '@nestjs/common';
-import { assertStoreHasNoAssignedResolution } from '../../store/invoicing/utils/store-resolution-guard.util';
+import { prepareStoreDeletionResolutions } from '../../store/invoicing/utils/store-resolution-guard.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -581,8 +581,9 @@ export class StoresService {
       );
     }
 
-    // F8 · una resolución asignada bloquea el borrado (FK RESTRICT).
-    await assertStoreHasNoAssignedResolution(this.prisma, id);
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
+    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
+    await prepareStoreDeletionResolutions(this.prisma, id);
 
     return this.prisma.stores.delete({
       where: { id },

@@ -13,7 +13,7 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
       stores: ['delete'],
     });
     const unscoped = createPrismaMock({
-      invoice_resolution_establishments: ['count'],
+      invoice_resolution_establishments: ['count', 'deleteMany'],
     });
     prisma.withoutScope = jest.fn(() => unscoped);
     prisma.orders.count.mockResolvedValue(0);
@@ -40,8 +40,9 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
       'Esta tienda tiene una resolución de facturación asignada. Quítasela antes de eliminar la tienda.',
     );
     expect(unscoped.invoice_resolution_establishments.count).toHaveBeenCalledWith({
-      where: { store_id: 12 },
+      where: { store_id: 12, invoice_resolution: { archived_at: null } },
     });
+    expect(unscoped.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
     expect(prisma.login_attempts.deleteMany).not.toHaveBeenCalled();
     expect(prisma.stores.delete).not.toHaveBeenCalled();
   });
@@ -51,5 +52,18 @@ describe('Store StoresService.remove — resolución asignada (F8)', () => {
 
     await expect(service.remove(12)).resolves.toEqual({ id: 12 });
     expect(prisma.stores.delete).toHaveBeenCalledWith({ where: { id: 12 } });
+  });
+
+  it('P2-3 · con solo resoluciones archivadas asignadas, suelta esas asignaciones y borra la tienda', async () => {
+    // El conteo de vigentes da 0; la asignación a la archivada «TB» se suelta.
+    const { service, prisma, unscoped } = build(0);
+
+    await expect(service.remove(12)).resolves.toEqual({ id: 12 });
+    expect(unscoped.invoice_resolution_establishments.deleteMany).toHaveBeenCalledWith({
+      where: { store_id: 12, invoice_resolution: { archived_at: { not: null } } },
+    });
+    const releaseOrder =
+      unscoped.invoice_resolution_establishments.deleteMany.mock.invocationCallOrder[0];
+    expect(releaseOrder).toBeLessThan(prisma.stores.delete.mock.invocationCallOrder[0]);
   });
 });

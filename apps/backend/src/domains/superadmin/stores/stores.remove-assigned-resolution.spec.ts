@@ -6,7 +6,7 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
   const build = (assigned: number) => {
     const prisma = createPrismaMock({
       stores: ['findUnique', 'delete'],
-      invoice_resolution_establishments: ['count'],
+      invoice_resolution_establishments: ['count', 'deleteMany'],
     });
     prisma.stores.findUnique.mockResolvedValue({
       id: 12,
@@ -33,6 +33,7 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
     expect(error.getResponse().message).toBe(
       'Esta tienda tiene una resolución de facturación asignada. Quítasela antes de eliminar la tienda.',
     );
+    expect(prisma.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
     expect(prisma.stores.delete).not.toHaveBeenCalled();
   });
 
@@ -40,6 +41,13 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
     const { service, prisma } = build(0);
 
     await service.remove(12);
+    expect(prisma.invoice_resolution_establishments.count).toHaveBeenCalledWith({
+      where: { store_id: 12, invoice_resolution: { archived_at: null } },
+    });
+    // P2-3 · las asignaciones a resoluciones archivadas se sueltan antes.
+    expect(prisma.invoice_resolution_establishments.deleteMany).toHaveBeenCalledWith({
+      where: { store_id: 12, invoice_resolution: { archived_at: { not: null } } },
+    });
     expect(prisma.stores.delete).toHaveBeenCalledWith({ where: { id: 12 } });
   });
 });
