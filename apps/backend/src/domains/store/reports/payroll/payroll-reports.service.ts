@@ -42,11 +42,13 @@ export class PayrollReportsService {
     store_id: number | null;
   }> {
     const { organization_id, store_id } = this.getContext();
+    if (!organization_id) throw new Error('Organization context required');
     const scope = await this.fiscalScope.getFiscalScope(organization_id);
-    return {
-      organization_id,
-      store_id: scope === 'STORE' && store_id ? store_id : null,
-    };
+    if (scope !== 'STORE') return { organization_id, store_id: null };
+    // Fail closed: a STORE fiscal scope without a store in context must never
+    // fall back to the whole organization.
+    if (!store_id) throw new Error('Store context required');
+    return { organization_id, store_id };
   }
 
   private buildRunWhere(
