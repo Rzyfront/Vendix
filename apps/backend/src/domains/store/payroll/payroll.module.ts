@@ -1,4 +1,5 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { PlanEmissionGateService } from '../subscriptions/services/plan-emission-gate.service';
+import { Module, OnModuleInit, Optional } from '@nestjs/common';
 import { BulkUploadsModule } from '../bulk-uploads/bulk-uploads.module';
 import { BulkUploadHandlerRegistry } from '../bulk-uploads/bulk-upload-handler.registry';
 import { EmployeesBulkJobHandler } from './employees/employees-bulk-job.handler';
@@ -113,6 +114,8 @@ export class PayrollModule implements OnModuleInit {
     private readonly payrollBankExportService: PayrollBankExportService,
     private readonly bulkJobRegistry: BulkUploadHandlerRegistry,
     private readonly employeesBulkJobHandler: EmployeesBulkJobHandler,
+    // FV0 · TV0.5: plan lock in the N3 previews (@Global SubscriptionsModule).
+    @Optional() private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   /**
@@ -138,6 +141,7 @@ export class PayrollModule implements OnModuleInit {
         settlementsService: this.settlementsService,
         settlementFlowService: this.settlementFlowService,
         payrollBankExportService: this.payrollBankExportService,
+        planEmissionGate: this.planEmissionGate,
       }),
     );
   }

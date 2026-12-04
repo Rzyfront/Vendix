@@ -7,6 +7,7 @@ import {
   ToolPreview,
 } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
 import { PayrollRunsService } from '../../../domains/store/payroll/payroll-runs/payroll-runs.service';
 import { PayrollFlowService } from '../../../domains/store/payroll/payroll-runs/payroll-flow.service';
 import { PilaReportService } from '../../../domains/store/payroll/pila/pila-report.service';
@@ -42,6 +43,11 @@ export interface PayrollToolDeps {
   settlementsService: SettlementsService;
   settlementFlowService: SettlementFlowService;
   payrollBankExportService: PayrollBankExportService;
+  /**
+   * FV0 · TV0.5: plan lock run first in the payroll transmission preview.
+   * Optional; the flow service still enforces it at apply time.
+   */
+  planEmissionGate?: EmissionPlanGate;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -973,7 +979,15 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       requiresConfirmation: true,
       fiscalResponsibility: 'strict',
       irreversible: true,
-      preview: async (args): Promise<ToolPreview> => {
+      preview: async (args, context): Promise<ToolPreview> => {
+        // FV0 · TV0.5 (R10): transmitir sin plan, bloqueado antes del token.
+        const locked = await emissionLockPreview(deps.planEmissionGate, {
+          family: 'payroll',
+          document: 'payroll',
+          context,
+          target: 'Transmitir la nómina electrónica a la DIAN',
+        });
+        if (locked) return locked;
         const runId = toPositiveInt(args.payroll_run_id);
         if (!runId) {
           return {

@@ -291,6 +291,11 @@ export interface ToolPreview {
    */
   discrepancy?: DiscrepancySignal;
   /**
+   * FV0 · TV0.5 — code of the domain lock that blocked an `error` preview
+   * (e.g. `PLAN_MODULE_NOT_INCLUDED`), the same the screens answer.
+   */
+  errorCode?: string;
+  /**
    * FV0 — stamped by the registry from the tool's declaration (never by the
    * tool's own preview), so the card shows the responsibility notice.
    */
