@@ -9,8 +9,11 @@ import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { QueryEmployeeDto } from './dto/query-employee.dto';
 import { normalizeEmail } from '@common/utils/email.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { resolveEmployeeCostCenter } from '../cost-centers/cost-center.shared';
 
 const EMPLOYEE_INCLUDE = {
+  // FV6 fix1: el centro de costo con su nombre (la pantalla nunca muestra ids).
+  cost_center_ref: { select: { id: true, code: true, name: true, kind: true, is_active: true } },
   employee_stores: {
     select: {
       id: true,
@@ -221,6 +224,13 @@ export class EmployeesService {
         }
       }
 
+      // FV6 fix1: centro de costo de la tienda (o el sembrado del grupo).
+      const cost_center = await resolveEmployeeCostCenter(
+        this.prisma as any,
+        { organization_id: context.organization_id!, store_id: context.store_id },
+        { cost_center_id: dto.cost_center_id, cost_center: dto.cost_center },
+      );
+
       const result = await this.prisma.$transaction(async (tx) => {
         const employee = await tx.employees.create({
           data: {
@@ -251,6 +261,10 @@ export class EmployeesService {
             arl_risk_level: dto.arl_risk_level || 1,
             severance_fund: dto.severance_fund || null,
             compensation_fund: dto.compensation_fund || null,
+            ...(cost_center && {
+              cost_center: cost_center.cost_center,
+              cost_center_id: cost_center.cost_center_id,
+            }),
           },
         });
 
@@ -473,6 +487,23 @@ export class EmployeesService {
     await this.findOne(id);
 
     const update_data: any = { ...dto };
+
+    // FV6 fix1: el centro y su grupo se guardan juntos (la causación lee el
+    // grupo, el reporte el centro).
+    if (dto.cost_center_id !== undefined || dto.cost_center !== undefined) {
+      const context = this.getContext();
+      const cost_center = await resolveEmployeeCostCenter(
+        this.prisma as any,
+        { organization_id: context.organization_id!, store_id: context.store_id },
+        { cost_center_id: dto.cost_center_id, cost_center: dto.cost_center },
+      );
+      delete update_data.cost_center_id;
+      delete update_data.cost_center;
+      if (cost_center) {
+        update_data.cost_center = cost_center.cost_center;
+        update_data.cost_center_id = cost_center.cost_center_id;
+      }
+    }
 
     if (dto.base_salary !== undefined) {
       update_data.base_salary = new Prisma.Decimal(dto.base_salary);

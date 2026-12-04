@@ -1123,6 +1123,20 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'compara el costo de personal administrativo y operativo',
     'costo total de nómina por centro de costo de noviembre',
   ],
+  create_cost_center: [
+    'crea un centro de costo Bodega',
+    'agrega el centro de costo de domicilios',
+    'nuevo centro de costo para la cocina en operativo',
+    'quiero un centro de costo nuevo para mercadeo',
+    'abre un centro de costo BOD que vaya a costo de producción',
+  ],
+  update_cost_center: [
+    'renombra el centro de costo Ventas a Comercial',
+    'desactiva el centro de costo de bodega',
+    'cambia el código del centro de costo administrativo',
+    'pasa el centro de costo cocina al grupo operativo',
+    'reactiva el centro de costo de domicilios',
+  ],
   export_cost_center_report: [
     'descarga el reporte por centro de costo en Excel',
     'exporta la nómina por centro de costo',

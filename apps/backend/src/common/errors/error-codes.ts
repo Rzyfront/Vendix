@@ -4621,6 +4621,28 @@ export const ErrorCodes = {
     devMessage:
       'Ya existe una nómina con ese número. Inténtalo de nuevo.',
   },
+  // FV6 fix1: centros de costo de la tienda.
+  PAYROLL_COST_CENTER_FIND_001: {
+    code: 'PAYROLL_COST_CENTER_FIND_001',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese centro de costo en esta tienda.',
+  },
+  PAYROLL_COST_CENTER_DUP_001: {
+    code: 'PAYROLL_COST_CENTER_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ya existe un centro de costo con ese código o ese nombre en esta tienda.',
+  },
+  PAYROLL_COST_CENTER_IN_USE_001: {
+    code: 'PAYROLL_COST_CENTER_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'Este centro de costo tiene empleados activos. Pásalos a otro centro de costo antes de desactivarlo.',
+  },
+  PAYROLL_COST_CENTER_INACTIVE_001: {
+    code: 'PAYROLL_COST_CENTER_INACTIVE_001',
+    httpStatus: 409,
+    devMessage: 'Ese centro de costo está inactivo. Actívalo o elige otro.',
+  },
   PAYROLL_CROSS_STORE_FISCAL_001: {
     code: 'PAYROLL_CROSS_STORE_FISCAL_001',
     httpStatus: 409,

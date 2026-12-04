@@ -55,6 +55,9 @@ export const FISCAL_TOOL_LABELS: Readonly<Record<string, string>> = {
   update_employee_fiscal_profile: 'Cambiar perfil de retención de un empleado',
   create_payroll_run: 'Crear nómina',
   update_payroll_settings: 'Cambiar configuración de nómina',
+  // FV6 fix1
+  create_cost_center: 'Crear centro de costo',
+  update_cost_center: 'Editar centro de costo',
   generate_fiscal_obligations: 'Generar obligaciones fiscales',
   create_declaration_draft: 'Crear borrador de declaración',
   recalculate_declaration: 'Recalcular declaración',

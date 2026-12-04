@@ -1,0 +1,117 @@
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
+import { CostCentersController } from './cost-centers.controller';
+import { CostCentersService } from './cost-centers.service';
+import { resolveEmployeeCostCenter } from './cost-center.shared';
+
+/**
+ * FV6 fix1 (P-FV6.1 = A): la pantalla de centros de costo (Nómina >
+ * Configuración) y la asignación al empleado.
+ */
+const CTX = { organization_id: 2, store_id: 7, user_id: 3, app_type: 'STORE_ADMIN' } as any;
+const run = <T>(fn: () => Promise<T>) => RequestContextService.run(CTX, fn) as Promise<T>;
+
+const CENTERS = [
+  { id: 11, store_id: 7, code: 'ADM', name: 'Administrativo', kind: 'administrative', is_active: true },
+  { id: 13, store_id: 7, code: 'VEN', name: 'Ventas', kind: 'sales', is_active: true },
+  { id: 14, store_id: 7, code: 'BOD', name: 'Bodega', kind: 'operational', is_active: false },
+];
+
+function db(over: { active?: number } = {}) {
+  const find = (where: any) =>
+    CENTERS.find(
+      (c) =>
+        (where.id === undefined || c.id === where.id) &&
+        (where.code === undefined || c.code === where.code) &&
+        (where.store_id === undefined || c.store_id === where.store_id),
+    ) ?? null;
+  const prisma: any = {
+    cost_centers: {
+      findFirst: jest.fn(async ({ where }: any) => (where.OR ? null : find(where))),
+      findMany: jest.fn(async () => CENTERS),
+      createMany: jest.fn(),
+      update: jest.fn(),
+    },
+    employees: {
+      groupBy: jest.fn(async () => [{ cost_center_id: 13, _count: { _all: over.active ?? 2 } }]),
+      updateMany: jest.fn(),
+    },
+  };
+  prisma.$transaction = jest.fn(async (fn: any) => fn(prisma));
+  return prisma;
+}
+
+describe('CostCentersController · permisos de la pantalla', () => {
+  const perms = (method: keyof CostCentersController) =>
+    Reflect.getMetadata(PERMISSIONS_KEY, CostCentersController.prototype[method]);
+
+  it('lee con el permiso de empleados y escribe con el de configuración de nómina', () => {
+    expect(perms('findAll')).toEqual(['store:payroll:employees:read']);
+    expect(perms('create')).toEqual(['store:payroll:settings:write']);
+    expect(perms('update')).toEqual(['store:payroll:settings:write']);
+  });
+});
+
+describe('CostCentersService.update', () => {
+  it('no desactiva un centro con empleados activos (409) y no escribe ni audita', () =>
+    run(async () => {
+      const prisma = db();
+      const audit = { log: jest.fn() };
+      const service = new CostCentersService(prisma, audit as any);
+      await expect(service.update(13, { is_active: false })).rejects.toMatchObject({
+        errorCode: 'PAYROLL_COST_CENTER_IN_USE_001',
+      });
+      expect(prisma.cost_centers.update).not.toHaveBeenCalled();
+      expect(audit.log).not.toHaveBeenCalled();
+    }));
+
+  it('sin cambios reales no escribe ni deja auditoría', () =>
+    run(async () => {
+      const prisma = db();
+      const audit = { log: jest.fn() };
+      const service = new CostCentersService(prisma, audit as any);
+      const view = await service.update(13, { name: 'Ventas', code: 'ven' });
+      expect(view).toMatchObject({ code: 'VEN', name: 'Ventas', active_employees: 2 });
+      expect(prisma.cost_centers.update).not.toHaveBeenCalled();
+      expect(audit.log).not.toHaveBeenCalled();
+    }));
+
+  it('un centro de otra tienda o inexistente → 404', () =>
+    run(async () => {
+      const service = new CostCentersService(db(), { log: jest.fn() } as any);
+      await expect(service.update(999, { name: 'X' })).rejects.toMatchObject({
+        errorCode: 'PAYROLL_COST_CENTER_FIND_001',
+      });
+    }));
+});
+
+describe('resolveEmployeeCostCenter (alta y edición de empleados)', () => {
+  const scope = { organization_id: 2, store_id: 7 };
+
+  it('con el centro elegido guarda el centro y su grupo (lo que lee la causación)', async () => {
+    expect(await resolveEmployeeCostCenter(db(), scope, { cost_center_id: 13 })).toEqual({
+      cost_center_id: 13,
+      cost_center: 'sales',
+    });
+  });
+
+  it('con solo el grupo toma el centro sembrado de ese grupo', async () => {
+    expect(await resolveEmployeeCostCenter(db(), scope, { cost_center: 'administrative' })).toEqual({
+      cost_center_id: 11,
+      cost_center: 'administrative',
+    });
+  });
+
+  it('un centro inactivo o de otra tienda no se asigna', async () => {
+    await expect(resolveEmployeeCostCenter(db(), scope, { cost_center_id: 14 })).rejects.toMatchObject({
+      errorCode: 'PAYROLL_COST_CENTER_INACTIVE_001',
+    });
+    await expect(resolveEmployeeCostCenter(db(), { ...scope, store_id: 8 }, { cost_center_id: 13 })).rejects.toMatchObject({
+      errorCode: 'PAYROLL_COST_CENTER_FIND_001',
+    });
+  });
+
+  it('sin centro ni grupo no cambia nada', async () => {
+    expect(await resolveEmployeeCostCenter(db(), scope, {})).toBeNull();
+  });
+});

@@ -174,6 +174,9 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   // FV3 · TV3: retención en la fuente laboral y aportes (fiscales)
   update_employee_fiscal_profile: 'strict',
   update_payroll_settings: 'strict',
+  // FV6 fix1 · centros de costo por tienda (contables)
+  create_cost_center: 'standard',
+  update_cost_center: 'standard',
   // Obligaciones y declaraciones
   generate_fiscal_obligations: 'strict',
   create_declaration_draft: 'strict',

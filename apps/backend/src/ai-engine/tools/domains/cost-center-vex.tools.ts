@@ -1,36 +1,58 @@
 import { randomUUID } from 'node:crypto';
-import type { RegisteredTool, ToolExecutionContext } from '../interfaces/tool.interface';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import type {
+  RegisteredTool,
+  ToolExecutionContext,
+  ToolPreview,
+} from '../interfaces/tool.interface';
 import type { PayrollReportsService } from '../../../domains/store/reports/payroll/payroll-reports.service';
 import type { PayrollReportsExportService } from '../../../domains/store/reports/payroll/payroll-reports-export.service';
 import type { S3Service } from '../../../common/services/s3.service';
+import type {
+  CostCenterView,
+  CostCentersService,
+} from '../../../domains/store/payroll/cost-centers/cost-centers.service';
 import {
-  COST_CENTER_LABELS,
-  COST_CENTER_PUC_GROUPS,
+  CreateCostCenterDto,
+  UpdateCostCenterDto,
+} from '../../../domains/store/payroll/cost-centers/dto/cost-center.dto';
+import {
+  COST_CENTER_KIND_LABELS,
+  COST_CENTER_KIND_PUC,
+  COST_CENTER_KINDS,
+  isCostCenterKind,
+  normalizeCostCenterCode,
+} from '../../../domains/store/payroll/cost-centers/cost-center.shared';
+import {
   PAYROLL_COST_CENTER_REPORT,
   costCenterTotals,
 } from '../../../common/reports/payroll-report.shared';
 
 /**
- * FV6 · TV6 (R1, R12 · RV1.1) — Vex y el centro de costo, dentro de la tienda.
+ * FV6 · TV6 (R1, R12 · RV1.1) + fix1 (P-FV6.1 = A) — Vex y el centro de
+ * costo, dentro de la tienda. Los centros viven en la tabla `cost_centers`
+ * de cada tienda (sembrados Administrativo, Ventas y Operativo); cada uno
+ * pertenece a un grupo de gasto de la nómina (51/52/72).
  *
- * El modelo real: el centro de costo es el campo fijo `employees.cost_center`
- * (Administrativo, Ventas, Operativo). No existe una tabla de centros de
- * costo, así que no hay nada que crear ni editar: `create_cost_center` y
- * `update_cost_center` quedan pendientes de la decisión de Rafael (pregunta
- * en el resultado de FV6). Lo que existe se consulta y se exporta:
- *
- *  - `list_cost_centers` (N0): los tres centros, su grupo PUC por defecto y
- *    los empleados activos de cada uno.
+ *  - `list_cost_centers` (N0): los centros, su grupo PUC y empleados activos.
  *  - `get_cost_center_report` (N0): la nómina liquidada por centro de costo,
  *    con los mismos ítems de Reportes > Nómina > «Nómina por empleado».
  *  - `export_cost_center_report` (N0): el mismo reporte en Excel, con hoja
  *    «Filtros», sin tarjeta.
+ *  - `create_cost_center` / `update_cost_center` (N1, `standard`): vista
+ *    previa + confirmación con el servicio de la pantalla (Nómina >
+ *    Configuración), que audita el antes y el después. Sin `compensate`:
+ *    van de a una, nunca en un lote de varios. No son irreversibles: un
+ *    centro se edita o se desactiva.
  *
- * Nada de ids internos en lo que ve la persona (DT-68).
+ * Nada de ids internos en lo que ve la persona (DT-68): el centro se nombra
+ * por su código o su nombre.
  */
 
 export interface CostCenterVexToolDeps {
-  payrollReports: Pick<PayrollReportsService, 'getPayrollByCostCenter' | 'getCostCenterHeadcount'>;
+  costCenters: Pick<CostCentersService, 'findAll' | 'findByCode' | 'create' | 'update'>;
+  payrollReports: Pick<PayrollReportsService, 'getPayrollByCostCenter'>;
   payrollReportsExport: Pick<PayrollReportsExportService, 'exportByCostCenter'>;
   s3: Pick<S3Service, 'uploadFile' | 'getPresignedUrl'>;
 }
@@ -39,15 +61,17 @@ export interface CostCenterVexToolDeps {
 const PERM_EMPLOYEES_READ = 'store:payroll:employees:read';
 /** `ReportsController` (`store/reports/payroll/*`). */
 const PERM_REPORTS_READ = 'store:payroll:read';
+/** `CostCentersController` POST/PATCH (Nómina > Configuración). */
+const PERM_SETTINGS_WRITE = 'store:payroll:settings:write';
 
 const LINK_TTL_SECONDS = 15 * 60;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const DELIVERY_NOTE =
   'Muestra el archivo con vex_render_file pasando s3_key y file_name (nunca download_url: vence en 15 minutos). No describas cifras que no leíste; los totales de arriba son los del archivo.';
-const FIXED_NOTE =
-  'Los centros de costo son fijos (Administrativo, Ventas y Operativo) y se asignan a cada empleado en Nómina > Empleados. Por ahora no se pueden crear, renombrar ni borrar centros de costo: si la persona lo pide, díselo así y no lo intentes con otra herramienta.';
+const LIST_NOTE =
+  'Los centros de costo se administran en Nómina > Configuración y se asignan a cada empleado en Nómina > Empleados. Para crear uno usa create_cost_center; para renombrarlo, cambiar su grupo o desactivarlo, update_cost_center. Un centro no se borra: se desactiva.';
 const REPORT_NOTE =
-  'Cada empleado cuenta en el centro de costo que tiene hoy en Nómina > Empleados. Solo entran nóminas aprobadas, enviadas, aceptadas o pagadas, por la fecha de fin del período, igual que Reportes > Nómina.';
+  'Cada empleado cuenta en el centro de costo que tiene hoy en Nómina > Empleados; en Asientos y Libro auxiliar, cada línea lleva el centro que tenía el empleado al causar la nómina. Solo entran nóminas aprobadas, enviadas, aceptadas o pagadas, por la fecha de fin del período, igual que Reportes > Nómina.';
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -129,29 +153,297 @@ const RANGE_PARAMETERS = {
   },
 } as const;
 
+const ACTIVE_LABEL = (active: boolean) => (active ? 'Activo' : 'Inactivo');
+
+/** Centro como lo ve la persona: código y nombre, nunca id. */
+function readableCenter(center: CostCenterView) {
+  return {
+    code: center.code,
+    name: center.name,
+    group: center.kind_label,
+    puc_group: center.puc_group,
+    status: ACTIVE_LABEL(center.is_active),
+    active_employees: center.active_employees,
+  };
+}
+
+function previewError(target: string, message: string): ToolPreview {
+  return { status: 'error', target, changes: [], message, domain: 'payroll' };
+}
+
+function cleanString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length ? trimmed : undefined;
+}
+
+function validated<T extends object>(
+  DtoClass: new () => T,
+  plain: Record<string, unknown>,
+): { ok: true; dto: T } | { ok: false; message: string } {
+  const dto = plainToInstance(DtoClass, plain);
+  const errors = validateSync(dto, { whitelist: true, forbidNonWhitelisted: true });
+  if (!errors.length) return { ok: true, dto };
+  const details = errors.flatMap((e) => Object.values(e.constraints ?? {})).join('; ');
+  return { ok: false, message: `Los datos no pasaron la validación: ${details}.` };
+}
+
+type Change = ToolPreview['changes'][number];
+
+async function planCreate(
+  deps: CostCenterVexToolDeps,
+  args: Record<string, any>,
+  context: ToolExecutionContext,
+): Promise<{ ok: true; dto: CreateCostCenterDto; changes: Change[] } | { ok: false; message: string }> {
+  const noStore = storeContextError(context);
+  if (noStore) return { ok: false, message: noStore };
+  const kind = cleanString(args.kind) ?? 'administrative';
+  if (!isCostCenterKind(kind)) {
+    return { ok: false, message: 'El grupo va como administrative, sales u operational.' };
+  }
+  const check = validated(CreateCostCenterDto, {
+    code: cleanString(args.code),
+    name: cleanString(args.name),
+    kind,
+  });
+  if (!check.ok) return check;
+  const dto = check.dto;
+  const centers = await deps.costCenters.findAll({ include_inactive: true });
+  const name = dto.name.trim().toLowerCase();
+  const clash = centers.find(
+    (c) => c.code === normalizeCostCenterCode(dto.code) || c.name.trim().toLowerCase() === name,
+  );
+  if (clash) {
+    return {
+      ok: false,
+      message: `Ya existe el centro de costo ${clash.code} «${clash.name}» en esta tienda. Usa otro código y otro nombre, o edítalo con update_cost_center.`,
+    };
+  }
+  return {
+    ok: true,
+    dto,
+    changes: [
+      { field: 'code', label: 'Código', from: null, to: normalizeCostCenterCode(dto.code) },
+      { field: 'name', label: 'Nombre', from: null, to: dto.name.trim() },
+      {
+        field: 'kind',
+        label: 'Grupo de la nómina',
+        from: null,
+        to: `${COST_CENTER_KIND_LABELS[kind]} (${COST_CENTER_KIND_PUC[kind]})`,
+      },
+      { field: 'is_active', label: 'Estado', from: null, to: 'Activo' },
+    ],
+  };
+}
+
+async function planUpdate(
+  deps: CostCenterVexToolDeps,
+  args: Record<string, any>,
+  context: ToolExecutionContext,
+): Promise<
+  | { ok: true; center: CostCenterView; dto: UpdateCostCenterDto; changes: Change[]; kindChanged: boolean }
+  | { ok: false; message: string }
+> {
+  const noStore = storeContextError(context);
+  if (noStore) return { ok: false, message: noStore };
+  const ref = cleanString(args.cost_center);
+  if (!ref) return { ok: false, message: 'Dime el código o el nombre del centro de costo.' };
+  const centers = await deps.costCenters.findAll({ include_inactive: true });
+  const center =
+    centers.find((c) => c.code === normalizeCostCenterCode(ref)) ??
+    centers.find((c) => c.name.trim().toLowerCase() === ref.toLowerCase());
+  if (!center) {
+    return {
+      ok: false,
+      message: `No encontré el centro de costo «${ref}» en esta tienda. Los centros son: ${centers.map((c) => `${c.code} ${c.name}`).join(', ') || 'ninguno'}.`,
+    };
+  }
+  const kind = cleanString(args.kind);
+  if (kind !== undefined && !isCostCenterKind(kind)) {
+    return { ok: false, message: 'El grupo va como administrative, sales u operational.' };
+  }
+  const plain: Record<string, unknown> = {};
+  if (cleanString(args.new_code) !== undefined) plain.code = cleanString(args.new_code);
+  if (cleanString(args.new_name) !== undefined) plain.name = cleanString(args.new_name);
+  if (kind !== undefined) plain.kind = kind;
+  if (typeof args.is_active === 'boolean') plain.is_active = args.is_active;
+  const check = validated(UpdateCostCenterDto, plain);
+  if (!check.ok) return check;
+  const dto = check.dto;
+
+  const changes: Change[] = [];
+  if (dto.code !== undefined && dto.code !== center.code) {
+    changes.push({ field: 'code', label: 'Código', from: center.code, to: dto.code });
+  }
+  if (dto.name !== undefined && dto.name !== center.name) {
+    changes.push({ field: 'name', label: 'Nombre', from: center.name, to: dto.name });
+  }
+  if (dto.kind !== undefined && dto.kind !== center.kind) {
+    changes.push({
+      field: 'kind',
+      label: 'Grupo de la nómina',
+      from: `${COST_CENTER_KIND_LABELS[center.kind]} (${COST_CENTER_KIND_PUC[center.kind]})`,
+      to: `${COST_CENTER_KIND_LABELS[dto.kind]} (${COST_CENTER_KIND_PUC[dto.kind]})`,
+    });
+  }
+  if (dto.is_active !== undefined && dto.is_active !== center.is_active) {
+    changes.push({
+      field: 'is_active',
+      label: 'Estado',
+      from: ACTIVE_LABEL(center.is_active),
+      to: ACTIVE_LABEL(dto.is_active),
+    });
+  }
+  if (changes.length === 0) {
+    return { ok: false, message: `El centro de costo ${center.code} «${center.name}» ya está así: no hay nada que cambiar.` };
+  }
+  if (dto.is_active === false && center.is_active && center.active_employees > 0) {
+    return {
+      ok: false,
+      message: `${center.name} tiene ${center.active_employees} empleado(s) activo(s). Pásalos a otro centro de costo en Nómina > Empleados antes de desactivarlo.`,
+    };
+  }
+  const others = centers.filter((c) => c.code !== center.code);
+  const clash = others.find(
+    (c) =>
+      (dto.code !== undefined && c.code === dto.code) ||
+      (dto.name !== undefined && c.name.trim().toLowerCase() === dto.name.trim().toLowerCase()),
+  );
+  if (clash) {
+    return { ok: false, message: `Ya existe el centro de costo ${clash.code} «${clash.name}» en esta tienda.` };
+  }
+  return {
+    ok: true,
+    center,
+    dto,
+    changes,
+    kindChanged: changes.some((c) => c.field === 'kind'),
+  };
+}
+
 export function createCostCenterVexTools(deps: CostCenterVexToolDeps): RegisteredTool[] {
   return [
     // ─── list_cost_centers (N0) ──────────────────────────────────────────
     {
       name: 'list_cost_centers',
-      version: '1',
+      version: '2',
       domain: 'payroll',
       readOnly: true,
       description:
-        'Lista los centros de costo de la tienda (Administrativo, Ventas y Operativo), el grupo PUC al que va por defecto la nómina de cada uno y cuántos empleados activos tiene cada centro de costo. Los centros de costo son fijos: no se pueden crear ni renombrar.',
-      parameters: { type: 'object', properties: {} },
+        'Lista los centros de costo de la tienda: código, nombre, grupo de la nómina (Administrativo 51, Ventas 52 u Operativo 72), si está activo y cuántos empleados activos tiene cada centro de costo. Con include_inactive también los desactivados.',
+      parameters: {
+        type: 'object',
+        properties: {
+          include_inactive: { type: 'boolean', description: 'Incluir los centros de costo desactivados.' },
+        },
+      },
       requiredPermissions: [PERM_EMPLOYEES_READ],
-      handler: guard(async (_args, context) => {
+      handler: guard(async (args, context) => {
         const noStore = storeContextError(context);
         if (noStore) return { error: noStore };
-        const headcount = await deps.payrollReports.getCostCenterHeadcount();
+        const centers = await deps.costCenters.findAll({
+          include_inactive: args.include_inactive === true,
+        });
         return {
-          cost_centers: headcount.map((row) => ({
-            name: COST_CENTER_LABELS[row.cost_center],
-            puc_group: COST_CENTER_PUC_GROUPS[row.cost_center],
-            active_employees: row.active_employees,
-          })),
-          note: FIXED_NOTE,
+          cost_centers: centers.map(readableCenter),
+          note: LIST_NOTE,
+        };
+      }),
+    },
+
+    // ─── create_cost_center (N1, standard) ───────────────────────────────
+    {
+      name: 'create_cost_center',
+      version: '1',
+      domain: 'payroll',
+      description:
+        'Crea un centro de costo en esta tienda, igual que «Nuevo centro de costo» en Nómina > Configuración: código corto (letras y números, p. ej. BOD), nombre y grupo de la nómina (administrative = 51 administración, sales = 52 ventas, operational = 72 costo; por defecto administrative). Muestra la vista previa y pide confirmación; va solo, nunca en un lote. No se borra: se edita o se desactiva con update_cost_center.',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: 'Código corto, único en la tienda (se guarda en mayúsculas).' },
+          name: { type: 'string', description: 'Nombre del centro de costo, único en la tienda.' },
+          kind: { type: 'string', enum: [...COST_CENTER_KINDS] },
+        },
+        required: ['code', 'name'],
+      },
+      requiredPermissions: [PERM_SETTINGS_WRITE],
+      requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
+      preview: async (args, context): Promise<ToolPreview> => {
+        const plan = await planCreate(deps, args ?? {}, context);
+        if (!plan.ok) return previewError('Crear centro de costo', plan.message);
+        return {
+          status: 'ok',
+          target: `Nuevo centro de costo «${plan.dto.name}»`,
+          label: `Crear el centro de costo ${plan.dto.name}`,
+          changes: plan.changes,
+          message:
+            'Queda activo en esta tienda y se puede asignar a los empleados. La nómina de sus empleados se causa en el grupo elegido. Un centro de costo no se borra: se edita o se desactiva.',
+          domain: 'payroll',
+        };
+      },
+      handler: guard(async (args, context) => {
+        const plan = await planCreate(deps, args, context);
+        if (!plan.ok) return { error: plan.message };
+        const saved = await deps.costCenters.create(plan.dto, {
+          source: 'ai_agent',
+          tool: 'create_cost_center',
+        });
+        return {
+          applied: true,
+          action: 'Centro de costo creado',
+          cost_center: readableCenter(saved),
+        };
+      }),
+    },
+
+    // ─── update_cost_center (N1, standard) ───────────────────────────────
+    {
+      name: 'update_cost_center',
+      version: '1',
+      domain: 'payroll',
+      description:
+        'Edita un centro de costo de esta tienda (Nómina > Configuración): nuevo código, nuevo nombre, grupo de la nómina (administrative 51, sales 52, operational 72) o activarlo/desactivarlo. El centro se identifica por su código o su nombre actual, nunca por un id. Solo cambia lo indicado. No se puede desactivar si tiene empleados activos. Muestra la vista previa con el antes y el después y pide confirmación; va solo, nunca en un lote.',
+      parameters: {
+        type: 'object',
+        properties: {
+          cost_center: { type: 'string', description: 'Código o nombre actual del centro de costo.' },
+          new_code: { type: 'string' },
+          new_name: { type: 'string' },
+          kind: { type: 'string', enum: [...COST_CENTER_KINDS] },
+          is_active: { type: 'boolean', description: 'false para desactivarlo, true para reactivarlo.' },
+        },
+        required: ['cost_center'],
+      },
+      requiredPermissions: [PERM_SETTINGS_WRITE],
+      requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
+      preview: async (args, context): Promise<ToolPreview> => {
+        const plan = await planUpdate(deps, args ?? {}, context);
+        if (!plan.ok) return previewError('Editar centro de costo', plan.message);
+        return {
+          status: 'ok',
+          target: `Centro de costo «${plan.center.name}»`,
+          label: `Editar el centro de costo ${plan.center.name}`,
+          changes: plan.changes,
+          message: plan.kindChanged
+            ? 'Cambiar el grupo mueve a sus empleados al nuevo grupo: las nóminas que se causen desde ahora van a esa cuenta; los asientos ya causados no cambian.'
+            : 'Los asientos ya causados conservan el centro de costo; solo cambia cómo se ve y lo que venga.',
+          domain: 'payroll',
+        };
+      },
+      handler: guard(async (args, context) => {
+        const plan = await planUpdate(deps, args, context);
+        if (!plan.ok) return { error: plan.message };
+        const saved = await deps.costCenters.update(plan.center.id, plan.dto, {
+          source: 'ai_agent',
+          tool: 'update_cost_center',
+        });
+        return {
+          applied: true,
+          action: 'Centro de costo actualizado',
+          cost_center: readableCenter(saved),
         };
       }),
     },
