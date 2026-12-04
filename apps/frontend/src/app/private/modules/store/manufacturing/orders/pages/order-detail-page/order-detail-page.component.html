@@ -45,7 +45,11 @@
               <p class="font-semibold">
                 {{ plant.name }}
                 @if (!plant.is_active) {
-                  <span class="text-text-secondary">(inactiva)</span>
+                  <app-tooltip content="La planta de esta orden está inactiva" color="default" size="sm">
+                    <span tabindex="0" data-testid="plant-inactive-pill">
+                      <app-badge variant="neutral" size="sm" badgeStyle="outline">Inactiva</app-badge>
+                    </span>
+                  </app-tooltip>
                 }
               </p>
             </div>
@@ -117,12 +121,21 @@
       @if (showShortages()) {
         <app-card title="Faltantes de insumos" [responsive]="true">
           @if (hasShortages()) {
-            <div
-              class="flex items-start gap-2 p-3 mb-3 rounded-md border border-amber-200 bg-amber-50 text-amber-900 text-sm"
-              role="alert"
-            >
-              <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0" />
-              <p>Hay insumos sin stock suficiente para producir esta orden.</p>
+            <div class="mb-3" role="alert">
+              <app-tooltip
+                content="Hay insumos sin stock suficiente para producir esta orden"
+                color="default"
+                size="sm"
+              >
+                <span tabindex="0" data-testid="shortages-pill">
+                  <app-badge variant="warning" size="sm">
+                    <span class="inline-flex items-center gap-1">
+                      <app-icon name="alert-triangle" [size]="12" />
+                      Faltan insumos
+                    </span>
+                  </app-badge>
+                </span>
+              </app-tooltip>
             </div>
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
@@ -152,10 +165,20 @@
               </table>
             </div>
           } @else {
-            <p class="text-sm text-green-700 flex items-center gap-2">
-              <app-icon name="check-circle" [size]="16" />
-              Hay stock suficiente de todos los insumos.
-            </p>
+            <app-tooltip
+              content="Hay stock suficiente de todos los insumos"
+              color="default"
+              size="sm"
+            >
+              <span tabindex="0" data-testid="stock-ok-pill">
+                <app-badge variant="success" size="sm">
+                  <span class="inline-flex items-center gap-1">
+                    <app-icon name="check-circle" [size]="12" />
+                    Stock completo
+                  </span>
+                </app-badge>
+              </span>
+            </app-tooltip>
           }
         </app-card>
       }
@@ -163,9 +186,7 @@
       <!-- Líneas -->
       <app-card title="Insumos: planificado vs consumido" [responsive]="true">
         @if (lines().length === 0) {
-          <p class="text-sm text-text-secondary">
-            Esta orden aún no tiene líneas de insumos.
-          </p>
+          <p class="text-sm text-text-secondary">Sin líneas de insumos</p>
         } @else {
           <div class="overflow-x-auto">
             <table class="w-full text-sm">
