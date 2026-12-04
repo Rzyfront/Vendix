@@ -4378,6 +4378,41 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Fiscal area is inactive for this tenant',
   },
+  /**
+   * FQ4 (RQ4.1) — generar obligaciones con IVA a cargo sin periodicidad
+   * declarada. Llega dentro del `PreflightResult` (no se crea nada) y como
+   * error cuando el llamador no lee la prevalidación.
+   */
+  FISCAL_OBLIGATION_NO_PERIODICITY: {
+    code: 'FISCAL_OBLIGATION_NO_PERIODICITY',
+    httpStatus: 422,
+    devMessage:
+      'Configura la periodicidad del IVA (bimestral o cuatrimestral) para generar tus obligaciones.',
+    suggested_action: {
+      label: 'Configurar en Identidad fiscal',
+      route: '/admin/fiscal/identity',
+    },
+    field: 'vat_periodicity',
+  },
+  /**
+   * FQ4 (RQ4.2) — la organización declara por tienda (`fiscal_scope` STORE) y
+   * la operación pide una sola entidad fiscal sin decir cuál tienda.
+   */
+  FISCAL_STORE_REQUIRED_001: {
+    code: 'FISCAL_STORE_REQUIRED_001',
+    httpStatus: 422,
+    devMessage:
+      'Elige una tienda: tu organización declara impuestos por tienda y esta operación se hace tienda por tienda.',
+    field: 'store_id',
+  },
+  /** FQ4 (RQ4.5) — presentar/aceptar una declaración sin archivo ni radicado. */
+  FISCAL_DECLARATION_EVIDENCE_REQUIRED: {
+    code: 'FISCAL_DECLARATION_EVIDENCE_REQUIRED',
+    httpStatus: 422,
+    devMessage:
+      'Adjunta el archivo de la declaración presentada o escribe el número de radicado para continuar.',
+    field: 'external_reference',
+  },
   FISCAL_SCOPE_INVALID: {
     code: 'FISCAL_SCOPE_INVALID',
     httpStatus: 400,

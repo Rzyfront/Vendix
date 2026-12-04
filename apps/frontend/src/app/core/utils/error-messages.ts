@@ -847,6 +847,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'No se puede activar: faltan pasos por completar. Revisa los datos marcados como pendientes.',
   FISCAL_SCOPE_INVALID:
     'La operacion no corresponde a la entidad fiscal actual.',
+  FISCAL_OBLIGATION_NO_PERIODICITY:
+    'Configura la periodicidad del IVA (bimestral o cuatrimestral) para generar tus obligaciones.',
+  FISCAL_STORE_REQUIRED_001:
+    'Elige una tienda: tu organización declara impuestos por tienda y esta operación se hace tienda por tienda.',
+  FISCAL_DECLARATION_EVIDENCE_REQUIRED:
+    'Adjunta el archivo de la declaración presentada o escribe el número de radicado para continuar.',
   FISCAL_IDEMPOTENCY_CONFLICT:
     'El reintento fiscal no coincide con el envio original.',
   FISCAL_ACCOUNTING_BLOCKED:

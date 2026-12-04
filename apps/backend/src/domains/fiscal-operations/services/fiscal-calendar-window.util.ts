@@ -87,8 +87,23 @@ export function samePeriod(
   return compare(a, b) === 0;
 }
 
+/**
+ * Any stored VAT periodicity, including the legacy «mensual». Only to find
+ * what a periodicity change replaces; never to create obligations.
+ */
 export function normalizeVatPeriodicity(value: unknown): VatPeriodicity | null {
   return value === 'monthly' || value === 'bimonthly' || value === 'four_monthly'
     ? value
     : null;
+}
+
+/**
+ * FQ4 (RQ4.1): VAT is filed every two or every four months (art. 600 ET).
+ * A legacy «mensual» reads as no periodicity, so the calendar asks for one
+ * instead of creating monthly VAT returns.
+ */
+export function normalizeFilingVatPeriodicity(
+  value: unknown,
+): Exclude<VatPeriodicity, 'monthly'> | null {
+  return value === 'bimonthly' || value === 'four_monthly' ? value : null;
 }

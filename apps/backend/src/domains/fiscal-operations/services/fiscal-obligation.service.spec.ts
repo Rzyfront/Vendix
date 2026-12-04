@@ -476,8 +476,13 @@ describe('FiscalObligationService', () => {
       }
     });
 
-    it('generates vat_return every month for O-48 with monthly periodicity', async () => {
-      for (const month of [1, 2, 3, 7, 11]) {
+    it('treats a stored «monthly» VAT periodicity as invalid (art. 600 ET): internal callers fall back to bimonthly', async () => {
+      for (const [month, expected] of [
+        [1, false],
+        [2, true],
+        [7, false],
+        [12, true],
+      ] as Array<[number, boolean]>) {
         const { service, client } = createInvoicingService({
           tax_responsibilities: ['O-48'],
           vat_periodicity: 'monthly',
@@ -485,7 +490,8 @@ describe('FiscalObligationService', () => {
 
         await generate(service, month);
 
-        expect(generatedTypes(client)).toContain('vat_return');
+        if (expected) expect(generatedTypes(client)).toContain('vat_return');
+        else expect(generatedTypes(client)).not.toContain('vat_return');
       }
     });
 
@@ -653,12 +659,22 @@ describe('FiscalObligationService', () => {
       });
     });
 
-    it('leaves unsupported year, missing NIT, SIMPLE, and legacy periodicity blocked without a fake deadline', async () => {
+    it('blocks only national returns without a date, always with a Spanish reason', async () => {
       const cases = [
-        { options: { nit: '123456781' }, year: 2027, month: 2, periodicity: 'bimonthly' as const },
-        { options: {}, year: 2026, month: 1, periodicity: 'monthly' as const },
-        { options: { nit: '123456781', responsibilities: ['O-47'] }, year: 2026, month: 2, periodicity: 'bimonthly' as const },
-        { options: { nit: '123456781' }, year: 2026, month: 2, periodicity: undefined },
+        {
+          options: { nit: '123456781' },
+          year: 2028,
+          month: 2,
+          periodicity: 'bimonthly' as const,
+          reason: 'Aún no tenemos el calendario de 2028.',
+        },
+        {
+          options: {},
+          year: 2026,
+          month: 1,
+          periodicity: 'monthly' as const,
+          reason: 'Falta el NIT de tu negocio',
+        },
       ];
 
       for (const testCase of cases) {
@@ -674,8 +690,51 @@ describe('FiscalObligationService', () => {
           due_date_verified: false,
           status: 'blocked',
         });
-        expect(created.blocking_reason).toContain('[CALENDAR_UNVERIFIED]');
+        expect(created.blocking_reason).toContain(testCase.reason);
+        expect(created.due_date_source).toContain(testCase.reason);
       }
+    });
+
+    it('gives each type its own periodicity when «Generar mes» sends none (O-01)', async () => {
+      const { service } = makeCalendarService({ nit: '123456781' });
+      const [vat, withholding, ica] = await service.generateForContext(context, {
+        period_year: 2026,
+        period_month: 2,
+        types: ['vat_return', 'withholding_return', 'ica_return'],
+      });
+
+      expect(vat).toMatchObject({
+        periodicity: 'bimonthly',
+        period_start: new Date('2026-01-01T00:00:00.000Z'),
+        due_date: new Date('2026-03-10T00:00:00.000Z'),
+        status: 'pending',
+      });
+      expect(withholding).toMatchObject({
+        periodicity: 'monthly',
+        period_start: new Date('2026-02-01T00:00:00.000Z'),
+        due_date: new Date('2026-03-10T00:00:00.000Z'),
+        status: 'pending',
+      });
+      // ICA is municipal: no DIAN date, not blocked, the reason travels.
+      expect(ica).toMatchObject({ due_date: null, status: 'pending', blocking_reason: null });
+      expect(ica.due_date_source).toContain('municipio');
+    });
+
+    it('creates 2027 obligations pending with an estimated date, not blocked', async () => {
+      const { service } = makeCalendarService({ nit: '123456781' });
+      const [created] = await service.generateForContext(context, {
+        period_year: 2027,
+        period_month: 2,
+        periodicity: 'bimonthly',
+        types: ['vat_return'],
+      });
+      expect(created).toMatchObject({
+        due_date: new Date('2027-03-09T00:00:00.000Z'),
+        due_date_verified: false,
+        status: 'pending',
+        blocking_reason: null,
+      });
+      expect(created.due_date_source).toContain('Decreto 2229 de 2023');
     });
 
     it('does not overwrite final obligations during force refresh', async () => {
@@ -781,6 +840,286 @@ describe('FiscalObligationService', () => {
         select: expect.any(Object),
       });
       expect(obligationModel.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('generateWithPreflight (FQ4 · RQ4.1, RQ4.6-RQ4.8)', () => {
+    const allActive = {
+      fiscal_status: {
+        invoicing: { state: 'ACTIVE' },
+        accounting: { state: 'ACTIVE' },
+        payroll: { state: 'INACTIVE' },
+      },
+    };
+
+    const build = (fiscalData: Record<string, unknown>, options: { existing?: any; practiced?: string[] } = {}) => {
+      const client = {
+        fiscal_obligations: {
+          findFirst: jest.fn().mockResolvedValue(options.existing ?? null),
+          create: jest.fn().mockImplementation(({ data }) =>
+            Promise.resolve({ id: 1, ...data }),
+          ),
+          update: jest.fn(),
+        },
+        withholding_calculations: {
+          groupBy: jest.fn().mockResolvedValue(
+            (options.practiced ?? []).map((withholding_type) => ({
+              withholding_type,
+              _count: { _all: 1 },
+            })),
+          ),
+        },
+        employees: { count: jest.fn().mockResolvedValue(0) },
+        organization_settings: {
+          findUnique: jest.fn().mockResolvedValue({
+            settings: { fiscal_data: { nit: '123456781', ...fiscalData } },
+          }),
+        },
+        store_settings: { findUnique: jest.fn().mockResolvedValue(null) },
+      };
+      const service = new FiscalObligationService(
+        client as any,
+        { getStatusBlock: jest.fn().mockResolvedValue(allActive) } as any,
+        { emit: jest.fn() } as unknown as EventEmitter2,
+        { logForResource: jest.fn().mockResolvedValue(undefined) } as any,
+        new FiscalTaxCalendarService(),
+      );
+      const types = (): string[] =>
+        client.fiscal_obligations.create.mock.calls.map(([args]: any[]) => args.data.type);
+      return { service, client, types };
+    };
+
+    const run = (service: FiscalObligationService, dto: any) =>
+      RequestContextService.run(requestContext, () =>
+        service.generateWithPreflight(context, dto),
+      );
+
+    it('without VAT periodicity returns a blocking preflight with the action and creates nothing', async () => {
+      const { service, client } = build({ tax_responsibilities: ['O-48'] });
+      const result = await run(service, { period_year: 2026, period_month: 4 });
+
+      expect(result.can_proceed).toBe(false);
+      expect(result.created_count).toBe(0);
+      expect(result.obligations).toEqual([]);
+      expect(client.fiscal_obligations.create).not.toHaveBeenCalled();
+      expect(result.items).toContainEqual(
+        expect.objectContaining({
+          key: 'vat_periodicity',
+          status: 'blocking',
+          code: 'FISCAL_OBLIGATION_NO_PERIODICITY',
+          action: { label: 'Configurar en Identidad fiscal', route: '/admin/fiscal/identity' },
+        }),
+      );
+    });
+
+    it('a stored «monthly» periodicity blocks with the art. 600 ET explanation', async () => {
+      const { service } = build({ tax_responsibilities: ['O-48'], vat_periodicity: 'monthly' });
+      const result = await run(service, { period_year: 2026, period_month: 4 });
+      const item = result.items.find((i) => i.key === 'vat_periodicity');
+      expect(item?.status).toBe('blocking');
+      expect(item?.detail).toContain('art. 600 ET');
+    });
+
+    it('with bimonthly periodicity every national return is born with its due date', async () => {
+      const { service } = build(
+        { tax_responsibilities: ['O-48'], vat_periodicity: 'bimonthly' },
+        { practiced: ['retefuente'] },
+      );
+      const result = await run(service, { period_year: 2026, period_month: 4 });
+
+      expect(result.can_proceed).toBe(true);
+      expect(result.message).toBeNull();
+      const vat = result.obligations.find((o) => o.type === 'vat_return');
+      const withholding = result.obligations.find((o) => o.type === 'withholding_return');
+      expect(vat.due_date).toEqual(new Date('2026-05-12T00:00:00.000Z'));
+      expect(withholding.due_date).toEqual(new Date('2026-05-12T00:00:00.000Z'));
+      for (const obligation of result.obligations) {
+        expect(obligation.status).toBe('pending');
+      }
+      expect(result.created_count).toBe(result.obligations.length);
+    });
+
+    it('says so when nothing new was created', async () => {
+      const existing = { id: 9, status: 'pending', type: 'vat_return' };
+      const { service } = build(
+        { tax_responsibilities: ['O-48'], vat_periodicity: 'bimonthly' },
+        { existing },
+      );
+      const result = await run(service, { period_year: 2026, period_month: 4 });
+      expect(result.created_count).toBe(0);
+      expect(result.message).toBe('No hay obligaciones nuevas para abril de 2026.');
+    });
+
+    it('ordinary VAT-responsible generates the same monthly types as before FQ4', async () => {
+      const { types } = await (async () => {
+        const built = build(
+          { tax_responsibilities: ['O-48'], vat_periodicity: 'bimonthly' },
+          { practiced: ['retefuente', 'reteiva', 'reteica'] },
+        );
+        await run(built.service, { period_year: 2026, period_month: 4 });
+        return built;
+      })();
+      expect(types().sort()).toEqual(
+        [
+          'bank_reconciliation',
+          'electronic_invoice_review',
+          'ica_return',
+          'inventory_valuation',
+          'monthly_close',
+          'reteica_return',
+          'reteiva_return',
+          'support_document_review',
+          'vat_return',
+          'withholding_return',
+        ].sort(),
+      );
+    });
+
+    it('not VAT-responsible generates no VAT and needs no periodicity', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-49'] });
+      const result = await run(service, { period_year: 2026, period_month: 4 });
+      expect(result.can_proceed).toBe(true);
+      expect(result.items.find((i) => i.key === 'vat_periodicity')).toBeUndefined();
+      expect(types()).not.toContain('vat_return');
+    });
+
+    it('SIMPLE: no independent ICA, no bimonthly VAT, no reteIVA/reteICA; bimonthly advance with its date and the notice', async () => {
+      const { service, types } = build(
+        { tax_responsibilities: ['O-47', 'O-48'] },
+        { practiced: ['retefuente', 'reteiva', 'reteica'] },
+      );
+      const result = await run(service, { period_year: 2026, period_month: 4 });
+
+      expect(result.can_proceed).toBe(true);
+      expect(types()).not.toContain('ica_return');
+      expect(types()).not.toContain('vat_return');
+      expect(types()).not.toContain('reteiva_return');
+      expect(types()).not.toContain('reteica_return');
+      expect(types()).toContain('withholding_return');
+      const advance = result.obligations.find((o) => o.type === 'simple_advance_payment');
+      expect(advance).toMatchObject({ periodicity: 'bimonthly', status: 'pending' });
+      expect(advance.due_date).toBeInstanceOf(Date);
+      expect(result.items).toContainEqual(
+        expect.objectContaining({
+          key: 'simple_regime',
+          status: 'warning',
+          detail: expect.stringContaining(
+            'Las obligaciones del Régimen Simple aún no se calculan automáticamente',
+          ),
+        }),
+      );
+    });
+
+    it('SIMPLE yearly: annual return and annual VAT, no ordinary income tax', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-47', 'O-48'] });
+      const result = await run(service, { period_year: 2026 });
+
+      expect(types()).toContain('simple_annual_return');
+      expect(types()).toContain('vat_return');
+      expect(types()).not.toContain('income_tax_precierre');
+      expect(types()).not.toContain('income_tax_return');
+      const annual = result.obligations.find((o) => o.type === 'simple_annual_return');
+      expect(annual.due_date).toEqual(new Date('2027-04-09T00:00:00.000Z'));
+      const vat = result.obligations.find((o) => o.type === 'vat_return');
+      expect(vat).toMatchObject({ periodicity: 'annual', due_date: new Date('2027-02-09T00:00:00.000Z') });
+    });
+
+    it('ordinary yearly: income tax return in May for a legal entity; large taxpayer (O-13) in April', async () => {
+      const ordinary = build({ tax_responsibilities: ['O-49'], person_type: 'JURIDICA' });
+      const result = await run(ordinary.service, { period_year: 2026 });
+      const income = result.obligations.find((o) => o.type === 'income_tax_return');
+      expect(income.due_date).toEqual(new Date('2027-05-12T00:00:00.000Z'));
+      expect(ordinary.types()).toContain('income_tax_precierre');
+
+      const large = build({ tax_responsibilities: ['O-13', 'O-48'], vat_periodicity: 'bimonthly' });
+      const largeResult = await run(large.service, { period_year: 2026 });
+      const largeIncome = largeResult.obligations.find((o) => o.type === 'income_tax_return');
+      expect(largeIncome.due_date).toEqual(new Date('2027-04-09T00:00:00.000Z'));
+    });
+
+    it('ordinary natural person yearly: no income tax return with a legal-entity date, and says why (RQ4.8)', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-49'], person_type: 'NATURAL' });
+      const result = await run(service, { period_year: 2026 });
+
+      expect(result.can_proceed).toBe(true);
+      expect(types()).not.toContain('income_tax_return');
+      expect(types()).toContain('income_tax_precierre');
+      expect(result.items).toContainEqual({
+        key: 'income_tax',
+        label: 'Renta',
+        status: 'warning',
+        detail:
+          'Aún no tenemos el vencimiento de renta para personas naturales: no generamos la declaración de renta. Consúltalo en el calendario de la DIAN.',
+      });
+    });
+
+    it('ordinary without person type yearly: no income tax return and asks for it in Identidad fiscal', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-49'] });
+      const result = await run(service, { period_year: 2026 });
+
+      expect(types()).not.toContain('income_tax_return');
+      expect(result.items).toContainEqual(
+        expect.objectContaining({
+          key: 'income_tax',
+          status: 'warning',
+          detail:
+            'No sabemos si eres persona natural o jurídica: no generamos la declaración de renta. Indícalo en Identidad fiscal.',
+          action: expect.objectContaining({ label: 'Configurar en Identidad fiscal' }),
+        }),
+      );
+    });
+
+    it('explicit types (calendar job, AI, superadmin) obey the regime: SIMPLE gets no bimonthly VAT, ICA nor reteIVA (DT-59)', async () => {
+      const { service, types } = build({
+        tax_responsibilities: ['O-47', 'O-48'],
+        vat_periodicity: 'bimonthly',
+      });
+      const obligations = await RequestContextService.run(requestContext, () =>
+        service.generateForContext(context, {
+          period_year: 2026,
+          period_month: 4,
+          periodicity: 'bimonthly',
+          types: ['vat_return', 'ica_return', 'reteiva_return', 'reteica_return', 'simple_advance_payment'] as any,
+        }),
+      );
+
+      expect(types()).toEqual(['simple_advance_payment']);
+      expect(obligations.map((o: any) => o.type)).toEqual(['simple_advance_payment']);
+    });
+
+    it('explicit types: an ordinary taxpayer gets no SIMPLE obligations, a natural person no income tax', async () => {
+      const { service, types } = build({ tax_responsibilities: ['O-48'], person_type: 'NATURAL' });
+      await RequestContextService.run(requestContext, () =>
+        service.generateForContext(context, {
+          period_year: 2026,
+          types: ['simple_annual_return', 'income_tax_return', 'exogenous_report'] as any,
+        }),
+      );
+
+      expect(types()).toEqual(['exogenous_report']);
+    });
+
+    it('a year without calendar blocks in Spanish before creating anything', async () => {
+      const { service, client } = build({ tax_responsibilities: ['O-49'] });
+      const result = await run(service, { period_year: 2028, period_month: 3 });
+      expect(result.can_proceed).toBe(false);
+      expect(result.items).toContainEqual(
+        expect.objectContaining({
+          key: 'tax_calendar',
+          status: 'blocking',
+          detail: expect.stringContaining('Aún no tenemos el calendario de 2028'),
+        }),
+      );
+      expect(client.fiscal_obligations.create).not.toHaveBeenCalled();
+    });
+
+    it('2027 warns that the dates are estimated', async () => {
+      const { service } = build({ tax_responsibilities: ['O-49'] });
+      const result = await run(service, { period_year: 2027, period_month: 3 });
+      expect(result.can_proceed).toBe(true);
+      expect(result.items).toContainEqual(
+        expect.objectContaining({ key: 'tax_calendar', status: 'warning' }),
+      );
     });
   });
 });

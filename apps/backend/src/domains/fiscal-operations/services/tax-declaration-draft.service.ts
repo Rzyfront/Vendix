@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   BadRequestException,
   Injectable,
@@ -59,6 +60,33 @@ const LOCKED_DECLARATION_STATUSES: tax_declaration_status_enum[] = [
 ];
 
 const DEFAULT_FISCAL_JURISDICTION_KEY = 'CO-DIAN';
+
+/** Invoice statuses that never count toward any tax declaration. */
+const NON_COUNTING_INVOICE_STATUSES = ['cancelled', 'voided', 'rejected'];
+
+/** Order states in which a sale is recognized (paid or delivered). */
+const RECOGNIZED_ORDER_STATES = [
+  'processing',
+  'shipped',
+  'delivered',
+  'finished',
+  'pending_delivery',
+] as const;
+
+/** Qualification outcomes that leave a received invoice out of deductible VAT. */
+const PENDING_QUALIFICATION_OUTCOMES = new Set(['', 'pending']);
+
+/**
+ * Document date of a sale that has no electronic document (art. 429 ET: the
+ * VAT is caused on the date of the sale, not on the accounting entry date).
+ */
+function resolveSaleDocumentDate(order: {
+  completed_at?: Date | null;
+  placed_at?: Date | null;
+  created_at?: Date | null;
+}): Date | null {
+  return order.completed_at ?? order.placed_at ?? order.created_at ?? null;
+}
 
 const DECLARATION_OBLIGATION_TYPE: Partial<
   Record<tax_declaration_type_enum, fiscal_obligation_type_enum>
@@ -612,17 +640,23 @@ export class TaxDeclarationDraftService {
   ) {
     const draft = await this.loadOne(contexts, id);
     this.assertStatusTransition(draft.status, 'submitted');
+    const filingNumber = dto.external_reference?.trim() || undefined;
     await this.assertEvidenceForDeclaration(
       draft,
       dto.evidence_id,
       'submitted',
+      filingNumber,
     );
+    const noteParts = [
+      filingNumber ? `Radicado: ${filingNumber}` : null,
+      dto.notes?.trim() || null,
+    ].filter((part): part is string => !!part);
     const submitted = await this.prisma.tax_declaration_drafts.update({
       where: { id },
       data: {
         status: 'submitted',
         submitted_at: new Date(dto.submitted_at),
-        notes: dto.notes,
+        notes: noteParts.length > 0 ? noteParts.join('\n') : draft.notes,
         evidence_id: dto.evidence_id,
       },
     });
@@ -738,6 +772,7 @@ export class TaxDeclarationDraftService {
       generated_tax_amount: calculation.totals.generated_tax_amount ?? 0,
       deductible_tax_amount: calculation.totals.deductible_tax_amount ?? 0,
       withholding_amount: calculation.totals.withholding_amount ?? 0,
+      credit_amount: calculation.totals.credit_amount ?? 0,
       balance_due: calculation.totals.balance_due ?? 0,
       balance_favor: calculation.totals.balance_favor ?? 0,
       penalties_amount: 0,
@@ -883,20 +918,51 @@ export class TaxDeclarationDraftService {
         fiscal_status: true,
         issue_date: true,
         tax_amount: true,
+        invoice_number: true,
+        issuer_name: true,
+        issuer_tax_id: true,
+        supplier: { select: { name: true, tax_id: true } },
         taxes: {
           select: { id: true, tax_type: true, amount: true, treatment: true },
         },
       },
       orderBy: { issue_date: 'asc' },
     });
-    const undatedReceivedDocumentCount =
-      await this.prisma.received_documents.count({
-        where: {
-          organization_id: context.organization_id,
-          accounting_entity_id: context.accounting_entity_id,
-          issue_date: null,
-        },
-      });
+    // DT-42: only the latest IVA qualification of each received document counts;
+    // a missing or pending outcome leaves the document out of the deductible VAT.
+    const qualifications =
+      receivedDocuments.length > 0
+        ? await this.prisma.received_tax_qualifications.findMany({
+            where: {
+              organization_id: context.organization_id,
+              accounting_entity_id: context.accounting_entity_id,
+              tax_type: 'iva',
+              document_id: { in: receivedDocuments.map((document) => document.id) },
+            },
+            select: { document_id: true, outcome: true, revision: true },
+            orderBy: { revision: 'desc' },
+          })
+        : [];
+    const latestOutcomeByDocument = new Map<number, string>();
+    for (const qualification of qualifications) {
+      if (!latestOutcomeByDocument.has(qualification.document_id)) {
+        latestOutcomeByDocument.set(
+          qualification.document_id,
+          (qualification.outcome ?? '').trim().toLowerCase(),
+        );
+      }
+    }
+    const isQualified = (documentId: number) => {
+      const outcome = latestOutcomeByDocument.get(documentId);
+      return outcome !== undefined && !PENDING_QUALIFICATION_OUTCOMES.has(outcome);
+    };
+    const undatedReceivedDocumentCount = await this.prisma.received_documents.count({
+      where: {
+        organization_id: context.organization_id,
+        accounting_entity_id: context.accounting_entity_id,
+        issue_date: null,
+      },
+    });
 
     const invoices = await this.prisma.invoices.findMany({
       where: {
@@ -921,11 +987,20 @@ export class TaxDeclarationDraftService {
     let generated = new Prisma.Decimal(0);
     let deductible = new Prisma.Decimal(0);
     let taxableBase = new Prisma.Decimal(0);
+    let exemptBase = new Prisma.Decimal(0);
+    let excludedBase = new Prisma.Decimal(0);
     const lines: Prisma.tax_declaration_linesCreateManyInput[] = [];
     const validationErrors: Prisma.InputJsonObject[] = [];
     const receivedQualificationPendingTaxIds = new Set<number>();
-    const receivedQualificationPendingDocuments: Prisma.InputJsonObject[] = [];
+    const receivedQualificationPendingItems: Array<{
+      document_number: string | null;
+      supplier_name: string | null;
+      supplier_nit: string | null;
+    }> = [];
     for (const document of receivedDocuments) {
+      // Qualified documents are accounted through their signed IVA effects
+      // (`received_tax_effects`, read below), never through this raw-row scan.
+      if (isQualified(document.id)) continue;
       const positiveUnqualifiedTaxes = document.taxes.filter((tax) => {
         const amount = this.parseFiniteMoney(tax.amount);
         const taxType = tax.tax_type as string | null;
@@ -937,8 +1012,6 @@ export class TaxDeclarationDraftService {
         ) {
           return false;
         }
-        // `treatment` is mutable workflow state, not an immutable fiscal
-        // qualification, so no received tax is currently safely countable.
         receivedQualificationPendingTaxIds.add(tax.id);
         return true;
       });
@@ -964,22 +1037,27 @@ export class TaxDeclarationDraftService {
         invalidOrNegativeVatTaxes.length > 0 ||
         hasUnrepresentedPositiveHeaderTax
       ) {
-        receivedQualificationPendingDocuments.push({
-          code: 'RECEIVED_VAT_QUALIFICATION_PENDING',
-          received_document_id: document.id,
-          received_tax_ids: [
-            ...new Set([
-              ...positiveUnqualifiedTaxes.map((tax) => tax.id),
-              ...invalidOrNegativeVatTaxes.map((tax) => tax.id),
-            ]),
-          ],
-          has_unrepresented_positive_header_tax:
-            hasUnrepresentedPositiveHeaderTax,
-          message:
-            'Received supplier taxes require immutable fiscal qualification before VAT inclusion.',
+        // RQ4.10: readable identification only (number, supplier name and NIT).
+        receivedQualificationPendingItems.push({
+          document_number: document.invoice_number ?? null,
+          supplier_name: document.issuer_name ?? document.supplier?.name ?? null,
+          supplier_nit: document.issuer_tax_id ?? document.supplier?.tax_id ?? null,
         });
       }
     }
+    const receivedQualificationWarnings: Prisma.InputJsonObject[] =
+      receivedQualificationPendingItems.length > 0
+        ? [
+            {
+              code: 'RECEIVED_VAT_QUALIFICATION_PENDING',
+              message:
+                receivedQualificationPendingItems.length === 1
+                  ? '1 factura recibida quedó fuera porque no está calificada'
+                  : `${receivedQualificationPendingItems.length} facturas recibidas quedaron fuera porque no están calificadas`,
+              items: receivedQualificationPendingItems,
+            },
+          ]
+        : [];
     const skippedTaxIds = new Set<number>();
     const skippedInvoiceIds = new Set<number>();
     const requiresDianAcceptance = (invoiceType: string) =>
@@ -1063,6 +1141,7 @@ export class TaxDeclarationDraftService {
 
       let invoiceTax = new Prisma.Decimal(0);
       let invoiceBase = new Prisma.Decimal(0);
+      let invoiceExemptBase = new Prisma.Decimal(0);
       let hasUsableVatRow = false;
       for (const tax of invoice.invoice_taxes) {
         const taxType = tax.tax_type as string | null;
@@ -1097,12 +1176,27 @@ export class TaxDeclarationDraftService {
         }
         invoiceBase = invoiceBase.plus(taxBase);
         invoiceTax = invoiceTax.plus(taxAmount);
+        // 0 % IVA row on the sales side = exempt sale (own line of the form).
+        if (Number((tax as { tax_rate?: unknown }).tax_rate ?? NaN) === 0) {
+          invoiceExemptBase = invoiceExemptBase.plus(taxBase);
+        }
         hasUsableVatRow = true;
       }
 
+      // Sales without any tax row are excluded from IVA (own line of the form).
+      if (
+        direction.line_type === 'vat_generated' &&
+        invoice.invoice_taxes.length === 0
+      ) {
+        const subtotal = this.parseFiniteMoney(invoice.subtotal_amount);
+        if (subtotal) excludedBase = excludedBase.plus(subtotal.mul(direction.sign));
+      }
       if (!hasUsableVatRow) continue;
       const signedTax = invoiceTax.mul(direction.sign);
       const signedBase = invoiceBase.mul(direction.sign);
+      if (direction.line_type === 'vat_generated') {
+        exemptBase = exemptBase.plus(invoiceExemptBase.mul(direction.sign));
+      }
       taxableBase = taxableBase.plus(signedBase);
       if (direction.line_type === 'vat_generated') {
         generated = generated.plus(signedTax);
@@ -1129,16 +1223,225 @@ export class TaxDeclarationDraftService {
       });
     }
 
+    // FQ4 (DT-42): a qualified received document counts through its signed
+    // IVA effects (recognition, adjustment, reversal) dated in the period, never
+    // through the raw-row scan above. FQ11 produces the effects; this draft only
+    // consumes them, so the deductible VAT does not vanish once it qualifies.
+    const qualifiedReceivedEffects =
+      await this.prisma.received_tax_effects.findMany({
+        where: {
+          organization_id: context.organization_id,
+          accounting_entity_id: context.accounting_entity_id,
+          tax_type: 'iva',
+          effective_date: buildDateRangeFilter(
+            period.period_start,
+            period.period_end,
+          ),
+        },
+        select: {
+          id: true,
+          qualification_id: true,
+          effect_kind: true,
+          effective_date: true,
+          signed_base_amount: true,
+          signed_tax_amount: true,
+          qualification: {
+            select: {
+              document: {
+                select: {
+                  invoice_number: true,
+                  issuer_name: true,
+                  issuer_tax_id: true,
+                  supplier: { select: { name: true, tax_id: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ effective_date: 'asc' }, { id: 'asc' }],
+      });
+    for (const effect of qualifiedReceivedEffects) {
+      const signedTax = this.parseFiniteMoney(effect.signed_tax_amount);
+      if (!signedTax || signedTax.isZero()) continue;
+      const signedBase =
+        this.parseFiniteMoney(effect.signed_base_amount) ??
+        new Prisma.Decimal(0);
+      const document = effect.qualification?.document;
+      deductible = deductible.plus(signedTax);
+      taxableBase = taxableBase.plus(signedBase);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_deductible',
+        source_type: 'received_tax_effect',
+        source_id: effect.id,
+        third_party_name:
+          document?.issuer_name ?? document?.supplier?.name ?? undefined,
+        third_party_tax_id:
+          document?.issuer_tax_id ?? document?.supplier?.tax_id ?? undefined,
+        description: `Factura recibida ${document?.invoice_number ?? ''}`.trim(),
+        base_amount: this.moneyNumber(signedBase),
+        tax_amount: this.moneyNumber(signedTax),
+        metadata: {
+          effect_kind: effect.effect_kind,
+          qualification_id: effect.qualification_id,
+          effective_date: effect.effective_date,
+        },
+      });
+    }
+
+    // RQ4.9 (art. 429 ET): sales with no counted tax document (POS plan without
+    // emission, hospitality "not eligible", ACTIVE area with the document still
+    // pending) cause VAT on the date of the SALE, so they enter the draft of the
+    // period of their own document date, not of the accounting entry date.
+    const orderWhere = this.buildUndocumentedSaleWhere(context);
+    const undocumentedOrders = await this.prisma.orders.findMany({
+      where: {
+        ...orderWhere,
+        state: { in: [...RECOGNIZED_ORDER_STATES] },
+        OR: [
+          { completed_at: buildDateRangeFilter(period.period_start, period.period_end) },
+          {
+            completed_at: null,
+            placed_at: buildDateRangeFilter(period.period_start, period.period_end),
+          },
+          {
+            completed_at: null,
+            placed_at: null,
+            created_at: buildDateRangeFilter(period.period_start, period.period_end),
+          },
+        ],
+      },
+      select: {
+        id: true,
+        order_number: true,
+        completed_at: true,
+        placed_at: true,
+        created_at: true,
+        customer_alias: true,
+        shipping_tax_type: true,
+        shipping_tax_amount: true,
+        shipping_tax_rate: true,
+        order_items: {
+          select: {
+            id: true,
+            order_item_taxes: {
+              select: { id: true, tax_type: true, tax_rate: true, tax_amount: true },
+            },
+          },
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const order of undocumentedOrders) {
+      let orderTax = new Prisma.Decimal(0);
+      let orderBase = new Prisma.Decimal(0);
+      const addRow = (
+        type: string | null,
+        rate: Prisma.Decimal.Value | null,
+        amount: Prisma.Decimal.Value | null,
+      ) => {
+        // Untyped rows mean IVA (vendix-tax-typing).
+        if (type != null && type !== 'iva') return;
+        const taxAmount = this.parseFiniteMoney(amount as never);
+        const taxRate = this.parseFiniteMoney(rate as never);
+        if (!taxAmount) return;
+        orderTax = orderTax.plus(taxAmount);
+        if (taxRate && taxRate.gt(0)) {
+          orderBase = orderBase.plus(taxAmount.div(taxRate));
+        }
+      };
+      for (const item of order.order_items) {
+        for (const row of item.order_item_taxes) {
+          addRow(row.tax_type as string | null, row.tax_rate, row.tax_amount);
+        }
+      }
+      addRow(
+        (order.shipping_tax_type as string | null) ?? 'iva',
+        order.shipping_tax_rate,
+        order.shipping_tax_amount,
+      );
+      if (orderTax.isZero()) continue;
+      orderBase = orderBase.toDecimalPlaces(2);
+      generated = generated.plus(orderTax);
+      taxableBase = taxableBase.plus(orderBase);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_generated',
+        source_type: 'order',
+        source_id: order.id,
+        third_party_name: order.customer_alias ?? undefined,
+        description: `Venta sin documento electrónico ${order.order_number}`,
+        base_amount: this.moneyNumber(orderBase),
+        tax_amount: this.moneyNumber(orderTax),
+        metadata: {
+          document_date: resolveSaleDocumentDate(order),
+          without_electronic_document: true,
+        },
+      });
+    }
+    // Returns of those sales reduce the VAT of the period in which they are made.
+    const undocumentedRefunds = await this.prisma.refunds.findMany({
+      where: {
+        state: 'completed',
+        processed_at: buildDateRangeFilter(period.period_start, period.period_end),
+        orders: orderWhere,
+      },
+      select: {
+        id: true,
+        subtotal_refund: true,
+        tax_refund: true,
+        orders: { select: { order_number: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const refund of undocumentedRefunds) {
+      const refundTax = this.parseFiniteMoney(refund.tax_refund);
+      if (!refundTax || refundTax.isZero()) continue;
+      const refundBase = this.parseFiniteMoney(refund.subtotal_refund) ?? new Prisma.Decimal(0);
+      generated = generated.minus(refundTax);
+      taxableBase = taxableBase.minus(refundBase);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_generated',
+        source_type: 'refund',
+        source_id: refund.id,
+        description: `Devolución de venta sin documento electrónico ${refund.orders.order_number}`,
+        base_amount: this.moneyNumber(refundBase.neg()),
+        tax_amount: this.moneyNumber(refundTax.neg()),
+        metadata: { without_electronic_document: true },
+      });
+    }
+
+    // ReteIVA suffered (practiced on our sales) is a credit against the VAT payable.
+    const sufferedReteiva = await this.prisma.withholding_calculations.findMany({
+      where: {
+        accounting_entity_id: context.accounting_entity_id,
+        role: 'suffered',
+        withholding_type: 'reteiva',
+        OR: this.documentDateWindow(period),
+      },
+      select: { id: true, withholding_amount: true },
+    });
+    const reteivaCredit = sufferedReteiva.reduce(
+      (sum, row) => sum.plus(this.parseFiniteMoney(row.withholding_amount) ?? 0),
+      new Prisma.Decimal(0),
+    );
+
     const roundedGenerated = this.moneyNumber(generated);
     const roundedDeductible = this.moneyNumber(deductible);
     const roundedBase = this.moneyNumber(taxableBase);
-    const balance = this.moneyNumber(generated.minus(deductible));
+    const balance = this.moneyNumber(
+      generated.minus(deductible).minus(reteivaCredit),
+    );
     return {
       totals: {
         gross_base_amount: roundedBase,
         taxable_base_amount: roundedBase,
+        exempt_amount: this.moneyNumber(exemptBase),
+        excluded_amount: this.moneyNumber(excludedBase),
         generated_tax_amount: roundedGenerated,
         deductible_tax_amount: roundedDeductible,
+        credit_amount: this.moneyNumber(reteivaCredit),
         balance_due: Math.max(balance, 0),
         balance_favor: Math.max(balance * -1, 0),
         total_payable: Math.max(balance, 0),
@@ -1192,6 +1495,7 @@ export class TaxDeclarationDraftService {
             invoice_type: invoice.invoice_type,
             dian_status: invoice.dian_status,
           })),
+          ...receivedQualificationWarnings,
           { code: 'SOURCE_COVERAGE_UNKNOWN' },
           ...(undatedReceivedDocumentCount > 0
             ? [
@@ -1202,9 +1506,42 @@ export class TaxDeclarationDraftService {
               ]
             : []),
         ],
-        errors: [...validationErrors, ...receivedQualificationPendingDocuments],
+        errors: [...validationErrors],
       },
     };
+  }
+
+  /** Orders whose sale has no counted tax document (see calculateVat). */
+  private buildUndocumentedSaleWhere(
+    context: FiscalOperationsContext,
+  ): Prisma.ordersWhereInput {
+    const scope: Prisma.ordersWhereInput =
+      context.fiscal_scope === 'STORE' && context.store_id
+        ? { store_id: context.store_id }
+        : { stores: { organization_id: context.organization_id } };
+    return {
+      ...scope,
+      invoices: {
+        none: {
+          status: { notIn: NON_COUNTING_INVOICE_STATUSES as never },
+          dian_status: { in: ['accepted', 'not_applicable'] },
+        },
+      },
+    };
+  }
+
+  /**
+   * Document-date window for withholding rows: the date of the source invoice;
+   * rows without invoice (payroll) fall back to their own creation date.
+   */
+  private documentDateWindow(
+    period: ReturnType<typeof resolveFiscalPeriodRange>,
+  ): Prisma.withholding_calculationsWhereInput[] {
+    const range = buildDateRangeFilter(period.period_start, period.period_end);
+    return [
+      { invoice: { issue_date: range } },
+      { invoice_id: null, created_at: range },
+    ];
   }
 
   private parseFiniteMoney(
@@ -1240,7 +1577,15 @@ export class TaxDeclarationDraftService {
       where: {
         accounting_entity_id: context.accounting_entity_id,
         invoice_type: {
-          in: ['sales_invoice', 'debit_note', 'credit_note', 'export_invoice'],
+          in: [
+            'sales_invoice',
+            'debit_note',
+            'credit_note',
+            'export_invoice',
+            // INC also falls on electronic POS sales and their adjustment notes.
+            'pos_equivalent_document',
+            'equivalent_adjustment_note',
+          ],
         },
         issue_date: buildDateRangeFilter(
           period.period_start,
@@ -1254,10 +1599,22 @@ export class TaxDeclarationDraftService {
 
     const requiresDianAcceptance = (invoiceType: string) =>
       ['sales_invoice', 'debit_note', 'credit_note'].includes(invoiceType);
-    const isAcceptedForTax = (invoice: (typeof invoices)[number]) =>
-      !requiresDianAcceptance(invoice.invoice_type) ||
-      invoice.dian_status === 'accepted' ||
-      invoice.dian_status === 'not_applicable';
+    const isAcceptedForTax = (invoice: (typeof invoices)[number]) => {
+      // POS equivalents follow the same strict gate as the VAT draft.
+      if (
+        invoice.invoice_type === 'pos_equivalent_document' ||
+        invoice.invoice_type === 'equivalent_adjustment_note'
+      ) {
+        return (
+          invoice.status === 'accepted' && invoice.dian_status === 'accepted'
+        );
+      }
+      return (
+        !requiresDianAcceptance(invoice.invoice_type) ||
+        invoice.dian_status === 'accepted' ||
+        invoice.dian_status === 'not_applicable'
+      );
+    };
     const nonAccepted = invoices.filter(
       (invoice) => !isAcceptedForTax(invoice),
     );
@@ -1268,9 +1625,13 @@ export class TaxDeclarationDraftService {
 
     for (const invoice of invoices) {
       if (!isAcceptedForTax(invoice)) continue;
+      // Returns and credit notes reduce the INC; equivalent adjustment notes of
+      // an INC sale are credits (93/94 direction is not derivable here, so the
+      // note is treated as the return it almost always is).
       const sign =
         invoice.invoice_type === 'credit_note' ||
-        invoice.invoice_type === 'support_adjustment_note'
+        invoice.invoice_type === 'support_adjustment_note' ||
+        invoice.invoice_type === 'equivalent_adjustment_note'
           ? -1
           : 1;
 
@@ -1355,10 +1716,9 @@ export class TaxDeclarationDraftService {
       where: {
         accounting_entity_id: context.accounting_entity_id,
         role: 'practiced',
-        created_at: buildDateRangeFilter(
-          period.period_start,
-          period.period_end,
-        ),
+        // The retention belongs to the period of its source document date;
+        // rows without invoice (payroll) use their own creation date.
+        OR: this.documentDateWindow(period),
       },
       include: { concept: true, supplier: true, invoice: true },
       orderBy: { created_at: 'asc' },
@@ -1451,6 +1811,7 @@ export class TaxDeclarationDraftService {
           .map((item) => ({
             code: 'SUPPLIER_WITHOUT_TAX_ID',
             supplier_id: item.supplier_id,
+            supplier_name: item.supplier?.name ?? null,
           })),
       },
     };
@@ -1484,12 +1845,21 @@ export class TaxDeclarationDraftService {
     const invoices = await this.prisma.invoices.findMany({
       where: {
         accounting_entity_id: context.accounting_entity_id,
-        invoice_type: { in: ['sales_invoice', 'debit_note', 'credit_note'] },
+        invoice_type: {
+          in: [
+            'sales_invoice',
+            'debit_note',
+            'credit_note',
+            'pos_equivalent_document',
+            'equivalent_adjustment_note',
+          ],
+        },
         issue_date: buildDateRangeFilter(
           period.period_start,
           period.period_end,
         ),
-        status: { notIn: ['cancelled', 'voided', 'rejected'] },
+        // Drafts have no tax effect yet.
+        status: { notIn: ['draft', 'cancelled', 'voided', 'rejected'] },
       },
       orderBy: { issue_date: 'asc' },
     });
@@ -1697,7 +2067,11 @@ export class TaxDeclarationDraftService {
       );
 
       const base = storeInvoices.reduce((sum, invoice) => {
-        const sign = invoice.invoice_type === 'credit_note' ? -1 : 1;
+        const sign =
+        invoice.invoice_type === 'credit_note' ||
+        invoice.invoice_type === 'equivalent_adjustment_note'
+          ? -1
+          : 1;
         return sum + Number(invoice.subtotal_amount || 0) * sign;
       }, 0);
 
@@ -1716,7 +2090,11 @@ export class TaxDeclarationDraftService {
         tax,
         invoiceCount: storeInvoices.length,
         lines: storeInvoices.map((invoice) => {
-          const sign = invoice.invoice_type === 'credit_note' ? -1 : 1;
+          const sign =
+        invoice.invoice_type === 'credit_note' ||
+        invoice.invoice_type === 'equivalent_adjustment_note'
+          ? -1
+          : 1;
           const invoiceBase = Number(invoice.subtotal_amount || 0) * sign;
           return {
             declaration_id: 0,
@@ -1751,13 +2129,31 @@ export class TaxDeclarationDraftService {
       totalTax += bucket.tax;
     }
 
+    // ReteICA suffered (withheld by our customers) is a credit against the ICA.
+    const sufferedReteica = await this.prisma.withholding_calculations.findMany({
+      where: {
+        accounting_entity_id: context.accounting_entity_id,
+        role: 'suffered',
+        withholding_type: 'reteica',
+        OR: this.documentDateWindow(period),
+      },
+      select: { id: true, withholding_amount: true },
+    });
+    const reteicaCredit = sufferedReteica.reduce(
+      (sum, row) => sum + Number(row.withholding_amount || 0),
+      0,
+    );
+    const icaBalance = totalTax - reteicaCredit;
+
     return {
       totals: {
         gross_base_amount: totalBase,
         taxable_base_amount: totalBase,
         generated_tax_amount: totalTax,
-        balance_due: Math.max(totalTax, 0),
-        total_payable: Math.max(totalTax, 0),
+        credit_amount: reteicaCredit,
+        balance_due: Math.max(icaBalance, 0),
+        balance_favor: Math.max(icaBalance * -1, 0),
+        total_payable: Math.max(icaBalance, 0),
       },
       lines: allLines,
       rules_snapshot: await this.resolveRulesSnapshot(
@@ -2248,18 +2644,27 @@ export class TaxDeclarationDraftService {
     }
   }
 
+  /**
+   * «Presentar» y «Aceptada» exigen un soporte: el archivo (evidence_id) o el
+   * número de radicado. El radicado queda guardado en las notas como
+   * «Radicado: <número>».
+   */
   private async assertEvidenceForDeclaration(
     draft: Awaited<ReturnType<TaxDeclarationDraftService['findOne']>>,
     evidenceId: number | undefined,
     targetStatus: tax_declaration_status_enum,
+    filingNumber?: string,
   ) {
     const effectiveEvidenceId = evidenceId ?? draft.evidence_id;
+    const hasFilingNumber =
+      !!filingNumber?.trim() || /^Radicado:\s*\S+/m.test(draft.notes ?? '');
     if (
       (targetStatus === 'submitted' || targetStatus === 'accepted') &&
-      !effectiveEvidenceId
+      !effectiveEvidenceId &&
+      !hasFilingNumber
     ) {
-      throw new BadRequestException(
-        `evidence_id is required when marking declaration as ${targetStatus}`,
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_DECLARATION_EVIDENCE_REQUIRED,
       );
     }
 
@@ -2276,7 +2681,7 @@ export class TaxDeclarationDraftService {
 
     if (!evidence) {
       throw new BadRequestException(
-        'Fiscal evidence does not belong to the declaration fiscal entity',
+        'El archivo seleccionado no pertenece a la entidad fiscal de esta declaración. Súbelo de nuevo desde esta declaración.',
       );
     }
   }

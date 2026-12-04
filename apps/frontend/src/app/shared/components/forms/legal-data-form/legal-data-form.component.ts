@@ -185,8 +185,8 @@ const ALPHANUMERIC_DOCUMENT_TYPES: ReadonlySet<NitType> = new Set<NitType>([
   'NIT_EXTRANJERIA',
 ]);
 
+/** IVA is filed every two or every four months (art. 600 ET), never monthly. */
 const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
-  'monthly',
   'bimonthly',
   'four_monthly',
 ];
@@ -532,6 +532,11 @@ const VALID_VAT_PERIODICITIES: FiscalVatPeriodicity[] = [
                       [options]="vatPeriodicityOptions"
                       placeholder="Selecciona la periodicidad"
                     ></app-selector>
+                    @if (showLegacyMonthlyNotice()) {
+                      <p class="legacy-monthly-notice mt-2 text-xs text-[var(--color-warning)]">
+                        Tu periodicidad era mensual; elige bimestral o cuatrimestral.
+                      </p>
+                    }
                   </div>
                 }
               </div>
@@ -840,7 +845,7 @@ export class LegalDataFormComponent implements OnInit {
   });
 
   readonly vatPeriodicityOptions: SelectorOption[] = [
-    { value: 'monthly', label: 'Mensual' },
+    // IVA is never monthly (art. 600 ET): only bimonthly or four-monthly.
     { value: 'bimonthly', label: 'Bimestral' },
     { value: 'four_monthly', label: 'Cuatrimestral' },
   ];
@@ -1049,6 +1054,12 @@ export class LegalDataFormComponent implements OnInit {
     { initialValue: this.form.controls.tax_responsibilities.value },
   );
 
+  /** The stored periodicity was the legacy «mensual», no longer valid. */
+  readonly legacyMonthlyVatPeriodicity = signal(false);
+  readonly showLegacyMonthlyNotice = computed(
+    () => this.legacyMonthlyVatPeriodicity() && !this.vatPeriodicityValue(),
+  );
+
   constructor() {
     // Prefill from initial value: patch silently, then sync the derived
     // signals (DV visibility, country branch) and load the Colombia catalog
@@ -1064,6 +1075,9 @@ export class LegalDataFormComponent implements OnInit {
         patchedRegime = 'SIMPLIFICADO';
       }
       this.selectedTaxRegime = patchedRegime;
+      this.legacyMonthlyVatPeriodicity.set(
+        (v.vat_periodicity as string | null | undefined) === 'monthly',
+      );
       this.form.patchValue(
         {
           ...v,
@@ -1103,7 +1117,11 @@ export class LegalDataFormComponent implements OnInit {
     // usuario no eligió. Leemos el array desde el signal mirror (no del
     // `.value` directo) para que el effect re-corra ante cada toggle.
     effect(() => {
-      const selected = this.taxResponsibilitiesValue() ?? [];
+      // The signal only re-runs the effect on toggles; the control holds the
+      // truth, because the prefill patches it without emitting (otherwise a
+      // prefilled O-48 would erase every periodicity the person picks).
+      this.taxResponsibilitiesValue();
+      const selected = this.form.controls.tax_responsibilities.value ?? [];
       const isVatResponsible = selected.includes(VAT_RESPONSIBLE_CODE);
       const current = this.vatPeriodicityValue();
       if (!isVatResponsible && current) {
@@ -1339,7 +1357,7 @@ export class LegalDataFormComponent implements OnInit {
 
   /**
    * Mantiene `vat_periodicity` en el set conocido por el backend
-   * (`monthly | bimonthly | four_monthly`). Lo que no esté en el set se
+   * (`bimonthly | four_monthly`; el «mensual» heredado ya no es válido). Lo que no esté en el set se
    * serializa como '' para que el backend lo descarte silenciosamente.
    */
   private normalizeVatPeriodicity(

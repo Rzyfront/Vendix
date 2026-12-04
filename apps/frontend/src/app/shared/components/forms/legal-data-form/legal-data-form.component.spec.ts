@@ -174,6 +174,32 @@ describe('LegalDataFormComponent — DIAN strict resolver contract', () => {
     expect(component.getValue().vat_periodicity).toBe('four_monthly');
   });
 
+  it('una periodicidad «mensual» guardada no se envía: queda vacía y se avisa que hay que elegir otra (RQ4.1)', () => {
+    fixture.componentRef.setInput('initialValue', {
+      tax_responsibilities: ['O-48'],
+      vat_periodicity: 'monthly',
+    } as never);
+    fixture.detectChanges();
+
+    expect(component.getValue().vat_periodicity).toBe('');
+    expect(component.vatPeriodicityOptions.map((o) => o.value)).toEqual([
+      'bimonthly',
+      'four_monthly',
+    ]);
+    expect(component.showLegacyMonthlyNotice()).toBe(true);
+    const notice = (fixture.nativeElement as HTMLElement).querySelector(
+      '.legacy-monthly-notice',
+    );
+    expect(notice?.textContent?.trim()).toBe(
+      'Tu periodicidad era mensual; elige bimestral o cuatrimestral.',
+    );
+
+    component.form.controls.vat_periodicity.setValue('bimonthly');
+    fixture.detectChanges();
+    expect(component.getValue().vat_periodicity).toBe('bimonthly');
+    expect(component.showLegacyMonthlyNotice()).toBe(false);
+  });
+
   it('responsibilityEntries cae al respaldo cuando catalog es null', () => {
     fixture.detectChanges();
     const codes = component.responsibilityEntries().map((e) => e.code);

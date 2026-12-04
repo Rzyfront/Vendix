@@ -728,3 +728,19 @@ describe('ERROR_MESSAGES — códigos financieros (FQ2 · RQ2.4, RQ2.10)', () =>
     expect(ERROR_MESSAGES['SYS_INTERNAL_001']).toContain('Ocurrió');
   });
 });
+
+describe('ERROR_MESSAGES — Operación fiscal FQ4', () => {
+  for (const [code, fragment] of [
+    ['FISCAL_OBLIGATION_NO_PERIODICITY', 'periodicidad del IVA'],
+    ['FISCAL_STORE_REQUIRED_001', 'Elige una tienda'],
+  ] as const) {
+    it(`${code} tiene su texto en español y no usa el genérico`, () => {
+      const copy = ERROR_MESSAGES[code];
+      expect(copy).toContain(fragment);
+      expect(copy).not.toBe(DEFAULT_ERROR_MESSAGE);
+      expect(
+        parseApiError({ error: { statusCode: 422, error_code: code } }).userMessage,
+      ).toBe(copy);
+    });
+  }
+});

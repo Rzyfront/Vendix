@@ -40,10 +40,16 @@ export interface FiscalObligation {
   period_quarter?: number | null;
   period_start: string;
   period_end: string;
-  due_date: string;
+  /** `null` when the official due date is not known (see `due_date_source`). */
+  due_date: string | null;
+  /** `false` with a `due_date` means an estimated date («Fecha estimada»). */
+  due_date_verified?: boolean | null;
+  /** Human Spanish text: where the date comes from, or why there is none. */
+  due_date_source?: string | null;
   estimated_amount?: number | string | null;
   final_amount?: number | string | null;
   currency: string;
+  /** Spanish text; legacy rows may carry the `[CALENDAR_UNVERIFIED] ` prefix. */
   blocking_reason?: string | null;
   notes?: string | null;
   accounting_entity?: {
@@ -56,6 +62,25 @@ export interface FiscalObligation {
     id: number;
     name: string;
   } | null;
+}
+
+export type FiscalPreflightStatus = 'ok' | 'warning' | 'blocking';
+
+export interface FiscalPreflightItem {
+  key: string;
+  label: string;
+  status: FiscalPreflightStatus;
+  detail: string;
+  action?: { label: string; route: string };
+}
+
+/** Response `data` of `POST .../obligations/generate` (FQ4 · RQ4.1). */
+export interface GenerateObligationsResult {
+  can_proceed: boolean;
+  items: FiscalPreflightItem[];
+  obligations: FiscalObligation[];
+  created_count: number;
+  message: string | null;
 }
 
 export interface TaxDeclarationDraft {
@@ -71,6 +96,7 @@ export interface TaxDeclarationDraft {
   balance_due?: number | string | null;
   balance_favor?: number | string | null;
   validation_summary?: Record<string, unknown> | null;
+  external_reference?: string | null;
   accounting_entity?: {
     id: number;
     legal_name?: string | null;
@@ -78,6 +104,12 @@ export interface TaxDeclarationDraft {
     tax_id?: string | null;
   } | null;
   obligation?: FiscalObligation | null;
+}
+
+/** A non-blocking notice of a declaration draft, already readable (no ids). */
+export interface DeclarationWarningView {
+  message: string;
+  items: string[];
 }
 
 export interface TaxDeclarationLine {

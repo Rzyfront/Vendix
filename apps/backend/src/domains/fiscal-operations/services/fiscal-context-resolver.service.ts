@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   FiscalScopeService,
   OrganizationFiscalScope,
@@ -150,9 +151,9 @@ export class FiscalContextResolverService {
       fiscal_scope === 'STORE' &&
       !params.store_id
     ) {
-      throw new BadRequestException(
-        'store_id is required when fiscal_scope is STORE',
-      );
+      // FQ4 (RQ4.2 · O-02): la organización declara por tienda; la UI pone el
+      // foco en el selector de tienda con `details.field = store_id`.
+      throw new VendixHttpException(ErrorCodes.FISCAL_STORE_REQUIRED_001);
     }
 
     const accounting_entity =
