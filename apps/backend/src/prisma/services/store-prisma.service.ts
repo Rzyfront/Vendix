@@ -294,6 +294,9 @@ export class StorePrismaService extends BasePrismaService {
     // Webhooks salientes de Flujos (bloque 13): ambas llevan `store_id` NOT NULL.
     'workflow_webhook_endpoints',
     'workflow_webhook_deliveries',
+    // Webhooks de Vendix Factura API (post-piloto F4): ambas con `store_id` NOT NULL.
+    'api_webhook_subscriptions',
+    'api_webhook_deliveries',
     // Candado de aprobación de Flujos (flujos-adm P1.3): `store_id` NOT NULL.
     'workflow_approval_gates',
     // Externos e inéditos de Flujos (flujos-adm P3): todas con `store_id` NOT NULL.
@@ -2277,6 +2280,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get workflow_webhook_deliveries() {
     return this.scoped_client.workflow_webhook_deliveries;
+  }
+
+  get api_webhook_subscriptions() {
+    return this.scoped_client.api_webhook_subscriptions;
+  }
+
+  get api_webhook_deliveries() {
+    return this.scoped_client.api_webhook_deliveries;
   }
 
   get workflow_inbound_hooks() {
