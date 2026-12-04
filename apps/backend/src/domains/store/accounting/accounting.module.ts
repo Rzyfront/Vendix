@@ -19,6 +19,7 @@ import { DefaultChartOfAccountsSeederService } from '../../../common/services/de
 
 // Journal Entries
 import { JournalEntriesController } from './journal-entries/journal-entries.controller';
+import { ThirdPartiesController } from './third-parties/third-parties.controller';
 import { JournalEntriesService } from './journal-entries/journal-entries.service';
 import { JournalEntryFlowService } from './journal-entries/journal-entry-flow.service';
 
@@ -101,6 +102,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     ChartOfAccountsController,
     EntryFailuresController,
     JournalEntriesController,
+    ThirdPartiesController,
     FiscalPeriodsController,
     AccountingReportsController,
     AccountMappingController,

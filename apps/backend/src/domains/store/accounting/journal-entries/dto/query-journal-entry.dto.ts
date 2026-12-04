@@ -6,6 +6,7 @@ import {
   IsIn,
   IsInt,
   MaxLength,
+  Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { SOURCE_DOCUMENT_TYPES } from '../../source-documents/source-document-registry';
@@ -79,6 +80,60 @@ export class QueryJournalEntryDto {
   @IsOptional()
   @IsIn(Object.keys(SOURCE_DOCUMENT_TYPES))
   source_document_type?: string;
+
+  /**
+   * FT2 · RT2.1: número del documento origen («FE-1045»). Con
+   * `source_document_type` también encuentra los asientos viejos cuyo origen
+   * se resuelve al leer.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  source_document_number?: string;
+
+  /** FT2 · RT2.1: código PUC; incluye sus subcuentas (1105 → 110505, 11050501…). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  account_code?: string;
+
+  /** FT2 · RT2.1: tercero por NIT o nombre (nunca por id, DT-68). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  third_party?: string;
+
+  /** FT2 · RT2.1: rango de montos sobre el total del asiento. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  amount_min?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  amount_max?: number;
+}
+
+/** FT2 · RT2.2: buscador de terceros por NIT o nombre. */
+export class QueryThirdPartiesDto {
+  @IsString()
+  @MaxLength(100)
+  search: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  limit?: number;
+
+  /** Solo organización: acota a una tienda (las rutas de tienda lo ignoran). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  store_id?: number;
 }
 
 /** FT1 · RT1.3: asientos de un documento (`GET …/journal-entries/by-source`). */

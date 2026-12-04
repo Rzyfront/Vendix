@@ -15,6 +15,7 @@ import { OrgChartOfAccountsController } from './chart-of-accounts/chart-of-accou
 import { OrgChartOfAccountsService } from './chart-of-accounts/chart-of-accounts.service';
 
 import { OrgJournalEntriesController } from './journal-entries/journal-entries.controller';
+import { OrgThirdPartiesController } from './journal-entries/third-parties.controller';
 import { OrgJournalEntriesService } from './journal-entries/journal-entries.service';
 
 import { OrgAccountMappingsController } from './account-mappings/account-mappings.controller';
@@ -51,6 +52,7 @@ import { OrgConsolidationService } from './consolidation/org-consolidation.servi
   controllers: [
     OrgChartOfAccountsController,
     OrgJournalEntriesController,
+    OrgThirdPartiesController,
     OrgAccountMappingsController,
     OrgFiscalPeriodsController,
     OrgFixedAssetsController,

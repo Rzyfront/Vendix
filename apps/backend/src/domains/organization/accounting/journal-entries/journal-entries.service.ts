@@ -6,7 +6,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 import {
   JournalEntriesService as StoreJournalEntriesService,
-  sourceFilterConditions,
+  entryFilterConditions,
 } from '../../../store/accounting/journal-entries/journal-entries.service';
 import { JournalEntryFlowService } from '../../../store/accounting/journal-entries/journal-entry-flow.service';
 import { CreateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/create-journal-entry.dto';
@@ -15,7 +15,9 @@ import { OrgQueryJournalEntryDto } from './dto/org-query-journal-entry.dto';
 import {
   QueryEntriesBySourceDto,
   QuerySourceDocumentsDto,
+  QueryThirdPartiesDto,
 } from '../../../store/accounting/journal-entries/dto/query-journal-entry.dto';
+import { searchThirdParties } from '../../../store/accounting/third-parties/third-party-search';
 import {
   DocumentRef,
   RawQueryClient,
@@ -106,8 +108,6 @@ export class OrgJournalEntriesService {
       fiscal_period_id,
       entry_type,
       status,
-      date_from,
-      date_to,
       store_id,
     } = query;
 
@@ -121,9 +121,16 @@ export class OrgJournalEntriesService {
     }
 
     const line_where = establishmentLineWhere(store_id ?? null);
-    const source_conditions = sourceFilterConditions(this.source_documents, query);
+    // FT2 · RT2.1: mismos filtros que la tienda; el número de documento se
+    // busca en toda la organización (o en la tienda elegida).
+    const filter_conditions = await entryFilterConditions(
+      this.source_documents,
+      this.raw(),
+      { organization_id: orgId, store_id: typeof store_id === 'number' ? store_id : null },
+      query,
+    );
     const where: Prisma.accounting_entriesWhereInput = {
-      ...(source_conditions.length > 0 && { AND: source_conditions }),
+      ...(filter_conditions.length > 0 && { AND: filter_conditions }),
       ...(search && {
         OR: [
           { entry_number: { contains: search, mode: 'insensitive' as const } },
@@ -135,12 +142,6 @@ export class OrgJournalEntriesService {
       ...(status && { status: status as any }),
       ...(store_id != null && {
         accounting_entry_lines: { some: line_where },
-      }),
-      ...(date_from && {
-        entry_date: {
-          gte: new Date(date_from),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
       }),
     };
 
@@ -191,6 +192,27 @@ export class OrgJournalEntriesService {
       [entry as any],
     );
     return decorated;
+  }
+
+  /**
+   * FT2 · RT2.2: terceros de la organización por NIT o nombre; con `store_id`
+   * (validada contra la organización), solo los de esa tienda.
+   */
+  async searchThirdParties(query: QueryThirdPartiesDto) {
+    const orgId = this.orgScope.requireOrgId();
+    const store_id = query.store_id ?? null;
+    if (store_id != null) await this.orgScope.assertStoreInOrg(store_id);
+    // OrganizationPrismaService scopes the lines by entry.organization_id.
+    const lines_where: Prisma.accounting_entry_linesWhereInput =
+      store_id != null ? establishmentLineWhere(store_id) : {};
+    return searchThirdParties(
+      this.raw(),
+      this.orgPrisma,
+      lines_where,
+      { organization_id: orgId, store_id },
+      query.search,
+      query.limit,
+    );
   }
 
   /** FT1 · RT1.3: asientos de un documento de la organización; ajeno → 404. */
