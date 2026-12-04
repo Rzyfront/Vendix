@@ -6,6 +6,7 @@ import { AccountingReportsService } from './accounting-reports.service';
 import { InventoryReconciliationService } from './inventory-reconciliation.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { ReportQueryDto } from './dto/report-query.dto';
+import { UnpostedDocumentsQueryDto } from './dto/unposted-documents-query.dto';
 import { SubsidiaryLedgerQueryDto } from './dto/subsidiary-ledger-query.dto';
 import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-query.dto';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -48,6 +49,14 @@ export class AccountingReportsController {
   async getGeneralLedger(@Query() query_dto: ReportQueryDto) {
     const result =
       await this.accounting_reports_service.getGeneralLedger(query_dto);
+    return this.response_service.success(result);
+  }
+
+  @Get('unposted-documents')
+  @Permissions('store:accounting:reports:read')
+  async getUnpostedDocuments(@Query() query_dto: UnpostedDocumentsQueryDto) {
+    const result =
+      await this.accounting_reports_service.getUnpostedDocuments(query_dto);
     return this.response_service.success(result);
   }
 
