@@ -232,16 +232,7 @@ export class ExogenousConfigService {
     dto: UpdateConceptRulesDto,
   ) {
     const config = await this.findConfigOrThrow(ctx, fiscal_year, format_code);
-    const template = config.template as unknown as FormatTemplate;
-    const concept = template.concepts.find(
-      (c) => c.concept_code === concept_code,
-    );
-    if (!concept) {
-      throw new VendixHttpException(
-        ErrorCodes.EXOGENOUS_CONCEPT_NOT_IN_TEMPLATE,
-      );
-    }
-    const rules = this.normalizeRules(template, concept, dto.rules);
+    const rules = this.normalizeConceptRules(config, concept_code, dto.rules);
 
     return this.prisma.$transaction(async (tx: any) => {
       // Subir la versión primero bloquea la fila de la configuración: un
@@ -371,6 +362,29 @@ export class ExogenousConfigService {
       ...row,
       user_name: row.user_id == null ? null : (names.get(row.user_id) ?? null),
     }));
+  }
+
+  /**
+   * FV5 (TV5): valida y normaliza las reglas de un concepto contra la
+   * plantilla de la configuración, sin escribir. Es la misma validación que
+   * aplica `updateConcept`; la vista previa de Vex la usa para no tener una
+   * segunda versión de las reglas.
+   */
+  normalizeConceptRules(
+    config: { template: unknown },
+    concept_code: string,
+    rules: ExogenousRuleDto[],
+  ): ExogenousRuleSnapshot[] {
+    const template = config.template as FormatTemplate;
+    const concept = template.concepts.find(
+      (c) => c.concept_code === concept_code,
+    );
+    if (!concept) {
+      throw new VendixHttpException(
+        ErrorCodes.EXOGENOUS_CONCEPT_NOT_IN_TEMPLATE,
+      );
+    }
+    return this.normalizeRules(template, concept, rules);
   }
 
   private async findConfigOrThrow(

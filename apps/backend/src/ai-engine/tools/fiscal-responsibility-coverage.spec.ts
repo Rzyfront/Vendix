@@ -59,6 +59,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/fiscal.tools.ts': 'fiscal',
   // FV1 · TV1: obligaciones, impuestos y asistente fiscal.
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
+  // FV5 · TV5: formatos y exógena.
+  'ai-engine/tools/domains/exogenous-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
   'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
   // FV3 · TV3: Vex en nómina.
@@ -176,6 +178,7 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   update_tax_category: 'strict',
   // FV1 · TV1: conceptos de retención y reteICA (reversible)
   configure_withholding_and_ica: 'strict',
+  configure_exogenous_mapping: 'strict',
   // Datos fiscales de la tienda (Q25/DT-58: migrar el alcance fiscal ya no
   // es una escritura de Vex; es del panel de la organización)
   update_fiscal_data: 'strict',
@@ -570,5 +573,31 @@ describe('fiscal-responsibility-coverage · FV3 (TV3) en el catálogo real', () 
       expect(tool?.compensate).toBeUndefined();
       expect(tool?.domain).toBe('payroll');
     }
+  });
+});
+
+describe('fiscal-responsibility-coverage · FV5 (TV5) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('configuraciones, preparación, vista previa y exportación de la exógena son consultas: sin tarjeta ni aviso (R8)', () => {
+    for (const name of [
+      'list_exogenous_configs',
+      'validate_exogenous_readiness',
+      'preview_exogenous_format',
+      'export_exogenous_report',
+    ]) {
+      const tool = registry.get(name);
+      expect(tool?.readOnly).toBe(true);
+      expect(tool?.requiresConfirmation).toBeUndefined();
+      expect(tool?.fiscalResponsibility).toBeUndefined();
+    }
+  });
+
+  it('cambiar la asignación de la exógena: fiscal (strict), con confirmación y reversible', () => {
+    const tool = registry.get('configure_exogenous_mapping');
+    expect(tool?.requiresConfirmation).toBe(true);
+    expect(tool?.fiscalResponsibility).toBe('strict');
+    expect(tool?.irreversible).toBeUndefined();
+    expect(tool?.requiredPermissions).toEqual(['store:exogenous:config:write']);
   });
 });

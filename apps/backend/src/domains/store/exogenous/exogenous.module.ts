@@ -1,7 +1,10 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { ResponseModule } from '@common/responses/response.module';
 import { S3Module } from '@common/services/s3.module';
+import { S3Service } from '@common/services/s3.service';
+import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { createExogenousVexTools } from '../../../ai-engine/tools/domains/exogenous-vex.tools';
 import { ExogenousController } from './exogenous.controller';
 import { ExogenousService } from './exogenous.service';
 import { ExogenousGeneratorService } from './exogenous-generator.service';
@@ -45,4 +48,26 @@ import { ExogenousPreviewController } from './engine/exogenous-preview.controlle
     ExogenousPreviewService,
   ],
 })
-export class ExogenousModule {}
+export class ExogenousModule implements OnModuleInit {
+  constructor(
+    private readonly tool_registry: AIToolRegistry,
+    private readonly scope_service: ExogenousConfigScopeService,
+    private readonly fiscal_scope: FiscalScopeService,
+    private readonly config_service: ExogenousConfigService,
+    private readonly preview_service: ExogenousPreviewService,
+    private readonly s3: S3Service,
+  ) {}
+
+  /** FV5 · TV5: Vex en formatos y exógena, registrado desde el dominio dueño. */
+  onModuleInit(): void {
+    this.tool_registry.registerMany(
+      createExogenousVexTools({
+        scopeService: this.scope_service,
+        fiscalScope: this.fiscal_scope,
+        configService: this.config_service,
+        previewService: this.preview_service,
+        s3: this.s3,
+      }),
+    );
+  }
+}
