@@ -67,7 +67,6 @@ export const FISCAL_TOOL_LABELS: Readonly<Record<string, string>> = {
   update_tax_category: 'Editar categoría de impuesto',
   update_fiscal_data: 'Cambiar datos fiscales',
   start_fiscal_wizard: 'Activar áreas fiscales',
-  migrate_fiscal_scope: 'Cambiar alcance fiscal',
 };
 
 export function fiscalModuleLabel(domain: string | undefined): string {

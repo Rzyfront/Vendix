@@ -3,6 +3,7 @@ import { AIToolRegistry, FISCAL_TOOLS_STORE_ONLY_MESSAGE } from './ai-tool-regis
 import {
   createSettingsAdminTools,
   FISCAL_DATA_OWNED_BY_ORGANIZATION,
+  FISCAL_SCOPE_MIGRATION_ORG_ONLY,
 } from './domains/settings-admin.tools';
 
 /**
@@ -93,4 +94,55 @@ describe('Vex fiscal solo dentro de la tienda · TV0.9', () => {
       expect(confirmations.issue).not.toHaveBeenCalled();
       expect(settingsService.updateFiscalData).not.toHaveBeenCalled();
     }));
+
+  describe('Q25/DT-58 (P2 = A): migrar el alcance fiscal es solo del panel de la organización', () => {
+    function migrateRegistry() {
+      const confirmations = {
+        issue: jest.fn().mockResolvedValue('tok'),
+        redeem: jest.fn().mockResolvedValue('ok'),
+      };
+      const fiscalScopeMigrationService = {
+        proposeChange: jest.fn(),
+        applyChange: jest.fn(),
+      };
+      const registry = new AIToolRegistry(confirmations as any);
+      registry.registerMany(
+        createSettingsAdminTools({ fiscalScopeMigrationService } as any).filter(
+          (t) => t.name === 'migrate_fiscal_scope',
+        ),
+      );
+      return { registry, confirmations, fiscalScopeMigrationService };
+    }
+
+    it.each(['ORGANIZATION', 'STORE'])(
+      'en la tienda, «cambia el alcance fiscal a %s» responde que se hace en el panel de la organización, sin tarjeta ni cambio',
+      (target_scope) =>
+        run(
+          { ...baseCtx, permissions: ['store:settings:read'], app_type: 'STORE_ADMIN' },
+          async () => {
+            const { registry, confirmations, fiscalScopeMigrationService } =
+              migrateRegistry();
+            const raw = await registry.executeTool('migrate_fiscal_scope', {
+              target_scope,
+              reason: 'Consolidar el NIT de la organización',
+            });
+            const out = JSON.parse(String(raw));
+
+            expect(JSON.stringify(out)).toContain(FISCAL_SCOPE_MIGRATION_ORG_ONLY);
+            expect(FISCAL_SCOPE_MIGRATION_ORG_ONLY).toContain('panel de la organización');
+            expect(confirmations.issue).not.toHaveBeenCalled();
+            expect(fiscalScopeMigrationService.proposeChange).not.toHaveBeenCalled();
+            expect(fiscalScopeMigrationService.applyChange).not.toHaveBeenCalled();
+          },
+        ),
+    );
+
+    it('no es una escritura de Vex: sin confirmación, sin vista previa, sin responsabilidad fiscal', () => {
+      const tool = migrateRegistry().registry.get('migrate_fiscal_scope');
+      expect(tool?.readOnly).toBe(true);
+      expect(tool?.requiresConfirmation).toBeUndefined();
+      expect(tool?.preview).toBeUndefined();
+      expect(tool?.fiscalResponsibility).toBeUndefined();
+    });
+  });
 });
