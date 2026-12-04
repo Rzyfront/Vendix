@@ -97,6 +97,10 @@ export async function voidEntryWithReversal(
     fiscal_period_id: number | null;
     total_debit: any;
     total_credit: any;
+    /** FT1 · M4: la reversión hereda el documento del original. */
+    source_document_type?: string | null;
+    source_document_id?: number | null;
+    source_reference?: string | null;
     accounting_entry_lines?: Array<{
       account_id: number;
       description: string | null;
@@ -106,6 +110,8 @@ export async function voidEntryWithReversal(
       third_party_type?: string | null;
       third_party_name?: string | null;
       third_party_tax_id?: string | null;
+      third_party_dv?: string | null;
+      third_party_document_type?: string | null;
       store_id?: number | null;
     }>;
   },
@@ -166,6 +172,12 @@ export async function voidEntryWithReversal(
       ).slice(0, 500),
       source_type: 'reversal',
       source_id: entry.id,
+      // FT1 · M4: enlace explícito al original y mismo documento origen, para
+      // que el panel «Asientos contables» del documento muestre la reversión.
+      reversal_of_entry_id: entry.id,
+      source_document_type: entry.source_document_type ?? null,
+      source_document_id: entry.source_document_id ?? null,
+      source_reference: entry.source_reference ?? null,
       total_debit: entry.total_debit,
       total_credit: entry.total_credit,
       created_by_user_id: actor.user_id,
@@ -190,6 +202,8 @@ export async function voidEntryWithReversal(
         third_party_type: line.third_party_type ?? null,
         third_party_name: line.third_party_name ?? null,
         third_party_tax_id: line.third_party_tax_id ?? null,
+        third_party_dv: line.third_party_dv ?? null,
+        third_party_document_type: line.third_party_document_type ?? null,
         // F9 · M5a: the reversal keeps the store of each original line.
         store_id: entryLineStoreId(line.store_id, entry.store_id),
       })),

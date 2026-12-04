@@ -19,11 +19,13 @@ import {
   InputComponent,
   ToastService,
 } from '../../../../../../../shared/components/index';
+import { AccountingEntriesPanelComponent } from '../../journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 @Component({
   selector: 'vendix-fixed-asset-detail-modal',
   standalone: true,
   imports: [
+    AccountingEntriesPanelComponent,
     DatePipe,
     CurrencyPipe,
     ReactiveFormsModule,
@@ -267,6 +269,10 @@ import {
         </div>
       }
 
+      <!-- FT1 · RT1.3: asientos contables del documento -->
+      <div class="px-4 pb-4">
+        <vendix-accounting-entries-panel documentType="fixed_asset" [documentId]="asset()?.id" />
+      </div>
       <div slot="footer">
         <div class="flex items-center justify-end gap-3 p-3 bg-[var(--color-surface-secondary)] rounded-b-xl border-t border-border">
           <app-button variant="outline" (clicked)="onClose()">Cerrar</app-button>

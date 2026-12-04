@@ -3556,6 +3556,11 @@
       </app-card>
     </div>
 
+    <!-- FT1 · RT1.3: asientos contables de la orden (venta, costo, pagos, devoluciones) -->
+    <div class="max-w-[1600px] mx-auto mt-4">
+      <vendix-accounting-entries-panel documentType="order" [documentId]="orderData.id" />
+    </div>
+
     <!-- ═══════════════════════════════════════════════════════════
          FLOW MODALS
          ═══════════════════════════════════════════════════════════ -->

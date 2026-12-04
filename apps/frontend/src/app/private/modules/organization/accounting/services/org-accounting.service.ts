@@ -37,6 +37,9 @@ export interface JournalEntryLineRow {
   debit_amount?: string | number | null;
   credit_amount?: string | number | null;
   account?: { id: number; code?: string; name?: string } | null;
+  /** FT1 · RT1.2: «ACME S.A.S. · NIT 900123456-7» y tienda de la línea. */
+  third_party_display?: string | null;
+  store_name?: string | null;
 }
 
 export interface JournalEntryRow {
@@ -51,6 +54,9 @@ export interface JournalEntryRow {
   store?: { id: number; name: string } | null;
   source_type?: string | null;
   accounting_entry_lines?: JournalEntryLineRow[];
+  /** FT1 · RT1.2/RT1.4: origen legible y etiqueta del tipo (nunca ids). */
+  entry_type_label?: string;
+  source?: { status: string; display: string; operation?: string | null; reversal_of_entry_number?: string | null } | null;
 }
 
 /** F9: one account row of the organization's financial reports. */

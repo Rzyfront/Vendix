@@ -13,6 +13,7 @@ import {
   SettlementStats } from '../interfaces/payroll.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { openDocumentFromQuery } from '../../../../../shared/utils/open-document-from-query.util';
 import { StatsComponent } from '../../../../../shared/components/stats/stats.component';
 import { PaginationComponent } from '../../../../../shared/components/pagination/pagination.component';
 import { FilterValues } from '../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
@@ -107,7 +108,7 @@ import { SettlementDetailComponent } from '../components/settlements/settlement-
       <!-- Detail Modal -->
       <app-settlement-detail
         [(isOpen)]="isDetailModalOpen"
-        [settlement]="selectedSettlement"
+        [settlement]="selectedSettlement()"
         (updated)="onSettlementUpdated()"
       ></app-settlement-detail>
     </div>
@@ -134,8 +135,8 @@ export class PayrollSettlementsPageComponent {
 
   // Modal state
   isCreateModalOpen = false;
-  isDetailModalOpen = false;
-  selectedSettlement: PayrollSettlement | null = null;
+  readonly isDetailModalOpen = signal(false);
+  readonly selectedSettlement = signal<PayrollSettlement | null>(null);
 
   totalSettlements = computed(() => {
     const s = this.stats();
@@ -147,6 +148,10 @@ export class PayrollSettlementsPageComponent {
     this.currencyService.loadCurrency();
     this.loadSettlements();
     this.loadStats();
+    // FT1: «Documento origen» of a journal entry → ?settlementId=<id>.
+    openDocumentFromQuery('settlementId', (id) => this.payrollService.getSettlement(id), (settlement) =>
+      this.viewSettlement(settlement),
+    );
 
     this.destroyRef.onDestroy(() => {
     });
@@ -208,13 +213,13 @@ export class PayrollSettlementsPageComponent {
   }
 
   viewSettlement(settlement: PayrollSettlement): void {
-    this.selectedSettlement = settlement;
-    this.isDetailModalOpen = true;
+    this.selectedSettlement.set(settlement);
+    this.isDetailModalOpen.set(true);
     this.payrollService
       .getSettlement(settlement.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => (this.selectedSettlement = res.data) });
+        next: (res) => this.selectedSettlement.set(res.data) });
   }
 
   onSettlementCreated(): void {

@@ -1277,11 +1277,12 @@ export interface InvoiceCardView {
 
 import { RecordDocumentsComponent } from '../../../../../../shared/components/record-documents/record-documents.component';
 import { OrderWithholdingCertificateComponent } from '../../components/order-withholding-certificate/order-withholding-certificate.component';
+import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [ProviderNamePipe, 
+  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, 
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,

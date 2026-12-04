@@ -4,11 +4,24 @@ import { Prisma } from '@prisma/client';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
-import { JournalEntriesService as StoreJournalEntriesService } from '../../../store/accounting/journal-entries/journal-entries.service';
+import {
+  JournalEntriesService as StoreJournalEntriesService,
+  sourceFilterConditions,
+} from '../../../store/accounting/journal-entries/journal-entries.service';
 import { JournalEntryFlowService } from '../../../store/accounting/journal-entries/journal-entry-flow.service';
 import { CreateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { UpdateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/update-journal-entry.dto';
 import { OrgQueryJournalEntryDto } from './dto/org-query-journal-entry.dto';
+import {
+  QueryEntriesBySourceDto,
+  QuerySourceDocumentsDto,
+} from '../../../store/accounting/journal-entries/dto/query-journal-entry.dto';
+import {
+  DocumentRef,
+  RawQueryClient,
+  SourceDocumentResolverService,
+} from '../../../store/accounting/source-documents/source-document-resolver.service';
+import { SourceDocumentType } from '../../../store/accounting/source-documents/source-document-registry';
 
 import { OrgAccountingScopeService } from '../org-accounting-scope.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -70,6 +83,9 @@ const ENTRY_INCLUDE = {
  */
 @Injectable()
 export class OrgJournalEntriesService {
+  /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
+  private readonly source_documents = new SourceDocumentResolverService();
+
   constructor(
     private readonly orgPrisma: OrganizationPrismaService,
     private readonly orgScope: OrgAccountingScopeService,
@@ -79,6 +95,8 @@ export class OrgJournalEntriesService {
   ) {}
 
   async findAll(query: OrgQueryJournalEntryDto) {
+    const orgId = this.orgScope.requireOrgId();
+
     const {
       page = 1,
       limit = 10,
@@ -103,7 +121,9 @@ export class OrgJournalEntriesService {
     }
 
     const line_where = establishmentLineWhere(store_id ?? null);
+    const source_conditions = sourceFilterConditions(this.source_documents, query);
     const where: Prisma.accounting_entriesWhereInput = {
+      ...(source_conditions.length > 0 && { AND: source_conditions }),
       ...(search && {
         OR: [
           { entry_number: { contains: search, mode: 'insensitive' as const } },
@@ -137,7 +157,7 @@ export class OrgJournalEntriesService {
     ]);
 
     return {
-      data,
+      data: await this.source_documents.decorateEntries(this.raw(), orgId, data as any[]),
       meta: {
         total,
         page,
@@ -165,7 +185,106 @@ export class OrgJournalEntriesService {
     if (!entry) {
       throw new VendixHttpException(ErrorCodes.ACC_FIND_002);
     }
-    return entry;
+    const [decorated] = await this.source_documents.decorateEntries(
+      this.raw(),
+      this.orgScope.requireOrgId(),
+      [entry as any],
+    );
+    return decorated;
+  }
+
+  /** FT1 · RT1.3: asientos de un documento de la organización; ajeno → 404. */
+  async findBySource(query: QueryEntriesBySourceDto & { store_id?: number }) {
+    const orgId = this.orgScope.requireOrgId();
+    if (query.store_id != null) await this.orgScope.assertStoreInOrg(query.store_id);
+    const ref: DocumentRef = {
+      type: query.document_type as SourceDocumentType,
+      id: Number(query.document_id),
+    };
+    const document = await this.source_documents.findDocument(this.raw(), ref, {
+      organization_id: orgId,
+      store_id: query.store_id ?? null,
+    });
+    if (!document) {
+      throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_002);
+    }
+    const refs = await this.source_documents.relatedDocuments(this.raw(), orgId, ref);
+    const where = await this.source_documents.entriesWhereForDocuments(this.raw(), orgId, refs);
+    const entries = await this.orgPrisma.accounting_entries.findMany({
+      where,
+      include: ENTRY_INCLUDE,
+      orderBy: [{ entry_date: 'asc' }, { id: 'asc' }],
+    });
+    const ids = entries.map((e: any) => e.id);
+    const reversals = ids.length
+      ? await this.orgPrisma.accounting_entries.findMany({
+          where: {
+            id: { notIn: ids },
+            OR: [
+              { reversal_of_entry_id: { in: ids } },
+              { source_type: 'reversal', source_id: { in: ids } },
+            ],
+          },
+          include: ENTRY_INCLUDE,
+          orderBy: [{ entry_date: 'asc' }, { id: 'asc' }],
+        })
+      : [];
+    const all = [...entries, ...reversals];
+    return {
+      document: {
+        label: document.label,
+        reference: document.reference,
+        display: document.reference ? `${document.label} ${document.reference}` : document.label,
+      },
+      entries: await this.source_documents.decorateEntries(this.raw(), orgId, all as any[]),
+      totals: {
+        count: all.length,
+        total_debit: all.reduce((sum: number, e: any) => sum + Number(e.total_debit), 0),
+        total_credit: all.reduce((sum: number, e: any) => sum + Number(e.total_credit), 0),
+      },
+    };
+  }
+
+  /** FT1 · RT1.5: documentos de la organización para el origen del asiento manual. */
+  async searchSourceDocuments(query: QuerySourceDocumentsDto & { store_id?: number }) {
+    const orgId = this.orgScope.requireOrgId();
+    if (query.store_id != null) await this.orgScope.assertStoreInOrg(query.store_id);
+    const rows = await this.source_documents.searchDocuments(
+      this.raw(),
+      query.document_type as SourceDocumentType,
+      { organization_id: orgId, store_id: query.store_id ?? null },
+      query,
+    );
+    return rows.map((d) => ({
+      document_type: d.type,
+      document_id: d.id,
+      label: d.label,
+      reference: d.reference,
+      display: d.reference ? `${d.label} ${d.reference}` : d.label,
+      third_party_name: d.third_party_name,
+      third_party_tax_id: d.third_party_tax_id,
+      document_date: d.document_date,
+    }));
+  }
+
+  /** FT1 · RT1.4: conteo de asientos «Sin documento origen» de la organización. */
+  async sourceSummary(store_id?: number) {
+    if (store_id != null) await this.orgScope.assertStoreInOrg(store_id);
+    const scope: Prisma.accounting_entriesWhereInput = store_id ? { store_id } : {};
+    const [total, without_source, manual] = await Promise.all([
+      this.orgPrisma.accounting_entries.count({ where: scope }),
+      this.orgPrisma.accounting_entries.count({
+        where: { AND: [scope, this.source_documents.withoutSourceWhere()] },
+      }),
+      this.orgPrisma.accounting_entries.count({
+        where: { AND: [scope, this.source_documents.manualWhere()] },
+      }),
+    ]);
+    return { total, without_source, manual };
+  }
+
+  private raw(): RawQueryClient {
+    return this.orgPrisma as unknown as RawQueryClient;
   }
 
   async create(dto: CreateJournalEntryDto, store_id_filter?: number) {

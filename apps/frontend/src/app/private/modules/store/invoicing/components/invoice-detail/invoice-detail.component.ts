@@ -74,12 +74,14 @@ import {
   formatStoreDateTime,
 } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 @Component({
   selector: 'vendix-invoice-detail',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AccountingEntriesPanelComponent,
     NgClass,
     DatePipe,
     ModalComponent,
@@ -1092,6 +1094,10 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
       }
 
       <!-- Footer with actions -->
+      <!-- FT1 · RT1.3: asientos contables del documento -->
+      <div class="px-4 pb-4">
+        <vendix-accounting-entries-panel documentType="invoice" [documentId]="invoice()?.id" />
+      </div>
       <div slot="footer">
         <div class="flex items-center justify-between gap-3 p-3 bg-[var(--color-surface-secondary)] rounded-b-xl border-t border-border">
           <div class="flex flex-wrap items-center gap-2">

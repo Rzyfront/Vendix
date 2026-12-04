@@ -84,6 +84,7 @@ import type {
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-detail.component';
 import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
+import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 /** R10 · DT-82: neutral plan notice shown next to «Enviar a la DIAN» and «Marcar pagada». */
 export const PAYROLL_PLAN_NOTICE =
@@ -93,6 +94,7 @@ export const PAYROLL_PLAN_NOTICE =
   selector: 'vendix-payroll-run-detail',
   standalone: true,
   imports: [
+    AccountingEntriesPanelComponent,
     ModalComponent,
     ButtonComponent,
     IconComponent,
@@ -530,6 +532,10 @@ export const PAYROLL_PLAN_NOTICE =
       }
 
       <!-- FOOTER (solo botones de accion y cerrar) -->
+      <!-- FT1 · RT1.3: asientos contables del documento -->
+      <div class="px-4 pb-4">
+        <vendix-accounting-entries-panel documentType="payroll_run" [documentId]="payrollRun()?.id" />
+      </div>
       <div slot="footer">
         <div class="flex items-center justify-between gap-3 w-full">
 

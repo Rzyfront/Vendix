@@ -62,6 +62,7 @@ import { SupportDocumentCreateComponent } from '../../../../invoicing/components
 import type { PurchaseOrderSupportContext } from '../../../../invoicing/interfaces/support-document.interface';
 import { PurchaseOrderSupportDocumentCardComponent } from './purchase-order-support-document-card.component';
 import { PurchaseOrderLateWithholdingCardComponent } from './purchase-order-late-withholding-card.component';
+import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 const STATUS_LABELS: Record<PurchaseOrderStatus, string> = {
   draft: 'Borrador',
@@ -136,6 +137,7 @@ interface ReceiveLine {
   selector: 'app-store-purchase-order-detail',
   standalone: true,
   imports: [
+    AccountingEntriesPanelComponent,
     FormsModule,
     DatePipe,
     AlertBannerComponent,
@@ -724,6 +726,11 @@ interface ReceiveLine {
               <!-- R9 · DT-76 — retención que no se pudo practicar al causar la compra -->
               @if (po(); as order) {
                 <app-purchase-order-late-withholding-card [purchaseOrderId]="order.id" [version]="order" />
+              }
+
+              <!-- FT1 · RT1.3: asientos contables de la compra (recepciones, pagos, anticipos) -->
+              @if (po(); as order) {
+                <vendix-accounting-entries-panel documentType="purchase_order" [documentId]="order.id" />
               }
 
               <!-- Attachments -->

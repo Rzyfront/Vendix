@@ -1,0 +1,322 @@
+/**
+ * FT1 · RT1.1 — Catálogo de documentos origen de los asientos.
+ *
+ * `accounting_entries.source_type` es polimórfico (eventos como
+ * `invoice.validated` y entidades como `invoice`) y `source_id` apunta a una
+ * tabla distinta según el tipo. Este catálogo traduce cada `source_type` que el
+ * código emite a:
+ *   - una etiqueta legible en español (nunca el valor interno), y
+ *   - el documento de negocio al que pertenece (`document_type`), con la forma
+ *     de llegar a él desde `source_id` (`via`) cuando no es el id directo.
+ *
+ * `source_type`/`source_id` no se modifican (DT-30): los automáticos
+ * deduplican por ese par. La trazabilidad vive en `source_document_type`,
+ * `source_document_id` y `source_reference` (M4).
+ *
+ * Un `source_type` emitido sin entrada aquí hace fallar
+ * `source-document-registry.spec.ts`.
+ */
+
+export type SourceDocumentType =
+  | 'invoice'
+  | 'order'
+  | 'payment'
+  | 'expense'
+  | 'purchase_order'
+  | 'payroll_run'
+  | 'payroll_settlement'
+  | 'refund'
+  | 'return_order'
+  | 'fixed_asset'
+  | 'inventory_adjustment';
+
+/**
+ * Cómo llegar del `source_id` al documento cuando no es su id directo.
+ *  - depreciation_entry: `source_id` es `depreciation_entries.id` → activo fijo.
+ *  - purchase_order_reception: `purchase_order_receptions.id` → orden de compra.
+ *  - purchase_order_payment: `purchase_order_payments.id` → orden de compra
+ *    (los asientos viejos sin `payment_id` guardaron el id de la orden: si no
+ *    hay pago con ese id, se toma como id de la orden).
+ */
+export type SourceDocumentVia =
+  | 'depreciation_entry'
+  | 'purchase_order_reception'
+  | 'purchase_order_payment';
+
+export interface SourceTypeEntry {
+  /** Etiqueta legible de la operación (español). */
+  label: string;
+  /** Documento enlazable, o null cuando la operación no tiene uno navegable. */
+  document_type: SourceDocumentType | null;
+  via?: SourceDocumentVia;
+}
+
+export interface SourceDocumentRoute {
+  path: string;
+  query_params?: Record<string, string>;
+}
+
+export interface SourceDocumentTypeDefinition {
+  /** Nombre del tipo de documento, en español. */
+  label: string;
+  /** Se ofrece en el selector del asiento manual (RT1.5). */
+  selectable: boolean;
+  /** Ruta del panel de tienda; `link_id` es el id del documento navegable. */
+  route: (link_id: number) => SourceDocumentRoute | null;
+}
+
+export const SOURCE_DOCUMENT_TYPES: Record<
+  SourceDocumentType,
+  SourceDocumentTypeDefinition
+> = {
+  invoice: {
+    label: 'Factura',
+    selectable: true,
+    route: (id) => ({
+      path: '/admin/invoicing/invoices',
+      query_params: { invoiceId: String(id) },
+    }),
+  },
+  order: {
+    label: 'Orden',
+    selectable: true,
+    route: (id) => ({ path: `/admin/orders/${id}` }),
+  },
+  payment: {
+    label: 'Pago',
+    selectable: true,
+    // El pago se ve dentro de su orden.
+    route: (order_id) => ({ path: `/admin/orders/${order_id}` }),
+  },
+  expense: {
+    label: 'Gasto',
+    selectable: true,
+    route: (id) => ({ path: '/admin/expenses', query_params: { expenseId: String(id) } }),
+  },
+  purchase_order: {
+    label: 'Compra',
+    selectable: true,
+    route: (id) => ({ path: `/admin/orders/purchase-orders/${id}` }),
+  },
+  payroll_run: {
+    label: 'Nómina',
+    selectable: true,
+    route: (id) => ({
+      path: '/admin/payroll/runs',
+      query_params: { run: String(id) },
+    }),
+  },
+  payroll_settlement: {
+    label: 'Liquidación',
+    selectable: true,
+    route: (id) => ({
+      path: '/admin/payroll/settlements',
+      query_params: { settlementId: String(id) },
+    }),
+  },
+  refund: {
+    label: 'Devolución',
+    selectable: true,
+    route: (order_id) => ({ path: `/admin/orders/${order_id}` }),
+  },
+  return_order: {
+    label: 'Orden de devolución',
+    selectable: true,
+    route: (order_id) => ({ path: `/admin/orders/${order_id}` }),
+  },
+  fixed_asset: {
+    label: 'Activo fijo',
+    selectable: true,
+    route: (id) => ({
+      path: '/admin/accounting/fixed-assets',
+      query_params: { assetId: String(id) },
+    }),
+  },
+  inventory_adjustment: {
+    label: 'Ajuste de inventario',
+    selectable: true,
+    route: (id) => ({
+      path: '/admin/inventory/adjustments',
+      query_params: { adjustmentId: String(id) },
+    }),
+  },
+};
+
+/** Etiqueta del documento según su variante (tipo de factura). */
+export const INVOICE_TYPE_LABELS: Record<string, string> = {
+  sales_invoice: 'Factura',
+  export_invoice: 'Factura de exportación',
+  purchase_invoice: 'Factura de compra',
+  credit_note: 'Nota crédito',
+  debit_note: 'Nota débito',
+  support_document: 'Documento soporte',
+  support_adjustment_note: 'Nota de ajuste a documento soporte',
+  pos_equivalent_document: 'Documento equivalente POS',
+  equivalent_adjustment_note: 'Nota de ajuste a documento equivalente',
+};
+
+const doc = (
+  label: string,
+  document_type: SourceDocumentType | null,
+  via?: SourceDocumentVia,
+): SourceTypeEntry => (via ? { label, document_type, via } : { label, document_type });
+
+/** Todo `source_type` que el código escribe en `accounting_entries`. */
+export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
+  // Facturación electrónica
+  'invoice.validated': doc('Factura', 'invoice'),
+  invoice: doc('Factura', 'invoice'),
+  'credit_note.accepted': doc('Nota crédito', 'invoice'),
+  'support_document.accepted': doc('Documento soporte', 'invoice'),
+  'withholding.applied': doc('Retención en factura', 'invoice'),
+  purchase_vat: doc('IVA de compra', 'invoice'),
+  'lodging.folio_settlement': doc('Factura de hospedaje', 'invoice'),
+  // Ventas y órdenes
+  'order.completed': doc('Costo de venta', 'order'),
+  'credit_sale.created': doc('Venta a crédito', 'order'),
+  'lodging.folio_sale': doc('Venta de hospedaje', 'order'),
+  'lodging.folio_sale_settlement': doc('Venta de hospedaje', 'order'),
+  // Pagos
+  'payment.received': doc('Pago', 'payment'),
+  'payment.voided': doc('Pago anulado', 'payment'),
+  'lodging.folio_payment': doc('Pago de hospedaje', 'payment'),
+  installment_payment: doc('Abono a cuota', 'payment'),
+  installment_withholding: doc('Retención en abono', 'payment'),
+  commission: doc('Comisión de pago', 'payment'),
+  // Devoluciones
+  'refund.completed': doc('Devolución', 'refund'),
+  'refund.reclassification': doc('Devolución', 'refund'),
+  'return_order.refund': doc('Devolución', 'return_order'),
+  'return_order.reclassification': doc('Devolución', 'return_order'),
+  // Gastos
+  'expense.approved': doc('Gasto', 'expense'),
+  'expense.paid': doc('Pago de gasto', 'expense'),
+  'expense.refunded': doc('Reintegro de gasto', 'expense'),
+  'expense.cancelled': doc('Gasto anulado', 'expense'),
+  // Compras
+  'purchase_order.received': doc('Recepción de compra', 'purchase_order', 'purchase_order_reception'),
+  'purchase_order.advance_reclass': doc('Anticipo de compra', 'purchase_order', 'purchase_order_reception'),
+  'purchase_order.payment': doc('Pago de compra', 'purchase_order', 'purchase_order_payment'),
+  'purchase_order.advance_payment': doc('Anticipo de compra', 'purchase_order', 'purchase_order_payment'),
+  // Nómina
+  'payroll.approved': doc('Nómina', 'payroll_run'),
+  'payroll.paid': doc('Pago de nómina', 'payroll_run'),
+  // En el mapa de tipos de asiento; sin documento navegable propio.
+  payroll_item: doc('Nómina', null),
+  'settlement.approved': doc('Liquidación', 'payroll_settlement'),
+  'settlement.paid': doc('Pago de liquidación', 'payroll_settlement'),
+  // Activos fijos
+  'depreciation.monthly': doc('Depreciación', 'fixed_asset'),
+  'depreciation.period': doc('Depreciación', 'fixed_asset', 'depreciation_entry'),
+  'disposal.fixed_asset': doc('Baja de activo fijo', 'fixed_asset'),
+  // Inventario
+  'inventory.adjusted': doc('Ajuste de inventario', 'inventory_adjustment'),
+  // Operaciones sin documento navegable (se muestran con su etiqueta).
+  'financial_account.payment_revenue': doc('Cuenta financiera', null),
+  'financial_account.payment_receivable': doc('Cuenta financiera', null),
+  'order_item.prepared_disposition': doc('Disposición de preparado', null),
+  'production.completed': doc('Producción', null),
+  'production.sale_cogs': doc('Costo de producción vendida', null),
+  'production.sale_waste': doc('Merma de producción', null),
+  'kitchen.fired': doc('Comanda de cocina', null),
+  'scheduled_order.produced': doc('Pedido programado', null),
+  purchase_vat_contribution: doc('IVA de compra', null),
+  'layaway.payment': doc('Abono a plan separe', null),
+  'layaway.completed': doc('Plan separe', null),
+  'layaway.cancelled': doc('Plan separe anulado', null),
+  'lodging.reservation_payment': doc('Pago de reserva', null),
+  'lodging.reservation_payment_retained': doc('Pago de reserva retenido', null),
+  'lodging.deposit': doc('Depósito de hospedaje', null),
+  'lodging.deposit_retained': doc('Depósito de hospedaje retenido', null),
+  'service_deposit.received': doc('Depósito de servicio', null),
+  'service_deposit.refunded': doc('Depósito de servicio devuelto', null),
+  'withholding.late_absorbed': doc('Retención asumida', null),
+  cash_register_opened: doc('Apertura de caja', null),
+  cash_register_closed: doc('Cierre de caja', null),
+  cash_register_movement: doc('Movimiento de caja', null),
+  ar_write_off: doc('Castigo de cartera', null),
+  ap_payment: doc('Pago a proveedor', null),
+  ap_write_off: doc('Castigo de cuenta por pagar', null),
+  stock_transfer: doc('Traslado de inventario', null),
+  'intercompany_transfer.shipped': doc('Traslado entre empresas', null),
+  'intercompany_transfer.received': doc('Traslado entre empresas', null),
+  'dispatch_note.delivered': doc('Remisión', null),
+  'dispatch_note.received': doc('Remisión', null),
+  'dispatch_note.void': doc('Remisión anulada', null),
+  'dispatch_route.closed': doc('Ruta de despacho', null),
+  'dispatch_route.settlement': doc('Liquidación de ruta', null),
+  'wallet.credited': doc('Billetera', null),
+  'wallet.debited': doc('Billetera', null),
+  'platform_invoice.payment_received': doc('Pago de la plataforma', null),
+  saas_refund: doc('Plataforma', null),
+  saas_bad_debt: doc('Plataforma', null),
+  saas_partner_payout: doc('Plataforma', null),
+  saas_subscription_expense: doc('Plataforma', null),
+  saas_revenue: doc('Plataforma', null),
+  vat_declaration: doc('Liquidación de IVA', null),
+  vat_declaration_correction: doc('Corrección de IVA', null),
+  vat_declaration_reversal: doc('Reversión de IVA', null),
+  manual_journal_entry: doc('Manual', null),
+};
+
+/** `source_type` de las reversiones genéricas: `source_id` = asiento original. */
+export const REVERSAL_SOURCE_TYPE = 'reversal';
+
+/** Etiquetas en español del enum `accounting_entry_type_enum` (RT1.2). */
+export const ENTRY_TYPE_LABELS: Record<string, string> = {
+  manual: 'Manual',
+  auto_invoice: 'Venta',
+  auto_payment: 'Pago',
+  auto_expense: 'Gasto',
+  auto_payroll: 'Nómina',
+  auto_inventory: 'Inventario',
+  auto_purchase: 'Compra',
+  auto_return: 'Devolución',
+  adjustment: 'Ajuste',
+  auto_installment_payment: 'Abono a cuota',
+  auto_depreciation: 'Depreciación',
+};
+
+export const ENTRY_STATUS_LABELS: Record<string, string> = {
+  draft: 'Borrador',
+  posted: 'Contabilizado',
+  voided: 'Anulado',
+};
+
+export function getSourceTypeEntry(
+  source_type: string | null | undefined,
+): SourceTypeEntry | null {
+  if (!source_type) return null;
+  return SOURCE_TYPE_CATALOG[source_type] ?? null;
+}
+
+/** `source_type` del catálogo cuyo documento es `document_type`. */
+export function sourceTypesForDocument(
+  document_type: SourceDocumentType,
+): { direct: string[]; via: Partial<Record<SourceDocumentVia, string[]>> } {
+  const direct: string[] = [];
+  const via: Partial<Record<SourceDocumentVia, string[]>> = {};
+  for (const [source_type, entry] of Object.entries(SOURCE_TYPE_CATALOG)) {
+    if (entry.document_type !== document_type) continue;
+    if (entry.via) {
+      (via[entry.via] ??= []).push(source_type);
+      // purchase_order_payment también guardó el id de la orden (fallback).
+      if (entry.via === 'purchase_order_payment') direct.push(source_type);
+    } else {
+      direct.push(source_type);
+    }
+  }
+  return { direct, via };
+}
+
+export function isSourceDocumentType(value: unknown): value is SourceDocumentType {
+  return typeof value === 'string' && value in SOURCE_DOCUMENT_TYPES;
+}
+
+/** Tipos del catálogo con documento (para el filtro «Sin documento origen»). */
+export const CATALOG_SOURCE_TYPES = Object.keys(SOURCE_TYPE_CATALOG);
+
+/** Tipos del catálogo que apuntan a un documento (sin `source_id` no se resuelven). */
+export const CATALOG_DOCUMENT_SOURCE_TYPES = Object.entries(SOURCE_TYPE_CATALOG)
+  .filter(([, entry]) => entry.document_type)
+  .map(([source_type]) => source_type);

@@ -46,6 +46,12 @@ export interface JournalEntry {
   description?: string;
   source_type?: string;
   source_id?: number;
+  /** FT1 · RT1.2: documento origen legible (nunca ids). */
+  source?: EntrySource;
+  /** Etiquetas en español del tipo y el estado. */
+  entry_type_label?: string;
+  status_label?: string;
+  store?: { id: number; name: string } | null;
   total_debit: number;
   total_credit: number;
   lines?: EntryLine[];
@@ -62,6 +68,49 @@ export interface EntryLine {
   description?: string;
   debit_amount: number;
   credit_amount: number;
+  /** FT1 · RT1.2: «ACME S.A.S. · NIT 900123456-7» y tienda de la línea. */
+  third_party_display?: string | null;
+  store_name?: string | null;
+}
+
+export type EntrySourceStatus = 'linked' | 'unavailable' | 'typed' | 'manual' | 'without_source';
+
+export interface EntrySourceRoute {
+  path: string;
+  query_params?: Record<string, string>;
+}
+
+/** FT1 · RT1.2/RT1.4: origen del asiento tal como lo ve el usuario. */
+export interface EntrySource {
+  status: EntrySourceStatus;
+  display: string;
+  label: string;
+  operation: string | null;
+  reference: string | null;
+  document_type: string | null;
+  document_id: number | null;
+  third_party: { name: string | null; tax_id: string | null } | null;
+  route: EntrySourceRoute | null;
+  reversal_of_entry_number: string | null;
+}
+
+/** FT1 · RT1.3: asientos de un documento. */
+export interface EntriesBySource {
+  document: { label: string; reference: string | null; display: string };
+  entries: JournalEntry[];
+  totals: { count: number; total_debit: number; total_credit: number };
+}
+
+/** FT1 · RT1.5: documento existente elegible como origen del asiento manual. */
+export interface SourceDocumentOption {
+  document_type: string;
+  document_id: number;
+  label: string;
+  reference: string | null;
+  display: string;
+  third_party_name: string | null;
+  third_party_tax_id: string | null;
+  document_date: string | null;
 }
 
 export interface CreateEntryLineDto {
@@ -76,6 +125,9 @@ export interface CreateJournalEntryDto {
   fiscal_period_id: number;
   entry_date: string;
   description?: string;
+  /** FT1 · RT1.5: origen elegido de la lista (nunca texto libre). */
+  source_document_type?: string;
+  source_document_id?: number;
   lines: CreateEntryLineDto[];
 }
 
@@ -301,6 +353,9 @@ export interface QueryJournalEntryDto {
   fiscal_period_id?: number;
   date_from?: string;
   date_to?: string;
+  /** FT1 · RT1.4 */
+  source_status?: 'without_source' | 'manual';
+  source_document_type?: string;
 }
 
 export interface AccountingListResponse<T> {

@@ -37,11 +37,13 @@ import {
 } from '../../../../../../shared/components/selector/selector.component';
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { FileUploadDropzoneComponent } from '../../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
+import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 @Component({
   selector: 'vendix-expense-edit',
   standalone: true,
   imports: [
+    AccountingEntriesPanelComponent,
     DatePipe,
     ReactiveFormsModule,
     FormsModule,
@@ -343,6 +345,10 @@ import { FileUploadDropzoneComponent } from '../../../../../../shared/components
         </div>
     
         <!-- Footer: solo controles del modal -->
+        <!-- FT1 · RT1.3: asientos contables del documento -->
+        <div class="px-4 pb-4">
+          <vendix-accounting-entries-panel documentType="expense" [documentId]="expense()?.id" />
+        </div>
         <div slot="footer">
           <div
             class="flex items-center justify-end gap-2 p-3 bg-gray-50 rounded-b-xl border-t border-gray-100"

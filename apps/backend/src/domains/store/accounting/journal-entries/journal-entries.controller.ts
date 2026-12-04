@@ -23,7 +23,11 @@ import { JournalEntryFlowService } from './journal-entry-flow.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
 import { UpdateJournalEntryDto } from './dto/update-journal-entry.dto';
-import { QueryJournalEntryDto } from './dto/query-journal-entry.dto';
+import {
+  QueryEntriesBySourceDto,
+  QueryJournalEntryDto,
+  QuerySourceDocumentsDto,
+} from './dto/query-journal-entry.dto';
 
 @Controller('store/accounting/journal-entries')
 @UseGuards(PermissionsGuard, ProcessReadinessGuard)
@@ -44,6 +48,39 @@ export class JournalEntriesController {
       result.meta.page,
       result.meta.limit,
     );
+  }
+
+  /** FT1 · RT1.3: asientos de un documento (panel «Asientos contables»). */
+  @Get('by-source')
+  @Permissions('store:accounting:journal_entries:read')
+  async findBySource(@Query() query: QueryEntriesBySourceDto) {
+    const result = await this.journal_entries_service.findBySource(query);
+    return this.response_service.success(result);
+  }
+
+  /** FT1 · RT1.5: documentos existentes para el origen del asiento manual. */
+  @Get('source-documents')
+  @Permissions('store:accounting:journal_entries:create')
+  async searchSourceDocuments(@Query() query: QuerySourceDocumentsDto) {
+    const result = await this.journal_entries_service.searchSourceDocuments(query);
+    return this.response_service.success(result);
+  }
+
+  /** FT1 · RT1.5: tipos de documento que se pueden elegir como origen. */
+  @Get('source-document-types')
+  @Permissions('store:accounting:journal_entries:read')
+  sourceDocumentTypes() {
+    return this.response_service.success(
+      this.journal_entries_service.sourceDocumentTypes(),
+    );
+  }
+
+  /** FT1 · RT1.4: conteo de asientos «Sin documento origen». */
+  @Get('source-summary')
+  @Permissions('store:accounting:journal_entries:read')
+  async sourceSummary() {
+    const result = await this.journal_entries_service.sourceSummary();
+    return this.response_service.success(result);
   }
 
   @Get(':id')

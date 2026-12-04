@@ -5,6 +5,7 @@ import { FormsModule } from '@angular/forms';
 
 
 import { AccountingService } from '../../services/accounting.service';
+import { openDocumentFromQuery } from '../../../../../../shared/utils/open-document-from-query.util';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   isOrganizationOwned,
@@ -473,6 +474,10 @@ private accounting_service = inject(AccountingService);
     this.available_years = [current_year - 1, current_year, current_year + 1];
     this.loadAssets();
     this.loadCategories();
+    // FT1: «Documento origen» of a journal entry → ?assetId=<id>.
+    openDocumentFromQuery('assetId', (id) => this.accounting_service.getFixedAsset(id), (asset) =>
+      this.openDetailModal(asset),
+    );
   }
 loadAssets(): void {
     this.is_loading.set(true);

@@ -5,11 +5,14 @@ import {
   IsArray,
   IsDateString,
   IsEnum,
+  IsIn,
+  IsInt,
   MaxLength,
   ValidateNested,
   ArrayMinSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { SOURCE_DOCUMENT_TYPES } from '../../source-documents/source-document-registry';
 
 export enum EntryTypeEnum {
   MANUAL = 'manual',
@@ -55,6 +58,21 @@ export class CreateJournalEntryDto {
   @MaxLength(500)
   description?: string;
 
+  /**
+   * FT1 · RT1.5 (DT-46): documento origen elegido de la lista de documentos
+   * existentes (`GET …/journal-entries/source-documents`). Nunca texto libre:
+   * el servicio valida que exista y sea de la tienda o la organización.
+   */
+  @IsOptional()
+  @IsIn(Object.keys(SOURCE_DOCUMENT_TYPES))
+  source_document_type?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  source_document_id?: number;
+
+  /** @deprecated Usa source_document_type/source_document_id. */
   @IsOptional()
   @IsString()
   @MaxLength(50)

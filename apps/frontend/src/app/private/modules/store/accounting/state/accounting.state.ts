@@ -51,6 +51,8 @@ export interface AccountingState {
   sort_by: string;
   sort_order: 'asc' | 'desc';
   status_filter: string;
+  source_status_filter: '' | 'without_source' | 'manual';
+  source_document_type_filter: string;
   period_filter: number | null;
   date_from: string;
   date_to: string;
@@ -86,6 +88,8 @@ export const initialAccountingState: AccountingState = {
   sort_by: 'entry_date',
   sort_order: 'desc',
   status_filter: '',
+  source_status_filter: '',
+  source_document_type_filter: '',
   period_filter: null,
   date_from: '',
   date_to: '',
