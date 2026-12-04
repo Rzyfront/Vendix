@@ -1,7 +1,10 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import {
+  StoreVisibilityContext,
+  withStoreVisibility,
+} from '../../../../common/helpers/store-visibility.helper';
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -127,6 +130,27 @@ function isZero(value: number): boolean {
   return Math.round(value * 100) === 0;
 }
 
+/**
+ * F9-R5 / P2-1: under fiscal_scope ORGANIZATION a store report reads the
+ * store of each line, `COALESCE(line.store_id, entry.store_id)`, not only the
+ * header. `null` = no line filter (fiscal_scope STORE or an organization
+ * request), so those reports stay identical.
+ */
+function lineStoreOf(ctx: StoreVisibilityContext): number | null {
+  return ctx.fiscal_scope === 'ORGANIZATION' && ctx.store_id != null
+    ? ctx.store_id
+    : null;
+}
+
+function storeLineWhere(
+  store_id: number | null,
+): Prisma.accounting_entry_linesWhereInput {
+  if (store_id == null) return {};
+  return {
+    OR: [{ store_id }, { store_id: null, entry: { store_id } }],
+  };
+}
+
 function syntheticEquityLine(name: string, amount: number) {
   return {
     account_id: null,
@@ -162,10 +186,27 @@ export class AccountingReportsService {
   private async visibleEntries(
     where: Prisma.accounting_entriesWhereInput,
   ): Promise<Prisma.accounting_entriesWhereInput> {
-    return withStoreVisibility(
-      where,
-      'accounting_entries',
-      await resolveStoreVisibilityContext(this.fiscalScope),
+    const ctx = await resolveStoreVisibilityContext(this.fiscalScope);
+    const store_id = lineStoreOf(ctx);
+    if (store_id == null) {
+      return withStoreVisibility(where, 'accounting_entries', ctx);
+    }
+    // F9-R5: the entries with a line of this store too (a header of another
+    // store or of the entity); `visibleLines` keeps only this store's lines.
+    const own: Prisma.accounting_entriesWhereInput = {
+      OR: [{ store_id }, { accounting_entry_lines: { some: { store_id } } }],
+    };
+    return Object.keys(where).length === 0 ? own : { AND: [where, own] };
+  }
+
+  /**
+   * F9-R5 / P2-1: the lines of the visible entries that belong to this store,
+   * `COALESCE(line.store_id, entry.store_id)`. A line of a sibling store inside
+   * an entry headed by this store never enters a store report.
+   */
+  private async visibleLines(): Promise<Prisma.accounting_entry_linesWhereInput> {
+    return storeLineWhere(
+      lineStoreOf(await resolveStoreVisibilityContext(this.fiscalScope)),
     );
   }
 
@@ -440,6 +481,7 @@ export class AccountingReportsService {
         where: {
           account_id: account.id,
           entry_id: { in: opening_entries.map((e) => e.id) },
+          ...(await this.visibleLines()),
         },
         _sum: { debit_amount: true, credit_amount: true },
       });
@@ -469,6 +511,7 @@ export class AccountingReportsService {
             where: {
               account_id: account.id,
               entry_id: { in: entry_ids },
+              ...(await this.visibleLines()),
             },
             include: {
               entry: {
@@ -581,7 +624,10 @@ export class AccountingReportsService {
 
     const lines = await this.prisma.accounting_entry_lines.groupBy({
       by: ['account_id'],
-      where: { entry_id: { in: entries.map((e) => e.id) } },
+      where: {
+        entry_id: { in: entries.map((e) => e.id) },
+        ...(await this.visibleLines()),
+      },
       _sum: { debit_amount: true, credit_amount: true },
     });
     if (lines.length === 0) return [];
@@ -829,6 +875,7 @@ export class AccountingReportsService {
       where: {
         account_id: { in: account_ids },
         entry_id: { in: entry_ids },
+        ...(await this.visibleLines()),
       },
       include: {
         entry: {
@@ -976,6 +1023,7 @@ export class AccountingReportsService {
         third_party_type: query.third_party_type,
         third_party_id: query.third_party_id,
         entry_id: { in: entry_ids },
+        ...(await this.visibleLines()),
       },
       include: {
         account: true,
