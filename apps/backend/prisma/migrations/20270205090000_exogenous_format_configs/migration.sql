@@ -167,7 +167,24 @@ END $$;
 --   5002/5004/5005 toman honorarios, servicios y arrendamientos de 51 y 52.
 --   5016 toma el resto de 51 y 52, sin depreciaciones (5160/5260),
 --        amortizaciones (5165/5265) ni provisiones (5199/5299), que no son
---        pagos o abonos a un tercero, y sin 529505 (concepto 5003).
+--        pagos o abonos a un tercero, y sin 529505, que en el catálogo de
+--        Vendix es «Faltantes de Inventario» (costing.service.ts) y no un
+--        pago a un tercero.
+-- Los códigos se validaron por NOMBRE contra el PUC que siembra Vendix
+-- (colombia-puc.data.ts), no contra el Decreto 2650: ante duda, el concepto
+-- queda sin regla y lo completa el contador en su copia.
+--   5003 Comisiones queda sin reglas: Vendix no tiene cuenta de comisiones a
+--        terceros (510518/520518 son comisiones laborales, van a 5001; 530515
+--        son comisiones financieras) ni subcuenta 2365 de comisiones.
+--   Retenciones (ret_renta) por nombre de la subcuenta 2365 de Vendix:
+--        236515 Honorarios → 5002, 236520 Servicios → 5004,
+--        236530 Arrendamientos → 5005. 236525 Compras (donde el motor asienta
+--        la retefuente genérica) queda sin concepto: mezcla compras de
+--        inventario, de activos y cualquier retención sin cuenta propia.
+--   5006 toma 5305 sin 530510 (reajuste) ni 530525 (diferencia en cambio),
+--        que no son pagos a un tercero, ni 530515 (comisiones), pendiente.
+--   5007 excluye 1499 (provisiones) y 5008 excluye 1592 (depreciación
+--        acumulada): su débito es un ajuste o una baja, no una compra.
 INSERT INTO "exogenous_format_templates"
   ("fiscal_year", "format_code", "version", "format_version", "name", "dian_resolution", "columns", "minor_amount_threshold", "generic_nit", "is_system")
 VALUES (2026, '1001', 1, '10', 'Pagos o abonos en cuenta y retenciones practicadas', 'Resolución DIAN 000162 del 31 de octubre de 2023', '[{"code": "pago_deducible", "name": "Pago o abono en cuenta deducible"}, {"code": "pago_no_deducible", "name": "Pago o abono en cuenta no deducible"}, {"code": "iva_deducible", "name": "IVA mayor valor del costo o gasto deducible"}, {"code": "iva_no_deducible", "name": "IVA mayor valor del costo o gasto no deducible"}, {"code": "ret_renta", "name": "Retención en la fuente practicada en renta"}, {"code": "ret_renta_asumida", "name": "Retención en la fuente asumida en renta"}, {"code": "ret_iva", "name": "Retención en la fuente practicada IVA a responsables del IVA"}, {"code": "ret_iva_no_domiciliados", "name": "Retención en la fuente practicada IVA a no domiciliados"}]'::jsonb, 100000.00, '222222222', true)
@@ -189,14 +206,14 @@ ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5003', 'Comisiones', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "529505", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236520", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 2
+SELECT t."id", '5003', 'Comisiones', 'ACCOUNTING', NULL, '[]'::jsonb, 2
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5004', 'Servicios', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5235", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236525", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 3
+SELECT t."id", '5004', 'Servicios', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5135", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "5235", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "ret_renta", "account_pattern": "236520", "match_type": "PREFIX", "exclude": false, "movement": "CREDIT"}]'::jsonb, 3
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
@@ -210,21 +227,21 @@ ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5006', 'Intereses y rendimientos financieros pagados', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5305", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 5
+SELECT t."id", '5006', 'Intereses y rendimientos financieros pagados', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "5305", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "530510", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "530515", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "530525", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 5
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5007', 'Compra de activos movibles (enajenación de activos fijos)', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "14", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 6
+SELECT t."id", '5007', 'Compra de activos movibles (enajenación de activos fijos)', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "14", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "1499", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 6
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;
 
 INSERT INTO "exogenous_concept_templates"
   ("format_template_id", "concept_code", "name", "default_source", "alternative_source", "default_rules", "sort_order")
-SELECT t."id", '5008', 'Compra de activos fijos', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "15", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}]'::jsonb, 7
+SELECT t."id", '5008', 'Compra de activos fijos', 'ACCOUNTING', NULL, '[{"column_code": "pago_deducible", "account_pattern": "15", "match_type": "PREFIX", "exclude": false, "movement": "DEBIT"}, {"column_code": "pago_deducible", "account_pattern": "1592", "match_type": "PREFIX", "exclude": true, "movement": "DEBIT"}]'::jsonb, 7
 FROM "exogenous_format_templates" t
 WHERE t."fiscal_year" = 2026 AND t."format_code" = '1001' AND t."version" = 1
 ON CONFLICT ("format_template_id", "concept_code") DO NOTHING;

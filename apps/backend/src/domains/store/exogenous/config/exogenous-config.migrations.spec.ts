@@ -1,5 +1,6 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
 
 /**
  * FF1 · TF1.1/TF1.2 (A2 · DT-27, RF2.1, RF4.2): contenido de M7 y M8.
@@ -70,7 +71,8 @@ describe('M7 — plantilla 1001: cada cuenta en un solo concepto (P1 · TF1.1)',
     ['510568', '5011'], ['510569', '5011'], ['510570', '5011'], ['520568', '5011'], ['520570', '5011'],
     ['510572', '5010'], ['510575', '5010'], ['510578', '5010'], ['520572', '5010'], ['520578', '5010'],
     ['511005', '5002'], ['521005', '5002'], ['513505', '5004'], ['523595', '5004'],
-    ['512010', '5005'], ['522005', '5005'], ['529505', '5003'],
+    ['512010', '5005'], ['522005', '5005'],
+    ['530520', '5006'], ['143505', '5007'], ['152805', '5008'],
     ['513005', '5016'], ['519595', '5016'], ['524505', '5016'], ['529595', '5016'],
   ])('la cuenta %s va solo al concepto %s', (account, code) => {
     expect(conceptsOf(account)).toEqual([code]);
@@ -82,6 +84,48 @@ describe('M7 — plantilla 1001: cada cuenta en un solo concepto (P1 · TF1.1)',
       expect(conceptsOf(account)).toEqual([]);
     },
   );
+
+  // P1-1 r2: los códigos se validan por el NOMBRE que tienen en el PUC que
+  // siembra Vendix, no por el Decreto 2650.
+  const puc = new Map(getColombiaPucAccounts().map((a) => [a.code, a.name]));
+  const retentionsOf = (account: string) =>
+    concepts
+      .filter((c) => c.rules.some((r) => r.column_code === 'ret_renta' && !r.exclude && account.startsWith(r.account_pattern)))
+      .map((c) => c.code);
+
+  it.each([
+    ['529505', 'Faltantes de Inventario'],
+    ['530510', 'Reajuste Monetario - UPAC/UVR'],
+    ['530515', 'Comisiones'],
+    ['530525', 'Diferencia en Cambio'],
+    ['159205', 'Construcciones y Edificaciones'],
+  ])('la cuenta %s («%s» en el PUC de Vendix) no cae en ningún concepto de pagos', (account, name) => {
+    expect(puc.get(account)).toBe(name);
+    expect(conceptsOf(account)).toEqual([]);
+  });
+
+  it('5003 Comisiones queda sin reglas: Vendix no tiene cuenta de comisiones a terceros', () => {
+    expect(concepts.find((c) => c.code === '5003')?.rules).toEqual([]);
+  });
+
+  it.each([
+    ['236515', 'Honorarios', ['5002']],
+    ['236520', 'Servicios', ['5004']],
+    ['236530', 'Arrendamientos', ['5005']],
+    ['236525', 'Compras', []],
+  ])('la retención %s («%s» en el PUC de Vendix) va a %j', (account, name, expected) => {
+    expect(puc.get(account)).toBe(name);
+    expect(retentionsOf(account)).toEqual(expected);
+  });
+
+  it('cada retención apunta a una subcuenta 2365 del PUC cuyo nombre es el del concepto', () => {
+    for (const c of concepts) {
+      const conceptName = block.match(new RegExp(`SELECT t\\."id", '${c.code}', '([^']*)'`))?.[1];
+      for (const r of c.rules.filter((x) => x.column_code === 'ret_renta')) {
+        expect([r.account_pattern, puc.get(r.account_pattern)]).toEqual([r.account_pattern, conceptName]);
+      }
+    }
+  });
 });
 
 describe('M8 — cada generación es un registro nuevo (R3 · DT-50)', () => {
