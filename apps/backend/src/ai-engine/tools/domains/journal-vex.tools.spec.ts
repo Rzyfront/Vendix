@@ -471,6 +471,16 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
       expect(answer.next_step).toContain('export_subsidiary_ledger');
     });
 
+    it('libro topado por el servicio → lo dice; los saldos siguen siendo del rango completo', async () => {
+      const { deps, tools } = build();
+      deps.reportsService.getAuxiliaryLedger.mockResolvedValue({ ...LEDGER, lines_truncated: true });
+
+      const answer = await run(tools, 'get_subsidiary_ledger', { account_code: '1305' });
+
+      expect(answer.movements_limit_note).toContain('más de 10.000 movimientos');
+      expect(answer.totals).toEqual(LEDGER.totals);
+    });
+
     it('sin cuenta ni tercero → pide uno, sin consultar', async () => {
       const { deps, tools } = build();
       const answer = await run(tools, 'get_subsidiary_ledger', {});
@@ -527,7 +537,7 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
         status: 'posted',
         page: 1,
         limit: 500,
-        sort_by: 'entry_date',
+        sort_by: 'id',
         sort_order: 'asc',
       });
       expect(deps.journalEntriesService.findAll).toHaveBeenCalledTimes(2);
@@ -575,6 +585,39 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
         ]),
       );
       expect(JSON.stringify(lines)).not.toContain('901');
+    });
+
+    it('el archivo sale en orden de fecha aunque la página venga por id', async () => {
+      const { deps, tools } = build();
+      deps.journalEntriesService.findAll.mockResolvedValue({
+        data: [
+          entry({ entry_number: 'AE-2026-000200', entry_date: new Date('2026-06-20T00:00:00.000Z') }),
+          entry({ entry_number: 'AE-2026-000100', entry_date: new Date('2026-06-05T00:00:00.000Z') }),
+        ],
+        meta: { total: 2, total_pages: 1 },
+      });
+
+      await run(tools, 'export_journal_entries', {});
+
+      const lines = (await readWorkbook(deps.s3.uploadFile.mock.calls[0][0] as Buffer)).sheet('Asientos');
+      expect(lines.slice(1, 5).map((r) => r[1])).toEqual([
+        'AE-2026-000100',
+        'AE-2026-000100',
+        'AE-2026-000200',
+        'AE-2026-000200',
+      ]);
+    });
+
+    it('si lo leído no cuadra con el total de la pantalla → rechazo, sin archivo', async () => {
+      const { deps, tools } = build();
+      deps.journalEntriesService.findAll
+        .mockResolvedValueOnce({ data: [entry()], meta: { total: 3, total_pages: 2 } })
+        .mockResolvedValueOnce({ data: [entry()], meta: { total: 3, total_pages: 2 } });
+
+      const answer = await run(tools, 'export_journal_entries', {});
+
+      expect(answer.error).toContain('no cuadre con la pantalla');
+      expect(deps.s3.uploadFile).not.toHaveBeenCalled();
     });
 
     it(`más de ${JOURNAL_EXPORT_LINE_CAP} líneas → rechazo, nunca un archivo recortado`, async () => {

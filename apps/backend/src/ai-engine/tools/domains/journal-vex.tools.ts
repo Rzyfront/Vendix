@@ -374,7 +374,6 @@ export function createJournalVexTools(
             options: candidates.map((d) => ({
               document: d.display,
               date: isoDay(d.document_date),
-              third_party: d.third_party_name ?? null,
             })),
           };
         }
@@ -496,6 +495,11 @@ export function createJournalVexTools(
           totals: ledger.totals,
           movements_shown: Math.min(shown_lines, total_lines),
           movements_total: total_lines,
+          ...(ledger.lines_truncated
+            ? {
+                movements_limit_note: `El rango tiene más de ${Number(ledger.line_limit).toLocaleString('es-CO')} movimientos: el conteo de movimientos está topado, los saldos son los del rango completo. Para el detalle, acota las fechas.`,
+              }
+            : {}),
           next_step:
             total_lines > shown_lines
               ? `Mostré ${Math.min(shown_lines, total_lines)} de ${total_lines} movimientos; los saldos son los del rango completo. Ofrece export_subsidiary_ledger para el detalle.`
@@ -575,46 +579,69 @@ export function createJournalVexTools(
         let entries_count = 0;
         let screen_debit = 0;
         let screen_credit = 0;
+        let screen_total: number | null = null;
+        const collected: any[] = [];
+        let line_count = 0;
+        // Pagina por id (único y estable): ordenar por fecha con OFFSET puede
+        // repetir u omitir asientos del mismo día entre páginas.
         for (let page = 1; ; page++) {
           const result: any = await deps.journalEntriesService.findAll({
             ...filters,
             page,
             limit: EXPORT_PAGE_SIZE,
-            sort_by: 'entry_date',
+            sort_by: 'id',
             sort_order: 'asc',
           } as any);
           const data: any[] = result?.data ?? [];
+          screen_total ??= Number(result?.meta?.total ?? 0);
           for (const entry of data) {
-            entries_count++;
-            screen_debit += Number(entry.total_debit ?? 0);
-            screen_credit += Number(entry.total_credit ?? 0);
-            for (const line of entry.accounting_entry_lines ?? []) {
-              rows.push({
-                entry_date: entry.entry_date,
-                entry_number: entry.entry_number,
-                entry_type: entry.entry_type_label ?? entryTypeLabel(entry.entry_type),
-                status: entry.status_label ?? entryStatusLabel(entry.status),
-                ...sourceCells(entry.source),
-                reference: entry.source_reference ?? '',
-                account_code: line.account?.code ?? '',
-                account_name: line.account?.name ?? '',
-                ...thirdPartyCells(line),
-                store_name: line.store_name ?? entry.store?.name ?? '',
-                description: line.description ?? entry.description ?? '',
-                debit: amount(line.debit_amount),
-                credit: amount(line.credit_amount),
-              });
-            }
-            if (rows.length > JOURNAL_EXPORT_LINE_CAP) {
-              return {
-                error: `El rango tiene más de ${JOURNAL_EXPORT_LINE_CAP.toLocaleString('es-CO')} líneas de asiento; desde Vex no se exporta un archivo recortado.`,
-                next_step:
-                  'Pídele a la persona un rango de fechas más corto (por ejemplo, un mes) o más filtros, y vuelve a exportar.',
-              };
-            }
+            collected.push(entry);
+            line_count += entry.accounting_entry_lines?.length ?? 0;
+          }
+          if (line_count > JOURNAL_EXPORT_LINE_CAP) {
+            return {
+              error: `El rango tiene más de ${JOURNAL_EXPORT_LINE_CAP.toLocaleString('es-CO')} líneas de asiento; desde Vex no se exporta un archivo recortado.`,
+              next_step:
+                'Pídele a la persona un rango de fechas más corto (por ejemplo, un mes) o más filtros, y vuelve a exportar.',
+            };
           }
           const total_pages = Number(result?.meta?.total_pages ?? 0);
           if (data.length === 0 || page >= total_pages) break;
+        }
+        if (screen_total != null && collected.length !== screen_total) {
+          return {
+            error:
+              'Los asientos cambiaron mientras se generaba el archivo; no se entrega un archivo que no cuadre con la pantalla.',
+            next_step: 'Vuelve a exportar en un momento.',
+          };
+        }
+        // Orden de lectura: fecha y número de asiento.
+        collected.sort(
+          (a, b) =>
+            new Date(a.entry_date).getTime() - new Date(b.entry_date).getTime() ||
+            String(a.entry_number).localeCompare(String(b.entry_number)),
+        );
+        for (const entry of collected) {
+          entries_count++;
+          screen_debit += Number(entry.total_debit ?? 0);
+          screen_credit += Number(entry.total_credit ?? 0);
+          for (const line of entry.accounting_entry_lines ?? []) {
+            rows.push({
+              entry_date: entry.entry_date,
+              entry_number: entry.entry_number,
+              entry_type: entry.entry_type_label ?? entryTypeLabel(entry.entry_type),
+              status: entry.status_label ?? entryStatusLabel(entry.status),
+              ...sourceCells(entry.source),
+              reference: entry.source_reference ?? '',
+              account_code: line.account?.code ?? '',
+              account_name: line.account?.name ?? '',
+              ...thirdPartyCells(line),
+              store_name: line.store_name ?? entry.store?.name ?? '',
+              description: line.description ?? entry.description ?? '',
+              debit: amount(line.debit_amount),
+              credit: amount(line.credit_amount),
+            });
+          }
         }
 
         if (entries_count === 0) {
