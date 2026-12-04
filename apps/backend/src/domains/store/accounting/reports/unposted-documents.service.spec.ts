@@ -100,6 +100,21 @@ describe('UnpostedDocumentsService · FQ6', () => {
     ]);
   });
 
+  it('a credit sale or a hotel folio sale is recognized through its order', async () => {
+    const { service } = build({
+      auto_accounting: true,
+      entries: [
+        { source_type: 'credit_sale.created', source_id: 2 },
+        { source_type: 'lodging.folio_sale', source_id: 3 },
+        { source_type: 'invoice.validated', source_id: 11 },
+      ],
+    });
+
+    const summary = await RequestContextService.run(ctx, () => service.summarize(range));
+
+    expect(summary.sales).toBe(0);
+  });
+
   it('everything posted: no notice', async () => {
     const { service } = build({
       auto_accounting: true,

@@ -42,7 +42,12 @@ const PAYMENT_STATES = ['succeeded', 'captured'] as const;
  * payment: see AutoEntryService sale recognition), so a sale counts as
  * unposted only when NONE of its documents has an entry.
  */
-const ORDER_SOURCE_TYPES = ['order.completed', 'lodging.folio_sale_settlement'];
+const ORDER_SOURCE_TYPES = [
+  'order.completed',
+  'credit_sale.created',
+  'lodging.folio_sale',
+  'lodging.folio_sale_settlement',
+];
 const INVOICE_SOURCE_TYPES = ['invoice.validated', 'lodging.folio_settlement'];
 const PAYMENT_SOURCE_TYPES = [
   'payment.received',

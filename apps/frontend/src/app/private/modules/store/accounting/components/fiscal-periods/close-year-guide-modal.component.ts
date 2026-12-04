@@ -28,9 +28,9 @@ import {
 
         <ol class="list-decimal pl-5 space-y-3">
           <li>
-            <strong>Cierra diciembre 2026</strong> cuando todo esté
-            contabilizado. Usa la prevalidación de «Cerrar periodo» para ver
-            borradores, documentos sin asiento y conciliaciones pendientes.
+            <strong>Deja diciembre 2026 completo, sin cerrarlo todavía.</strong>
+            Abre la prevalidación de «Cerrar periodo» para ver borradores,
+            documentos sin asiento y conciliaciones pendientes, y resuélvelos.
           </li>
           <li>
             <strong>Revisa el Estado de resultados</strong> de enero a
@@ -38,8 +38,8 @@ import {
             presentar.
           </li>
           <li>
-            <strong>Crea un asiento manual fechado 31/12/2026</strong> que deje
-            en cero las cuentas de resultado:
+            <strong>Con diciembre aún abierto, crea un asiento manual fechado
+            31/12/2026</strong> que deje en cero las cuentas de resultado:
             <ul class="list-disc pl-5 mt-1 space-y-1">
               <li>Ingresos (clase 4): débito por su saldo.</li>
               <li>Gastos (clase 5): crédito por su saldo.</li>
@@ -57,6 +57,10 @@ import {
             </p>
           </li>
           <li>
+            <strong>Cierra diciembre 2026</strong> con «Cerrar periodo». Un
+            periodo cerrado ya no admite asientos.
+          </li>
+          <li>
             <strong>Al abrir 2027</strong>, traslada el saldo de 3605 / 3610 a
             <strong>3705 «Utilidades acumuladas»</strong> /
             <strong>3710 «Pérdidas acumuladas»</strong> con otro asiento
@@ -64,7 +68,8 @@ import {
           </li>
           <li>
             <strong>Verifica en el Balance general de enero 2027</strong> que
-            «Resultado del ejercicio 2027» arranca en $0 y que dice
+            «Resultado del ejercicio 2027» arranca en $0, que ya no aparece
+            «Resultados de ejercicios anteriores sin trasladar» y que dice
             «Balanceado».
           </li>
         </ol>

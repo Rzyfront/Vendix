@@ -221,7 +221,7 @@ export interface GeneralLedgerLine {
   entry_description: string | null;
   entry_type: string | null;
   entry_status: string | null;
-  store: string | null;
+  store: { id: number; name: string } | null;
   line_description: string | null;
   third_party_name: string | null;
   debit_amount: number;
