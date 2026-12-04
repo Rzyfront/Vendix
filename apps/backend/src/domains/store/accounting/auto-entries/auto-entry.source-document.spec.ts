@@ -8,7 +8,8 @@ import { AutoEntryService } from './auto-entry.service';
 describe('AutoEntryService · documento origen y tercero completo (FT1 RT1.6)', () => {
   const build = (queryRaw: jest.Mock) => {
     const tx = {
-      accounting_entries: { create: jest.fn().mockResolvedValue({ id: 501 }) },
+      // The created row echoes its data: F9 copies the header store_id to each line.
+      accounting_entries: { create: jest.fn(async ({ data }: any) => ({ id: 501, ...data })) },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
       invoices: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       fiscal_transmissions: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },

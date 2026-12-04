@@ -30,7 +30,8 @@ const invoiceRow = (id: number, store_id: number, organization_id = 1) => ({
 
 function prismaMock(invoices: any[] = []) {
   const tx = {
-    accounting_entries: { create: jest.fn().mockResolvedValue({ id: 900 }) },
+    // The created row echoes its data: F9 copies the header store_id to each line.
+    accounting_entries: { create: jest.fn(async ({ data }: any) => ({ id: 900, ...data })) },
     accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
   };
   const prisma: any = {
