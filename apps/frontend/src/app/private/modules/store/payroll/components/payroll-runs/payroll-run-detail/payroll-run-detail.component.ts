@@ -711,7 +711,9 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
    */
   get canCancel(): boolean {
     const run = this.payrollRun();
-    if (!run || run.accounting_entry_id) return false;
+    if (!run || run.accounting_entry_id || run.applied_rules?.withholdings_booked) {
+      return false;
+    }
     return ['draft', 'calculated', 'approved'].includes(run.status);
   }
 

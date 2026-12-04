@@ -55,6 +55,8 @@ export interface PayrollRun {
   total_net_pay: number;
   /** Set once the run's expense is booked in accounting. */
   accounting_entry_id?: number | null;
+  /** Rules snapshot; `withholdings_booked` marks withholdings already recorded. */
+  applied_rules?: { withholdings_booked?: boolean } | null;
   items?: PayrollItem[];
   created_at: string;
   updated_at: string;
