@@ -22,6 +22,11 @@
       [entityLevel]="true"
       (storeChange)="onFiscalStoreChange($event)"
     />
+    <!-- F4-R9: setup band with the entity or the chosen store status. -->
+    <app-org-fiscal-setup-notice area="taxes" [storeId]="selectedStoreId()" />
+  } @else {
+    <!-- F4-R7 (DT-66): light band while the default taxes step is not done. -->
+    <app-fiscal-module-notice kind="setup" area="taxes" />
   }
 
   <!-- Stats Grid -->

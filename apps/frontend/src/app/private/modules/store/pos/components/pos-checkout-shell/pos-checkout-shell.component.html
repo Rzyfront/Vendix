@@ -17,6 +17,13 @@
        (una vez), así que su estado sobreviviría entre ventas y modos. -->
   @for (epoch of [contentEpoch()]; track epoch) {
   <div class="checkout-shell">
+    <!-- F4-R1, F4-R11 (R2, R5): plan notice on top of the checkout, only when
+         the store emits the POS electronic document. The notice itself paints
+         nothing unless the plan lacks electronic invoicing; the checkout below
+         is unchanged either way. -->
+    @if (requiresElectronicInvoicing()) {
+      <app-fiscal-module-notice kind="plan" family="pos" />
+    }
     <!-- Progress móvil (Pencil): barras horizontales + TOTAL A PAGAR a la
          derecha. Reemplaza los círculos numerados en <768px. -->
     <div class="checkout-progress">

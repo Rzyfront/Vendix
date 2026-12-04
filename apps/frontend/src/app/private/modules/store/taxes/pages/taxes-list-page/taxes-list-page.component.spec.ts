@@ -15,6 +15,7 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { FiscalActivationWizardService } from '../../../../../../core/services/fiscal-activation-wizard.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { OrganizationStoresService } from '../../../../organization/stores/services/organization-stores.service';
 
@@ -49,6 +50,8 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
 
   const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('ORGANIZATION');
   const permissions = signal<string[]>([]);
+  /** F4-R7: session fiscal status read by the setup band (null = not loaded). */
+  const fiscalStatus = signal<unknown>(null);
 
   function setup(list: unknown, config?: { basePath: string; readOnly: boolean; scope: 'store' | 'organization' }) {
     service = jasmine.createSpyObj<TaxesService>('TaxesService', [
@@ -73,7 +76,25 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
         { provide: AuthFacade, useValue: {
             fiscalScope,
             userOrganization: signal({ id: 1 }),
+            fiscalStatus,
+            activeFiscalAreas: signal([]),
+            isOwner: () => true,
+            hasAnyRole: () => false,
             hasPermission: (p: string) => permissions().includes(p),
+            selectedAppType: () => 'STORE_ADMIN',
+          },
+        },
+        // F4-R9: the organization setup band reads the per-store fiscal status
+        // from the wizard service; a pending real request would keep
+        // whenStable() waiting forever.
+        {
+          provide: FiscalActivationWizardService,
+          useValue: {
+            lastStatus: signal({
+              store_statuses: [{ store_id: 11, store_name: 'Norte', fiscal_status: null }],
+            }),
+            loading: signal(false),
+            loadStatus: () => Promise.resolve(),
           },
         },
         {
@@ -97,6 +118,26 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
   }
 
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  it('F4-R7: banda leve de impuestos mientras el paso no está hecho; se va al completarlo', () => {
+    const block = (completed: string[]) => {
+      const area = { state: 'INACTIVE', wizard: { completed_steps: completed } };
+      return { invoicing: area, accounting: area, payroll: area };
+    };
+    fiscalStatus.set(block([]));
+    setup(of({ success: true, data: [], meta: { total: 0, page: 1, limit: 10 } }));
+    const band = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="fiscal-setup-band"]');
+    expect(band?.textContent).toContain('Aún no has configurado los impuestos');
+    expect(band?.textContent).toContain('Empezar configuración asistida');
+    // The module stays usable (R1): the list is still there.
+    expect(text()).toContain('Impuestos');
+
+    TestBed.resetTestingModule();
+    fiscalStatus.set(block(['default_taxes']));
+    setup(of({ success: true, data: [], meta: { total: 0, page: 1, limit: 10 } }));
+    expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="fiscal-setup-band"]')).toBeNull();
+    fiscalStatus.set(null);
+  });
 
   it('eliminar una categoría en uso (409) da un toast rojo con la acción y la categoría sigue', async () => {
     setup(page);

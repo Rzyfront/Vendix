@@ -72,6 +72,17 @@ describe('OrgAccountingComponent — aviso de plan y alcance (F6)', () => {
     expect(text()).toContain('registros contables automáticos');
   });
 
+  it('F4-R9: monta la banda de configuración de accounting debajo del aviso de plan', () => {
+    setup('ORGANIZATION');
+    choose(1);
+    const host = (fixture).nativeElement as HTMLElement;
+    const plan = host.querySelector('app-org-fiscal-plan-notice')!;
+    const band = host.querySelector('app-org-fiscal-setup-notice')!;
+    expect(band).not.toBeNull();
+    expect(band.getAttribute('area')).toBe('accounting');
+    expect(plan.compareDocumentPosition(band) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('ORGANIZATION: tienda con el interruptor → ningún aviso', () => {
     setup('ORGANIZATION');
     choose(2);

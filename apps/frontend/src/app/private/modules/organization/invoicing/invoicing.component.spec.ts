@@ -82,6 +82,16 @@ describe('OrgInvoicingComponent shell (F6-R4, F6-R6, F6-R11)', () => {
     expect(navigate.calls.mostRecent().args[1].queryParams).toEqual({});
   });
 
+  it('F4-R9: monta la banda de configuración de invoicing debajo del aviso de plan', () => {
+    const fixture = configure('ORGANIZATION', '/admin/invoicing/invoices', { store_id: '7' });
+    const host = (fixture).nativeElement as HTMLElement;
+    const plan = host.querySelector('app-org-fiscal-plan-notice')!;
+    const band = host.querySelector('app-org-fiscal-setup-notice')!;
+    expect(band).not.toBeNull();
+    expect(band.getAttribute('area')).toBe('invoicing');
+    expect(plan.compareDocumentPosition(band) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('marks the active tab from the URL', () => {
     const fixture = configure('ORGANIZATION', '/admin/invoicing/support-documents?store_id=7', { store_id: '7' });
     const active = fixture.componentInstance.headerActions().find((a) => a.variant === 'primary');
@@ -89,13 +99,17 @@ describe('OrgInvoicingComponent shell (F6-R4, F6-R6, F6-R11)', () => {
     expect(fixture.componentInstance.noticeFamily()).toBe('support_document');
   });
 
-  it('uses the invoicing family elsewhere and DIAN events only on Buzón de facturas', () => {
-    const inbox = configure('ORGANIZATION', '/admin/invoicing/received-documents', {});
-    expect(inbox.componentInstance.noticeFamily()).toBe('invoicing');
-    expect(inbox.componentInstance.includesDianEvents()).toBeTrue();
+  it('F4-R5: DIAN events line in every invoicing section except Documentos soporte', () => {
+    for (const section of ['invoices', 'notes', 'received-documents', 'resolutions', 'dian-config']) {
+      TestBed.resetTestingModule();
+      const fixture = configure('ORGANIZATION', `/admin/invoicing/${section}`, {});
+      expect(fixture.componentInstance.noticeFamily()).withContext(section).toBe('invoicing');
+      expect(fixture.componentInstance.includesDianEvents()).withContext(section).toBeTrue();
+    }
     TestBed.resetTestingModule();
-    const list = configure('ORGANIZATION', '/admin/invoicing/invoices', {});
-    expect(list.componentInstance.includesDianEvents()).toBeFalse();
+    const support = configure('ORGANIZATION', '/admin/invoicing/support-documents', {});
+    expect(support.componentInstance.noticeFamily()).toBe('support_document');
+    expect(support.componentInstance.includesDianEvents()).toBeFalse();
   });
 
   it('ORGANIZATION: notice for a store whose plan lacks emission, none when it has it', () => {

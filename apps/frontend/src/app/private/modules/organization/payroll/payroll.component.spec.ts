@@ -90,6 +90,16 @@ describe('OrgPayrollComponent — aviso de plan y alcance (F6)', () => {
     expect(service.getSummary).toHaveBeenCalledWith(jasmine.objectContaining({ store_id: 1 }));
   });
 
+  it('F4-R9: monta la banda de configuración de payroll debajo del aviso de plan', () => {
+    setup('ORGANIZATION', '1');
+    const host = (fixture).nativeElement as HTMLElement;
+    const plan = host.querySelector('app-org-fiscal-plan-notice')!;
+    const band = host.querySelector('app-org-fiscal-setup-notice')!;
+    expect(band).not.toBeNull();
+    expect(band.getAttribute('area')).toBe('payroll');
+    expect(plan.compareDocumentPosition(band) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('ORGANIZATION: tienda con emisión → ningún aviso', () => {
     setup('ORGANIZATION', '2');
     expect(text()).not.toContain('nómina electrónica');

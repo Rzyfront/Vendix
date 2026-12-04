@@ -1,4 +1,4 @@
-import {Component, computed, inject, signal, DestroyRef} from '@angular/core';
+import {Component, inject, signal, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
@@ -10,8 +10,6 @@ import {
   ButtonComponent,
 } from '../../../../../../shared/components/index';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
-import { AccessGateService } from '../../../../../../core/services/access-gate.service';
-import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 
 interface FlowStatus {
   key: string;
@@ -52,17 +50,8 @@ const FLOW_DEFINITIONS: Array<{ key: string; label: string; icon: string }> = [
 export class AccountingFlowsComponent {
   private destroyRef = inject(DestroyRef);
   private http = inject(HttpClient);
-  private accessGate = inject(AccessGateService);
-  private planPaywall = inject(PlanPaywallService);
-
-  /**
-   * QUI-1092: the plan in force has automatic accounting off. Only an
-   * explicit `false` blocks; `null` (not defined / not loaded) and `true`
-   * keep the flows running. The section stays visible either way.
-   */
-  readonly auto_accounting_blocked = computed(
-    () => this.accessGate.planSwitch('auto_accounting_enabled') === false,
-  );
+  // F4-R6: the automatic accounting plan notice moved to the accounting shell
+  // (every tab), so Flujos no longer paints its own copy.
 
   readonly flows = signal<FlowStatus[]>([]);
   readonly loading = signal(true);
@@ -112,11 +101,6 @@ export class AccountingFlowsComponent {
     } catch {
       // swallow - no handler previamente definido para este request
     }
-  }
-
-  /** Opens the upgrade paywall of automatic accounting. */
-  openUpgrade(): void {
-    this.planPaywall.requireFeature('auto_accounting');
   }
 
   getEntryTypeLabel(entry_type: string): string {

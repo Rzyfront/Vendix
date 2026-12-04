@@ -94,6 +94,7 @@ export type { EntregaChoice };
  */
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 @Component({
   selector: 'app-pos-checkout-shell',
@@ -113,6 +114,7 @@ import { PosScheduledOrderService } from '../../services/pos-scheduled-order.ser
     PosHolderWarningComponent,
     PosWithholdingCertificateNoticeComponent,
     PosScheduledOrderPickerComponent,
+    FiscalModuleNoticeComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
   styleUrl: './pos-checkout-shell.component.scss',
