@@ -77,3 +77,20 @@ export class DiscardDocumentEmailMessageDto extends DocumentEmailMessageVersionD
   @MaxLength(255)
   reason?: string;
 }
+
+/** Organization surfaces pick the establishment (store) whose inbox is operated. */
+export class OrganizationDocumentEmailQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  store_id?: number;
+}
+
+export class OrganizationDocumentEmailMessagesQueryDto extends DocumentEmailMessagesQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  store_id?: number;
+}

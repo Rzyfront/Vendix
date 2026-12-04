@@ -34,6 +34,7 @@ import { OrganizationReceivedDocumentAccountingController } from './organization
 import { ReceivedDocumentAccountingEvidenceService } from './services/received-document-accounting-evidence.service';
 import { ReceivedBuyerEventEnablementService } from './services/received-buyer-event-enablement.service';
 import { SuperAdminReceivedBuyerEventsController } from './super-admin-received-buyer-events.controller';
+import { OrganizationDocumentEmailReceptionController } from './organization-document-email-reception.controller';
 import { DianDirectModule } from '../store/invoicing/providers/dian-direct/dian-direct.module';
 import { ReceivedBuyerEventReservationService } from './services/received-buyer-event-reservation.service';
 import { ReceivedBuyerEventPayloadService } from './services/received-buyer-event-payload.service';
@@ -58,7 +59,7 @@ import { ReceivedDocumentInboxStatusService } from './services/received-document
     BullModule.registerQueue({ name: 'received-document-scan' }),
     BullModule.registerQueue({ name: 'document-reception-sync' }),
   ],
-  controllers: [PublicDocumentReceptionWebhookController, StoreReceivedDocumentAccountingController, OrganizationReceivedDocumentAccountingController, SuperAdminReceivedBuyerEventsController],
+  controllers: [PublicDocumentReceptionWebhookController, StoreReceivedDocumentAccountingController, OrganizationReceivedDocumentAccountingController, OrganizationDocumentEmailReceptionController, SuperAdminReceivedBuyerEventsController],
   providers: [
     DocumentEmailInboxService,
     DocumentEmailGmailCodeService,

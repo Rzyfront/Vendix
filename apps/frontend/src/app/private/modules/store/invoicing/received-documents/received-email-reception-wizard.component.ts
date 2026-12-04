@@ -21,7 +21,7 @@ const EMPTY_CODE: ReceivedEmailGmailCode = { available: false, code: null, expir
   template: `
     <app-modal [(isOpen)]="isOpen" title="Recibe tus facturas por correo" size="lg" [dialog]="true"
       [fullScreenOnMobile]="true" [closeOnBackdrop]="false" [canClose]="canCloseModal" (cancel)="close()">
-      @if (scope() !== 'store') {
+      @if (!operable()) {
         <p class="text-sm text-text-secondary">La recepción se configura desde cada tienda. Cambia al entorno de una tienda autorizada para continuar.</p>
         <app-button customClasses="min-h-11" variant="outline" (clicked)="storeContextRequested.emit()">Cambiar a una tienda</app-button>
       } @else if (!contextReady() || !tenantKey()) {
@@ -129,8 +129,8 @@ const EMPTY_CODE: ReceivedEmailGmailCode = { available: false, code: null, expir
       }
       <div slot="footer" class="email-footer">
         <app-button customClasses="min-h-11" variant="outline" [disabled]="busy()" (clicked)="close()">Cerrar</app-button>
-        @if (step() > 0 && scope() === 'store' && canConfigure()) { <app-button customClasses="min-h-11" variant="outline" [disabled]="busy()" (clicked)="previous()">Volver</app-button> }
-        @if (step() < 2 && scope() === 'store' && canConfigure()) { <app-button customClasses="min-h-11" [disabled]="!mayContinue()" (clicked)="next()">{{ step() === 0 ? 'Continuar' : 'Continuar a la prueba' }}</app-button> }
+        @if (step() > 0 && operable() && canConfigure()) { <app-button customClasses="min-h-11" variant="outline" [disabled]="busy()" (clicked)="previous()">Volver</app-button> }
+        @if (step() < 2 && operable() && canConfigure()) { <app-button customClasses="min-h-11" [disabled]="!mayContinue()" (clicked)="next()">{{ step() === 0 ? 'Continuar' : 'Continuar a la prueba' }}</app-button> }
       </div>
     </app-modal>
     <app-modal [(isOpen)]="rotateConfirmationOpen" title="Cambiar tu correo de facturas" size="md" [dialog]="true"
@@ -166,6 +166,9 @@ export class ReceivedEmailReceptionWizardComponent {
   private rotateKey = '';
   readonly tenantKey = input.required<string>();
   readonly scope = input<ReceivedDocumentsScope>('store');
+  /** Organization panel: the establishment whose inbox is operated (null in the store panel). */
+  readonly organizationStoreId = input<number | null>(null);
+  readonly operable = computed(() => this.scope() === 'store' || this.organizationStoreId() != null);
   readonly contextReady = input(false);
   readonly canRead = input(false);
   readonly canConfigure = input(false);
@@ -203,7 +206,7 @@ export class ReceivedEmailReceptionWizardComponent {
     { value: 'gmail', label: 'Gmail' }, { value: 'outlook', label: 'Outlook-Hotmail' },
     { value: 'microsoft365', label: 'Microsoft 365 empresa' }, { value: 'suppliers', label: 'Se lo daré a mis proveedores' },
   ];
-  readonly usableCode = computed(() => this.canConfigure() && this.scope() === 'store' && this.snapshotKey() === this.liveKey() ? receivedEmailUsableCode(this.gmailCode(), this.now()) : null);
+  readonly usableCode = computed(() => this.canConfigure() && this.operable() && this.snapshotKey() === this.liveKey() ? receivedEmailUsableCode(this.gmailCode(), this.now()) : null);
   readonly statusCopy = computed(() => receivedEmailStatusCopy(this.status(), this.now()));
   readonly failureReason = computed(() => {
     const message = this.latestProblem();
@@ -211,7 +214,7 @@ export class ReceivedEmailReceptionWizardComponent {
     const reason = part?.reason_code ?? this.status()?.last_error_code;
     return reason && !['DUPLICATE', 'DUPLICATE_OTHER_STORE', 'GMAIL_VERIFICATION_CODE'].includes(reason) ? receivedEmailReason(reason, part?.reason_details) : null;
   });
-  readonly mayConfigure = computed(() => this.isOpen() && this.scope() === 'store' && this.contextReady() && !!this.tenantKey() && this.canConfigure() && this.status()?.pilot_available === true && this.snapshotKey() === this.liveKey());
+  readonly mayConfigure = computed(() => this.isOpen() && this.operable() && this.contextReady() && !!this.tenantKey() && this.canConfigure() && this.status()?.pilot_available === true && this.snapshotKey() === this.liveKey());
   readonly mayActivate = computed(() => this.mayConfigure() && !this.busy() && this.consent() && !this.configurationForContext()?.configured && !!this.configurationForContext()?.policy_version);
   readonly mayManageAddress = computed(() => {
     const configuration = this.configurationForContext();
@@ -235,7 +238,7 @@ export class ReceivedEmailReceptionWizardComponent {
   constructor() {
     effect(() => {
       const key = this.liveKey();
-      const identity = `${this.scope()}:${this.tenantKey()}:${this.contextReady()}:${this.canRead()}:${this.canConfigure()}`;
+      const identity = `${this.scope()}:${this.organizationStoreId()}:${this.tenantKey()}:${this.contextReady()}:${this.canRead()}:${this.canConfigure()}`;
       const open = this.isOpen();
       untracked(() => {
         const changed = identity !== this.identity;
@@ -273,18 +276,18 @@ export class ReceivedEmailReceptionWizardComponent {
 
   activate(): void {
     if (!this.mayActivate()) return;
-    this.mutate(this.api.activate({ consent: true, policy_version: this.configuration()!.policy_version }), 'No pudimos activarla. Actualiza el estado antes de volver a intentarlo.');
+    this.mutate(this.api.activate({ consent: true, policy_version: this.configuration()!.policy_version }, this.organizationStoreId()), 'No pudimos activarla. Actualiza el estado antes de volver a intentarlo.');
   }
   resume(): void {
     const version = this.configurationForContext()?.version;
     if (!this.mayManageAddress() || this.rotateConfirmationOpen() || !version || this.configurationForContext()?.enabled) return;
-    this.mutate(this.api.update({ expected_version: version, enabled: true }), 'No pudimos reanudar la recepción. Revisa el estado e inténtalo nuevamente.');
+    this.mutate(this.api.update({ expected_version: version, enabled: true }, this.organizationStoreId()), 'No pudimos reanudar la recepción. Revisa el estado e inténtalo nuevamente.');
   }
 
   pause(): void {
     const version = this.configurationForContext()?.version;
     if (!this.mayManageAddress() || this.rotateConfirmationOpen() || !version || !this.configurationForContext()?.enabled) return;
-    this.mutate(this.api.update({ expected_version: version, enabled: false }), 'No pudimos pausar la recepción. Actualiza el estado antes de volver a intentarlo. Los documentos recibidos se conservan.');
+    this.mutate(this.api.update({ expected_version: version, enabled: false }, this.organizationStoreId()), 'No pudimos pausar la recepción. Actualiza el estado antes de volver a intentarlo. Los documentos recibidos se conservan.');
   }
   openRotateConfirmation(): void {
     if (!this.mayManageAddress() || this.rotateConfirmationOpen()) return;
@@ -302,7 +305,7 @@ export class ReceivedEmailReceptionWizardComponent {
     }
     const expectedVersion = this.rotateVersion;
     this.clearCodeTimer(); this.gmailCode.set(null); this.codeExpired.set(false); this.copied.set(null);
-    this.mutate(this.api.rotateAddress({ expected_version: expectedVersion, confirmed: true }),
+    this.mutate(this.api.rotateAddress({ expected_version: expectedVersion, confirmed: true }, this.organizationStoreId()),
       'No pudimos confirmar el cambio. Conservamos la última dirección consultada. Cancela y actualiza el estado antes de volver a intentarlo.',
       () => { this.rotateConfirmationOpen.set(false); this.rotateVersion = null; this.rotateKey = ''; this.step.set(0); this.provider.set(null); });
   }
@@ -312,16 +315,16 @@ export class ReceivedEmailReceptionWizardComponent {
     if (this.inFlight) { this.followup = true; return; }
     this.clearPollTimer(); this.loading.set(true); this.inFlight = true;
     const generation = this.generation; const key = this.liveKey(); const provider = this.provider();
-    this.activeRequest = this.api.status().pipe(
+    this.activeRequest = this.api.status(this.organizationStoreId()).pipe(
       switchMap((status) => {
         if (!this.current(generation, key)) return EMPTY;
         return forkJoin({
         status: of(status),
-        configuration: status.pilot_available && this.canConfigure() ? this.api.configuration() : of(null),
+        configuration: status.pilot_available && this.canConfigure() ? this.api.configuration(this.organizationStoreId()) : of(null),
         code: status.pilot_available && status.configured && this.canConfigure() && !this.rotateConfirmationOpen() && provider === 'gmail'
-          ? this.api.gmailCode().pipe(catchError(() => of(EMPTY_CODE))) : of(null),
+          ? this.api.gmailCode(this.organizationStoreId()).pipe(catchError(() => of(EMPTY_CODE))) : of(null),
         problem: this.step() === 2 && status.not_processed_count > 0
-          ? this.api.messages({ page: 1, limit: 1, view: 'not_processed' }).pipe(catchError(() => of(null))) : of(null),
+          ? this.api.messages({ page: 1, limit: 1, view: 'not_processed' }, this.organizationStoreId()).pipe(catchError(() => of(null))) : of(null),
       }); }), timeout(20_000), takeUntilDestroyed(this.destroyRef),
       finalize(() => {
         if (!this.current(generation, key)) return;
@@ -374,9 +377,9 @@ export class ReceivedEmailReceptionWizardComponent {
       () => { if (this.current(generation, key)) this.copied.set('No pudimos copiarlo. Selecciona el texto y cópialo manualmente.'); },
     );
   }
-  private liveKey(): string { return `${this.scope()}:${this.tenantKey()}:${this.contextReady()}:${this.canRead()}:${this.canConfigure()}:${this.isOpen()}`; }
+  private liveKey(): string { return `${this.scope()}:${this.organizationStoreId()}:${this.tenantKey()}:${this.contextReady()}:${this.canRead()}:${this.canConfigure()}:${this.isOpen()}`; }
   private current(generation: number, key: string): boolean { return !this.destroyed && generation === this.generation && key === this.liveKey(); }
-  private mayRead(): boolean { return this.browser && !this.destroyed && this.isOpen() && this.scope() === 'store' && this.contextReady() && !!this.tenantKey() && this.canRead() && this.document.visibilityState === 'visible' && this.window?.navigator.onLine !== false; }
+  private mayRead(): boolean { return this.browser && !this.destroyed && this.isOpen() && this.operable() && this.contextReady() && !!this.tenantKey() && this.canRead() && this.document.visibilityState === 'visible' && this.window?.navigator.onLine !== false; }
   private schedule(): void {
     if (!this.mayRead() || this.busy()) return;
     this.timer = setTimeout(() => { this.timer = undefined; this.refresh(); }, Math.min(300_000, 30_000 * 2 ** Math.min(this.failures, 4)));

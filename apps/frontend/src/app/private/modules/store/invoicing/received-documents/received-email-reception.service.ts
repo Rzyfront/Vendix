@@ -15,39 +15,48 @@ import { projectReceivedEmailMessage } from './received-email-reception-projecti
 export class ReceivedEmailReceptionService {
   private readonly http = inject(HttpClient);
   private readonly base = `${environment.apiUrl}/store/invoicing/received-documents/email-reception`;
+  private readonly orgBase = `${environment.apiUrl}/organization/invoicing/received-documents/email-reception`;
 
-  status(): Observable<ReceivedEmailStatus> {
-    return this.http.get<ApiEnvelope<ReceivedEmailStatus>>(`${this.base}/status`).pipe(map((response) => response.data));
+  /** Store rail (no `store_id`) unless an organization establishment is given. */
+  private url(path: string, storeId?: number | null): string {
+    return `${storeId != null ? this.orgBase : this.base}${path}`;
   }
-  configuration(): Observable<ReceivedEmailConfiguration> {
-    return this.http.get<ApiEnvelope<ReceivedEmailConfiguration>>(`${this.base}/configuration`).pipe(map((response) => response.data));
+  private scoped(storeId?: number | null, params = new HttpParams()): HttpParams {
+    return storeId != null ? params.set('store_id', String(storeId)) : params;
   }
-  gmailCode(): Observable<ReceivedEmailGmailCode> {
-    return this.http.get<ApiEnvelope<ReceivedEmailGmailCode>>(`${this.base}/gmail-code`).pipe(map((response) => response.data));
+
+  status(storeId?: number | null): Observable<ReceivedEmailStatus> {
+    return this.http.get<ApiEnvelope<ReceivedEmailStatus>>(this.url('/status', storeId), { params: this.scoped(storeId) }).pipe(map((response) => response.data));
   }
-  activate(input: ActivateReceivedEmailInput): Observable<ReceivedEmailConfiguration> {
-    return this.http.post<ApiEnvelope<ReceivedEmailConfiguration>>(`${this.base}/activate`, input).pipe(map((response) => response.data));
+  configuration(storeId?: number | null): Observable<ReceivedEmailConfiguration> {
+    return this.http.get<ApiEnvelope<ReceivedEmailConfiguration>>(this.url('/configuration', storeId), { params: this.scoped(storeId) }).pipe(map((response) => response.data));
   }
-  update(input: UpdateReceivedEmailInput): Observable<ReceivedEmailConfiguration> {
-    return this.http.patch<ApiEnvelope<ReceivedEmailConfiguration>>(`${this.base}/configuration`, input).pipe(map((response) => response.data));
+  gmailCode(storeId?: number | null): Observable<ReceivedEmailGmailCode> {
+    return this.http.get<ApiEnvelope<ReceivedEmailGmailCode>>(this.url('/gmail-code', storeId), { params: this.scoped(storeId) }).pipe(map((response) => response.data));
   }
-  rotateAddress(input: RotateReceivedEmailInput): Observable<ReceivedEmailConfiguration> {
-    return this.http.post<ApiEnvelope<ReceivedEmailConfiguration>>(`${this.base}/rotate-address`, input).pipe(map((response) => response.data));
+  activate(input: ActivateReceivedEmailInput, storeId?: number | null): Observable<ReceivedEmailConfiguration> {
+    return this.http.post<ApiEnvelope<ReceivedEmailConfiguration>>(this.url('/activate', storeId), input, { params: this.scoped(storeId) }).pipe(map((response) => response.data));
   }
-  messages(query: ReceivedEmailMessagesQuery = {}): Observable<ReceivedEmailMessagesPage> {
-    const params = new HttpParams().set('page', String(query.page ?? 1)).set('limit', String(query.limit ?? 25))
-      .set('view', query.view ?? 'history').set('archived', String(query.archived ?? false));
-    return this.http.get<ReceivedEmailMessagesPage>(`${this.base}/messages`, { params }).pipe(map((response) => ({
+  update(input: UpdateReceivedEmailInput, storeId?: number | null): Observable<ReceivedEmailConfiguration> {
+    return this.http.patch<ApiEnvelope<ReceivedEmailConfiguration>>(this.url('/configuration', storeId), input, { params: this.scoped(storeId) }).pipe(map((response) => response.data));
+  }
+  rotateAddress(input: RotateReceivedEmailInput, storeId?: number | null): Observable<ReceivedEmailConfiguration> {
+    return this.http.post<ApiEnvelope<ReceivedEmailConfiguration>>(this.url('/rotate-address', storeId), input, { params: this.scoped(storeId) }).pipe(map((response) => response.data));
+  }
+  messages(query: ReceivedEmailMessagesQuery = {}, storeId?: number | null): Observable<ReceivedEmailMessagesPage> {
+    const params = this.scoped(storeId, new HttpParams().set('page', String(query.page ?? 1)).set('limit', String(query.limit ?? 25))
+      .set('view', query.view ?? 'history').set('archived', String(query.archived ?? false)));
+    return this.http.get<ReceivedEmailMessagesPage>(this.url('/messages', storeId), { params }).pipe(map((response) => ({
       data: response.data.map(projectReceivedEmailMessage), meta: response.meta,
     })));
   }
-  message(id: number): Observable<ReceivedEmailMessage> {
-    return this.http.get<ApiEnvelope<ReceivedEmailMessage>>(`${this.base}/messages/${id}`).pipe(map((response) => projectReceivedEmailMessage(response.data)));
+  message(id: number, storeId?: number | null): Observable<ReceivedEmailMessage> {
+    return this.http.get<ApiEnvelope<ReceivedEmailMessage>>(this.url(`/messages/${id}`, storeId), { params: this.scoped(storeId) }).pipe(map((response) => projectReceivedEmailMessage(response.data)));
   }
-  discard(id: number, input: DiscardReceivedEmailInput): Observable<ReceivedEmailMessage> {
-    return this.http.post<ApiEnvelope<ReceivedEmailMessage>>(`${this.base}/messages/${id}/discard`, input).pipe(map((response) => projectReceivedEmailMessage(response.data)));
+  discard(id: number, input: DiscardReceivedEmailInput, storeId?: number | null): Observable<ReceivedEmailMessage> {
+    return this.http.post<ApiEnvelope<ReceivedEmailMessage>>(this.url(`/messages/${id}/discard`, storeId), input, { params: this.scoped(storeId) }).pipe(map((response) => projectReceivedEmailMessage(response.data)));
   }
-  retry(id: number, expectedVersion: number): Observable<ReceivedEmailRetry> {
-    return this.http.post<ApiEnvelope<ReceivedEmailRetry>>(`${this.base}/messages/${id}/retry`, { expected_version: expectedVersion }).pipe(map((response) => response.data));
+  retry(id: number, expectedVersion: number, storeId?: number | null): Observable<ReceivedEmailRetry> {
+    return this.http.post<ApiEnvelope<ReceivedEmailRetry>>(this.url(`/messages/${id}/retry`, storeId), { expected_version: expectedVersion }, { params: this.scoped(storeId) }).pipe(map((response) => response.data));
   }
 }
