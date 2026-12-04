@@ -565,7 +565,13 @@ export class SourceDocumentResolverService {
     const search = filters.search?.trim();
     if (search) {
       const like = `%${search}%`;
-      conditions.push(Prisma.sql`(d.reference ILIKE ${like} OR d.third_party_name ILIKE ${like} OR d.third_party_tax_id ILIKE ${like})`);
+      const day = parseSearchDate(search);
+      const by_date = day
+        ? Prisma.sql` OR (d.document_date >= ${day} AND d.document_date < ${new Date(day.getTime() + 86_400_000)})`
+        : Prisma.empty;
+      conditions.push(
+        Prisma.sql`(d.reference ILIKE ${like} OR d.third_party_name ILIKE ${like} OR d.third_party_tax_id ILIKE ${like}${by_date})`,
+      );
     }
     if (filters.date_from) {
       conditions.push(Prisma.sql`d.document_date >= ${new Date(filters.date_from)}`);
@@ -745,4 +751,21 @@ export class SourceDocumentResolverService {
       route: row.link_id != null ? SOURCE_DOCUMENT_TYPES[type].route(Number(row.link_id)) : null,
     };
   }
+}
+
+/**
+ * Fecha escrita en el buscador del origen («2026-03-10» o «10/03/2026»), como
+ * día UTC; null si el texto no es una fecha válida.
+ */
+export function parseSearchDate(text: string): Date | null {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  const local = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  const [year, month, day] = iso
+    ? [Number(iso[1]), Number(iso[2]), Number(iso[3])]
+    : local
+      ? [Number(local[3]), Number(local[2]), Number(local[1])]
+      : [0, 0, 0];
+  if (!year) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
 }

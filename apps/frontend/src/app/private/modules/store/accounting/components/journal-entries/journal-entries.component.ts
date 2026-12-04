@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, computed, signal } from '@angular/core';
+import { Component, DestroyRef, TemplateRef, inject, computed, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { AccountingService } from '../../services/accounting.service';
 import { Store } from '@ngrx/store';
@@ -15,6 +15,7 @@ import {
 import * as AccountingActions from '../../state/actions/accounting.actions';
 import { JournalEntryCreateComponent } from './journal-entry-create/journal-entry-create.component';
 import { JournalEntryDetailComponent } from './journal-entry-detail/journal-entry-detail.component';
+import { EntrySourceLinkComponent } from './entry-source-link/entry-source-link.component';
 import {
   CardComponent,
   InputsearchComponent,
@@ -50,6 +51,7 @@ interface EntryStats {
     PaginationComponent,
     JournalEntryCreateComponent,
     JournalEntryDetailComponent,
+    EntrySourceLinkComponent,
   ],
   template: `
     <div class="w-full">
@@ -146,7 +148,7 @@ interface EntryStats {
         <div class="relative p-2 md:p-4">
           <app-responsive-data-view
             [data]="entries() || []"
-            [columns]="columns"
+            [columns]="columns()"
             [cardConfig]="card_config"
             [actions]="table_actions"
             [loading]="loading()"
@@ -170,6 +172,11 @@ interface EntryStats {
           }
         </div>
       </app-card>
+
+      <!-- FT1 · RT1.2: origen con enlace al documento en la lista -->
+      <ng-template #sourceCell let-row>
+        <vendix-entry-source-link [source]="row.source" />
+      </ng-template>
 
       <!-- Create Modal -->
       <vendix-journal-entry-create
@@ -263,7 +270,9 @@ export class JournalEntriesComponent {
     },
   ];
 
-  columns: TableColumn[] = [
+  private readonly source_cell = viewChild<TemplateRef<unknown>>('sourceCell');
+
+  readonly columns = computed<TableColumn[]>(() => [
     { key: 'entry_number', label: 'Número', sortable: true, priority: 1 },
     {
       key: 'entry_date',
@@ -282,7 +291,14 @@ export class JournalEntriesComponent {
       key: 'source',
       label: 'Origen',
       priority: 2,
+      template: this.source_cell(),
       transform: (val: any) => val?.display || 'Sin documento origen',
+    },
+    {
+      key: 'source.third_party.name',
+      label: 'Tercero',
+      priority: 3,
+      defaultValue: '—',
     },
     { key: 'description', label: 'Descripción', sortable: true, priority: 2 },
     {
@@ -312,7 +328,7 @@ export class JournalEntriesComponent {
       },
       transform: (val: any) => this.getStatusLabel(val),
     },
-  ];
+  ]);
 
   card_config: ItemListCardConfig = {
     titleKey: 'entry_number',

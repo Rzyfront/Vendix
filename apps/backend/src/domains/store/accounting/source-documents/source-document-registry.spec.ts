@@ -10,6 +10,7 @@ import {
 import {
   RawQueryClient,
   SourceDocumentResolverService,
+  parseSearchDate,
 } from './source-document-resolver.service';
 
 /**
@@ -236,5 +237,25 @@ describe('SourceDocumentResolverService · FT1 RT1.2/RT1.4', () => {
     expect(where.source_document_type).toBeNull();
     const not_in = where.OR[1].source_type.notIn as string[];
     expect(not_in).toEqual(expect.arrayContaining(['invoice.validated', 'reversal', 'cash_register_closed']));
+  });
+  it('el buscador del origen encuentra por fecha escrita (2026-03-10 o 10/03/2026)', async () => {
+    const queries: Prisma.Sql[] = [];
+    const db = {
+      $queryRaw: (q: Prisma.Sql) => {
+        queries.push(q);
+        return Promise.resolve([]);
+      },
+    } as unknown as RawQueryClient;
+    const scope = { organization_id: 1, store_id: 2 };
+    await service.searchDocuments(db, 'invoice', scope, { search: '10/03/2026' });
+    await service.searchDocuments(db, 'invoice', scope, { search: 'FE-1045' });
+    expect(queries[0].sql).toContain('d.document_date >=');
+    expect(queries[0].values).toEqual(
+      expect.arrayContaining([new Date(Date.UTC(2026, 2, 10)), new Date(Date.UTC(2026, 2, 11))]),
+    );
+    expect(queries[1].sql).not.toContain('d.document_date >=');
+    expect(parseSearchDate('2026-03-10')).toEqual(new Date(Date.UTC(2026, 2, 10)));
+    expect(parseSearchDate('31/02/2026')).toBeNull();
+    expect(parseSearchDate('FE-2026')).toBeNull();
   });
 });
