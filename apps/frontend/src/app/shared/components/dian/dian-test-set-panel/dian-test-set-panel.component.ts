@@ -27,6 +27,9 @@ import {
 } from '../../selector/selector.component';
 import { DIAN_API_CONTEXT, DianConfigApiService } from '../../../services/dian';
 import { formatDateOnlyUTC } from '../../../utils/date.util';
+import { parseApiError } from '../../../../core/utils/parse-api-error';
+import { PendingItem, readPendingFromDetails } from '../../../../core/models/fiscal-pending.model';
+import { FiscalPendingListComponent } from '../../fiscal-pending-list/fiscal-pending-list.component';
 import { requirementsFor } from '../fiscal-document-requirements';
 import {
   DIAN_ENABLEMENT_STATUS_LABELS,
@@ -90,6 +93,7 @@ interface TestSetDocumentRow {
     SelectorComponent,
     ConfirmationModalComponent,
     DianTechnicalResponseComponent,
+    FiscalPendingListComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -225,6 +229,15 @@ interface TestSetDocumentRow {
           <!-- Mensajes -->
           @if (errorText(); as message) {
             <p class="text-xs text-[var(--color-error)]">{{ message }}</p>
+          }
+          @if (missingRequirements().length) {
+            <!-- F5-R14: el backend no llamó a la DIAN; esto es lo que falta. -->
+            <div class="flex flex-col gap-2" data-testid="dian-test-set-missing">
+              <p class="text-xs font-semibold text-[var(--color-text-primary)]">
+                Así no va a funcionar el set de pruebas
+              </p>
+              <app-fiscal-pending-list [items]="missingRequirements()" />
+            </div>
           }
           @if (noticeText(); as message) {
             <p class="text-xs text-[var(--color-text-secondary)]">{{ message }}</p>
@@ -403,14 +416,16 @@ export class DianTestSetPanelComponent {
     })),
   );
 
+  /**
+   * F5-R14: «Enviar set de pruebas» está habilitado aunque falten requisitos;
+   * si faltan, el backend responde la lista sin llamar a la DIAN y se muestra.
+   */
   readonly canSubmitRun = computed(
-    () =>
-      this.canRun() &&
-      !this.closedByDian() &&
-      this.configId() !== null &&
-      this.selectedResolutionId() !== null &&
-      !this.busy(),
+    () => this.canRun() && !this.closedByDian() && !this.busy(),
   );
+
+  /** Pendientes que devolvió el backend al intentar correr el set. */
+  readonly missingRequirements = signal<PendingItem[]>([]);
 
   readonly progressText = computed(() => {
     const attempts = this.pollAttempts();
@@ -473,7 +488,12 @@ export class DianTestSetPanelComponent {
     this.runConfirmVisible.set(false);
     const configId = this.configId();
     const resolutionId = this.selectedResolutionId();
-    if (!configId || resolutionId === null) return;
+    this.missingRequirements.set([]);
+    if (!configId) return;
+    if (resolutionId === null) {
+      this.errorText.set('Elige la resolución contra la que se numera el set.');
+      return;
+    }
 
     this.running.set(true);
     this.pollAttempts.set(0);
@@ -501,6 +521,9 @@ export class DianTestSetPanelComponent {
         error: (error: unknown) => {
           this.running.set(false);
           this.errorText.set(this.messageOf(error));
+          this.missingRequirements.set(
+            readPendingFromDetails(parseApiError(error).details),
+          );
         },
       });
   }

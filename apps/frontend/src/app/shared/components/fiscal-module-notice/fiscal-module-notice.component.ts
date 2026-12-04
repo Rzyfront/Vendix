@@ -1,9 +1,13 @@
-import { Component, Injector, computed, inject, input } from '@angular/core';
+import { Component, Injector, computed, effect, inject, input, untracked } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 
 import { AlertBannerComponent } from '../alert-banner/alert-banner.component';
 import { ButtonComponent } from '../button/button.component';
 import { AccessGateService } from '../../../core/services/access-gate.service';
+import {
+  FiscalPendingScope,
+  FiscalPendingService,
+} from '../../../core/services/fiscal-pending.service';
 import { PlanPaywallService } from '../../../core/services/plan-paywall.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import {
@@ -12,6 +16,11 @@ import {
   canManageFiscal,
   completedFiscalSteps,
 } from '../../../core/models/fiscal-status.model';
+import {
+  PendingFamily,
+  flattenPending,
+  pendingSummary,
+} from '../../../core/models/fiscal-pending.model';
 import type { PlanSwitchKey } from '../../constants/plan-modules';
 
 /** Module families that carry a fixed plan notice (S4). */
@@ -151,6 +160,41 @@ export const FISCAL_SETUP_COPY: Readonly<Record<FiscalSetupArea, SetupCopy>> = {
 
 const READY_STATES = new Set(['ACTIVE', 'LOCKED']);
 
+/**
+ * F5-R15 (R1, R6 · DT-66): the same band once the area is active but still
+ * has pending items. Rafael's literal texts.
+ */
+export const FISCAL_PENDING_COPY = {
+  title: 'Así no va a funcionar la emisión',
+  action: 'Ver qué falta',
+} as const;
+
+/**
+ * F5-R15: area the wizard opens on (`?area=`), area whose state turns the
+ * pending view on (`null` = any active area) and the pending families the
+ * module looks at (`undefined` = all). Taxes hang from accounting.
+ */
+const SETUP_AREA_MAP: Readonly<
+  Record<
+    FiscalSetupArea,
+    {
+      wizardArea: FiscalArea | null;
+      readyArea: FiscalArea | null;
+      families: readonly PendingFamily[] | undefined;
+    }
+  >
+> = {
+  invoicing: {
+    wizardArea: 'invoicing',
+    readyArea: 'invoicing',
+    families: ['invoicing', 'support_document', 'pos'],
+  },
+  accounting: { wizardArea: 'accounting', readyArea: 'accounting', families: ['accounting'] },
+  taxes: { wizardArea: 'accounting', readyArea: 'accounting', families: ['accounting'] },
+  payroll: { wizardArea: 'payroll', readyArea: 'payroll', families: ['payroll'] },
+  fiscal: { wizardArea: null, readyArea: null, families: undefined },
+};
+
 /** «Norte», «Norte y Sur», «Norte, Centro y Sur». */
 export function joinStoreNames(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? '';
@@ -176,7 +220,56 @@ export function joinStoreNames(names: readonly string[]): string {
   // (F4-R3, «ni contenedor vacío»).
   host: { style: 'display: contents' },
   template: `
-    @if (visible()) {
+    @if (setupState() === 'inactive') {
+      <!-- F4-R7, F5-R15 · DT-66: light band, no modal, no way to dismiss it. -->
+      <div class="px-2 pb-2 md:px-4" data-testid="fiscal-setup-band">
+        <app-alert-banner
+          variant="info"
+          tone="token"
+          [icon]="area() === 'fiscal' ? 'list-checks' : 'zap'"
+          [heading]="setupCopy().heading"
+        >
+          @if (canManage()) {
+            {{ setupCopy().body }}
+            <div bannerActions class="mt-2">
+              <a
+                class="text-sm font-semibold underline"
+                routerLink="/admin/fiscal/wizard"
+                [queryParams]="wizardQuery()"
+                data-testid="fiscal-setup-band-start"
+              >
+                {{ setupCopy().action }}
+              </a>
+            </div>
+          } @else if (area() === 'fiscal') {
+            {{ setupCopy().body }} {{ setupCopy().askAdmin }}
+          } @else {
+            {{ setupCopy().askAdmin }}
+          }
+        </app-alert-banner>
+      </div>
+    } @else if (setupState() === 'pending') {
+      <!-- F5-R15: active area with pending items; same band, never hidden. -->
+      <div class="px-2 pb-2 md:px-4" data-testid="fiscal-setup-notice">
+        <app-alert-banner
+          variant="warning"
+          tone="token"
+          icon="list-checks"
+          [heading]="pendingCopy.title"
+        >
+          <span data-testid="fiscal-setup-summary">{{ pendingText() }}</span>
+          <button
+            bannerActions
+            type="button"
+            class="text-sm font-semibold underline"
+            data-testid="fiscal-setup-see-missing"
+            (click)="seeMissing()"
+          >
+            {{ pendingCopy.action }}
+          </button>
+        </app-alert-banner>
+      </div>
+    } @else if (visible()) {
       <div class="px-2 pb-2 md:px-4" data-testid="fiscal-module-notice">
         <app-alert-banner variant="warning" icon="lock" [heading]="heading()">
           <span class="flex flex-col gap-1">
@@ -202,34 +295,6 @@ export function joinStoreNames(names: readonly string[]): string {
         </app-alert-banner>
       </div>
     }
-    @if (setupVisible()) {
-      <!-- DT-66: light band, no modal, no way to dismiss it. -->
-      <div class="px-2 pb-2 md:px-4" data-testid="fiscal-setup-band">
-        <app-alert-banner
-          variant="info"
-          tone="token"
-          [icon]="area() === 'fiscal' ? 'list-checks' : 'zap'"
-          [heading]="setupCopy().heading"
-        >
-          @if (canManage()) {
-            {{ setupCopy().body }}
-            <div bannerActions class="mt-2">
-              <a
-                class="text-sm font-semibold underline"
-                routerLink="/admin/fiscal/wizard"
-                data-testid="fiscal-setup-band-start"
-              >
-                {{ setupCopy().action }}
-              </a>
-            </div>
-          } @else if (area() === 'fiscal') {
-            {{ setupCopy().body }} {{ setupCopy().askAdmin }}
-          } @else {
-            {{ setupCopy().askAdmin }}
-          }
-        </app-alert-banner>
-      </div>
-    }
   `,
 })
 export class FiscalModuleNoticeComponent {
@@ -238,11 +303,15 @@ export class FiscalModuleNoticeComponent {
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
   /**
-   * Session, read only by the setup band: the plan notice never needs it, so
-   * its consumers (organization panel, POS) do not have to provide it.
+   * Session and pending items, read only by the setup band: the plan notice
+   * never needs them, so its consumers (organization panel, POS) do not have
+   * to provide them.
    */
   private get authFacade(): AuthFacade {
     return this.injector.get(AuthFacade);
+  }
+  private get pendingService(): FiscalPendingService {
+    return this.injector.get(FiscalPendingService);
   }
 
   readonly kind = input.required<'plan' | 'setup'>();
@@ -265,8 +334,12 @@ export class FiscalModuleNoticeComponent {
    * of the chosen store; `undefined` reads the session status.
    */
   readonly status = input<FiscalStatusBlock | null | undefined>(undefined);
-  /** Pending items of the active area; filled by F5b, unused in F4. */
-  readonly pending = input<readonly string[]>([]);
+  /** Setup band (F5-R15): store or organization panel, picks the checklist endpoint. */
+  readonly scope = input<FiscalPendingScope>('store');
+  /** Setup band, organization panel: store chosen in the selector (`null` = entity / all). */
+  readonly storeId = input<number | null>(null);
+
+  readonly pendingCopy = FISCAL_PENDING_COPY;
 
   readonly copy = computed(() => FISCAL_NOTICE_COPY[this.family()]);
 
@@ -306,6 +379,14 @@ export class FiscalModuleNoticeComponent {
 
   readonly setupCopy = computed(() => FISCAL_SETUP_COPY[this.area() ?? 'fiscal']);
 
+  private readonly setupMap = computed(() => SETUP_AREA_MAP[this.area() ?? 'fiscal']);
+
+  /** F5-R15: the wizard opens on the module's area (taxes → accounting). */
+  readonly wizardQuery = computed<Record<string, string> | null>(() => {
+    const area = this.setupMap().wizardArea;
+    return area ? { area } : null;
+  });
+
   /** Who may open the wizard sees the action; the rest are told whom to ask. */
   readonly canManage = computed<boolean>(
     () => this.authFacade.isOwner() || canManageFiscal(this.authFacade),
@@ -344,6 +425,44 @@ export class FiscalModuleNoticeComponent {
     if (area === 'taxes') return !completedFiscalSteps(status, ready).has('default_taxes');
     return !ready.includes(area);
   });
+
+  /** F5-R15: the area is active, so what it still lacks is what matters. */
+  private readonly areaReady = computed<boolean>(() => {
+    if (this.kind() !== 'setup' || !this.area() || this.setupVisible()) return false;
+    const ready = this.readyAreas();
+    const readyArea = this.setupMap().readyArea;
+    return readyArea === null ? ready.length > 0 : ready.includes(readyArea);
+  });
+
+  /** F5-R16: one source, `FiscalPendingService`, filtered to the module's families. */
+  private readonly setupPending = computed(() =>
+    this.areaReady()
+      ? flattenPending(this.pendingService.emissionPending(), this.setupMap().families)
+      : [],
+  );
+
+  readonly pendingText = computed(() => pendingSummary(this.setupPending()) ?? '');
+
+  /** `inactive` = not activated (F4); `pending` = active with pending items (F5). */
+  readonly setupState = computed<'inactive' | 'pending' | 'none'>(() => {
+    if (this.setupVisible()) return 'inactive';
+    return this.setupPending().length > 0 ? 'pending' : 'none';
+  });
+
+  constructor() {
+    // An active area asks for what it lacks (60 s cache in the service);
+    // a non-active one has nothing to ask.
+    effect(() => {
+      if (!this.areaReady()) return;
+      const scope = this.scope();
+      const storeId = this.storeId();
+      untracked(() => void this.pendingService.ensureFresh(scope, storeId));
+    });
+  }
+
+  seeMissing(): void {
+    void this.router.navigateByUrl('/admin/fiscal');
+  }
 
   upgrade(): void {
     const route = this.upgradeRoute();

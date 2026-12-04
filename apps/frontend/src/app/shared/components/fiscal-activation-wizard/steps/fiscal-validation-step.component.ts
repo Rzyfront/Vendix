@@ -12,9 +12,8 @@ import {
 import { FiscalWizardStepHost } from '../wizard-step.contract';
 import { IconComponent } from '../../icon/icon.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
-import { SaveRequirementsModalComponent } from '../../save-requirements-modal/save-requirements-modal.component';
-import { SaveRequirement } from '../../save-requirements-modal/save-requirements.interface';
-import { mapFiscalBackendErrorToRequirements } from '../utils/fiscal-requirements.util';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
+import { FiscalPendingListComponent } from '../../fiscal-pending-list/fiscal-pending-list.component';
 
 interface ValidationRow {
   step: FiscalWizardStepId;
@@ -30,7 +29,7 @@ interface ValidationRow {
 @Component({
   selector: 'app-fiscal-validation-step',
   standalone: true,
-  imports: [CommonModule, IconComponent, SaveRequirementsModalComponent],
+  imports: [CommonModule, IconComponent, FiscalPendingListComponent],
   template: `
     <div class="validation-step">
       <div class="validation-list">
@@ -70,21 +69,25 @@ interface ValidationRow {
         }
       </div>
 
-      @if (missingLabels().length && !refreshing()) {
+      @if (pendingItems().length) {
+        <!-- F5-R13: lo que falta para emitir, agrupado por área; cada ítem
+             lleva a donde se resuelve. Es la misma lista de Operación fiscal. -->
+        <section class="pending-block" data-testid="fiscal-validation-pending">
+          <h2 class="pending-block__title">Así no va a funcionar la emisión</h2>
+          <app-fiscal-pending-list [items]="pendingItems()" />
+        </section>
+      }
+
+      @if (hasPending()) {
         <div
           class="step-warning"
           role="status"
           aria-live="polite"
-          data-testid="fiscal-validation-missing-banner"
+          data-testid="fiscal-validation-can-finish"
         >
-          <app-icon name="alert-circle" [size]="16"></app-icon>
+          <app-icon name="info" [size]="16"></app-icon>
           <div class="step-warning__body">
-            <strong>Faltan pasos para activar las áreas seleccionadas</strong>
-            <small>
-              Toca cada paso de la lista para abrirlo y completarlo. El backend
-              no permitirá la activación hasta que los datos estén realmente
-              guardados, aunque el wizard te deje hacer clic en "Continuar".
-            </small>
+            <strong>{{ canFinishText }}</strong>
           </div>
         </div>
       }
@@ -94,15 +97,6 @@ interface ValidationRow {
           {{ localError() }}
         </p>
       }
-
-      <!-- Prevalidacion accionable (aditiva a las filas inline): ante un 409
-           FISCAL_STATUS_INCOMPLETE (o el pre-check) explica el "por que" con un
-           CTA "Volver a {paso}" por cada requisito faltante. -->
-      <app-save-requirements-modal
-        [(isOpen)]="requirementsModalOpen"
-        [requirements]="fiscalRequirements()"
-        (action)="onRequirementAction($event)"
-      />
     </div>
   `,
   styles: [
@@ -115,6 +109,17 @@ interface ValidationRow {
       .validation-list {
         display: grid;
         gap: 0.6rem;
+      }
+      .pending-block {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+      }
+      .pending-block__title {
+        margin: 0;
+        color: var(--color-text-primary);
+        font-size: 0.95rem;
+        font-weight: 700;
       }
       .validation-row {
         display: flex;
@@ -256,14 +261,18 @@ export class FiscalValidationStepComponent
   implements FiscalWizardStepHost, OnInit
 {
   private readonly service = inject(FiscalActivationWizardService);
+  private readonly pending = inject(FiscalPendingService);
 
   readonly stepId: FiscalWizardStepId = 'validation';
   readonly submitting = signal(false);
   readonly localError = signal<string | null>(null);
 
-  /** Shared requirements modal: visibility + rows (prevalidacion accionable). */
-  readonly requirementsModalOpen = signal(false);
-  readonly fiscalRequirements = signal<SaveRequirement[]>([]);
+  /** F5-R13: texto fijo de la spec. */
+  readonly canFinishText =
+    'Puedes terminar ahora. La emisión electrónica empieza a funcionar cuando completes lo pendiente.';
+
+  /** Pendientes de emisión que manda el backend (una sola fuente, DT-5). */
+  readonly pendingItems = this.pending.items;
 
   /** True while the on-enter prefill refresh is in flight. */
   readonly refreshing = signal(false);
@@ -280,10 +289,12 @@ export class FiscalValidationStepComponent
    */
   ngOnInit(): void {
     this.refreshing.set(true);
-    void this.service
-      .loadPrefill(true)
-      .catch(() => undefined)
-      .finally(() => this.refreshing.set(false));
+    void Promise.all([
+      this.service.loadPrefill(true).catch(() => undefined),
+      this.pending
+        .refresh(this.service.userScope(), this.service.storeContext().store_id ?? null)
+        .catch(() => undefined),
+    ]).finally(() => this.refreshing.set(false));
   }
 
   readonly requiredSteps = computed<FiscalWizardStepId[]>(() => {
@@ -399,7 +410,15 @@ export class FiscalValidationStepComponent
       .map((r) => r.label),
   );
 
-  readonly valid = computed(() => this.missingLabels().length === 0);
+  /**
+   * F5-R13: «Terminar» nunca depende de lo pendiente (solo de elegir áreas,
+   * que valida `submit`): el área queda activa y el resto se completa después.
+   */
+  readonly valid = signal(true);
+
+  readonly hasPending = computed(
+    () => this.pendingItems().length > 0 || this.missingLabels().length > 0,
+  );
 
   /**
    * Derives a specific, user-facing reason a pending step is incomplete,
@@ -466,26 +485,9 @@ export class FiscalValidationStepComponent
   }
 
   async submit(): Promise<{ ref: Record<string, unknown> } | null> {
-    if (!this.valid()) return null;
-
-    // Pre-check client-side against the prefill snapshot (the same read the
-    // backend does on `finalize()`). If we already know a step is missing in
-    // the underlying tables, do NOT call `finalize()` just to receive a 409
-    // — show the actionable banner here so the user understands which step
-    // needs attention before they can activate.
-    const prefill = this.service.prefill();
-    if (prefill) {
-      const missingHere = this.missingLabels();
-      if (missingHere.length > 0) {
-        this.localError.set(
-          `Faltan pasos por completar antes de activar: ${missingHere.join(', ')}. ` +
-            'Selecciona cada paso de la lista para abrirlo y completarlo.',
-        );
-        // Aditivo: abre el modal compartido con una fila accionable por cada
-        // paso pendiente (sin llegar a golpear el backend con un 409 previsto).
-        this.openFiscalRequirementsFromPendingRows();
-        return null;
-      }
+    if (this.service.selectedAreas().length === 0) {
+      this.localError.set('Elige al menos un área para terminar el asistente.');
+      return null;
     }
 
     this.submitting.set(true);
@@ -499,68 +501,12 @@ export class FiscalValidationStepComponent
         },
       };
     } catch (e) {
-      // 409 → the service has already captured `finalizeMissingSteps` and
-      // surfaced the missing-step banner. Don't override it with the raw
-      // userMessage; the validation list is the source of truth now.
-      const parsed = parseApiError(e);
-      if (parsed.errorCode === 'FISCAL_STATUS_INCOMPLETE') {
-        // Aditivo: además del banner/filas inline, abre el modal compartido con
-        // el "por qué" accionable (una fila por paso faltante, CTA "Volver a").
-        this.openFiscalRequirementsFromError(e);
-      } else {
-        this.localError.set(parsed.userMessage);
-      }
+      // Solo bloquean las tres de A1 (sin áreas, NIT repetido, certificado de
+      // otro NIT): el mensaje del backend se muestra tal cual.
+      this.localError.set(parseApiError(e).userMessage);
       return null;
     } finally {
       this.submitting.set(false);
-    }
-  }
-
-  /**
-   * Construye las filas del modal desde el 409 real del backend, reutilizando
-   * el `finalizeMissingSteps` capturado por el servicio y el `reasonFor` local
-   * para un motivo especifico por paso.
-   */
-  private openFiscalRequirementsFromError(err: unknown): void {
-    const requirements = mapFiscalBackendErrorToRequirements(err, {
-      reasonFor: (step) => this.reasonFor(step),
-      missingSteps: this.service.finalizeMissingSteps(),
-    });
-    if (requirements.length === 0) return;
-    this.fiscalRequirements.set(requirements);
-    this.requirementsModalOpen.set(true);
-  }
-
-  /**
-   * Pre-submit (sin 409 todavia): construye las filas a partir de las filas
-   * pendientes ya calculadas por `rows()`, reutilizando el mismo builder para
-   * garantizar el CTA "Volver a {paso}".
-   */
-  private openFiscalRequirementsFromPendingRows(): void {
-    const pending = this.rows()
-      .filter((r) => !r.completed)
-      .map((r) => r.step);
-    if (pending.length === 0) return;
-    const area = this.service.selectedAreas()[0] ?? 'invoicing';
-    const requirements = mapFiscalBackendErrorToRequirements(null, {
-      reasonFor: (step) => this.reasonFor(step),
-      missingSteps: { [area]: pending } as Partial<
-        Record<FiscalArea, FiscalWizardStepId[]>
-      >,
-    });
-    if (requirements.length === 0) return;
-    this.fiscalRequirements.set(requirements);
-    this.requirementsModalOpen.set(true);
-  }
-
-  /**
-   * CTA de una fila del modal: navega al paso indicado via el servicio del
-   * wizard (goToStep) y cierra el modal.
-   */
-  onRequirementAction(req: SaveRequirement): void {
-    if (req.action?.kind === 'navigate' && req.action.target) {
-      this.requirementsModalOpen.set(false);
-      this.service.goToStep(req.action.target as FiscalWizardStepId);
     }
   }
 }

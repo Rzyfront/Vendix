@@ -365,10 +365,15 @@ export class FiscalOperationsService {
   /** Checklist de configuración fiscal con % de completitud. */
   getConfigChecklist(
     scope: FiscalApiScope,
+    storeId?: number | null,
   ): Observable<ApiResponse<FiscalConfigChecklist>> {
-    return this.http.get<ApiResponse<FiscalConfigChecklist>>(
-      this.getApiUrl(scope, 'config-checklist'),
-    );
+    const url = this.getApiUrl(scope, 'config-checklist');
+    if (storeId === undefined || storeId === null) {
+      return this.http.get<ApiResponse<FiscalConfigChecklist>>(url);
+    }
+    return this.http.get<ApiResponse<FiscalConfigChecklist>>(url, {
+      params: new HttpParams().set('store_id', String(storeId)),
+    });
   }
 
   // -------------------------------------------------------------------------

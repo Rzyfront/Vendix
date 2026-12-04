@@ -10,6 +10,7 @@ import { OrgStorePlan, OrgStorePlanService } from '../shared/services/org-store-
 import { AccessGateService } from '../../../../core/services/access-gate.service';
 import { PlanPaywallService } from '../../../../core/services/plan-paywall.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
 import { ApiErrorService } from '../../../../core/services/api-error.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 
@@ -61,6 +62,7 @@ describe('OrgPayrollComponent — aviso de plan y alcance (F6)', () => {
         { provide: AccessGateService, useValue: { planSwitch: () => null } },
         { provide: PlanPaywallService, useValue: { goToPlans: () => undefined } },
         { provide: AuthFacade, useValue: { fiscalScope: () => fiscalScope } },
+        { provide: FiscalPendingService, useValue: { emissionPending: signal({}), ensureFresh: () => Promise.resolve() } },
         { provide: ApiErrorService, useValue: { humanize: (_e: unknown, m: string) => m } },
         {
           provide: CurrencyFormatService,

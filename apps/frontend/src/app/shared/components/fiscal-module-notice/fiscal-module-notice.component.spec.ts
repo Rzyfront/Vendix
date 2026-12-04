@@ -15,6 +15,8 @@ import {
 import { AccessGateService } from '../../../core/services/access-gate.service';
 import { PlanPaywallService } from '../../../core/services/plan-paywall.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { FiscalPendingService } from '../../../core/services/fiscal-pending.service';
+import type { EmissionPending } from '../../../core/models/fiscal-pending.model';
 import type { FiscalArea, FiscalStatusBlock } from '../../../core/models/fiscal-status.model';
 
 /** Session stub shared by both describes (owner, permissions, fiscal status). */
@@ -23,6 +25,11 @@ const session = {
   permissions: signal<string[]>([]),
   status: signal<FiscalStatusBlock | null>(null),
   active: signal<FiscalArea[]>([]),
+};
+/** Pending items stub (F5-R16): the single source the setup band reads. */
+const pendingStub = {
+  emissionPending: signal<EmissionPending>({}),
+  ensureFresh: jasmine.createSpy('ensureFresh').and.resolveTo(),
 };
 const authStub = {
   isOwner: () => session.owner(),
@@ -67,15 +74,19 @@ describe('FiscalModuleNoticeComponent (S4 kind plan)', () => {
       ],
     });
     const fixture = TestBed.createComponent(FiscalModuleNoticeComponent);
-    fixture.componentRef.setInput('kind', 'plan');
-    for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
+    fixture.componentRef.setInput('kind', inputs['kind'] ?? 'plan');
+    for (const [key, value] of Object.entries(inputs)) {
+      if (key !== 'kind') fixture.componentRef.setInput(key, value);
+    }
     fixture.detectChanges();
     return fixture;
   }
 
   const text = (fixture: { nativeElement: HTMLElement }) => fixture.nativeElement.textContent ?? '';
 
-  beforeEach(() => switches.set({}));
+  beforeEach(() => {
+    switches.set({});
+  });
 
   it('interruptor false: pinta el título literal de Rafael y el cuerpo exactos por familia', () => {
     const families: FiscalNoticeFamily[] = ['invoicing', 'support_document', 'payroll', 'auto_accounting', 'pos'];
@@ -194,6 +205,7 @@ describe('FiscalModuleNoticeComponent (kind setup)', () => {
         { provide: AccessGateService, useValue: { planSwitch: () => false } },
         { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
         { provide: AuthFacade, useValue: authStub },
+        { provide: FiscalPendingService, useValue: pendingStub },
       ],
     });
     const fixture = TestBed.createComponent(FiscalModuleNoticeComponent);
@@ -212,6 +224,8 @@ describe('FiscalModuleNoticeComponent (kind setup)', () => {
     session.permissions.set([]);
     session.status.set(statusWith({}));
     session.active.set([]);
+    pendingStub.emissionPending.set({});
+    pendingStub.ensureFresh.calls.reset();
   });
 
   it('área sin activar: título, cuerpo y «Empezar configuración asistida» al asistente', () => {
@@ -230,7 +244,9 @@ describe('FiscalModuleNoticeComponent (kind setup)', () => {
       );
       const link = host.querySelector('[data-testid="fiscal-setup-band-start"]') as HTMLAnchorElement;
       expect(link.textContent).withContext(area).toContain('Empezar configuración asistida');
-      expect(link.getAttribute('href')).withContext(area).toBe('/admin/fiscal/wizard');
+      // F5-R15: the wizard opens on the module's area (taxes hang from accounting).
+      const wizardArea = area === 'taxes' ? 'accounting' : area;
+      expect(link.getAttribute('href')).withContext(area).toBe(`/admin/fiscal/wizard?area=${wizardArea}`);
       // Never dismissible, never a modal (R8 · DT-66).
       expect(host.querySelectorAll('button').length).withContext(area).toBe(0);
       expect(host.querySelector('app-modal')).withContext(area).toBeNull();
@@ -305,5 +321,123 @@ describe('FiscalModuleNoticeComponent (kind setup)', () => {
     const host = render('invoicing');
     expect(host.querySelector('[data-testid="fiscal-module-notice"]')).toBeNull();
     expect(host.textContent).not.toContain('Ver planes y mejorar');
+  });
+});
+
+/** F5-R15, F5-R16 · DT-66: active area with pending items, same single band. */
+describe('FiscalModuleNoticeComponent (kind setup, F5 pendientes)', () => {
+  let navigate: jasmine.Spy;
+
+  function render(inputs: Record<string, unknown>) {
+    navigate = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
+    TestBed.configureTestingModule({
+      imports: [FiscalModuleNoticeComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: AccessGateService, useValue: { planSwitch: () => null } },
+        { provide: PlanPaywallService, useValue: { goToPlans: () => undefined } },
+        { provide: Router, useValue: { navigateByUrl: navigate } },
+        { provide: AuthFacade, useValue: authStub },
+        { provide: FiscalPendingService, useValue: pendingStub },
+      ],
+    });
+    const fixture = TestBed.createComponent(FiscalModuleNoticeComponent);
+    fixture.componentRef.setInput('kind', 'setup');
+    for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  const pending = (label: string, family: 'invoicing' | 'accounting' = 'invoicing') => ({
+    key: label,
+    label,
+    family,
+    blocks_emission: true,
+    action_route: '/admin/invoicing/activation',
+  });
+  const bands = (host: HTMLElement) =>
+    host.querySelectorAll('[data-testid="fiscal-setup-band"], [data-testid="fiscal-setup-notice"]').length;
+
+  beforeEach(() => {
+    TestBed.resetTestingModule();
+    session.owner.set(true);
+    session.permissions.set([]);
+    session.status.set(statusWith({}));
+    session.active.set([]);
+    pendingStub.emissionPending.set({});
+    pendingStub.ensureFresh.calls.reset();
+  });
+
+  it('área sin activar: no pide pendientes y muestra solo la banda de F4', () => {
+    pendingStub.emissionPending.set({ invoicing: [pending('Certificado digital')] });
+    const host = render({ area: 'invoicing' });
+    expect(pendingStub.ensureFresh).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="fiscal-setup-band"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="fiscal-setup-notice"]')).toBeNull();
+    expect(bands(host)).toBe(1);
+  });
+
+  it('área activa con pendientes: «Así no va a funcionar la emisión» + «Falta: {primero}, y N más.»', () => {
+    session.status.set(statusWith({ invoicing: 'ACTIVE' }));
+    pendingStub.emissionPending.set({
+      invoicing: [pending('Certificado digital'), pending('Software ID'), pending('Resolución de facturación')],
+    });
+    const host = render({ area: 'invoicing' });
+    expect(host.textContent).toContain('Así no va a funcionar la emisión');
+    expect(host.querySelector('[data-testid="fiscal-setup-summary"]')!.textContent).toContain(
+      'Falta: Certificado digital, y 2 más.',
+    );
+    expect(host.querySelector('app-alert-banner')!.getAttribute('icon')).toBe('list-checks');
+    expect(bands(host)).toBe(1);
+    expect(pendingStub.ensureFresh).toHaveBeenCalledWith('store', null);
+    (host.querySelector('[data-testid="fiscal-setup-see-missing"]') as HTMLButtonElement).click();
+    expect(navigate).toHaveBeenCalledWith('/admin/fiscal');
+  });
+
+  it('organización: pide el checklist de la organización con el establecimiento elegido', () => {
+    session.status.set(statusWith({ payroll: 'ACTIVE' }));
+    render({ area: 'payroll', scope: 'organization', storeId: 7 });
+    expect(pendingStub.ensureFresh).toHaveBeenCalledWith('organization', 7);
+  });
+
+  it('un solo pendiente: «Falta: {label}.» sin «, y N más.»', () => {
+    session.status.set(statusWith({ accounting: 'ACTIVE' }));
+    pendingStub.emissionPending.set({ accounting: [pending('Plan de cuentas', 'accounting')] });
+    const summary = render({ area: 'accounting' }).querySelector('[data-testid="fiscal-setup-summary"]')!
+      .textContent!;
+    expect(summary).toContain('Falta: Plan de cuentas.');
+    expect(summary).not.toContain('más');
+  });
+
+  it('área activa sin pendientes: no pinta nada', () => {
+    session.status.set(statusWith({ invoicing: 'ACTIVE' }));
+    const host = render({ area: 'invoicing' });
+    expect(bands(host)).toBe(0);
+    expect((host.textContent ?? '').trim()).toBe('');
+  });
+
+  it('cada módulo solo mira los pendientes de su familia', () => {
+    session.status.set(statusWith({ payroll: 'ACTIVE' }));
+    pendingStub.emissionPending.set({ invoicing: [pending('Certificado digital')] });
+    expect(bands(render({ area: 'payroll' }))).toBe(0);
+  });
+
+  it('Operación fiscal mira todas las familias y se activa con cualquier área activa', () => {
+    session.active.set(['accounting']);
+    pendingStub.emissionPending.set({ invoicing: [pending('Certificado digital')] });
+    const host = render({ area: 'fiscal' });
+    expect(host.textContent).toContain('Falta: Certificado digital.');
+    expect(host.textContent).not.toContain('Tu configuración fiscal está pendiente');
+  });
+
+  it('nunca ofrece ocultar la banda: sin «Ahora no», sin «X», sin ventana emergente', () => {
+    session.status.set(statusWith({ invoicing: 'ACTIVE' }));
+    pendingStub.emissionPending.set({ invoicing: [pending('Certificado digital')] });
+    const host = render({ area: 'invoicing' });
+    expect(host.textContent).not.toContain('Ahora no');
+    expect(host.querySelector('app-modal')).toBeNull();
+    expect(host.querySelector('[aria-label*="errar"], [aria-label*="cultar"]')).toBeNull();
+    // Only one button: «Ver qué falta».
+    expect(host.querySelectorAll('button').length).toBe(1);
   });
 });

@@ -7,6 +7,8 @@ import type { DianConfig } from '../../interfaces/invoice.interface';
 import type { ActivationSnapshot } from './activation-wizard.model';
 import {
   activationOverallState,
+  activationStepPending,
+  isStepPending,
   canEnterStep,
   hasValidCertificate,
   isStepCompleted,
@@ -143,15 +145,62 @@ describe('activation-step.util', () => {
     expect(isStepCompleted('promote', s, NOW)).toBeTrue();
   });
 
-  it('canEnterStep no permite saltar hacia adelante', () => {
+  it('F5-R14: canEnterStep deja entrar a cualquier paso, también hacia adelante', () => {
     const s = snap(); // paso actual: testing
-    expect(canEnterStep('company', s, NOW)).toBeTrue();
-    expect(canEnterStep('certificate', s, NOW)).toBeTrue();
-    expect(canEnterStep('testing', s, NOW)).toBeTrue();
-    expect(canEnterStep('production_ranges', s, NOW)).toBeFalse();
-    expect(canEnterStep('promote', s, NOW)).toBeFalse();
+    for (const step of ['company', 'software', 'certificate', 'testing', 'production_ranges', 'promote'] as const) {
+      expect(canEnterStep(step, s, NOW)).withContext(step).toBeTrue();
+    }
+    // El progreso sigue derivado: lo anterior a «testing» está hecho, lo demás no.
     expect(isStepCompleted('certificate', s, NOW)).toBeTrue();
     expect(isStepCompleted('testing', s, NOW)).toBeFalse();
+  });
+
+  describe('F5-R14: pasos «Con pendientes»', () => {
+    const UUID = '0b3e1b6a-8c1d-4f6e-9a3b-2f6f4c1d7e90';
+
+    it('Software ID que no es UUID y PIN vacío son pendientes visibles', () => {
+      const c = config({ software_id: 'sw-1', software_pin_encrypted: '', test_set_id: UUID });
+      const pending = activationStepPending('software', snap({ config: c }), NOW);
+      expect(pending).toContain('Software ID: no tiene formato válido');
+      expect(pending).toContain('Falta el PIN');
+      expect(isStepPending('software', snap({ config: c }), NOW)).toBeTrue();
+    });
+
+    it('software completo y con formato válido: sin pendientes', () => {
+      const c = config({ software_id: UUID, software_pin_encrypted: '****', test_set_id: UUID });
+      expect(activationStepPending('software', snap({ config: c }), NOW)).toEqual([]);
+    });
+
+    it('sin configuración: falta Software ID, PIN y Test Set ID', () => {
+      expect(activationStepPending('software', snap({ config: null }), NOW)).toEqual([
+        'Falta el Software ID',
+        'Falta el PIN',
+        'Falta el Test Set ID',
+      ]);
+    });
+
+    it('certificado ausente o vencido y set sin aprobar son pendientes de su paso', () => {
+      const none = config({ certificate_s3_key: null, certificate_present: false });
+      expect(activationStepPending('certificate', snap({ config: none }), NOW)).toEqual([
+        'Falta el certificado digital',
+      ]);
+      const expired = config({ certificate_expiry: '2026-05-01T00:00:00Z' });
+      expect(activationStepPending('certificate', snap({ config: expired }), NOW)).toEqual([
+        'El certificado digital está vencido',
+      ]);
+      expect(isStepPending('testing', snap(), NOW)).toBeTrue();
+      expect(isStepPending('promote', snap(), NOW)).toBeTrue();
+    });
+
+    it('con todo en producción ningún paso queda pendiente', () => {
+      const done = snap({
+        config: config({ software_id: UUID, test_set_id: UUID }),
+        axis: axis({ environment: 'production', enablement_status: 'enabled', resolutions: [resolution()] }),
+      });
+      for (const step of ['company', 'software', 'certificate', 'testing', 'production_ranges', 'promote'] as const) {
+        expect(isStepPending(step, done, NOW)).withContext(step).toBeFalse();
+      }
+    });
   });
 
   it('selectSalesInvoiceAxis elige el eje invoicing', () => {

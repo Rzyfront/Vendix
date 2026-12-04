@@ -89,7 +89,8 @@ export interface ModuleFiscalNotice {
             [includesDianEvents]="family === 'invoicing'"
           />
         }
-        <app-fiscal-module-notice kind="setup" [area]="notice.area" />
+        <!-- F5-R15: the same band shows what is still pending once active. -->
+        <app-fiscal-module-notice kind="setup" [area]="notice.area" scope="store" />
       }
 
       <div class="module-shell__body">

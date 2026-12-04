@@ -132,6 +132,18 @@ import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.co
               <span>{{ currentDescription() }}</span>
             </div>
 
+            @if (stepWarnings().length) {
+              <!-- F5-R12: aviso, no bloqueo. El paso se guarda y se avanza igual. -->
+              <app-alert-banner
+                variant="warning"
+                icon="alert-triangle"
+                class="wizard-banner"
+                data-testid="fiscal-wizard-step-warnings"
+              >
+                {{ warningsText() }}
+              </app-alert-banner>
+            }
+
             @switch (service.currentStep()) {
               @case ('area_selection') {
                 <app-fiscal-area-selection-step #step />
@@ -192,11 +204,7 @@ import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.co
                   class="primary-btn"
                   type="button"
                   (click)="finish()"
-                  [disabled]="
-                    !step()?.valid() ||
-                    service.submitting() ||
-                    step()?.submitting()
-                  "
+                  [disabled]="actionDisabled()"
                 >
                   Finalizar activación
                 </button>
@@ -205,11 +213,7 @@ import { FiscalValidationStepComponent } from './steps/fiscal-validation-step.co
                   class="primary-btn"
                   type="button"
                   (click)="onNext()"
-                  [disabled]="
-                    !step()?.valid() ||
-                    service.submitting() ||
-                    step()?.submitting()
-                  "
+                  [disabled]="actionDisabled()"
                 >
                   Continuar
                 </button>
@@ -513,14 +517,44 @@ export class FiscalActivationWizardComponent implements OnInit {
    */
   readonly wizardSteps = computed<StepsLineItem[]>(() => {
     const realSatisfied = this.service.realSatisfiedDataSteps();
-    return this.service.stepSequence().map((step) => {
+    const completedByUser = new Set(this.service.completedSteps());
+    const warnings = this.service.stepWarnings();
+    const cursor = this.service.currentStepIndex();
+    return this.service.stepSequence().map((step, index) => {
       const item: StepsLineItem = { label: this.stepLabels[step] };
       if (this.service.isDataStep(step)) {
         item.completed = realSatisfied.has(step);
+        // F5-R12: «Con pendientes», nunca «Hecho»: guardado con avisos, o
+        // saltado sin datos reales detrás.
+        const savedWithWarnings = (warnings[step]?.length ?? 0) > 0;
+        const skipped =
+          index < cursor && !item.completed && !completedByUser.has(step);
+        if (savedWithWarnings || skipped) {
+          item.completed = false;
+          item.pending = true;
+        }
       }
       return item;
     });
   });
+
+  /** F5-R12: avisos del paso visible (los publica el propio paso). */
+  readonly stepWarnings = computed<string[]>(() => this.step()?.warnings?.() ?? []);
+
+  readonly warningsText = computed(
+    () => `Así no va a funcionar la emisión: ${this.stepWarnings().join(', ')}`,
+  );
+
+  /**
+   * F5-R12: «Continuar» y «Finalizar» solo se deshabilitan mientras guarda; la
+   * única otra excepción es no haber elegido ninguna área (A1).
+   */
+  readonly actionDisabled = computed(
+    () =>
+      this.service.selectedAreas().length === 0 ||
+      this.service.submitting() ||
+      !!this.step()?.submitting(),
+  );
 
   readonly currentTitle = computed(() => {
     const step = this.service.currentStep();
@@ -552,7 +586,10 @@ export class FiscalActivationWizardComponent implements OnInit {
   );
 
   ngOnInit(): void {
-    const areasParam = this.route.snapshot.queryParamMap.get('areas');
+    // `?area=invoicing,accounting` (banda de configuración, F5-R15) o `?areas=`.
+    const areasParam =
+      this.route.snapshot.queryParamMap.get('area') ??
+      this.route.snapshot.queryParamMap.get('areas');
     const areas = (areasParam || '')
       .split(',')
       .filter((area): area is FiscalArea =>
@@ -593,9 +630,9 @@ export class FiscalActivationWizardComponent implements OnInit {
     this.service.restoreWizardFromCurrentStatus();
   }
 
+  /** F5-R12: el stepper deja saltar a cualquier paso de la secuencia. */
   canNavigateToStep(index: number): boolean {
-    const step = this.service.stepSequence()[index];
-    return index <= this.service.currentStepIndex() || this.isStepDone(step);
+    return index >= 0 && index < this.service.stepSequence().length;
   }
 
   isStepDone(step: FiscalWizardStepId): boolean {
@@ -644,8 +681,20 @@ export class FiscalActivationWizardComponent implements OnInit {
     const result = await stepHost.submit();
     // Steps that successfully persist via canonical endpoint return { ref };
     // they have already advanced via service.commitStep() (or startWizard for
-    // area_selection). On null we stay on the same step with inline error.
-    if (result === null) return;
+    // area_selection). On null we stay on the same step with inline error...
+    if (result !== null) return;
+    // ...unless the step simply could not save because its data is incomplete
+    // (no backend error): F5-R12 lets the user continue; the stepper then
+    // shows the step «Con pendientes».
+    if (
+      stepHost.stepId !== 'area_selection' &&
+      stepHost.stepId !== 'validation' &&
+      stepHost.stepId !== 'legal_data' &&
+      !stepHost.valid() &&
+      !this.service.error()
+    ) {
+      this.service.skipStep();
+    }
   }
 
   async finish(): Promise<void> {

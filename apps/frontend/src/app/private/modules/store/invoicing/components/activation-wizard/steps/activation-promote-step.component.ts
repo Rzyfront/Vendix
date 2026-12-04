@@ -29,7 +29,11 @@ import {
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
-import { isProductionActive, stepForReadinessCheck } from '../activation-step.util';
+import {
+  activationStepPending,
+  isProductionActive,
+  stepForReadinessCheck,
+} from '../activation-step.util';
 import { ACTIVATION_STEPS } from '../activation-wizard.model';
 import type { ActivationContext, ActivationStepId } from '../activation-wizard.model';
 
@@ -214,6 +218,31 @@ import type { ActivationContext, ActivationStepId } from '../activation-wizard.m
               }
             }
 
+            @if (showBlockers()) {
+              <!-- F5-R14: Producción exige todo listo, pero dice qué falta en vez
+                   de dejar un botón gris sin explicación. -->
+              <div
+                class="rounded-lg border border-border bg-surface px-3 py-2 text-xs"
+                data-testid="activation-promote-blockers"
+              >
+                <p class="font-semibold text-text-primary">Para pasar a producción falta:</p>
+                <ul class="mt-1 list-disc pl-5 text-text-secondary">
+                  @for (item of blockers(); track item.text) {
+                    <li>
+                      {{ item.text }}
+                      <button
+                        type="button"
+                        class="ml-1 font-medium text-primary underline"
+                        (click)="goToStep.emit(item.step)"
+                      >
+                        Ir al paso
+                      </button>
+                    </li>
+                  }
+                </ul>
+              </div>
+            }
+
             @if (promoteError()) {
               <p class="text-xs text-error" role="alert">{{ promoteError() }}</p>
             }
@@ -278,6 +307,24 @@ export class ActivationPromoteStepComponent {
       !this.loading() &&
       !this.promoting() &&
       this.summary()?.ready === true,
+  );
+
+  /** Pendientes de los pasos anteriores, derivados del estado real. */
+  readonly blockers = computed(() =>
+    ACTIVATION_STEPS.filter((step) => step.id !== 'promote').flatMap((step) =>
+      activationStepPending(step.id, this.context()).map((text) => ({ step: step.id, text })),
+    ),
+  );
+
+  /** Botón apagado y sin lista del checklist de producción: explica por qué. */
+  readonly showBlockers = computed(
+    () =>
+      !this.productionActive() &&
+      !this.context().readOnly &&
+      !this.loading() &&
+      !this.canPromote() &&
+      (this.summary()?.todo.length ?? 0) === 0 &&
+      this.blockers().length > 0,
   );
 
   readonly moduleActive = computed(() => {

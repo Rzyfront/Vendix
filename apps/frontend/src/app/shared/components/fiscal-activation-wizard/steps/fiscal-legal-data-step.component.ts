@@ -3,7 +3,6 @@ import {
   computed,
   DestroyRef,
   effect,
-  ElementRef,
   inject,
   signal,
   viewChild,
@@ -33,13 +32,33 @@ import {
   RutScannerScope,
 } from '../interfaces/rut-scan-result.interface';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
-import { focusFirstInvalid } from '../../../../core/utils/focus-first-invalid';
 import { FiscalOperationsService } from '../../../../private/modules/fiscal-operations/services/fiscal-operations.service';
 import {
   FiscalApiScope,
   FiscalResponsibilitiesCatalog,
   FiscalVatPeriodicity,
 } from '../../../../private/modules/fiscal-operations/interfaces/fiscal-operations.interface';
+
+/** NIT con solo dígitos y los separadores habituales (puntos, guion, espacios). */
+const NIT_ALLOWED_CHARS = /^[0-9.\-\s]+$/;
+
+/**
+ * F5-R12 · Lo que no va a funcionar con estos datos legales. Son avisos: el
+ * paso se guarda y se avanza igual. Textos fijos de la spec.
+ */
+export function legalDataWarnings(
+  value: Partial<LegalDataValue> | null | undefined,
+): string[] {
+  if (!value) return [];
+  const warnings: string[] = [];
+  const nit = (value.nit ?? '').toString().trim();
+  if (!nit) warnings.push('Falta el NIT');
+  else if (!NIT_ALLOWED_CHARS.test(nit)) {
+    warnings.push('El NIT tiene caracteres no válidos');
+  }
+  if (!value.tax_regime) warnings.push('Falta el régimen tributario');
+  return warnings;
+}
 
 @Component({
   selector: 'app-fiscal-legal-data-step',
@@ -179,13 +198,18 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
   private readonly service = inject(FiscalActivationWizardService);
   private readonly fiscalOps = inject(FiscalOperationsService);
   private readonly http = inject(HttpClient);
-  private readonly host = inject(ElementRef<HTMLElement>);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly stepId: FiscalWizardStepId = 'legal_data';
   readonly valid = signal(false);
   readonly submitting = signal(false);
   readonly localError = signal<string | null>(null);
+  /** Último valor del formulario (base de los avisos de F5-R12). */
+  private readonly currentValue = signal<LegalDataValue | null>(null);
+  /** F5-R12: avisos en vivo; no bloquean guardar ni continuar. */
+  readonly warnings = computed(() =>
+    this.readOnlyForStore() ? [] : legalDataWarnings(this.currentValue()),
+  );
   readonly initial = signal<Partial<LegalDataValue> | null>(null);
 
   /**
@@ -414,6 +438,7 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
    * finalize()/deactivate() — see FiscalActivationWizardService.clearWizardDraft.
    */
   onValueChange(value: LegalDataValue): void {
+    this.currentValue.set(value);
     if (!this.hydrated || this.readOnlyForStore()) return;
     this.service.saveWizardDraft(value as unknown as Record<string, unknown>);
   }
@@ -489,12 +514,10 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
       return { ref };
     }
 
+    // F5-R12: datos incompletos o inválidos no frenan el paso: se guarda lo que
+    // haya y el aviso («Así no va a funcionar la emisión») queda arriba.
     const form = this.form();
     form.markAllTouched();
-    if (!this.valid()) {
-      focusFirstInvalid(this.host);
-      return null;
-    }
 
     this.submitting.set(true);
     this.localError.set(null);
@@ -511,6 +534,7 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
           ...this.service.storeContext(),
         }),
       );
+      this.service.setStepWarnings(this.stepId, legalDataWarnings(value));
       const ref = {
         scope: scope === 'organization' ? 'ORGANIZATION' : 'STORE',
         nit: value.nit,
