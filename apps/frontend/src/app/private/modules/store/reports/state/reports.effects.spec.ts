@@ -192,6 +192,17 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
     expect(data.fetchReportData).not.toHaveBeenCalled();
   });
 
+  it('FT2: un reporte con pantalla propia (libro auxiliar) no pide datos por el flujo genérico', () => {
+    expect(getReportById('subsidiary-ledger')?.ownScreen).toBeTrue();
+    state = { ...state, selectedReportId: 'subsidiary-ledger' }; store.setState({ reports: state });
+    const results: Action[] = [];
+    subscriptions.add(effects.loadReportData$.subscribe(a => results.push(a)));
+    send(ReportsActions.loadReportData());
+    expect(data.fetchReportData).not.toHaveBeenCalled();
+    // Suelta el «cargando» sin inventar filas.
+    expect(results).toEqual([ReportsActions.loadReportDataSuccess({ data: [], meta: {}, isSummary: false })]);
+  });
+
   it('releases pending work when effect subscriptions are disposed', () => {
     subscriptions.add(effects.loadReportData$.subscribe()); subscriptions.add(effects.exportReport$.subscribe());
     send(ReportsActions.loadReportData()); send(ReportsActions.exportReport());

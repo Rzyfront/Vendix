@@ -216,6 +216,8 @@ export const reportsRoutes: Routes = [
           { path: 'balance-sheet', loadComponent: () => import('./pages/accounting/balance-sheet-report/balance-sheet-report.component').then(c => c.BalanceSheetReportComponent) },
           { path: 'income-statement', loadComponent: () => import('./pages/accounting/income-statement-report/income-statement-report.component').then(c => c.IncomeStatementReportComponent) },
           { path: 'general-ledger', loadComponent: () => import('./pages/accounting/general-ledger-report/general-ledger-report.component').then(c => c.GeneralLedgerReportComponent) },
+          // FT2 · RT4.1: libro auxiliar por cuenta y por tercero (pantalla propia: pide cuenta o tercero).
+          { path: 'subsidiary-ledger', loadComponent: () => import('../accounting/components/reports/subsidiary-ledger/subsidiary-ledger.component').then(c => c.SubsidiaryLedgerComponent) },
         ],
       },
       {

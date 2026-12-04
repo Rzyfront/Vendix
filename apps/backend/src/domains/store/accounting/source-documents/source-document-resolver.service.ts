@@ -82,6 +82,9 @@ export interface DocumentScope {
   store_id: number | null;
 }
 
+/** Documentos que entran al filtro por número (RT2.1); un número exacto trae 1. */
+const DOCUMENT_NUMBER_MATCH_LIMIT = 20;
+
 export const WITHOUT_SOURCE_LABEL = 'Sin documento origen';
 export const UNAVAILABLE_LABEL = 'Documento no disponible';
 export const MANUAL_LABEL = 'Manual';
@@ -585,7 +588,14 @@ export class SourceDocumentResolverService {
     db: RawQueryClient,
     type: SourceDocumentType,
     scope: DocumentScope,
-    filters: { search?: string; date_from?: string; date_to?: string; limit?: number },
+    filters: {
+      search?: string;
+      date_from?: string;
+      date_to?: string;
+      limit?: number;
+      /** FT2 · RT2.1: buscar solo por número del documento. */
+      reference_only?: boolean;
+    },
   ): Promise<ResolvedDocument[]> {
     const conditions: Prisma.Sql[] = [Prisma.sql`d.organization_id = ${scope.organization_id}`];
     if (scope.store_id != null) {
@@ -599,7 +609,9 @@ export class SourceDocumentResolverService {
         ? Prisma.sql` OR (d.document_date >= ${day} AND d.document_date < ${new Date(day.getTime() + 86_400_000)})`
         : Prisma.empty;
       conditions.push(
-        Prisma.sql`(d.reference ILIKE ${like} OR d.third_party_name ILIKE ${like} OR d.third_party_tax_id ILIKE ${like}${by_date})`,
+        filters.reference_only
+          ? Prisma.sql`d.reference ILIKE ${like}`
+          : Prisma.sql`(d.reference ILIKE ${like} OR d.third_party_name ILIKE ${like} OR d.third_party_tax_id ILIKE ${like}${by_date})`,
       );
     }
     if (filters.date_from) {
@@ -712,6 +724,43 @@ export class SourceDocumentResolverService {
         if (ids.length > 0) {
           or.push({ source_document_type: null, source_type: { in: types }, source_id: { in: ids } });
         }
+      }
+    }
+    return { OR: or };
+  }
+
+  /**
+   * FT2 · RT2.1: asientos cuyo documento origen tiene ese número. Los nuevos
+   * lo guardan en `source_reference`; con el tipo elegido también se buscan
+   * los documentos de ese número dentro del alcance (tienda u organización) y
+   * sus asientos viejos, que resuelven el origen al leer.
+   */
+  async documentNumberWhere(
+    db: RawQueryClient,
+    scope: DocumentScope,
+    number: string,
+    type: SourceDocumentType | null,
+  ): Promise<Prisma.accounting_entriesWhereInput> {
+    const or: Prisma.accounting_entriesWhereInput[] = [
+      {
+        source_reference: { contains: number, mode: 'insensitive' },
+        ...(type && { source_document_type: type }),
+      },
+    ];
+    if (type && isSourceDocumentType(type)) {
+      const documents = await this.searchDocuments(db, type, scope, {
+        search: number,
+        limit: DOCUMENT_NUMBER_MATCH_LIMIT,
+        reference_only: true,
+      });
+      if (documents.length > 0) {
+        or.push(
+          await this.entriesWhereForDocuments(
+            db,
+            scope.organization_id,
+            documents.map((d) => ({ type, id: d.id })),
+          ),
+        );
       }
     }
     return { OR: or };

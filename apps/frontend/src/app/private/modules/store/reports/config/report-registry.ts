@@ -1456,7 +1456,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     exportEndpoint: 'store/analytics/customers/receivable/export',
   },
 
-  // ─── CONTABILIDAD (11) ────────────────────────────────────────────────────────
+  // ─── CONTABILIDAD (12) ────────────────────────────────────────────────────────
 
   {
     id: 'trial-balance',
@@ -1479,8 +1479,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     columns: [
       { key: 'account_code', header: 'Codigo', type: 'text' },
       { key: 'account_name', header: 'Cuenta', type: 'text' },
-      { key: 'total_debit', header: 'Debito', type: 'currency', footer: 'sum' },
-      { key: 'total_credit', header: 'Credito', type: 'currency', footer: 'sum' },
+      { key: 'total_debit', header: 'Débito', type: 'currency', footer: 'sum' },
+      { key: 'total_credit', header: 'Crédito', type: 'currency', footer: 'sum' },
       { key: 'balance', header: 'Saldo', type: 'currency', footer: 'sum' },
     ],
     exportFilename: 'trial_balance',
@@ -1568,9 +1568,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     columns: [
       { key: 'entry_date', header: 'Fecha', type: 'date' },
       { key: 'entry_number', header: 'No. Asiento', type: 'text' },
-      { key: 'entry_description', header: 'Descripcion', type: 'text' },
-      { key: 'debit_amount', header: 'Debito', type: 'currency', footer: 'sum' },
-      { key: 'credit_amount', header: 'Credito', type: 'currency', footer: 'sum' },
+      { key: 'entry_description', header: 'Descripción', type: 'text' },
+      { key: 'debit_amount', header: 'Débito', type: 'currency', footer: 'sum' },
+      { key: 'credit_amount', header: 'Crédito', type: 'currency', footer: 'sum' },
       { key: 'running_balance', header: 'Saldo', type: 'currency' },
     ],
     exportFilename: 'general_ledger',
@@ -1582,6 +1582,39 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/accounting/reports/general-ledger',
     fullViewRoute: '/admin/accounting/reports/general-ledger',
+  },
+
+  {
+    // FT2 · RT4.1: libro auxiliar por cuenta y por tercero (pantalla propia,
+    // pide cuenta o tercero antes de consultar).
+    id: 'subsidiary-ledger',
+    category: 'accounting',
+    title: 'Libro Auxiliar',
+    description: 'Movimientos por cuenta y por tercero con saldo inicial y final',
+    detailedDescription:
+      'Elige una cuenta (con sus subcuentas), un tercero por NIT o nombre, o los dos. Muestra el saldo inicial, cada movimiento con su documento origen y el saldo final según la naturaleza de la cuenta.',
+    icon: 'book-open',
+    route: '/admin/reports/accounting/subsidiary-ledger',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'entry_number',
+    columns: [
+      { key: 'entry_date', header: 'Fecha', type: 'date' },
+      { key: 'entry_number', header: 'No. Asiento', type: 'text' },
+      { key: 'source', header: 'Documento origen', type: 'text' },
+      { key: 'third_party_display', header: 'Tercero', type: 'text' },
+      { key: 'store_name', header: 'Tienda', type: 'text' },
+      { key: 'line_description', header: 'Descripción', type: 'text' },
+      { key: 'debit_amount', header: 'Débito', type: 'currency', footer: 'sum' },
+      { key: 'credit_amount', header: 'Crédito', type: 'currency', footer: 'sum' },
+      { key: 'running_balance', header: 'Saldo', type: 'currency' },
+    ],
+    exportFilename: 'subsidiary_ledger',
+    dataEndpoint: 'store/accounting/reports/auxiliary-ledger',
+    // Sin cuenta ni tercero el endpoint responde 400: solo lo consulta su pantalla.
+    ownScreen: true,
+    fullViewRoute: '/admin/accounting/reports/subsidiary-ledger',
   },
 
   // ─── FINANCIERO (5) ───────────────────────────────────────────────────────────

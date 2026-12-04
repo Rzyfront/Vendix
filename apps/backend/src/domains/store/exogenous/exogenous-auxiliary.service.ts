@@ -9,6 +9,7 @@ import {
   resolveStoreTimezone,
 } from '@common/utils/store-timezone.util';
 import { computeNitDv, onlyDigits } from '@common/utils/nit.util';
+import { groupLineBalances } from '../accounting/shared/line-balances.query';
 
 export interface AuxiliaryThirdPartyRow {
   account_id: number;
@@ -76,30 +77,13 @@ export class ExogenousAuxiliaryService {
     const db = this.prisma as any;
     const year_start = new Date(`${year}-01-01T00:00:00.000Z`);
     const next_year_start = new Date(`${year + 1}-01-01T00:00:00.000Z`);
-    const by = [
-      'account_id',
-      'third_party_type',
-      'third_party_tax_id',
-      'third_party_name',
-    ];
 
-    const [opening, movement] = await Promise.all([
-      db.accounting_entry_lines.groupBy({
-        by,
-        where: { entry: { status: 'posted', entry_date: { lt: year_start } } },
-        _sum: { debit_amount: true, credit_amount: true },
-      }),
-      db.accounting_entry_lines.groupBy({
-        by,
-        where: {
-          entry: {
-            status: 'posted',
-            entry_date: { gte: year_start, lt: next_year_start },
-          },
-        },
-        _sum: { debit_amount: true, credit_amount: true },
-      }),
-    ]);
+    // Same grouped query as the auxiliary ledger (FT2 · RT4.1): one source.
+    const { opening, movement } = await groupLineBalances(db, {
+      entry_where: { status: 'posted' },
+      from: year_start,
+      to: next_year_start,
+    });
 
     const account_ids = [
       ...new Set<number>(

@@ -10,9 +10,25 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { ReportQueryDto } from './dto/report-query.dto';
 import {
+  AuxiliaryLedgerQueryDto,
   SubsidiaryLedgerByAccountQueryDto,
   SubsidiaryLedgerByThirdPartyQueryDto,
 } from './dto/subsidiary-ledger-query.dto';
+import {
+  LineBalanceGroup,
+  groupAmounts,
+  groupLineBalances,
+} from '../shared/line-balances.query';
+import {
+  EntrySource,
+  RawQueryClient,
+  SourceDocumentResolverService,
+} from '../source-documents/source-document-resolver.service';
+import {
+  thirdPartyExactLineWhere,
+  thirdPartyKey,
+} from '../third-parties/third-party-search';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 import {
   UnpostedDocumentsService,
   UnpostedDocumentType,
@@ -118,8 +134,22 @@ export function signedBySection(
   );
 }
 
+/** FT2 · RT4.1: movimientos que pinta el auxiliar; los saldos siempre salen completos. */
+export const AUXILIARY_LEDGER_LINE_LIMIT = 10_000;
+
+const NATURE_LABELS: Record<string, string> = {
+  debit: 'Débito',
+  credit: 'Crédito',
+};
+
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+/** Día siguiente a una fecha `YYYY-MM-DD` (fin del rango, excluido). */
+function nextDay(date: string): Date {
+  const day = new Date(date);
+  return new Date(day.getTime() + 86_400_000);
 }
 
 function sum(values: number[]): number {
@@ -136,13 +166,13 @@ function isZero(value: number): boolean {
  * header. `null` = no line filter (fiscal_scope STORE or an organization
  * request), so those reports stay identical.
  */
-function lineStoreOf(ctx: StoreVisibilityContext): number | null {
+export function lineStoreOf(ctx: StoreVisibilityContext): number | null {
   return ctx.fiscal_scope === 'ORGANIZATION' && ctx.store_id != null
     ? ctx.store_id
     : null;
 }
 
-function storeLineWhere(
+export function storeLineWhere(
   store_id: number | null,
 ): Prisma.accounting_entry_linesWhereInput {
   if (store_id == null) return {};
@@ -170,6 +200,8 @@ function syntheticEquityLine(name: string, amount: number) {
 @Injectable()
 export class AccountingReportsService {
   private readonly logger = new Logger(AccountingReportsService.name);
+  /** FT1 · RT1.1: documento origen de los movimientos del auxiliar (sin dependencias). */
+  private readonly source_documents = new SourceDocumentResolverService();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -1100,5 +1132,216 @@ export class AccountingReportsService {
         final_balance: running_balance,
       },
     };
+  }
+
+  /**
+   * FT2 · RT4.1: libro auxiliar por cuenta (con subcuentas) y por tercero,
+   * combinables. Por cuenta: saldo inicial (antes de `date_from`), cada
+   * movimiento con su documento origen enlazado y su tercero, y saldo final
+   * = inicial + débitos − créditos según la naturaleza de la cuenta (en las
+   * crédito, inicial + créditos − débitos). Los saldos salen de la misma
+   * consulta agrupada del auxiliar por tercero de la exógena (TQ5.10).
+   */
+  async getAuxiliaryLedger(query: AuxiliaryLedgerQueryDto) {
+    const account_code = query.account_code?.trim() || null;
+    const third_party = query.third_party?.trim() || null;
+    if (!account_code && !third_party) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_VALIDATE_001,
+        'Elige una cuenta o un tercero para ver el libro auxiliar.',
+      );
+    }
+
+    let filter_account: { code: string; name: string } | null = null;
+    let account_ids: number[] | null = null;
+    if (account_code) {
+      const accounts = await this.prisma.chart_of_accounts.findMany({
+        where: { code: { startsWith: account_code } },
+        select: { id: true, code: true, name: true },
+        orderBy: { code: 'asc' },
+      });
+      if (accounts.length === 0) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_FIND_001,
+          `No existe la cuenta ${account_code} en el plan de cuentas.`,
+        );
+      }
+      const own = accounts.find((a) => a.code === account_code) ?? accounts[0];
+      filter_account = { code: own.code, name: own.name };
+      account_ids = accounts.map((a) => a.id);
+    }
+
+    const from = query.date_from ? new Date(query.date_from) : null;
+    const to = query.date_to ? nextDay(query.date_to) : null;
+
+    const entry_where = await this.visibleEntries({
+      status: { in: REPORT_ENTRY_STATUSES },
+    });
+    const line_conditions: Prisma.accounting_entry_linesWhereInput[] = [
+      await this.visibleLines(),
+    ];
+    if (account_ids) line_conditions.push({ account_id: { in: account_ids } });
+    if (third_party) line_conditions.push(thirdPartyExactLineWhere(third_party));
+    const line_where: Prisma.accounting_entry_linesWhereInput = { AND: line_conditions };
+
+    const [groups, movement_lines] = await Promise.all([
+      groupLineBalances(this.prisma as any, { entry_where, line_where, from, to }),
+      this.prisma.accounting_entry_lines.findMany({
+        where: {
+          AND: [
+            line_where,
+            {
+              entry: {
+                ...entry_where,
+                entry_date: { ...(from && { gte: from }), ...(to && { lt: to }) },
+              },
+            },
+          ],
+        },
+        include: {
+          account: { select: { id: true, code: true, name: true, nature: true } },
+          store: { select: { id: true, name: true } },
+          entry: {
+            select: {
+              id: true,
+              entry_number: true,
+              entry_date: true,
+              description: true,
+              entry_type: true,
+              status: true,
+              source_type: true,
+              source_id: true,
+              source_document_type: true,
+              source_document_id: true,
+              source_reference: true,
+              reversal_of_entry_id: true,
+              store: { select: { id: true, name: true } },
+            },
+          },
+        },
+        orderBy: [{ entry: { entry_date: 'asc' } }, { entry_id: 'asc' }, { id: 'asc' }],
+        take: AUXILIARY_LEDGER_LINE_LIMIT + 1,
+      }),
+    ]);
+
+    const lines_truncated = movement_lines.length > AUXILIARY_LEDGER_LINE_LIMIT;
+    const shown_lines = lines_truncated
+      ? movement_lines.slice(0, AUXILIARY_LEDGER_LINE_LIMIT)
+      : movement_lines;
+
+    // Accounts of the report: every account with an opening balance or movement.
+    const group_account_ids = [
+      ...new Set([...groups.opening, ...groups.movement].map((g) => g.account_id)),
+    ];
+    const accounts = group_account_ids.length
+      ? await this.prisma.chart_of_accounts.findMany({
+          where: { id: { in: group_account_ids } },
+          select: { id: true, code: true, name: true, nature: true },
+        })
+      : [];
+
+    const sumBy = (rows: LineBalanceGroup[]) => {
+      const totals = new Map<number, { debit: number; credit: number }>();
+      for (const row of rows) {
+        const amounts = groupAmounts(row);
+        const t = totals.get(row.account_id) ?? { debit: 0, credit: 0 };
+        t.debit += amounts.debit;
+        t.credit += amounts.credit;
+        totals.set(row.account_id, t);
+      }
+      return totals;
+    };
+    const opening_by_account = sumBy(groups.opening);
+    const movement_by_account = sumBy(groups.movement);
+
+    const sources = await this.entrySources(shown_lines.map((l: any) => l.entry));
+
+    let third_party_info: { name: string | null; tax_id: string | null; display: string | null } | null =
+      null;
+    if (third_party) {
+      const named = [...groups.movement, ...groups.opening].find(
+        (g) => g.third_party_name || g.third_party_tax_id,
+      );
+      const tax_id = thirdPartyKey(named?.third_party_tax_id, null) || null;
+      const name = named?.third_party_name ?? (tax_id ? null : third_party);
+      third_party_info = {
+        name,
+        tax_id,
+        display: [name, tax_id ? `NIT ${tax_id}` : null].filter(Boolean).join(' · ') || third_party,
+      };
+    }
+
+    const sections = accounts
+      .sort((a, b) => a.code.localeCompare(b.code))
+      .map((account) => {
+        const opening = opening_by_account.get(account.id) ?? { debit: 0, credit: 0 };
+        const movement = movement_by_account.get(account.id) ?? { debit: 0, credit: 0 };
+        const opening_balance = signedByNature(account.nature, opening.debit, opening.credit);
+        const closing_balance = round2(
+          opening_balance + signedByNature(account.nature, movement.debit, movement.credit),
+        );
+        let running = opening_balance;
+        const lines = shown_lines
+          .filter((line: any) => line.account_id === account.id)
+          .map((line: any) => {
+            const debit = Number(line.debit_amount);
+            const credit = Number(line.credit_amount);
+            running = round2(running + signedByNature(account.nature, debit, credit));
+            return {
+              entry_id: line.entry.id,
+              entry_number: line.entry.entry_number,
+              entry_date: line.entry.entry_date,
+              entry_description: line.entry.description,
+              line_description: line.description,
+              source: sources.get(line.entry.id) ?? null,
+              third_party_name: line.third_party_name,
+              third_party_tax_id: line.third_party_tax_id,
+              third_party_display: this.source_documents.thirdPartyDisplay(line),
+              store_name: line.store?.name ?? line.entry.store?.name ?? null,
+              debit_amount: debit,
+              credit_amount: credit,
+              running_balance: running,
+            };
+          });
+        return {
+          account_code: account.code,
+          account_name: account.name,
+          nature: account.nature,
+          nature_label: NATURE_LABELS[account.nature] ?? 'Débito',
+          opening_balance,
+          total_debit: round2(movement.debit),
+          total_credit: round2(movement.credit),
+          closing_balance,
+          lines,
+        };
+      });
+
+    return {
+      account: filter_account,
+      third_party: third_party_info,
+      date_from: query.date_from ?? null,
+      date_to: query.date_to ?? null,
+      accounts: sections,
+      totals: {
+        opening_balance: round2(sum(sections.map((s) => s.opening_balance))),
+        total_debit: round2(sum(sections.map((s) => s.total_debit))),
+        total_credit: round2(sum(sections.map((s) => s.total_credit))),
+        closing_balance: round2(sum(sections.map((s) => s.closing_balance))),
+      },
+      lines_truncated,
+      line_limit: AUXILIARY_LEDGER_LINE_LIMIT,
+    };
+  }
+
+  /** Documento origen de cada asiento (FT1), sin N+1: una consulta por tipo. */
+  private async entrySources(entries: any[]): Promise<Map<number, EntrySource>> {
+    const organization_id = RequestContextService.getContext()?.organization_id;
+    const unique = [...new Map(entries.map((e) => [e.id, e])).values()];
+    if (!organization_id || unique.length === 0) return new Map();
+    return this.source_documents.describeEntries(
+      this.prisma as unknown as RawQueryClient,
+      organization_id,
+      unique,
+    );
   }
 }

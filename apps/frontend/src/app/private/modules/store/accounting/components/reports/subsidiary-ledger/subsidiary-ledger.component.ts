@@ -1,7 +1,5 @@
-import { Component, inject, signal, computed } from '@angular/core';
+import { Component, TemplateRef, inject, signal, computed, viewChild } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { NgClass } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 
 import { environment } from '../../../../../../../../environments/environment';
@@ -9,69 +7,19 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
-  SelectorComponent,
+  InputComponent,
   ResponsiveDataViewComponent,
 } from '../../../../../../../shared/components/index';
-import type {
-  TableColumn,
-  ItemListCardConfig,
-} from '../../../../../../../shared/components/index';
-import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import type { ItemListCardConfig, TableColumn } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
-
-/**
- * Libro auxiliar (art. 48-55 C.Co): dos modos consumen el mismo endpoint
- * GET /store/accounting/reports/subsidiary-ledger — por rango de cuenta
- * (jerárquico padre+hijas) o por tercero (snapshot histórico third_party_*).
- * Ver AccountingReportsService.getSubsidiaryLedgerByAccountRange /
- * getSubsidiaryLedgerByThirdParty (C4, Ola 3).
- */
-interface SubsidiaryLedgerLine {
-  line_id: number;
-  entry_id: number;
-  entry_number: string;
-  entry_date: string;
-  entry_description: string | null;
-  line_description: string | null;
-  debit_amount: number;
-  credit_amount: number;
-  running_balance: number;
-  third_party_id?: number | null;
-  third_party_type?: string | null;
-  third_party_name?: string | null;
-  third_party_tax_id?: string | null;
-  account_code?: string;
-  account_name?: string;
-}
-
-interface SubsidiaryLedgerAccountGroup {
-  account_id: number;
-  account_code: string;
-  account_name: string;
-  nature: string;
-  is_parent: boolean;
-  lines: SubsidiaryLedgerLine[];
-  total_debit: number;
-  total_credit: number;
-  closing_balance: number;
-}
-
-interface SubsidiaryLedgerByAccountResponse {
-  parent_account: { id: number; code: string; name: string };
-  accounts: SubsidiaryLedgerAccountGroup[];
-  grand_total: { total_debit: number; total_credit: number; closing_balance: number };
-}
-
-interface SubsidiaryLedgerByThirdPartyResponse {
-  third_party: {
-    type: string;
-    id: number;
-    name: string | null;
-    tax_id: string | null;
-  };
-  lines: SubsidiaryLedgerLine[];
-  totals: { total_debit: number; total_credit: number; final_balance: number };
-}
+import { AuxiliaryLedgerLine, AuxiliaryLedgerReport } from '../../../interfaces/accounting.interface';
+import { EntrySourceLinkComponent } from '../../journal-entries/entry-source-link/entry-source-link.component';
+import { ThirdPartyPickerComponent } from '../../shared/third-party-picker/third-party-picker.component';
+import {
+  ACCOUNTING_FILTER_LABELS,
+  AUXILIARY_LEDGER_LABELS,
+} from '../../shared/accounting-filter.labels';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -79,134 +27,87 @@ interface ApiResponse<T> {
   message?: string;
 }
 
-type LedgerMode = 'account' | 'third_party';
-
+/**
+ * FT2 · RT4.1: libro auxiliar (art. 48-55 C.Co) por cuenta (con subcuentas) y
+ * por tercero (NIT o nombre, nunca id), combinables. Por cuenta muestra saldo
+ * inicial, cada movimiento con su documento origen enlazado y saldo final
+ * según su naturaleza. Lee GET /store/accounting/reports/auxiliary-ledger.
+ */
 @Component({
   selector: 'vendix-subsidiary-ledger',
   standalone: true,
   imports: [
-    CurrencyPipe,
-    NgClass,
-    FormsModule,
     ButtonComponent,
     CardComponent,
     IconComponent,
-    SelectorComponent,
+    InputComponent,
     ResponsiveDataViewComponent,
+    EntrySourceLinkComponent,
+    ThirdPartyPickerComponent,
   ],
   template: `
     <div class="w-full">
       <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[400px]">
-        <!-- Header -->
         <div
           class="sticky top-0 z-10 bg-background px-2 py-1.5 -mt-[5px]
-                    md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
+                 md:mt-0 md:static md:bg-transparent md:px-4 md:py-4 md:border-b md:border-border"
         >
           <div class="flex flex-col gap-3">
             <div class="flex items-center justify-between">
-              <h2
-                class="text-[13px] font-bold text-gray-600 tracking-wide
-                         md:text-lg md:font-semibold md:text-text-primary"
-              >
-                Libro Auxiliar
+              <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
+                {{ labels.title }}
               </h2>
-              <app-button variant="outline" size="sm" (clicked)="loadReport()">
+              <app-button variant="outline" size="sm" [disabled]="!canQuery()" (clicked)="loadReport()">
                 <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
               </app-button>
             </div>
+            <p class="text-xs text-text-secondary">{{ labels.hint }}</p>
 
-            <!-- Mode tabs -->
-            <div class="flex gap-2">
-              <button
-                type="button"
-                class="px-3 py-1.5 text-xs rounded-lg font-medium transition-colors"
-                [ngClass]="
-                  mode() === 'account'
-                    ? 'bg-primary text-[var(--color-text-on-primary)]'
-                    : 'bg-[var(--color-surface-secondary)] text-gray-600'
-                "
-                (click)="setMode('account')"
-              >
-                Por cuenta
-              </button>
-              <button
-                type="button"
-                class="px-3 py-1.5 text-xs rounded-lg font-medium transition-colors"
-                [ngClass]="
-                  mode() === 'third_party'
-                    ? 'bg-primary text-[var(--color-text-on-primary)]'
-                    : 'bg-[var(--color-surface-secondary)] text-gray-600'
-                "
-                (click)="setMode('third_party')"
-              >
-                Por tercero
-              </button>
+            <div class="grid grid-cols-1 gap-2 md:grid-cols-5 md:items-end">
+              <app-input
+                data-testid="ledger-account"
+                [label]="filterLabels.account"
+                [placeholder]="filterLabels.account_placeholder"
+                [maxlength]="20"
+                (inputChange)="accountCode.set($event)"
+              ></app-input>
+              <div class="md:col-span-2">
+                <vendix-third-party-picker
+                  scope="store"
+                  [value]="thirdParty()"
+                  (valueChange)="thirdParty.set($event)"
+                  (picked)="thirdPartyLabel.set($event?.display ?? null)"
+                ></vendix-third-party-picker>
+              </div>
+              <app-input
+                type="date"
+                [label]="filterLabels.date_from"
+                (inputChange)="dateFrom.set($event || null)"
+              ></app-input>
+              <app-input
+                type="date"
+                [label]="filterLabels.date_to"
+                (inputChange)="dateTo.set($event || null)"
+              ></app-input>
             </div>
-
-            <!-- Filters -->
-            <div class="flex flex-col md:flex-row gap-2 md:items-end">
-              @if (mode() === 'account') {
-                <div class="flex-1">
-                  <label class="text-xs text-text-secondary block mb-1">Código de cuenta (PUC)</label>
-                  <input
-                    type="text"
-                    class="w-full px-3 py-2 text-sm border border-border rounded-lg"
-                    placeholder="Ej. 1435"
-                    [value]="accountCode()"
-                    (input)="accountCode.set($any($event.target).value)"
-                  />
-                </div>
-              } @else {
-                <div class="flex-1">
-                  <label class="text-xs text-text-secondary block mb-1">Tipo de tercero</label>
-                  <app-selector
-                    [options]="thirdPartyTypeOptions"
-                    [ngModel]="thirdPartyType()"
-                    placeholder="Seleccionar..."
-                    (valueChange)="thirdPartyType.set($event ? String($event) : null)"
-                  ></app-selector>
-                </div>
-                <div class="flex-1">
-                  <label class="text-xs text-text-secondary block mb-1">ID del tercero</label>
-                  <input
-                    type="number"
-                    class="w-full px-3 py-2 text-sm border border-border rounded-lg"
-                    placeholder="Ej. 42"
-                    [value]="thirdPartyId() ?? ''"
-                    (input)="thirdPartyId.set($any($event.target).value ? Number($any($event.target).value) : null)"
-                  />
-                </div>
-              }
-              <div class="flex-1">
-                <label class="text-xs text-text-secondary block mb-1">Desde</label>
-                <input
-                  type="date"
-                  class="w-full px-3 py-2 text-sm border border-border rounded-lg"
-                  [value]="dateFrom() ?? ''"
-                  (input)="dateFrom.set($any($event.target).value || null)"
-                />
-              </div>
-              <div class="flex-1">
-                <label class="text-xs text-text-secondary block mb-1">Hasta</label>
-                <input
-                  type="date"
-                  class="w-full px-3 py-2 text-sm border border-border rounded-lg"
-                  [value]="dateTo() ?? ''"
-                  (input)="dateTo.set($any($event.target).value || null)"
-                />
-              </div>
-              <app-button variant="primary" size="sm" (clicked)="loadReport()" [disabled]="!canQuery()">
-                Consultar
+            <div class="flex justify-end">
+              <app-button
+                variant="primary"
+                size="sm"
+                data-testid="ledger-query"
+                [disabled]="!canQuery()"
+                (clicked)="loadReport()"
+              >
+                {{ labels.query }}
               </app-button>
             </div>
           </div>
         </div>
 
-        <!-- Content -->
         <div class="relative p-2 md:p-4">
           @if (loading()) {
-            <div class="absolute inset-0 bg-[color-mix(in_srgb,var(--color-surface)_50%,transparent)] z-10 flex items-center justify-center">
-              <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--color-primary)]"></div>
+            <div class="absolute inset-0 z-10 flex items-center justify-center bg-[color-mix(in_srgb,var(--color-surface)_50%,transparent)]">
+              <div class="h-8 w-8 animate-spin rounded-full border-b-2 border-[var(--color-primary)]"></div>
             </div>
           }
 
@@ -215,77 +116,90 @@ type LedgerMode = 'account' | 'third_party';
               <app-icon name="alert-triangle" [size]="32"></app-icon>
               <p class="mt-2 text-sm">{{ err }}</p>
             </div>
-          } @else if (mode() === 'account' && accountReport(); as report) {
-            <div class="mb-3 text-sm text-gray-600">
-              Cuenta padre: <span class="font-mono font-bold">{{ report.parent_account.code }}</span>
-              — {{ report.parent_account.name }}
+          } @else if (report(); as r) {
+            <div class="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600" data-testid="ledger-heading">
+              @if (r.account) {
+                <span>{{ labels.account_heading }}: <span class="font-mono font-bold">{{ r.account.code }}</span> — {{ r.account.name }}</span>
+              }
+              @if (r.third_party) {
+                <span>{{ filterLabels.third_party }}: <span class="font-bold">{{ thirdPartyLabel() ?? r.third_party.display }}</span></span>
+              }
             </div>
+
+            @if (r.lines_truncated) {
+              <div class="mb-3 rounded-lg border border-warning bg-warning-light px-3 py-2 text-xs" data-testid="ledger-truncated">
+                {{ truncatedMessage() }}
+              </div>
+            }
+
+            @if (r.accounts.length === 0) {
+              <div class="flex flex-col items-center justify-center py-16 text-text-secondary">
+                <app-icon name="book-open" [size]="48"></app-icon>
+                <p class="mt-4">{{ labels.empty }}</p>
+              </div>
+            }
+
             <div class="space-y-4">
-              @for (group of report.accounts; track group.account_id) {
-                <div class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] border border-border overflow-hidden">
-                  <div
-                    class="px-4 py-3 bg-[var(--color-surface-secondary)] border-b border-border cursor-pointer"
-                    (click)="toggleGroup(group.account_id)"
-                  >
-                    <div class="flex items-center justify-between">
-                      <div class="flex items-center gap-2">
-                        <app-icon
-                          [name]="isGroupExpanded(group.account_id) ? 'chevron-down' : 'chevron-right'"
-                          [size]="16"
-                        ></app-icon>
-                        <span class="text-sm font-mono text-text-secondary">{{ group.account_code }}</span>
-                        <span class="text-sm font-bold text-text-primary">{{ group.account_name }}</span>
-                        @if (group.is_parent) {
-                          <span class="text-[10px] uppercase tracking-wide text-[var(--color-primary)] bg-[var(--color-primary-light)] px-1.5 py-0.5 rounded">
-                            Padre
-                          </span>
-                        }
-                      </div>
-                      <span class="text-sm font-bold font-mono">
-                        {{ group.closing_balance | currency }}
+              @for (section of r.accounts; track section.account_code) {
+                <div
+                  class="overflow-hidden rounded-xl border border-border bg-[var(--color-surface)] shadow-[0_2px_8px_rgba(0,0,0,0.07)]"
+                  data-testid="ledger-account-section"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--color-surface-secondary)] px-4 py-3">
+                    <div class="flex items-center gap-2">
+                      <span class="font-mono text-sm text-text-secondary">{{ section.account_code }}</span>
+                      <span class="text-sm font-bold text-text-primary">{{ section.account_name }}</span>
+                      <span class="rounded bg-[var(--color-primary-light)] px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-[var(--color-primary)]">
+                        {{ labels.nature }}: {{ section.nature_label }}
                       </span>
                     </div>
+                    <span class="text-sm">
+                      {{ labels.opening_balance }}:
+                      <span class="font-mono font-bold" data-testid="ledger-opening">{{ money(section.opening_balance) }}</span>
+                    </span>
                   </div>
 
-                  @if (isGroupExpanded(group.account_id)) {
-                    <app-responsive-data-view
-                      [data]="group.lines"
-                      [columns]="lineColumns"
-                      [cardConfig]="lineCardConfig"
-                      [loading]="false"
-                      emptyMessage="Sin movimientos para esta cuenta"
-                    ></app-responsive-data-view>
-                  }
+                  <app-responsive-data-view
+                    [data]="section.lines"
+                    [columns]="lineColumns()"
+                    [cardConfig]="lineCardConfig"
+                    [loading]="false"
+                    [emptyMessage]="labels.empty"
+                    emptyIcon="book-open"
+                  ></app-responsive-data-view>
+
+                  <div class="flex flex-wrap justify-end gap-4 border-t border-border px-4 py-2 font-mono text-sm font-semibold">
+                    <span>{{ labels.total_debit }}: {{ money(section.total_debit) }}</span>
+                    <span>{{ labels.total_credit }}: {{ money(section.total_credit) }}</span>
+                    <span>
+                      {{ labels.closing_balance }}:
+                      <span data-testid="ledger-closing">{{ money(section.closing_balance) }}</span>
+                    </span>
+                  </div>
                 </div>
               }
             </div>
-          } @else if (mode() === 'third_party' && thirdPartyReport(); as report) {
-            <div class="mb-3 text-sm text-gray-600">
-              Tercero: <span class="font-bold">{{ report.third_party.name || '(sin nombre en snapshot)' }}</span>
-              @if (report.third_party.tax_id) {
-                <span class="font-mono text-text-secondary"> — {{ report.third_party.tax_id }}</span>
-              }
-            </div>
-            <app-responsive-data-view
-              [data]="report.lines"
-              [columns]="thirdPartyLineColumns"
-              [cardConfig]="lineCardConfig"
-              [loading]="false"
-              emptyMessage="Sin movimientos para este tercero"
-            ></app-responsive-data-view>
-            <div class="mt-3 flex justify-end gap-4 text-sm font-mono">
-              <span>Débito: {{ report.totals.total_debit | currency }}</span>
-              <span>Crédito: {{ report.totals.total_credit | currency }}</span>
-              <span class="font-bold">Saldo: {{ report.totals.final_balance | currency }}</span>
-            </div>
+
+            @if (r.accounts.length > 1) {
+              <div class="mt-3 flex flex-wrap justify-end gap-4 font-mono text-sm" data-testid="ledger-totals">
+                <span>{{ labels.opening_balance }}: {{ money(r.totals.opening_balance) }}</span>
+                <span>{{ labels.total_debit }}: {{ money(r.totals.total_debit) }}</span>
+                <span>{{ labels.total_credit }}: {{ money(r.totals.total_credit) }}</span>
+                <span class="font-bold">{{ labels.closing_balance }}: {{ money(r.totals.closing_balance) }}</span>
+              </div>
+            }
           } @else {
             <div class="flex flex-col items-center justify-center py-16 text-text-secondary">
               <app-icon name="book-open" [size]="48"></app-icon>
-              <p class="mt-4">Completa los filtros y presiona Consultar</p>
+              <p class="mt-4">{{ labels.start }}</p>
             </div>
           }
         </div>
       </app-card>
+
+      <ng-template #sourceCell let-row>
+        <vendix-entry-source-link [source]="row.source" />
+      </ng-template>
     </div>
   `,
 })
@@ -293,155 +207,101 @@ export class SubsidiaryLedgerComponent {
   private readonly http = inject(HttpClient);
   private readonly currencyFormat = inject(CurrencyFormatService);
 
-  protected readonly Number = Number;
-  protected readonly String = String;
+  protected readonly labels = AUXILIARY_LEDGER_LABELS;
+  protected readonly filterLabels = ACCOUNTING_FILTER_LABELS;
 
-  readonly mode = signal<LedgerMode>('account');
   readonly accountCode = signal('');
-  readonly thirdPartyType = signal<string | null>(null);
-  readonly thirdPartyId = signal<number | null>(null);
+  /** NIT (o nombre) del tercero elegido en el buscador; nunca un id. */
+  readonly thirdParty = signal<string | null>(null);
+  readonly thirdPartyLabel = signal<string | null>(null);
   readonly dateFrom = signal<string | null>(null);
   readonly dateTo = signal<string | null>(null);
 
   readonly loading = signal(false);
   readonly errorMessage = signal<string | null>(null);
-  readonly accountReport = signal<SubsidiaryLedgerByAccountResponse | null>(null);
-  readonly thirdPartyReport = signal<SubsidiaryLedgerByThirdPartyResponse | null>(null);
-  readonly expandedAccountIds = signal(new Set<number>());
+  readonly report = signal<AuxiliaryLedgerReport | null>(null);
 
-  readonly thirdPartyTypeOptions = [
-    { value: 'customer', label: 'Cliente' },
-    { value: 'supplier', label: 'Proveedor' },
-    { value: 'employee', label: 'Empleado' },
-  ];
+  private readonly sourceCell = viewChild<TemplateRef<unknown>>('sourceCell');
 
-  readonly canQuery = computed(() => {
-    if (this.mode() === 'account') {
-      return this.accountCode().trim().length > 0;
-    }
-    return !!this.thirdPartyType() && this.thirdPartyId() != null;
-  });
-
-  readonly lineColumns: TableColumn[] = [
-    { key: 'entry_date', label: 'Fecha', transform: (v) => (v ? formatDateOnlyUTC(v) : '-') },
-    { key: 'entry_number', label: 'Asiento #' },
-    { key: 'line_description', label: 'Descripción', defaultValue: '-' },
+  /** Columnas de los movimientos (tabla en escritorio, tarjetas en móvil). */
+  readonly lineColumns = computed<TableColumn[]>(() => [
+    { key: 'entry_date', label: this.labels.columns.date, transform: (v) => this.date(v) },
+    { key: 'entry_number', label: this.labels.columns.entry },
+    { key: 'source', label: this.labels.columns.source, template: this.sourceCell() },
+    { key: 'third_party_display', label: this.labels.columns.third_party, defaultValue: '—' },
+    { key: 'store_name', label: this.labels.columns.store, defaultValue: '—' },
     {
-      key: 'debit_amount',
-      label: 'Débito',
-      align: 'right',
-      transform: (v) => (Number(v) > 0 ? this.currencyFormat.format(Number(v)) : '-'),
+      key: 'line_description',
+      label: this.labels.columns.description,
+      transform: (_v, row?: AuxiliaryLedgerLine) => this.description(row),
     },
-    {
-      key: 'credit_amount',
-      label: 'Crédito',
-      align: 'right',
-      transform: (v) => (Number(v) > 0 ? this.currencyFormat.format(Number(v)) : '-'),
-    },
-    {
-      key: 'running_balance',
-      label: 'Saldo',
-      align: 'right',
-      transform: (v) => this.currencyFormat.format(Number(v)),
-    },
-  ];
-
-  readonly thirdPartyLineColumns: TableColumn[] = [
-    { key: 'entry_date', label: 'Fecha', transform: (v) => (v ? formatDateOnlyUTC(v) : '-') },
-    { key: 'account_code', label: 'Cuenta' },
-    { key: 'account_name', label: 'Nombre cuenta' },
-    { key: 'entry_number', label: 'Asiento #' },
-    {
-      key: 'debit_amount',
-      label: 'Débito',
-      align: 'right',
-      transform: (v) => (Number(v) > 0 ? this.currencyFormat.format(Number(v)) : '-'),
-    },
-    {
-      key: 'credit_amount',
-      label: 'Crédito',
-      align: 'right',
-      transform: (v) => (Number(v) > 0 ? this.currencyFormat.format(Number(v)) : '-'),
-    },
-    {
-      key: 'running_balance',
-      label: 'Saldo',
-      align: 'right',
-      transform: (v) => this.currencyFormat.format(Number(v)),
-    },
-  ];
+    { key: 'debit_amount', label: this.labels.columns.debit, align: 'right', transform: (v) => this.amount(v) },
+    { key: 'credit_amount', label: this.labels.columns.credit, align: 'right', transform: (v) => this.amount(v) },
+    { key: 'running_balance', label: this.labels.columns.balance, align: 'right', transform: (v) => this.money(v) },
+  ]);
 
   readonly lineCardConfig: ItemListCardConfig = {
     titleKey: 'entry_number',
-    subtitleKey: 'line_description',
+    subtitleTransform: (row: AuxiliaryLedgerLine) =>
+      [this.date(row.entry_date), row.source?.display].filter(Boolean).join(' · '),
+    noteTransform: (row: AuxiliaryLedgerLine) =>
+      [row.third_party_display, row.store_name, this.description(row)].filter((v) => v && v !== '—').join(' · '),
     detailKeys: [
-      { key: 'debit_amount', label: 'Débito', icon: 'arrow-down-circle' },
-      { key: 'credit_amount', label: 'Crédito', icon: 'arrow-up-circle' },
+      { key: 'debit_amount', label: this.labels.columns.debit, icon: 'arrow-down-circle', transform: (v) => this.amount(v) },
+      { key: 'credit_amount', label: this.labels.columns.credit, icon: 'arrow-up-circle', transform: (v) => this.amount(v) },
     ],
     footerKey: 'running_balance',
-    footerLabel: 'Saldo',
+    footerLabel: this.labels.columns.balance,
+    footerTransform: (v) => this.money(v),
   };
 
-  setMode(mode: LedgerMode): void {
-    this.mode.set(mode);
-    this.errorMessage.set(null);
-    this.accountReport.set(null);
-    this.thirdPartyReport.set(null);
+  readonly canQuery = computed(() => this.accountCode().trim().length > 0 || !!this.thirdParty());
+  readonly truncatedMessage = computed(() =>
+    this.labels.truncated(String(this.report()?.line_limit ?? '').replace(/\B(?=(\d{3})+(?!\d))/g, '.')),
+  );
+
+  money(value: number): string {
+    return this.currencyFormat.format(Number(value) || 0);
   }
 
-  toggleGroup(id: number): void {
-    const expanded = new Set(this.expandedAccountIds());
-    if (expanded.has(id)) {
-      expanded.delete(id);
-    } else {
-      expanded.add(id);
-    }
-    this.expandedAccountIds.set(expanded);
+  date(value: string | null): string {
+    return value ? formatDateOnlyUTC(value) : '—';
   }
 
-  isGroupExpanded(id: number): boolean {
-    return this.expandedAccountIds().has(id);
+  private amount(value: number): string {
+    return Number(value) > 0 ? this.money(value) : '—';
+  }
+
+  private description(row: AuxiliaryLedgerLine | undefined): string {
+    return row?.line_description || row?.entry_description || '—';
   }
 
   async loadReport(): Promise<void> {
     if (!this.canQuery()) return;
-
     this.loading.set(true);
     this.errorMessage.set(null);
 
     let params = new HttpParams();
+    const account = this.accountCode().trim();
+    if (account) params = params.set('account_code', account);
+    if (this.thirdParty()) params = params.set('third_party', this.thirdParty()!);
     if (this.dateFrom()) params = params.set('date_from', this.dateFrom()!);
     if (this.dateTo()) params = params.set('date_to', this.dateTo()!);
 
     try {
-      if (this.mode() === 'account') {
-        params = params.set('account_code', this.accountCode().trim());
-        const response = await firstValueFrom(
-          this.http.get<ApiResponse<SubsidiaryLedgerByAccountResponse>>(
-            `${environment.apiUrl}/store/accounting/reports/subsidiary-ledger`,
-            { params },
-          ),
-        );
-        this.accountReport.set(response.data);
-        this.expandedAccountIds.set(new Set([response.data.parent_account.id]));
-      } else {
-        params = params
-          .set('third_party_type', this.thirdPartyType()!)
-          .set('third_party_id', String(this.thirdPartyId()));
-        const response = await firstValueFrom(
-          this.http.get<ApiResponse<SubsidiaryLedgerByThirdPartyResponse>>(
-            `${environment.apiUrl}/store/accounting/reports/subsidiary-ledger`,
-            { params },
-          ),
-        );
-        this.thirdPartyReport.set(response.data);
-      }
-    } catch (err: any) {
-      this.errorMessage.set(
-        err?.error?.message || 'No se pudo cargar el libro auxiliar',
+      const response = await firstValueFrom(
+        this.http.get<ApiResponse<AuxiliaryLedgerReport>>(
+          `${environment.apiUrl}/store/accounting/reports/auxiliary-ledger`,
+          { params },
+        ),
       );
+      this.report.set(response.data);
+    } catch (err: any) {
+      this.report.set(null);
+      this.errorMessage.set(err?.error?.message || this.labels.error);
     } finally {
       this.loading.set(false);
     }
   }
 }
+

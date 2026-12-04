@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsDateString, IsNumber } from 'class-validator';
+import { IsString, IsOptional, IsDateString, IsNumber, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 
 /**
@@ -53,5 +53,31 @@ export interface SubsidiaryLedgerByThirdPartyQueryDto {
   third_party_type: string;
   third_party_id: number;
   date_from?: string;
+  date_to?: string;
+}
+
+/**
+ * FT2 · RT4.1: libro auxiliar combinable (`GET …/reports/auxiliary-ledger`).
+ * Cuenta (con subcuentas) y/o tercero por NIT o nombre (nunca id, DT-68);
+ * al menos uno de los dos.
+ */
+export class AuxiliaryLedgerQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  account_code?: string;
+
+  /** NIT (sin DV) o, si el tercero no tiene NIT, su nombre exacto. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  third_party?: string;
+
+  @IsOptional()
+  @IsDateString()
+  date_from?: string;
+
+  @IsOptional()
+  @IsDateString()
   date_to?: string;
 }

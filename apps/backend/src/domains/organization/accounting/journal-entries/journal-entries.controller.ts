@@ -80,6 +80,13 @@ export class OrgJournalEntriesController {
     return this.responseService.success(result);
   }
 
+  /** FT2 · RT2.1: tipos de documento origen para el filtro de la lista. */
+  @Get('source-document-types')
+  @Permissions('organization:accounting:journal_entries:read')
+  sourceDocumentTypes() {
+    return this.responseService.success(this.journalEntries.sourceDocumentTypes());
+  }
+
   /** FT1 · RT1.4: conteo de asientos «Sin documento origen». */
   @Get('source-summary')
   @Permissions('organization:accounting:journal_entries:read')

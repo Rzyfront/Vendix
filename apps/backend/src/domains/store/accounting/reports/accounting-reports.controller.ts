@@ -7,7 +7,10 @@ import { InventoryReconciliationService } from './inventory-reconciliation.servi
 import { ResponseService } from '../../../../common/responses/response.service';
 import { ReportQueryDto } from './dto/report-query.dto';
 import { UnpostedDocumentsQueryDto } from './dto/unposted-documents-query.dto';
-import { SubsidiaryLedgerQueryDto } from './dto/subsidiary-ledger-query.dto';
+import {
+  AuxiliaryLedgerQueryDto,
+  SubsidiaryLedgerQueryDto,
+} from './dto/subsidiary-ledger-query.dto';
 import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-query.dto';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
@@ -108,6 +111,19 @@ export class AccountingReportsController {
       ErrorCodes.ACC_VALIDATE_001,
       'Provide account_code OR both third_party_type and third_party_id',
     );
+  }
+
+  /**
+   * FT2 · RT4.1: libro auxiliar combinable por cuenta (con subcuentas) y por
+   * tercero (NIT o nombre), con saldo inicial, movimientos con su documento
+   * origen y saldo final. El endpoint `subsidiary-ledger` queda igual.
+   */
+  @Get('auxiliary-ledger')
+  @Permissions('store:accounting:reports:read')
+  async getAuxiliaryLedger(@Query() query_dto: AuxiliaryLedgerQueryDto) {
+    const result =
+      await this.accounting_reports_service.getAuxiliaryLedger(query_dto);
+    return this.response_service.success(result);
   }
 
   /**

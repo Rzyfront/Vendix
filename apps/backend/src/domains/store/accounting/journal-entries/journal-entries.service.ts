@@ -12,6 +12,7 @@ import {
   QueryEntriesBySourceDto,
   QueryJournalEntryDto,
   QuerySourceDocumentsDto,
+  QueryThirdPartiesDto,
 } from './dto/query-journal-entry.dto';
 import {
   DocumentRef,
@@ -25,6 +26,8 @@ import {
   getSourceTypeEntry,
 } from '../source-documents/source-document-registry';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import { searchThirdParties, thirdPartyExactLineWhere } from '../third-parties/third-party-search';
+import { lineStoreOf, storeLineWhere } from '../reports/accounting-reports.service';
 
 const ENTRY_INCLUDE = {
   accounting_entry_lines: {
@@ -81,6 +84,69 @@ export function sourceFilterConditions(
   return conditions;
 }
 
+/**
+ * FT2 · RT2.1: todos los filtros de la lista de asientos que comparten tienda y
+ * organización (origen, número de documento, cuenta con subcuentas, tercero,
+ * fechas y montos). Condiciones para combinar con AND.
+ *
+ * Cuenta, tercero y `line_scope` (la tienda de la línea, en organización) se
+ * cruzan en UNA misma línea del asiento, igual que el libro auxiliar.
+ */
+export async function entryFilterConditions(
+  resolver: SourceDocumentResolverService,
+  db: RawQueryClient,
+  scope: DocumentScope,
+  query: Omit<QueryJournalEntryDto, 'store_id'>,
+  line_scope?: Prisma.accounting_entry_linesWhereInput,
+): Promise<Prisma.accounting_entriesWhereInput[]> {
+  const conditions = sourceFilterConditions(resolver, query);
+  const number = query.source_document_number?.trim();
+  if (number) {
+    conditions.push(
+      await resolver.documentNumberWhere(
+        db,
+        scope,
+        number,
+        (query.source_document_type as SourceDocumentType | undefined) ?? null,
+      ),
+    );
+  }
+  const line_conditions: Prisma.accounting_entry_linesWhereInput[] = [];
+  const account_code = query.account_code?.trim();
+  if (account_code) {
+    line_conditions.push({ account: { code: { startsWith: account_code } } });
+  }
+  // El valor viene del buscador (NIT sin puntos ni DV, o el nombre exacto):
+  // se compara exacto, aceptando el NIT guardado con puntos o con DV.
+  const third_party = query.third_party?.trim();
+  if (third_party) line_conditions.push(thirdPartyExactLineWhere(third_party));
+  if (line_scope) line_conditions.push(line_scope);
+  if (line_conditions.length > 0) {
+    conditions.push({
+      accounting_entry_lines: {
+        some: line_conditions.length === 1 ? line_conditions[0] : { AND: line_conditions },
+      },
+    });
+  }
+  if (query.date_from || query.date_to) {
+    conditions.push({
+      entry_date: {
+        ...(query.date_from && { gte: new Date(query.date_from) }),
+        ...(query.date_to && { lte: new Date(query.date_to) }),
+      },
+    });
+  }
+  if (query.amount_min != null || query.amount_max != null) {
+    conditions.push({
+      total_debit: {
+        ...(query.amount_min != null && { gte: query.amount_min }),
+        ...(query.amount_max != null && { lte: query.amount_max }),
+      },
+    });
+  }
+  return conditions;
+}
+
 @Injectable()
 export class JournalEntriesService {
   /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
@@ -109,15 +175,19 @@ export class JournalEntriesService {
       fiscal_period_id,
       entry_type,
       status,
-      date_from,
-      date_to,
     } = query;
 
     const skip = (page - 1) * limit;
 
-    const source_conditions = sourceFilterConditions(this.source_documents, query);
+    const context = this.getContext();
+    const filter_conditions = await entryFilterConditions(
+      this.source_documents,
+      this.raw(),
+      this.documentScope(context),
+      query,
+    );
     const base_where: Prisma.accounting_entriesWhereInput = {
-      ...(source_conditions.length > 0 && { AND: source_conditions }),
+      ...(filter_conditions.length > 0 && { AND: filter_conditions }),
       ...(search && {
         OR: [
           { entry_number: { contains: search, mode: 'insensitive' as const } },
@@ -128,12 +198,7 @@ export class JournalEntriesService {
       ...(entry_type && { entry_type: entry_type as any }),
       ...(status && { status: status as any }),
       // store_id filter dropped (phase3-round2): StorePrismaService auto-scopes.
-      ...(date_from && {
-        entry_date: {
-          gte: new Date(date_from),
-          ...(date_to && { lte: new Date(date_to) }),
-        },
-      }),
+      // Fechas y demás filtros RT2.1 van en `filter_conditions`.
     };
 
     // F1 · T1.3 (R7): bajo fiscal_scope ORGANIZATION la tienda solo ve sus
@@ -290,6 +355,30 @@ export class JournalEntriesService {
       }),
     ]);
     return { total, without_source, manual };
+  }
+
+  /**
+   * FT2 · RT2.2: terceros por NIT o nombre (líneas, clientes, proveedores y
+   * empleados) de la organización y, desde la tienda, solo de la tienda.
+   */
+  async searchThirdParties(query: QueryThirdPartiesDto) {
+    const context = this.getContext();
+    const visibility = await resolveStoreVisibilityContext(this.fiscalScope);
+    const scope = this.documentScope(context);
+    const lines_where: Prisma.accounting_entry_linesWhereInput = {
+      AND: [
+        { entry: withStoreVisibility({}, 'accounting_entries', visibility) },
+        storeLineWhere(lineStoreOf(visibility)),
+      ],
+    };
+    return searchThirdParties(
+      this.raw(),
+      this.prisma,
+      lines_where,
+      scope,
+      query.search,
+      query.limit,
+    );
   }
 
   /** Tipos de documento que se pueden elegir como origen (RT1.5). */

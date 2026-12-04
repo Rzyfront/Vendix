@@ -1,4 +1,8 @@
 import {
+  EMPTY_ADVANCED_FILTERS,
+  JournalEntryAdvancedFilters,
+} from '../components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.model';
+import {
   ChartAccount,
   JournalEntry,
   FiscalPeriod,
@@ -56,6 +60,9 @@ export interface AccountingState {
   period_filter: number | null;
   date_from: string;
   date_to: string;
+  /** FT2 · RT2.1: tipo de asiento y filtros de texto, fechas y montos. */
+  entry_type_filter: string;
+  advanced_filters: JournalEntryAdvancedFilters;
 }
 
 export const initialAccountingState: AccountingState = {
@@ -93,4 +100,6 @@ export const initialAccountingState: AccountingState = {
   period_filter: null,
   date_from: '',
   date_to: '',
+  entry_type_filter: '',
+  advanced_filters: { ...EMPTY_ADVANCED_FILTERS },
 };

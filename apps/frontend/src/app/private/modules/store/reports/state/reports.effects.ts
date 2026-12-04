@@ -152,6 +152,11 @@ export class ReportsEffects {
           // dispatched selectReport. Silently skip, selectReportAndLoad$ will retry.
           return EMPTY;
         }
+        if (report.ownScreen) {
+          // FT2: su pantalla pide sus propios filtros; aquí solo se suelta el
+          // «cargando», sin pedir datos ni inventar filas.
+          return of(ReportsActions.loadReportDataSuccess({ data: [], meta: {}, isSummary: false }));
+        }
 
         const extraParams = reportExtraParams(dataFilters);
 

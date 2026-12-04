@@ -81,6 +81,7 @@ export class ReportsShellComponent {
     'balance-sheet': '/admin/accounting/reports/balance-sheet',
     'income-statement': '/admin/accounting/reports/income-statement',
     'general-ledger': '/admin/accounting/reports/general-ledger',
+    'subsidiary-ledger': '/admin/accounting/reports/subsidiary-ledger',
     'chart-of-accounts': '/admin/accounting/chart-of-accounts',
     'journal-entries': '/admin/accounting/journal-entries',
     'fixed-assets': '/admin/accounting/fixed-assets',

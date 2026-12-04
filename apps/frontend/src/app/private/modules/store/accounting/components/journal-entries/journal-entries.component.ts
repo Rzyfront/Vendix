@@ -11,7 +11,14 @@ import {
   selectEntriesLoading,
   selectEntriesMeta,
   selectPage,
+  selectAdvancedFilters,
 } from '../../state/selectors/accounting.selectors';
+import {
+  EMPTY_ADVANCED_FILTERS,
+  JournalEntryAdvancedFilters,
+  JournalEntryAdvancedFiltersComponent,
+} from './journal-entry-advanced-filters/journal-entry-advanced-filters.component';
+import { ACCOUNTING_FILTER_LABELS, ENTRY_TYPE_OPTIONS } from '../shared/accounting-filter.labels';
 import * as AccountingActions from '../../state/actions/accounting.actions';
 import { JournalEntryCreateComponent } from './journal-entry-create/journal-entry-create.component';
 import { JournalEntryDetailComponent } from './journal-entry-detail/journal-entry-detail.component';
@@ -52,6 +59,7 @@ interface EntryStats {
     JournalEntryCreateComponent,
     JournalEntryDetailComponent,
     EntrySourceLinkComponent,
+    JournalEntryAdvancedFiltersComponent,
   ],
   template: `
     <div class="w-full">
@@ -142,6 +150,14 @@ interface EntryStats {
               ></app-options-dropdown>
             </div>
           </div>
+          <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
+          <div class="mt-2">
+            <vendix-journal-entry-advanced-filters
+              scope="store"
+              [filters]="advanced_filters()"
+              (filtersChange)="onAdvancedFiltersChange($event)"
+            ></vendix-journal-entry-advanced-filters>
+          </div>
         </div>
 
         <!-- Data Content -->
@@ -211,6 +227,9 @@ export class JournalEntriesComponent {
     initialValue: null,
   });
   readonly page = toSignal(this.store.select(selectPage), { initialValue: 1 });
+  readonly advanced_filters = toSignal(this.store.select(selectAdvancedFilters), {
+    initialValue: { ...EMPTY_ADVANCED_FILTERS } as JournalEntryAdvancedFilters,
+  });
 
   // Stats computed from entries
   readonly stats = computed(() => {
@@ -247,6 +266,12 @@ export class JournalEntriesComponent {
       label: 'Tipo de documento',
       type: 'select',
       options: [{ value: '', label: 'Todos los documentos' }, ...this.source_document_type_options()],
+    },
+    {
+      key: 'entry_type',
+      label: ACCOUNTING_FILTER_LABELS.entry_type,
+      type: 'select',
+      options: [{ value: '', label: ACCOUNTING_FILTER_LABELS.entry_type_all }, ...ENTRY_TYPE_OPTIONS],
     },
     {
       key: 'status',
@@ -419,6 +444,13 @@ export class JournalEntriesComponent {
     this.store.dispatch(AccountingActions.setSourceStatusFilter({ source_status_filter }));
     const source_document_type_filter = (values['source_document_type'] as string) || '';
     this.store.dispatch(AccountingActions.setSourceDocumentTypeFilter({ source_document_type_filter }));
+    const entry_type_filter = (values['entry_type'] as string) || '';
+    this.store.dispatch(AccountingActions.setEntryTypeFilter({ entry_type_filter }));
+  }
+
+  /** FT2 · RT2.1: filtros del panel «Más filtros». */
+  onAdvancedFiltersChange(filters: JournalEntryAdvancedFilters): void {
+    this.store.dispatch(AccountingActions.setAdvancedFilters({ filters }));
   }
 
   onActionClick(action: string): void {

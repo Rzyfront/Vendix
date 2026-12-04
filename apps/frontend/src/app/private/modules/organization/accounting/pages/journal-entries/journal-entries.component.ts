@@ -30,6 +30,19 @@ import {
 } from '../../services/org-accounting.service';
 import { OrgJournalEntryCreateModalComponent } from './org-journal-entry-create-modal.component';
 import { OrgEstablishmentSelection } from '../../../shared/components/org-fiscal-scope-selector.component';
+import {
+  EMPTY_ADVANCED_FILTERS,
+  JournalEntryAdvancedFilters,
+  JournalEntryAdvancedFiltersComponent,
+  advancedFiltersToQuery,
+} from '../../../../store/accounting/components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.component';
+import {
+  ACCOUNTING_FILTER_LABELS,
+  ENTRY_TYPE_OPTIONS,
+} from '../../../../store/accounting/components/shared/accounting-filter.labels';
+
+/** FT2 · RT2.1: claves del panel «Más filtros» en la URL. */
+const ADVANCED_KEYS = Object.keys(EMPTY_ADVANCED_FILTERS) as Array<keyof JournalEntryAdvancedFilters>;
 
 /** F9-R13: the establishment of an entry, by name. */
 export const NO_ESTABLISHMENT_LABEL = 'Sin establecimiento (organización)';
@@ -56,6 +69,7 @@ interface PageMeta {
     EmptyStateComponent,
     OrgJournalEntryCreateModalComponent,
     InputsearchComponent,
+    JournalEntryAdvancedFiltersComponent,
     OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
@@ -127,7 +141,7 @@ interface PageMeta {
 
               <app-options-dropdown
                 class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs"
+                [filters]="filterConfigs()"
                 [filterValues]="filterValues()"
                 [isLoading]="loading()"
                 triggerLabel="Filtros"
@@ -147,6 +161,15 @@ interface PageMeta {
                 </app-button>
               }
             </div>
+          </div>
+          <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
+          <div class="mt-2">
+            <vendix-journal-entry-advanced-filters
+              scope="organization"
+              [storeId]="establishmentStoreId()"
+              [filters]="advancedFilters()"
+              (filtersChange)="onAdvancedFiltersChange($event)"
+            ></vendix-journal-entry-advanced-filters>
           </div>
         </div>
 
@@ -285,6 +308,10 @@ export class OrgJournalEntriesComponent {
   private readonly retry$ = new Subject<void>();
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
+  /** FT2 · RT2.1: filtros del panel «Más filtros», leídos de la URL. */
+  readonly advancedFilters = signal<JournalEntryAdvancedFilters>({ ...EMPTY_ADVANCED_FILTERS });
+  /** FT2 · RT2.1: tipos de documento origen (del backend, sin duplicar etiquetas). */
+  private readonly sourceDocumentTypeOptions = signal<Array<{ value: string; label: string }>>([]);
   readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 25, totalPages: 1 });
   readonly createOpen = signal(false);
   /** P3-4: «Nuevo asiento» only for who may create (the API answers 403). */
@@ -294,6 +321,11 @@ export class OrgJournalEntriesComponent {
   /** F9-R2: establishment of the panel selector, and its label from the API. */
   readonly establishment = signal<OrgEstablishmentSelection>(null);
   readonly scopeLabel = signal('Todos (consolidado)');
+  /** Tienda elegida en el selector (para acotar el buscador de terceros). */
+  readonly establishmentStoreId = computed(() => {
+    const value = this.establishment();
+    return typeof value === 'number' ? value : null;
+  });
 
   readonly totalDebit = computed(() =>
     this.rows().reduce((sum, row) => sum + this.asNumber(row.total_debit), 0),
@@ -302,7 +334,7 @@ export class OrgJournalEntriesComponent {
     this.rows().reduce((sum, row) => sum + this.asNumber(row.total_credit), 0),
   );
 
-  readonly filterConfigs: FilterConfig[] = [
+  readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'status',
       label: 'Estado',
@@ -325,18 +357,20 @@ export class OrgJournalEntriesComponent {
       ],
     },
     {
-      key: 'entry_type',
-      label: 'Tipo',
+      key: 'source_document_type',
+      label: 'Tipo de documento',
       type: 'select',
-      options: [
-        { value: '', label: 'Todos' },
-        { value: 'manual', label: 'Manual' },
-        { value: 'automatic', label: 'Automático' },
-        { value: 'adjustment', label: 'Ajuste' },
-        { value: 'closing', label: 'Cierre' },
-      ],
+      options: [{ value: '', label: 'Todos los documentos' }, ...this.sourceDocumentTypeOptions()],
     },
-  ];
+    {
+      // FT2 · RT2.1: los tipos reales del asiento (antes «Automático» y
+      // «Cierre», que el backend no tiene).
+      key: 'entry_type',
+      label: ACCOUNTING_FILTER_LABELS.entry_type,
+      type: 'select',
+      options: [{ value: '', label: ACCOUNTING_FILTER_LABELS.entry_type_all }, ...ENTRY_TYPE_OPTIONS],
+    },
+  ]);
 
   readonly tableActions: TableAction[] = [
     {
@@ -431,6 +465,13 @@ export class OrgJournalEntriesComponent {
 
   constructor() {
     this.currency.loadCurrency();
+    this.service
+      .getSourceDocumentTypes()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => this.sourceDocumentTypeOptions.set(response.data ?? []),
+        error: () => this.sourceDocumentTypeOptions.set([]),
+      });
     // Las recargas («Reintentar») releen los parámetros actuales de la ruta.
     merge(
       this.route.queryParamMap,
@@ -451,12 +492,17 @@ export class OrgJournalEntriesComponent {
           const status = params.get('status') || '';
           const entryType = params.get('entry_type') || '';
           const sourceStatus = params.get('source_status') || '';
+          const sourceDocumentType = params.get('source_document_type') || '';
+          const advanced = { ...EMPTY_ADVANCED_FILTERS };
+          for (const key of ADVANCED_KEYS) advanced[key] = params.get(key) || '';
+          this.advancedFilters.set(advanced);
 
           this.searchTerm.set(search);
           this.filterValues.set({
             ...(status ? { status } : {}),
             ...(entryType ? { entry_type: entryType } : {}),
             ...(sourceStatus ? { source_status: sourceStatus } : {}),
+            ...(sourceDocumentType ? { source_document_type: sourceDocumentType } : {}),
           });
 
           return this.service
@@ -468,6 +514,8 @@ export class OrgJournalEntriesComponent {
               ...(status ? { status } : {}),
               ...(entryType ? { entry_type: entryType } : {}),
               ...(sourceStatus ? { source_status: sourceStatus } : {}),
+              ...(sourceDocumentType ? { source_document_type: sourceDocumentType } : {}),
+              ...advancedFiltersToQuery(advanced),
             })
             .pipe(
               // El error se atiende aquí dentro para que la suscripción siga viva y
@@ -510,14 +558,33 @@ export class OrgJournalEntriesComponent {
       status: (values['status'] as string) || null,
       entry_type: (values['entry_type'] as string) || null,
       source_status: (values['source_status'] as string) || null,
+      source_document_type: (values['source_document_type'] as string) || null,
       page: 1,
     });
+  }
+
+  /** FT2 · RT2.1: filtros del panel «Más filtros» (a la URL). */
+  onAdvancedFiltersChange(filters: JournalEntryAdvancedFilters): void {
+    const query: Record<string, string | null> = {};
+    for (const key of ADVANCED_KEYS) query[key] = filters[key]?.trim() || null;
+    this.updateQuery({ ...query, page: 1 });
   }
 
   clearFilters(): void {
     this.searchTerm.set('');
     this.filterValues.set({});
-    this.updateQuery({ search: null, status: null, entry_type: null, source_status: null, page: 1 });
+    this.advancedFilters.set({ ...EMPTY_ADVANCED_FILTERS });
+    const advanced: Record<string, null> = {};
+    for (const key of ADVANCED_KEYS) advanced[key] = null;
+    this.updateQuery({
+      search: null,
+      status: null,
+      entry_type: null,
+      source_status: null,
+      source_document_type: null,
+      ...advanced,
+      page: 1,
+    });
   }
 
   changePage(page: number): void {
@@ -533,7 +600,9 @@ export class OrgJournalEntriesComponent {
       this.searchTerm() ||
       this.filterValues()['status'] ||
       this.filterValues()['entry_type'] ||
-      this.filterValues()['source_status']
+      this.filterValues()['source_status'] ||
+      this.filterValues()['source_document_type'] ||
+      ADVANCED_KEYS.some((key) => !!this.advancedFilters()[key])
     );
   }
 
