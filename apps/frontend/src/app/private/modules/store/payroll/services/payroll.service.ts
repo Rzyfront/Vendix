@@ -236,6 +236,13 @@ export class PayrollService {
     );
   }
 
+  /** FQ3 r2 · P2-2: «Revertir aprobación». */
+  revertPayrollRunApproval(id: number, reason?: string): Observable<ApiResponse<PayrollRun>> {
+    return this.http
+      .patch<ApiResponse<PayrollRun>>(this.getApiUrl(`runs/${id}/revert-approval`), reason ? { reason } : {})
+      .pipe(map((res) => ({ ...res, data: this.mapPayrollRun(res.data) })));
+  }
+
   getPayrollRunStats(): Observable<ApiResponse<PayrollStats>> {
     return this.http.get<ApiResponse<PayrollStats>>(this.getApiUrl('runs/stats'));
   }

@@ -19,6 +19,8 @@ import {
   enforceApproval,
   operationIsGoverned,
 } from '../../workflows/gates/approval-gate';
+import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
+import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
 
 type PayrollStatus =
   | 'draft'
@@ -43,6 +45,37 @@ const VALID_TRANSITIONS: Record<PayrollStatus, PayrollStatus[]> = {
 
 /** Marker in `payroll_runs.applied_rules`: labor withholdings already persisted. */
 const WITHHOLDINGS_BOOKED_KEY = 'withholdings_booked';
+/**
+ * FQ3 r2 · P2-2: ids of the `withholding_calculations` rows the run booked, so
+ * «Revertir aprobación» removes exactly those (the rows carry no run link).
+ */
+const WITHHOLDINGS_BOOKED_IDS_KEY = 'withholdings_booked_ids';
+
+/**
+ * FQ3 r2 · P2-5: advisory-lock key (with the accounting entity id) that
+ * serializes payroll approvals of one NIT, so two runs of the same period
+ * cannot both pass the period+employee check at the same time.
+ */
+const PAYROLL_APPROVAL_PERIOD_LOCK_KEY = 471208;
+
+/**
+ * Same advisory-lock key `AutoEntryService.postPayrollAccrual` takes per run
+ * (`PAYROLL_ACCRUAL_LOCK_KEY`). Not imported: that module is heavy. Reverting
+ * takes it so an accrual still being booked cannot interleave.
+ */
+const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
+
+/**
+ * Statuses of a run that already booked (or will book on DIAN acceptance)
+ * the expense and the withholding of its employees for its period.
+ */
+const PAYROLL_BOOKING_STATUSES: PayrollStatus[] = [
+  'approved',
+  'sent',
+  'accepted',
+  'rejected',
+  'paid',
+];
 
 /** Spanish status names used in user-facing error messages. */
 const STATUS_LABELS_ES: Record<string, string> = {
@@ -119,6 +152,9 @@ export class PayrollFlowService {
     // `SubscriptionsModule`; sin él no se consulta el plan.
     @Optional()
     private readonly plan_emission_gate?: PlanEmissionGateService,
+    // FQ3 r2 · P2-2: trail of «Revertir aprobación». Global module.
+    @Optional()
+    private readonly audit_service?: AuditService,
   ) {}
 
   /**
@@ -454,6 +490,7 @@ export class PayrollFlowService {
           },
         }));
 
+      const booked_ids: number[] = [];
       for (const item of items) {
         const retention = Number(item.deductions.retention);
         // Preferred source: the art. 383 ET detail persisted with the item
@@ -475,7 +512,7 @@ export class PayrollFlowService {
               : Number(concept.rate);
         }
 
-        await this.prisma.withholding_calculations.create({
+        const created = await this.prisma.withholding_calculations.create({
           data: {
             organization_id: run.organization_id,
             store_id: run.store_id ?? null,
@@ -494,6 +531,7 @@ export class PayrollFlowService {
             year,
           },
         });
+        if (created?.id) booked_ids.push(created.id);
       }
 
       await this.prisma.payroll_runs.update({
@@ -502,6 +540,7 @@ export class PayrollFlowService {
           applied_rules: {
             ...((run.applied_rules as Record<string, unknown>) ?? {}),
             [WITHHOLDINGS_BOOKED_KEY]: true,
+            [WITHHOLDINGS_BOOKED_IDS_KEY]: booked_ids,
           } as any,
         },
       });
@@ -607,6 +646,8 @@ export class PayrollFlowService {
       : ({ status: 'free' } as const);
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      // FQ3 r2 · P2-5: one expense and one withholding per period+employee.
+      await this.assertNoPeriodOverlap(tx, run);
       await consumeApproval(tx, gate);
       const approved = await tx.payroll_runs.update({
         where: { id },
@@ -846,6 +887,219 @@ export class PayrollFlowService {
     this.logger.log(`Payroll run #${id} cancelled`);
 
     return this.withTransmission(updated);
+  }
+
+  /**
+   * FQ3 r2 · P2-5 (L4: idempotency per period+employee+type). The expense and
+   * the withholding are booked per run; two runs of the same period with the
+   * same employee would book them twice. Approval is therefore refused while
+   * another live run of the same NIT, with an overlapping period, already
+   * holds one of this run's employees. Runs inside the caller's transaction,
+   * under a per-NIT advisory lock, so two concurrent approvals serialize.
+   */
+  private async assertNoPeriodOverlap(tx: any, run: any) {
+    const employee_ids = Array.from(
+      new Set<number>(
+        (run.payroll_items ?? []).map((item: any) => item.employee_id),
+      ),
+    );
+    if (employee_ids.length === 0) return;
+
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_APPROVAL_PERIOD_LOCK_KEY}::integer, ${run.accounting_entity_id}::integer)`;
+
+    const clashes: Array<{
+      employee_id: number;
+      employee?: { first_name: string; last_name: string } | null;
+      payroll_run?: { payroll_number: string } | null;
+    }> = await tx.payroll_items.findMany({
+      where: {
+        employee_id: { in: employee_ids },
+        payroll_run_id: { not: run.id },
+        payroll_run: {
+          organization_id: run.organization_id,
+          accounting_entity_id: run.accounting_entity_id,
+          status: { in: PAYROLL_BOOKING_STATUSES },
+          period_start: { lte: run.period_end },
+          period_end: { gte: run.period_start },
+        },
+      },
+      select: {
+        employee_id: true,
+        employee: { select: { first_name: true, last_name: true } },
+        payroll_run: { select: { payroll_number: true } },
+      },
+    });
+    if (clashes.length === 0) return;
+
+    const detail = clashes
+      .map((clash) => {
+        const name = clash.employee
+          ? `${clash.employee.first_name} ${clash.employee.last_name}`.trim()
+          : `#${clash.employee_id}`;
+        return `${name} (nómina ${clash.payroll_run?.payroll_number ?? '?'})`;
+      })
+      .join(', ');
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_PERIOD_DUP_001,
+      `No se puede aprobar: ${detail} ya ${clashes.length === 1 ? 'está' : 'están'} en otra nómina del mismo periodo (aprobada, enviada o pagada). ` +
+        'Su gasto y su retención se registrarían dos veces. Quita a esos empleados de esta nómina o, si la otra se aprobó por error y no se ha pagado, revierte su aprobación.',
+    );
+  }
+
+  /**
+   * FQ3 r2 · P2-2: «Revertir aprobación». Undoes an approval made by mistake
+   * while the run is still «Aprobada», unpaid and never transmitted to DIAN:
+   * voids the accrual entry with a reversal entry (shared journal-entry
+   * void), deletes the labor withholdings the approval booked, and returns
+   * the run to «Calculada». The reversal entry and an audit record are the
+   * trail. Transitions: approved -> calculated.
+   */
+  async revertApproval(id: number, reason?: string) {
+    const run = await this.getPayrollRun(id);
+    const context = this.getContext();
+
+    if (run.status !== 'approved') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_REVERT_001,
+        `Esta nómina está «${STATUS_LABELS_ES[run.status] ?? run.status}». Solo se revierte una nómina «Aprobada» que no se ha pagado ni transmitido a la DIAN.`,
+      );
+    }
+    if (run.cune || run.dian_status === 'accepted' || run.send_status === 'sent_ok') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_REVERT_001,
+        'Esta nómina ya se transmitió a la DIAN, por eso no se puede revertir. Corrígela con una nota de ajuste.',
+      );
+    }
+
+    const applied_rules = (run.applied_rules as Record<string, any>) ?? {};
+    const withholding_ids: number[] = Array.isArray(
+      applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY],
+    )
+      ? applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY]
+      : [];
+    if (applied_rules[WITHHOLDINGS_BOOKED_KEY] && withholding_ids.length === 0) {
+      const has_retention = (run.payroll_items ?? []).some(
+        (item: any) => Number(item?.deductions?.retention || 0) > 0,
+      );
+      if (has_retention) {
+        // Booked before this release: the rows cannot be told apart from
+        // other runs' rows, so they are not deleted blindly.
+        throw new VendixHttpException(
+          ErrorCodes.PAYROLL_REVERT_001,
+          'Las retenciones de esta nómina se registraron antes de que existiera la reversa y no se pueden identificar una por una. Pide a tu contador que la anule con un ajuste contable.',
+        );
+      }
+    }
+
+    const result = await this.prisma.$transaction(async (tx: any) => {
+      // Same lock the accrual takes per run: an accrual being booked right
+      // now finishes before the revert reads it (or sees the run reverted).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+
+      const current = await tx.payroll_runs.findFirst({
+        where: { id: run.id },
+        select: {
+          status: true,
+          accounting_entry_id: true,
+          cune: true,
+          payment_date: true,
+        },
+      });
+      if (!current || current.status !== 'approved' || current.cune) {
+        throw new VendixHttpException(
+          ErrorCodes.PAYROLL_REVERT_001,
+          'La nómina cambió de estado mientras la revertías (se pagó o se transmitió). Recarga la página.',
+        );
+      }
+
+      const entry = await tx.accounting_entries.findFirst({
+        where: current.accounting_entry_id
+          ? { id: current.accounting_entry_id }
+          : {
+              source_type: 'payroll.approved',
+              source_id: run.id,
+              status: { not: 'voided' },
+            },
+        include: { accounting_entry_lines: true },
+      });
+      let reversal: { id: number; entry_number: string } | null = null;
+      if (entry && entry.status === 'posted') {
+        const voided = await voidEntryWithReversal(tx, entry, {
+          organization_id: run.organization_id,
+          user_id: context.user_id,
+        });
+        reversal = {
+          id: voided.reversal_entry.id,
+          entry_number: voided.reversal_entry.entry_number,
+        };
+      }
+
+      const deleted =
+        withholding_ids.length > 0
+          ? await tx.withholding_calculations.deleteMany({
+              where: {
+                id: { in: withholding_ids },
+                organization_id: run.organization_id,
+                counterparty_type: 'employee',
+              },
+            })
+          : { count: 0 };
+
+      const {
+        [WITHHOLDINGS_BOOKED_KEY]: _booked,
+        [WITHHOLDINGS_BOOKED_IDS_KEY]: _ids,
+        ...rest_rules
+      } = applied_rules;
+      const reverted = await tx.payroll_runs.update({
+        where: { id: run.id },
+        data: {
+          status: 'calculated',
+          accounting_entry_id: null,
+          approved_by_user_id: null,
+          approved_at: null,
+          applied_rules: rest_rules as any,
+        },
+        include: PAYROLL_RUN_DETAIL_INCLUDE,
+      });
+
+      return {
+        reverted,
+        entry_id: entry?.id ?? null,
+        reversal,
+        withholdings_deleted: deleted.count,
+      };
+    });
+
+    await this.audit_service?.logCustom(
+      context.user_id!,
+      'payroll_run.approval_reverted',
+      AuditResource.CUSTOM,
+      {
+        payroll_run_id: run.id,
+        payroll_number: run.payroll_number,
+        store_id: run.store_id,
+        reason: reason?.trim() || null,
+        approved_by_user_id: run.approved_by_user_id,
+        approved_at: run.approved_at,
+        voided_entry_id: result.entry_id,
+        reversal_entry_id: result.reversal?.id ?? null,
+        reversal_entry_number: result.reversal?.entry_number ?? null,
+        withholding_calculation_ids: withholding_ids,
+        withholdings_deleted: result.withholdings_deleted,
+      },
+      run.id,
+    );
+
+    this.logger.log(
+      `Payroll run #${id} approval reverted by user #${context.user_id}: ` +
+        `entry #${result.entry_id ?? '-'} voided (reversal ${result.reversal?.entry_number ?? '-'}), ` +
+        `${result.withholdings_deleted} withholding(s) removed`,
+    );
+
+    return {
+      ...(await this.withTransmission(result.reverted)),
+      reversal_entry_number: result.reversal?.entry_number ?? null,
+    };
   }
 
   /**

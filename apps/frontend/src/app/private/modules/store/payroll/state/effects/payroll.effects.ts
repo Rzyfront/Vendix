@@ -349,6 +349,22 @@ export class PayrollEffects {
     )
   );
 
+  revertPayrollRunApproval$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(PayrollActions.revertPayrollRunApproval),
+      switchMap(({ id, reason }) =>
+        this.payrollService.revertPayrollRunApproval(id, reason).pipe(
+          map((response) => PayrollActions.revertPayrollRunApprovalSuccess({ payrollRun: response.data })),
+          catchError((error) =>
+            of(PayrollActions.revertPayrollRunApprovalFailure({
+              error: parseApiError(error).userMessage
+            }))
+          )
+        )
+      )
+    )
+  );
+
   payrollRunMutationSuccess$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -358,6 +374,7 @@ export class PayrollEffects {
         PayrollActions.sendPayrollRunSuccess,
         PayrollActions.payPayrollRunSuccess,
         PayrollActions.cancelPayrollRunSuccess,
+        PayrollActions.revertPayrollRunApprovalSuccess,
       ),
       switchMap(() => [
         PayrollActions.loadPayrollRuns(),
@@ -376,6 +393,7 @@ export class PayrollEffects {
         PayrollActions.sendPayrollRunSuccess,
         PayrollActions.payPayrollRunSuccess,
         PayrollActions.cancelPayrollRunSuccess,
+        PayrollActions.revertPayrollRunApprovalSuccess,
       ),
       tap((action) => {
         const messages: Record<string, string> = {
@@ -384,6 +402,8 @@ export class PayrollEffects {
           '[Payroll] Send Payroll Run Success': 'Nómina enviada exitosamente',
           '[Payroll] Pay Payroll Run Success': 'Nómina marcada como pagada',
           '[Payroll] Cancel Payroll Run Success': 'Nómina cancelada',
+          '[Payroll] Revert Payroll Run Approval Success':
+            'Aprobación revertida: la nómina volvió a «Calculada» y su asiento y sus retenciones quedaron anulados',
         };
         this.toastService.success(messages[action.type] || 'Operación exitosa');
         // FQ3 r1 · P2-1: an accounting step that did not complete is shown,
@@ -405,6 +425,7 @@ export class PayrollEffects {
         PayrollActions.sendPayrollRunFailure,
         PayrollActions.payPayrollRunFailure,
         PayrollActions.cancelPayrollRunFailure,
+        PayrollActions.revertPayrollRunApprovalFailure,
         PayrollActions.createPayrollRunFailure,
       ),
       tap(({ error }) => this.toastService.error(error)),

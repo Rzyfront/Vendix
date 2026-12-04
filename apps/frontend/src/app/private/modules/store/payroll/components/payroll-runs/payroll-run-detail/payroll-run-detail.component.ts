@@ -24,6 +24,7 @@ import {
   payPayrollRun,
   payPayrollRunSuccess,
   cancelPayrollRun,
+  revertPayrollRunApproval,
   calculatePayrollRunFailure,
   approvePayrollRunFailure,
   sendPayrollRunFailure,
@@ -389,6 +390,43 @@ export const PAYROLL_PLAN_NOTICE =
             </div>
           }
 
+          <!-- 7b. REVERTIR APROBACION (FQ3 r2 · P2-2): aprobada por error, sin pagar ni transmitir -->
+          @if (canRevertApproval) {
+            <div class="mt-4 pt-4 border-t border-[var(--color-border)]" data-testid="revert-approval">
+              @if (!revertConfirm()) {
+                <button (click)="revertConfirm.set(true)"
+                        data-testid="revert-approval-open"
+                        class="text-xs text-warning hover:text-warning underline underline-offset-2 transition-colors">
+                  Revertir aprobación
+                </button>
+              } @else {
+                <div class="p-3 bg-warning-light rounded-xl border border-warning">
+                  <p class="text-sm font-semibold text-text-primary">Revertir la aprobación de {{ payrollRun()!.payroll_number }}</p>
+                  <p class="text-xs text-text-secondary mt-1">
+                    La nómina vuelve a «Calculada» para que la corrijas. Si ya estaba registrada en contabilidad,
+                    su asiento queda anulado con un contraasiento y sus retenciones salen de la declaración.
+                    Queda registro de quién la revirtió y por qué.
+                  </p>
+                  <input type="text" maxlength="500"
+                         data-testid="revert-approval-reason"
+                         class="mt-2 w-full rounded-lg border border-[var(--color-border)] bg-surface px-3 py-2 text-sm"
+                         placeholder="Motivo (opcional), p. ej. periodo equivocado"
+                         [value]="revertReason()"
+                         (input)="revertReason.set($any($event.target).value)" />
+                  <div class="flex items-center gap-2 mt-3">
+                    <app-button variant="primary" size="sm" (clicked)="onRevertApproval()" [loading]="loading()"
+                                data-testid="revert-approval-confirm">
+                      Sí, revertir aprobación
+                    </app-button>
+                    <app-button variant="ghost" size="sm" (clicked)="revertConfirm.set(false)">
+                      No, volver
+                    </app-button>
+                  </div>
+                </div>
+              }
+            </div>
+          }
+
           <!-- 8. CANCELAR NOMINA (en body, al final, con doble confirmacion) -->
           @if (canCancel) {
             <div class="mt-4 pt-4 border-t border-[var(--color-border)]">
@@ -596,6 +634,10 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   // ── Cancel confirmation (0=hidden, 1=first confirm, 2=final confirm) ──
   readonly cancelConfirmStep = signal<0 | 1 | 2>(0);
 
+  // ── Revert approval (FQ3 r2 · P2-2) ──
+  readonly revertConfirm = signal(false);
+  readonly revertReason = signal('');
+
   // ── Employee detail sub-modal ─────────────────────────
   readonly employeeDetailOpen = signal(false);
   selectedItem: PayrollItem | null = null;
@@ -731,6 +773,21 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return ['draft', 'calculated', 'approved'].includes(run.status);
   }
 
+  /**
+   * FQ3 r2 · P2-2: an approval made by mistake can be reverted while the run
+   * is «Aprobada», unpaid and never transmitted to DIAN (backend rule).
+   */
+  get canRevertApproval(): boolean {
+    const run = this.payrollRun();
+    return (
+      !!run &&
+      run.status === 'approved' &&
+      !run.cune &&
+      run.dian_status !== 'accepted' &&
+      run.send_status !== 'sent_ok'
+    );
+  }
+
   get canProcess(): boolean {
     const run = this.payrollRun();
     return !!run && !['paid', 'cancelled'].includes(run.status);
@@ -812,6 +869,18 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     } else {
       this.loading.set(false);
     }
+  }
+
+  onRevertApproval(): void {
+    const run = this.payrollRun();
+    if (run) {
+      const reason = this.revertReason().trim();
+      this.store.dispatch(
+        revertPayrollRunApproval({ id: run.id, ...(reason && { reason }) }),
+      );
+    }
+    this.revertConfirm.set(false);
+    this.revertReason.set('');
   }
 
   onCancelPayroll(): void {

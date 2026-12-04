@@ -57,6 +57,12 @@ export interface PayrollRun {
   accounting_entry_id?: number | null;
   /** Rules snapshot; `withholdings_booked` marks withholdings already recorded. */
   applied_rules?: { withholdings_booked?: boolean } | null;
+  /** DIAN identifiers: a transmitted run can no longer be reverted. */
+  cune?: string | null;
+  dian_status?: string;
+  send_status?: string;
+  /** FQ3 r2 · P2-2: number of the reversal entry «Revertir aprobación» posted. */
+  reversal_entry_number?: string | null;
   /**
    * DT-41 · FQ3 r1: backend rule «transmits electronic payroll» = plan
    * includes it AND the DIAN payroll enablement is active. Absent only on

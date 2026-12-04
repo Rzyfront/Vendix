@@ -14,7 +14,11 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
 import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { PayrollRun } from '../../../interfaces/payroll.interface';
 import * as selectors from '../../../state/selectors/payroll.selectors';
-import { payPayrollRun, sendPayrollRun } from '../../../state/actions/payroll.actions';
+import {
+  payPayrollRun,
+  revertPayrollRunApproval,
+  sendPayrollRun,
+} from '../../../state/actions/payroll.actions';
 
 const LITERAL =
   'Si estás obligado a facturar electrónicamente, necesitas emitirlo con un plan que lo incluya o con tu proveedor actual';
@@ -179,5 +183,42 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
   it('never prints the internal run id', async () => {
     await setup('approved', false);
     expect(text()).not.toMatch(/\b77\b/);
+  });
+
+  describe('FQ3 r2 · P2-2: «Revertir aprobación»', () => {
+    const el = () => fixture.nativeElement as HTMLElement;
+    const setRun = async (value: PayrollRun) => {
+      fixture.componentRef.setInput('payrollRun', value);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('an approved run (unpaid, not transmitted) offers it; confirming sends the reason', async () => {
+      await setup('approved', false, false);
+      expect(text()).toContain('Revertir aprobación');
+
+      (el().querySelector('[data-testid="revert-approval-open"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(text()).toContain('La nómina vuelve a «Calculada»');
+      const input = el().querySelector('[data-testid="revert-approval-reason"]') as HTMLInputElement;
+      input.value = 'Periodo equivocado';
+      input.dispatchEvent(new Event('input'));
+      fixture.componentInstance.onRevertApproval();
+
+      expect(store.dispatch).toHaveBeenCalledWith(
+        revertPayrollRunApproval({ id: 77, reason: 'Periodo equivocado' }),
+      );
+    });
+
+    it('is not offered once paid, sent, or for a run transmitted to DIAN', async () => {
+      await setup('paid', false, false);
+      expect(text()).not.toContain('Revertir aprobación');
+      await setup('sent', true, true);
+      expect(text()).not.toContain('Revertir aprobación');
+      await setup('approved', true, true);
+      await setRun({ ...run('approved'), can_transmit: true, cune: 'cune-1', dian_status: 'accepted' });
+      expect(text()).not.toContain('Revertir aprobación');
+    });
   });
 });

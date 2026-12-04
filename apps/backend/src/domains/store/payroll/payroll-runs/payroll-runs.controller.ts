@@ -20,6 +20,7 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { UpdatePayrollRunDto } from './dto/update-payroll-run.dto';
 import { QueryPayrollRunDto } from './dto/query-payroll-run.dto';
+import { RevertPayrollApprovalDto } from './dto/revert-payroll-approval.dto';
 import { ExportAchDto } from '../bank-export/dto/export-ach.dto';
 
 /**
@@ -137,6 +138,23 @@ export class PayrollRunsController {
     return this.response_service.success(
       result,
       'Payroll approved successfully',
+    );
+  }
+
+  /** FQ3 r2 · P2-2: undo an approval made by mistake (unpaid, untransmitted). */
+  @Patch(':id/revert-approval')
+  @Permissions('store:payroll:runs:manage')
+  async revertApproval(
+    @Param('id') id: string,
+    @Body() dto: RevertPayrollApprovalDto,
+  ) {
+    const result = await this.payroll_flow_service.revertApproval(
+      +id,
+      dto?.reason,
+    );
+    return this.response_service.success(
+      result,
+      'Payroll approval reverted successfully',
     );
   }
 

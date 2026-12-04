@@ -1181,7 +1181,7 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
         accounting_entity_id: 77,
         payroll_number: 'NOM-2026-0001',
       },
-      entries: [] as Array<{ id: number; source_type: string; source_id: number }>,
+      entries: [] as Array<{ id: number; source_type: string; source_id: number; status?: string }>,
     };
     const locks = new Map<string, Promise<void>>();
     const lockCalls: unknown[][] = [];
@@ -1192,7 +1192,10 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
       accounting_entries: {
         findFirst: jest.fn(async ({ where }: any) =>
           db.entries.find(
-            (e) => e.source_type === where.source_type && e.source_id === where.source_id,
+            (e) =>
+              e.source_type === where.source_type &&
+              e.source_id === where.source_id &&
+              (!where.status?.not || e.status !== where.status.not),
           ) ?? null,
         ),
       },
@@ -1251,7 +1254,10 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
     const writeEntry = async (event: any) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
       const existing = db.entries.find(
-        (e) => e.source_type === event.source_type && e.source_id === event.source_id,
+        (e) =>
+          e.source_type === event.source_type &&
+          e.source_id === event.source_id &&
+          e.status !== 'voided',
       );
       if (existing) return existing;
       const entry = { id: 900 + db.entries.length, source_type: event.source_type, source_id: event.source_id };
@@ -1332,5 +1338,27 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
     );
     expect(count('payroll.paid')).toBe(0);
     expect(paid.failed).toBe(1);
+  });
+
+  it('FQ3 r2 · P2-2: an accrual voided by «Revertir aprobación» does not block re-approving the run', async () => {
+    const { service, db, post } = build();
+    // The revert voided the first accrual and cleared the run's pointer.
+    db.entries.push({ id: 800, source_type: 'payroll.approved', source_id: 50, status: 'voided' });
+
+    await service.onPayrollApproved(event);
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(
+      db.entries.filter((e) => e.source_type === 'payroll.approved' && e.status !== 'voided'),
+    ).toHaveLength(1);
+  });
+
+  it('FQ3 r2 · P2-2: a live (posted) accrual found by origin still blocks a second one', async () => {
+    const { service, db, post } = build();
+    db.entries.push({ id: 801, source_type: 'payroll.approved', source_id: 50, status: 'posted' });
+
+    await service.onPayrollApproved(event);
+
+    expect(post).not.toHaveBeenCalled();
   });
 });

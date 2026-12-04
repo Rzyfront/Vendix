@@ -4650,7 +4650,13 @@ export class AutoEntryService {
     db: Prisma.TransactionClient | ReturnType<StorePrismaService['withoutScope']>,
   ): Promise<number | null> {
     const entry = await (db as any).accounting_entries.findFirst({
-      where: { source_type: 'payroll.approved', source_id: payroll_run_id },
+      // FQ3 r2 · P2-2: an accrual voided by «Revertir aprobación» no longer
+      // counts — re-approving the run books a fresh one.
+      where: {
+        source_type: 'payroll.approved',
+        source_id: payroll_run_id,
+        status: { not: 'voided' },
+      },
       select: { id: true },
     });
     return entry?.id ?? null;

@@ -4546,6 +4546,18 @@ export const ErrorCodes = {
     devMessage:
       'Esta nómina no puede pasar a ese estado desde el estado en que está.',
   },
+  PAYROLL_PERIOD_DUP_001: {
+    code: 'PAYROLL_PERIOD_DUP_001',
+    httpStatus: 409,
+    devMessage:
+      'Uno o más empleados de esta nómina ya están en otra nómina del mismo periodo (aprobada, enviada o pagada). Quítalos de esta nómina o revierte la aprobación de la otra.',
+  },
+  PAYROLL_REVERT_001: {
+    code: 'PAYROLL_REVERT_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta nómina ya no se puede revertir: solo se revierte una nómina aprobada que no se ha pagado ni transmitido a la DIAN.',
+  },
   PAYROLL_CALC_001: {
     code: 'PAYROLL_CALC_001',
     httpStatus: 400,

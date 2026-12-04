@@ -67,6 +67,16 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       withoutScope: () => ({ dian_configurations: dianConfigurations }),
       // Flujos P1.1: approve/pay write the state and the event in a transaction.
       $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),
+      // FQ3 r2: advisory locks (period+employee on approve, run on revert).
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      accounting_entries: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+        create: jest.fn().mockResolvedValue({ id: 950, entry_number: 'AE-2026-000002' }),
+      },
+      accounting_entry_lines: {
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
       payroll_runs: {
         findFirst: jest.fn().mockResolvedValue(run),
         update: jest.fn().mockImplementation(({ data }) =>
@@ -78,6 +88,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       },
       payroll_items: {
         update: jest.fn().mockResolvedValue({}),
+        // FQ3 r2 · P2-5: no other run of the period holds these employees.
+        findMany: jest.fn().mockResolvedValue([]),
       },
       withholding_concepts: {
         findFirst: jest.fn().mockResolvedValue({
@@ -92,8 +104,10 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       },
       withholding_calculations: {
         create: jest.fn().mockResolvedValue({ id: 900 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
     };
+    const auditService = { logCustom: jest.fn().mockResolvedValue(undefined) };
     // `payroll.approved` is awaited (emitAsync) so the accrual exists before
     // approve answers; the other events stay fire-and-forget (emit).
     const eventEmitter = {
@@ -133,8 +147,10 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         dianProvider as any,
         undefined,
         planEmissionGate,
+        auditService as any,
       ),
       prisma,
+      auditService,
       eventEmitter,
       payrollProvider,
       dianProvider,
@@ -578,6 +594,420 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       await RequestContextService.run(ctx, () => service.pay(run.id));
 
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('FQ3 r2 · P2-5: one expense and one withholding per period+employee', () => {
+    const ctx = {
+      user_id: 9,
+      organization_id: 1,
+      store_id: 2,
+      is_owner: false,
+      is_super_admin: false,
+    };
+    const blockedPlan = () => ({
+      assertIncludes: jest.fn().mockRejectedValue(
+        new VendixHttpException(
+          ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+          'Tu plan no incluye la nómina electrónica.',
+        ),
+      ),
+    });
+
+    /**
+     * Two runs in memory. `payroll_items.findMany` applies the same filter the
+     * service sends (employee, other run, NIT, booking status, overlapping
+     * period), so the spec proves the rule, not a canned answer.
+     */
+    const twoRuns = (second: { period_start: string; period_end: string; employee_id?: number }) => {
+      const item = (run_id: number, employee_id: number) => ({
+        id: run_id * 10,
+        payroll_run_id: run_id,
+        employee_id,
+        base_salary: 1000,
+        worked_days: 30,
+        earnings: { total: 1000, base_salary: 1000 },
+        deductions: { total: 100, retention: 25 },
+        employer_costs: { total: 200 },
+        net_pay: 900,
+        employee: {
+          id: employee_id,
+          employee_code: `E-${employee_id}`,
+          document_type: 'CC',
+          document_number: String(employee_id),
+          first_name: 'Ada',
+          last_name: 'Lovelace',
+          cost_center: 'administrative',
+        },
+      });
+      const runs: Record<number, any> = {
+        50: runFixture({ id: 50, status: 'calculated', payroll_number: 'NOM-2026-0001', payroll_items: [item(50, 700)] }),
+        51: runFixture({
+          id: 51,
+          status: 'calculated',
+          payroll_number: 'NOM-2026-0002',
+          period_start: new Date(second.period_start),
+          period_end: new Date(second.period_end),
+          payroll_items: [item(51, second.employee_id ?? 700)],
+        }),
+      };
+      const prisma: any = {
+        withoutScope: () => ({ dian_configurations: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) } }),
+        $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        payroll_runs: {
+          findFirst: jest.fn(async ({ where }: any) => (runs[where.id] ? { ...runs[where.id] } : null)),
+          update: jest.fn(async ({ where, data }: any) => {
+            runs[where.id] = { ...runs[where.id], ...data };
+            return { ...runs[where.id] };
+          }),
+        },
+        payroll_items: {
+          findMany: jest.fn(async ({ where }: any) =>
+            Object.values(runs)
+              .filter(
+                (run: any) =>
+                  run.id !== where.payroll_run_id.not &&
+                  run.organization_id === where.payroll_run.organization_id &&
+                  run.accounting_entity_id === where.payroll_run.accounting_entity_id &&
+                  where.payroll_run.status.in.includes(run.status) &&
+                  run.period_start <= where.payroll_run.period_start.lte &&
+                  run.period_end >= where.payroll_run.period_end.gte,
+              )
+              .flatMap((run: any) =>
+                run.payroll_items
+                  .filter((it: any) => where.employee_id.in.includes(it.employee_id))
+                  .map((it: any) => ({
+                    employee_id: it.employee_id,
+                    employee: it.employee,
+                    payroll_run: { payroll_number: run.payroll_number },
+                  })),
+              ),
+          ),
+        },
+        withholding_concepts: { findFirst: jest.fn().mockResolvedValue({ id: 33, rate: 0.01 }) },
+        uvt_values: { findFirst: jest.fn().mockResolvedValue({ value_cop: 49799 }) },
+        withholding_calculations: { create: jest.fn().mockResolvedValue({ id: 900 }) },
+      };
+      const eventEmitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
+      const service = new PayrollFlowService(
+        prisma,
+        {} as any,
+        {} as any,
+        eventEmitter as any,
+        {} as any,
+        {} as any,
+        undefined,
+        blockedPlan() as any,
+      );
+      const accruals = () =>
+        eventEmitter.emitAsync.mock.calls.filter(([name]: [string]) => name === 'payroll.approved');
+      return { service, prisma, runs, accruals };
+    };
+
+    it('two runs of the same period with the same employee: the second approval is refused, so expense and withholding are booked once', async () => {
+      const { service, prisma, runs, accruals } = twoRuns({
+        period_start: '2026-04-01T00:00:00Z',
+        period_end: '2026-04-30T00:00:00Z',
+      });
+
+      await RequestContextService.run(ctx, () => service.approve(50));
+      const second = RequestContextService.run(ctx, () => service.approve(51));
+
+      await expect(second).rejects.toMatchObject({
+        errorCode: 'PAYROLL_PERIOD_DUP_001',
+        response: expect.objectContaining({
+          message: expect.stringContaining('Ada Lovelace (nómina NOM-2026-0001)'),
+        }),
+      });
+      expect(runs[50].status).toBe('approved');
+      expect(runs[51].status).toBe('calculated');
+      expect(accruals()).toHaveLength(1);
+      expect(accruals()[0][1]).toEqual(expect.objectContaining({ payroll_run_id: 50 }));
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a run whose period only overlaps (mid-month) is also refused', async () => {
+      const { service, runs, accruals } = twoRuns({
+        period_start: '2026-04-16T00:00:00Z',
+        period_end: '2026-05-15T00:00:00Z',
+      });
+
+      await RequestContextService.run(ctx, () => service.approve(50));
+      await expect(
+        RequestContextService.run(ctx, () => service.approve(51)),
+      ).rejects.toMatchObject({ errorCode: 'PAYROLL_PERIOD_DUP_001' });
+      expect(runs[51].status).toBe('calculated');
+      expect(accruals()).toHaveLength(1);
+    });
+
+    it('the next period with the same employee is approved normally', async () => {
+      const { service, runs, accruals } = twoRuns({
+        period_start: '2026-05-01T00:00:00Z',
+        period_end: '2026-05-31T00:00:00Z',
+      });
+
+      await RequestContextService.run(ctx, () => service.approve(50));
+      await RequestContextService.run(ctx, () => service.approve(51));
+
+      expect(runs[51].status).toBe('approved');
+      expect(accruals()).toHaveLength(2);
+    });
+
+    it('the same period with a different employee is approved normally', async () => {
+      const { service, runs } = twoRuns({
+        period_start: '2026-04-01T00:00:00Z',
+        period_end: '2026-04-30T00:00:00Z',
+        employee_id: 701,
+      });
+
+      await RequestContextService.run(ctx, () => service.approve(50));
+      await RequestContextService.run(ctx, () => service.approve(51));
+
+      expect(runs[51].status).toBe('approved');
+    });
+
+    it('a cancelled run of the period does not block a new one', async () => {
+      const { service, runs } = twoRuns({
+        period_start: '2026-04-01T00:00:00Z',
+        period_end: '2026-04-30T00:00:00Z',
+      });
+      runs[50].status = 'cancelled';
+
+      await RequestContextService.run(ctx, () => service.approve(51));
+
+      expect(runs[51].status).toBe('approved');
+    });
+
+    it('the check runs under a per-NIT advisory lock, inside the approval transaction', async () => {
+      const { service, prisma } = twoRuns({
+        period_start: '2026-05-01T00:00:00Z',
+        period_end: '2026-05-31T00:00:00Z',
+      });
+
+      await RequestContextService.run(ctx, () => service.approve(50));
+
+      const [strings, ...values] = prisma.$executeRaw.mock.calls[0];
+      expect(strings.join('?')).toContain('pg_advisory_xact_lock');
+      expect(values).toEqual([471208, 77]);
+      expect(prisma.$transaction).toHaveBeenCalled();
+    });
+  });
+
+  describe('FQ3 r2 · P2-2: «Revertir aprobación»', () => {
+    const ctx = {
+      user_id: 9,
+      organization_id: 1,
+      store_id: 2,
+      is_owner: false,
+      is_super_admin: false,
+    };
+    const bookedRun = (overrides: any = {}) => {
+      const run = runFixture({
+        status: 'approved',
+        accounting_entry_id: 321,
+        approved_at: new Date('2026-05-02T00:00:00Z'),
+        applied_rules: {
+          smmlv: 1423500,
+          withholdings_booked: true,
+          withholdings_booked_ids: [900, 901],
+        },
+        ...overrides,
+      });
+      run.payroll_items[0].deductions = { total: 100, retention: 25 };
+      return run;
+    };
+    const accrualEntry = {
+      id: 321,
+      entry_number: 'AE-2026-000001',
+      entry_type: 'auto_payroll',
+      status: 'posted',
+      description: 'Nómina - Causación NOM-2026-0001',
+      store_id: 2,
+      accounting_entity_id: 77,
+      fiscal_period_id: 4,
+      total_debit: 1200,
+      total_credit: 1200,
+      accounting_entry_lines: [
+        { account_id: 1, description: 'Sueldos', debit_amount: 1000, credit_amount: 0 },
+        { account_id: 2, description: 'Nómina por pagar', debit_amount: 0, credit_amount: 1000 },
+      ],
+    };
+
+    it('voids the accrual with a reversal entry, removes the withholdings it booked and returns the run to «Calculada», with a trail', async () => {
+      const run = bookedRun();
+      const { service, prisma, auditService } = createService(run, null, undefined, null);
+      prisma.accounting_entries.findFirst.mockResolvedValue(accrualEntry);
+      prisma.withholding_calculations.deleteMany.mockResolvedValue({ count: 2 });
+
+      const result: any = await RequestContextService.run(ctx, () =>
+        service.revertApproval(run.id, 'Aprobada con el periodo equivocado'),
+      );
+
+      // Same per-run lock the accrual takes.
+      const [strings, ...values] = prisma.$executeRaw.mock.calls[0];
+      expect(strings.join('?')).toContain('pg_advisory_xact_lock');
+      expect(values).toEqual([471207, 50]);
+      // Accounting: original voided, reversal posted with debits/credits swapped.
+      expect(prisma.accounting_entries.update).toHaveBeenCalledWith({
+        where: { id: 321 },
+        data: { status: 'voided' },
+      });
+      expect(prisma.accounting_entries.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          source_type: 'reversal',
+          source_id: 321,
+          status: 'posted',
+          total_debit: 1200,
+          total_credit: 1200,
+        }),
+      });
+      expect(prisma.accounting_entry_lines.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({ account_id: 1, debit_amount: 0, credit_amount: 1000 }),
+          expect.objectContaining({ account_id: 2, debit_amount: 1000, credit_amount: 0 }),
+        ],
+      });
+      // Withholdings: exactly the rows this approval booked.
+      expect(prisma.withholding_calculations.deleteMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: [900, 901] },
+          organization_id: 1,
+          counterparty_type: 'employee',
+        },
+      });
+      // Run: back to calculated, unlinked, markers gone, other rules kept.
+      const runUpdate = prisma.payroll_runs.update.mock.calls.at(-1)[0];
+      expect(runUpdate.data).toEqual({
+        status: 'calculated',
+        accounting_entry_id: null,
+        approved_by_user_id: null,
+        approved_at: null,
+        applied_rules: { smmlv: 1423500 },
+      });
+      expect(result.status).toBe('calculated');
+      expect(result.reversal_entry_number).toBe('AE-2026-000002');
+      // Trail.
+      expect(auditService.logCustom).toHaveBeenCalledWith(
+        9,
+        'payroll_run.approval_reverted',
+        'custom',
+        expect.objectContaining({
+          payroll_run_id: 50,
+          reason: 'Aprobada con el periodo equivocado',
+          voided_entry_id: 321,
+          reversal_entry_number: 'AE-2026-000002',
+          withholding_calculation_ids: [900, 901],
+          withholdings_deleted: 2,
+        }),
+        50,
+      );
+    });
+
+    it('after reverting, approving again books the expense and the withholding once more (no stale marker)', async () => {
+      const run = bookedRun();
+      const { service, prisma, eventEmitter } = createService(run, null, undefined, null);
+      prisma.accounting_entries.findFirst.mockResolvedValue(accrualEntry);
+
+      await RequestContextService.run(ctx, () => service.revertApproval(run.id));
+      const reverted = prisma.payroll_runs.update.mock.calls.at(-1)[0].data;
+      prisma.payroll_runs.findFirst.mockResolvedValue({ ...run, ...reverted });
+      prisma.payroll_runs.update.mockImplementation(({ data }: any) =>
+        Promise.resolve({ ...run, ...reverted, ...data }),
+      );
+
+      await RequestContextService.run(ctx, () => service.approve(run.id));
+
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(
+        eventEmitter.emitAsync.mock.calls.filter(([n]: [string]) => n === 'payroll.approved'),
+      ).toHaveLength(1);
+    });
+
+    it('a store that transmits (nothing booked on approval) just returns to «Calculada»', async () => {
+      const run = runFixture({ status: 'approved', accounting_entry_id: null, applied_rules: {} });
+      const { service, prisma } = createService(run);
+
+      const result: any = await RequestContextService.run(ctx, () => service.revertApproval(run.id));
+
+      expect(prisma.accounting_entries.update).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.deleteMany).not.toHaveBeenCalled();
+      expect(result.status).toBe('calculated');
+    });
+
+    it.each([
+      ['paid', { status: 'paid' }, 'Pagada'],
+      ['sent', { status: 'sent' }, 'Enviada'],
+    ])('a %s run cannot be reverted and nothing is touched', async (_label, overrides, label) => {
+      const run = bookedRun(overrides);
+      const { service, prisma, auditService } = createService(run, null, undefined, null);
+
+      await expect(
+        RequestContextService.run(ctx, () => service.revertApproval(run.id)),
+      ).rejects.toMatchObject({
+        errorCode: 'PAYROLL_REVERT_001',
+        response: expect.objectContaining({ message: expect.stringContaining(`«${label}»`) }),
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.deleteMany).not.toHaveBeenCalled();
+      expect(auditService.logCustom).not.toHaveBeenCalled();
+    });
+
+    it('an approved run already transmitted to DIAN cannot be reverted', async () => {
+      const run = bookedRun({ cune: 'cune-1', dian_status: 'accepted' });
+      const { service, prisma } = createService(run, null, undefined, null);
+
+      await expect(
+        RequestContextService.run(ctx, () => service.revertApproval(run.id)),
+      ).rejects.toMatchObject({
+        errorCode: 'PAYROLL_REVERT_001',
+        response: expect.objectContaining({ message: expect.stringContaining('nota de ajuste') }),
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('withholdings booked before this release (no ids) are not deleted blindly: the revert is refused', async () => {
+      const run = bookedRun({ applied_rules: { withholdings_booked: true } });
+      const { service, prisma } = createService(run, null, undefined, null);
+
+      await expect(
+        RequestContextService.run(ctx, () => service.revertApproval(run.id)),
+      ).rejects.toMatchObject({ errorCode: 'PAYROLL_REVERT_001' });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('if the run was paid while reverting, the transaction aborts without voiding anything', async () => {
+      const run = bookedRun();
+      const { service, prisma } = createService(run, null, undefined, null);
+      prisma.payroll_runs.findFirst
+        .mockResolvedValueOnce(run)
+        .mockResolvedValueOnce({ ...run, status: 'paid' });
+
+      await expect(
+        RequestContextService.run(ctx, () => service.revertApproval(run.id)),
+      ).rejects.toMatchObject({ errorCode: 'PAYROLL_REVERT_001' });
+      expect(prisma.accounting_entries.update).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('approval stores the ids of the withholdings it booked, so a revert can remove exactly those', async () => {
+      const run = runFixture({ status: 'calculated', applied_rules: {} });
+      run.payroll_items[0].earnings = { total: 1000, base_salary: 1000 };
+      run.payroll_items[0].deductions = { total: 100, retention: 25 };
+      const { service, prisma } = createService(run, null, undefined, null);
+
+      await RequestContextService.run(ctx, () => service.approve(run.id));
+
+      expect(prisma.payroll_runs.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            applied_rules: expect.objectContaining({
+              withholdings_booked: true,
+              withholdings_booked_ids: [900],
+            }),
+          },
+        }),
+      );
     });
   });
 
