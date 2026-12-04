@@ -1,7 +1,7 @@
 import { NO_ERRORS_SCHEMA } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { BehaviorSubject, of } from 'rxjs';
+import { BehaviorSubject, of, throwError } from 'rxjs';
 
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -42,12 +42,16 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
     scope: 'STORE' | 'ORGANIZATION',
     query: Record<string, string> = {},
     data: Record<string, unknown> = {},
+    perms: string[] = [],
   ) {
     service = jasmine.createSpyObj('OrgInvoicingService', [
       'getSummary',
       'getInvoices',
       'getInvoice',
       'getInvoicePdfUrl',
+      'sendInvoice',
+      'respondInvoice',
+      'createNote',
     ]);
     service.getSummary.and.returnValue(
       of({
@@ -67,7 +71,13 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: OrgInvoicingService, useValue: service },
-        { provide: AuthFacade, useValue: { fiscalScope: () => scope } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            fiscalScope: () => scope,
+            hasPermission: (p: string) => perms.includes(p),
+          },
+        },
         { provide: ApiErrorService, useValue: { humanize: () => 'error' } },
         {
           provide: CurrencyFormatService,
@@ -210,5 +220,93 @@ describe('OrgInvoiceListComponent (F-08, F-13)', () => {
     expect(service.getInvoices.calls.mostRecent().args[0]).toEqual(
       jasmine.objectContaining({ store_id: 7, invoice_type: 'support_document' }),
     );
+  });
+
+  describe('F7a · operar desde la organización', () => {
+    const WRITE = ['organization:invoicing:read', 'organization:invoicing:write'];
+
+    it('sin permiso de escritura: no ofrece «Nueva factura» ni acciones sobre el documento', () => {
+      const fixture = configure('ORGANIZATION', {}, {}, ['organization:invoicing:read']);
+      const cmp = fixture.componentInstance;
+      expect(cmp.dropdownActions().map((a) => a.action)).not.toContain('create');
+      cmp.selectInvoice(row as any);
+      fixture.detectChanges();
+      expect(cmp.detailActions()).toEqual([]);
+      const html = fixture.nativeElement as HTMLElement;
+      expect(html.querySelector('[data-testid="org-invoice-detail-actions"]')).toBeNull();
+    });
+
+    it('con permiso: «Nueva factura» en Facturas, «Nuevo documento soporte» en Documentos soporte, nada en Notas', () => {
+      expect(
+        configure('ORGANIZATION', {}, {}, WRITE).componentInstance.dropdownActions()[0].label,
+      ).toBe('Nueva factura');
+      TestBed.resetTestingModule();
+      const support = configure('ORGANIZATION', {}, { documentKind: 'support' }, WRITE)
+        .componentInstance;
+      expect(support.dropdownActions()[0].label).toBe('Nuevo documento soporte');
+      support.onActionClick('create');
+      expect(support.createOpen()).toBeTrue();
+      expect(support.createMode()).toBe('support');
+      expect(navigate).not.toHaveBeenCalledWith(['../create'], jasmine.anything());
+      TestBed.resetTestingModule();
+      const notes = configure('ORGANIZATION', {}, { documentKind: 'notes' }, WRITE).componentInstance;
+      expect(notes.dropdownActions().map((a) => a.action)).not.toContain('create');
+    });
+
+    it('factura aceptada: crea la nota crédito con el motivo sobre ese documento y recarga', () => {
+      const fixture = configure('ORGANIZATION', {}, {}, WRITE);
+      const cmp = fixture.componentInstance;
+      service.createNote.and.returnValue(of({ success: true, data: {} } as any));
+      cmp.selectInvoice(row as any);
+      fixture.detectChanges();
+      expect(cmp.detailActions().map((a) => a.id)).toEqual(['credit', 'debit']);
+
+      cmp.noteReason.set('Devolución parcial');
+      const before = service.getInvoices.calls.count();
+      (
+        (fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="org-invoice-action-credit"]',
+        ) as HTMLButtonElement
+      ).click();
+
+      expect(service.createNote).toHaveBeenCalledWith(11, 'credit', {
+        reason: 'Devolución parcial',
+      });
+      expect(service.getInvoices.calls.count()).toBeGreaterThan(before);
+      expect(cmp.actionNotice()).toContain('Nota crédito creada');
+    });
+
+    it('enviada: ofrece Aceptar y Rechazar; el rechazo del plan se muestra y no cambia nada', () => {
+      const fixture = configure('ORGANIZATION', {}, {}, WRITE);
+      const cmp = fixture.componentInstance;
+      service.getInvoice.and.returnValue(of({ success: true, data: { ...detail, status: 'sent' } } as any));
+      service.respondInvoice.and.returnValue(
+        throwError(() => ({ status: 403 })),
+      );
+      cmp.selectInvoice({ ...row, status: 'sent' } as any);
+      fixture.detectChanges();
+      expect(cmp.detailActions().map((a) => a.id)).toEqual(['accept', 'reject', 'credit', 'debit']);
+
+      cmp.runDetailAction('reject');
+      fixture.detectChanges();
+      expect(service.respondInvoice).toHaveBeenCalledWith(11, 'reject');
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector('[data-testid="org-invoice-action-error"]')
+          ?.textContent,
+      ).toContain('error');
+      expect(cmp.actionBusy()).toBeNull();
+    });
+
+    it('borrador: «Enviar a la DIAN» llama al envío de ese documento', () => {
+      const fixture = configure('ORGANIZATION', {}, {}, WRITE);
+      const cmp = fixture.componentInstance;
+      service.getInvoice.and.returnValue(of({ success: true, data: { ...detail, status: 'draft' } } as any));
+      service.sendInvoice.and.returnValue(of({ success: true, data: {} } as any));
+      cmp.selectInvoice({ ...row, status: 'draft' } as any);
+      fixture.detectChanges();
+      expect(cmp.detailActions().map((a) => a.id)).toEqual(['send']);
+      cmp.runDetailAction('send');
+      expect(service.sendInvoice).toHaveBeenCalledWith(11);
+    });
   });
 });

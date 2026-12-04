@@ -45,6 +45,7 @@ import {
   isResolutionInUse,
   noteSeriesActivationMessage,
   requirementsFor,
+  RESOLUTION_DOCUMENT_TYPES,
   type FiscalDocumentType,
   ResolutionArchiveModalComponent,
   type ResolutionsInUseResponse,
@@ -443,7 +444,9 @@ export class OrgInvoiceResolutionsComponent {
     return `Esta serie ya emitió documentos (va en el consecutivo ${row.current_number}): el prefijo, el tipo y el número inicial no se pueden cambiar. Puedes ampliar el número final, cambiar la vigencia o archivarla.`;
   });
   readonly documentTypeOptions = computed(() => {
-    const types: FiscalDocumentType[] = ['sales_invoice', 'credit_note', 'debit_note'];
+    // F-03 (F7a): the organization creates every numbered type its API
+    // accepts (support document, adjustment notes, POS), not only invoices.
+    const types: FiscalDocumentType[] = [...RESOLUTION_DOCUMENT_TYPES];
     const current = this.editingResolution()?.document_type;
     if (isFiscalDocumentType(current) && !types.includes(current)) {
       types.push(current);
@@ -736,7 +739,7 @@ export class OrgInvoiceResolutionsComponent {
   /** Alta con el tipo sembrado (CTA de la tarjeta "en uso" o selector). */
   openCreateModalForType(type: FiscalDocumentType): void {
     if (!this.canCreate()) return;
-    const docType = ['sales_invoice', 'credit_note', 'debit_note'].includes(type)
+    const docType = (RESOLUTION_DOCUMENT_TYPES as readonly FiscalDocumentType[]).includes(type)
       ? type
       : 'sales_invoice';
     this.editingResolution.set(null);

@@ -42,7 +42,7 @@ export const orgInvoicingRoutes: Routes = [
           ),
       },
       {
-        // Notas crédito/débito, solo lectura (la operación llega en F7).
+        // Notas crédito/débito. Se crean desde la factura origen (F7a, DT-9).
         path: 'notes',
         data: { documentKind: 'notes' },
         loadComponent: () =>
@@ -51,8 +51,8 @@ export const orgInvoicingRoutes: Routes = [
           ),
       },
       {
-        // D-04: documentos soporte y notas de ajuste, solo lectura (la
-        // operación desde la organización llega con F7).
+        // D-04: documentos soporte y notas de ajuste; F7a los crea y emite
+        // desde la organización con el establecimiento obligatorio (DT-12).
         path: 'support-documents',
         data: { documentKind: 'support' },
         loadComponent: () =>

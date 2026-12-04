@@ -6,6 +6,8 @@ import { ResponseModule } from '../../../common/responses/response.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { OrgInvoicingController } from './invoicing.controller';
 import { OrgInvoicingService } from './invoicing.service';
+import { OrgInvoicingOperationsService } from './org-invoicing-operations.service';
+import { InvoicingModule as StoreInvoicingModule } from '../../store/invoicing/invoicing.module';
 import { ReceivedDocumentsModule as SharedReceivedDocumentsModule } from '../../received-documents/received-documents.module';
 import { OrganizationReceivedDocumentsController } from '../../received-documents/organization-received-documents.controller';
 import { OrganizationDocumentReceptionConnectionsController } from '../../received-documents/organization-document-reception-connections.controller';
@@ -18,13 +20,15 @@ import { OrganizationDocumentReceptionConnectionsController } from '../../receiv
     OrgDianConfigModule,
     OrgInvoiceResolutionsModule,
     SharedReceivedDocumentsModule,
+    // F7a: the organization operates the store's invoicing services.
+    StoreInvoicingModule,
   ],
   controllers: [
     OrganizationDocumentReceptionConnectionsController,
     OrganizationReceivedDocumentsController,
     OrgInvoicingController,
   ],
-  providers: [OrgInvoicingService],
+  providers: [OrgInvoicingService, OrgInvoicingOperationsService],
   exports: [
     OrgDianConfigModule,
     OrgInvoiceResolutionsModule,
