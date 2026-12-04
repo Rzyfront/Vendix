@@ -146,6 +146,23 @@ export class ApiPartnerMerchantsService {
     // dominio, sin usuarios y sin prueba (D12, H8).
     const storeId: number = await (this.prisma as any).$transaction(
       async (tx: any) => {
+        // Dos altas simultáneas del mismo NIT en el mismo aliado pasan ambas
+        // la verificación previa. El bloqueo por organización + NIT las
+        // serializa y la segunda vuelve a mirar ya con la primera creada. No
+        // hay índice único: otra organización puede tener el mismo NIT.
+        await tx.$executeRawUnsafe(
+          'SELECT pg_advisory_xact_lock(hashtext($1))',
+          `api_partner_merchant_nit:${organizationId}:${nit}`,
+        );
+        const createdMeanwhile = await tx.stores.findFirst({
+          where: { tax_id: nit, organization_id: organizationId },
+          select: { id: true },
+        });
+        if (createdMeanwhile) {
+          throw new VendixHttpException(
+            ErrorCodes.API_PARTNER_MERCHANT_DUPLICATE,
+          );
+        }
         const { store } =
           await this.storeBootstrap.createStoreWithDefaultLocation(
             {

@@ -33,7 +33,11 @@ describe('ApiPartnerMerchantsService', () => {
       .mockReturnValue({ user_id: 1, organization_id: ORG_ID } as any);
 
     tx = {
-      stores: { update: jest.fn().mockResolvedValue({}) },
+      $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+      stores: {
+        update: jest.fn().mockResolvedValue({}),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       store_subscriptions: { create: jest.fn() },
     };
     db = {
@@ -162,6 +166,46 @@ describe('ApiPartnerMerchantsService', () => {
       expect(trial.createTrialForStore).not.toHaveBeenCalled();
       expect(tx.store_subscriptions.create).not.toHaveBeenCalled();
       expect(result).toEqual(expect.objectContaining({ id: 55 }));
+    });
+
+    it('dos altas simultáneas del mismo NIT en el mismo aliado: la segunda espera el bloqueo y responde 409 sin crear', async () => {
+      // Ambas pasan la verificación previa; la primera ya creó la tienda
+      // cuando la segunda obtiene el bloqueo y vuelve a mirar.
+      tx.stores.findFirst.mockResolvedValueOnce({ id: 8 });
+
+      const err = await service.create(dto).catch((e) => e);
+
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect(err.getStatus()).toBe(409);
+      expect(err.getResponse().message).toBe('Ya tienes un comercio con este NIT.');
+      // Bloqueo por organización + NIT, tomado antes de volver a verificar.
+      expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        `api_partner_merchant_nit:${ORG_ID}:900123456`,
+      );
+      expect(tx.$executeRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.stores.findFirst.mock.invocationCallOrder[0],
+      );
+      expect(tx.stores.findFirst).toHaveBeenCalledWith({
+        where: { tax_id: '900123456', organization_id: ORG_ID },
+        select: { id: true },
+      });
+      expect(bootstrap.createStoreWithDefaultLocation).not.toHaveBeenCalled();
+      expect(tx.stores.update).not.toHaveBeenCalled();
+    });
+
+    it('el mismo NIT en otra organización no bloquea ni choca: el bloqueo y la re-verificación son de esta organización', async () => {
+      // Una tienda con ese NIT en otra organización (no aliado) no aparece
+      // en la re-verificación, que filtra por la organización del contexto.
+      await service.create(dto);
+
+      const [, key] = tx.$executeRawUnsafe.mock.calls[0];
+      expect(key).toBe(`api_partner_merchant_nit:${ORG_ID}:900123456`);
+      expect(key).not.toContain(`:${OTHER_ORG_ID}:`);
+      expect(tx.stores.findFirst.mock.calls[0][0].where.organization_id).toBe(
+        ORG_ID,
+      );
+      expect(bootstrap.createStoreWithDefaultLocation).toHaveBeenCalledTimes(1);
     });
 
     it('rechaza un NIT sin dígitos', async () => {
