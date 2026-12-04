@@ -89,6 +89,29 @@ export class EmployeeFiscalProfileService {
   }
 
   /**
+   * FV3 · TV3: el perfil fiscal tal cual está, SIN crearlo (`null` si el
+   * empleado aún no tiene). Lo usa la vista previa de Vex, que nunca escribe;
+   * `getOrCreate` crea el perfil vacío en la primera lectura.
+   */
+  async findCurrent(employeeId: number) {
+    const context = this.getContext();
+    const unscoped = this.prisma.withoutScope() as any;
+
+    const employee = await unscoped.employees.findFirst({
+      where: { id: employeeId, organization_id: context.organization_id },
+      select: { id: true },
+    });
+    if (!employee) {
+      throw new VendixHttpException(ErrorCodes.PAYROLL_FIND_001);
+    }
+
+    const existing = await unscoped.employee_fiscal_profiles.findUnique({
+      where: { employee_id: employeeId },
+    });
+    return existing ? this.toResponse(existing) : null;
+  }
+
+  /**
    * Crea o actualiza el perfil fiscal (upsert por employee_id).
    * Reglas:
    * - Si retention_procedure='proc2', fixed_retention_rate es OBLIGATORIO.

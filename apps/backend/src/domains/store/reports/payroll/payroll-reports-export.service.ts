@@ -18,6 +18,9 @@ export type PayrollExportFormat = 'xlsx' | 'pdf';
 export interface PayrollExportFile {
   buffer: Buffer;
   filename: string;
+  /** FV3 · TV3: the totals row written in the file (= screen) and its row count. */
+  totals?: Record<string, unknown>;
+  row_count?: number;
 }
 
 /**
@@ -64,7 +67,7 @@ export class PayrollReportsExportService {
           },
         ],
       });
-      return { buffer, filename };
+      return { buffer, filename, totals, row_count: rows.length };
     }
 
     const buffer = await buildReportPdf({
@@ -78,7 +81,7 @@ export class PayrollReportsExportService {
       rows,
       totals,
     });
-    return { buffer, filename };
+    return { buffer, filename, totals, row_count: rows.length };
   }
 
   private load(kind: PayrollReportKind, from?: string, to?: string) {
