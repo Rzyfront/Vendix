@@ -142,15 +142,30 @@ export class DianEventsService {
     });
   }
 
-  async register(invoice_id: number, input: RegisterDianEventInput) {
+  /**
+   * Every input rule of `register` that needs no data (code, operation type,
+   * negotiation values, endorsement), with the same errors. Pure: it reads and
+   * writes nothing, so `/api/v1` test keys validate an event exactly like a
+   * real one without touching the DIAN (post-pilot F3).
+   */
+  validateInput(input: RegisterDianEventInput): {
+    event_code: DianEventCode;
+    operation_code: string;
+    details: DianEventDetails | undefined;
+  } {
     const event_code = this.assertSupportedCode(input.event_code);
-    // Both validations run BEFORE any row is written and before the consecutive is
-    // spent: a rejected input must leave no trace.
     const operation_code = this.assertOperationCode(
       event_code,
       input.operation_code,
     );
     const details = this.buildEventDetails(event_code, input);
+    return { event_code, operation_code, details };
+  }
+
+  async register(invoice_id: number, input: RegisterDianEventInput) {
+    // The input validations run BEFORE any row is written and before the
+    // consecutive is spent: a rejected input must leave no trace.
+    const { event_code, operation_code, details } = this.validateInput(input);
     const invoice = await this.loadInvoiceOrThrow(invoice_id);
 
     // F2 (DT-4, DT-72): the plan of the store that issued the document goes

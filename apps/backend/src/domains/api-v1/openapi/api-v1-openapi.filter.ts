@@ -8,6 +8,7 @@ export const API_V1_FISCAL_PATH_PREFIXES = [
   '/v1/payroll-documents',
   '/v1/support-documents',
   '/v1/support-adjustment-notes',
+  '/v1/received-invoices',
 ] as const;
 
 export const API_V1_FISCAL_TAGS = [
@@ -17,6 +18,8 @@ export const API_V1_FISCAL_TAGS = [
   'Nómina electrónica',
   'Documentos soporte',
   'Notas de ajuste',
+  'Eventos RADIAN',
+  'Facturas recibidas',
 ] as const;
 
 /** Keeps only the fiscal document routes and their tags. */
