@@ -117,14 +117,25 @@ function seed(over: { blocking?: number } = {}) {
           args.orderBy?.id === 'desc' ? b.id - a.id : a.id - b.id,
         )[0];
       if (!found) return null;
-      return name === 'fiscal_close_sessions' && args.include?.checks
-        ? {
-            ...found,
-            checks: db.fiscal_close_checks.filter(
-              (c) => c.close_session_id === found.id,
-            ),
-          }
-        : { ...found };
+      if (name !== 'fiscal_close_sessions') return { ...found };
+      return {
+        ...found,
+        ...(args.include?.checks
+          ? {
+              checks: db.fiscal_close_checks.filter(
+                (c) => c.close_session_id === found.id,
+              ),
+            }
+          : {}),
+        ...(args.include?.fiscal_period
+          ? {
+              fiscal_period:
+                db.fiscal_periods.find(
+                  (p) => p.id === found.fiscal_period_id,
+                ) ?? null,
+            }
+          : {}),
+      };
     }),
     findMany: jest.fn(async (args: Row = {}) =>
       db[name]
@@ -496,6 +507,42 @@ describe('execute_year_end_close · irreversible, de a uno y una sola vez por a�
       expect(result.error).toMatch(/No se puede cerrar el año 2026/);
       expect(hash()).toBe(before);
       expect(db.fiscal_close_sessions).toHaveLength(0);
+    }));
+
+  it('con el cierre del año ya abierto sin período ligado, no promete cerrar un período que no cierra', () =>
+    scope(async () => {
+      const { registry, db } = build();
+      // La sesión anual se abrió en pantalla antes de crear el período «Ejercicio 2026».
+      db.fiscal_close_sessions.push({
+        id: 500,
+        organization_id: 2,
+        store_id: 7,
+        accounting_entity_id: 55,
+        fiscal_period_id: null,
+        close_type: 'annual',
+        period_year: 2026,
+        period_month: null,
+        period_start: new Date('2026-01-01T00:00:00Z'),
+        period_end: new Date('2026-12-31T00:00:00Z'),
+        status: 'ready',
+      });
+      const { preview } = await proposal(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(preview.changes[1]).toEqual({
+        field: 'accounting_period',
+        label: 'Período contable del año',
+        from: 'No hay un período contable del año completo',
+        to: 'Sin cambio',
+      });
+      const result = await apply(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(result.accounting_period).toBe(
+        'Ningún período contable cambió (no hay uno del año completo)',
+      );
+      expect(db.fiscal_close_sessions[0].status).toBe('closed');
+      expect(db.fiscal_periods[0].status).toBe('open');
     }));
 });
 

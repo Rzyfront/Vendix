@@ -642,8 +642,14 @@ export class FiscalCloseService {
           period_month: null,
         },
         orderBy: { id: 'desc' },
-        include: { checks: { orderBy: { id: 'asc' } } },
+        include: {
+          checks: { orderBy: { id: 'asc' } },
+          fiscal_period: { select: { name: true, status: true } },
+        },
       }),
+      // Only used when there is no session yet: `createCloseSession` binds
+      // the period with this same lookup, and `close()` then closes the
+      // period bound to the session (never a later lookup).
       this.prisma.fiscal_periods.findFirst({
         where: {
           organization_id: context.organization_id,
@@ -679,6 +685,7 @@ export class FiscalCloseService {
       result_summary: storeView ? null : (check.result_summary ?? null),
     }));
 
+    const closedPeriod = existing ? existing.fiscal_period : fiscalPeriod;
     const already_closed = existing?.status === 'closed';
     const cancelled = existing?.status === 'cancelled';
     const blocking_failed = checks.some(
@@ -697,8 +704,8 @@ export class FiscalCloseService {
             reopen_reason: existing.reopen_reason ?? null,
           }
         : null,
-      fiscal_period: fiscalPeriod
-        ? { name: fiscalPeriod.name, status: String(fiscalPeriod.status) }
+      fiscal_period: closedPeriod
+        ? { name: closedPeriod.name, status: String(closedPeriod.status) }
         : null,
       checks,
       already_closed,

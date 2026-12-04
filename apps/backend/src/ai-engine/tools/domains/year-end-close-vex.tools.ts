@@ -284,7 +284,7 @@ export function createYearEndCloseVexTools(
       period: `Del ${day(sim.period_start)} al ${day(sim.period_end)}`,
       summary,
       close_status_today: sessionStatus(sim.session?.status),
-      ...(sim.session?.reopen_reason
+      ...(sim.session?.reopen_reason && !sim.store_view_of_entity
         ? { last_reopen_reason: sim.session.reopen_reason }
         : {}),
       can_close: sim.can_close,
@@ -321,7 +321,7 @@ export function createYearEndCloseVexTools(
   function cannotClose(sim: AnnualCloseSimulation): string | null {
     if (sim.store_view_of_entity) return ORG_OWNS_CLOSE;
     if (sim.already_closed) {
-      return `El año ${sim.period_year} ya se cerró${sim.session?.closed_at ? ` el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces; si necesitas ajustes, reábrelo con reopen_fiscal_period y un motivo.`;
+      return `El año ${sim.period_year} ya se cerró${sim.session?.closed_at ? ` el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces; si necesitas ajustes, pide reabrirlo indicando el motivo.`;
     }
     if (sim.session?.status === 'cancelled') {
       return `El cierre del año ${sim.period_year} está cancelado en Operación fiscal; no se puede cerrar desde Vex.`;
