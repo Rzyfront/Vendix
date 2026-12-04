@@ -890,7 +890,7 @@ export class OrgPayrollService {
     } = query as QueryOrgSettlementDto & Record<string, any>;
     const where: Prisma.payroll_settlementsWhereInput = {
       organization_id,
-      ...(status && { status }),
+      ...(status && { status: status as Prisma.payroll_settlementsWhereInput['status'] }),
       ...(employee_id && { employee_id }),
       ...(store_id && { store_id }),
     };

@@ -618,6 +618,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.payroll_runs;
   }
 
+  get payroll_settlements() {
+    return this.baseClient.payroll_settlements;
+  }
+
   get uvt_values() {
     return this.baseClient.uvt_values;
   }
