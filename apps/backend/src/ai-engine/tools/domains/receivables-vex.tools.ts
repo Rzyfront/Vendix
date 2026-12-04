@@ -741,7 +741,7 @@ export function createReceivablesVexTools(
         let paid = 0;
         let open_balance = 0;
         let open_accounts = 0;
-        const accounts = [];
+        const accounts: Record<string, unknown>[] = [];
         for (const ar of rows) {
           const is_open = OPEN_STATUSES.includes(ar.status);
           original += num(ar.original_amount);
