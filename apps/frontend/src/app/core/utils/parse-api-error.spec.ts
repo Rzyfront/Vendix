@@ -5,8 +5,10 @@ import {
   isUnclassifiedDataError,
   parseApiError,
   parseApiErrorAsync,
+  readApiErrorRequestId,
   readApiMissing,
   readApiSuggestedAction,
+  withApiErrorReference,
 } from './parse-api-error';
 
 describe('parseApiError (FQ2)', () => {
@@ -167,5 +169,31 @@ describe('isUnclassifiedDataError / isDomainErrorStatus (FQ2 · P1-1)', () => {
     expect(isDomainErrorStatus(http(404, 'SYS_NOT_FOUND_001'), 404)).toBeTrue();
     expect(isDomainErrorStatus(http(500), 409)).toBeFalse();
     expect(isDomainErrorStatus({ original: { status: 404 } }, 404)).toBeTrue();
+  });
+});
+
+describe('500 con el cuerpo real del filtro (FQ2 · P2-1 r2)', () => {
+  // Cuerpo que hoy devuelve `AllExceptionsFilter` para un error no controlado:
+  // el número de soporte viaja solo en `request_id`.
+  const body = {
+    statusCode: 500,
+    error_code: 'SYS_INTERNAL_001',
+    message: 'Ocurrió un error inesperado. Si se repite, comunícate con soporte.',
+    request_id: 'req-abc-123',
+    timestamp: '2026-12-03T00:00:00.000Z',
+    path: '/api/store/taxes',
+  };
+
+  it('el texto del toast lleva el número de soporte una sola vez', () => {
+    const httpError = { status: 500, error: body };
+    const text = withApiErrorReference(
+      parseApiError(httpError).userMessage,
+      readApiErrorRequestId(httpError),
+    );
+
+    expect(text).toBe(
+      'Ocurrió un error inesperado. Si se repite, comunícate con soporte. · Código de referencia: req-abc-123',
+    );
+    expect(text.split('req-abc-123').length).toBe(2);
   });
 });

@@ -234,7 +234,7 @@ describe('AllExceptionsFilter — mapeo Prisma P2002/P2025/P2003 y 500 genérico
     expect(sink.captureHttpFailure).not.toHaveBeenCalled();
   });
 
-  it('error inesperado ⇒ 500 SYS_INTERNAL_001 con request_id en mensaje y cuerpo, sin traza en producción', () => {
+  it('error inesperado ⇒ 500 SYS_INTERNAL_001 con request_id solo en su campo, sin traza en producción', () => {
     process.env.NODE_ENV = 'production';
     const { host, res } = makeHost();
     host.switchToHttp = () => ({
@@ -252,21 +252,26 @@ describe('AllExceptionsFilter — mapeo Prisma P2002/P2025/P2003 y 500 genérico
     expect(res.statusCode).toBe(500);
     expect(res.body.error_code).toBe('SYS_INTERNAL_001');
     expect(res.body.request_id).toBe('req-abc-123');
+    // P2-1 (r2): el número de soporte viaja SOLO en `request_id`; el frontend
+    // lo agrega una vez (`withApiErrorReference`). Si también fuera en el
+    // `message`, el toast y el estado vacío lo mostrarían dos veces.
     expect(res.body.message).toBe(
-      'Ocurrió un error inesperado. Si se repite, comparte este número con soporte: req-abc-123.',
+      'Ocurrió un error inesperado. Si se repite, comunícate con soporte.',
     );
+    expect(res.body.message).not.toContain('req-abc-123');
+    expect(JSON.stringify(res.body).split('req-abc-123')).toHaveLength(2);
     expect(res.body.devDetails).toBeUndefined();
     expect(JSON.stringify(res.body)).not.toContain('stack');
     expect(JSON.stringify(res.body)).not.toContain('boom interno');
   });
 
-  it('error inesperado sin request_id ⇒ mensaje sin el número de soporte', () => {
+  it('error inesperado sin request_id ⇒ el mismo mensaje, sin número de soporte', () => {
     const { host, res } = makeHost();
 
     filter.catch(new Error('boom'), host as any);
 
     expect(res.statusCode).toBe(500);
-    expect(res.body.message).toBe('Ocurrió un error inesperado. Si se repite, avísale a soporte.');
+    expect(res.body.message).toBe('Ocurrió un error inesperado. Si se repite, comunícate con soporte.');
     expect(res.body.request_id).toBeUndefined();
   });
 });
@@ -312,6 +317,54 @@ describe('AllExceptionsFilter — forma de VendixHttpException (FQ2 · RQ2.1/RQ2
       suggested_action: { label: 'Ir a Impuestos', route: '/admin/taxes' },
       field: 'otro',
     });
+  });
+});
+
+describe('AllExceptionsFilter — acción sugerida de las entradas reales (FQ2 · P2-2 r2)', () => {
+  const filter = new AllExceptionsFilter();
+
+  it.each([
+    ['TAX_CATEGORY_IN_USE_001', 409, { label: 'Ver productos', route: '/admin/products' }],
+    [
+      'FISCAL_PROCESS_NOT_READY',
+      422,
+      { label: 'Completar la configuración fiscal', route: '/admin/fiscal/wizard' },
+    ],
+  ] as const)('%s llega con su acción en details.suggested_action', (code, status, action) => {
+    const { host, res } = makeHost();
+    const entry = ErrorCodes[code];
+
+    filter.catch(new VendixHttpException(entry), host as any);
+
+    expect(res.statusCode).toBe(status);
+    expect(res.body.error_code).toBe(code);
+    expect(res.body.details.suggested_action).toEqual(action);
+    // DT-68: la ruta es del frontend y nunca lleva ids internos.
+    expect(action.route).toMatch(/^\/admin(\/[a-z-]+)+$/);
+  });
+
+  it('FISCAL_PROCESS_NOT_READY conserva la lista missing del llamador junto a la acción', () => {
+    const { host, res } = makeHost();
+    const missing = [{ code: 'NIT', message: 'Falta el NIT.', action_route: '/admin/fiscal/wizard' }];
+
+    filter.catch(
+      new VendixHttpException(ErrorCodes.FISCAL_PROCESS_NOT_READY, undefined, { missing }),
+      host as any,
+    );
+
+    expect(res.body.details).toEqual({
+      suggested_action: { label: 'Completar la configuración fiscal', route: '/admin/fiscal/wizard' },
+      missing,
+    });
+  });
+
+  it('TAX_MANAGED_BY_ORGANIZATION_001 no trae acción: desde la tienda no hay ruta al panel de la organización', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001), host as any);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.details).toBeUndefined();
   });
 });
 

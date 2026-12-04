@@ -191,7 +191,12 @@ export class OrgTaxesService {
       .withoutScope()
       .product_tax_assignments.count({ where: { tax_category_id: id } });
     if (products_in_use > 0) {
-      throw new VendixHttpException(ErrorCodes.TAX_CATEGORY_IN_USE_001);
+      // Sin la acción «Ver productos» de la entrada: su ruta es del panel de
+      // tienda y en el de organización no existe (P2-2 r2).
+      throw new VendixHttpException({
+        ...ErrorCodes.TAX_CATEGORY_IN_USE_001,
+        suggested_action: undefined,
+      });
     }
 
     return this.prisma.withoutScope().tax_categories.delete({ where: { id } });

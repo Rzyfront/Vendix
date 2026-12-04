@@ -287,6 +287,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'Falta completar la configuración fiscal para continuar. Revisa la lista de pendientes y complétalos.',
+    // FQ2 (P2-2 r2): el asistente existe en tienda y en organización con la
+    // misma ruta; cada pendiente de `details.missing` trae además la suya.
+    suggested_action: {
+      label: 'Completar la configuración fiscal',
+      route: '/admin/fiscal/wizard',
+    },
   },
   /** FQ2 (RQ2.3) — eliminar una categoría de impuesto que usan productos. */
   TAX_CATEGORY_IN_USE_001: {
@@ -294,6 +300,9 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Este impuesto está en uso por productos. Quítalo de esos productos o desactívalo en lugar de eliminarlo.',
+    // FQ2 (P2-2 r2): ruta del panel de tienda, sin ids (DT-68). El panel de
+    // organización no tiene esa ruta: su servicio quita la acción al lanzar.
+    suggested_action: { label: 'Ver productos', route: '/admin/products' },
   },
   /** FQ2 (RQ2.3) — la organización administra los impuestos de todas sus tiendas. */
   TAX_MANAGED_BY_ORGANIZATION_001: {
@@ -301,6 +310,9 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'Los impuestos de esta organización se administran a nivel de la organización. Haz el cambio desde el panel de la organización.',
+    // Sin `suggested_action` a propósito (P2-2 r2): se lanza desde el panel de
+    // tienda y ninguna ruta de ese panel lleva al de la organización (pasar de
+    // uno a otro es un cambio de entorno, no una navegación).
   },
   /** FQ2 (RQ2.3) — falta indicar la tienda al trabajar impuestos por tienda. */
   TAX_STORE_REQUIRED_001: {

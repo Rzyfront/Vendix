@@ -282,11 +282,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
       );
     } else {
       errorCode = 'SYS_INTERNAL_001';
-      // FQ2: mensaje en español con el número de soporte; sin traza ni texto
-      // del error (la política de `devDetails` de abajo no cambia).
-      message = requestId
-        ? `Ocurrió un error inesperado. Si se repite, comparte este número con soporte: ${requestId}.`
-        : 'Ocurrió un error inesperado. Si se repite, avísale a soporte.';
+      // FQ2: mensaje en español, sin traza ni texto del error (la política de
+      // `devDetails` de abajo no cambia). El número de soporte viaja SOLO en
+      // `request_id`: el frontend lo agrega una vez (`withApiErrorReference`
+      // en toasts, el estado vacío); repetirlo aquí lo mostraba dos veces.
+      message = 'Ocurrió un error inesperado. Si se repite, comunícate con soporte.';
       console.error(
         `[AllExceptionsFilter] Unhandled exception on ${request.method} ${safePath}:`,
         redactSensitiveRoute(exception instanceof Error ? exception.stack || exception.message : String(exception), request.url),
