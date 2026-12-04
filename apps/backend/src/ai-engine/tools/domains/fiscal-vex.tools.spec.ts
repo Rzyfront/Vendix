@@ -254,6 +254,52 @@ describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»'
         areas: [],
       });
     }));
+
+  it('sin plan con emisión: el aviso de plan sale primero y can_invoice es false, aunque el asistente esté completo', () =>
+    scope(async () => {
+      const gate = blockingGate();
+      const { deps, registry, confirmations, audit } = build({ gate });
+      deps.emissionPending.all.mockResolvedValueOnce({ invoicing: [], accounting: [], payroll: [] });
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items');
+      const notice = planEmissionMessage('invoice', 'Emprendedor', ': Pro');
+
+      expect(gate.assertIncludes).toHaveBeenCalledWith(
+        'invoicing',
+        { organization_id: 2, store_id: 7 },
+        expect.objectContaining({ document: 'invoice' }),
+      );
+      expect(answer).toEqual({ can_invoice: false, plan_notice: notice, summary: notice, areas: [] });
+      expect(answer.summary).not.toMatch(/Nada bloquea/);
+      expect(writeCalls(deps)).toBe(0);
+      expect(confirmations.issue).not.toHaveBeenCalled();
+      expect(audit).toHaveLength(0);
+    }));
+
+  it('sin plan y con pendientes: primero el aviso de plan y a continuación la lista del asistente tal cual', () =>
+    scope(async () => {
+      const { registry } = build({ gate: blockingGate() });
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items');
+      const notice = planEmissionMessage('invoice', 'Emprendedor', ': Pro');
+
+      expect(Object.keys(answer)[0]).toBe('can_invoice');
+      expect(answer.can_invoice).toBe(false);
+      expect(answer.plan_notice).toBe(notice);
+      expect(answer.summary.startsWith(notice)).toBe(true);
+      expect(answer.summary).toContain('Te faltan 1 paso(s) para poder facturar: Certificado digital.');
+      const shown = answer.areas.flatMap((a: any) => a.items.map((i: any) => i.label));
+      expect(shown).toEqual([...WIZARD_LIST.invoicing, ...WIZARD_LIST.accounting].map((i) => i.label));
+    }));
+
+  it('con plan que incluye la emisión: la lista del asistente tal cual, sin aviso de plan', () =>
+    scope(async () => {
+      const gate = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
+      const { registry } = build({ gate });
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items');
+      expect(gate.assertIncludes).toHaveBeenCalledTimes(1);
+      expect(answer.plan_notice).toBeUndefined();
+      expect(answer.can_invoice).toBe(false);
+      expect(answer.summary).toBe('Te faltan 1 paso(s) para poder facturar: Certificado digital.');
+    }));
 });
 
 describe('diagnose_tax_obligations_by_regime · sin escribir', () => {
@@ -438,7 +484,8 @@ describe('record_fiscal_payment_or_evidence · período y obligación reales', (
         status: 'warning',
         target: 'IVA bimestral sep-oct 2026',
         fiscalResponsibility: 'strict',
-        message: 'Una obligación pagada queda cerrada y no se puede reabrir.',
+        message:
+          'Una obligación pagada queda cerrada y no se puede reabrir. En Obligaciones fiscales queda pagada con la fecha de hoy; la fecha del comprobante queda en la evidencia.',
       });
       expect(preview.changes).toEqual(
         expect.arrayContaining([
@@ -556,6 +603,37 @@ describe('record_fiscal_payment_or_evidence · período y obligación reales', (
         module_label: 'Obligaciones fiscales',
         irreversible: true,
       });
+    }));
+
+  it('la fecha que dice el usuario es la del comprobante: va en la evidencia y no se muestra ni se audita como la fecha guardada', () =>
+    scope(async () => {
+      const { deps, registry, audit } = build();
+      const { preview } = await proposal(registry, 'record_fiscal_payment_or_evidence', PAYMENT);
+      expect(preview.changes.map((c: any) => c.field)).not.toContain('fecha_pago');
+      expect(preview.changes).toEqual(
+        expect.arrayContaining([
+          {
+            field: 'evidencia',
+            label: 'Evidencia',
+            from: 'Sin evidencia',
+            to: 'Recibo de pago (Formulario 300 n.º 4910), pago del 2026-11-20 según el comprobante',
+          },
+        ]),
+      );
+      expect(preview.message).toContain('queda pagada con la fecha de hoy');
+
+      const answer = await apply(registry, 'record_fiscal_payment_or_evidence', PAYMENT);
+      expect(deps.evidenceService.attachToObligation).toHaveBeenCalledWith(
+        [FISCAL_CTX],
+        901,
+        expect.objectContaining({ metadata: expect.objectContaining({ paid_at: '2026-11-20' }) }),
+      );
+      expect(answer).toMatchObject({ receipt_paid_at: '2026-11-20' });
+      expect(answer.paid_at).toBeUndefined();
+      expect(answer.note).toContain('la fecha del comprobante queda en la evidencia');
+      expect(audit).toHaveLength(1);
+      expect(audit[0].new_values).not.toHaveProperty('fecha_pago');
+      expect(JSON.stringify(audit[0].new_values)).toContain('pago del 2026-11-20 según el comprobante');
     }));
 
   it('solo evidencia: adjunta sin cambiar el estado', () =>

@@ -246,6 +246,9 @@ const isoDay = (value: unknown): string | null => {
 };
 
 /** Pendiente tal cual lo muestra el asistente, sin ids ni claves internas (DT-68). */
+const PAYMENT_DATE_NOTE =
+  'En Obligaciones fiscales queda pagada con la fecha de hoy; la fecha del comprobante queda en la evidencia.';
+
 function presentPending(item: PendingItem) {
   return {
     label: item.label,
@@ -625,6 +628,14 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
               'Sin tienda en contexto: los pendientes del asistente se consultan dentro de una tienda.',
           };
         }
+        // RV0.7: el plan es el primer candado de la emisión
+        // (`InvoiceEmissionGateService`); el asistente no lo evalúa.
+        const planLock = await emissionLockPreview(deps.planEmissionGate, {
+          family: 'invoicing',
+          document: 'invoice',
+          context,
+          target: 'Facturar',
+        });
         const all = await deps.emissionPending.all({
           organization_id: context.organization_id,
           store_id: context.store_id,
@@ -636,12 +647,24 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
           }),
         );
         const blocking = (all.invoicing ?? []).filter((i) => i.blocks_emission);
+        const wizardSummary =
+          blocking.length === 0
+            ? 'Nada bloquea la facturación electrónica según el asistente.'
+            : `Te faltan ${blocking.length} paso(s) para poder facturar: ${blocking.map((i) => i.label).join(', ')}.`;
+        if (planLock) {
+          return {
+            can_invoice: false,
+            plan_notice: planLock.message,
+            summary:
+              blocking.length === 0
+                ? planLock.message
+                : `${planLock.message} Además, según el asistente: ${wizardSummary}`,
+            areas: families,
+          };
+        }
         return {
           can_invoice: blocking.length === 0,
-          summary:
-            blocking.length === 0
-              ? 'Nada bloquea la facturación electrónica según el asistente.'
-              : `Te faltan ${blocking.length} paso(s) para poder facturar: ${blocking.map((i) => i.label).join(', ')}.`,
+          summary: wizardSummary,
           areas: families,
         };
       }),
@@ -816,7 +839,7 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
           evidence_type: { type: 'string', enum: [...EVIDENCE_TYPES] },
           reference: { type: 'string', description: 'Número de formulario, referencia bancaria o radicado.' },
           amount: { type: 'number', description: 'Valor pagado (solo pago).' },
-          paid_at: { type: 'string', description: 'Fecha del pago AAAA-MM-DD (solo pago).' },
+          paid_at: { type: 'string', description: 'Fecha del pago según el comprobante, AAAA-MM-DD (solo pago). Queda en la evidencia; la obligación se marca pagada con la fecha del registro.' },
           notes: { type: 'string' },
         },
         required: ['kind', 'obligation_id'],
@@ -828,7 +851,10 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       preview: async (args, context): Promise<ToolPreview> => {
         const plan = await planRecord(args ?? {}, context);
         if (!plan.ok) return previewError('Registrar obligación fiscal', plan.message, 'fiscal');
-        const evidenceText = `${EVIDENCE_LABELS[plan.evidence_type]}${plan.reference ? ` (${plan.reference})` : ''}`;
+        // La fecha que dice el usuario es la del comprobante: queda en la
+        // evidencia. La obligación se marca pagada con la fecha del registro
+        // (la misma regla de la pantalla), así que no se muestra como cambio.
+        const evidenceText = `${EVIDENCE_LABELS[plan.evidence_type]}${plan.reference ? ` (${plan.reference})` : ''}${plan.kind === 'payment' && plan.paid_at ? `, pago del ${plan.paid_at} según el comprobante` : ''}`;
         const changes: ToolPreview['changes'] = [
           { field: 'evidencia', label: 'Evidencia', from: plan.obligation.evidence ? 'Ya tiene una' : 'Sin evidencia', to: evidenceText },
         ];
@@ -836,7 +862,6 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
           changes.push(
             { field: 'estado', label: 'Estado', from: STATUS_LABELS[plan.obligation.status], to: 'Pagada' },
             { field: 'valor_pagado', label: 'Valor pagado', from: null, to: plan.amount },
-            { field: 'fecha_pago', label: 'Fecha del pago', from: null, to: plan.paid_at },
           );
         }
         return {
@@ -846,7 +871,7 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
           changes,
           message:
             plan.kind === 'payment'
-              ? 'Una obligación pagada queda cerrada y no se puede reabrir.'
+              ? `Una obligación pagada queda cerrada y no se puede reabrir. ${PAYMENT_DATE_NOTE}`
               : 'La evidencia queda registrada en el historial de la obligación.',
           domain: 'fiscal',
         };
@@ -891,7 +916,8 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
             obligation: plan.label,
             status: STATUS_LABELS[updated?.status] ?? 'Pagada',
             amount: plan.amount,
-            paid_at: plan.paid_at,
+            receipt_paid_at: plan.paid_at,
+            note: PAYMENT_DATE_NOTE,
           };
         } catch (error) {
           // La evidencia ya quedó guardada: se informa y se audita.

@@ -973,6 +973,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'qué me falta pa emitir facturas',
     'muéstrame lo que falta para activar la facturación electrónica',
     'qué bloquea la emisión de mis facturas',
+    'qué me bloquea pa facturar electrónicamente',
   ],
   diagnose_tax_obligations_by_regime: [
     'qué impuestos tengo que declarar según mi régimen',
@@ -1002,7 +1003,6 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'qué me falta configurar pa lo fiscal',
     'muéstrame el checklist fiscal de la tienda',
     'qué prerrequisitos fiscales tengo pendientes',
-    'qué me bloquea pa facturar electrónicamente',
     'revisa si tengo todo listo en lo fiscal',
     'qué falta en la configuración fiscal',
     'dime qué tengo pendiente de configurar pa impuestos',
