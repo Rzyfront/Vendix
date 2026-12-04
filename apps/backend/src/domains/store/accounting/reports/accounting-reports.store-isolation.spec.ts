@@ -230,3 +230,55 @@ describe('AccountingReportsService · two stores, one NIT (fiscal_scope ORGANIZA
     });
   });
 });
+
+/**
+ * F9 · F9-R10 (probe 21 repeated): from a store under fiscal_scope
+ * ORGANIZATION there is no consolidated view and no filter by another store.
+ * Asking for store B (or for every store) from store A still reads only A, in
+ * the five reports.
+ */
+describe('F9-R10 · probe 21 from store A: no consolidated, no other store', () => {
+  const foreign = [
+    { store_id: STORE_B },
+    { store_id: undefined },
+    { store_id: 'none' },
+  ];
+
+  it.each(foreign)('trial balance with %j still adds only A', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getTrialBalance({ fiscal_period_id: 1, ...extra } as any),
+    );
+    expect(report.totals.total_debit).toBe(200);
+  });
+
+  it.each(foreign)('income statement with %j: only A (200)', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getIncomeStatement({ fiscal_period_id: 1, ...extra } as any),
+    );
+    expect(report.revenue.total).toBe(200);
+  });
+
+  it.each(foreign)('balance sheet with %j: only A (1200)', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getBalanceSheet({ fiscal_period_id: 1, ...extra } as any),
+    );
+    expect(report.assets.total).toBe(1200);
+  });
+
+  it.each(foreign)('general ledger with %j: only A lines', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getGeneralLedger({ fiscal_period_id: 1, account_id: 1, ...extra } as any),
+    );
+    expect(report.lines.map((l: any) => l.entry_id)).toEqual([3]);
+    expect(report.lines.every((l: any) => l.store?.id === STORE_A)).toBe(true);
+  });
+
+  it('A and B each read their own sales; only the organization adds both', async () => {
+    const a: any = await asStore(STORE_A, () => service().getIncomeStatement({ fiscal_period_id: 1 } as any));
+    const b: any = await asStore(STORE_B, () => service().getIncomeStatement({ fiscal_period_id: 1 } as any));
+    const org: any = await asOrganization(() => service().getIncomeStatement({ fiscal_period_id: 1 } as any));
+    expect(a.revenue.total).toBe(200);
+    expect(b.revenue.total).toBe(700);
+    expect(org.revenue.total).toBe(900);
+  });
+});
