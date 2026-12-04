@@ -1,7 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'fs';
-import { join } from 'path';
 import { RequestContextService } from '../../common/context/request-context.service';
-import { VexController } from '../../domains/store/vex/vex.controller';
 import { AIToolRegistry, FISCAL_TOOLS_STORE_ONLY_MESSAGE } from './ai-tool-registry';
 import {
   createSettingsAdminTools,
@@ -13,7 +10,8 @@ import {
  * la organización no ofrece herramientas fiscales de Vex (las operaciones de la
  * organización siguen siendo manuales). En una tienda bajo `fiscal_scope`
  * ORGANIZATION, Vex hace lo mismo que la pantalla (P2 = A): lo que es de la
- * organización queda en solo lectura.
+ * organización queda en solo lectura. La parte estática (ningún controlador
+ * fuera de `store/` llega al catálogo) vive en `fiscal-store-only.spec.ts`.
  */
 const PERM = 'store:settings:fiscal_data:write';
 const baseCtx = {
@@ -54,27 +52,7 @@ async function propose(registry: AIToolRegistry) {
   return { error, preview: error?.getResponse?.()?.details?.preview };
 }
 
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return sourceFiles(path);
-    return path.endsWith('.ts') && !path.endsWith('.spec.ts') ? [path] : [];
-  });
-}
-
 describe('Vex fiscal solo dentro de la tienda · TV0.9', () => {
-  it('Vex solo tiene superficie en la tienda (store/vex)', () => {
-    expect(Reflect.getMetadata('path', VexController)).toBe('store/vex');
-  });
-
-  it('el panel de la organización no monta Vex ni el registro de herramientas', () => {
-    const orgDir = join(__dirname, '../../domains/organization');
-    const offenders = sourceFiles(orgDir).filter((file) =>
-      /AIToolRegistry|VexModule|VexController|ai-engine\/tools/.test(readFileSync(file, 'utf8')),
-    );
-    expect(offenders).toEqual([]);
-  });
-
   it.each([
     ['panel de la organización', { ...baseCtx, app_type: 'ORG_ADMIN' }],
     ['sin tienda en contexto', { ...baseCtx, store_id: undefined }],
