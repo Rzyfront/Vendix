@@ -30,12 +30,12 @@ export interface ExogenousRuleSnapshot {
   source_field: string | null;
 }
 
-interface TemplateColumn {
+export interface TemplateColumn {
   code: string;
   name: string;
 }
 
-interface ConceptTemplate {
+export interface ConceptTemplate {
   concept_code: string;
   name: string;
   default_source: ExogenousDataSource;
@@ -44,7 +44,7 @@ interface ConceptTemplate {
   sort_order: number;
 }
 
-interface FormatTemplate {
+export interface FormatTemplate {
   id: number;
   fiscal_year: number;
   format_code: string;
