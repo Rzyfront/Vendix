@@ -1,6 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import { DIAN_TAX_CALENDAR_2026_SOURCE_URL } from '../constants/fiscal-tax-calendar-2026';
-import { FiscalTaxCalendarService } from './fiscal-tax-calendar.service';
+import {
+  classifyIncomeRegime,
+  FiscalTaxCalendarService,
+} from './fiscal-tax-calendar.service';
+import { projectedDueDate } from '../constants/fiscal-tax-calendar-projection';
 
 describe('FiscalTaxCalendarService', () => {
   const service = new FiscalTaxCalendarService();
@@ -146,7 +150,7 @@ describe('FiscalTaxCalendarService', () => {
     },
   );
 
-  it('returns unknown for annual/future calendars and municipal jurisdictions', () => {
+  it('returns unknown, in Spanish, for internal/annual tasks, years without calendar and municipal jurisdictions', () => {
     const cases = [
       {
         type: 'income_tax_precierre' as const,
@@ -158,7 +162,7 @@ describe('FiscalTaxCalendarService', () => {
       },
       {
         type: 'withholding_return' as const,
-        period_year: 2027,
+        period_year: 2028,
         period_month: 1,
         periodicity: 'monthly' as const,
         nit: nitForDigit(1),
@@ -181,21 +185,140 @@ describe('FiscalTaxCalendarService', () => {
         due_date_source: null,
         warning: expect.any(String),
       });
+      expect(service.resolve(input).warning).not.toMatch(/\b(the|is|for|available)\b/);
+    }
+    expect(
+      service.resolve({
+        type: 'withholding_return',
+        period_year: 2028,
+        period_month: 1,
+        periodicity: 'monthly',
+        nit: nitForDigit(1),
+        jurisdiction_key: 'CO-DIAN',
+      }).warning,
+    ).toBe('Aún no tenemos el calendario de 2028.');
+  });
+
+  it('VAT dates do not depend on the regime: SIMPLE, large taxpayers and SIMPLIFICADO get the official date', () => {
+    for (const taxpayer_regime of ['Régimen Simple', 'GRAN_CONTRIBUYENTE', 'SIMPLIFICADO']) {
+      const result = service.resolve({
+        type: 'vat_return',
+        period_year: 2026,
+        period_month: 2,
+        periodicity: 'bimonthly',
+        nit: nitForDigit(1),
+        jurisdiction_key: 'CO-DIAN',
+        taxpayer_regime,
+      });
+      expect(iso(result.due_date)).toBe('2026-03-10');
+      expect(result.due_date_verified).toBe(true);
     }
   });
 
-  it('returns unknown for explicit SIMPLE/special regimes unless a deadline override is provided', () => {
-    const result = service.resolve({
-      type: 'vat_return',
-      period_year: 2026,
+  it('classifies SIMPLIFICADO as ordinary for income tax (RQ4.6)', () => {
+    expect(classifyIncomeRegime('SIMPLIFICADO')).toBe('ORDINARY');
+    expect(classifyIncomeRegime('COMUN')).toBe('ORDINARY');
+    expect(classifyIncomeRegime(null)).toBe('ORDINARY');
+    expect(classifyIncomeRegime('Régimen Simple')).toBe('SIMPLE');
+    expect(classifyIncomeRegime('SIMPLE')).toBe('SIMPLE');
+    expect(classifyIncomeRegime('ESPECIAL')).toBe('SPECIAL');
+  });
+
+  it('the business-day rule of Decreto 2229/2023 reproduces the official 2026 VAT table (Jan-Feb, Jul-Aug)', () => {
+    const officialFeb = [10, 11, 12, 13, 16, 17, 18, 19, 20, 24];
+    const officialAug = [9, 10, 11, 14, 15, 16, 17, 18, 21, 22];
+    for (const [index, nitDigit] of nitDigits.entries()) {
+      expect(iso(projectedDueDate(2026, 3, nitDigit))).toBe(
+        `2026-03-${String(officialFeb[index]).padStart(2, '0')}`,
+      );
+      expect(iso(projectedDueDate(2026, 9, nitDigit))).toBe(
+        `2026-09-${String(officialAug[index]).padStart(2, '0')}`,
+      );
+    }
+  });
+
+  it('projects 2027 deadlines by NIT digit as estimated dates (RQ4.8)', () => {
+    const vat = (nitDigit: number) =>
+      service.resolve({
+        type: 'vat_return',
+        period_year: 2027,
+        period_month: 2,
+        periodicity: 'bimonthly',
+        nit: nitForDigit(nitDigit),
+        jurisdiction_key: 'CO-DIAN',
+      });
+    // March 2027: 7th business day = 9th; 16th = 23rd (22nd is San José).
+    expect(iso(vat(1).due_date)).toBe('2027-03-09');
+    expect(iso(vat(0).due_date)).toBe('2027-03-23');
+    expect(vat(1).due_date_verified).toBe(false);
+    expect(vat(1).due_date_source).toContain('Decreto 2229 de 2023');
+    expect(vat(1).warning).toContain('estimada');
+
+    const inc = service.resolve({
+      type: 'inc_return',
+      period_year: 2027,
       period_month: 2,
       periodicity: 'bimonthly',
       nit: nitForDigit(1),
       jurisdiction_key: 'CO-DIAN',
-      taxpayer_regime: 'Régimen Simple',
     });
-    expect(result).toMatchObject({ due_date: null, due_date_verified: false });
-    expect(result.warning).toContain('regime');
+    expect(iso(inc.due_date)).toBe('2027-03-09');
+
+    const withholding = service.resolve({
+      type: 'withholding_return',
+      period_year: 2027,
+      period_month: 12,
+      periodicity: 'monthly',
+      nit: nitForDigit(1),
+      jurisdiction_key: 'CO-DIAN',
+    });
+    // January 2028: 1st holiday, 10th Reyes → 7th business day = 12th.
+    expect(iso(withholding.due_date)).toBe('2028-01-12');
+  });
+
+  it('projects income tax (legal entities in May, large taxpayers in April) and the SIMPLE deadlines', () => {
+    const base = {
+      period_year: 2026,
+      period_month: null,
+      periodicity: 'annual' as const,
+      nit: nitForDigit(1),
+      jurisdiction_key: 'CO-DIAN',
+    };
+    expect(iso(service.resolve({ ...base, type: 'income_tax_return' as any }).due_date)).toBe('2027-05-12');
+    expect(
+      iso(service.resolve({ ...base, type: 'income_tax_return' as any, large_taxpayer: true }).due_date),
+    ).toBe('2027-04-09');
+    expect(
+      iso(service.resolve({ ...base, type: 'simple_annual_return' as any, taxpayer_regime: 'SIMPLE' }).due_date),
+    ).toBe('2027-04-09');
+    expect(
+      iso(
+        service.resolve({
+          ...base,
+          type: 'vat_return',
+          taxpayer_regime: 'SIMPLE',
+        }).due_date,
+      ),
+    ).toBe('2027-02-09');
+    const advance = service.resolve({
+      type: 'simple_advance_payment' as any,
+      period_year: 2027,
+      period_month: 4,
+      periodicity: 'bimonthly',
+      nit: nitForDigit(1),
+      jurisdiction_key: 'CO-DIAN',
+      taxpayer_regime: 'SIMPLE',
+    });
+    expect(advance.due_date).not.toBeNull();
+    expect(advance.due_date_verified).toBe(false);
+
+    const special = service.resolve({
+      ...base,
+      type: 'income_tax_return' as any,
+      taxpayer_regime: 'ESPECIAL',
+    });
+    expect(special.due_date).toBeNull();
+    expect(special.warning).toContain('Aún no tenemos el vencimiento de renta');
   });
 
   it('uses a verified configured override and preserves an unverified flag honestly', () => {
@@ -235,7 +358,7 @@ describe('FiscalTaxCalendarService', () => {
     });
     expect(unverified.due_date_verified).toBe(false);
     expect(unverified.due_date_source).toBe('manual setting awaiting review');
-    expect(unverified.warning).toContain('unverified');
+    expect(unverified.warning).toContain('no está verificada');
   });
 
   it.each([

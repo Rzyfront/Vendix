@@ -9,6 +9,11 @@ import {
   DIAN_TAX_CALENDAR_2026_VERSION,
   NitBaseLastDigit,
 } from '../constants/fiscal-tax-calendar-2026';
+import {
+  PROJECTED_CALENDAR_LEGAL_BASIS,
+  PROJECTED_CALENDAR_YEARS,
+  projectedDueDate,
+} from '../constants/fiscal-tax-calendar-projection';
 
 export interface ConfiguredFiscalDeadlineOverride {
   date: string;
@@ -25,7 +30,13 @@ export interface ResolveFiscalTaxCalendarInput {
   /** Base NIT, or NIT with an optional dotted/hyphenated verification digit. */
   nit: string;
   jurisdiction_key: string;
+  /**
+   * Legacy free-text regime (`tax_regime`, or 'SIMPLE' when O-47). Classified
+   * by `classifyIncomeRegime`; only the income-tax deadline depends on it.
+   */
   taxpayer_regime?: string | null;
+  /** RUT O-13 or tax_regime GRAN_CONTRIBUYENTE (income-tax deadline). */
+  large_taxpayer?: boolean;
   configured_deadline_override?: ConfiguredFiscalDeadlineOverride | null;
 }
 
@@ -37,15 +48,86 @@ export interface FiscalTaxCalendarResolution {
 }
 
 const CALENDAR_SOURCE = `DIAN Calendario Tributario ${DIAN_TAX_CALENDAR_2026_VERSION}: ${DIAN_TAX_CALENDAR_2026_SOURCE_URL}`;
-const ORDINARY_REGIMES = new Set([
-  'COMUN',
-  'REGIMEN COMUN',
-  'ORDINARY',
-  'GENERAL',
-  'REGIMEN GENERAL',
-  'ORDINARIO',
-  'REGIMEN ORDINARIO',
+/** Official tables loaded (periodic VAT, INC and withholding returns). */
+const OFFICIAL_CALENDAR_YEARS: ReadonlySet<number> = new Set([2026]);
+
+export type IncomeRegime = 'ORDINARY' | 'SIMPLE' | 'SPECIAL';
+export type CalendarAvailability = 'official' | 'projected' | 'missing';
+
+/**
+ * FQ4 (RQ4.6) — one classification for the income regime. «SIMPLIFICADO»
+ * (derogated) means not VAT-responsible AND ordinary for income tax.
+ */
+const SIMPLE_REGIMES = new Set([
+  'SIMPLE',
+  'RST',
+  'REGIMEN SIMPLE',
+  'REGIMEN SIMPLE DE TRIBUTACION',
 ]);
+const SPECIAL_REGIMES = new Set([
+  'ESPECIAL',
+  'REGIMEN ESPECIAL',
+  'REGIMEN TRIBUTARIO ESPECIAL',
+  'RTE',
+]);
+
+function normalizeRegime(regime: string): string {
+  return regime
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function classifyIncomeRegime(
+  regime?: string | null,
+): IncomeRegime {
+  if (regime == null || regime.trim() === '') return 'ORDINARY';
+  const normalized = normalizeRegime(regime);
+  if (SIMPLE_REGIMES.has(normalized)) return 'SIMPLE';
+  if (SPECIAL_REGIMES.has(normalized)) return 'SPECIAL';
+  return 'ORDINARY';
+}
+
+/** Obligation types added in FQ4 (runtime list; the Prisma enum carries them too). */
+export const FQ4_OBLIGATION_TYPES = [
+  'income_tax_return',
+  'simple_advance_payment',
+  'simple_annual_return',
+] as const;
+
+/** Types whose deadline comes from the national DIAN calendar. */
+export const DIAN_CALENDAR_OBLIGATION_TYPES: ReadonlySet<string> = new Set([
+  'vat_return',
+  'inc_return',
+  'withholding_return',
+  'reteiva_return',
+  'income_tax_return',
+  'simple_advance_payment',
+  'simple_annual_return',
+]);
+
+/** Annual returns: the calendar of the year they are filed (period + 1). */
+const ANNUAL_RETURN_TYPES: ReadonlySet<string> = new Set([
+  'income_tax_return',
+  'simple_annual_return',
+]);
+
+const TYPE_LABELS: Readonly<Record<string, string>> = {
+  vat_return: 'IVA',
+  inc_return: 'impuesto al consumo',
+  withholding_return: 'retención en la fuente',
+  reteiva_return: 'retención de IVA',
+  reteica_return: 'retención de ICA',
+  ica_return: 'ICA',
+  exogenous_report: 'información exógena',
+  income_tax_precierre: 'precierre de renta',
+  income_tax_return: 'renta',
+  simple_advance_payment: 'anticipo del Régimen Simple',
+  simple_annual_return: 'declaración anual del Régimen Simple',
+};
 const SUPPORTED_BIMONTHLY_CLOSINGS = new Set<number>([2, 4, 6, 8, 10, 12]);
 const SUPPORTED_FOUR_MONTHLY_CLOSINGS = new Set<number>([4, 8, 12]);
 
@@ -65,27 +147,48 @@ export class FiscalTaxCalendarService {
       return this.resolveOverride(input.configured_deadline_override);
     }
 
-    if (this.isSpecialOrUnknownRegime(input.taxpayer_regime)) {
-      return this.unknown(
-        'A verified DIAN deadline is unavailable for this taxpayer regime.',
-      );
-    }
+    const label = TYPE_LABELS[input.type] ?? 'esta obligación';
     if (input.jurisdiction_key !== 'CO-DIAN') {
       return this.unknown(
-        'No verified calendar is available for this jurisdiction.',
+        `El vencimiento de ${label} lo fija tu municipio; consúltalo en su calendario.`,
       );
     }
-    if (input.period_year !== 2026) {
+    if (input.type === 'ica_return' || input.type === 'reteica_return') {
       return this.unknown(
-        `No verified DIAN tax calendar is available for ${input.period_year}.`,
+        `El vencimiento de ${label} lo fija tu municipio; consúltalo en su calendario.`,
       );
+    }
+    if (!DIAN_CALENDAR_OBLIGATION_TYPES.has(input.type)) {
+      return this.unknown(
+        input.type === 'exogenous_report'
+          ? 'Aún no tenemos cargado el vencimiento de la información exógena; consúltalo en el calendario de la DIAN.'
+          : 'Es una tarea interna: no tiene vencimiento en el calendario de la DIAN.',
+      );
+    }
+
+    const regime = classifyIncomeRegime(input.taxpayer_regime);
+    const calendarYear = this.calendarYearFor(
+      input.type,
+      input.period_year,
+      input.periodicity,
+    );
+    const availability = this.availabilityFor(
+      input.type,
+      calendarYear,
+      input.periodicity,
+    );
+    if (availability === 'missing') {
+      return this.unknown(`Aún no tenemos el calendario de ${calendarYear}.`);
+    }
+    if (availability === 'projected') {
+      return this.resolveProjected(input, nitDigit, regime, calendarYear, label);
     }
 
     const closingMonth = input.period_month ?? null;
     const dueDay = this.resolveDueDay(input, nitDigit, closingMonth);
     if (dueDay == null || closingMonth == null) {
       return this.unknown(
-        'No verified DIAN deadline is available for this obligation and periodicity.',
+        `Aún no tenemos el vencimiento oficial de ${label} para esta periodicidad; consúltalo en el calendario de la DIAN.`,
       );
     }
 
@@ -115,7 +218,10 @@ export class FiscalTaxCalendarService {
       throw new BadRequestException('Unsupported fiscal periodicity');
     }
     if (
-      !Object.values(fiscal_obligation_type_enum).includes(input.type)
+      ![
+        ...Object.values(fiscal_obligation_type_enum),
+        ...FQ4_OBLIGATION_TYPES,
+      ].includes(input.type as string)
     ) {
       throw new BadRequestException('Unsupported fiscal obligation type');
     }
@@ -256,20 +362,128 @@ export class FiscalTaxCalendarService {
       due_date_source: override.source.trim(),
       warning: override.verified
         ? null
-        : 'Configured deadline is explicitly unverified; confirm it with the authoritative tax calendar.',
+        : 'La fecha configurada no está verificada; confírmala con el calendario oficial de la DIAN.',
     };
   }
 
-  private isSpecialOrUnknownRegime(regime?: string | null): boolean {
-    if (regime == null || regime.trim() === '') return false;
-    const normalized = regime
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toUpperCase()
-      .replace(/[_-]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return !ORDINARY_REGIMES.has(normalized);
+  /**
+   * Calendar year a deadline belongs to: periodic returns use their period
+   * year (Dec closes due in January of the next year, as in the DIAN table);
+   * annual returns are filed the following year.
+   */
+  calendarYearFor(
+    type: string,
+    periodYear: number,
+    periodicity?: FiscalCloseType | null,
+  ): number {
+    return ANNUAL_RETURN_TYPES.has(type) ||
+      (type === 'vat_return' && periodicity === 'annual')
+      ? periodYear + 1
+      : periodYear;
+  }
+
+  /**
+   * Whether the calendar of a year is official, projected by the business-day
+   * rule of Decreto 2229 de 2023, or not loaded. Annual returns and the SIMPLE
+   * are never in the official 2026 table: they are projected for 2026–2027.
+   */
+  availabilityFor(
+    type: string,
+    calendarYear: number,
+    periodicity?: FiscalCloseType | null,
+  ): CalendarAvailability {
+    const officialTableCovers =
+      (type === 'vat_return' && periodicity !== 'annual') ||
+      type === 'inc_return' ||
+      type === 'withholding_return' ||
+      type === 'reteiva_return';
+    if (OFFICIAL_CALENDAR_YEARS.has(calendarYear) && officialTableCovers) {
+      return 'official';
+    }
+    if (
+      PROJECTED_CALENDAR_YEARS.has(calendarYear) ||
+      OFFICIAL_CALENDAR_YEARS.has(calendarYear)
+    ) {
+      return 'projected';
+    }
+    return 'missing';
+  }
+
+  private resolveProjected(
+    input: ResolveFiscalTaxCalendarInput,
+    nitDigit: NitBaseLastDigit,
+    regime: IncomeRegime,
+    calendarYear: number,
+    label: string,
+  ): FiscalTaxCalendarResolution {
+    const due = this.projectedDueMonth(input, regime);
+    if (due == null) {
+      return this.unknown(
+        `Aún no tenemos el vencimiento de ${label} para tu régimen; consúltalo en el calendario de la DIAN.`,
+      );
+    }
+    const date = projectedDueDate(due.year, due.month, nitDigit);
+    if (!date) {
+      return this.unknown(`Aún no tenemos el calendario de ${calendarYear}.`);
+    }
+    return {
+      due_date: date,
+      due_date_verified: false,
+      due_date_source: `Fecha estimada con la regla del ${PROJECTED_CALENDAR_LEGAL_BASIS}; confírmala cuando la DIAN publique el calendario ${calendarYear}.`,
+      warning: `La fecha de ${label} es estimada: confírmala cuando la DIAN publique el calendario ${calendarYear}.`,
+    };
+  }
+
+  /** Due month of a projected deadline, or null when the rule does not cover it. */
+  private projectedDueMonth(
+    input: ResolveFiscalTaxCalendarInput,
+    regime: IncomeRegime,
+  ): { year: number; month: number } | null {
+    const nextMonthOf = (closing: number) =>
+      closing === 12
+        ? { year: input.period_year + 1, month: 1 }
+        : { year: input.period_year, month: closing + 1 };
+    const closing = input.period_month ?? null;
+
+    switch (input.type) {
+      case 'vat_return':
+        if (input.periodicity === 'annual') {
+          // SIMPLE VAT-responsible: annual VAT return in February (art. 915 ET).
+          return { year: input.period_year + 1, month: 2 };
+        }
+        if (
+          closing != null &&
+          (input.periodicity === 'bimonthly' ||
+            input.periodicity === 'four_monthly')
+        ) {
+          return nextMonthOf(closing);
+        }
+        return null;
+      case 'inc_return':
+        return closing != null && input.periodicity === 'bimonthly'
+          ? nextMonthOf(closing)
+          : null;
+      case 'withholding_return':
+      case 'reteiva_return':
+        return closing != null && input.periodicity === 'monthly'
+          ? nextMonthOf(closing)
+          : null;
+      case 'simple_advance_payment':
+        return closing != null && input.periodicity === 'bimonthly'
+          ? nextMonthOf(closing)
+          : null;
+      case 'simple_annual_return':
+        return { year: input.period_year + 1, month: 4 };
+      case 'income_tax_return':
+        if (regime === 'SPECIAL') return null;
+        // Large taxpayers file in April; other legal entities in May.
+        return {
+          year: input.period_year + 1,
+          month: input.large_taxpayer ? 4 : 5,
+        };
+      default:
+        return null;
+    }
   }
 
   private unknown(warning: string): FiscalTaxCalendarResolution {
