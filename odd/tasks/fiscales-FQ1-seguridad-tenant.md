@@ -41,7 +41,7 @@ Frases textuales. Cuando la frase es una respuesta a una pregunta, se cita la Q,
 ## 3. Requisitos
 
 - **RQ1.1** (R2, R6 · C-04) La lista de fallos de asientos automáticos de una petición solo trae filas de la organización del contexto y, si hay tienda, de esa tienda o sin tienda (`store_id null`). Nunca de otra tienda ni de otra organización. Sin organización en el contexto: lista vacía.
-- **RQ1.2** (R2, R4, R6 · C-04) Reintentar (HTTP y herramientas de Vex) un fallo inexistente o ajeno responde 404 `ACC_ENTRY_FAILURE_NOT_FOUND` con el mismo mensaje en español en los dos casos, sin revelar ni mostrar el identificador.
+- **RQ1.2** (R2, R4, R6 · C-04 · DT-68) Reintentar (HTTP y herramientas de Vex) un fallo inexistente o ajeno responde 404 `ACC_ENTRY_FAILURE_NOT_FOUND` con el mismo mensaje en español en los dos casos, sin revelar ni mostrar el identificador. En Vex (`list_entry_failures`, `retry_entry_failure`): el error usa el mensaje de `ACC_ENTRY_FAILURE_NOT_FOUND`; lo que Vex muestra y confirma (lista, tarjeta de confirmación, resultado) describe el fallo con nombres legibles (evento, documento, nombre de la tienda, fecha) y nunca con el id del fallo, el `store_id` ni el id del documento de origen. El id solo viaja como manejador interno (`failure_ref`) que Vex no muestra. Requisito firme por la regla transversal R4 (DT-68); P4 resuelta. El cambio de forma es de la salida de las herramientas de Vex, no del HTTP (RQ1.8 sigue igual).
 - **RQ1.3** (R2 · C-04) El registro de fallos desde listeners y jobs y la lectura del worker de reintentos conservan `withoutScope()` (corren fuera de una petición), con el porqué escrito en el código.
 - **RQ1.4** (R2, R6 · N-04) Corridas de nómina, reglas de nómina y PILA exigen `PermissionsGuard` y un `@Permissions` del seed en cada handler. Sin permiso de nómina → 403 en listar corridas, pagar una corrida y PILA; el dueño → 200.
 - **RQ1.5** (R2, R6 · I-11) Retenciones y exógena exigen `PermissionsGuard` (sus `@Permissions` se evalúan) y los `:id` de exógena usan `ParseIntPipe`. Un usuario sin el permiso → 403.
@@ -86,7 +86,7 @@ Frases textuales. Cuando la frase es una respuesta a una pregunta, se cita la Q,
 | Spec (`apps/backend/src/…`) | Prueba |
 |---|---|
 | `domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.ts` (nuevo) | RQ1.1, RQ1.2, RQ1.3 |
-| `ai-engine/tools/domains/accounting.tools.spec.ts` (caso nuevo) | RQ1.2 (Vex) |
+| `ai-engine/tools/domains/accounting.tools.spec.ts` (casos FQ1 TQ1.1 y «R4 · DT-68») | RQ1.2 (Vex), RQ1.9 |
 | `domains/store/payroll/payroll-runs/payroll-runs.controller.spec.ts`, `…/calculation/payroll-rules.controller.spec.ts`, `…/pila/pila-report.controller.spec.ts` (nuevos, reflexión + nombres del seed) | RQ1.4 |
 | `domains/store/withholding-tax/withholding-tax.controller.spec.ts`, `domains/store/exogenous/exogenous.controller.spec.ts` (nuevos) | RQ1.5 |
 | `withholding-tax.controller.spec.ts`: un caso por rol de POS del seed (`cashier`, `employee`, `carrier`, `waiter`) sobre `preview` | RQ1.8 |
@@ -129,12 +129,8 @@ Un valor inválido daba error 500, igual que `sort_by`.
 
 Por qué A: es la misma causa del hallazgo K-25 y ya está probada.
 
-**P4. Textos de Vex sobre fallos contables que hoy incluyen el número interno («No existe el fallo 123. Verifica el ID…», «Fallo de contabilización #123»).**
-- **A) Cambiarlos ya en FQ1 por el documento de origen y su fecha, sin números internos.**
-- B) Dejarlos: son instrucciones para Vex, no texto para la persona.
-- C) Cambiarlos en FV0 (cimientos de Vex fiscal).
-
-Por qué A: la regla de no mostrar identificadores aplica a lo que dice Vex, y FQ1 ya toca esas dos herramientas.
+**P4. ~~Textos de Vex sobre fallos contables que incluían el número interno~~ — RESUELTA por DT-68 (regla transversal R4).**
+No era una decisión abierta: R4 prohíbe mostrar identificadores internos también en lo que dice Vex. Se aplicó en FQ1 (fix2): RQ1.2 lo exige sin condiciones y TQ1.1 lo verifica. Las opciones B y C quedan descartadas.
 
 ## Log
 
@@ -143,3 +139,5 @@ Por qué A: la regla de no mostrar identificadores aplica a lo que dice Vex, y F
 - **L3** (3-dic) Validación del PR #1613 contra este documento: `~/.openclaw/tmp/encargos/modulos-fiscales/VALIDACION-FQ1.md`. Huecos abiertos: RQ1.8 (rol `employee` pierde la retención del POS), verificación en vivo pendiente, CI «Backend Tests» en rojo por un worker de Jest terminado (SIGTERM) en `store-prisma.service.spec.ts`.
 - **L4** (3-dic, encargo fix1, literal) «**P1-1 (regresión) · El rol `employee` pierde la vista previa de retención en el POS.** … Inclúyelo donde corresponda (guarda o `@Permissions`) y agrega el caso al spec para que los tres roles sigan viendo la vista previa.» y, sobre P3: «**No la quites**: es una lista blanca de seguridad … Déjala documentada como parte del requisito de validación de entrada del ODD y anota la pregunta para Rafael.»
 - **L5** (3-dic) Fix1. `preview` acepta además `store:cash_registers:open_session`: el permiso que propuso la review (`store:payments:process`) no existe en el seed (el filtro de `employee` lo nombra, pero no hay fila), y `carrier` tampoco tenía `store:pos:access` aunque el comentario anterior lo daba por cubierto. Spec por rol del seed: 4/4 roles de POS pasan; `employee` sigue sin `withholding:read` y sin el resto del módulo. P2-2: `fiscal_scope` memorizado por petición. P3-2: nota de codemode corregida. RQ1.7 documenta `sort_order` (P3 sigue abierta). Verificación en vivo (`curl`) sigue pendiente: procedimiento en `RESULTADO-FQ1-fix1.md`.
+- **L6** (3-dic, encargo fix2, literal) «en las respuestas/herramientas de Vex para fallos de asientos, **no expongas el id del fallo ni el `store_id`**; usa el mensaje de `ACC_ENTRY_FAILURE_NOT_FOUND` y **nombres legibles** (nombre de la tienda, fecha, documento). Agrega el spec que lo fije.» y «Marca P4 como **resuelta por DT-68** (regla transversal) y deja el requisito firme, sin preguntas abiertas sobre esto.»
+- **L7** (3-dic) Fix2. `list_entry_failures` devuelve `label` («Pago FV-1024 · Tienda Centro · 2026-09-15»), `event`, `document`, `store` y `failure_ref` (interno), sin `id`, `store_id` ni `source.id`. `retry_entry_failure`: tarjeta y resultado con el mismo `label`; fallo ajeno o inexistente → mensaje de `ACC_ENTRY_FAILURE_NOT_FOUND` y `error_code`. Nombre de tienda vía `storeNamesForCurrentTenant` (solo tiendas de la organización de la petición). RQ1.2 firme; P4 resuelta por DT-68. Prueba en vivo sigue para QA: `RESULTADO-FQ1-fix2.md`.

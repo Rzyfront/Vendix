@@ -75,6 +75,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         findOne: jest.fn(),
         findOneForCurrentTenant: jest.fn(),
         enqueueRetry: jest.fn(),
+        storeNamesForCurrentTenant: jest
+          .fn()
+          .mockResolvedValue(new Map([[7, 'Tienda Centro']])),
       },
       ...overrides,
     } as any;
@@ -496,6 +499,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         source_type: 'payment.received',
         source_id: 4821,
         store_id: 7,
+        event_payload: { source_type: 'payment.received', document_number: 'FV-1024' },
         // Caso QUI-576: rama sin factura debita bruto + DR 1355 → desbalance
         // igual a la retención. La tool lo expone tal cual; el reintento (F-13)
         // lo cita, no lo recalcula.
@@ -536,20 +540,22 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         summary: '2 fallo(s) de contabilización sin resolver',
         failures: [
           {
-            id: 77,
-            handler_key: 'payment.received',
-            source: { type: 'payment.received', id: 4821 },
-            store_id: 7,
+            failure_ref: 77,
+            label: 'Pago FV-1024 · Tienda Centro · 2026-09-15',
+            event: 'Pago',
+            document: 'FV-1024',
+            store: 'Tienda Centro',
             error_message:
               'Unbalanced entry: debit=33000, credit=30000, difference=3000',
             attempt_count: 3,
             created_at: '2026-09-15',
           },
           {
-            id: 78,
-            handler_key: 'purchase_order.received',
-            source: { type: 'purchase_order.received', id: 55 },
-            store_id: null,
+            failure_ref: 78,
+            label: 'Orden de compra · Organización (sin tienda) · 2026-09-16',
+            event: 'Orden de compra',
+            document: null,
+            store: 'Organización (sin tienda)',
             error_message:
               'No open fiscal period covers entry_date 2026-09-15',
             attempt_count: 1,
@@ -560,8 +566,31 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         limit: 20,
         total_unresolved: 2,
         next_step:
-          'Para reintentar un fallo usa retry_entry_failure (F-13) citando su id; si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
+          'Para reintentar un fallo usa retry_entry_failure (F-13) con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
       });
+      expect(
+        deps.entryFailureService.storeNamesForCurrentTenant,
+      ).toHaveBeenCalledWith([7]);
+    });
+
+    it('R4 · DT-68: lo visible del fallo no trae id del fallo, de la tienda ni del documento', async () => {
+      const { deps, tools } = buildTools();
+      deps.entryFailureService.listUnresolved.mockResolvedValue({
+        data: FAILURES,
+        total: 2,
+        page: 1,
+        limit: 20,
+      });
+
+      const answer = await run(tools, 'list_entry_failures', {});
+
+      for (const f of answer.failures) {
+        expect(f).not.toHaveProperty('id');
+        expect(f).not.toHaveProperty('store_id');
+        expect(f).not.toHaveProperty('source');
+        expect(f.label).not.toMatch(/#|\b(77|78|4821|55|7)\b/);
+      }
+      expect(answer.next_step).not.toContain('citando su id');
     });
 
     it('sin fallos → summary en cero y sin next_step', async () => {
@@ -1410,6 +1439,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       handler_key: 'payment.received',
       source_type: 'payment.received',
       source_id: 4821,
+      store_id: 7,
+      event_payload: { document_number: 'FV-1024' },
+      created_at: new Date('2026-09-15T10:00:00.000Z'),
       error_message: 'Unbalanced entry: debit=33000, credit=30000',
       attempt_count: 3,
       resolved_at: null,
@@ -1425,7 +1457,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
       expect(previewResult).toEqual({
         status: 'ok',
-        target: 'payment.received — payment.received #4821',
+        target: 'Pago FV-1024 · Tienda Centro · 2026-09-15',
         changes: [
           {
             field: 'retry',
@@ -1443,10 +1475,12 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
       expect(deps.entryFailureService.enqueueRetry).toHaveBeenCalledWith(77);
       expect(answer.enqueued).toEqual({
-        failure_id: 77,
-        handler_key: 'payment.received',
-        source: { type: 'payment.received', id: 4821 },
+        label: 'Pago FV-1024 · Tienda Centro · 2026-09-15',
+        event: 'Pago',
+        document: 'FV-1024',
+        store: 'Tienda Centro',
       });
+      expect(JSON.stringify(answer)).not.toMatch(/\b(77|4821)\b/);
       expect(answer.next_step).toContain('F-12');
     });
 
@@ -1462,7 +1496,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
 
       expect(result.status).toBe('error');
-      expect(result.message).toContain('ya está resuelto');
+      expect(result.message).toContain('ya quedó registrado');
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });
 
@@ -1475,13 +1509,19 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       const previewResult = await preview(tools, 'retry_entry_failure', {
         failure_id: 77,
       });
+      const NOT_FOUND =
+        'No encontramos ese asiento automático pendiente en esta tienda. Vuelve a la lista de asientos pendientes y elige uno de los que aparecen.';
       expect(previewResult.status).toBe('error');
-      expect(previewResult.message).toContain('No existe el fallo 77');
+      expect(previewResult.message).toBe(NOT_FOUND);
+      expect(previewResult.target).toBe('Asiento automático pendiente');
+      expect(JSON.stringify(previewResult)).not.toContain('77');
 
       const answer = await run(tools, 'retry_entry_failure', {
         failure_id: 77,
       });
-      expect(answer.error).toBe('No existe el fallo 77. No se encoló nada.');
+      expect(answer.error).toBe(`${NOT_FOUND} No se encoló nada.`);
+      expect(answer.error_code).toBe('ACC_ENTRY_FAILURE_NOT_FOUND');
+      expect(JSON.stringify(answer)).not.toContain('77');
       expect(deps.entryFailureService.findOne).not.toHaveBeenCalled();
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });
@@ -1493,7 +1533,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         failure_id: -2,
       });
 
-      expect(answer.error).toContain('failure_id inválido');
+      expect(answer.error).toBe('No identifiqué el asiento pendiente.');
       expect(answer.next_step).toContain('F-12');
       expect(deps.entryFailureService.findOneForCurrentTenant).not.toHaveBeenCalled();
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();

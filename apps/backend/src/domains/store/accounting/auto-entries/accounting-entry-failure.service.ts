@@ -393,6 +393,23 @@ export class AccountingEntryFailureService {
   }
 
   /**
+   * Nombres de tienda para mostrar fallos sin ids (R4 · DT-68). Solo tiendas
+   * de la organización de la petición: un id ajeno no devuelve nombre.
+   */
+  async storeNamesForCurrentTenant(
+    store_ids: number[],
+  ): Promise<Map<number, string>> {
+    const organization_id = RequestContextService.getOrganizationId();
+    const ids = [...new Set(store_ids.filter((id) => Number.isInteger(id)))];
+    if (!organization_id || ids.length === 0) return new Map();
+    const stores = await this.prisma.withoutScope().stores.findMany({
+      where: { organization_id, id: { in: ids } },
+      select: { id: true, name: true },
+    });
+    return new Map(stores.map((s) => [s.id, s.name]));
+  }
+
+  /**
    * Lectura SIN filtro de tenant. Solo para el worker de reintentos
    * (`AccountingEntryRetryProcessor`), que corre fuera de una petición y
    * recibe el id desde la cola. Las rutas HTTP usan

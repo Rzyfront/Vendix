@@ -40,9 +40,23 @@ function buildService() {
     findFirst: jest.fn(async ({ where }) => ROWS.find((r) => matches(r, where)) ?? null),
     findUnique: jest.fn(async ({ where }) => ROWS.find((r) => r.id === where.id) ?? null),
   };
-  const prisma = { withoutScope: () => ({ accounting_entry_failures: table }) };
+  const STORES = [
+    { id: 1, organization_id: 10, name: 'Tienda Centro' },
+    { id: 2, organization_id: 10, name: 'Tienda Norte' },
+    { id: 5, organization_id: 20, name: 'Tienda Ajena' },
+  ];
+  const stores = {
+    findMany: jest.fn(async ({ where }) =>
+      STORES.filter(
+        (s) => s.organization_id === where.organization_id && where.id.in.includes(s.id),
+      ).map(({ id, name }) => ({ id, name })),
+    ),
+  };
+  const prisma = {
+    withoutScope: () => ({ accounting_entry_failures: table, stores }),
+  };
   const service = new AccountingEntryFailureService(prisma as any, { add: jest.fn() } as any);
-  return { service, table };
+  return { service, table, stores };
 }
 
 const asStore = <T>(organization_id: number, store_id: number, fn: () => Promise<T>) =>
@@ -107,5 +121,31 @@ describe('AccountingEntryFailureService — aislamiento por tenant (FQ1 TQ1.1)',
     const { service } = buildService();
     const failure = await service.findOne(4);
     expect(failure?.organization_id).toBe(20);
+  });
+
+  it('R4 · DT-68: nombres de tienda solo de la organización de la petición', async () => {
+    const { service, stores } = buildService();
+    const names = await asStore(10, 1, () =>
+      service.storeNamesForCurrentTenant([1, 2, 5, 1]),
+    );
+    expect([...names.entries()]).toEqual([
+      [1, 'Tienda Centro'],
+      [2, 'Tienda Norte'],
+    ]);
+    expect(stores.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organization_id: 10, id: { in: [1, 2, 5] } } }),
+    );
+  });
+
+  it('sin organización o sin tiendas no consulta nombres', async () => {
+    const { service, stores } = buildService();
+    const empty = await asStore(10, 1, () => service.storeNamesForCurrentTenant([]));
+    const no_org = await RequestContextService.run(
+      { is_super_admin: false, is_owner: false },
+      () => service.storeNamesForCurrentTenant([1]),
+    );
+    expect(empty.size).toBe(0);
+    expect(no_org.size).toBe(0);
+    expect(stores.findMany).not.toHaveBeenCalled();
   });
 });
