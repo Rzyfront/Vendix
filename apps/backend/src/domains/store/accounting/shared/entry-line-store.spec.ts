@@ -118,6 +118,25 @@ describe('AutoEntryService.postAutoEntry · store of each line (F9-R5)', () => {
     ]);
   });
 
+  it('a line that brings its own store keeps it; the rest copy the header (P2-3)', async () => {
+    const tx = buildTx(null);
+    const base = entry();
+    await buildPoster().postAutoEntry(
+      {
+        ...base,
+        lines: [
+          { ...base.lines[0], store_id: 12 },
+          { ...base.lines[1], store_id: 11 },
+          base.lines[2],
+        ],
+      } as any,
+      tx as any,
+    );
+
+    const lines = tx.accounting_entry_lines.createMany.mock.calls[0][0].data;
+    expect(lines.map((l: any) => l.store_id)).toEqual([12, 11, null]);
+  });
+
   it('organization entry (no store on the header): lines without store, never the first store', async () => {
     const tx = buildTx(null);
     await buildPoster().postAutoEntry(entry() as any, tx as any);
@@ -230,6 +249,8 @@ describe('AutoEntryService.onStockTransferCompleted · transfer between stores (
       [300, 0],
       [0, 300],
     ]);
+    // P2-3: destination line in Sur, origin line in Norte.
+    expect(arg.lines.map((l: any) => l.store_id)).toEqual([12, 11]);
   });
 
   it('between locations of the same store: keeps the store (previous behavior)', async () => {
@@ -241,5 +262,8 @@ describe('AutoEntryService.onStockTransferCompleted · transfer between stores (
       to_store_id: 11,
     });
     expect(createAutoEntry.mock.calls[0][0].store_id).toBe(11);
+    expect(
+      createAutoEntry.mock.calls[0][0].lines.map((l: any) => l.store_id),
+    ).toEqual([undefined, undefined]);
   });
 });
