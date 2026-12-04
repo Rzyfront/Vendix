@@ -4,35 +4,22 @@ import {
   stampFiscalResponsibility,
 } from './ai-tool-registry';
 import type { RegisteredTool } from './interfaces/tool.interface';
-import { createAccountingTools } from './domains/accounting.tools';
-import { createCashRegisterTools } from './domains/cash-register.tools';
-import { createExpenseTools } from './domains/expenses.tools';
-import { createFinanceOpsTools } from './domains/finance-ops.tools';
-import { createFiscalTools } from './domains/fiscal.tools';
-import { createInventoryTools } from './domains/inventory.tools';
-import { createInvoicingTools } from './domains/invoicing.tools';
-import { createOrdersTools } from './domains/orders.tools';
-import { createPaymentTools } from './domains/payments.tools';
-import { createPayrollTools } from './domains/payroll.tools';
-import { createProductTools } from './domains/products.tools';
-import { createPurchasingTools } from './domains/purchasing.tools';
-import { createReceivablesPayablesTools } from './domains/receivables-payables.tools';
-import { createReturnTools } from './domains/returns.tools';
-import { createSettingsAdminTools } from './domains/settings-admin.tools';
-import { createSubscriptionTools } from './domains/subscriptions.tools';
-import { createWithholdingTools } from './domains/withholding.tools';
+import { CatalogTool, collectToolCatalog } from './tool-catalog.test-helper';
 
 /**
  * FV0 · TV0.1 (R1, R3, A5 · RV0.1, RV0.4) — red de cobertura de
  * `fiscalResponsibility`.
  *
  * Toda escritura fiscal o contable declara quién responde por ella, para que
- * la tarjeta de confirmación muestre el aviso (reforzado en `strict`). Una
- * herramienta nueva en estos dominios, o con nombre fiscal en cualquier otro,
- * que llegue sin la marca rompe este spec antes de llegar a producción.
+ * la tarjeta de confirmación muestre el aviso (reforzado en `strict`).
  *
- * Fuera de la red (operación, no módulo fiscal ni contable; su contabilidad es
- * automática): gastos, pagos POS, caja, órdenes, compras, inventario.
+ * La red recorre el catálogo REAL: `collectToolCatalog()` descubre toda fábrica
+ * `create*Tools` bajo `src/`, no una lista escrita a mano. Una herramienta
+ * nueva sin declarar rompe este spec si:
+ *  - escribe en un dominio contable o fiscal (en cualquier fábrica);
+ *  - tiene nombre fiscal o contable (en cualquier dominio);
+ *  - vive en una fábrica fiscal;
+ *  - vive en una fábrica que escribe y nadie clasificó todavía.
  */
 
 /** Dominios contables: aviso base (`standard`). */
@@ -46,18 +33,81 @@ const ACCOUNTING_DOMAINS = [
 const FISCAL_DOMAINS = ['fiscal', 'invoicing', 'withholding'];
 
 /** Escrituras fiscales que viven fuera de los dominios fiscales. */
-const FISCAL_TOOLS_ELSEWHERE = [
-  'update_fiscal_data',
-  'start_fiscal_wizard',
-  'migrate_fiscal_scope',
-];
+const FISCAL_TOOLS_ELSEWHERE = ['update_fiscal_data', 'start_fiscal_wizard'];
 
 /** Nombre fiscal o contable en cualquier dominio (red por nombre). */
 const FISCAL_NAME_PATTERN =
-  /dian|fiscal|declaration|exogenous|journal|puc_|account_mapping|tax_category|payroll|withholding|invoice|settlement|depreciation/;
+  /dian|fiscal|declaration|exogenous|journal|puc_|account_mapping|tax_|payroll|withholding|retenc|retention|invoice|settlement|depreciation|cost_center|accounting/;
 
 /** Emisión o envío ante la DIAN (N3): siempre `strict` e irreversible. */
 const DIAN_EMISSION_PATTERN = /dian|send_invoice|accept_invoice|submit_|declaration_submitted/;
+
+/**
+ * Clasificación OBLIGATORIA de toda fábrica que registra escrituras
+ * (ruta relativa a `src/`):
+ *  - `fiscal`: cada escritura declara su responsabilidad.
+ *  - `mixed`: solo las escrituras de `FISCAL_TOOLS_ELSEWHERE` la declaran.
+ *  - `operation`: operación del negocio; su contabilidad es automática y
+ *    ninguna escritura declara responsabilidad.
+ * Una fábrica nueva con escrituras que no esté aquí rompe el spec.
+ */
+type FactoryClass = 'fiscal' | 'mixed' | 'operation';
+const FACTORY_CLASSES: Record<string, FactoryClass> = {
+  // Fiscal y contable
+  'ai-engine/tools/domains/accounting.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/finance-ops.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/fiscal.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/receivables-payables.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/withholding.tools.ts': 'fiscal',
+  // Datos fiscales de la tienda junto a roles y permisos
+  'ai-engine/tools/domains/settings-admin.tools.ts': 'mixed',
+  // Operación (la contabilidad la generan los eventos, no la herramienta).
+  // El puente HTTP no declara: `write_endpoint` sobre una ruta fiscal o
+  // contable siempre reconfirma por su ruta (`PlanApprovalService`).
+  'ai-engine/tools/bridge/api-bridge.tools.ts': 'operation',
+  'ai-engine/tools/domains/capability-request.tools.ts': 'operation',
+  'ai-engine/tools/domains/cash-register.tools.ts': 'operation',
+  'ai-engine/tools/domains/catalog-taxonomy.tools.ts': 'operation',
+  'ai-engine/tools/domains/crm-customers.tools.ts': 'operation',
+  'ai-engine/tools/domains/crm-pipeline.tools.ts': 'operation',
+  'ai-engine/tools/domains/crm-segments.tools.ts': 'operation',
+  'ai-engine/tools/domains/crm-tags.tools.ts': 'operation',
+  'ai-engine/tools/domains/crm-tasks-campaigns.tools.ts': 'operation',
+  'ai-engine/tools/domains/dispatch.tools.ts': 'operation',
+  'ai-engine/tools/domains/documents.tools.ts': 'operation',
+  'ai-engine/tools/domains/expenses.tools.ts': 'operation',
+  'ai-engine/tools/domains/inventory-transfers.tools.ts': 'operation',
+  'ai-engine/tools/domains/inventory.tools.ts': 'operation',
+  'ai-engine/tools/domains/kitchen.tools.ts': 'operation',
+  'ai-engine/tools/domains/lodging.tools.ts': 'operation',
+  'ai-engine/tools/domains/marketing.tools.ts': 'operation',
+  'ai-engine/tools/domains/memberships.tools.ts': 'operation',
+  'ai-engine/tools/domains/menus.tools.ts': 'operation',
+  'ai-engine/tools/domains/notifications.tools.ts': 'operation',
+  'ai-engine/tools/domains/orders.tools.ts': 'operation',
+  'ai-engine/tools/domains/payments.tools.ts': 'operation',
+  'ai-engine/tools/domains/pricing.tools.ts': 'operation',
+  'ai-engine/tools/domains/products.tools.ts': 'operation',
+  'ai-engine/tools/domains/purchasing.tools.ts': 'operation',
+  'ai-engine/tools/domains/quotations.tools.ts': 'operation',
+  'ai-engine/tools/domains/reminders.tools.ts': 'operation',
+  'ai-engine/tools/domains/reservations.tools.ts': 'operation',
+  'ai-engine/tools/domains/returns.tools.ts': 'operation',
+  'ai-engine/tools/domains/services.tools.ts': 'operation',
+  'ai-engine/tools/domains/shipping.tools.ts': 'operation',
+  'ai-engine/tools/domains/store-users.tools.ts': 'operation',
+  'ai-engine/tools/domains/subscriptions.tools.ts': 'operation',
+  'ai-engine/tools/domains/suppliers.tools.ts': 'operation',
+  'ai-engine/tools/domains/tables.tools.ts': 'operation',
+  'ai-engine/tools/domains/variants.tools.ts': 'operation',
+  'ai-engine/tools/domains/workflows.tools.ts': 'operation',
+  // `upsert_customer` guarda el régimen y la calidad de agente retenedor del
+  // CLIENTE (dato del tercero, igual que la pantalla de clientes); no toca la
+  // identidad fiscal ni los libros de la tienda.
+  'ai-engine/tools/domains/writes.tools.ts': 'operation',
+};
 
 /**
  * Inventario fijado (entregable FV0): herramienta → responsabilidad. Quitar o
@@ -112,69 +162,143 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   submit_exogenous_report: 'strict',
   create_tax_category: 'strict',
   update_tax_category: 'strict',
-  // Datos fiscales de la tienda
+  // Datos fiscales de la tienda (Q25/DT-58: migrar el alcance fiscal ya no
+  // es una escritura de Vex; es del panel de la organización)
   update_fiscal_data: 'strict',
   start_fiscal_wizard: 'strict',
-  migrate_fiscal_scope: 'strict',
 };
-
-function buildRegistry(): AIToolRegistry {
-  // Las fábricas solo tocan `deps` dentro de handlers/previews.
-  const deps = {} as any;
-  const registry = new AIToolRegistry(deps);
-  for (const factory of [
-    createAccountingTools,
-    createCashRegisterTools,
-    createExpenseTools,
-    createFinanceOpsTools,
-    createFiscalTools,
-    createInventoryTools,
-    createInvoicingTools,
-    createOrdersTools,
-    createPaymentTools,
-    createPayrollTools,
-    createProductTools,
-    createPurchasingTools,
-    createReceivablesPayablesTools,
-    createReturnTools,
-    createSettingsAdminTools,
-    createSubscriptionTools,
-    createWithholdingTools,
-  ]) {
-    registry.registerMany(factory(deps));
-  }
-  return registry;
-}
 
 const isWrite = (t: RegisteredTool) =>
   t.requiresConfirmation === true && t.readOnly !== true && t.clientSide !== true;
+
+const fileOf = (source: string) => source.split('#')[0];
+
+/**
+ * Escrituras fiscales o contables sin la marca, y fábricas con escrituras sin
+ * clasificar. Vacío = la red está completa.
+ */
+function coverageViolations(
+  catalog: CatalogTool[],
+  classes: Record<string, FactoryClass>,
+): string[] {
+  const out = new Set<string>();
+  for (const { tool, source } of catalog) {
+    if (!isWrite(tool)) continue;
+    const file = fileOf(source);
+    const where = `${file}: ${tool.domain}/${tool.name}`;
+    const declared = tool.fiscalResponsibility;
+    const cls = classes[file];
+    if (!cls) out.add(`fábrica sin clasificar en FACTORY_CLASSES: ${file}`);
+    if (ACCOUNTING_DOMAINS.includes(tool.domain) && !declared)
+      out.add(`dominio contable sin declarar: ${where}`);
+    if (FISCAL_DOMAINS.includes(tool.domain) && declared !== 'strict')
+      out.add(`dominio fiscal sin strict: ${where}`);
+    if (FISCAL_NAME_PATTERN.test(tool.name) && !declared)
+      out.add(`nombre fiscal sin declarar: ${where}`);
+    if (cls === 'fiscal' && !declared)
+      out.add(`fábrica fiscal sin declarar: ${where}`);
+    if (cls === 'mixed' && FISCAL_TOOLS_ELSEWHERE.includes(tool.name) && !declared)
+      out.add(`dato fiscal sin declarar: ${where}`);
+    if (cls === 'operation' && declared)
+      out.add(`fábrica de operación con marca (clasifícala): ${where}`);
+  }
+  return [...out].sort();
+}
+
+const CATALOG = collectToolCatalog();
+
+function buildRegistry(): AIToolRegistry {
+  const registry = new AIToolRegistry({} as any);
+  registry.registerMany(CATALOG.map(({ tool }) => tool));
+  return registry;
+}
 
 describe('fiscal-responsibility-coverage · TV0.1', () => {
   const registry = buildRegistry();
   const writes = registry.getAll().filter(isWrite);
 
-  it('toda escritura de un dominio contable declara standard', () => {
-    const violators = writes
-      .filter((t) => ACCOUNTING_DOMAINS.includes(t.domain))
-      .filter((t) => !t.fiscalResponsibility)
-      .map((t) => `${t.domain}/${t.name}`);
-    expect(violators).toEqual([]);
+  it('recorre el catálogo real, no una lista fija (más fábricas que las 17 de antes)', () => {
+    const factories = new Set(CATALOG.map(({ source }) => fileOf(source)));
+    expect(factories.size).toBeGreaterThan(60);
+    expect(writes.length).toBeGreaterThan(100);
   });
 
-  it('toda escritura de un dominio fiscal declara strict', () => {
-    const violators = writes
-      .filter((t) => FISCAL_DOMAINS.includes(t.domain))
-      .filter((t) => t.fiscalResponsibility !== 'strict')
-      .map((t) => `${t.domain}/${t.name}`);
-    expect(violators).toEqual([]);
+  it('ninguna escritura fiscal o contable queda sin declarar y toda fábrica con escrituras está clasificada', () => {
+    expect(coverageViolations(CATALOG, FACTORY_CLASSES)).toEqual([]);
   });
 
-  it('ninguna escritura con nombre fiscal o contable queda sin declarar, en ningún dominio', () => {
-    const violators = writes
-      .filter((t) => FISCAL_NAME_PATTERN.test(t.name))
-      .filter((t) => !t.fiscalResponsibility)
-      .map((t) => `${t.domain}/${t.name}`);
-    expect(violators).toEqual([]);
+  it('FACTORY_CLASSES no guarda fábricas que ya no existen o no escriben', () => {
+    const writing = new Set(
+      CATALOG.filter(({ tool }) => isWrite(tool)).map(({ source }) => fileOf(source)),
+    );
+    expect(Object.keys(FACTORY_CLASSES).filter((f) => !writing.has(f))).toEqual([]);
+  });
+
+  describe('la red detecta una herramienta nueva sin declarar', () => {
+    const write = (over: Partial<RegisteredTool>): RegisteredTool => ({
+      name: 'x',
+      domain: 'products',
+      description: 'x',
+      parameters: { type: 'object', properties: {} },
+      requiredPermissions: ['p'],
+      requiresConfirmation: true,
+      ...over,
+    });
+    const withExtra = (tool: RegisteredTool, file: string) =>
+      coverageViolations(
+        [...CATALOG, { tool, source: `${file}#createXTools` }],
+        FACTORY_CLASSES,
+      );
+
+    it('create_cost_center (dominio accounting) en una fábrica nueva', () => {
+      expect(
+        withExtra(
+          write({ name: 'create_cost_center', domain: 'accounting' }),
+          'ai-engine/tools/domains/cost-centers.tools.ts',
+        ),
+      ).toEqual([
+        'dominio contable sin declarar: ai-engine/tools/domains/cost-centers.tools.ts: accounting/create_cost_center',
+        'fábrica sin clasificar en FACTORY_CLASSES: ai-engine/tools/domains/cost-centers.tools.ts',
+        'nombre fiscal sin declarar: ai-engine/tools/domains/cost-centers.tools.ts: accounting/create_cost_center',
+      ]);
+    });
+
+    it('set_supplier_retention (dominio inventory) en una fábrica de operación', () => {
+      expect(
+        withExtra(
+          write({ name: 'set_supplier_retention', domain: 'inventory' }),
+          'ai-engine/tools/domains/suppliers.tools.ts',
+        ),
+      ).toEqual([
+        'nombre fiscal sin declarar: ai-engine/tools/domains/suppliers.tools.ts: inventory/set_supplier_retention',
+      ]);
+    });
+
+    it('una escritura sin nombre fiscal dentro de una fábrica fiscal', () => {
+      expect(
+        withExtra(
+          write({ name: 'approve_bonus', domain: 'staff' }),
+          'ai-engine/tools/domains/payroll.tools.ts',
+        ),
+      ).toEqual([
+        'fábrica fiscal sin declarar: ai-engine/tools/domains/payroll.tools.ts: staff/approve_bonus',
+      ]);
+    });
+
+    it('cualquier escritura en una fábrica que nadie clasificó', () => {
+      expect(
+        withExtra(write({ name: 'save_thing' }), 'domains/store/new/new.tools.ts'),
+      ).toEqual(['fábrica sin clasificar en FACTORY_CLASSES: domains/store/new/new.tools.ts']);
+    });
+
+    it('las lecturas no cuentan', () => {
+      expect(
+        withExtra(
+          write({ name: 'get_cost_center', domain: 'accounting', readOnly: true, requiresConfirmation: undefined }),
+          'ai-engine/tools/domains/cost-centers.tools.ts',
+        ),
+      ).toEqual([]);
+    });
   });
 
   it.each(FISCAL_TOOLS_ELSEWHERE)(
@@ -222,6 +346,13 @@ describe('fiscal-responsibility-coverage · TV0.1', () => {
     expect(reads.map((t) => t.name)).toEqual([]);
   });
 
+  it('migrate_fiscal_scope ya no escribe (Q25/DT-58): es lectura que orienta al panel de la organización', () => {
+    const tool = registry.get('migrate_fiscal_scope');
+    expect(tool?.readOnly).toBe(true);
+    expect(tool?.requiresConfirmation).toBeUndefined();
+    expect(tool?.fiscalResponsibility).toBeUndefined();
+  });
+
   describe('las cinco contradicciones del inventario, corregidas', () => {
     it('export_payroll_ach es lectura y ya no se marca irreversible', () => {
       const tool = registry.get('export_payroll_ach');
@@ -232,7 +363,6 @@ describe('fiscal-responsibility-coverage · TV0.1', () => {
     it.each([
       'update_fiscal_data',
       'start_fiscal_wizard',
-      'migrate_fiscal_scope',
       'reset_account_mappings',
     ])('%s porta irreversible: true (nunca entra a un lote)', (name) => {
       expect(registry.get(name)?.irreversible).toBe(true);
