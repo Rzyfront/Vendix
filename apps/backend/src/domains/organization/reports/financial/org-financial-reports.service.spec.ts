@@ -76,11 +76,16 @@ interface Dataset {
 
 function buildService(data: Dataset) {
   const periods = data.periods;
-  const entries = data.entries.map((e) => ({
+  const entries: Row[] = data.entries.map((e) => ({
     ...e,
     fiscal_period: periods.find((p) => p.id === e.fiscal_period_id),
     store: data.stores.find((s) => s.id === e.store_id) ?? null,
   }));
+  const entryById = (id: number): Row => {
+    const entry = entries.find((e) => e.id === id);
+    if (!entry) throw new Error(`dataset line points to missing entry ${id}`);
+    return entry;
+  };
   const lines = data.lines.map(([entry_id, account_id, debit, credit, store_id], i) => ({
     id: i + 1,
     entry_id,
@@ -90,7 +95,7 @@ function buildService(data: Dataset) {
     store_id: store_id ?? null,
     description: null,
     third_party_name: null,
-    entry: entries.find((e) => e.id === entry_id),
+    entry: entryById(entry_id),
     store: data.stores.find((s) => s.id === store_id) ?? null,
   }));
 

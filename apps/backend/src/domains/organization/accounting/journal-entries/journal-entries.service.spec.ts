@@ -33,6 +33,14 @@ const DTO = {
   ],
 };
 
+type FindManyArgs = { where: Record<string, unknown> };
+
+function firstFindManyWhere(findMany: jest.Mock<Promise<unknown[]>, [FindManyArgs]>) {
+  const call = findMany.mock.calls[0];
+  if (!call) throw new Error('findMany was not called');
+  return call[0].where;
+}
+
 function build(fiscal_scope: 'ORGANIZATION' | 'STORE' = 'ORGANIZATION') {
   const seenStore: Array<number | undefined> = [];
   const storeJournal = {
@@ -74,7 +82,7 @@ function build(fiscal_scope: 'ORGANIZATION' | 'STORE' = 'ORGANIZATION') {
       findFirst: jest.fn(async ({ where }: any) =>
         where.id === 70 ? { id: 70, store_id: null } : where.id === 71 ? { id: 71, store_id: 12 } : null,
       ),
-      findMany: jest.fn(async () => []),
+      findMany: jest.fn(async (_args: FindManyArgs): Promise<unknown[]> => []),
       count: jest.fn(async () => 0),
     },
   };
@@ -154,7 +162,7 @@ describe('OrgJournalEntriesService.findAll · libro diario by establishment (F9-
   it('«Sin establecimiento»: entries with a line without store on either side', async () => {
     const { service, orgPrisma } = build();
     const result = await asOrg(() => service.findAll({ store_id: 'none' } as any));
-    const where = orgPrisma.accounting_entries.findMany.mock.calls[0][0].where;
+    const where = firstFindManyWhere(orgPrisma.accounting_entries.findMany);
     expect(where.accounting_entry_lines).toEqual({
       some: { store_id: null, entry: { store_id: null } },
     });
@@ -168,7 +176,7 @@ describe('OrgJournalEntriesService.findAll · libro diario by establishment (F9-
   it('a store: entries with a line of that store (COALESCE), labelled by name', async () => {
     const { service, orgPrisma } = build();
     const result = await asOrg(() => service.findAll({ store_id: 11 } as any));
-    const where = orgPrisma.accounting_entries.findMany.mock.calls[0][0].where;
+    const where = firstFindManyWhere(orgPrisma.accounting_entries.findMany);
     expect(where.accounting_entry_lines).toEqual({
       some: { OR: [{ store_id: 11 }, { store_id: null, entry: { store_id: 11 } }] },
     });
@@ -178,7 +186,7 @@ describe('OrgJournalEntriesService.findAll · libro diario by establishment (F9-
   it('«Todos»: no establishment filter', async () => {
     const { service, orgPrisma } = build();
     const result = await asOrg(() => service.findAll({} as any));
-    expect(orgPrisma.accounting_entries.findMany.mock.calls[0][0].where).not.toHaveProperty(
+    expect(firstFindManyWhere(orgPrisma.accounting_entries.findMany)).not.toHaveProperty(
       'accounting_entry_lines',
     );
     expect(result.meta.scope_label).toBe('Todos (consolidado)');

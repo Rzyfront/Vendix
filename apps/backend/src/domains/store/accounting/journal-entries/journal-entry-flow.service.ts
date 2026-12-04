@@ -106,6 +106,7 @@ export async function voidEntryWithReversal(
       third_party_type?: string | null;
       third_party_name?: string | null;
       third_party_tax_id?: string | null;
+      store_id?: number | null;
     }>;
   },
   actor: { organization_id: number; user_id?: number | null },
