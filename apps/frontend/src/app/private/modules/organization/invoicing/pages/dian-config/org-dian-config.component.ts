@@ -1,6 +1,6 @@
 import { Component, DestroyRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Subscription, timeout } from 'rxjs';
+import { Subscription, firstValueFrom, timeout } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -55,6 +55,7 @@ import {
       <app-org-fiscal-scope-selector
         [selectedStoreId]="selectedStoreId()"
         [showHeader]="false"
+        [entityLevel]="true"
         (storeChange)="onFiscalStoreChange($event)"
       />
 
@@ -97,6 +98,12 @@ import {
         />
       </div>
 
+      @if (activationError(); as msg) {
+        <app-alert-banner variant="warning" heading="No se pudo abrir la activación">
+          {{ msg }}
+        </app-alert-banner>
+      }
+
       @if (errorMessage(); as msg) {
         <app-alert-banner variant="danger" heading="No se pudo cargar configuración DIAN">
           {{ msg }}
@@ -126,9 +133,10 @@ import {
               <app-button
                 size="sm"
                 customClasses="min-h-11"
+                [disabled]="needsStore() || activating()"
                 (clicked)="goToActivation()"
               >
-                Activar facturación electrónica
+                {{ requiresStoreSelector() ? 'Activar en esta tienda' : 'Activar facturación electrónica' }}
               </app-button>
               <app-inputsearch
                 class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
@@ -171,12 +179,12 @@ import {
             [cardConfig]="cardConfig"
             [loading]="loading()"
             [sortable]="true"
-            emptyTitle="Sin configuración DIAN"
-            emptyMessage="Sin configuración DIAN"
-            emptyDescription="No hay configuración DIAN para el alcance fiscal seleccionado."
+            [emptyTitle]="emptyTitle()"
+            [emptyMessage]="emptyTitle()"
+            [emptyDescription]="emptyDescription()"
             emptyIcon="shield-check"
             [showEmptyAction]="false"
-            [showEmptyClearFilters]="hasActiveFilters()"
+            [showEmptyClearFilters]="hasActiveFilters() && !needsStore()"
             (emptyClearFiltersClick)="clearFilters()"
           />
           }
@@ -234,8 +242,52 @@ export class OrgDianConfigComponent {
   readonly loading = signal(false);
   readonly readOnly = input(false);
 
+  readonly activating = signal(false);
+  readonly activationError = signal<string | null>(null);
+
+  /**
+   * W-12: under fiscal_scope ORGANIZATION the NIT activates from here. Under
+   * STORE every store owns its own DIAN configuration (the organization rail
+   * answers 400 without a store), so the activation opens inside the selected
+   * store instead of landing on a locked card.
+   */
   goToActivation(): void {
-    void this.router.navigate(['/admin/invoicing/activation']);
+    if (!this.requiresStoreSelector()) {
+      void this.router.navigate(['/admin/invoicing/activation']);
+      return;
+    }
+    void this.activateInSelectedStore();
+  }
+
+  private async activateInSelectedStore(): Promise<void> {
+    const storeId = this.selectedStoreId();
+    if (!storeId || this.activating()) return;
+    this.activating.set(true);
+    this.activationError.set(null);
+    try {
+      const response = await firstValueFrom(this.operationalStores.getStores({ limit: 200 }));
+      const rows = (Array.isArray(response?.data) ? response.data : []) as unknown as Array<{
+        id: number;
+        slug?: string;
+      }>;
+      const slug = rows.find((row) => row.id === storeId)?.slug;
+      if (!slug || !/^[a-zA-Z0-9-]{1,200}$/.test(slug)) {
+        this.activationError.set('No encontramos esa tienda. Entra desde Tiendas en el menú lateral.');
+        return;
+      }
+      const success = await this.environmentSwitch.performEnvironmentSwitch('STORE_ADMIN', slug);
+      if (!success) {
+        this.activationError.set('No se pudo entrar a la tienda. Solicita acceso a una persona autorizada.');
+        return;
+      }
+      await this.router.navigate(['/admin/invoicing/activation']);
+    } catch (error: unknown) {
+      this.activationError.set(
+        describeApiFailure(error).message || 'No se pudo entrar a la tienda. Usa Tiendas en el menú lateral.',
+      );
+    } finally {
+      this.activating.set(false);
+    }
   }
   readonly errorMessage = signal<string | null>(null);
   readonly errorAction = signal<ApiSuggestedAction | null>(null);
@@ -313,6 +365,16 @@ export class OrgDianConfigComponent {
     } finally { this.switchingReceptionStore.set(false); }
   }
   readonly requiresStoreSelector = computed(() => this.auth.fiscalScope() === 'STORE');
+  /** W-12/F-13: under STORE with no store chosen the screen asks for one. */
+  readonly needsStore = computed(() => this.requiresStoreSelector() && !this.selectedStoreId());
+  readonly emptyTitle = computed(() =>
+    this.needsStore() ? 'Selecciona una tienda' : 'Sin configuración DIAN',
+  );
+  readonly emptyDescription = computed(() =>
+    this.needsStore()
+      ? 'Elige un establecimiento para ver y configurar su facturación electrónica.'
+      : 'No hay configuración DIAN para el alcance fiscal seleccionado.',
+  );
   readonly receptionScopeReady = computed(() => !this.requiresStoreSelector() || this.selectedStoreId() !== null);
   readonly enabledCount = computed(() =>
     this.rows().filter((row) => ['enabled', 'accepted', 'production'].includes(String(row.enablement_status).toLowerCase())).length,
@@ -344,7 +406,6 @@ export class OrgDianConfigComponent {
         row.nit,
         row.nit_dv,
         row.store?.name,
-        row.store_id,
       ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(search));

@@ -42,6 +42,25 @@ export const orgInvoicingRoutes: Routes = [
           ),
       },
       {
+        // Notas crédito/débito, solo lectura (la operación llega en F7).
+        path: 'notes',
+        data: { documentKind: 'notes' },
+        loadComponent: () =>
+          import('./pages/invoices/org-invoice-list.component').then(
+            (c) => c.OrgInvoiceListComponent,
+          ),
+      },
+      {
+        // D-04: documentos soporte y notas de ajuste, solo lectura (la
+        // operación desde la organización llega con F7).
+        path: 'support-documents',
+        data: { documentKind: 'support' },
+        loadComponent: () =>
+          import('./pages/invoices/org-invoice-list.component').then(
+            (c) => c.OrgInvoiceListComponent,
+          ),
+      },
+      {
         path: 'received-documents',
         data: { receivedDocumentsScope: 'organization' },
         loadComponent: () =>
