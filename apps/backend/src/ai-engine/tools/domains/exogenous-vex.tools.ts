@@ -333,7 +333,24 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
           .join('; ');
         throw new Error(`Las reglas no son válidas: ${detail || 'revisa los campos enviados'}.`);
       }
-      const requested = deps.configService.normalizeConceptRules(config, concept_code, dto.rules);
+      const concept = template.concepts.find((c) => c.concept_code === concept_code);
+      if (!concept) {
+        throw new Error(`El concepto ${concept_code} no pertenece al formato ${code}.`);
+      }
+      // Quitar solo identifica la regla (columna, cuenta, exclusión): no
+      // exige el movimiento. Agregar y reemplazar validan como el servicio.
+      const requested: ExogenousRuleSnapshot[] =
+        mode === 'remove'
+          ? dto.rules.map((r) => ({
+              column_code: r.column_code,
+              source: r.source ?? concept.default_source,
+              account_pattern: r.account_pattern ?? null,
+              match_type: r.match_type ?? 'PREFIX',
+              exclude: r.exclude ?? false,
+              movement: r.movement ?? null,
+              source_field: r.source_field ?? null,
+            }))
+          : deps.configService.normalizeConceptRules(config, concept_code, dto.rules);
       const before = (config.rules ?? [])
         .filter((r: any) => r.concept_code === concept_code)
         .map(snapshot);
@@ -355,7 +372,6 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
         }
         after = before.filter((b) => !requested.some((r) => sameRule(b, r)));
       }
-      const concept = template.concepts.find((c) => c.concept_code === concept_code)!;
       concept_plan = { concept_code, concept_name: concept.name, before, after };
     }
 
@@ -521,7 +537,8 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
           }
           const cell = await deps.previewService.cellDetail(ctx, year, code, {
             concept_code: String(args.concept_code),
-            nit: String(args.nit).replace(/[^0-9a-zA-Z]/g, ''),
+            // Sin puntos ni DV: «900.123.456-7» → «900123456».
+            nit: String(args.nit).split('-')[0].replace(/[^0-9a-zA-Z]/g, ''),
             column_code: String(args.column_code),
           });
           return {
@@ -578,7 +595,7 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Descarga un formato de la exógena del año: el Excel de revisión (resumen por tercero y concepto, detalle por celda hasta las líneas y validaciones), calculado con la configuración de la empresa y su tope de cuantías menores; y el archivo oficial solo cuando el formato no tiene bloqueantes y el año está garantizado. Si hay bloqueantes los dice y no genera el archivo oficial. Es una exportación: no pide confirmación. Úsala solo cuando la persona pide descargar o exportar.',
+        'Descarga un formato de la exógena del año: el Excel de revisión (resumen por tercero y concepto, detalle por celda hasta las líneas y validaciones), calculado con la configuración de la empresa y su tope de cuantías menores. Hoy solo entrega ese Excel: el archivo oficial para presentar todavía no se genera desde Vex, y nunca con bloqueantes ni para un año no garantizado; si hay bloqueantes los dice. Es una exportación: no pide confirmación. Úsala solo cuando la persona pide descargar o exportar.',
       parameters: {
         type: 'object',
         properties: {
@@ -720,10 +737,22 @@ export function createExogenousVexTools(deps: ExogenousVexToolDeps): RegisteredT
           version = updated?.version ?? version;
         }
         if (plan.target_basis) {
-          const updated: any = await deps.configService.updateMinorAmountBasis(ctx, plan.year, plan.code, {
-            minor_amount_basis: plan.target_basis,
-          });
-          version = updated?.version ?? version;
+          try {
+            const updated: any = await deps.configService.updateMinorAmountBasis(ctx, plan.year, plan.code, {
+              minor_amount_basis: plan.target_basis,
+            });
+            version = updated?.version ?? version;
+          } catch (error) {
+            if (!plan.concept_plan) throw error;
+            // Las cuentas ya quedaron guardadas: se dice y se audita como parcial.
+            return {
+              applied: true,
+              partial: true,
+              error: `Las cuentas del concepto ${plan.concept_plan.concept_code} sí quedaron guardadas, pero el tope de cuantías menores no cambió: ${describeError(error)}`,
+              config_version: version,
+              minor_amount_basis: MINOR_AMOUNT_BASIS_LABELS[plan.current_basis],
+            };
+          }
         }
         return {
           applied: true,

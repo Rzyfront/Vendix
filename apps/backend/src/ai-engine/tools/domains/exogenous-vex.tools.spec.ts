@@ -302,7 +302,7 @@ describe('preview_exogenous_format · no escribe', () => {
         fiscal_year: 2026,
         format_code: '1001',
         concept_code: '5002',
-        nit: NIT_A,
+        nit: `${NIT_A.slice(0, 3)}.${NIT_A.slice(3, 6)}.${NIT_A.slice(6)}-7`,
         column_code: 'pago_deducible',
       });
       expect(cell).toMatchObject({
@@ -497,6 +497,40 @@ describe('configure_exogenous_mapping · vista previa + confirmación', () => {
       });
       expect(updateConcept).toHaveBeenCalledTimes(1);
       expect(updateMinorAmountBasis).toHaveBeenCalledTimes(1);
+    }));
+
+  it('quitar no exige el movimiento de la regla', () =>
+    scope(async () => {
+      const { registry, updateConcept } = build();
+      const answer = await apply(registry, 'configure_exogenous_mapping', {
+        fiscal_year: 2026,
+        format_code: '1001',
+        concept_code: '5002',
+        mode: 'remove',
+        rules: [{ column_code: 'ret_renta', account_pattern: '236515' }],
+      });
+      expect(answer.applied).toBe(true);
+      expect(updateConcept.mock.calls[0][4].rules.map((r: any) => r.account_pattern)).toEqual(['5110', '511095']);
+    }));
+
+  it('si el tope falla después de guardar las cuentas, lo dice y queda auditado como parcial', () =>
+    scope(async () => {
+      const { registry, updateMinorAmountBasis, audit } = build();
+      updateMinorAmountBasis.mockRejectedValueOnce(new Error('sin conexión'));
+      const answer = await apply(registry, 'configure_exogenous_mapping', {
+        ...MAPPING_ARGS,
+        minor_amount_basis: 'por_columna',
+      });
+      expect(answer).toMatchObject({
+        applied: true,
+        partial: true,
+        config_version: 4,
+        minor_amount_basis: 'Sobre el total del tercero',
+      });
+      expect(answer.error).toBe(
+        'Las cuentas del concepto 5002 sí quedaron guardadas, pero el tope de cuantías menores no cambió: sin conexión',
+      );
+      expect(audit).toHaveLength(1);
     }));
 
   it('bajo fiscal_scope ORGANIZATION no se propone ni se guarda (RV0.9)', () =>
