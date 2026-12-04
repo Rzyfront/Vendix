@@ -67,8 +67,9 @@ También se acepta el header `X-Api-Key: <llave>`. La llave identifica al comerc
 | `GET payroll-documents/:id`, `/xml` | read | Detalle y XML firmado de la nómina. |
 | `POST support-documents`, `GET support-documents`, `GET support-documents/:id`, `/pdf`, `/xml` | write / read | Documento soporte: compra a un proveedor no obligado a facturar (ver §4). |
 | `POST support-adjustment-notes`, `GET support-adjustment-notes`, `GET support-adjustment-notes/:id`, `/pdf`, `/xml` | write / read | Nota de ajuste sobre un documento soporte aceptado (`related_invoice_id`). |
+| `POST webhooks`, `GET webhooks`, `GET webhooks/:id`, `PATCH webhooks/:id`, `DELETE webhooks/:id`, `GET webhooks/:id/deliveries` | write / read | Suscripciones a eventos de documentos (§7). |
 
-Para conocer el estado DIAN de una nota o de un documento soporte, consulta su `GET …/:id`: no tienen un `dian-status` propio. No hay webhooks: el estado se consulta.
+Para conocer el estado DIAN de una nota o de un documento soporte, consulta su `GET …/:id`: no tienen un `dian-status` propio. También puedes recibir los cambios de estado por webhooks (§7).
 
 ### Idempotencia
 
@@ -328,6 +329,8 @@ Cuerpo de error:
 | 409 | `API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG` | Llave de producción en un comercio sin configuración DIAN de producción (de factura, o de documento soporte al emitir documento soporte o nota de ajuste). |
 | 409 | `API_V1_LIVE_KEY_TEST_CONFIG_IN_USE` | La configuración DIAN predeterminada del comercio es la de habilitación. |
 | 409 | `API_V1_XML_NOT_AVAILABLE` | El documento aún no tiene XML. |
+| 404 | `WEBHOOK_NOT_FOUND` | La suscripción no existe, fue eliminada, es de otro comercio o de otro ambiente. |
+| 409 | `WEBHOOK_LIMIT_REACHED` | Ya hay 10 suscripciones activas en el comercio y ambiente de la llave. |
 | 422 | `API_V1_VALIDATION` | Cuerpo inválido; `details.fields` trae los errores por campo. |
 | 422 | `API_V1_IDEMPOTENCY_KEY_REQUIRED` | Falta `Idempotency-Key` o tiene más de 80 caracteres. |
 | 429 | `API_KEY_RATE_LIMITED` | Más de 120 peticiones por minuto con la llave. |
@@ -335,3 +338,91 @@ Cuerpo de error:
 Las lecturas (`GET`) hoy no se bloquean por suscripción.
 
 Una emisión en producción puede devolver además códigos `INVOICING_*` del motor de facturación, ya sea en el error HTTP o dentro de `emission.error_code`.
+
+## 7. Webhooks
+
+En lugar de consultar `dian-status` en bucle, registra una URL y Vendix le avisa cada cambio de estado de los documentos del comercio de la llave.
+
+### Suscribirse
+
+```bash
+curl -X POST https://<host>/api/v1/webhooks \
+  -H "Authorization: Bearer vdx_live_ab12cd_<secreto>" \
+  -H "Content-Type: application/json" \
+  -d '{ "url": "https://aliado-ejemplo.co/webhooks/vendix", "events": ["document.issued", "document.accepted", "document.rejected"] }'
+```
+
+- La URL debe ser **https** y pública (sin IP privada, `localhost`, credenciales en la URL ni puertos bajo 1024 distintos de 443). Si no, 422 `API_V1_VALIDATION` con el motivo en `details.fields.url`.
+- La respuesta (201) trae `secret` (`whsec_…`) **una sola vez**. Guárdalo: `GET` solo muestra `secret_hint` (`whsec_…` + últimos 4 caracteres). Si lo pierdes, elimina la suscripción y crea otra.
+- `PATCH webhooks/:id` cambia `url`, `events`, `description` o `is_active` (pausar/reanudar). `DELETE webhooks/:id` la elimina: deja de recibir eventos y sus entregas pendientes se cancelan.
+- Crear, editar y eliminar piden el scope `fiscal:documents:write`; consultar, `read` o `write`.
+- Máximo 10 suscripciones activas por comercio y ambiente (409 `WEBHOOK_LIMIT_REACHED`).
+
+### Eventos
+
+| Evento | Cuándo |
+| --- | --- |
+| `document.issued` | El documento se transmitió a la DIAN y tiene veredicto; llega una vez, justo antes de `document.accepted` o `document.rejected`. |
+| `document.accepted` | La DIAN aceptó el documento. |
+| `document.rejected` | La DIAN rechazó el documento. |
+| `document.radian_event` | Se registró y la DIAN aceptó un evento RADIAN del documento (trae `data.radian_event`). |
+
+Aplican a facturas de venta y notas crédito y débito del comercio, emitidas por la API, el panel o el POS.
+
+### Qué se envía
+
+`POST` a la URL con `Content-Type: application/json`:
+
+```json
+{
+  "id": "evt_<40-hex>",
+  "type": "document.accepted",
+  "api_version": "v1",
+  "created_at": "2026-12-04T15:04:07.000Z",
+  "environment": "live",
+  "test": false,
+  "data": { "document": { "id": 101, "kind": "invoice", "number": "FE-101", "status": "accepted", "dian_status": "accepted", "cufe": "<cufe>", "…": "mismo objeto que GET /v1/invoices/:id" } }
+}
+```
+
+Cabeceras:
+
+| Cabecera | Valor |
+| --- | --- |
+| `X-Vendix-Event-Id` | Id del evento (= `id` del cuerpo). Es el mismo en todos los reintentos: úsalo para descartar duplicados. |
+| `X-Vendix-Event` | Tipo del evento. |
+| `X-Vendix-Delivery` | Id de la entrega (para soporte). |
+| `X-Vendix-Signature` | `t=<unix>,v1=<hex>`. |
+| `X-Vendix-Test` | `true` solo en eventos de prueba. |
+
+### Verificar la firma
+
+`v1 = hex(HMAC-SHA256(secret, "<t>.<cuerpo crudo>"))`. Calcúlalo sobre el cuerpo **tal como llegó** (antes de parsear el JSON), compáralo en tiempo constante y rechaza `t` con más de 5 minutos de diferencia con tu reloj.
+
+```js
+const crypto = require('crypto');
+function verify(secret, header, rawBody) {
+  const parts = Object.fromEntries(header.split(',').map((p) => p.split('=')));
+  const t = Number(parts.t);
+  if (!t || Math.abs(Date.now() / 1000 - t) > 300) return false;
+  const expected = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest();
+  const given = Buffer.from(parts.v1 || '', 'hex');
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+```
+
+### Reintentos
+
+- Responde **2xx en menos de 10 s**. Cualquier otro código, un error de red o el tiempo agotado cuentan como fallo. No se siguen redirecciones.
+- Tras un fallo se reintenta a 1 min, 5 min, 30 min, 2 h y 12 h (6 intentos en total). Después la entrega queda `dead`.
+- El cuerpo y el `X-Vendix-Event-Id` son idénticos en cada reintento; la firma se recalcula con un `t` nuevo.
+- Un mismo evento llega una sola vez por suscripción, aunque el estado se repita dentro de Vendix. Aun así, procesa por `X-Vendix-Event-Id` de forma idempotente.
+- `GET webhooks/:id/deliveries` (`limit` ≤ 50) muestra cada entrega: `status` (`pending`, `processing`, `delivered`, `failed` = se reintentará en `next_attempt_at`, `dead`), el último código y error, y `attempt_log` con los últimos 10 intentos.
+
+### Modo prueba
+
+Una suscripción creada con una llave `vdx_test_…` es de prueba. Cada documento simulado (factura o nota) le envía `document.issued` y `document.accepted` con `test: true`, `environment: "test"` y la cabecera `X-Vendix-Test: true`. Repetir la misma `Idempotency-Key` con el mismo cuerpo no genera eventos nuevos. Una suscripción de prueba nunca recibe eventos de producción, ni una de producción los de prueba, y cada llave solo ve las suscripciones de su ambiente.
+
+### Aislamiento
+
+El comercio y el ambiente salen de la llave. Una suscripción solo recibe eventos de su comercio; la de otro comercio responde 404.
