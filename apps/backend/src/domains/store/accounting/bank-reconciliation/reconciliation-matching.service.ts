@@ -1,8 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { ManualMatchDto } from './dto/manual-match.dto';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
 import { ReconciliationService } from './reconciliation.service';
 
 export interface AutoMatchResult {
@@ -92,20 +94,27 @@ export class ReconciliationMatchingService {
       .filter((m) => m.accounting_entry_id !== null)
       .map((m) => m.accounting_entry_id!);
 
+    // F1-R4 (P1-2): bajo ORGANIZATION, solo los asientos de esta tienda.
+    const entry_visibility =
+      await this.reconciliation_service.entryVisibilityContext();
     const accounting_entries = await this.prisma.accounting_entries.findMany({
-      where: {
-        status: 'posted' as any,
-        entry_date: {
-          gte: reconciliation.period_start,
-          lte: reconciliation.period_end,
+      where: withStoreVisibility<Prisma.accounting_entriesWhereInput>(
+        {
+          status: 'posted' as any,
+          entry_date: {
+            gte: reconciliation.period_start,
+            lte: reconciliation.period_end,
+          },
+          accounting_entry_lines: {
+            some: { account_id: chart_account_id },
+          },
+          ...(already_matched_entry_ids.length > 0 && {
+            id: { notIn: already_matched_entry_ids },
+          }),
         },
-        accounting_entry_lines: {
-          some: { account_id: chart_account_id },
-        },
-        ...(already_matched_entry_ids.length > 0 && {
-          id: { notIn: already_matched_entry_ids },
-        }),
-      },
+        'accounting_entries',
+        entry_visibility,
+      ),
       include: {
         accounting_entry_lines: {
           where: { account_id: chart_account_id },
@@ -318,6 +327,22 @@ export class ReconciliationMatchingService {
       throw new VendixHttpException(
         ErrorCodes.BANK_TRANSACTION_ALREADY_RECONCILED,
       );
+    }
+
+    // F1-R4 (P1-2): el asiento del cruce manual debe ser uno que la tienda ve;
+    // uno de la tienda hermana responde como inexistente.
+    if (dto.accounting_entry_id) {
+      const entry = await this.prisma.accounting_entries.findFirst({
+        where: withStoreVisibility<Prisma.accounting_entriesWhereInput>(
+          { id: dto.accounting_entry_id },
+          'accounting_entries',
+          await this.reconciliation_service.entryVisibilityContext(),
+        ),
+        select: { id: true },
+      });
+      if (!entry) {
+        throw new VendixHttpException(ErrorCodes.ACC_FIND_002);
+      }
     }
 
     const match = await this.createMatch(

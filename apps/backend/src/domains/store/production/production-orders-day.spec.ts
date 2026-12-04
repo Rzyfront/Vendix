@@ -210,6 +210,30 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
     expect(day.cards[0].production_orders[0].status).toBe('partially_completed');
   });
 
+  it('notas siempre visibles: la tarjeta del día trae la nota de la orden de venta (null sin nota) y la selecciona', async () => {
+    mockRows([
+      row({
+        id: 1,
+        order_id: 77,
+        sale_order: {
+          order_number: 'ECO-0077',
+          customer_alias: null,
+          notes: '  Sin gluten, alérgico  ',
+          users: { first_name: 'Ana', last_name: 'Ruiz' },
+        },
+      }),
+      row({ id: 2, order_id: null, sale_order: null, source: 'manual' }),
+    ]);
+
+    const day = await service.findDay({ date: '2026-11-10' });
+
+    const sale = day.cards.find((c: any) => c.order_id === 77) as any;
+    const manual = day.cards.find((c: any) => c.order_id === null) as any;
+    expect(sale.order_notes).toBe('Sin gluten, alérgico');
+    expect(manual.order_notes).toBeNull();
+    expect(prisma.production_orders.findMany.mock.calls[0][0].select.sale_order.select.notes).toBe(true);
+  });
+
   it('S19: exposes the variant name of an order (null without variant) and selects it', async () => {
     mockRows([
       row({ id: 1, product_variant_id: 7, product_variant: { name: 'Chocolate' } }),

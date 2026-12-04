@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { storeVisibilityWhere } from '../../../../common/helpers/store-visibility.helper';
 import {
   CreateAdvanceDto,
   ApproveAdvanceDto,
@@ -43,6 +44,20 @@ export class AdvancesService {
       throw new Error('No request context found');
     }
     return context;
+  }
+
+  /**
+   * F1-R6: `employee_advances` no pasa por el filtro global de
+   * `StorePrismaService`; en peticiones de tienda solo se ven los adelantos de
+   * empleados asignados a la tienda. Organización: sin filtro.
+   */
+  private visibilityWhere(): Record<string, unknown> {
+    const context = this.getContext();
+    return storeVisibilityWhere('employee_advances', {
+      fiscal_scope: null,
+      store_id:
+        context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null),
+    });
   }
 
   private round(value: number): number {
@@ -184,6 +199,7 @@ export class AdvancesService {
     const skip = (page - 1) * limit;
 
     const where: Prisma.employee_advancesWhereInput = {
+      ...this.visibilityWhere(),
       ...(search && {
         OR: [
           {
@@ -204,7 +220,9 @@ export class AdvancesService {
       ...(status && { status: status as any }),
       ...(employee_id && { employee_id }),
       ...(date_from && { created_at: { gte: new Date(date_from) } }),
-      ...(date_to && { created_at: { lte: new Date(date_to + 'T23:59:59.999Z') } }),
+      ...(date_to && {
+        created_at: { lte: new Date(date_to + 'T23:59:59.999Z') },
+      }),
     };
 
     const [data, total] = await Promise.all([
@@ -233,7 +251,7 @@ export class AdvancesService {
     await this.markOverdueInstallments();
 
     const advance = await this.prisma.employee_advances.findFirst({
-      where: { id },
+      where: { id, ...this.visibilityWhere() },
       include: ADVANCE_INCLUDE,
     });
 
@@ -701,13 +719,19 @@ export class AdvancesService {
       month_payments,
     ] = await Promise.all([
       this.prisma.employee_advances.count({
-        where: { status: { in: ['approved', 'repaying'] } },
+        where: {
+          ...this.visibilityWhere(),
+          status: { in: ['approved', 'repaying'] },
+        },
       }),
       this.prisma.employee_advances.count({
-        where: { status: 'pending' },
+        where: { ...this.visibilityWhere(), status: 'pending' },
       }),
       this.prisma.employee_advances.findMany({
-        where: { status: { in: ['approved', 'repaying'] } },
+        where: {
+          ...this.visibilityWhere(),
+          status: { in: ['approved', 'repaying'] },
+        },
         select: { amount_pending: true },
       }),
       this.prisma.employee_advance_payments.findMany({
@@ -740,6 +764,7 @@ export class AdvancesService {
   async getEmployeeAdvanceSummary(employee_id: number) {
     const advances = await this.prisma.employee_advances.findMany({
       where: {
+        ...this.visibilityWhere(),
         employee_id,
         status: { in: ['approved', 'repaying'] },
       },

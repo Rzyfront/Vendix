@@ -294,6 +294,17 @@ export const ErrorCodes = {
       route: '/admin/fiscal/wizard',
     },
   },
+  /**
+   * F1 · T1.4 (F1-R6, F1-R9) — la tienda ve en lectura lo que es de la
+   * organización (presupuestos, activos fijos, novedades) y no lo modifica.
+   * Cada servicio pasa su propio mensaje en español, sin identificadores.
+   */
+  ORG_RECORD_READ_ONLY: {
+    code: 'ORG_RECORD_READ_ONLY',
+    httpStatus: 403,
+    devMessage:
+      'Este registro es de la organización. Solo se puede consultar desde la tienda.',
+  },
   /** FQ2 (RQ2.3) — eliminar una categoría de impuesto que usan productos. */
   TAX_CATEGORY_IN_USE_001: {
     code: 'TAX_CATEGORY_IN_USE_001',

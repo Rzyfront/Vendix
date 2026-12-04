@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { IconComponent } from '../../../../../../../shared/components';
+import { IconComponent, TableNotePillComponent } from '../../../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import {
   ProductionOrderComponent,
@@ -18,7 +18,7 @@ import {
   selector: 'app-production-sale-lines',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent],
+  imports: [RouterLink, IconComponent, TableNotePillComponent],
   template: `
     @if (saleOrder(); as so) {
       <div
@@ -35,11 +35,29 @@ import {
           <p class="text-text-secondary truncate">
             {{ so.customer_name || 'Cliente general' }}
           </p>
+          <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
+          <app-table-note-pill [note]="so.table_note" />
         </div>
         @if (dueLabel(); as due) {
           <p class="text-text-secondary text-xs md:text-sm">Entrega: {{ due }}</p>
         }
       </div>
+      @if (so.notes?.trim(); as orderNote) {
+        <!-- The order note is always visible, never hidden in a tooltip. -->
+        <div
+          class="mt-2 flex gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm"
+          role="note"
+          data-testid="sale-order-note"
+        >
+          <app-icon name="sticky-note" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+          <div class="min-w-0">
+            <p class="text-xs font-semibold uppercase tracking-wide text-text-secondary">
+              Nota de la orden
+            </p>
+            <p class="whitespace-pre-wrap font-medium text-text-primary">{{ orderNote }}</p>
+          </div>
+        </div>
+      }
     }
 
     @if (lines().length > 0) {
@@ -50,7 +68,7 @@ import {
               {{ line.quantity }} × {{ productName() }}
             </p>
             @if (line.notes) {
-              <p class="mt-1 italic text-text-secondary">Nota: {{ line.notes }}</p>
+              <p class="mt-1 italic text-text-secondary" data-testid="sale-line-note">Nota: {{ line.notes }}</p>
             }
             @for (addon of line.addons; track $index) {
               <div class="mt-2 flex gap-2 rounded-lg bg-muted p-2">

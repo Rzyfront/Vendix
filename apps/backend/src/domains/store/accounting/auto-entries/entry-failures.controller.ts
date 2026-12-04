@@ -9,10 +9,6 @@ import {
 } from '@nestjs/common';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 
@@ -23,8 +19,7 @@ import { AccountingEntryFailureService } from './accounting-entry-failure.servic
  * cuajar), evitando sembrar permisos nuevos.
  */
 @Controller('store/accounting/entry-failures')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class EntryFailuresController {
   constructor(
     private readonly failure_service: AccountingEntryFailureService,
@@ -64,9 +59,6 @@ export class EntryFailuresController {
       id,
       'http:contabilidad/reintentar-asiento',
     );
-    return this.response_service.success(
-      failure,
-      'Auto-entry retry enqueued',
-    );
+    return this.response_service.success(failure, 'Auto-entry retry enqueued');
   }
 }

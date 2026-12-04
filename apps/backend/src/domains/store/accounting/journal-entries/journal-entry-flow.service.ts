@@ -1,5 +1,8 @@
 import { Injectable, ConflictException, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -148,7 +151,10 @@ export async function voidEntryWithReversal(
 export class JournalEntryFlowService {
   private readonly logger = new Logger(JournalEntryFlowService.name);
 
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly fiscalScope: FiscalScopeService,
+  ) {}
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -159,8 +165,13 @@ export class JournalEntryFlowService {
   }
 
   private async getEntry(id: number) {
+    // F1 · T1.3: un asiento de otra tienda no se publica ni se anula (404).
     const entry = await this.prisma.accounting_entries.findFirst({
-      where: { id },
+      where: withStoreVisibility(
+        { id },
+        'accounting_entries',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       include: ENTRY_INCLUDE,
     });
 

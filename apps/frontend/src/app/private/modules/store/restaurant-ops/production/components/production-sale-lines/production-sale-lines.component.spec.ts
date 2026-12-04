@@ -47,3 +47,53 @@ describe('ProductionSaleLinesComponent — receta de la adición (QUI-1000 R4)',
     expect(el.querySelector('[data-testid="addon-recipe-reference-label"]')).toBeNull();
   });
 });
+
+/**
+ * Regla de producto: las notas se ven siempre. Este bloque lo usan el detalle
+ * de Producción, su modal y el detalle de Planta.
+ */
+describe('ProductionSaleLinesComponent — notas siempre visibles', () => {
+  function render(orderNotes: string | null, lineNotes: string | null): HTMLElement {
+    TestBed.configureTestingModule({
+      imports: [ProductionSaleLinesComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+      ],
+    });
+    const fixture = TestBed.createComponent(ProductionSaleLinesComponent);
+    fixture.componentRef.setInput('saleOrder', {
+      id: 77,
+      order_number: 'ECO-77',
+      state: 'processing',
+      customer_name: 'Ana Ruiz',
+      due_at: null,
+      notes: orderNotes,
+    });
+    fixture.componentRef.setInput('lines', [
+      { order_item_id: 1, quantity: 1, notes: lineNotes, addons: [] },
+    ]);
+    fixture.componentRef.setInput('productName', 'Torta');
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('pinta la nota de la orden y la nota de la línea, sin tooltip', () => {
+    const el = render('  Entregar a las 3 pm  ', 'Dedicatoria: Feliz día');
+
+    const note = el.querySelector('[data-testid="sale-order-note"]');
+    expect(note?.textContent).toContain('Nota de la orden');
+    expect(note?.textContent).toContain('Entregar a las 3 pm');
+    expect(note?.getAttribute('title')).toBeNull();
+    expect(el.querySelector('[data-testid="sale-line-note"]')?.textContent).toContain(
+      'Dedicatoria: Feliz día',
+    );
+  });
+
+  it('sin nota de la orden no deja un bloque vacío', () => {
+    const el = render('   ', null);
+    expect(el.querySelector('[data-testid="sale-order-note"]')).toBeNull();
+    expect(el.querySelector('[data-testid="sale-line-note"]')).toBeNull();
+  });
+});

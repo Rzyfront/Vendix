@@ -11,6 +11,10 @@ import {
 } from '@nestjs/common';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
+import {
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../common/guards/process-readiness.guard';
 import { ResponseService } from '@common/responses/response.service';
 import {
   FiscalOperationsContext,
@@ -52,7 +56,7 @@ import {
 } from './constants/fiscal-responsibilities.catalog';
 
 @Controller('organization/fiscal')
-@UseGuards(PermissionsGuard)
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class OrganizationFiscalController {
   constructor(
     private readonly contextResolver: FiscalContextResolverService,
@@ -201,6 +205,7 @@ export class OrganizationFiscalController {
   }
 
   @Post('declarations/draft')
+  @RequireProcessReady('tax_declaration_draft')
   @Permissions('organization:fiscal:declarations:write')
   async createDraft(@Body() dto: CreateTaxDeclarationDraftDto) {
     const context = await this.mutationContext(dto);

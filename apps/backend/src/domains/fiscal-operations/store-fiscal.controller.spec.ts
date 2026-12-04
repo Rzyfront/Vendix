@@ -170,3 +170,125 @@ describe('Fiscal history store isolation', () => {
     expect(events.count).toHaveBeenCalledWith({ where });
   });
 });
+
+/**
+ * F1 · T1.3 (F1-R5 · R9): la posición fiscal del NIT no llega con montos a
+ * una tienda bajo fiscal_scope ORGANIZATION; en STORE sale como hoy.
+ */
+describe('StoreFiscalController.getTaxPosition (F1 T1.3)', () => {
+  function build(fiscal_scope: 'STORE' | 'ORGANIZATION') {
+    const context = {
+      organization_id: 10,
+      store_id: fiscal_scope === 'STORE' ? 20 : null,
+      request_store_id: 20,
+      accounting_entity_id: 77,
+      fiscal_scope,
+      operating_scope: fiscal_scope,
+    } as FiscalOperationsContext;
+    const declarations = {
+      preview: jest.fn().mockResolvedValue({ total_payable: 500 }),
+    };
+    const response = { success: jest.fn((data) => ({ data })) };
+    const controller = new StoreFiscalController(
+      { resolveForStore: jest.fn().mockResolvedValue(context) } as any,
+      {} as any,
+      {} as any,
+      declarations as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      response as any,
+    );
+    return { controller, declarations };
+  }
+
+  it('ORGANIZATION: sin montos, rotulada «De la organización»', async () => {
+    const { controller, declarations } = build('ORGANIZATION');
+    const result: any = await controller.getTaxPosition({} as any);
+    expect(declarations.preview).not.toHaveBeenCalled();
+    expect(result.data).toMatchObject({
+      owner_scope: 'organization',
+      owner_label: 'De la organización',
+      amounts_available: false,
+    });
+    expect(Object.keys(result.data).sort()).toEqual([
+      'amounts_available',
+      'message',
+      'owner_label',
+      'owner_scope',
+    ]);
+  });
+
+  it('STORE: la misma salida que la base', async () => {
+    const { controller, declarations } = build('STORE');
+    const result: any = await controller.getTaxPosition({} as any);
+    expect(declarations.preview).toHaveBeenCalled();
+    expect(result.data).toEqual({ total_payable: 500 });
+  });
+});
+
+/**
+ * F1 · T1.3 (F1-R5 · R9, verificación A1): las respuestas de escritura de una
+ * declaración o un cierre del NIT tampoco llevan montos a la tienda.
+ */
+describe('StoreFiscalController: escrituras sin montos del NIT (F1 T1.3)', () => {
+  const context = {
+    organization_id: 10,
+    store_id: null,
+    request_store_id: 20,
+    accounting_entity_id: 77,
+    fiscal_scope: 'ORGANIZATION',
+    operating_scope: 'ORGANIZATION',
+  } as FiscalOperationsContext;
+  const declaration = {
+    id: 1,
+    store_id: null,
+    status: 'draft',
+    total_payable: 900,
+    balance_due: 900,
+    lines: [{ tax_amount: 1 }],
+  };
+  const session = { id: 2, store_id: null, status: 'open', summary: { total: 5 } };
+  const response = {
+    created: jest.fn((data) => ({ data })),
+    updated: jest.fn((data) => ({ data })),
+  };
+  const controller = new StoreFiscalController(
+    { resolveForStore: jest.fn().mockResolvedValue(context) } as any,
+    {} as any,
+    {} as any,
+    {
+      createDraft: jest.fn().mockResolvedValue(declaration),
+      approveDraft: jest.fn().mockResolvedValue(declaration),
+    } as any,
+    { close: jest.fn().mockResolvedValue(session) } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    response as any,
+  );
+
+  it('crear y aprobar el borrador devuelven la declaración sin montos ni líneas', async () => {
+    for (const result of [
+      await controller.createDraft({} as any),
+      await controller.approveDeclaration(1),
+    ] as any[]) {
+      expect(result.data).toEqual({
+        id: 1,
+        store_id: null,
+        status: 'draft',
+        owner_scope: 'organization',
+        owner_label: 'De la organización',
+      });
+    }
+  });
+
+  it('cerrar devuelve el cierre sin resumen', async () => {
+    const result: any = await controller.close(2);
+    expect(result.data.summary).toBeUndefined();
+    expect(result.data.owner_label).toBe('De la organización');
+  });
+});

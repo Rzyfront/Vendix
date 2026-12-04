@@ -4,6 +4,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
 import { UpdateJournalEntryDto } from './dto/update-journal-entry.dto';
 import { QueryJournalEntryDto } from './dto/query-journal-entry.dto';
@@ -74,7 +76,7 @@ export class JournalEntriesService {
 
     const skip = (page - 1) * limit;
 
-    const where: Prisma.accounting_entriesWhereInput = {
+    const base_where: Prisma.accounting_entriesWhereInput = {
       ...(search && {
         OR: [
           { entry_number: { contains: search, mode: 'insensitive' as const } },
@@ -92,6 +94,14 @@ export class JournalEntriesService {
         },
       }),
     };
+
+    // F1 · T1.3 (R7): bajo fiscal_scope ORGANIZATION la tienda solo ve sus
+    // asientos; los de la entidad, solo desde la organización.
+    const where = withStoreVisibility(
+      base_where,
+      'accounting_entries',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
 
     const [data, total] = await Promise.all([
       this.prisma.accounting_entries.findMany({
@@ -117,7 +127,11 @@ export class JournalEntriesService {
 
   async findOne(id: number) {
     const entry = await this.prisma.accounting_entries.findFirst({
-      where: { id },
+      where: withStoreVisibility(
+        { id },
+        'accounting_entries',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       include: ENTRY_INCLUDE,
     });
 
@@ -130,7 +144,12 @@ export class JournalEntriesService {
 
   async create(create_dto: CreateJournalEntryDto) {
     const context = this.getContext();
-    const store_id = create_dto.store_id || context.store_id || null;
+    // F1 r1 P2-6: desde una tienda, la tienda es siempre la del contexto; solo
+    // la organización (ORG_ADMIN) elige la tienda con `store_id`.
+    const store_id =
+      context.app_type !== 'ORG_ADMIN' && context.store_id
+        ? context.store_id
+        : create_dto.store_id || context.store_id || null;
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id!,

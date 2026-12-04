@@ -918,6 +918,25 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       );
     });
 
+    it('notas siempre visibles (mesa y mesa QR): la nota de cada producto se guarda recortada en la línea que cocina copia al ticket', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 708 });
+      prismaMock.orders.update.mockResolvedValue({});
+
+      await service.addItems(1, {
+        items: [
+          { product_id: 51, quantity: 1, notes: '  Término medio, sin sal  ' },
+          { product_id: 51, quantity: 1, notes: '   ' },
+        ],
+      } as any);
+
+      const created = prismaMock.order_items.create.mock.calls.map((c: any[]) => c[0].data);
+      expect(created[0].notes).toBe('Término medio, sin sal');
+      // Una nota vacía no pinta un espacio en blanco en cocina.
+      expect(created[1].notes).toBeNull();
+    });
+
     describe('QUI-999 — destino de la línea', () => {
       const producible = () => ({
         id: 52, name: 'Torta', base_price: 100,

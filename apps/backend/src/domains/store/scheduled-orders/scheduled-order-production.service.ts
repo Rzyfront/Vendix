@@ -509,6 +509,7 @@ export class ScheduledOrderProductionService implements OnModuleInit {
             id: true,
             order_number: true,
             customer_alias: true,
+            notes: true,
             users: { select: { first_name: true, last_name: true } },
             production_orders: {
               where: { status: { not: 'cancelled' } },
@@ -560,6 +561,8 @@ export class ScheduledOrderProductionService implements OnModuleInit {
           (customer ? `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim() : '') ||
           s.order.customer_alias?.trim() ||
           null,
+        // Regla "las notas siempre se ven": nota de la orden en la lista de producción.
+        order_notes: s.order.notes?.trim() || null,
         items: s.order.order_items.map((item) => {
           const linked =
             item.fulfillment_destination === 'production'

@@ -1,6 +1,9 @@
 import { Injectable, Inject, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -202,7 +205,19 @@ export class PayrollFlowService {
     // FQ3 r2 · P2-2: trail of «Revertir aprobación». Global module.
     @Optional()
     private readonly audit_service?: AuditService,
+    // F1 · T1.3: fiscal_scope para el filtro por tienda (R7).
+    @Optional()
+    private readonly fiscalScope?: FiscalScopeService,
   ) {}
+
+  /** F1 · T1.3 (R7): una corrida de otra tienda no se lee ni se mueve (404). */
+  private async visibleRun(id: number): Promise<Prisma.payroll_runsWhereInput> {
+    return withStoreVisibility(
+      { id },
+      'payroll_runs',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
+  }
 
   /**
    * QUI-680: transmitir la nómina electrónica exige un plan con la emisión
@@ -240,7 +255,7 @@ export class PayrollFlowService {
 
   private async getPayrollRun(id: number) {
     const run = await this.prisma.payroll_runs.findFirst({
-      where: { id },
+      where: await this.visibleRun(id),
       include: PAYROLL_RUN_DETAIL_INCLUDE,
     });
 
@@ -302,10 +317,9 @@ export class PayrollFlowService {
     );
   }
 
-  private buildCostCenterBreakdown(run: any): Record<
-    string,
-    { earnings: number; employer_costs: number }
-  > {
+  private buildCostCenterBreakdown(
+    run: any,
+  ): Record<string, { earnings: number; employer_costs: number }> {
     const cost_center_breakdown: Record<
       string,
       { earnings: number; employer_costs: number }
@@ -801,7 +815,10 @@ export class PayrollFlowService {
     // Flujos P1.3: a governed payroll waits for its request (409 while
     // pending, from any route, "Procesar completo" included). An approval is
     // used once, with the write.
-    const governed = await operationIsGoverned(this.prisma, 'payroll_run.approve');
+    const governed = await operationIsGoverned(
+      this.prisma,
+      'payroll_run.approve',
+    );
     const requester =
       governed && context.user_id
         ? await this.prisma.users.findFirst({
@@ -1646,7 +1663,7 @@ export class PayrollFlowService {
    */
   async getDianStatus(id: number) {
     const run = await this.prisma.payroll_runs.findFirst({
-      where: { id },
+      where: await this.visibleRun(id),
       include: PAYROLL_RUN_DETAIL_INCLUDE,
     });
 

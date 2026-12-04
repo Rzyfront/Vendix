@@ -22,6 +22,10 @@ import {
 } from './dto';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
+import {
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../../common/guards/process-readiness.guard';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 
 /**
@@ -58,7 +62,7 @@ function resolveCertificateYear(raw?: string): number {
 
 @Controller('store/withholding-tax')
 // FQ1 · TQ1.3 (I-11): sin la guarda los `@Permissions` no se evaluaban.
-@UseGuards(PermissionsGuard)
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class WithholdingTaxController {
   constructor(
     private readonly withholding_tax_service: WithholdingTaxService,
@@ -171,6 +175,7 @@ export class WithholdingTaxController {
   // ===== Apply to Invoice =====
 
   @Post('apply/:invoiceId')
+  @RequireProcessReady('withholding_apply')
   @Permissions('withholding:write')
   async applyWithholding(
     @Param('invoiceId', ParseIntPipe) invoice_id: number,

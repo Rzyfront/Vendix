@@ -676,6 +676,17 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
   });
   afterEach(() => ctx.mockRestore());
 
+  it('notas siempre visibles (programado): envía a cocina sin pisar las notas guardadas, que el disparo copia al ticket', async () => {
+    const { service, kitchenFire } = build();
+    await service.sendToKitchen(7);
+
+    const [dto] = kitchenFire.fireOrderItems.mock.calls[0] as unknown as [Record<string, unknown>];
+    // Sin `item_notes` ni `exclusions`: el ticket toma `order_items.notes` tal
+    // como lo guardó el POS o el checkout al crear el pedido.
+    expect(dto).not.toHaveProperty('item_notes');
+    expect(dto).not.toHaveProperty('exclusions');
+  });
+
   it('dispara a cocina solo los platos preparados que no son de lote ni están ya enviados, y pasa el pedido a producción', async () => {
     const { service, client, scheduledOrders, kitchenFire } = build();
     await service.sendToKitchen(7);
@@ -747,7 +758,7 @@ describe('ScheduledOrderProductionService.sendToKitchen (QUI-989)', () => {
 });
 
 describe('ScheduledOrderProductionService.productionList (QUI-991)', () => {
-  it('incluye la nota (dedicatoria) de cada línea y el alias cuando no hay usuario', async () => {
+  it('incluye la nota de la orden, la nota (dedicatoria) de cada línea y el alias cuando no hay usuario', async () => {
     const pick = (value: any, select: any): any => {
       if (Array.isArray(value)) return value.map((v) => pick(v, select));
       if (!select || value === null || typeof value !== 'object') return value;
@@ -761,6 +772,7 @@ describe('ScheduledOrderProductionService.productionList (QUI-991)', () => {
       id: 50,
       order_number: 'ORD-50',
       customer_alias: 'Valentina Ríos',
+      notes: '  Entregar en portería, sin velas  ',
       users: null,
       order_items: [
         {
@@ -805,6 +817,8 @@ describe('ScheduledOrderProductionService.productionList (QUI-991)', () => {
 
     const entry = result.slots[0].orders[0];
     expect(entry.customer_name).toBe('Valentina Ríos');
+    // Regla "las notas siempre se ven": nota de la orden, recortada.
+    expect(entry.order_notes).toBe('Entregar en portería, sin velas');
     expect(entry.items[0].notes).toBe('Dedicatoria: Feliz cumpleaños, Sofía');
     expect(entry.items[0].options[0].option_name).toBe('Ganache');
     expect(entry.items[0].options[0].note).toBe('solo encima, en corona');

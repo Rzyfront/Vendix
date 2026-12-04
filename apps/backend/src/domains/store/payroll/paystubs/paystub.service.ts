@@ -1,9 +1,13 @@
 import {
   Injectable,
+  Optional,
   Logger,
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { tryResolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
@@ -51,6 +55,8 @@ export class PaystubService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly s3_service: S3Service,
+    // F1 · T1.3 (R7): fiscal_scope para el filtro por tienda.
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
   ) {}
 
   // ─── Public API ──────────────────────────────────────────────────
@@ -188,7 +194,11 @@ export class PaystubService {
     payroll_run_id: number,
   ): Promise<{ generated: number; errors: string[] }> {
     const run = await this.prisma.payroll_runs.findFirst({
-      where: { id: payroll_run_id },
+      where: withStoreVisibility(
+        { id: payroll_run_id },
+        'payroll_runs',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
     });
 
     if (!run) {
@@ -265,7 +275,11 @@ export class PaystubService {
     settlement_number: string;
   }> {
     const settlement = await this.prisma.payroll_settlements.findFirst({
-      where: { id: settlement_id },
+      where: withStoreVisibility(
+        { id: settlement_id },
+        'payroll_settlements',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       include: {
         employee: true,
         organization: {
@@ -362,7 +376,11 @@ export class PaystubService {
    */
   async getSettlementPaystub(settlement_id: number): Promise<{ url: string }> {
     const settlement = await this.prisma.payroll_settlements.findFirst({
-      where: { id: settlement_id },
+      where: withStoreVisibility(
+        { id: settlement_id },
+        'payroll_settlements',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       select: { id: true, document_url: true },
     });
 
@@ -494,9 +512,8 @@ export class PaystubService {
    * Ver la nota de asimetría en `fiscal-identity.helper.ts`.
    */
   private resolveCompanyNit(org: any): string {
-    const fiscalData = (
-      (org?.organization_settings?.settings as any)?.fiscal_data ?? null
-    ) as Record<string, unknown> | null;
+    const fiscalData = ((org?.organization_settings?.settings as any)
+      ?.fiscal_data ?? null) as Record<string, unknown> | null;
 
     const { identity } = tryResolveTenantFiscalIdentity({
       nit: org?.tax_id || '',

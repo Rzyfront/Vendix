@@ -4,6 +4,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalHistoryQueryDto } from '../dto/fiscal-operations.dto';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
+import {
+  projectEventForStore,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
 
 interface FiscalAuditResource {
   id?: number;
@@ -70,20 +74,36 @@ export class FiscalAuditService {
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
     if (contexts.length === 0) return { data: [], total: 0, page, limit };
+    const eventsVisibility = visibilityFragment(
+      'fiscal_operation_events',
+      contexts,
+    );
     const where: Prisma.fiscal_operation_eventsWhereInput = {
       AND: [
         this.whereForContexts(contexts),
+        // F1-R4: bajo ORGANIZATION, la tienda no ve eventos de otra tienda ni
+        // los del NIT fuera de obligaciones, declaraciones y cierres. Vacío
+        // (STORE, organización) no agrega nada: salida idéntica (F1-R10).
+        ...(Object.keys(eventsVisibility).length > 0 ? [eventsVisibility] : []),
         {
           ...(query.event_type ? { event_type: query.event_type } : {}),
-          ...(query.resource_type ? { resource_type: query.resource_type } : {}),
+          ...(query.resource_type
+            ? { resource_type: query.resource_type }
+            : {}),
           ...(query.resource_id ? { resource_id: query.resource_id } : {}),
-          ...(query.obligation_id ? { obligation_id: query.obligation_id } : {}),
-          ...(query.declaration_id ? { declaration_id: query.declaration_id } : {}),
+          ...(query.obligation_id
+            ? { obligation_id: query.obligation_id }
+            : {}),
+          ...(query.declaration_id
+            ? { declaration_id: query.declaration_id }
+            : {}),
           ...(query.close_session_id
             ? { close_session_id: query.close_session_id }
             : {}),
           ...(query.evidence_id ? { evidence_id: query.evidence_id } : {}),
-          ...(!storeScope && query.store_id ? { store_id: query.store_id } : {}),
+          ...(!storeScope && query.store_id
+            ? { store_id: query.store_id }
+            : {}),
           ...(query.accounting_entity_id
             ? { accounting_entity_id: query.accounting_entity_id }
             : {}),
@@ -136,7 +156,13 @@ export class FiscalAuditService {
       this.prisma.fiscal_operation_events.count({ where }),
     ]);
 
-    return { data, total, page, limit };
+    // F1-R5 / R9: los eventos del NIT llegan a la tienda sin montos.
+    return {
+      data: data.map((row) => projectEventForStore(row, contexts)),
+      total,
+      page,
+      limit,
+    };
   }
 
   private buildEventData(

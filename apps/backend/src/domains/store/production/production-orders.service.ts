@@ -72,6 +72,10 @@ import {
   resolveLocalDateOnlyRange,
 } from '../../../common/utils/store-timezone.util';
 import {
+  LATEST_TABLE_SESSION_NOTE_SELECT,
+  tableNoteFrom,
+} from '../kitchen-fire/kitchen-table-note.util';
+import {
   CreateProductionOrderDto,
   UpdateProductionOrderDto,
   CompleteProductionOrderDto,
@@ -1633,8 +1637,13 @@ export class ProductionOrdersService {
             order_number: true,
             state: true,
             customer_alias: true,
+            // Regla "las notas siempre se ven": la nota de la orden viaja al
+            // detalle de Producción y de Planta, sin importar el canal.
+            notes: true,
             users: { select: { first_name: true, last_name: true } },
             fulfillment_schedule: { select: { scheduled_start: true } },
+            // Nota informal de la mesa (QUI-898): llega a Producción y Planta.
+            table_sessions: LATEST_TABLE_SESSION_NOTE_SELECT,
           },
         })
       : null;
@@ -1756,6 +1765,8 @@ export class ProductionOrdersService {
               sale.customer_alias?.trim() ||
               null,
             due_at: sale.fulfillment_schedule?.scheduled_start ?? order.due_date ?? null,
+            notes: sale.notes?.trim() || null,
+            table_note: tableNoteFrom(sale.table_sessions),
           }
         : null,
       order_lines: lines.map((line) => ({
@@ -2041,7 +2052,10 @@ export class ProductionOrdersService {
         select: {
           order_number: true,
           customer_alias: true,
+          notes: true,
           users: { select: { first_name: true, last_name: true } },
+          // Nota informal de la mesa (QUI-898) para la tarjeta del día.
+          table_sessions: LATEST_TABLE_SESSION_NOTE_SELECT,
         },
       },
     } satisfies Prisma.production_ordersSelect;
@@ -2148,6 +2162,9 @@ export class ProductionOrdersService {
         order_id: first.order_id ?? null,
         sale_order_number: first.sale_order?.order_number ?? null,
         customer_name,
+        // Nota de la orden de venta: la tarjeta del día la muestra siempre.
+        order_notes: first.sale_order?.notes?.trim() || null,
+        table_note: tableNoteFrom(first.sale_order?.table_sessions),
         due_at: anchor.toISOString(),
         status,
         carried_over: list.some((r) => dayOf(r) < date),

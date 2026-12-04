@@ -1550,7 +1550,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     expect(detail.product_variant).toEqual({ id: 7, name: 'Chocolate' });
   });
 
-  it('getDetail exposes base_recipe, sale_order and order_lines with add-ons', async () => {
+  it('getDetail exposes base_recipe, sale_order (with the order note) and order_lines with add-ons', async () => {
     prismaMock.production_orders.findFirst.mockResolvedValue(
       linkedOrder({ due_date: new Date('2026-11-10T10:00:00Z') }),
     );
@@ -1559,8 +1559,11 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       order_number: 'ORD-77',
       state: 'processing',
       customer_alias: 'Mesa 4',
+      notes: '  Cumpleaños: traer vela  ',
       users: { first_name: 'Ana', last_name: 'Ruiz' },
       fulfillment_schedule: { scheduled_start: new Date('2026-11-10T15:00:00Z') },
+      // QUI-898 — nota informal de la mesa: llega a Producción y Planta.
+      table_sessions: [{ informal_notes: '  Cumpleaños: vela en el postre  ' }],
     });
     prismaMock.order_items.findMany.mockResolvedValue([
       {
@@ -1602,7 +1605,16 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       state: 'processing',
       customer_name: 'Ana Ruiz',
       due_at: new Date('2026-11-10T15:00:00Z'),
+      // Regla "las notas siempre se ven": nota de la orden, recortada.
+      notes: 'Cumpleaños: traer vela',
+      table_note: 'Cumpleaños: vela en el postre',
     });
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select.table_sessions).toEqual({
+      select: { informal_notes: true },
+      orderBy: { opened_at: 'desc' },
+      take: 1,
+    });
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select.notes).toBe(true);
     expect(detail.order_lines).toEqual([
       {
         order_item_id: 501,
