@@ -183,6 +183,16 @@ const FLAG_VARIANTS: Record<string, BadgeVariant> = {
               <app-icon slot="icon" name="download" [size]="14" class="mr-1"></app-icon>
               Exportar CSV
             </app-button>
+            <app-button
+              variant="primary"
+              size="sm"
+              (clicked)="onDownloadFlatFile()"
+              [loading]="downloadingFlatFile()"
+              [disabled]="loading() || tableData().length === 0"
+            >
+              <app-icon slot="icon" name="download" [size]="14" class="mr-1"></app-icon>
+              Descargar archivo plano PILA (.txt)
+            </app-button>
           </div>
         </div>
 
@@ -285,6 +295,7 @@ export class PayrollPilaPageComponent {
 
   readonly loading = signal(false);
   readonly exporting = signal(false);
+  readonly downloadingFlatFile = signal(false);
   readonly generating = signal(false);
   readonly report = signal<PilaReport | null>(null);
 
@@ -476,6 +487,35 @@ export class PayrollPilaPageComponent {
           this.toastService.show({
             variant: 'error',
             description: 'Error al exportar el CSV de PILA',
+          });
+        },
+      });
+  }
+
+  onDownloadFlatFile(): void {
+    const year = this.yearControl.value;
+    const month = this.monthControl.value;
+    this.downloadingFlatFile.set(true);
+    this.payrollService
+      .downloadPilaFlatFile(year, month)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (blob) => {
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `pila_${year}_${String(month).padStart(2, '0')}.txt`;
+          a.click();
+          window.URL.revokeObjectURL(url);
+          this.downloadingFlatFile.set(false);
+          this.loadSubmissions();
+        },
+        error: () => {
+          this.downloadingFlatFile.set(false);
+          this.toastService.show({
+            variant: 'error',
+            description:
+              'No se pudo descargar el archivo plano PILA. Revisa el período e inténtalo de nuevo.',
           });
         },
       });
