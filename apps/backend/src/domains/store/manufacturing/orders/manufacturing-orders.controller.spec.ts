@@ -35,7 +35,8 @@ describe('ManufacturingOrdersController — shared production day and stream', (
     responses = { success: jest.fn((data, message) => ({ success: true, data, message })) };
     sse = new ProductionSseService();
     controller = new ManufacturingOrdersController(
-      {} as any,
+      // QUI-1013: el stream de Planta filtra por plantas del usuario.
+      { streamFilter: jest.fn().mockResolvedValue(() => true) } as any,
       responses as any,
       production as any,
       sse,
