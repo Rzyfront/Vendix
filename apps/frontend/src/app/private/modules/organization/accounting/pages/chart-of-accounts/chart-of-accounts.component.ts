@@ -356,6 +356,7 @@ export class OrgChartOfAccountsComponent {
       liability: 'Pasivo',
       equity: 'Patrimonio',
       income: 'Ingreso',
+      revenue: 'Ingresos',
       expense: 'Gasto',
       cost: 'Costo',
     };

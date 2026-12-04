@@ -21,6 +21,7 @@ import { ApiErrorService } from '../../../../core/services/api-error.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../shared/utils/date.util';
+import { OrgFiscalPlanNoticeComponent } from '../shared/components/org-fiscal-plan-notice.component';
 import { OrgFiscalScopeSelectorComponent } from '../shared/components/org-fiscal-scope-selector.component';
 import {
   OrgPayrollEmployeeRow,
@@ -42,6 +43,7 @@ import {
     ResponsiveDataViewComponent,
     StatsComponent,
     OrgFiscalScopeSelectorComponent,
+    OrgFiscalPlanNoticeComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -49,6 +51,8 @@ import {
         [selectedStoreId]="selectedStoreId()"
         (storeChange)="onFiscalStoreChange($event)"
       />
+
+      <app-org-fiscal-plan-notice family="payroll" [storeId]="selectedStoreId()" />
 
       <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
         <app-stats

@@ -85,4 +85,35 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
     expect(getEntries).toHaveBeenCalledTimes(2);
     expect(text()).not.toContain('No pudimos cargar los asientos');
   });
+
+  it('el detalle del asiento muestra sus líneas: cuenta, descripción, débito y crédito (C-22)', () => {
+    setup(
+      of({
+        data: [
+          {
+            id: 9,
+            entry_number: 'AS-0009',
+            total_debit: 500,
+            total_credit: 500,
+            accounting_entry_lines: [
+              { id: 1, description: 'Venta de contado', debit_amount: 500, credit_amount: 0, account: { id: 3, code: '110505', name: 'Caja general' } },
+              { id: 2, description: 'Ingreso por ventas', debit_amount: 0, credit_amount: 500, account: { id: 4, code: '413505', name: 'Ventas' } },
+            ],
+          },
+        ],
+        meta: { total: 1, page: 1, limit: 25, totalPages: 1 },
+      }),
+    );
+    fixture.detectChanges();
+    fixture.componentInstance.selectEntry(fixture.componentInstance.rows()[0]);
+    fixture.detectChanges();
+
+    const lines = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="entry-lines"]');
+    expect(lines).not.toBeNull();
+    const t = lines!.textContent ?? '';
+    expect(t).toContain('110505 · Caja general');
+    expect(t).toContain('Venta de contado');
+    expect(t).toContain('413505 · Ventas');
+    expect(t).toContain('Ingreso por ventas');
+  });
 });

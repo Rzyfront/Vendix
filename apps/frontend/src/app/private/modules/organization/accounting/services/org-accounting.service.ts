@@ -31,6 +31,14 @@ export interface ChartAccountRow {
   children?: Array<{ id: number; code: string; name: string }>;
 }
 
+export interface JournalEntryLineRow {
+  id: number;
+  description?: string | null;
+  debit_amount?: string | number | null;
+  credit_amount?: string | number | null;
+  account?: { id: number; code?: string; name?: string } | null;
+}
+
 export interface JournalEntryRow {
   id: number;
   entry_number?: string;
@@ -41,6 +49,7 @@ export interface JournalEntryRow {
   total_credit?: string | number;
   store_id?: number | null;
   store?: { id: number; name: string } | null;
+  accounting_entry_lines?: JournalEntryLineRow[];
 }
 
 export interface FiscalPeriodRow {
