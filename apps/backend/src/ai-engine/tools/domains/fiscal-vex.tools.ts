@@ -363,19 +363,30 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
 
     // El período y la obligación reales mandan: si el usuario habló de otro
     // período u otro impuesto, no se registra sobre la obligación equivocada.
-    const expectedYear = args.expected_period_year;
-    const expectedMonth = args.expected_period_month;
+    // Se compara contra el rango real (inicio-fin): un IVA bimestral se guarda
+    // con el mes de CIERRE (sep-oct → 10), así que «septiembre» también es él.
+    const expectedYear =
+      args.expected_period_year == null ? null : Number(args.expected_period_year);
+    const expectedMonth =
+      args.expected_period_month == null ? null : Number(args.expected_period_month);
     const expectedType = cleanString(args.expected_type);
-    const mismatch =
-      (expectedYear != null && Number(expectedYear) !== obligation.period_year) ||
-      (expectedMonth != null &&
-        (obligation.period_month == null
-          ? !(
-              Number(expectedMonth) >= new Date(obligation.period_start).getUTCMonth() + 1 &&
-              Number(expectedMonth) <= new Date(obligation.period_end).getUTCMonth() + 1
-            )
-          : Number(expectedMonth) !== obligation.period_month)) ||
-      (expectedType !== undefined && expectedType !== obligation.type);
+    const start = new Date(obligation.period_start);
+    const end = new Date(obligation.period_end);
+    const startYm = start.getUTCFullYear() * 12 + start.getUTCMonth();
+    const endYm = end.getUTCFullYear() * 12 + end.getUTCMonth();
+    let mismatch = expectedType !== undefined && expectedType !== obligation.type;
+    if (expectedMonth != null) {
+      const year = expectedYear ?? obligation.period_year;
+      const ym = year * 12 + (expectedMonth - 1);
+      if (!(expectedMonth >= 1 && expectedMonth <= 12) || ym < startYm || ym > endYm) {
+        mismatch = true;
+      }
+    } else if (
+      expectedYear != null &&
+      (expectedYear < start.getUTCFullYear() || expectedYear > end.getUTCFullYear())
+    ) {
+      mismatch = true;
+    }
     if (mismatch) {
       return {
         ok: false,
@@ -540,7 +551,16 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
       return { ok: true, mode: 'update', concept, dto, changes };
     }
 
-    const validated = toValidatedDto(CreateWithholdingConceptDto, { code, ...patch });
+    const missingForCreate = ['name', 'rate', 'applies_to', 'withholding_type'].filter(
+      (k) => patch[k] === undefined,
+    );
+    const validated =
+      missingForCreate.length === 0
+        ? toValidatedDto(CreateWithholdingConceptDto, { code, ...patch })
+        : ({
+            ok: false,
+            message: `Faltan: ${missingForCreate.map((k) => CONCEPT_FIELD_LABELS[k]).join(', ')}.`,
+          } as const);
     if (!validated.ok) {
       const available = concepts
         .map((c) => `${c.code} (${c.name})`)
@@ -551,12 +571,17 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
         message: `No existe un concepto con el código ${code}. Para crearlo indica nombre, tarifa, a qué aplica y el tipo de retención. ${available ? `Conceptos actuales: ${available}.` : ''} ${validated.message}`.trim(),
       };
     }
-    const changes = Object.entries({ code, ...patch }).map(([field, to]) => ({
-      field,
-      label: field === 'code' ? 'Código' : (CONCEPT_FIELD_LABELS[field] ?? field),
-      from: null,
-      to: formatConceptValue(field, to),
-    }));
+    // Valores efectivos del DTO (incluye los que pone por defecto: base 0,
+    // cualquier proveedor), para que la vista previa muestre lo que se guarda.
+    const effective = validated.dto as unknown as Record<string, unknown>;
+    const changes = ['code', ...Object.keys(CONCEPT_FIELD_LABELS)]
+      .filter((field) => effective[field] !== undefined)
+      .map((field) => ({
+        field,
+        label: field === 'code' ? 'Código' : CONCEPT_FIELD_LABELS[field],
+        from: null,
+        to: formatConceptValue(field, effective[field]),
+      }));
     return { ok: true, mode: 'create', dto: validated.dto, changes };
   }
 
@@ -874,7 +899,9 @@ export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] 
             applied: true,
             partial: true,
             obligation: plan.label,
-            error: `Se guardó la evidencia, pero no se pudo marcar como pagada: ${describeError(error)}`,
+            error:
+              'Se guardó la evidencia, pero la obligación no quedó pagada. Revisa su estado en Obligaciones fiscales antes de reintentar.',
+            detail: describeError(error),
           };
         }
       }),

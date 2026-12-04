@@ -89,7 +89,8 @@ const OBLIGATION = {
   status: 'submitted',
   periodicity: 'bimonthly',
   period_year: 2026,
-  period_month: null,
+  // Como lo guarda producción: el bimestre sep-oct lleva el mes de cierre.
+  period_month: 10,
   period_start: new Date('2026-09-01T00:00:00Z'),
   period_end: new Date('2026-10-31T00:00:00Z'),
   evidence: null,
@@ -357,6 +358,15 @@ describe('configure_withholding_and_ica · vista previa, confirmación y plan', 
       });
       expect(missing.preview.status).toBe('error');
       expect(missing.preview.message).toMatch(/No existe un concepto con el código RF-HON/);
+      // Sin tipo de retención no se crea (el DTO lo volvería retefuente en silencio).
+      const noType = await proposal(registry, 'configure_withholding_and_ica', {
+        concept_code: 'RETEICA-MED',
+        name: 'ReteICA Medellín',
+        rate_percent: 0.7,
+        applies_to: 'service',
+      });
+      expect(noType.preview.status).toBe('error');
+      expect(noType.preview.message).toMatch(/Faltan: Tipo de retención\./);
 
       const answer = await apply(registry, 'configure_withholding_and_ica', {
         concept_code: 'RF-HON',
@@ -369,6 +379,20 @@ describe('configure_withholding_and_ica · vista previa, confirmación y plan', 
         expect.objectContaining({ code: 'RF-HON', rate: 0.1, applies_to: 'fees' }),
       );
       expect(answer).toMatchObject({ applied: true, action: 'Concepto creado' });
+      const card = await proposal(registry, 'configure_withholding_and_ica', {
+        concept_code: 'RF-HON',
+        name: 'Honorarios',
+        rate_percent: 10,
+        applies_to: 'fees',
+        withholding_type: 'retefuente',
+      });
+      // La vista previa muestra también lo que el DTO pone por defecto.
+      expect(card.preview.changes).toEqual(
+        expect.arrayContaining([
+          { field: 'withholding_type', label: 'Tipo de retención', from: null, to: 'Retención en la fuente' },
+          { field: 'min_uvt_threshold', label: 'Base mínima (UVT)', from: null, to: 0 },
+        ]),
+      );
     }));
 
   it('sin plan con emisión: el aviso de plan, sin token y sin escribir (ni con token)', () =>
@@ -447,6 +471,42 @@ describe('record_fiscal_payment_or_evidence · período y obligación reales', (
       });
       expect(forced.error).toMatch(/no corresponde/);
       expect(writeCalls(deps)).toBe(0);
+    }));
+
+  it('cualquier mes del bimestre nombra la misma obligación (septiembre u octubre)', () =>
+    scope(async () => {
+      const { registry } = build();
+      for (const month of [9, 10]) {
+        const { preview } = await proposal(registry, 'record_fiscal_payment_or_evidence', {
+          ...PAYMENT,
+          expected_period_month: month,
+        });
+        expect(preview.status).toBe('warning');
+        expect(preview.target).toBe('IVA bimestral sep-oct 2026');
+      }
+      const august = await proposal(registry, 'record_fiscal_payment_or_evidence', {
+        ...PAYMENT,
+        expected_period_month: 8,
+      });
+      expect(august.preview.status).toBe('error');
+    }));
+
+  it('si la evidencia se guarda pero el estado no cambia, lo dice claro y queda auditado', () =>
+    scope(async () => {
+      const { deps, registry, audit } = build();
+      deps.obligationsService.updateStatus.mockRejectedValueOnce(
+        new Error('Invalid fiscal obligation status transition from submitted to paid'),
+      );
+      const answer = await apply(registry, 'record_fiscal_payment_or_evidence', PAYMENT);
+      expect(answer).toMatchObject({
+        applied: true,
+        partial: true,
+        error:
+          'Se guardó la evidencia, pero la obligación no quedó pagada. Revisa su estado en Obligaciones fiscales antes de reintentar.',
+      });
+      expect(deps.evidenceService.attachToObligation).toHaveBeenCalledTimes(1);
+      expect(audit).toHaveLength(1);
+      expect(audit[0].new_values.result).toMatchObject({ partial: true });
     }));
 
   it('el pago solo procede si la obligación está presentada o aceptada; fecha futura o previa al período, no', () =>
