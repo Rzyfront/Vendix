@@ -1,7 +1,7 @@
 import { TestBed, ComponentFixture } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
-import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { HttpErrorResponse } from '@angular/common/http';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { of, throwError } from 'rxjs';
 
 import { OrgJournalEntriesComponent } from './journal-entries.component';
@@ -17,7 +17,7 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
   let fixture: ComponentFixture<OrgJournalEntriesComponent>;
   let getEntries: jasmine.Spy;
 
-  function setup(first: unknown, permissions: string[] = []) {
+  function setup(first: unknown, permissions: string[] = [], params: Record<string, string> = {}) {
     getEntries = jasmine.createSpy('getJournalEntries').and.returnValues(first, of({
       data: [],
       meta: { total: 0, page: 1, limit: 25, totalPages: 1 },
@@ -26,7 +26,14 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
-        { provide: OrgAccountingService, useValue: { getJournalEntries: getEntries } },
+        provideHttpClient(),
+        {
+          provide: OrgAccountingService,
+          useValue: {
+            getJournalEntries: getEntries,
+            getSourceDocumentTypes: () => of({ data: [{ value: 'invoice', label: 'Factura' }] }),
+          },
+        },
         {
           provide: AuthFacade,
           useValue: { hasPermission: (p: string) => permissions.includes(p) },
@@ -38,8 +45,8 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
         {
           provide: ActivatedRoute,
           useValue: {
-            queryParamMap: of(convertToParamMap({})),
-            snapshot: { queryParamMap: convertToParamMap({}) },
+            queryParamMap: of(convertToParamMap(params)),
+            snapshot: { queryParamMap: convertToParamMap(params) },
           },
         },
       ],
@@ -133,5 +140,72 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
     TestBed.resetTestingModule();
     setup(empty, ['organization:accounting:journal_entries:create']);
     expect(button()).not.toBeNull();
+  });
+
+  // FT2 · TT2.2 (RT2.1): filtros por tercero, cuenta y documento origen.
+  describe('filtros FT2', () => {
+    const empty = () => of({ data: [], meta: { total: 0, page: 1, limit: 25, totalPages: 1 } });
+
+    it('los filtros de la URL llegan a la API: tercero por NIT, cuenta, documento, fechas y montos', () => {
+      setup(empty(), [], {
+        third_party: '900123456',
+        account_code: '1305',
+        source_document_type: 'invoice',
+        source_document_number: 'FE-1045',
+        date_to: '2026-06-30',
+        amount_min: '100',
+        store_id: '71',
+      });
+      expect(getEntries).toHaveBeenCalledWith(
+        jasmine.objectContaining({
+          third_party: '900123456',
+          account_code: '1305',
+          source_document_type: 'invoice',
+          source_document_number: 'FE-1045',
+          date_to: '2026-06-30',
+          amount_min: '100',
+          store_id: '71',
+        }),
+      );
+      expect(fixture.componentInstance.hasActiveFilters()).toBeTrue();
+      expect(fixture.componentInstance.establishmentStoreId()).toBe(71);
+    });
+
+    it('«Más filtros» escribe los filtros en la URL y «Tipo» usa los tipos reales del asiento', () => {
+      setup(empty());
+      const router = TestBed.inject(Router);
+      const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+      fixture.componentInstance.onAdvancedFiltersChange({
+        date_from: '',
+        date_to: '',
+        third_party: 'ACME S.A.S.',
+        account_code: '1305',
+        source_document_number: '',
+        amount_min: '',
+        amount_max: '',
+      });
+      const query = navigate.calls.mostRecent().args[1]!.queryParams as Record<string, unknown>;
+      expect(query).toEqual(
+        jasmine.objectContaining({ third_party: 'ACME S.A.S.', account_code: '1305', source_document_number: null, page: 1 }),
+      );
+
+      const types = fixture.componentInstance.filterConfigs().find((f) => f.key === 'entry_type')!;
+      const values = (types.options ?? []).map((o) => o.value);
+      expect(values).toContain('auto_invoice');
+      expect(values).not.toContain('automatic');
+      const docs = fixture.componentInstance.filterConfigs().find((f) => f.key === 'source_document_type')!;
+      expect((docs.options ?? []).map((o) => o.label)).toContain('Factura');
+    });
+
+    it('el panel «Más filtros» se abre y no muestra ids', () => {
+      setup(empty());
+      const el = fixture.nativeElement as HTMLElement;
+      (el.querySelector('[data-testid="advanced-filters-toggle"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const panel = el.querySelector('[data-testid="advanced-filters-panel"]');
+      expect(panel).not.toBeNull();
+      expect(panel!.textContent).toContain('Cuenta (incluye subcuentas)');
+      expect(panel!.textContent).toContain('Número de documento origen');
+    });
   });
 });

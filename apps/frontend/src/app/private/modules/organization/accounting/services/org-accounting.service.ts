@@ -214,6 +214,13 @@ export class OrgAccountingService {
     );
   }
 
+  /** FT2 · RT2.1: tipos de documento origen para el filtro de asientos. */
+  getSourceDocumentTypes(): Observable<ApiResponse<Array<{ value: string; label: string }>>> {
+    return this.http.get<ApiResponse<Array<{ value: string; label: string }>>>(
+      `${this.apiUrl}/organization/accounting/journal-entries/source-document-types`,
+    );
+  }
+
   /** F9-R4: «Nuevo asiento» from the organization. */
   createJournalEntry(dto: OrgCreateJournalEntryDto): Observable<ApiResponse<JournalEntryRow>> {
     return this.http.post<ApiResponse<JournalEntryRow>>(

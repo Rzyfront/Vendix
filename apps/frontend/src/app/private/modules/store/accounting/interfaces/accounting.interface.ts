@@ -356,6 +356,13 @@ export interface QueryJournalEntryDto {
   /** FT1 · RT1.4 */
   source_status?: 'without_source' | 'manual';
   source_document_type?: string;
+  /** FT2 · RT2.1 */
+  entry_type?: string;
+  source_document_number?: string;
+  account_code?: string;
+  third_party?: string;
+  amount_min?: string;
+  amount_max?: string;
 }
 
 export interface AccountingListResponse<T> {
@@ -745,4 +752,45 @@ export interface CreateConsolidationAdjustmentDto {
   debit_amount: number;
   credit_amount: number;
   description: string;
+}
+
+/** FT2 · RT4.1: libro auxiliar por cuenta y por tercero (`reports/auxiliary-ledger`). */
+export interface AuxiliaryLedgerLine {
+  /** Solo para abrir el asiento; nunca se pinta. */
+  entry_id: number;
+  entry_number: string;
+  entry_date: string;
+  entry_description: string | null;
+  line_description: string | null;
+  source: EntrySource | null;
+  third_party_name: string | null;
+  third_party_tax_id: string | null;
+  third_party_display: string | null;
+  store_name: string | null;
+  debit_amount: number;
+  credit_amount: number;
+  running_balance: number;
+}
+
+export interface AuxiliaryLedgerAccount {
+  account_code: string;
+  account_name: string;
+  nature: 'debit' | 'credit' | string;
+  nature_label: string;
+  opening_balance: number;
+  total_debit: number;
+  total_credit: number;
+  closing_balance: number;
+  lines: AuxiliaryLedgerLine[];
+}
+
+export interface AuxiliaryLedgerReport {
+  account: { code: string; name: string } | null;
+  third_party: { name: string | null; tax_id: string | null; display: string | null } | null;
+  date_from: string | null;
+  date_to: string | null;
+  accounts: AuxiliaryLedgerAccount[];
+  totals: { opening_balance: number; total_debit: number; total_credit: number; closing_balance: number };
+  lines_truncated: boolean;
+  line_limit: number;
 }

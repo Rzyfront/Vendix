@@ -1,3 +1,4 @@
+import { advancedFiltersToQuery } from '../../components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.model';
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
@@ -131,6 +132,8 @@ export class AccountingEffects {
           fiscal_period_id: state.period_filter || undefined,
           date_from: state.date_from || undefined,
           date_to: state.date_to || undefined,
+          entry_type: state.entry_type_filter || undefined,
+          ...advancedFiltersToQuery({ ...state.advanced_filters, date_from: '', date_to: '' }),
         }).pipe(
           map((response) =>
             AccountingActions.loadEntriesSuccess({
@@ -286,6 +289,8 @@ export class AccountingEffects {
         AccountingActions.setSourceDocumentTypeFilter,
         AccountingActions.setPeriodFilter,
         AccountingActions.setDateRange,
+        AccountingActions.setEntryTypeFilter,
+        AccountingActions.setAdvancedFilters,
         AccountingActions.clearFilters,
       ),
       map(() => AccountingActions.loadEntries()),

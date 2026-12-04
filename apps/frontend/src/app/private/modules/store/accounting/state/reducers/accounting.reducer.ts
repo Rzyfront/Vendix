@@ -1,3 +1,4 @@
+import { EMPTY_ADVANCED_FILTERS } from '../../components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.model';
 import { createReducer, on } from '@ngrx/store';
 import { AccountingState, initialAccountingState } from '../accounting.state';
 import * as AccountingActions from '../actions/accounting.actions';
@@ -315,6 +316,18 @@ export const accountingReducer = createReducer(
     date_to,
     page: 1,
   })),
+  on(AccountingActions.setEntryTypeFilter, (state, { entry_type_filter }) => ({
+    ...state,
+    entry_type_filter,
+    page: 1,
+  })),
+  on(AccountingActions.setAdvancedFilters, (state, { filters }) => ({
+    ...state,
+    advanced_filters: { ...filters },
+    date_from: filters.date_from,
+    date_to: filters.date_to,
+    page: 1,
+  })),
   on(AccountingActions.clearFilters, (state) => ({
     ...state,
     search: '',
@@ -325,6 +338,8 @@ export const accountingReducer = createReducer(
     period_filter: null,
     date_from: '',
     date_to: '',
+    entry_type_filter: '',
+    advanced_filters: { ...EMPTY_ADVANCED_FILTERS },
   })),
 
   // ── Account Mappings ────────────────────────────────────────────

@@ -194,6 +194,11 @@ export class OrgJournalEntriesService {
     return decorated;
   }
 
+  /** FT2 · RT2.1: tipos de documento origen (mismo catálogo que la tienda). */
+  sourceDocumentTypes() {
+    return this.storeJournalEntries.sourceDocumentTypes();
+  }
+
   /**
    * FT2 · RT2.2: terceros de la organización por NIT o nombre; con `store_id`
    * (validada contra la organización), solo los de esa tienda.
