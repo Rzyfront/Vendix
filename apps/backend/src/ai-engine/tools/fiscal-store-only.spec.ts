@@ -6,6 +6,7 @@ import { createFinanceOpsTools } from './domains/finance-ops.tools';
 import { createFiscalTools } from './domains/fiscal.tools';
 import { createInvoicingTools } from './domains/invoicing.tools';
 import { createPayrollTools } from './domains/payroll.tools';
+import { createPayrollVexTools } from './domains/payroll-vex.tools';
 import { createReceivablesPayablesTools } from './domains/receivables-payables.tools';
 import { createSettingsAdminTools } from './domains/settings-admin.tools';
 import { createWithholdingTools } from './domains/withholding.tools';
@@ -55,6 +56,7 @@ function buildFiscalRegistry(): AIToolRegistry {
     createFiscalTools,
     createInvoicingTools,
     createPayrollTools,
+    createPayrollVexTools,
     createReceivablesPayablesTools,
     createSettingsAdminTools,
     createWithholdingTools,

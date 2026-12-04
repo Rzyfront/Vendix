@@ -597,7 +597,7 @@ describe('PayrollCalculationService — commercial month days and advances on re
         releaseFromRun: jest.fn().mockResolvedValue(undefined),
       } as any,
     );
-    return { service, created_items };
+    return { service, created_items, prisma, tx };
   };
 
   const idleAdvances = () => ({
@@ -675,5 +675,42 @@ describe('PayrollCalculationService — commercial month days and advances on re
     await service.revertAdvanceDeductions(77);
 
     expect(advances.revertDeductionsForRun).toHaveBeenCalledWith(77);
+  });
+
+  it('FV3 · TV3: previewForPeriod no escribe y da los mismos empleados y totales que calculateForRun', async () => {
+    const advances = {
+      calculateDeductionForPayroll: jest.fn().mockResolvedValue(150_000),
+      applyPayrollDeduction: jest.fn(),
+      revertDeductionsForRun: jest.fn().mockResolvedValue(undefined),
+    };
+    const { service, created_items, prisma, tx } = build(advances);
+    const period = [new Date('2026-06-01'), new Date('2026-06-30')] as const;
+
+    const preview = await service.previewForPeriod({
+      period_start: period[0],
+      period_end: period[1],
+      store_id: null,
+      accounting_entity_id: 9,
+      rules,
+    });
+
+    // Sin escrituras: ni transacción, ni anticipos aplicados o devueltos.
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.payroll_items.create).not.toHaveBeenCalled();
+    expect(tx.payroll_runs.update).not.toHaveBeenCalled();
+    expect(advances.applyPayrollDeduction).not.toHaveBeenCalled();
+    expect(advances.revertDeductionsForRun).not.toHaveBeenCalled();
+    expect(preview.employees.map((e) => e.id)).toEqual([700]);
+
+    await service.calculateForRun(55, period[0], period[1], null, rules);
+    const persisted = tx.payroll_runs.update.mock.calls[0][0].data;
+    expect(created_items[0].net_pay.toNumber()).toBe(preview.calculations[0].net_pay);
+    expect(persisted.total_net_pay.toNumber()).toBe(preview.totals.total_net_pay);
+    expect(persisted.total_earnings.toNumber()).toBe(preview.totals.total_earnings);
+    expect(persisted.total_deductions.toNumber()).toBe(preview.totals.total_deductions);
+    expect(persisted.total_employer_costs.toNumber()).toBe(
+      preview.totals.total_employer_costs,
+    );
+    expect(preview.calculations[0].deductions.advance_deduction).toBe(150_000);
   });
 });
