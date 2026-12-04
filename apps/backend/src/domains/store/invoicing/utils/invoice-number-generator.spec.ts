@@ -35,6 +35,15 @@ describe('InvoiceNumberGenerator', () => {
           .fn()
           .mockResolvedValue({ ...resolution, current_number: 11 }),
       },
+      // Entidad de tienda por defecto: modo STORE, sin filtro por establecimiento.
+      accounting_entities: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 5 }),
+      },
+      stores: {
+        findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sur' }),
+      },
       ...txOverrides,
     };
     const client = {
@@ -66,6 +75,136 @@ describe('InvoiceNumberGenerator', () => {
       technicalKeyVault,
     };
   };
+
+  describe('F8 · resolución por establecimiento (modo ORGANIZATION)', () => {
+    const orgEntity = () => ({
+      accounting_entities: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ fiscal_scope: 'ORGANIZATION', store_id: null }),
+      },
+    });
+
+    it('numera solo con la resolución asignada a la tienda que emite', async () => {
+      const { service, tx } = createService(orgEntity());
+
+      await expect(
+        service.generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 77,
+          store_id: 12,
+          document_type: 'sales_invoice',
+        }),
+      ).resolves.toEqual({ invoice_number: 'FE11', resolution_id: 9 });
+
+      expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          accounting_entity_id: 77,
+          document_type: 'sales_invoice',
+          establishments: { some: { store_id: 12 } },
+        }),
+        orderBy: { created_at: 'desc' },
+      });
+    });
+
+    it.each(['sales_invoice', 'support_document', 'pos_equivalent_document'])(
+      'sin resolución asignada (%s) rechaza con ESTABLISHMENT_002 y no consume consecutivo',
+      async (document_type) => {
+        const { service, tx } = createService({
+          ...orgEntity(),
+          invoice_resolutions: {
+            // Hay una resolución SIN asignar en la entidad, pero el filtro la
+            // excluye: la consulta con `establishments` devuelve null.
+            findFirst: jest.fn().mockResolvedValue(null),
+            updateMany: jest.fn(),
+            update: jest.fn(),
+            create: jest.fn(),
+            findUnique: jest.fn(),
+          },
+        });
+
+        const error = await service
+          .generateNextNumber({
+            organization_id: 1,
+            accounting_entity_id: 77,
+            store_id: 12,
+            document_type: document_type as any,
+          })
+          .catch((e: any) => e);
+
+        expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
+        expect(error.getStatus()).toBe(403);
+        expect(error.getResponse().message).toContain(
+          'Tu organización aún no asignó una resolución a esta tienda (Tienda Sur).',
+        );
+        expect(error.getResponse().message).not.toMatch(/\b12\b/);
+        expect(error.getResponse().details.pending).toEqual([
+          expect.objectContaining({ code: 'establishment.resolution' }),
+        ]);
+        expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledTimes(1);
+        expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('sin tienda en el contexto no usa ninguna resolución', async () => {
+      const { service, tx } = createService({
+        ...orgEntity(),
+        invoice_resolutions: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          updateMany: jest.fn(),
+          findUnique: jest.fn(),
+        },
+      });
+
+      const error = await service
+        .generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 77,
+          document_type: 'sales_invoice',
+        })
+        .catch((e: any) => e);
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
+      expect(error.getResponse().message).toContain('(sin tienda)');
+      expect(tx.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual(
+        expect.objectContaining({
+          establishments: { some: { id: { lt: 0 } } },
+        }),
+      );
+      expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('las notas siguen numerando con la serie interna de la entidad', async () => {
+      const { service, tx } = createService(orgEntity());
+
+      await service.generateNextNumber({
+        organization_id: 1,
+        accounting_entity_id: 77,
+        store_id: 12,
+        document_type: 'credit_note',
+      });
+
+      const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
+      expect(where).not.toHaveProperty('establishments');
+      expect(tx.accounting_entities.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('en modo STORE la selección no cambia', async () => {
+      const { service, tx } = createService();
+
+      await service.generateNextNumber({
+        organization_id: 1,
+        accounting_entity_id: 77,
+        store_id: 12,
+        document_type: 'sales_invoice',
+      });
+
+      const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
+      expect(where).not.toHaveProperty('establishments');
+    });
+  });
 
   it('locks and increments by accounting entity and fiscal document type', async () => {
     const { service, tx, fiscalScope } = createService();

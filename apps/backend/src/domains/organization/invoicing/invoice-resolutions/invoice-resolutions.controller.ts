@@ -36,6 +36,7 @@ export class OrgInvoiceResolutionsController {
     const result = await this.resolutionsService.findAll(
       query.store_id,
       query.include_archived === true,
+      query.establishment_store_id,
     );
     return this.responseService.success(result, 'Resoluciones obtenidas');
   }

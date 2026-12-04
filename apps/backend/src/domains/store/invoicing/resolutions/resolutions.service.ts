@@ -25,6 +25,16 @@ import {
   lockResolutionSeries,
 } from '../utils/resolution-selection.util';
 import { buildResolutionsInUse } from '../utils/resolutions-in-use.util';
+import {
+  ESTABLISHMENTS_INCLUDE,
+  syncEstablishmentAssignment,
+  validateEstablishmentAssignment,
+  withEstablishments,
+} from '../utils/establishment-assignment.util';
+import {
+  ESTABLISHMENT_DOCUMENT_TYPES,
+  isOrganizationFiscalEntity,
+} from '../utils/establishment-resolution.util';
 import { archiveResolutionInTx } from '../utils/resolution-archive.util';
 import { ArchiveResolutionDto } from './dto/archive-resolution.dto';
 import {
@@ -104,11 +114,33 @@ export class ResolutionsService {
   }
 
   async findAll(include_archived = false) {
+    const where: Record<string, unknown> = include_archived
+      ? {}
+      : { archived_at: null };
+
+    // F8 · Tienda bajo modo ORGANIZATION: de las resoluciones con numeración
+    // DIAN ve solo las asignadas a ella (las series de notas siguen siendo de
+    // la entidad y las ve todas).
+    const context = this.getContext();
+    if (context.store_id != null) {
+      const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({
+        organization_id: context.organization_id!,
+        store_id: context.store_id,
+      });
+      if (await isOrganizationFiscalEntity(this.prisma.withoutScope(), entity.id)) {
+        where.OR = [
+          { document_type: { notIn: [...ESTABLISHMENT_DOCUMENT_TYPES] } },
+          { establishments: { some: { store_id: context.store_id } } },
+        ];
+      }
+    }
+
     const rows = await this.prisma.invoice_resolutions.findMany({
-      ...(include_archived ? {} : { where: { archived_at: null } }),
+      where,
       orderBy: { created_at: 'desc' },
+      include: ESTABLISHMENTS_INCLUDE,
     });
-    return rows.map(toPublicResolution);
+    return rows.map((row: any) => withEstablishments(toPublicResolution(row)));
   }
 
   /**
@@ -125,6 +157,8 @@ export class ResolutionsService {
     return buildResolutionsInUse(this.prisma.withoutScope(), {
       accounting_entity_id: accounting_entity.id,
       now: new Date(),
+      // F8 · la tienda ve lo que ELLA emitiría (misma selección que el generador).
+      store_id: context.store_id ?? null,
     });
   }
 
@@ -137,6 +171,7 @@ export class ResolutionsService {
   private async findOneInternal(id: number) {
     const resolution = await this.prisma.invoice_resolutions.findFirst({
       where: { id },
+      include: ESTABLISHMENTS_INCLUDE,
     });
 
     if (!resolution) {
@@ -147,7 +182,9 @@ export class ResolutionsService {
   }
 
   async findOne(id: number) {
-    return toPublicResolution(await this.findOneInternal(id));
+    return withEstablishments(
+      toPublicResolution(await this.findOneInternal(id)),
+    );
   }
 
   async create(dto: CreateResolutionDto) {
@@ -226,6 +263,17 @@ export class ResolutionsService {
 
     // El cliente scopeado no expone `$transaction`: el alta y la cascada van por
     // `withoutScope()` con la entidad contable ya resuelta del contexto.
+    // F8 · asignación a establecimientos (modo ORGANIZATION).
+    const establishment_store_ids = await validateEstablishmentAssignment(
+      this.prisma.withoutScope(),
+      {
+        organization_id: context.organization_id!,
+        accounting_entity_id: accounting_entity.id,
+        document_type,
+        establishment_store_ids: dto.establishment_store_ids,
+      },
+    );
+
     const { resolution, deactivated_resolution_ids } = await this.prisma
       .withoutScope()
       .$transaction(async (tx: any) => {
@@ -279,6 +327,19 @@ export class ResolutionsService {
               keep_id: resolution.id,
             })
           : [];
+        // Recién creada no tiene tiendas: solo se escribe si se pidieron.
+        resolution.establishments = [];
+        if (establishment_store_ids.length > 0) {
+          await syncEstablishmentAssignment(tx, {
+            resolution,
+            next_ids: establishment_store_ids,
+          });
+          resolution.establishments =
+            await tx.invoice_resolution_establishments.findMany({
+              where: { invoice_resolution_id: resolution.id },
+              ...ESTABLISHMENTS_INCLUDE.establishments,
+            });
+        }
         return { resolution, deactivated_resolution_ids };
       });
 
@@ -290,7 +351,10 @@ export class ResolutionsService {
         `Resolution #${resolution.id} (${document_type}) activated: deactivated previous active series ${deactivated_resolution_ids.join(', ')}`,
       );
     }
-    return { ...toPublicResolution(resolution), deactivated_resolution_ids };
+    return {
+      ...withEstablishments(toPublicResolution(resolution)),
+      deactivated_resolution_ids,
+    };
   }
 
   async update(id: number, dto: UpdateResolutionDto) {
@@ -491,6 +555,17 @@ export class ResolutionsService {
       update_data.current_number = dto.range_from - 1;
     }
 
+    // F8 · solo si el PATCH trae la lista; `undefined` deja la asignación igual.
+    const next_establishment_ids =
+      dto.establishment_store_ids !== undefined
+        ? await validateEstablishmentAssignment(this.prisma.withoutScope(), {
+            organization_id: current.organization_id,
+            accounting_entity_id: current.accounting_entity_id,
+            document_type: next_document_type,
+            establishment_store_ids: dto.establishment_store_ids,
+          })
+        : undefined;
+
     // Sin `$transaction` en el cliente scopeado: `findOneInternal` ya validó que
     // `id` pertenece al tenant, y la cascada filtra por su misma entidad.
     const { updated, deactivated_resolution_ids } = await this.prisma
@@ -518,9 +593,16 @@ export class ResolutionsService {
             exclude_resolution_id: id,
           });
         }
+        if (next_establishment_ids !== undefined) {
+          await syncEstablishmentAssignment(tx, {
+            resolution: current,
+            next_ids: next_establishment_ids,
+          });
+        }
         const updated = await tx.invoice_resolutions.update({
           where: { id },
           data: update_data,
+          include: ESTABLISHMENTS_INCLUDE,
         });
         // Una sola serie de notas activa por (entidad, tipo): solo en TRANSICIÓN
         // (pasa de inactiva a activa, o cambia de tipo estando activa). Editar
@@ -544,7 +626,10 @@ export class ResolutionsService {
         `Resolution #${id} (${next_document_type}) active: deactivated other active series ${deactivated_resolution_ids.join(', ')}`,
       );
     }
-    return { ...toPublicResolution(updated), deactivated_resolution_ids };
+    return {
+      ...withEstablishments(toPublicResolution(updated)),
+      deactivated_resolution_ids,
+    };
   }
 
   /**

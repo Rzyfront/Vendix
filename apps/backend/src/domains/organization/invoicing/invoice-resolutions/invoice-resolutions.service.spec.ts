@@ -43,6 +43,9 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       resolution?: Record<string, unknown> | null;
       duplicate?: Record<string, unknown> | null;
       others?: Array<{ id: number }>;
+      entity?: { fiscal_scope: string; store_id: number | null };
+      org_stores?: Array<{ id: number }>;
+      assigned?: Array<Record<string, unknown>>;
     } = {},
   ) => {
     const unscoped = {
@@ -50,6 +53,18 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       accounting_entities: {
         findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
+        // F8 · por defecto, la entidad consolidada de la organización.
+        findUnique: jest.fn().mockResolvedValue(
+          overrides.entity ?? { fiscal_scope: 'ORGANIZATION', store_id: null },
+        ),
+      },
+      stores: {
+        findMany: jest.fn().mockResolvedValue(overrides.org_stores ?? []),
+      },
+      invoice_resolution_establishments: {
+        findMany: jest.fn().mockResolvedValue(overrides.assigned ?? []),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       invoice_resolutions: {
         findFirst: jest.fn().mockResolvedValue(overrides.duplicate ?? null),
@@ -948,6 +963,187 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       );
 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_017');
+    });
+  });
+
+  describe('F8 · resoluciones por establecimiento', () => {
+    const NORTE = 11;
+    const SUR = 12;
+
+    it('asigna la resolución a las tiendas elegidas, en la misma transacción del alta', async () => {
+      const { service, prisma } = createOrgService({
+        org_stores: [{ id: NORTE }, { id: SUR }],
+        assigned: [
+          { store_id: NORTE, store: { name: 'Tienda Norte' } },
+          { store_id: SUR, store: { name: 'Tienda Sur' } },
+        ],
+      });
+
+      // Primera lectura: la resolución recién creada aún no tiene tiendas.
+      (prisma.__unscoped as any).invoice_resolution_establishments.findMany.mockResolvedValueOnce(
+        [],
+      );
+
+      const result: any = await service.create({
+        ...facturaVentaValida(),
+        establishment_store_ids: [SUR, NORTE, SUR],
+      } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.stores.findMany).toHaveBeenCalledWith({
+        where: { id: { in: [NORTE, SUR] }, organization_id: ORGANIZATION_ID },
+        select: { id: true },
+      });
+      expect(
+        unscoped.invoice_resolution_establishments.createMany,
+      ).toHaveBeenCalledWith({
+        data: [
+          { invoice_resolution_id: 100, store_id: NORTE, source: 'manual' },
+          { invoice_resolution_id: 100, store_id: SUR, source: 'manual' },
+        ],
+        skipDuplicates: true,
+      });
+      expect(result.establishments).toEqual([
+        { store_name: 'Tienda Norte' },
+        { store_name: 'Tienda Sur' },
+      ]);
+      expect(result.establishment_store_ids).toEqual([NORTE, SUR]);
+    });
+
+    it('rechaza una tienda que no es de la organización (ESTABLISHMENT_003) sin crear nada', async () => {
+      const { service, prisma } = createOrgService({ org_stores: [] });
+
+      const error = await capturarError(() =>
+        service.create({
+          ...facturaVentaValida(),
+          establishment_store_ids: [999],
+        } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect(error.getResponse().message).not.toContain('999');
+      expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('en modo STORE, asignar otra tienda responde ESTABLISHMENT_001 con el texto pedido', async () => {
+      const { service, prisma } = createOrgService({
+        fiscal_scope: 'STORE',
+        entity: { fiscal_scope: 'STORE', store_id: STORE_ID },
+      });
+
+      const error = await capturarError(() =>
+        service.create({
+          ...facturaVentaValida(),
+          store_id: STORE_ID,
+          establishment_store_ids: [SUR],
+        } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_001');
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse().message).toBe(
+        'En modo fiscal por tienda, cada resolución ya es de su tienda.',
+      );
+      expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('las series de notas no se asignan a una tienda', async () => {
+      const { service } = createOrgService({ org_stores: [{ id: SUR }] });
+
+      const error = await capturarError(() =>
+        service.create({
+          ...facturaVentaValida(),
+          document_type: 'credit_note',
+          resolution_number: undefined,
+          technical_key: undefined,
+          prefix: 'NCX',
+          establishment_store_ids: [SUR],
+        } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+    });
+
+    const consumidaDeNorte = {
+      id: 60,
+      organization_id: ORGANIZATION_ID,
+      store_id: null,
+      accounting_entity_id: ACCOUNTING_ENTITY_ID,
+      document_type: 'sales_invoice',
+      resolution_number: '18764000001234',
+      resolution_date: new Date('2026-01-15'),
+      prefix: 'FE',
+      range_from: 1,
+      range_to: 5000,
+      current_number: 37,
+      valid_from: new Date('2026-01-15'),
+      valid_to: new Date('2027-01-15'),
+      is_active: true,
+      technical_key: CLTEC,
+      _count: { invoices: 3 },
+    };
+
+    it('cambiar el establecimiento de una resolución con numeración consumida → RES_005', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: consumidaDeNorte,
+        org_stores: [{ id: SUR }],
+        assigned: [{ store_id: NORTE }],
+      });
+
+      const error = await capturarError(() =>
+        service.update(60, { establishment_store_ids: [SUR] } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_005');
+      expect(error.getResponse().message).toContain('ya consumió numeración');
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+      expect(unscoped.invoice_resolutions.update).not.toHaveBeenCalled();
+    });
+
+    it('con numeración consumida sí permite quitar una tienda (para poder eliminarla)', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: consumidaDeNorte,
+        org_stores: [{ id: NORTE }],
+        assigned: [{ store_id: NORTE }, { store_id: SUR }],
+      });
+
+      await service.update(60, { establishment_store_ids: [NORTE] } as any);
+
+      expect(
+        (prisma.__unscoped as any).invoice_resolution_establishments.deleteMany,
+      ).toHaveBeenCalledWith({
+        where: { invoice_resolution_id: 60, store_id: { in: [SUR] } },
+      });
+    });
+
+    it('un PATCH sin la lista no toca la asignación', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: consumidaDeNorte,
+      });
+
+      await service.update(60, { is_active: false } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolution_establishments.findMany).not.toHaveBeenCalled();
+      expect(unscoped.stores.findMany).not.toHaveBeenCalled();
+    });
+
+    it('filtra el listado por establecimiento', async () => {
+      const { service, prisma } = createOrgService();
+
+      await service.findAll(undefined, false, SUR);
+
+      expect(prisma.invoice_resolutions.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            organization_id: ORGANIZATION_ID,
+            archived_at: null,
+            establishments: { some: { store_id: SUR } },
+          },
+        }),
+      );
     });
   });
 });

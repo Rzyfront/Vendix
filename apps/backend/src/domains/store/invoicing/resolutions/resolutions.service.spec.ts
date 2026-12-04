@@ -30,6 +30,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
     resolution?: Record<string, unknown> | null;
     duplicate?: Record<string, unknown> | null;
     others?: Array<{ id: number }>;
+    entity?: { fiscal_scope: string; store_id: number | null };
   } = {}) => {
     const withoutScopeFindFirst = jest
       .fn()
@@ -62,6 +63,16 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       accounting_entities: {
         findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
+        // F8 · por defecto, entidad de tienda (modo STORE).
+        findUnique: jest.fn().mockResolvedValue(
+          overrides.entity ?? { fiscal_scope: 'STORE', store_id: STORE_ID },
+        ),
+      },
+      stores: { findMany: jest.fn().mockResolvedValue([]) },
+      invoice_resolution_establishments: {
+        findMany: jest.fn().mockResolvedValue([]),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       invoice_resolutions: {
         findFirst: withoutScopeFindFirst,
@@ -772,6 +783,72 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       );
 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_017');
+    });
+  });
+
+  describe('F8 · tienda bajo modo ORGANIZATION', () => {
+    const ORG_ENTITY = { fiscal_scope: 'ORGANIZATION', store_id: null };
+
+    beforeEach(() => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORGANIZATION_ID,
+        store_id: STORE_ID,
+      } as any);
+    });
+
+    it('lista solo sus resoluciones asignadas (más las series de notas de la entidad)', async () => {
+      const { service, prisma } = createService({ entity: ORG_ENTITY });
+      prisma.invoice_resolutions.findMany.mockResolvedValue([
+        {
+          id: 1,
+          prefix: 'TB',
+          technical_key: null,
+          establishments: [{ store_id: STORE_ID, store: { name: 'Tienda Sur' } }],
+        },
+      ]);
+
+      const rows: any[] = await service.findAll();
+
+      expect(prisma.invoice_resolutions.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            archived_at: null,
+            OR: [
+              {
+                document_type: {
+                  notIn: ['sales_invoice', 'support_document', 'pos_equivalent_document'],
+                },
+              },
+              { establishments: { some: { store_id: STORE_ID } } },
+            ],
+          },
+        }),
+      );
+      expect(rows[0].establishments).toEqual([{ store_name: 'Tienda Sur' }]);
+    });
+
+    it('en modo STORE el listado no cambia', async () => {
+      const { service, prisma } = createService();
+
+      await service.findAll();
+
+      expect(prisma.invoice_resolutions.findMany.mock.calls[0][0].where).toEqual(
+        { archived_at: null },
+      );
+    });
+
+    it('en modo STORE asignar otra tienda responde ESTABLISHMENT_001', async () => {
+      const { service, prisma } = createService();
+
+      const error = await capturarError(() =>
+        service.create({
+          ...facturaVentaValida(),
+          establishment_store_ids: [STORE_ID + 1],
+        } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_001');
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
     });
   });
 });

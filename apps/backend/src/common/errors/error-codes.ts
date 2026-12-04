@@ -3295,6 +3295,37 @@ export const ErrorCodes = {
     devMessage:
       'Numbering range overlaps another resolution with the same issuer NIT, prefix and document type on the platform',
   },
+  /** F8 · En modo fiscal STORE la resolución ya es de su tienda. */
+  INVOICING_RESOLUTION_ESTABLISHMENT_001: {
+    code: 'INVOICING_RESOLUTION_ESTABLISHMENT_001',
+    httpStatus: 400,
+    devMessage:
+      'Store fiscal scope: a resolution cannot be assigned to establishments other than its own store',
+  },
+  /**
+   * F8 · Modo ORGANIZATION: la tienda no tiene resolución asignada para este
+   * tipo de documento. Sin respaldo compartido (decisión de Rafael, Q11); no
+   * se consume consecutivo.
+   */
+  INVOICING_RESOLUTION_ESTABLISHMENT_002: {
+    code: 'INVOICING_RESOLUTION_ESTABLISHMENT_002',
+    httpStatus: 403,
+    devMessage:
+      'Organization fiscal scope: the store has no invoice resolution assigned for this document type',
+  },
+  /** F8 · La tienda asignada no pertenece a la organización de la resolución. */
+  INVOICING_RESOLUTION_ESTABLISHMENT_003: {
+    code: 'INVOICING_RESOLUTION_ESTABLISHMENT_003',
+    httpStatus: 400,
+    devMessage:
+      'Invalid establishment assignment (store outside the organization or document type without per-store numbering)',
+  },
+  /** F8 · Borrar una tienda con resolución asignada (FK RESTRICT). */
+  STORE_HAS_ASSIGNED_RESOLUTION: {
+    code: 'STORE_HAS_ASSIGNED_RESOLUTION',
+    httpStatus: 409,
+    devMessage: 'Store has an invoice resolution assigned; unassign it first',
+  },
   INVOICING_DUP_001: {
     code: 'INVOICING_DUP_001',
     httpStatus: 409,
@@ -9678,6 +9709,11 @@ export const FiscalScopeBlockerCodes = {
   PENDING_PAYROLL_RUNS: 'FISCAL_SCOPE_PENDING_PAYROLL_RUNS',
   PENDING_PAYROLL_SETTLEMENTS: 'FISCAL_SCOPE_PENDING_PAYROLL_SETTLEMENTS',
   PENDING_WITHHOLDINGS: 'FISCAL_SCOPE_PENDING_WITHHOLDINGS',
+  // F8 · DT-79 (Q42): el modo solo cambia al inicio de un periodo.
+  NOT_PERIOD_START: 'FISCAL_SCOPE_NOT_PERIOD_START',
+  PREVIOUS_PERIODS_OPEN: 'FISCAL_SCOPE_PREVIOUS_PERIODS_OPEN',
+  PENDING_ACCOUNTING_ENTRIES: 'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES',
+  ASSIGNED_RESOLUTIONS_IN_USE: 'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE',
 } as const;
 
 export type FiscalScopeBlockerCode =

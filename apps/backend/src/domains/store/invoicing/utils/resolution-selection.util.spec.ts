@@ -14,6 +14,10 @@ import {
   projectInternalSeries,
 } from './resolutions-in-use.util';
 import {
+  ESTABLISHMENT_DOCUMENT_TYPES,
+  resolveEstablishmentFilter,
+} from './establishment-resolution.util';
+import {
   InvoiceNumberGenerator,
   INTERNAL_SERIES_INITIAL_RANGE,
 } from './invoice-number-generator';
@@ -278,6 +282,12 @@ describe('resolution-selection.util', () => {
       const tx = {
         $executeRawUnsafe: jest.fn(),
         invoice_resolutions: table,
+        // Entidad de tienda (modo STORE): la regla de siempre.
+        accounting_entities: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 9 }),
+        },
       };
       const client = {
         invoice_resolutions: table,
@@ -471,5 +481,114 @@ describe('resolution-selection.util', () => {
         unset.items.find((i) => i.document_type === 'sales_invoice')!.source,
       ).toBe('none');
     });
+  });
+});
+
+describe('F8 · selección por establecimiento', () => {
+  const where = activeResolutionWhere;
+
+  const now = new Date('2026-12-04T12:00:00Z');
+  const clientWith = (entity: any) => ({
+    accounting_entities: { findUnique: jest.fn().mockResolvedValue(entity) },
+  });
+
+  it('solo factura, documento soporte y POS se numeran por establecimiento', () => {
+    expect(ESTABLISHMENT_DOCUMENT_TYPES).toEqual([
+      'sales_invoice',
+      'support_document',
+      'pos_equivalent_document',
+    ]);
+  });
+
+  it('(a) modo STORE: sin filtro', async () => {
+    const filter = await resolveEstablishmentFilter(
+      clientWith({ fiscal_scope: 'STORE', store_id: 5 }),
+      { accounting_entity_id: 1, document_type: 'sales_invoice', store_id: 5 },
+    );
+    expect(filter).toEqual({ required: false });
+    expect(
+      where({ accounting_entity_id: 1, document_type: 'sales_invoice', now, establishment: filter }),
+    ).not.toHaveProperty('establishments');
+  });
+
+  it('(b) modo ORGANIZATION: exige la asignación a la tienda', async () => {
+    const filter = await resolveEstablishmentFilter(
+      clientWith({ fiscal_scope: 'ORGANIZATION', store_id: null }),
+      { accounting_entity_id: 1, document_type: 'pos_equivalent_document', store_id: 12 },
+    );
+    expect(filter).toEqual({ required: true, store_id: 12 });
+    expect(
+      where({ accounting_entity_id: 1, document_type: 'pos_equivalent_document', now, establishment: filter }),
+    ).toEqual(
+      expect.objectContaining({
+        establishments: { some: { store_id: 12 } },
+        is_active: true,
+        archived_at: null,
+      }),
+    );
+  });
+
+  it('(c/d) sin tienda: una condición que ninguna fila cumple, nunca la compartida', () => {
+    expect(
+      where({
+        accounting_entity_id: 1,
+        document_type: 'sales_invoice',
+        now,
+        establishment: { required: true, store_id: null },
+      }).establishments,
+    ).toEqual({ some: { id: { lt: 0 } } });
+  });
+
+  it('las notas no se filtran por establecimiento ni consultan la entidad', async () => {
+    const client = clientWith({ fiscal_scope: 'ORGANIZATION', store_id: null });
+    const filter = await resolveEstablishmentFilter(client, {
+      accounting_entity_id: 1,
+      document_type: 'credit_note',
+      store_id: 12,
+    });
+    expect(filter).toEqual({ required: false });
+    expect(client.accounting_entities.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('F8-R6 · in-use de la tienda usa la misma selección que el generador', async () => {
+    const client: any = {
+      ...clientWith({ fiscal_scope: 'ORGANIZATION', store_id: null }),
+      invoice_resolutions: {
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+    };
+
+    const result = await buildResolutionsInUse(client, {
+      accounting_entity_id: 1,
+      now,
+      store_id: 12,
+    });
+
+    const salesCall = client.invoice_resolutions.findFirst.mock.calls.find(
+      (call: any[]) => call[0].where.document_type === 'sales_invoice',
+    );
+    expect(salesCall[0].where.establishments).toEqual({ some: { store_id: 12 } });
+    const noteCall = client.invoice_resolutions.findFirst.mock.calls.find(
+      (call: any[]) => call[0].where.document_type === 'credit_note',
+    );
+    expect(noteCall[0].where).not.toHaveProperty('establishments');
+    expect(
+      result.items.find((i: any) => i.document_type === 'sales_invoice').source,
+    ).toBe('none');
+  });
+
+  it('in-use sin tienda (vista de la organización) no filtra', async () => {
+    const client: any = {
+      ...clientWith({ fiscal_scope: 'ORGANIZATION', store_id: null }),
+      invoice_resolutions: {
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+    };
+
+    await buildResolutionsInUse(client, { accounting_entity_id: 1, now });
+
+    expect(client.accounting_entities.findUnique).not.toHaveBeenCalled();
   });
 });
