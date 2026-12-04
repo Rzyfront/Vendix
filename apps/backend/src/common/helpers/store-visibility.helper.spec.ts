@@ -77,6 +77,16 @@ describe('storeVisibilityWhere (F1 T1.3/T1.4)', () => {
     expect(where.OR[1].OR).toHaveLength(3);
   });
 
+  it('fiscal_evidences: el padre debe ser de la tienda o del NIT, nunca de la tienda hermana (P2-3)', () => {
+    const where: any = storeVisibilityWhere('fiscal_evidences', ORG);
+    const ownOrEntity = { OR: [{ store_id: 70 }, { store_id: null }] };
+    expect(where.OR[1].OR).toEqual([
+      { fiscal_obligations: { some: ownOrEntity } },
+      { tax_declarations: { some: ownOrEntity } },
+      { operation_events: { some: { close_session: { is: ownOrEntity } } } },
+    ]);
+  });
+
   it.each(['invoice_resolutions', 'accounting_account_mappings'] as const)(
     '%s: configuración del NIT completa en lectura',
     (model) => {

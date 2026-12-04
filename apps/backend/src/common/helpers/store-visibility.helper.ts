@@ -137,11 +137,17 @@ export function storeVisibilityWhere(
           { store_id },
           {
             store_id: null,
+            // Solo si el padre es uno que la tienda ve (suyo o del NIT): una
+            // evidencia del NIT colgada de algo de la tienda hermana, no.
             OR: [
-              { fiscal_obligations: { some: {} } },
-              { tax_declarations: { some: {} } },
+              { fiscal_obligations: { some: OWN_OR_ORGANIZATION(store_id) } },
+              { tax_declarations: { some: OWN_OR_ORGANIZATION(store_id) } },
               {
-                operation_events: { some: { close_session_id: { not: null } } },
+                operation_events: {
+                  some: {
+                    close_session: { is: OWN_OR_ORGANIZATION(store_id) },
+                  },
+                },
               },
             ],
           },
