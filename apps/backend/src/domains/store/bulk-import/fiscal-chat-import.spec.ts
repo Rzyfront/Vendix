@@ -141,7 +141,7 @@ describe('Vex · archivos en el chat para nómina (TV0.8)', () => {
     const tool = createBulkImportTools({ bulkImport: service }).find(
       (t) => t.name === 'bulk_employees',
     )!;
-    bulkEmployees = (args) => tool.handler(args as any) as Promise<string>;
+    bulkEmployees = (args) => tool.handler!(args as any, {} as any) as Promise<string>;
   });
 
   function attach(rows: Record<string, unknown>[]) {
