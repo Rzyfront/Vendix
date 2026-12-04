@@ -14,6 +14,7 @@ import { ApiV1FiscalEnvironmentService } from '../../domains/api-v1/fiscal/api-v
 import { ApiV1IdempotencyService } from '../../domains/api-v1/fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService } from '../../domains/api-v1/fiscal/api-v1-notes.service';
 import { ApiV1PayrollService } from '../../domains/api-v1/fiscal/api-v1-payroll.service';
+import { ApiV1SupportDocumentsService } from '../../domains/api-v1/fiscal/api-v1-support-documents.service';
 import { ApiV1TestModeService } from '../../domains/api-v1/fiscal/api-v1-test-mode.service';
 import { assertManualAcquirerEmail } from '../../domains/store/invoicing/utils/acquirer-email.util';
 
@@ -45,6 +46,8 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     idem: [] as any[],
     /** `api_v1_payroll_documents` rows. */
     payroll: [] as any[],
+    /** Suppliers per store (the fake `SuppliersService` scopes by the context's store). */
+    suppliers: [] as any[],
     /**
      * DIAN own-software configurations per store, oldest first (the later the
      * newer). The fake picks like the core: default first, then newest.
@@ -232,6 +235,20 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
           r.client_request_id === dto.client_request_id,
       );
       if (existing) return { invoice: existing, replayed: true };
+      // Like the core: a support document snapshots its supplier into
+      // `customer_*` and fails without one (or with one of another store).
+      const supplier =
+        dto.supplier_id != null
+          ? db.suppliers.find(
+              (x) => x.id === dto.supplier_id && x.store_id === ctxStore(),
+            )
+          : null;
+      if (
+        ['support_document', 'support_adjustment_note'].includes(dto.invoice_type) &&
+        !supplier?.tax_id
+      ) {
+        throw new VendixHttpException(ErrorCodes.FISCAL_CONFIG_INCOMPLETE);
+      }
       const row = {
         id: ++seq,
         store_id: ctxStore(),
@@ -241,7 +258,10 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
         dian_status: 'pending',
         issue_date: dto.issue_date,
         total_amount: 1190,
-        customer_name: dto.customer_name ?? null,
+        customer_name: dto.customer_name ?? supplier?.name ?? null,
+        customer_tax_id: dto.customer_tax_id ?? supplier?.tax_id ?? null,
+        supplier_id: dto.supplier_id ?? null,
+        related_invoice_id: dto.related_invoice_id ?? null,
       };
       db.invoices.push(row);
       return { invoice: row, replayed: false };
@@ -288,6 +308,17 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
         throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
       }
       return { invoice: accept(row) };
+    }),
+  };
+  /** Fake of `SuppliersService` (lookup by tax id, create), store-scoped. */
+  const suppliers: any = {
+    findIdByTaxId: jest.fn(async (tax_id: string) =>
+      db.suppliers.find((x) => x.store_id === ctxStore() && x.tax_id === tax_id)?.id ?? null,
+    ),
+    create: jest.fn(async (dto: any) => {
+      const row = { id: ++seq, store_id: ctxStore(), ...dto };
+      db.suppliers.push(row);
+      return row;
     }),
   };
   const pdf: any = {
@@ -353,6 +384,16 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     testMode,
   );
 
+  const support = new ApiV1SupportDocumentsService(
+    invoicing,
+    emission,
+    suppliers,
+    documents,
+    environment,
+    idempotency,
+    testMode,
+  );
+
   /**
    * Every fake that reaches the invoicing core, the data or the outside
    * (numbering lives inside `createIdempotently` / `createCreditNote` /
@@ -365,6 +406,8 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     'creditNotes.createCreditNote': creditNotes.createCreditNote,
     'creditNotes.createDebitNote': creditNotes.createDebitNote,
     'creditNotes.issueNote': creditNotes.issueNote,
+    'suppliers.findIdByTaxId': suppliers.findIdByTaxId,
+    'suppliers.create': suppliers.create,
     'storePrisma.invoices.findFirst': storePrisma.invoices.findFirst,
     'storePrisma.invoices.updateMany': storePrisma.invoices.updateMany,
     'idempotency.create': idemTable.create,
@@ -472,6 +515,8 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     payrollProvider,
     payrollTable,
     planGate,
+    support,
+    suppliers,
     testMode,
     touchedCore,
     principal,

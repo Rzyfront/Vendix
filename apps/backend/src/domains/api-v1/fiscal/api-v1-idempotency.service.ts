@@ -13,7 +13,9 @@ export type ApiV1Resource =
   | 'invoices'
   | 'credit-notes'
   | 'debit-notes'
-  | 'payroll-documents';
+  | 'payroll-documents'
+  | 'support-documents'
+  | 'support-adjustment-notes';
 
 export interface IdempotencyScope {
   store_id: number;
@@ -82,9 +84,10 @@ export function clientRequestIdFor(scope: {
 }
 
 /**
- * `client_request_id` a `/v1` note carries (second idempotency barrier of
- * notes): always derived, never the raw key, and with the resource in it,
- * so it never equals the id of an invoice nor of the other kind of note.
+ * `client_request_id` a `/v1` note or support document carries (second
+ * idempotency barrier): always derived, never the raw key, and with the
+ * resource in it, so it never equals the id of an invoice nor of another
+ * kind of document.
  */
 export function noteRequestIdFor(scope: {
   store_id: number;

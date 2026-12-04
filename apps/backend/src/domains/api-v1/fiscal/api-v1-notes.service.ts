@@ -13,6 +13,7 @@ import {
   toV1Document,
   V1_DOCUMENT_TYPES,
   V1Document,
+  V1DocumentKind,
 } from './api-v1-documents.service';
 import { ApiV1FiscalEnvironmentService } from './api-v1-fiscal-environment.service';
 import {
@@ -197,7 +198,8 @@ export class ApiV1NotesService {
     };
   }
 
-  async list(kind: V1NoteKind, principal: ApiKeyPrincipal, query: unknown) {
+  /** Also lists support documents and their notes (any `/v1` kind). */
+  async list(kind: V1DocumentKind, principal: ApiKeyPrincipal, query: unknown) {
     const q = await validateV1Body(V1DocumentsQueryDto, query ?? {});
     const page = q.page ?? 1;
     const limit = q.limit ?? 20;
