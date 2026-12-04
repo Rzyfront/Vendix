@@ -7213,6 +7213,13 @@ export class PurchaseOrdersService {
       );
     }
 
+    if (LateWithholdingService.touched(lateDeduction)) {
+      await this.lateWithholdingService.auditPaymentDeduction(lateDeduction, {
+        purchase_order_id: purchaseOrderId,
+        payment_id: payment.id,
+      });
+    }
+
     // Emit event for accounting (helper compartido con create(): el EMISOR
     // resuelve `is_advance` y el snapshot proveedor/entidad; el handler
     // contable NUNCA lo detecta).

@@ -350,6 +350,18 @@ export class AccountsPayableService {
       return { payment, ap: updated_ap };
     });
 
+    if (
+      this.lateWithholding &&
+      lateDeduction &&
+      LateWithholdingService.touched(lateDeduction) &&
+      ap.source_id != null
+    ) {
+      await this.lateWithholding.auditPaymentDeduction(lateDeduction, {
+        purchase_order_id: ap.source_id,
+        payment_id: result.payment.id,
+      });
+    }
+
     // 5. Emit event for accounting entry
     this.event_emitter.emit('ap.payment_registered', {
       ap_id: ap.id,

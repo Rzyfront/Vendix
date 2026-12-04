@@ -460,4 +460,63 @@ describe('LateWithholdingService — retención tardía (R9 · DT-76)', () => {
       expect(await service.list({})).toEqual([]);
     });
   });
+
+  describe('carreras y alcance (verificación independiente)', () => {
+    it('B1: si otra operación ya tomó la diferida, este pago no la descuenta otra vez', async () => {
+      await seedPending();
+      db.payments.push({ purchase_order_id: 100, amount: 1_190_000 });
+      await service.resolve(1, 'defer', 'Se cruza con la OC-200');
+
+      // Otro pago (u «asumir») la resuelve entre la lectura y la escritura.
+      const findMany = db.client.late_withholdings.findMany;
+      findMany.mockImplementationOnce(async (args: any) => {
+        const rows = await findMany.getMockImplementation()!(args);
+        db.lates[0].status = 'applied';
+        return rows;
+      });
+
+      const deduction = await pay(200, 903, 500_000);
+
+      expect(deduction.withholding_amount).toBe(0);
+      expect(db.calculations).toHaveLength(0);
+      expect(db.lates[0].applied_payment_id).toBeNull();
+    });
+
+    it('B2: una compra fuera del alcance de la tienda no se trata como pagada ni se lista', async () => {
+      await seedPending();
+      db.client.purchase_orders.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.resolve(1, 'not_applicable', 'x'),
+      ).rejects.toMatchObject({ errorCode: 'WHT_LATE_NOT_FOUND' });
+      expect(db.lates[0].status).toBe('pending');
+      expect(await service.list({})).toEqual([]);
+    });
+
+    it('sin retención con la UVT del año: queda «no aplica» automático y se audita', async () => {
+      await seedPending();
+      resolvePracticed.mockResolvedValueOnce({
+        lines: [],
+        uvt_value_used: 49_799,
+        counterparty_type: 'juridica',
+      });
+
+      const deduction = await pay(100, 900, 500_000);
+      await service.auditPaymentDeduction(deduction, {
+        purchase_order_id: 100,
+        payment_id: 900,
+      });
+
+      expect(deduction.withholding_amount).toBe(0);
+      expect(db.lates[0].status).toBe('not_applicable');
+      expect(audit.logCustom).toHaveBeenCalledWith(
+        expect.any(Number),
+        'LATE_WITHHOLDING_RESOLVED',
+        'late_withholdings',
+        expect.objectContaining({ action: 'auto_not_applicable', payment_id: 900 }),
+        1,
+      );
+    });
+  });
 });
+

@@ -54,7 +54,11 @@ describe('AccountsPayableService — retención tardía al pagar la CxP de una c
     };
     const emitter = { emit: jest.fn() };
     const late = {
-      applyOnPaymentInTx: jest.fn().mockResolvedValue({ ...deduction, late_withholding_ids: [] }),
+      applyOnPaymentInTx: jest.fn().mockResolvedValue({
+        ...deduction,
+        late_withholding_ids: deduction.withholding_amount > 0 ? [1] : [],
+      }),
+      auditPaymentDeduction: jest.fn().mockResolvedValue(undefined),
     };
     const service = new AccountsPayableService(prisma as any, emitter as any, late as any);
     return { service, tx, emitter, late };
@@ -77,6 +81,10 @@ describe('AccountsPayableService — retención tardía al pagar la CxP de una c
       data: { withholding_amount: 25_000 },
     });
     expect(result.withholding_amount).toBe(25_000);
+    expect(late.auditPaymentDeduction).toHaveBeenCalledWith(
+      expect.objectContaining({ late_withholding_ids: [1] }),
+      { purchase_order_id: 100, payment_id: 31 },
+    );
     expect(emitter.emit).toHaveBeenCalledWith(
       'ap.payment_registered',
       expect.objectContaining({ amount: 1_190_000, withholding_breakdown: [LINE] }),

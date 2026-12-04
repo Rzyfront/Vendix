@@ -5378,7 +5378,10 @@ describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta
   let service: PurchaseOrdersService;
   let tx: any;
   let eventEmitter: { emit: jest.Mock };
-  let lateWithholding: { applyOnPaymentInTx: jest.Mock };
+  let lateWithholding: {
+    applyOnPaymentInTx: jest.Mock;
+    auditPaymentDeduction: jest.Mock;
+  };
 
   beforeEach(async () => {
     tx = {
@@ -5427,6 +5430,7 @@ describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta
         lines: [LINE],
         late_withholding_ids: [1],
       }),
+      auditPaymentDeduction: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -5481,6 +5485,10 @@ describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta
       data: { withholding_amount: 25_000 },
     });
     expect(result).toMatchObject({ id: 77, withholding_amount: 25_000 });
+    expect(lateWithholding.auditPaymentDeduction).toHaveBeenCalledWith(
+      expect.objectContaining({ late_withholding_ids: [1] }),
+      { purchase_order_id: 100, payment_id: 77 },
+    );
     expect(eventEmitter.emit).toHaveBeenCalledWith(
       'purchase_order.payment',
       expect.objectContaining({

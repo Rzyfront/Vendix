@@ -38,7 +38,12 @@ export interface LatePaymentDeduction {
   withholding_amount: number;
   lines: WithholdingLine[];
   late_withholding_ids: number[];
+  /** Pendientes que, ya con la UVT, resultaron sin retención (se auditan). */
+  auto_not_applicable_ids?: number[];
 }
+
+export const AUTO_NOT_APPLICABLE_NOTE =
+  'Calculada con la UVT del año: la compra no genera retención.';
 
 const EMPTY_DEDUCTION: LatePaymentDeduction = {
   withholding_amount: 0,
@@ -176,10 +181,11 @@ export class LateWithholdingService {
     if (candidates.length === 0) return EMPTY_DEDUCTION;
 
     let available = round2(params.payment_amount);
-    const deduction: LatePaymentDeduction = {
+    const deduction: LatePaymentDeduction & { auto_not_applicable_ids: number[] } = {
       withholding_amount: 0,
       lines: [],
       late_withholding_ids: [],
+      auto_not_applicable_ids: [],
     };
 
     for (const late of candidates) {
@@ -188,20 +194,33 @@ export class LateWithholdingService {
 
       if (computed.amount <= 0) {
         // Con la UVT del año no hay retención (base bajo el mínimo, régimen…).
-        await tx.late_withholdings.update({
-          where: { id: late.id },
-          data: {
+        if (
+          await this.tryClaim(tx, late.id, late.status, {
             status: 'not_applicable',
             withholding_amount: new Prisma.Decimal(0),
-            resolution_note:
-              'Calculada con la UVT del año: la compra no genera retención.',
+            resolution_note: AUTO_NOT_APPLICABLE_NOTE,
             resolved_at: new Date(),
-          },
-        });
+          })
+        ) {
+          deduction.auto_not_applicable_ids.push(late.id);
+        }
         continue;
       }
 
       if (computed.amount > available + 0.005) continue; // el pago no la cubre
+
+      // Cambio de estado CONDICIONADO al leído y ANTES de escribir el cálculo:
+      // una diferida se busca por proveedor y cada pago solo bloquea su propia
+      // orden, así que dos pagos simultáneos (o un pago y «asumir») pueden
+      // leerla a la vez. El segundo espera el bloqueo de la fila, re-evalúa
+      // el estado y no la toma: nunca se descuenta dos veces.
+      const claimed = await this.tryClaim(tx, late.id, late.status, {
+        status: 'applied',
+        withholding_amount: new Prisma.Decimal(computed.amount),
+        applied_payment_id: params.payment_id,
+        resolved_at: new Date(),
+      });
+      if (!claimed) continue;
 
       await this.withholdingFlow.persistWithholdingLines({
         organization_id: late.organization_id,
@@ -215,15 +234,6 @@ export class LateWithholdingService {
         year: late.year,
         lines: computed.lines,
         client: tx,
-      });
-      await tx.late_withholdings.update({
-        where: { id: late.id },
-        data: {
-          status: 'applied',
-          withholding_amount: new Prisma.Decimal(computed.amount),
-          applied_payment_id: params.payment_id,
-          resolved_at: new Date(),
-        },
       });
 
       available = round2(available - computed.amount);
@@ -262,7 +272,12 @@ export class LateWithholdingService {
 
     const out: LateWithholdingView[] = [];
     for (const row of rows) {
-      const balance = await this.purchaseBalance(row.purchase_order_id);
+      let balance: number;
+      try {
+        balance = await this.purchaseBalance(row.purchase_order_id);
+      } catch {
+        continue; // compra fuera del alcance de esta tienda
+      }
       let estimated_amount: number | null = row.withholding_amount
         ? Number(row.withholding_amount)
         : null;
@@ -429,18 +444,73 @@ export class LateWithholdingService {
     tx: Prisma.TransactionClient,
     id: number,
     expected_status: late_withholding_status_enum,
-    data: Prisma.late_withholdingsUpdateManyMutationInput,
+    data: Prisma.late_withholdingsUncheckedUpdateManyInput,
   ): Promise<void> {
-    const { count } = await tx.late_withholdings.updateMany({
-      where: {
-        id,
-        status: expected_status,
-      },
-      data,
-    });
-    if (count !== 1) {
+    if (!(await this.tryClaim(tx, id, expected_status, data))) {
       throw new VendixHttpException(ErrorCodes.WHT_LATE_ALREADY_RESOLVED);
     }
+  }
+
+  private async tryClaim(
+    tx: Prisma.TransactionClient,
+    id: number,
+    expected_status: late_withholding_status_enum,
+    data: Prisma.late_withholdingsUncheckedUpdateManyInput,
+  ): Promise<boolean> {
+    const { count } = await tx.late_withholdings.updateMany({
+      where: { id, status: expected_status },
+      data,
+    });
+    return count === 1;
+  }
+
+  /**
+   * Auditoría de lo que el pago hizo con las retenciones tardías. Se llama
+   * DESPUÉS del commit del pago (la auditoría no participa de la transacción).
+   */
+  async auditPaymentDeduction(
+    deduction: LatePaymentDeduction,
+    payment: { purchase_order_id: number; payment_id: number },
+  ): Promise<void> {
+    const user_id = RequestContextService.getUserId() ?? 0;
+    const entries: Array<[number, Record<string, unknown>]> = [
+      ...deduction.late_withholding_ids.map(
+        (id): [number, Record<string, unknown>] => [
+          id,
+          { action: 'applied_on_payment', ...payment },
+        ],
+      ),
+      ...(deduction.auto_not_applicable_ids ?? []).map(
+        (id): [number, Record<string, unknown>] => [
+          id,
+          { action: 'auto_not_applicable', note: AUTO_NOT_APPLICABLE_NOTE, ...payment },
+        ],
+      ),
+    ];
+    for (const [id, metadata] of entries) {
+      try {
+        await this.auditService.logCustom(
+          user_id,
+          'LATE_WITHHOLDING_RESOLVED',
+          'late_withholdings',
+          metadata,
+          id,
+        );
+      } catch (error) {
+        this.logger.error(
+          `Failed to audit late withholding #${id}: ${(error as Error).message}`,
+        );
+      }
+    }
+  }
+
+  /** Hubo retenciones tardías tocadas por el pago (para auditarlas). */
+  static touched(deduction: LatePaymentDeduction | null | undefined): boolean {
+    return (
+      !!deduction &&
+      (deduction.late_withholding_ids.length > 0 ||
+        (deduction.auto_not_applicable_ids?.length ?? 0) > 0)
+    );
   }
 
   /** Saldo de la compra: total − pagos registrados (nunca negativo). */
@@ -455,7 +525,11 @@ export class LateWithholdingService {
         _sum: { amount: true },
       }),
     ]);
-    if (!po) return 0;
+    // Con el alcance de tienda, una compra de otra tienda no se ve: nunca se
+    // trata como «ya pagada».
+    if (!po) {
+      throw new VendixHttpException(ErrorCodes.WHT_LATE_NOT_FOUND);
+    }
     return Math.max(
       round2(Number(po.total_amount) - Number(agg._sum.amount ?? 0)),
       0,
