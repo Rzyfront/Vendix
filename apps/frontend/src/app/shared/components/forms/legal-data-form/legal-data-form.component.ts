@@ -840,7 +840,7 @@ export class LegalDataFormComponent implements OnInit {
   });
 
   readonly vatPeriodicityOptions: SelectorOption[] = [
-    { value: 'monthly', label: 'Mensual' },
+    // IVA is never monthly (art. 600 ET): only bimonthly or four-monthly.
     { value: 'bimonthly', label: 'Bimestral' },
     { value: 'four_monthly', label: 'Cuatrimestral' },
   ];

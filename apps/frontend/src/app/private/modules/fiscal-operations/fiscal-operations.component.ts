@@ -1,11 +1,14 @@
 import {
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
   computed,
   effect,
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
@@ -17,7 +20,9 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
+  InputComponent,
   ItemListCardConfig,
+  ModalComponent,
   PaginationComponent,
   ResponsiveDataViewComponent,
   SaveRequirementsModalComponent,
@@ -32,6 +37,8 @@ import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.p
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { ApiMissingListComponent } from '../../../shared/components/api-missing-list/api-missing-list.component';
 import { toApiErrorView } from '../../../core/utils/api-error-view';
+import { parseApiError } from '../../../core/utils/parse-api-error';
+import { OrganizationStoresService } from '../organization/stores/services/organization-stores.service';
 import type {
   ApiMissingItem,
   ApiSuggestedAction,
@@ -45,6 +52,7 @@ import {
   FiscalObligation,
   FiscalOperationEvent,
   FiscalOverview,
+  GenerateObligationsResult,
   POS_UNCOVERED_SALE_EVENT_TYPE,
   TaxDeclarationDraft,
   TaxDeclarationLine,
@@ -69,6 +77,16 @@ type FiscalTab =
 
 type AuditView = 'evidence' | 'history' | 'uncovered-sales';
 
+/** Pending operation that asks for a filing number or a support file first. */
+interface PendingEvidenceAction {
+  kind: 'evidence' | 'submit' | 'void';
+  target: 'obligation' | 'declaration' | 'close';
+  id: number;
+}
+
+/** Legacy internal prefix of `blocking_reason`; never shown to the user. */
+const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
+
 @Component({
   selector: 'app-fiscal-operations',
   standalone: true,
@@ -82,6 +100,8 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
     FiscalRulesTabComponent,
     FormsModule,
     IconComponent,
+    InputComponent,
+    ModalComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
     RouterLink,
@@ -122,6 +142,21 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
             </div>
           }
         </app-alert-banner>
+      }
+
+      @if (showStoreSelector()) {
+        <!-- Organización que declara por tienda (fiscal_scope STORE): la
+             operación se hace tienda por tienda (FISCAL_STORE_REQUIRED_001). -->
+        <div #storeSelectorHost class="max-w-sm" data-testid="store-selector">
+          <app-selector
+            label="Tienda"
+            size="sm"
+            placeholder="Elige una tienda"
+            [options]="storeOptions()"
+            [ngModel]="selectedStoreId()"
+            (valueChange)="onStoreChange($event)"
+          />
+        </div>
       }
 
       @if (activeTab() === 'dashboard') {
@@ -175,6 +210,58 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
             </app-button>
           </div>
           <div class="px-2 pb-2 pt-3 md:p-4">
+            @if (generation(); as gen) {
+              <div
+                class="mb-3 rounded-xl border p-3 md:p-4"
+                [class]="
+                  !gen.can_proceed
+                    ? 'border-error/40 bg-error/5'
+                    : 'border-border bg-[var(--color-surface)]'
+                "
+                data-testid="generation-result"
+                role="status"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <p class="text-sm font-semibold text-text-primary">
+                    {{ generationHeading(gen) }}
+                  </p>
+                  <app-button
+                    variant="ghost"
+                    size="sm"
+                    (clicked)="generation.set(null)"
+                  >
+                    Cerrar
+                  </app-button>
+                </div>
+                <ul class="mt-2 space-y-2">
+                  @for (item of gen.items; track item.key) {
+                    <li class="text-sm" data-testid="preflight-item">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <app-badge
+                          [variant]="preflightVariant(item.status)"
+                          size="sm"
+                        >
+                          {{ preflightLabel(item.status) }}
+                        </app-badge>
+                        <span class="font-medium text-text-primary">{{
+                          item.label
+                        }}</span>
+                      </div>
+                      <p class="mt-1 text-xs text-text-secondary">
+                        {{ item.detail }}
+                      </p>
+                      @if (item.action; as action) {
+                        <a
+                          class="mt-1 inline-block text-xs font-semibold text-primary underline underline-offset-2"
+                          [routerLink]="action.route"
+                          >{{ action.label }}</a
+                        >
+                      }
+                    </li>
+                  }
+                </ul>
+              </div>
+            }
             @if (focusedObligation(); as focused) {
               <!-- Deep link desde el recordatorio del calendario tributario. -->
               <div
@@ -189,12 +276,15 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
                 </p>
                 <p class="mt-0.5 text-xs text-text-secondary">
                   @if (focused.due_date) {
-                    Vence el {{ formatDate(focused.due_date) }} ·
+                    Vence el {{ dueDateLabel(focused) }} ·
                   } @else {
-                    Fecha por confirmar (calendario DIAN aún no publicado) ·
+                    {{ dueDateLabel(focused) }} ·
                   }
                   {{ statusLabel(focused.status) }}
                 </p>
+                @if (obligationDetail(focused); as detail) {
+                  <p class="mt-0.5 text-xs text-text-secondary">{{ detail }}</p>
+                }
                 <p class="mt-1 text-xs text-text-secondary">
                   Prepara la declaración de este periodo con las cifras de tus
                   ventas y compras: el borrador queda listo para revisar.
@@ -280,9 +370,33 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
                   variant="outline"
                   size="sm"
                   [disabled]="working()"
+                  (clicked)="createDraft('reteiva')"
+                >
+                  ReteIVA
+                </app-button>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [disabled]="working()"
+                  (clicked)="createDraft('reteica')"
+                >
+                  ReteICA
+                </app-button>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [disabled]="working()"
                   (clicked)="createDraft('ica')"
                 >
                   ICA
+                </app-button>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [disabled]="working()"
+                  (clicked)="createDraft('inc')"
+                >
+                  INC
                 </app-button>
               </div>
             </div>
@@ -653,6 +767,76 @@ type AuditView = 'evidence' | 'history' | 'uncovered-sales';
       }
     </section>
 
+    <!-- Evidencia / presentación: piden el radicado o un archivo de soporte
+         antes de registrar nada. -->
+    <app-modal
+      [(isOpen)]="actionModalOpen"
+      [title]="actionModalTitle()"
+      size="md"
+      [closeOnBackdrop]="false"
+    >
+      <div class="space-y-4">
+        @if (actionModalError(); as msg) {
+          <app-alert-banner variant="danger" heading="Revisa los datos">
+            {{ msg }}
+          </app-alert-banner>
+        }
+        @if (pendingAction()?.kind === 'void') {
+          <app-input
+            label="Motivo de la anulación (opcional)"
+            [ngModel]="actionReason()"
+            (ngModelChange)="actionReason.set($event)"
+          />
+        } @else {
+          <p class="text-sm text-text-secondary">
+            Indica el número de radicado de la DIAN o adjunta el archivo del
+            soporte. Con uno de los dos basta.
+          </p>
+          <app-input
+            label="Número de radicado"
+            [ngModel]="actionFilingNumber()"
+            (ngModelChange)="actionFilingNumber.set($event)"
+          />
+          <div>
+            <label
+              class="mb-1 block text-sm font-medium text-text-primary"
+              for="fiscal-evidence-file"
+              >Archivo de soporte</label
+            >
+            <input
+              id="fiscal-evidence-file"
+              type="file"
+              class="block w-full text-sm text-text-secondary"
+              (change)="onEvidenceFileChange($event)"
+            />
+            @if (actionFile(); as file) {
+              <p class="mt-1 text-xs text-text-secondary">
+                Archivo elegido: {{ file.name }}
+              </p>
+            }
+          </div>
+        }
+      </div>
+      <div slot="footer" class="flex justify-end gap-2">
+        <app-button
+          variant="outline"
+          size="sm"
+          [disabled]="working()"
+          (clicked)="actionModalOpen.set(false)"
+        >
+          Cancelar
+        </app-button>
+        <app-button
+          [variant]="pendingAction()?.kind === 'void' ? 'danger' : 'primary'"
+          size="sm"
+          [disabled]="working()"
+          (clicked)="confirmAction()"
+        >
+          {{ actionConfirmLabel() }}
+        </app-button>
+      </div>
+    </app-modal>
+
     <!-- Prevalidacion operativa: cualquier 4xx fiscal de una operacion del
          dashboard (generar obligaciones, aprobar/presentar, cierre, etc.) se
          explica con el mismo modal de requisitos del wizard, con CTA a la ruta
@@ -714,6 +898,49 @@ export class FiscalOperationsComponent {
       this.activeTab() === 'history' ||
       (this.activeTab() === 'audit' && this.auditView() === 'history'),
   );
+  /** Last «Generar obligaciones» result: preflight items, empty or created. */
+  readonly generation = signal<GenerateObligationsResult | null>(null);
+
+  // --- Tienda (organización con fiscal_scope STORE) ------------------------
+  private readonly injector = inject(Injector);
+  private readonly storeSelectorHost =
+    viewChild<ElementRef<HTMLElement>>('storeSelectorHost');
+  readonly stores = signal<{ id: number; name: string }[]>([]);
+  readonly selectedStoreId = signal<number | 'all'>('all');
+  readonly showStoreSelector = computed(
+    () =>
+      this.fiscalScope === 'organization' &&
+      this.activeTab() !== 'dashboard' &&
+      this.activeTab() !== 'rules',
+  );
+  readonly storeOptions = computed<SelectorOption[]>(() => [
+    { value: 'all', label: 'Toda la organización' },
+    ...this.stores().map((store) => ({ value: store.id, label: store.name })),
+  ]);
+
+  // --- Evidencia / presentar / anular ---------------------------------------
+  readonly pendingAction = signal<PendingEvidenceAction | null>(null);
+  readonly actionModalOpen = signal(false);
+  readonly actionModalError = signal<string | null>(null);
+  readonly actionFilingNumber = signal('');
+  readonly actionReason = signal('');
+  readonly actionFile = signal<{
+    name: string;
+    size: number;
+    hash: string | null;
+  } | null>(null);
+  readonly actionModalTitle = computed(() => {
+    const action = this.pendingAction();
+    if (!action) return '';
+    if (action.kind === 'void') return 'Anular declaración';
+    return action.kind === 'submit' ? 'Presentar' : 'Adjuntar evidencia';
+  });
+  readonly actionConfirmLabel = computed(() => {
+    const kind = this.pendingAction()?.kind;
+    if (kind === 'void') return 'Anular';
+    return kind === 'submit' ? 'Presentar' : 'Adjuntar';
+  });
+
   readonly overview = signal<FiscalOverview | null>(null);
   readonly obligations = signal<FiscalObligation[]>([]);
   /**
@@ -795,9 +1022,10 @@ export class FiscalOperationsComponent {
     { key: 'type', label: 'Tipo', priority: 1, transform: (_v, r) => this.typeLabel(r.type) },
     { key: 'period_year', label: 'Periodo', priority: 2, transform: (_v, r) => this.periodLabel(r) },
     { key: 'accounting_entity', label: 'Entidad fiscal', priority: 3, transform: (_v, r) => this.entityLabel(r) },
-    { key: 'due_date', label: 'Vencimiento', priority: 2, transform: (v) => this.formatDate(v) },
+    { key: 'due_date', label: 'Vencimiento', priority: 2, transform: (_v, r) => this.dueDateLabel(r) },
     { key: 'final_amount', label: 'Monto', align: 'right', priority: 2, transform: (_v, r) => this.money(r.final_amount || r.estimated_amount) },
     { key: 'status', label: 'Estado', align: 'center', priority: 1, badgeConfig: this.statusBadge, transform: (v) => this.statusLabel(String(v ?? '')) },
+    { key: 'blocking_reason', label: 'Detalle', priority: 3, transform: (_v, r) => this.obligationDetail(r) },
   ];
 
   readonly obligationActions: TableAction[] = [
@@ -821,7 +1049,8 @@ export class FiscalOperationsComponent {
     badgeTransform: (v) => this.statusLabel(String(v ?? '')),
     detailKeys: [
       { key: 'accounting_entity', label: 'Entidad', icon: 'building-2', transform: (_v, i) => this.entityLabel(i) },
-      { key: 'due_date', label: 'Vence', icon: 'calendar-clock', transform: (v) => this.formatDate(v) },
+      { key: 'due_date', label: 'Vence', icon: 'calendar-clock', transform: (_v, i) => this.dueDateLabel(i) },
+      { key: 'blocking_reason', label: 'Detalle', icon: 'info', transform: (_v, i) => this.obligationDetail(i) },
     ],
     footerKey: 'final_amount',
     footerLabel: 'Monto',
@@ -839,9 +1068,11 @@ export class FiscalOperationsComponent {
 
   readonly declarationActions: TableAction[] = [
     { label: 'Líneas', icon: 'list-checks', variant: 'ghost', action: (i) => this.loadDeclarationLines(i), disabled: () => this.working() },
+    { label: 'Recalcular', icon: 'refresh-cw', variant: 'ghost', action: (i) => this.recalculateDeclaration(i), disabled: () => this.working(), show: (i) => ['draft', 'ready', 'needs_review', 'rejected'].includes(i.status) },
     { label: 'Aprobar', icon: 'check-circle', variant: 'success', action: (i) => this.approveDeclaration(i), disabled: () => this.working(), show: (i) => i.status === 'ready' || i.status === 'needs_review' },
     { label: 'Evidencia', icon: 'folder-open', variant: 'ghost', action: (i) => this.attachDeclarationEvidence(i), disabled: () => this.working() },
     { label: 'Presentar', icon: 'file-check', variant: 'primary', action: (i) => this.submitDeclaration(i), disabled: () => this.working(), show: (i) => i.status === 'approved' },
+    { label: 'Anular', icon: 'x-circle', variant: 'danger', action: (i) => this.voidDeclaration(i), disabled: () => this.working(), show: (i) => !['voided', 'submitted', 'accepted', 'paid'].includes(i.status) },
   ];
 
   readonly declarationCardConfig: ItemListCardConfig = {
@@ -864,8 +1095,8 @@ export class FiscalOperationsComponent {
 
   readonly declarationLineColumns: TableColumn[] = [
     { key: 'description', label: 'Línea', priority: 1 },
-    { key: 'line_type', label: 'Tipo', priority: 3 },
-    { key: 'source_type', label: 'Fuente', priority: 3 },
+    { key: 'line_type', label: 'Tipo', priority: 3, transform: (v) => this.lineTypeLabel(String(v ?? '')) },
+    { key: 'source_type', label: 'Fuente', priority: 3, transform: (v) => this.sourceTypeLabel(String(v ?? '')) },
     { key: 'base_amount', label: 'Base', align: 'right', priority: 2, transform: (v) => this.money(v) },
     { key: 'tax_amount', label: 'Impuesto', align: 'right', priority: 2, transform: (v) => this.money(v) },
     { key: 'withholding_amount', label: 'Retención', align: 'right', priority: 2, transform: (v) => this.money(v) },
@@ -874,10 +1105,11 @@ export class FiscalOperationsComponent {
   readonly declarationLineCardConfig: ItemListCardConfig = {
     titleKey: 'description',
     subtitleKey: 'line_type',
+    subtitleTransform: (i) => this.lineTypeLabel(i.line_type),
     avatarFallbackIcon: 'list-checks',
     avatarShape: 'square',
     detailKeys: [
-      { key: 'source_type', label: 'Fuente', icon: 'file-text' },
+      { key: 'source_type', label: 'Fuente', icon: 'file-text', transform: (v) => this.sourceTypeLabel(String(v ?? '')) },
       { key: 'base_amount', label: 'Base', transform: (v) => this.money(v) },
       { key: 'tax_amount', label: 'Impuesto', transform: (v) => this.money(v) },
       { key: 'withholding_amount', label: 'Retención', transform: (v) => this.money(v) },
@@ -886,7 +1118,7 @@ export class FiscalOperationsComponent {
 
   readonly evidenceColumns: TableColumn[] = [
     { key: 'evidence_type', label: 'Tipo', priority: 1, transform: (v) => this.evidenceLabel(String(v ?? '')) },
-    { key: 'source_type', label: 'Fuente', priority: 2, transform: (v) => String(v || 'Soporte manual') },
+    { key: 'source_type', label: 'Fuente', priority: 2, transform: (v) => this.sourceTypeLabel(String(v || '')) },
     { key: 'content_hash', label: 'Hash', priority: 3, transform: (v) => String(v || 'Sin hash') },
     { key: 'created_at', label: 'Fecha', priority: 2, transform: (v) => this.formatDate(v) },
   ];
@@ -894,7 +1126,7 @@ export class FiscalOperationsComponent {
   readonly evidenceCardConfig: ItemListCardConfig = {
     titleKey: 'evidence_type',
     titleTransform: (i) => this.evidenceLabel(i.evidence_type),
-    subtitleTransform: (i) => String(i.source_type || 'Soporte manual'),
+    subtitleTransform: (i) => this.sourceTypeLabel(String(i.source_type || '')),
     avatarFallbackIcon: 'folder-open',
     avatarShape: 'square',
     detailKeys: [
@@ -905,7 +1137,7 @@ export class FiscalOperationsComponent {
 
   readonly historyColumns: TableColumn[] = [
     { key: 'event_type', label: 'Evento', priority: 1, transform: (v) => this.eventLabel(String(v ?? '')) },
-    { key: 'resource_type', label: 'Recurso', priority: 3, transform: (_v, r) => `${this.resourceLabel(r.resource_type)} #${r.resource_id || '-'}` },
+    { key: 'resource_type', label: 'Recurso', priority: 3, transform: (_v, r) => this.resourceLabel(r.resource_type) },
     { key: 'accounting_entity', label: 'Entidad', priority: 3, transform: (_v, r) => this.historyEntityLabel(r) },
     { key: 'new_status', label: 'Estado', priority: 2, transform: (_v, r) => this.statusTransitionLabel(r) },
     { key: 'actor_user', label: 'Usuario', priority: 3, transform: (_v, r) => this.actorLabel(r) },
@@ -915,7 +1147,7 @@ export class FiscalOperationsComponent {
   readonly historyCardConfig: ItemListCardConfig = {
     titleKey: 'event_type',
     titleTransform: (i) => this.eventLabel(String(i.event_type ?? '')),
-    subtitleTransform: (i) => `${this.resourceLabel(i.resource_type)} #${i.resource_id || '-'}`,
+    subtitleTransform: (i) => this.resourceLabel(i.resource_type),
     avatarFallbackIcon: 'clipboard-list',
     avatarShape: 'square',
     detailKeys: [
@@ -959,6 +1191,7 @@ export class FiscalOperationsComponent {
 
   constructor() {
     this.currency.loadCurrency();
+    if (this.fiscalScope === 'organization') this.loadStores();
 
     // El recordatorio del calendario tributario enlaza a
     // `/admin/fiscal/obligations?obligationId=N`: esa obligación se muestra
@@ -1009,21 +1242,142 @@ export class FiscalOperationsComponent {
     this.loadTab(this.activeTab());
   }
 
+  // --- Tienda ---------------------------------------------------------------
+
+  private storeParam(): { store_id?: number } {
+    const id = this.selectedStoreId();
+    return this.fiscalScope === 'organization' && id !== 'all'
+      ? { store_id: id }
+      : {};
+  }
+
+  private loadStores(): void {
+    this.injector
+      .get(OrganizationStoresService)
+      .getAllStores()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (stores) =>
+          this.stores.set(stores.map((s) => ({ id: s.id, name: s.name }))),
+        error: () => this.stores.set([]),
+      });
+  }
+
+  onStoreChange(value: string | number | null): void {
+    const id = Number(value);
+    this.selectedStoreId.set(
+      value === null || value === 'all' || !Number.isInteger(id) ? 'all' : id,
+    );
+    this.reloadCurrentTab();
+  }
+
+  /** Puts the keyboard focus on the store selector (FISCAL_STORE_REQUIRED_001). */
+  private focusStoreSelector(): void {
+    const host = this.storeSelectorHost()?.nativeElement;
+    if (!host) return;
+    host.scrollIntoView?.({ block: 'center' });
+    host.querySelector<HTMLElement>('button, input, select')?.focus();
+  }
+
   generateCurrentMonthObligations(): void {
     const period = this.currentPeriod();
     this.working.set(true);
     this.service
-      .generateObligations(this.apiScope(), period)
+      .generateObligations(this.apiScope(), { ...period, ...this.storeParam() })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
-          this.toast.success('Obligaciones generadas');
+        next: (response) => {
+          const result = this.normalizeGeneration(response.data);
+          this.generation.set(result);
+          this.errorMessage.set(null);
+          this.errorAction.set(null);
+          this.errorMissing.set([]);
+          if (!result.can_proceed) {
+            this.toast.warning(
+              'No se generó nada: revisa los puntos marcados antes de continuar.',
+            );
+          } else if (result.created_count === 0) {
+            this.toast.info(
+              result.message || this.noNewObligationsMessage(period),
+              undefined,
+              4000,
+            );
+          } else {
+            this.toast.success(
+              result.created_count === 1
+                ? 'Se creó 1 obligación'
+                : `Se crearon ${result.created_count} obligaciones`,
+            );
+          }
           this.reloadCurrentTab();
         },
         error: (err) =>
           this.presentOrHandle(err, 'No se pudieron generar las obligaciones'),
         complete: () => this.working.set(false),
       });
+  }
+
+  /** Tolerates the legacy array shape of the generate response. */
+  private normalizeGeneration(
+    data: GenerateObligationsResult | FiscalObligation[] | null | undefined,
+  ): GenerateObligationsResult {
+    if (Array.isArray(data)) {
+      return {
+        can_proceed: true,
+        items: [],
+        obligations: data,
+        created_count: data.length,
+        message: null,
+      };
+    }
+    return {
+      can_proceed: data?.can_proceed ?? true,
+      items: data?.items ?? [],
+      obligations: data?.obligations ?? [],
+      created_count: data?.created_count ?? 0,
+      message: data?.message ?? null,
+    };
+  }
+
+  private noNewObligationsMessage(period: {
+    period_year: number;
+    period_month: number;
+  }): string {
+    const month = new Date(
+      Date.UTC(period.period_year, period.period_month - 1, 1),
+    ).toLocaleDateString('es-CO', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+    return `No hay obligaciones nuevas para ${month}`;
+  }
+
+  generationHeading(result: GenerateObligationsResult): string {
+    if (!result.can_proceed) {
+      return 'No se generó nada: resuelve esto y vuelve a intentarlo';
+    }
+    if (result.created_count === 0) {
+      return (
+        result.message ||
+        this.noNewObligationsMessage(this.currentPeriod())
+      );
+    }
+    return result.created_count === 1
+      ? 'Se creó 1 obligación'
+      : `Se crearon ${result.created_count} obligaciones`;
+  }
+
+  preflightLabel(status: string): string {
+    if (status === 'blocking') return 'Bloquea';
+    if (status === 'warning') return 'Aviso';
+    return 'Listo';
+  }
+
+  preflightVariant(status: string): BadgeVariant {
+    if (status === 'blocking') return 'error';
+    if (status === 'warning') return 'warning';
+    return 'success';
   }
 
   setObligationStatus(item: FiscalObligation, status: string): void {
@@ -1044,61 +1398,11 @@ export class FiscalOperationsComponent {
   }
 
   attachObligationEvidence(item: FiscalObligation): void {
-    this.working.set(true);
-    this.service
-      .attachObligationEvidence(
-        this.apiScope(),
-        item.id,
-        this.manualEvidencePayload('fiscal_obligation', item.id),
-      )
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.toast.success('Evidencia adjuntada');
-          this.loadObligations();
-          this.loadEvidence();
-          this.loadHistory();
-        },
-        error: (err) =>
-          this.presentOrHandle(err, 'No se pudo adjuntar la evidencia'),
-        complete: () => this.working.set(false),
-      });
+    this.openAction({ kind: 'evidence', target: 'obligation', id: item.id });
   }
 
   submitObligation(item: FiscalObligation): void {
-    this.working.set(true);
-    this.service
-      .attachObligationEvidence(
-        this.apiScope(),
-        item.id,
-        this.manualEvidencePayload('fiscal_obligation', item.id),
-      )
-      .pipe(
-        switchMap((response) =>
-          this.service.updateObligationStatus(
-            this.apiScope(),
-            item.id,
-            'submitted',
-            {
-              evidence_id: response.data.id,
-              notes: 'Presentada con soporte manual.',
-            },
-          ),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe({
-        next: () => {
-          this.toast.success('Obligación presentada');
-          this.loadObligations();
-          this.loadOverview();
-          this.loadEvidence();
-          this.loadHistory();
-        },
-        error: (err) =>
-          this.presentOrHandle(err, 'No se pudo presentar la obligación'),
-        complete: () => this.working.set(false),
-      });
+    this.openAction({ kind: 'submit', target: 'obligation', id: item.id });
   }
 
   payObligation(item: FiscalObligation): void {
@@ -1127,6 +1431,7 @@ export class FiscalOperationsComponent {
       .createDeclarationDraft(this.apiScope(), {
         declaration_type: declarationType,
         ...this.currentPeriod(),
+        ...this.storeParam(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -1158,19 +1463,144 @@ export class FiscalOperationsComponent {
       });
   }
 
-  attachDeclarationEvidence(item: TaxDeclarationDraft): void {
+  recalculateDeclaration(item: TaxDeclarationDraft): void {
     this.working.set(true);
     this.service
-      .attachDeclarationEvidence(
-        this.apiScope(),
-        item.id,
-        this.manualEvidencePayload('tax_declaration_draft', item.id),
-      )
+      .recalculateDeclaration(this.apiScope(), item.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toast.success('Evidencia adjuntada');
+          this.toast.success('Declaración recalculada');
           this.loadDeclarations();
+          this.loadOverview();
+          if (this.selectedDeclaration()?.id === item.id) {
+            this.loadDeclarationLines(item);
+          }
+        },
+        error: (err) =>
+          this.presentOrHandle(err, 'No se pudo recalcular la declaración'),
+        complete: () => this.working.set(false),
+      });
+  }
+
+  voidDeclaration(item: TaxDeclarationDraft): void {
+    this.openAction({ kind: 'void', target: 'declaration', id: item.id });
+  }
+
+  attachDeclarationEvidence(item: TaxDeclarationDraft): void {
+    this.openAction({ kind: 'evidence', target: 'declaration', id: item.id });
+  }
+
+  submitDeclaration(item: TaxDeclarationDraft): void {
+    this.openAction({ kind: 'submit', target: 'declaration', id: item.id });
+  }
+
+  // --- Evidencia / presentar / anular: piden radicado o archivo ------------
+
+  private openAction(action: PendingEvidenceAction): void {
+    this.pendingAction.set(action);
+    this.actionFilingNumber.set('');
+    this.actionReason.set('');
+    this.actionFile.set(null);
+    this.actionModalError.set(null);
+    this.actionModalOpen.set(true);
+  }
+
+  onEvidenceFileChange(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) {
+      this.actionFile.set(null);
+      return;
+    }
+    this.actionFile.set({ name: file.name, size: file.size, hash: null });
+    void this.hashFile(file).then((hash) => {
+      const current = this.actionFile();
+      if (current?.name === file.name) this.actionFile.set({ ...current, hash });
+    });
+  }
+
+  private async hashFile(file: File): Promise<string | null> {
+    try {
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        await file.arrayBuffer(),
+      );
+      return Array.from(new Uint8Array(digest))
+        .map((byte) => byte.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      return null;
+    }
+  }
+
+  confirmAction(): void {
+    const action = this.pendingAction();
+    if (!action) return;
+    const filing = this.actionFilingNumber().trim();
+    const file = this.actionFile();
+
+    if (action.kind === 'void') {
+      this.actionModalOpen.set(false);
+      this.runVoid(action.id, this.actionReason().trim());
+      return;
+    }
+    if (!filing && !file) {
+      this.actionModalError.set(
+        'Indica el número de radicado o adjunta un archivo de soporte.',
+      );
+      return;
+    }
+    this.actionModalOpen.set(false);
+    this.runEvidence(action, filing, file);
+  }
+
+  private evidencePayload(
+    action: PendingEvidenceAction,
+    filing: string,
+    file: { name: string; size: number; hash: string | null } | null,
+  ) {
+    const sourceType = {
+      obligation: 'fiscal_obligation',
+      declaration: 'tax_declaration_draft',
+      close: 'fiscal_close_session',
+    }[action.target];
+    return {
+      ...this.manualEvidencePayload(sourceType, action.id),
+      ...(file?.hash ? { content_hash: file.hash } : {}),
+      metadata: {
+        captured_at: new Date().toISOString(),
+        capture_mode: 'manual',
+        ...(filing ? { filing_number: filing } : {}),
+        ...(file ? { file_name: file.name, file_size: file.size } : {}),
+      },
+    };
+  }
+
+  private runEvidence(
+    action: PendingEvidenceAction,
+    filing: string,
+    file: { name: string; size: number; hash: string | null } | null,
+  ): void {
+    const scope = this.apiScope();
+    const payload = this.evidencePayload(action, filing, file);
+    const attach$ =
+      action.target === 'obligation'
+        ? this.service.attachObligationEvidence(scope, action.id, payload)
+        : action.target === 'declaration'
+          ? this.service.attachDeclarationEvidence(scope, action.id, payload)
+          : this.service.attachCloseEvidence(scope, action.id, payload);
+    const note = filing
+      ? `Presentada con radicado ${filing}.`
+      : 'Presentada con archivo de soporte.';
+
+    this.working.set(true);
+    if (action.kind === 'evidence') {
+      attach$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+        next: () => {
+          this.toast.success('Evidencia adjuntada');
+          if (action.target === 'obligation') this.loadObligations();
+          if (action.target === 'declaration') this.loadDeclarations();
           this.loadEvidence();
           this.loadHistory();
         },
@@ -1178,36 +1608,62 @@ export class FiscalOperationsComponent {
           this.presentOrHandle(err, 'No se pudo adjuntar la evidencia'),
         complete: () => this.working.set(false),
       });
+      return;
+    }
+
+    const submit$ = attach$.pipe(
+      switchMap((response) =>
+        action.target === 'obligation'
+          ? this.service.updateObligationStatus(scope, action.id, 'submitted', {
+              evidence_id: response.data.id,
+              notes: note,
+            })
+          : this.service.markDeclarationSubmitted(scope, action.id, {
+              submitted_at: new Date().toISOString(),
+              evidence_id: response.data.id,
+              ...(filing ? { external_reference: filing } : {}),
+              notes: note,
+            }),
+      ),
+    );
+    submit$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: () => {
+        this.toast.success(
+          action.target === 'obligation'
+            ? 'Obligación presentada'
+            : 'Declaración presentada',
+        );
+        if (action.target === 'obligation') this.loadObligations();
+        else this.loadDeclarations();
+        this.loadOverview();
+        this.loadEvidence();
+        this.loadHistory();
+      },
+      error: (err) =>
+        this.presentOrHandle(
+          err,
+          action.target === 'obligation'
+            ? 'No se pudo presentar la obligación'
+            : 'No se pudo presentar la declaración',
+        ),
+      complete: () => this.working.set(false),
+    });
   }
 
-  submitDeclaration(item: TaxDeclarationDraft): void {
+  private runVoid(id: number, reason: string): void {
     this.working.set(true);
     this.service
-      .attachDeclarationEvidence(
-        this.apiScope(),
-        item.id,
-        this.manualEvidencePayload('tax_declaration_draft', item.id),
-      )
-      .pipe(
-        switchMap((response) =>
-          this.service.markDeclarationSubmitted(this.apiScope(), item.id, {
-            submitted_at: new Date().toISOString(),
-            evidence_id: response.data.id,
-            notes: 'Presentada con soporte manual.',
-          }),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-      )
+      .voidDeclaration(this.apiScope(), id, reason || undefined)
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toast.success('Declaración presentada');
+          this.toast.success('Declaración anulada');
           this.loadDeclarations();
           this.loadOverview();
-          this.loadEvidence();
           this.loadHistory();
         },
         error: (err) =>
-          this.presentOrHandle(err, 'No se pudo presentar la declaración'),
+          this.presentOrHandle(err, 'No se pudo anular la declaración'),
         complete: () => this.working.set(false),
       });
   }
@@ -1234,8 +1690,8 @@ export class FiscalOperationsComponent {
     // cierre del periodo (p.ej. ene → bimestre que cierra en feb).
     const payload =
       closeType === 'annual'
-        ? { period_year, close_type: closeType }
-        : { period_year, period_month, close_type: closeType };
+        ? { period_year, close_type: closeType, ...this.storeParam() }
+        : { period_year, period_month, close_type: closeType, ...this.storeParam() };
     this.service
       .createCloseSession(this.apiScope(), payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -1268,24 +1724,7 @@ export class FiscalOperationsComponent {
   }
 
   attachCloseEvidence(session: FiscalCloseSession): void {
-    this.working.set(true);
-    this.service
-      .attachCloseEvidence(
-        this.apiScope(),
-        session.id,
-        this.manualEvidencePayload('fiscal_close_session', session.id),
-      )
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.toast.success('Evidencia adjuntada');
-          this.loadEvidence();
-          this.loadHistory();
-        },
-        error: (err) =>
-          this.presentOrHandle(err, 'No se pudo adjuntar la evidencia'),
-        complete: () => this.working.set(false),
-      });
+    this.openAction({ kind: 'evidence', target: 'close', id: session.id });
   }
 
   approveClose(session: FiscalCloseSession): void {
@@ -1409,6 +1848,10 @@ export class FiscalOperationsComponent {
       reteiva_return: 'ReteIVA',
       reteica_return: 'ReteICA',
       ica_return: 'ICA',
+      inc_return: 'Impuesto al consumo (INC)',
+      income_tax_return: 'Declaración de renta',
+      simple_advance_payment: 'Anticipo bimestral del Régimen Simple',
+      simple_annual_return: 'Declaración anual del Régimen Simple',
       exogenous_report: 'Información exógena',
       income_tax_precierre: 'Pre-cierre renta',
       electronic_invoice_review: 'Revisión factura electrónica',
@@ -1419,7 +1862,79 @@ export class FiscalOperationsComponent {
       monthly_close: 'Cierre mensual',
       annual_close: 'Cierre anual',
     };
-    return labels[type] || type;
+    return labels[type] || this.humanize(type);
+  }
+
+  /**
+   * Due date text: the date with its «Fecha estimada» tag when it is not
+   * official, or the reason there is no date (never a bare dash).
+   */
+  dueDateLabel(item: FiscalObligation): string {
+    if (!item.due_date) {
+      return item.due_date_source || 'Fecha por confirmar';
+    }
+    const date = this.formatDate(item.due_date);
+    return item.due_date_verified === false ? `${date} · Fecha estimada` : date;
+  }
+
+  /**
+   * Extra explanation for a row: the reason of a blocked obligation (always
+   * shown with the badge) or where an unverified/estimated date comes from.
+   */
+  obligationDetail(item: FiscalObligation): string {
+    if (item.status === 'blocked') {
+      return (
+        this.cleanBlockingReason(item.blocking_reason) ||
+        'Bloqueada: revisa la configuración fiscal de tu empresa.'
+      );
+    }
+    return item.due_date && item.due_date_verified === false
+      ? item.due_date_source || ''
+      : '';
+  }
+
+  /** Strips the internal legacy prefix from a stored blocking reason. */
+  cleanBlockingReason(reason?: string | null): string {
+    const text = (reason ?? '').trim();
+    return text.startsWith(CALENDAR_UNVERIFIED_PREFIX)
+      ? text.slice(CALENDAR_UNVERIFIED_PREFIX.length).trim()
+      : text;
+  }
+
+  /** `snake_case` code → readable text, for codes without a curated label. */
+  private humanize(code: string): string {
+    const text = code.replace(/[_.]/g, ' ').trim();
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
+  }
+
+  lineTypeLabel(type: string): string {
+    const labels: Record<string, string> = {
+      vat_generated: 'IVA generado',
+      vat_deductible: 'IVA descontable',
+      vat_withholding_suffered: 'ReteIVA sufrida',
+      inc_generated: 'INC generado',
+      ica_base: 'Base de ICA',
+      income_tax_estimate: 'Estimación de renta',
+      withholding_practiced: 'Retención practicada',
+      withholding_suffered_credit: 'Retención sufrida a favor',
+      exogenous_third_party: 'Tercero de exógena',
+    };
+    return labels[type] || this.humanize(type);
+  }
+
+  sourceTypeLabel(type: string): string {
+    const labels: Record<string, string> = {
+      accounting_entry_line: 'Asiento contable',
+      exogenous_generator: 'Generador de exógena',
+      fiscal_rule: 'Regla fiscal',
+      invoice: 'Factura',
+      withholding_calculation: 'Cálculo de retención',
+      fiscal_obligation: 'Obligación',
+      tax_declaration_draft: 'Declaración',
+      fiscal_close_session: 'Cierre',
+      manual: 'Soporte manual',
+    };
+    return labels[type] || (type ? this.humanize(type) : 'Soporte manual');
   }
 
   /**
@@ -1485,21 +2000,61 @@ export class FiscalOperationsComponent {
       reteiva: 'ReteIVA',
       reteica: 'ReteICA',
       ica: 'ICA',
+      inc: 'INC',
       exogenous: 'Exógena',
       income_tax_precierre: 'Pre-cierre renta',
     };
-    return labels[type] || type;
+    return labels[type] || this.humanize(type);
   }
 
   evidenceLabel(type: string): string {
-    return type.replace(/_/g, ' ');
+    const labels: Record<string, string> = {
+      manual_support: 'Soporte manual',
+      declaration_pdf: 'PDF de la declaración',
+      declaration_excel: 'Excel de la declaración',
+      exogenous_txt: 'Archivo de exógena',
+      payment_receipt: 'Comprobante de pago',
+      bank_receipt: 'Comprobante bancario',
+      approval_record: 'Registro de aprobación',
+      dian_response: 'Respuesta de la DIAN',
+      xml_signed: 'XML firmado',
+      xml_response: 'Respuesta XML',
+      zip_request: 'Paquete enviado',
+      pdf: 'PDF',
+      qr: 'Código QR',
+      certificate: 'Certificado',
+      test_set: 'Set de pruebas',
+      resolution: 'Resolución',
+    };
+    return labels[type] || this.humanize(type);
   }
 
   eventLabel(type: string): string {
-    return type
-      .replace(/^fiscal\./, '')
-      .replace(/\./g, ' ')
-      .replace(/_/g, ' ');
+    const labels: Record<string, string> = {
+      'fiscal.close.approved': 'Cierre aprobado',
+      'fiscal.close.check_overridden': 'Validación del cierre aprobada manualmente',
+      'fiscal.close.checks_run': 'Validaciones del cierre ejecutadas',
+      'fiscal.close.closed': 'Cierre completado',
+      'fiscal.close.created': 'Cierre creado',
+      'fiscal.close.evidence_attached': 'Evidencia adjunta al cierre',
+      'fiscal.close.reopened': 'Cierre reabierto',
+      'fiscal.declaration.accepted': 'Declaración aceptada',
+      'fiscal.declaration.approved': 'Declaración aprobada',
+      'fiscal.declaration.evidence_attached': 'Evidencia adjunta a la declaración',
+      'fiscal.declaration.recalculated': 'Declaración recalculada',
+      'fiscal.declaration.rejected': 'Declaración rechazada',
+      'fiscal.declaration.submitted': 'Declaración presentada',
+      'fiscal.declaration.voided': 'Declaración anulada',
+      'fiscal.evidence.attached': 'Evidencia adjuntada',
+      'fiscal.obligation.evidence_attached': 'Evidencia adjunta a la obligación',
+      'fiscal.obligation.generated': 'Obligaciones generadas',
+      'fiscal.obligation.overdue': 'Obligación vencida',
+      'fiscal.obligation.refreshed': 'Obligaciones actualizadas',
+      'fiscal.obligation.status_changed': 'Estado de la obligación cambiado',
+      fiscal_obligation_created: 'Obligación creada',
+      pos_sale_without_fiscal_document: 'Venta POS sin documento fiscal',
+    };
+    return labels[type] || this.humanize(type.replace(/^fiscal\./, ''));
   }
 
   resourceLabel(type: string): string {
@@ -1571,8 +2126,14 @@ export class FiscalOperationsComponent {
       failed: 'Falla',
       warning: 'Alerta',
       active: 'Activa',
+      voided: 'Anulada',
+      cancelled: 'Cancelada',
+      not_applicable: 'No aplica',
+      manually_overridden: 'Aprobado manualmente',
+      archived: 'Archivada',
+      open: 'Abierto',
     };
-    return labels[status] || status;
+    return labels[status] || this.humanize(status);
   }
 
   /** Theme hex per status group → soft-pill badge (table + item-list colorFn). */
@@ -1643,7 +2204,7 @@ export class FiscalOperationsComponent {
 
   private loadObligations(): void {
     this.service
-      .listObligations(this.apiScope(), { limit: 50 })
+      .listObligations(this.apiScope(), { limit: 50, ...this.storeParam() })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.obligations.set(response.data || []),
@@ -1653,7 +2214,7 @@ export class FiscalOperationsComponent {
 
   private loadDeclarations(): void {
     this.service
-      .listDeclarations(this.apiScope(), { limit: 50 })
+      .listDeclarations(this.apiScope(), { limit: 50, ...this.storeParam() })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.declarations.set(response.data || []),
@@ -1664,7 +2225,7 @@ export class FiscalOperationsComponent {
 
   private loadCloseSessions(): void {
     this.service
-      .listCloseSessions(this.apiScope())
+      .listCloseSessions(this.apiScope(), this.storeParam())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.closeSessions.set(response.data || []),
@@ -1674,7 +2235,7 @@ export class FiscalOperationsComponent {
 
   private loadEvidence(): void {
     this.service
-      .listEvidence(this.apiScope())
+      .listEvidence(this.apiScope(), this.storeParam())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.evidence.set(response.data || []),
@@ -1684,7 +2245,7 @@ export class FiscalOperationsComponent {
 
   private loadHistory(): void {
     this.service
-      .listHistory(this.apiScope(), { limit: 50 })
+      .listHistory(this.apiScope(), { limit: 50, ...this.storeParam() })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => this.history.set(response.data || []),
@@ -1766,6 +2327,10 @@ export class FiscalOperationsComponent {
     this.errorMessage.set(view.message);
     this.errorAction.set(action);
     this.errorMissing.set(view.missing);
+    if (parseApiError(err).errorCode === 'FISCAL_STORE_REQUIRED_001') {
+      // The message already explains it: take the person to the selector.
+      this.focusStoreSelector();
+    }
     this.toast.error(view.message, {
       action: action
         ? { label: action.label, onClick: () => void this.router.navigateByUrl(action.route) }

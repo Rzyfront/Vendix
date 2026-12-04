@@ -133,7 +133,7 @@ function basePrefixForScope(scope: FiscalApiScope): string {
         <!-- Capa OPERACIÓN: el shell es dueño del sticky-header con tabs. -->
         <app-sticky-header
           [title]="shellTitle()"
-          [subtitle]="shellTitle()"
+          [subtitle]="shellSubtitle()"
           icon="file-check"
           variant="glass"
           [showBackButton]="true"
@@ -209,6 +209,15 @@ export class FiscalCoreShellComponent {
     this.scope() === 'platform' ? 'Fiscal Vendix' : 'Operación fiscal',
   );
 
+  /**
+   * Subtitle of the sticky header: names the section, never repeats the title
+   * (the same text twice rendered a duplicated header).
+   */
+  readonly shellSubtitle = computed<string>(() => {
+    const tab = TAB_DEFINITIONS.find((t) => t.id === this.activeTabId());
+    return tab ? tab.label : '';
+  });
+
   /** Ruta de retorno del botón "atrás" del sticky-header. */
   readonly backRoute = computed<string>(() =>
     this.scope() === 'platform' ? '/super-admin/dashboard' : '/admin',
@@ -252,10 +261,13 @@ export class FiscalCoreShellComponent {
   ]);
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
-    // Refresh is always available; the working/loading state of the
-    // concrete operations tab is surfaced via the service so we just
-    // emit the action descriptors here.
-    return this.headerActionsList();
+    // «Generar mes» only exists where its handler is mounted and its result
+    // is visible (Obligaciones). Elsewhere (e.g. Identidad) it was a dead
+    // button, so it is not offered.
+    const showGenerate = this.activeTabId() === 'obligations';
+    return this.headerActionsList().filter(
+      (action) => action.id !== 'generate-obligations' || showGenerate,
+    );
   });
 
   /**

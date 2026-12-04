@@ -9,6 +9,7 @@ import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { ERROR_MESSAGES } from '../../../core/utils/error-messages';
+import { OrganizationStoresService } from '../organization/stores/services/organization-stores.service';
 
 /**
  * FQ2 (RQ2.9 · O-04) — generar obligaciones: el mensaje real del servidor con
@@ -21,7 +22,10 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
 
   const emptyList = of({ success: true, data: [], meta: { total: 0 } });
 
-  function setup() {
+  function setup(
+    scope: 'store' | 'organization' = 'store',
+    tab: 'obligations' | 'declarations' = 'obligations',
+  ) {
     service = jasmine.createSpyObj<FiscalOperationsService>('FiscalOperationsService', [
       'getOverview',
       'listObligations',
@@ -30,6 +34,11 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
       'listEvidence',
       'listHistory',
       'generateObligations',
+      'createDeclarationDraft',
+      'recalculateDeclaration',
+      'voidDeclaration',
+      'attachObligationEvidence',
+      'updateObligationStatus',
     ]);
     service.getOverview.and.returnValue(of({ success: true, data: {} }) as never);
     service.listObligations.and.returnValue(emptyList as never);
@@ -44,15 +53,21 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
         provideRouter([]),
         { provide: FiscalOperationsService, useValue: service },
         {
+          provide: OrganizationStoresService,
+          useValue: {
+            getAllStores: () => of([{ id: 7, name: 'Sede Norte' }]),
+          },
+        },
+        {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: unknown) => String(v) },
         },
         {
           provide: ActivatedRoute,
           useValue: {
-            data: of({ tab: 'obligations' }),
+            data: of({ tab }),
             queryParamMap: of(convertToParamMap({})),
-            pathFromRoot: [{ snapshot: { data: { fiscalApiScope: 'store' } } }],
+            pathFromRoot: [{ snapshot: { data: { fiscalApiScope: scope } } }],
           },
         },
       ],
@@ -153,5 +168,232 @@ describe('FiscalOperationsComponent — errores de operación (FQ2 · O-04)', ()
     fixture.detectChanges();
 
     expect(banner()!.textContent).toContain(ERROR_MESSAGES['SYS_IN_USE_001']);
+  });
+
+  // --- FQ4 · RQ4.1 / RQ4.2 / RQ4.5 -----------------------------------------
+
+  const html = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  async function settle() {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  it('sin periodicidad muestra el punto bloqueante con su acción y ningún toast verde', async () => {
+    setup();
+    service.generateObligations.and.returnValue(
+      of({
+        success: true,
+        data: {
+          can_proceed: false,
+          items: [
+            {
+              key: 'vat_periodicity',
+              label: 'Periodicidad del IVA',
+              status: 'blocking',
+              detail: 'Configura la periodicidad del IVA',
+              action: {
+                label: 'Configurar en Identidad fiscal',
+                route: '/admin/fiscal/identity',
+              },
+            },
+          ],
+          obligations: [],
+          created_count: 0,
+          message: null,
+        },
+      }) as never,
+    );
+
+    fixture.componentInstance.generateCurrentMonthObligations();
+    await settle();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="generation-result"]')).not.toBeNull();
+    expect(html()).toContain('Configura la periodicidad del IVA');
+    const link = el.querySelector(
+      '[data-testid="preflight-item"] a',
+    ) as HTMLAnchorElement;
+    expect(link.textContent).toContain('Configurar en Identidad fiscal');
+    expect(toast.toasts().some((t) => t.variant === 'success')).toBeFalse();
+  });
+
+  it('cero obligaciones creadas lo dice y no muestra un toast de éxito', async () => {
+    setup();
+    service.generateObligations.and.returnValue(
+      of({
+        success: true,
+        data: {
+          can_proceed: true,
+          items: [],
+          obligations: [],
+          created_count: 0,
+          message: 'No hay obligaciones nuevas para diciembre de 2026',
+        },
+      }) as never,
+    );
+
+    fixture.componentInstance.generateCurrentMonthObligations();
+    await settle();
+
+    expect(html()).toContain('No hay obligaciones nuevas para diciembre de 2026');
+    expect(toast.toasts().some((t) => t.variant === 'success')).toBeFalse();
+  });
+
+  it('las obligaciones se crean con aviso de cuántas y las advertencias quedan visibles', async () => {
+    setup();
+    service.generateObligations.and.returnValue(
+      of({
+        success: true,
+        data: {
+          can_proceed: true,
+          items: [
+            {
+              key: 'simple_notice',
+              label: 'Régimen Simple',
+              status: 'warning',
+              detail:
+                'Las obligaciones del Régimen Simple aún no se calculan automáticamente',
+            },
+          ],
+          obligations: [],
+          created_count: 2,
+          message: null,
+        },
+      }) as never,
+    );
+
+    fixture.componentInstance.generateCurrentMonthObligations();
+    await settle();
+
+    expect(html()).toContain('Se crearon 2 obligaciones');
+    expect(html()).toContain('aún no se calculan automáticamente');
+  });
+
+  it('etiquetas en español: estados, tipos nuevos, fecha estimada y razón de bloqueo sin prefijo interno', () => {
+    setup();
+    const c = fixture.componentInstance;
+    expect(c.statusLabel('voided')).toBe('Anulada');
+    expect(c.statusLabel('cancelled')).toBe('Cancelada');
+    expect(c.typeLabel('inc_return')).not.toBe('inc_return');
+    expect(c.typeLabel('income_tax_return')).toBe('Declaración de renta');
+    expect(c.typeLabel('simple_advance_payment')).toBe(
+      'Anticipo bimestral del Régimen Simple',
+    );
+    expect(c.typeLabel('simple_annual_return')).toBe(
+      'Declaración anual del Régimen Simple',
+    );
+    expect(c.declarationLabel('inc')).toBe('INC');
+    expect(c.evidenceLabel('manual_support')).toBe('Soporte manual');
+    expect(c.eventLabel('fiscal.declaration.voided')).toBe('Declaración anulada');
+
+    const base = {
+      id: 1,
+      type: 'vat_return',
+      status: 'pending',
+      period_year: 2027,
+      period_start: '',
+      period_end: '',
+      currency: 'COP',
+    };
+    expect(
+      c.dueDateLabel({ ...base, due_date: '2027-03-10', due_date_verified: false }),
+    ).toContain('Fecha estimada');
+    expect(
+      c.dueDateLabel({
+        ...base,
+        due_date: null,
+        due_date_source: 'El vencimiento del ICA lo fija tu municipio',
+      }),
+    ).toBe('El vencimiento del ICA lo fija tu municipio');
+    expect(
+      c.obligationDetail({
+        ...base,
+        status: 'blocked',
+        due_date: null,
+        blocking_reason: '[CALENDAR_UNVERIFIED] Aún no tenemos el calendario de 2028',
+      }),
+    ).toBe('Aún no tenemos el calendario de 2028');
+  });
+
+  it('Declaraciones permite crear INC, ReteIVA y ReteICA', async () => {
+    setup('store', 'declarations');
+    service.createDeclarationDraft.and.returnValue(of({ success: true, data: {} }) as never);
+    await settle();
+
+    const labels = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('app-button'),
+    ).map((b) => b.textContent?.trim());
+    expect(labels).toEqual(jasmine.arrayContaining(['INC', 'ReteIVA', 'ReteICA']));
+
+    fixture.componentInstance.createDraft('inc');
+    expect(service.createDeclarationDraft).toHaveBeenCalledWith(
+      'store',
+      jasmine.objectContaining({ declaration_type: 'inc' }),
+    );
+  });
+
+  it('Presentar sin radicado ni archivo no envía nada y lo pide', async () => {
+    setup();
+    fixture.componentInstance.submitObligation({ id: 5 } as never);
+    fixture.componentInstance.confirmAction();
+
+    expect(service.attachObligationEvidence).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.actionModalError()).toContain('radicado');
+  });
+
+  it('Presentar con radicado adjunta la evidencia con el radicado y presenta', async () => {
+    setup();
+    service.attachObligationEvidence.and.returnValue(
+      of({ success: true, data: { id: 99 } }) as never,
+    );
+    service.updateObligationStatus.and.returnValue(of({ success: true, data: {} }) as never);
+
+    fixture.componentInstance.submitObligation({ id: 5 } as never);
+    fixture.componentInstance.actionFilingNumber.set('12345678');
+    fixture.componentInstance.confirmAction();
+
+    expect(service.attachObligationEvidence).toHaveBeenCalledWith(
+      'store',
+      5,
+      jasmine.objectContaining({
+        metadata: jasmine.objectContaining({ filing_number: '12345678' }),
+      }),
+    );
+    expect(service.updateObligationStatus).toHaveBeenCalledWith(
+      'store',
+      5,
+      'submitted',
+      jasmine.objectContaining({ evidence_id: 99 }),
+    );
+  });
+
+  it('FISCAL_STORE_REQUIRED_001 en la organización muestra el mensaje y pone el foco en el selector de tienda', async () => {
+    setup('organization');
+    await settle();
+    service.generateObligations.and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 422,
+            error: {
+              statusCode: 422,
+              error_code: 'FISCAL_STORE_REQUIRED_001',
+              details: { field: 'store_id' },
+            },
+          }),
+      ),
+    );
+
+    fixture.componentInstance.generateCurrentMonthObligations();
+    await settle();
+
+    expect(banner()!.textContent).toContain(ERROR_MESSAGES['FISCAL_STORE_REQUIRED_001']);
+    const host = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="store-selector"]',
+    ) as HTMLElement;
+    expect(host).not.toBeNull();
+    expect(host.contains(document.activeElement)).toBeTrue();
   });
 });
