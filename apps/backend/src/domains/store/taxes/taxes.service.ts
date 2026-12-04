@@ -293,12 +293,18 @@ export class TaxesService {
     if (existing) {
       // The upsert is the "edit" path of the fiscal wizard / manual re-create:
       // percentage, kind and «Incluido» must be persisted, not silently dropped.
+      // «Incluido» only when it comes in the payload (P2-3): re-creating by
+      // name without it must not reset an «Incluido» category to «Agregado».
+      const inclusive_patch =
+        createTaxCategoryDto.is_inclusive !== undefined
+          ? { is_inclusive: createTaxCategoryDto.is_inclusive }
+          : {};
       const updated = await this.prisma.tax_categories.update({
         where: { id: existing.id },
         data: {
           description: createTaxCategoryDto.description,
           tax_type: createTaxCategoryDto.tax_type ?? TaxFiscalType.IVA,
-          is_inclusive,
+          ...inclusive_patch,
           // Re-creating an archived category brings it back (RQ5.8).
           archived_at: null,
         },
@@ -312,7 +318,7 @@ export class TaxesService {
           rate: createTaxCategoryDto.rate,
           is_compound: createTaxCategoryDto.is_compound,
           sort_order: createTaxCategoryDto.sort_order,
-          is_inclusive,
+          is_inclusive: createTaxCategoryDto.is_inclusive,
         }),
       });
       return updated;
@@ -414,8 +420,9 @@ export class TaxesService {
   async findOne(id: number, user: any) {
     const context = await this.getFiscalContext();
     if (context.fiscal_scope === 'ORGANIZATION') {
-      const taxCategory =
-        await this.prisma.withoutScope().tax_categories.findFirst({
+      const taxCategory = await this.prisma
+        .withoutScope()
+        .tax_categories.findFirst({
           where: {
             id,
             organization_id: context.organization_id,
@@ -452,7 +459,9 @@ export class TaxesService {
     // `tax_categories`: they live on `tax_rates`. `is_inclusive` lives on both.
     const updated = await this.prisma.tax_categories.update({
       where: { id },
-      data: buildCategoryUpdateData(updateTaxCategoryDto) as Prisma.tax_categoriesUpdateInput,
+      data: buildCategoryUpdateData(
+        updateTaxCategoryDto,
+      ) as Prisma.tax_categoriesUpdateInput,
       include: { tax_rates: true },
     });
 
