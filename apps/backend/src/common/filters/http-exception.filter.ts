@@ -62,6 +62,37 @@ export interface HttpFailureSink {
 const PRISMA_VALUE_TYPE_MISMATCH =
   /Invalid value provided\.\s*Expected|Got invalid value|Unable to fit value .* into a 64-bit signed integer/i;
 
+/**
+ * FQ2 (RQ2.2): nombres legibles para `details.field` de un P2002. Solo columnas
+ * que una persona reconoce en el formulario; cualquier otra (ids de tenant,
+ * nombres de índice, tablas) se omite: el campo es opcional y nunca debe
+ * filtrar el esquema (R4).
+ */
+const READABLE_UNIQUE_FIELDS: Record<string, string> = {
+  email: 'correo electrónico',
+  name: 'nombre',
+  prefix: 'prefijo',
+  code: 'código',
+  sku: 'SKU',
+  slug: 'identificador de la dirección web',
+  phone: 'teléfono',
+  document_number: 'número de documento',
+  tax_id: 'NIT o documento fiscal',
+  username: 'usuario',
+  barcode: 'código de barras',
+};
+
+function readableUniqueField(meta: unknown): string | undefined {
+  const target = (meta as { target?: unknown } | undefined)?.target;
+  if (!Array.isArray(target)) return undefined;
+  for (const column of target) {
+    if (typeof column === 'string' && READABLE_UNIQUE_FIELDS[column]) {
+      return READABLE_UNIQUE_FIELDS[column];
+    }
+  }
+  return undefined;
+}
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   /** `failures`: el bot de monitoreo registra cada 5xx (main.ts lo inyecta). */
@@ -72,6 +103,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
     const safePath = redactSensitiveRoute(request.url);
+
+    const requestId =
+      getRequestIdFromRequest(request) ?? RequestContextService.getRequestId();
 
     let status =
       exception instanceof HttpException
@@ -168,10 +202,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
        * un 500 por una petición que el cliente formuló mal, en CUALQUIER
        * endpoint con `:id`.
        *
-       * Solo se traduce este código y ningún otro de la familia P20xx: P2002
-       * (duplicado) y P2025 (no encontrado) ya los traducen los servicios que
-       * saben QUÉ recurso está en juego, y hacerlo también acá les taparía el
-       * mensaje de dominio con uno genérico.
+       * P2002/P2025/P2003 se traducen en ramas propias (FQ2): un servicio que
+       * ya los captura y lanza su `VendixHttpException` nunca llega aquí, así
+       * que su mensaje de dominio no se tapa; esto es solo la red de seguridad
+       * para los que se escapan.
        */
       const entry = ErrorCodes.SYS_VALUE_OUT_OF_RANGE_001;
       status = entry.httpStatus;
@@ -181,6 +215,37 @@ export class AllExceptionsFilter implements ExceptionFilter {
       // y columna: se queda en el log del servidor, nunca en la respuesta.
       console.error(
         `[AllExceptionsFilter] Prisma P2020 on ${request.method} ${safePath}:`,
+        redactSensitiveRoute(exception.message, request.url),
+      );
+    } else if (
+      exception instanceof Prisma.PrismaClientKnownRequestError &&
+      ['P2002', 'P2025', 'P2003'].includes(exception.code)
+    ) {
+      /**
+       * FQ2 (RQ2.2) — red de seguridad para los errores de datos que un servicio
+       * dejó escapar: único repetido (P2002 ⇒ 409), registro inexistente
+       * (P2025 ⇒ 404) y llave foránea (P2003 ⇒ 409). Antes eran 500 y el
+       * usuario veía «Internal server error». El texto crudo de Prisma (tabla,
+       * columna, invocación) solo va al log.
+       */
+      const entry =
+        exception.code === 'P2002'
+          ? ErrorCodes.SYS_DUPLICATE_001
+          : exception.code === 'P2025'
+            ? ErrorCodes.SYS_NOT_FOUND_001
+            : ErrorCodes.SYS_IN_USE_001;
+      status = entry.httpStatus;
+      errorCode = entry.code;
+      message =
+        exception.code === 'P2025'
+          ? 'No encontramos el registro que buscas. Puede que se haya eliminado.'
+          : entry.devMessage;
+      if (exception.code === 'P2002') {
+        const field = readableUniqueField(exception.meta);
+        if (field) details = { field };
+      }
+      console.error(
+        `[AllExceptionsFilter] Prisma ${exception.code} on ${request.method} ${safePath}:`,
         redactSensitiveRoute(exception.message, request.url),
       );
     } else if (isPrismaBusyError(exception)) {
@@ -215,15 +280,17 @@ export class AllExceptionsFilter implements ExceptionFilter {
       );
     } else {
       errorCode = 'SYS_INTERNAL_001';
-      message = 'Internal server error';
+      // FQ2: mensaje en español con el número de soporte; sin traza ni texto
+      // del error (la política de `devDetails` de abajo no cambia).
+      message = requestId
+        ? `Ocurrió un error inesperado. Si se repite, comparte este número con soporte: ${requestId}.`
+        : 'Ocurrió un error inesperado. Si se repite, avísale a soporte.';
       console.error(
         `[AllExceptionsFilter] Unhandled exception on ${request.method} ${safePath}:`,
         redactSensitiveRoute(exception instanceof Error ? exception.stack || exception.message : String(exception), request.url),
       );
     }
 
-    const requestId =
-      getRequestIdFromRequest(request) ?? RequestContextService.getRequestId();
     const responseBody: Record<string, any> = {
       statusCode: status,
       ...(errorCode && { error_code: errorCode }),

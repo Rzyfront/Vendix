@@ -104,13 +104,196 @@ describe('AllExceptionsFilter — transacción vencida y pool agotado (S4)', () 
     expect(res.body.message).toBe(BUSY);
   });
 
-  it('otro error conocido de Prisma (P2025) sigue siendo 500 SYS_INTERNAL_001 (sin cambios)', () => {
+  it('otro error conocido de Prisma sin traducción (P2010) sigue siendo 500 SYS_INTERNAL_001', () => {
     const { host, res } = makeHost();
 
-    filter.catch(prismaError('P2025', 'Record to update not found.'), host as any);
+    filter.catch(prismaError('P2010', 'Raw query failed.'), host as any);
 
     expect(res.statusCode).toBe(500);
     expect(res.body.error_code).toBe('SYS_INTERNAL_001');
+  });
+});
+
+describe('AllExceptionsFilter — mapeo Prisma P2002/P2025/P2003 y 500 genérico (FQ2 · RQ2.2)', () => {
+  const filter = new AllExceptionsFilter();
+  const prismaError = (
+    code: string,
+    message: string,
+    meta?: Record<string, unknown>,
+  ) =>
+    new Prisma.PrismaClientKnownRequestError(message, {
+      code,
+      clientVersion: 'test',
+      meta,
+    });
+  let consoleError: jest.SpyInstance;
+  const env = process.env.NODE_ENV;
+
+  beforeEach(() => {
+    consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    consoleError.mockRestore();
+    process.env.NODE_ENV = env;
+  });
+
+  const RAW =
+    'Unique constraint failed on the fields: (`store_id`,`prefix`) Invalid `prisma.invoice_resolutions.create()` invocation';
+
+  it('P2002 ⇒ 409 SYS_DUPLICATE_001 con el mensaje exacto y sin texto de Prisma ni tablas', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(prismaError('P2002', RAW, { target: ['store_id', 'prefix'] }), host as any);
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error_code).toBe('SYS_DUPLICATE_001');
+    expect(res.body.message).toBe(
+      'Ya existe un registro con ese valor. Cambia el dato repetido e inténtalo de nuevo.',
+    );
+    const json = JSON.stringify(res.body);
+    expect(json).not.toContain('Unique constraint');
+    expect(json).not.toContain('invoice_resolutions');
+    expect(json).not.toContain('store_id');
+    expect(consoleError).toHaveBeenCalled();
+  });
+
+  it('P2002 sin meta.target legible no agrega details.field', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(prismaError('P2002', RAW, { target: 'users_email_key' }), host as any);
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.details?.field).toBeUndefined();
+    expect(JSON.stringify(res.body)).not.toContain('users_email_key');
+  });
+
+  it('P2002 con una columna de la lista legible expone details.field en español', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(prismaError('P2002', RAW, { target: ['store_id', 'email'] }), host as any);
+
+    expect(res.body.details).toEqual({ field: 'correo electrónico' });
+  });
+
+  it('P2025 ⇒ 404 SYS_NOT_FOUND_001 con el mensaje exacto y sin texto de Prisma', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(
+      prismaError('P2025', 'An operation failed because it depends on one or more records that were required but not found. `prisma.invoices.update()`'),
+      host as any,
+    );
+
+    expect(res.statusCode).toBe(404);
+    expect(res.body.error_code).toBe('SYS_NOT_FOUND_001');
+    expect(res.body.message).toBe(
+      'No encontramos el registro que buscas. Puede que se haya eliminado.',
+    );
+    expect(JSON.stringify(res.body)).not.toContain('prisma.');
+  });
+
+  it('P2003 ⇒ 409 SYS_IN_USE_001 con el mensaje exacto y sin nombres de restricción', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(
+      prismaError('P2003', 'Foreign key constraint violated on the constraint: `product_tax_assignments_tax_category_id_fkey`', {
+        field_name: 'product_tax_assignments_tax_category_id_fkey',
+      }),
+      host as any,
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error_code).toBe('SYS_IN_USE_001');
+    expect(res.body.message).toBe(
+      'No se puede completar porque otro registro lo está usando.',
+    );
+    expect(JSON.stringify(res.body)).not.toContain('product_tax_assignments');
+  });
+
+  it('los 4xx de Prisma no se reportan al bot', () => {
+    const sink = { captureHttpFailure: jest.fn() };
+    const { host } = makeHost();
+    new AllExceptionsFilter(sink).catch(prismaError('P2002', RAW), host as any);
+    expect(sink.captureHttpFailure).not.toHaveBeenCalled();
+  });
+
+  it('error inesperado ⇒ 500 SYS_INTERNAL_001 con request_id en mensaje y cuerpo, sin traza en producción', () => {
+    process.env.NODE_ENV = 'production';
+    const { host, res } = makeHost();
+    host.switchToHttp = () => ({
+      getResponse: () => res,
+      getRequest: () => ({
+        method: 'GET',
+        url: '/api/x',
+        headers: { 'x-request-id': 'req-abc-123' },
+        request_id: 'req-abc-123',
+      }),
+    });
+
+    filter.catch(new Error('boom interno'), host as any);
+
+    expect(res.statusCode).toBe(500);
+    expect(res.body.error_code).toBe('SYS_INTERNAL_001');
+    expect(res.body.request_id).toBe('req-abc-123');
+    expect(res.body.message).toBe(
+      'Ocurrió un error inesperado. Si se repite, comparte este número con soporte: req-abc-123.',
+    );
+    expect(res.body.devDetails).toBeUndefined();
+    expect(JSON.stringify(res.body)).not.toContain('stack');
+    expect(JSON.stringify(res.body)).not.toContain('boom interno');
+  });
+
+  it('error inesperado sin request_id ⇒ mensaje sin el número de soporte', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(new Error('boom'), host as any);
+
+    expect(res.statusCode).toBe(500);
+    expect(res.body.message).toBe('Ocurrió un error inesperado. Si se repite, avísale a soporte.');
+    expect(res.body.request_id).toBeUndefined();
+  });
+});
+
+describe('AllExceptionsFilter — forma de VendixHttpException (FQ2 · RQ2.1/RQ2.12)', () => {
+  const filter = new AllExceptionsFilter();
+
+  it('un VendixHttpException existente conserva exactamente su forma', () => {
+    const { host, res } = makeHost();
+
+    filter.catch(
+      new VendixHttpException(ErrorCodes.SYS_CONFLICT_001, 'Detalle', {
+        blockers: [{ code: 'X', problem: 'p', fix: 'f' }],
+      }),
+      host as any,
+    );
+
+    expect(Object.keys(res.body).sort()).toEqual(
+      ['details', 'error_code', 'message', 'path', 'statusCode', 'timestamp'].sort(),
+    );
+    expect(res.body).toMatchObject({
+      statusCode: 409,
+      error_code: 'SYS_CONFLICT_001',
+      message: 'Detalle',
+      details: { blockers: [{ code: 'X', problem: 'p', fix: 'f' }] },
+      path: '/api/ecommerce/catalog',
+    });
+  });
+
+  it('una entrada con suggested_action y field los expone en details sin pisar los del llamador', () => {
+    const { host, res } = makeHost();
+    const entry = {
+      code: 'TEST_ACTION_001',
+      httpStatus: 409,
+      devMessage: 'Falta algo',
+      suggested_action: { label: 'Ir a Impuestos', route: '/admin/taxes' },
+      field: 'name',
+    };
+
+    filter.catch(new VendixHttpException(entry, undefined, { field: 'otro' }), host as any);
+
+    expect(res.body.details).toEqual({
+      suggested_action: { label: 'Ir a Impuestos', route: '/admin/taxes' },
+      field: 'otro',
+    });
   });
 });
 

@@ -2,6 +2,10 @@ export interface ErrorCodeEntry {
   code: string;
   httpStatus: number;
   devMessage: string;
+  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. */
+  suggested_action?: { label: string; route: string };
+  /** Campo del formulario al que apunta el error; viaja en `details.field`. */
+  field?: string;
 }
 
 export const ErrorCodes = {
@@ -243,6 +247,62 @@ export const ErrorCodes = {
     code: 'SYS_NOT_FOUND_001',
     httpStatus: 404,
     devMessage: 'Resource not found',
+  },
+  /**
+   * FQ2 (RQ2.2) — el filtro global traduce Prisma P2002 (único repetido) a 409.
+   * El texto crudo de Prisma (tabla/columna) nunca viaja al cliente.
+   */
+  SYS_DUPLICATE_001: {
+    code: 'SYS_DUPLICATE_001',
+    httpStatus: 409,
+    devMessage:
+      'Ya existe un registro con ese valor. Cambia el dato repetido e inténtalo de nuevo.',
+  },
+  /** FQ2 (RQ2.2) — Prisma P2003 (llave foránea: otro registro lo usa) a 409. */
+  SYS_IN_USE_001: {
+    code: 'SYS_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'No se puede completar porque otro registro lo está usando.',
+  },
+  /**
+   * FQ2 (RQ2.5, R3) — el proceso fiscal no puede continuar porque falta algo.
+   * Contrato: `details.missing: [{ code, message, action_route }]`. Los guardas
+   * que lo lanzan llegan en F1a/F1b.
+   */
+  FISCAL_PROCESS_NOT_READY: {
+    code: 'FISCAL_PROCESS_NOT_READY',
+    httpStatus: 422,
+    devMessage:
+      'Falta completar la configuración fiscal para continuar. Revisa la lista de pendientes y complétalos.',
+  },
+  /** FQ2 (RQ2.3) — eliminar una categoría de impuesto que usan productos. */
+  TAX_CATEGORY_IN_USE_001: {
+    code: 'TAX_CATEGORY_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'Este impuesto está en uso por productos. Quítalo de esos productos o desactívalo en lugar de eliminarlo.',
+  },
+  /** FQ2 (RQ2.3) — la organización administra los impuestos de todas sus tiendas. */
+  TAX_MANAGED_BY_ORGANIZATION_001: {
+    code: 'TAX_MANAGED_BY_ORGANIZATION_001',
+    httpStatus: 400,
+    devMessage:
+      'Los impuestos de esta organización se administran a nivel de la organización. Haz el cambio desde el panel de la organización.',
+  },
+  /** FQ2 (RQ2.3) — falta indicar la tienda al trabajar impuestos por tienda. */
+  TAX_STORE_REQUIRED_001: {
+    code: 'TAX_STORE_REQUIRED_001',
+    httpStatus: 400,
+    devMessage:
+      'Elige la tienda a la que pertenece el impuesto e inténtalo de nuevo.',
+  },
+  /** FQ2 (RQ2.3) — la tienda indicada no es de esta organización. */
+  TAX_STORE_NOT_IN_ORGANIZATION_001: {
+    code: 'TAX_STORE_NOT_IN_ORGANIZATION_001',
+    httpStatus: 400,
+    devMessage:
+      'La tienda elegida no pertenece a esta organización. Elige una de tus tiendas.',
   },
   SYS_FORBIDDEN_001: {
     code: 'SYS_FORBIDDEN_001',
