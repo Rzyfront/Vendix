@@ -4,6 +4,7 @@ import { RequestContextService } from '../../common/context/request-context.serv
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { SkipSubscriptionGate } from '../store/subscriptions/decorators/skip-subscription-gate.decorator';
+import { OrgStoreOperationsGate } from '../organization/accounting/org-store-operations.gate';
 import { ResponseService } from '../../common/responses/response.service';
 import { ErrorCodes } from '../../common/errors/error-codes';
 import { VendixHttpException } from '../../common/errors/vendix-http.exception';
@@ -22,6 +23,12 @@ const SYNC = 'organization:invoicing:received:connections:sync';
  * so every call requires the establishment (`store_id`). The store services only
  * accept store-shaped contexts, so the organization read context of the chosen
  * store is passed with `is_organization: false`.
+ *
+ * B2 · P1-1: `StoreOperationsGuard` only covers `/api/store/`, so the writes the
+ * store panel gates (activate, rotate address, retry) check the chosen store's
+ * subscription here (`writableStoreContext`). The two writes the store panel
+ * exempts with `@SkipSubscriptionGate()` (update configuration, e.g. switch the
+ * inbox off, and discard a message) stay open here too: same rule as the store.
  */
 @Controller('organization/invoicing/received-documents/email-reception')
 @UseGuards(PermissionsGuard)
@@ -37,6 +44,7 @@ export class OrganizationDocumentEmailReceptionController {
     private readonly contexts: ReceivedDocumentsContextService,
     private readonly responses: ResponseService,
     private readonly orgPrisma: OrganizationPrismaService,
+    private readonly storeGate: OrgStoreOperationsGate,
   ) {}
 
   @Get('status')
@@ -55,7 +63,7 @@ export class OrganizationDocumentEmailReceptionController {
   @HttpCode(HttpStatus.OK)
   @Permissions(CONFIGURE)
   async activate(@Body() dto: ActivateDocumentEmailInboxDto, @Query() query: OrganizationDocumentEmailQueryDto) {
-    return this.responses.success(await this.inboxes.activate(await this.storeContext(query.store_id), dto));
+    return this.responses.success(await this.inboxes.activate(await this.writableStoreContext(query.store_id), dto));
   }
 
   @Patch('configuration')
@@ -69,7 +77,7 @@ export class OrganizationDocumentEmailReceptionController {
   @HttpCode(HttpStatus.OK)
   @Permissions(CONFIGURE)
   async rotate(@Body() dto: RotateDocumentEmailAddressDto, @Query() query: OrganizationDocumentEmailQueryDto) {
-    return this.responses.updated(await this.inboxes.rotateAddress(await this.storeContext(query.store_id), dto));
+    return this.responses.updated(await this.inboxes.rotateAddress(await this.writableStoreContext(query.store_id), dto));
   }
 
   @Get('gmail-code')
@@ -98,7 +106,7 @@ export class OrganizationDocumentEmailReceptionController {
   @HttpCode(HttpStatus.ACCEPTED)
   @Permissions(SYNC)
   async retryMessage(@Param('id', ParseIntPipe) id: number, @Body() dto: DocumentEmailMessageVersionDto, @Query() query: OrganizationDocumentEmailQueryDto) {
-    return this.responses.success(await this.history.retry(await this.storeContext(query.store_id), id, dto));
+    return this.responses.success(await this.history.retry(await this.writableStoreContext(query.store_id), id, dto));
   }
 
   @Post('messages/:id/discard')
@@ -107,6 +115,13 @@ export class OrganizationDocumentEmailReceptionController {
   @Permissions(CONFIGURE)
   async discardMessage(@Param('id', ParseIntPipe) id: number, @Body() dto: DiscardDocumentEmailMessageDto, @Query() query: OrganizationDocumentEmailQueryDto) {
     return this.responses.updated(await this.history.discard(await this.storeContext(query.store_id), id, dto));
+  }
+
+  /** `storeContext` + the store's subscription gate (same codes as the store panel). */
+  private async writableStoreContext(storeId?: number): Promise<ReceivedDocumentsReadContext> {
+    const context = await this.storeContext(storeId);
+    await this.storeGate.assertStoreOperable(storeId as number);
+    return context;
   }
 
   /** Requires the establishment; a store of another organization answers 404 (never reveals existence). */

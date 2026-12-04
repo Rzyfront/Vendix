@@ -22,7 +22,9 @@ import { QueryOrgPayrollRunDto } from './dto/org-payroll.dto';
 /**
  * F7b · T7.3 (F7-R12, F7-R14, F7-R15): payroll runs from the organization.
  * Calculating, approving and «Marcar pagada» never ask for the plan (R10);
- * only `send` (DIAN transmission) does, employee by employee (P-F7.1 = A).
+ * only `send` (DIAN transmission) does, with the plan of each employee's
+ * primary store; nothing is sent if one store cannot transmit (P-F7.1 open).
+ * Writes on a store also pass its subscription gate (B2, in the service).
  *
  * No `ModuleFlowGuard`: the store payroll controllers do not use it either
  * (the fiscal area never blocks operating payroll, F1 R5); the readiness 422

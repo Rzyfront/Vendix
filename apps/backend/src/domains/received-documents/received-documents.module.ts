@@ -36,6 +36,7 @@ import { ReceivedBuyerEventEnablementService } from './services/received-buyer-e
 import { SuperAdminReceivedBuyerEventsController } from './super-admin-received-buyer-events.controller';
 import { OrganizationDocumentEmailReceptionController } from './organization-document-email-reception.controller';
 import { DianDirectModule } from '../store/invoicing/providers/dian-direct/dian-direct.module';
+import { OrgStoreOperationsGate } from '../organization/accounting/org-store-operations.gate';
 import { ReceivedBuyerEventReservationService } from './services/received-buyer-event-reservation.service';
 import { ReceivedBuyerEventPayloadService } from './services/received-buyer-event-payload.service';
 import { ReceivedBuyerEventDispatchService } from './services/received-buyer-event-dispatch.service';
@@ -61,6 +62,7 @@ import { ReceivedDocumentInboxStatusService } from './services/received-document
   ],
   controllers: [PublicDocumentReceptionWebhookController, StoreReceivedDocumentAccountingController, OrganizationReceivedDocumentAccountingController, OrganizationDocumentEmailReceptionController, SuperAdminReceivedBuyerEventsController],
   providers: [
+    OrgStoreOperationsGate,
     DocumentEmailInboxService,
     DocumentEmailGmailCodeService,
     DocumentEmailHistoryService,

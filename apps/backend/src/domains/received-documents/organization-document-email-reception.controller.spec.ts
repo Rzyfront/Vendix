@@ -3,6 +3,7 @@ jest.mock('@aws-sdk/client-sqs', () => ({}), { virtual: true });
 
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '../../common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../common/errors';
 import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator';
 import { OrganizationDocumentEmailReceptionController } from './organization-document-email-reception.controller';
 
@@ -15,7 +16,7 @@ const READ_CONTEXT = {
   fiscal_scope: 'ORGANIZATION',
 };
 
-function build() {
+function build(opts: { suspendedStores?: number[] } = {}) {
   const inboxes = {
     status: jest.fn().mockResolvedValue({ state: 'ok' }),
     configuration: jest.fn().mockResolvedValue({}),
@@ -43,15 +44,23 @@ function build() {
       ),
     },
   };
+  const storeGate = {
+    assertStoreOperable: jest.fn(async (id: number) => {
+      if ((opts.suspendedStores ?? []).includes(id)) {
+        throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_004);
+      }
+    }),
+  };
   const controller = new OrganizationDocumentEmailReceptionController(
     inboxes as any,
     contexts as any,
     responses as any,
     orgPrisma as any,
+    storeGate as any,
   );
   (controller as any).gmail = gmail;
   (controller as any).history = history;
-  return { controller, inboxes, history, gmail, contexts, orgPrisma };
+  return { controller, inboxes, history, gmail, contexts, orgPrisma, storeGate };
 }
 
 const perms = (name: keyof OrganizationDocumentEmailReceptionController) =>
@@ -96,6 +105,48 @@ describe('OrganizationDocumentEmailReceptionController', () => {
     const { controller, contexts } = build();
     contexts.resolveOrganizationRead.mockRejectedValue(new ForbiddenException('La organización autenticada no está activa.'));
     await expect(controller.status({ store_id: 21 })).rejects.toMatchObject({ status: 403 });
+  });
+
+  describe('B2 · subscription gate of the chosen store (P1-1)', () => {
+    it('activate, rotate address and retry answer the store 403 when its subscription is blocked', async () => {
+      const { controller, inboxes, history } = build({ suspendedStores: [21] });
+      const q = { store_id: 21 };
+      for (const call of [
+        () => controller.activate({ consent: true, policy_version: 'v1' } as any, q),
+        () => controller.rotate({} as any, q),
+        () => controller.retryMessage(5, {} as any, q),
+      ]) {
+        await expect(call()).rejects.toMatchObject({ status: 403, errorCode: 'SUBSCRIPTION_004' });
+      }
+      expect(inboxes.activate).not.toHaveBeenCalled();
+      expect(inboxes.rotateAddress).not.toHaveBeenCalled();
+      expect(history.retry).not.toHaveBeenCalled();
+    });
+
+    it('reads, switching the inbox configuration and discarding stay open, like the store panel', async () => {
+      const { controller, inboxes, history, storeGate } = build({ suspendedStores: [21] });
+      const q = { store_id: 21 };
+      await controller.status(q);
+      await controller.messages({ ...q, page: 1, limit: 25 } as any);
+      await controller.update({ enabled: false } as any, q);
+      await controller.discardMessage(5, {} as any, q);
+      expect(inboxes.update).toHaveBeenCalled();
+      expect(history.discard).toHaveBeenCalled();
+      expect(storeGate.assertStoreOperable).not.toHaveBeenCalled();
+    });
+
+    it('an operable store writes normally and the gate is asked for that store', async () => {
+      const { controller, inboxes, storeGate } = build();
+      await controller.activate({ consent: true, policy_version: 'v1' } as any, { store_id: 21 });
+      expect(storeGate.assertStoreOperable).toHaveBeenCalledWith(21);
+      expect(inboxes.activate).toHaveBeenCalled();
+    });
+
+    it('a store of another organization stays a 404: the gate never reveals it', async () => {
+      const { controller, storeGate } = build({ suspendedStores: [99] });
+      await expect(controller.activate({ consent: true, policy_version: 'v1' } as any, { store_id: 99 })).rejects.toMatchObject({ status: 404 });
+      expect(storeGate.assertStoreOperable).not.toHaveBeenCalled();
+    });
   });
 
   it('uses the exact organization permission names', () => {

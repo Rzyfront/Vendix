@@ -46,6 +46,13 @@ const MONTHS_ES = [
 
 export const UNASSIGNED_STORE_LABEL = 'Sin establecimiento';
 
+/**
+ * Advisory-lock namespace that serializes the creation of the organization's
+ * payroll run of a period (F7-R12): `pg_advisory_xact_lock(KEY, organization_id)`.
+ * Distinct from the accrual lock (471207) of the auto entries.
+ */
+export const PAYROLL_ORG_RUN_CREATE_LOCK_KEY = 471208;
+
 /** `2026-12-01` + `2026-12-31` -> `diciembre de 2026` (a readable period, never ids). */
 export function formatPayrollPeriod(period_start: string, period_end: string): string {
   const start = new Date(period_start);
@@ -196,6 +203,22 @@ export class OrgPayrollService {
       : this.inOrganizationContext(callback);
   }
 
+  /**
+   * B2 · P1-1: every WRITE on a store made from the organization passes the
+   * store's subscription gate first (`StoreOperationsGuard` only covers
+   * `/api/store/`), with the same codes and message the store panel answers.
+   * A write without a store (run, novelty or settlement of the organization)
+   * has no store subscription to judge: it is not gated here (open question
+   * in the PR); the DIAN transmission judges each primary store itself.
+   */
+  private async writeInContextOf<T>(
+    store_id: number | null | undefined,
+    callback: () => Promise<T>,
+  ): Promise<T> {
+    if (store_id != null) await this.storeGate.assertStoreOperable(store_id);
+    return this.inContextOf(store_id, callback);
+  }
+
   /** Pins a run id to the organization of the token (404 otherwise). */
   async getRunHeader(id: number) {
     return this.assertRun(id);
@@ -332,13 +355,17 @@ export class OrgPayrollService {
   async createEmployee(dto: CreateOrgEmployeeDto) {
     const { primary_store_id, ...employee_dto } = dto;
     const store = await this.assertStore(primary_store_id);
-    return this.inStoreContext(store.id, () => this.employees.create(employee_dto));
+    return this.writeInContextOf(store.id, () => this.employees.create(employee_dto));
   }
 
   async updateEmployee(id: number, dto: UpdateOrgEmployeeDto) {
-    await this.assertEmployee(id);
+    const employee = await this.assertEmployee(id);
     const { primary_store_id, ...employee_dto } = dto;
     const store = primary_store_id ? await this.assertStore(primary_store_id) : null;
+    // B2: the employee's current primary store and the store it moves to.
+    const current = primaryStoreOf(employee)?.store_id;
+    if (current != null) await this.storeGate.assertStoreOperable(current);
+    if (store && store.id !== current) await this.storeGate.assertStoreOperable(store.id);
     if (Object.keys(employee_dto).length > 0) {
       await this.inOrganizationContext(() => this.employees.update(id, employee_dto));
     }
@@ -349,7 +376,9 @@ export class OrgPayrollService {
   }
 
   async terminateEmployee(id: number) {
-    await this.assertEmployee(id);
+    const employee = await this.assertEmployee(id);
+    const current = primaryStoreOf(employee)?.store_id;
+    if (current != null) await this.storeGate.assertStoreOperable(current);
     return this.inOrganizationContext(() => this.employees.terminate(id));
   }
 
@@ -419,23 +448,7 @@ export class OrgPayrollService {
     const { store_id, ...run_dto } = dto;
 
     if (scope === 'ORGANIZATION') {
-      const existing = await this.orgPrisma.payroll_runs.findFirst({
-        where: {
-          organization_id,
-          store_id: null,
-          period_start: new Date(dto.period_start),
-          period_end: new Date(dto.period_end),
-          status: { not: 'cancelled' as const },
-        },
-        select: { id: true },
-      });
-      if (existing) {
-        throw new VendixHttpException(
-          ErrorCodes.PAYROLL_ORG_PERIOD_DUP_001,
-          `Ya existe la nómina de ${formatPayrollPeriod(dto.period_start, dto.period_end)} de la organización.`,
-        );
-      }
-      return this.inOrganizationContext(() => this.runs.create(run_dto as CreatePayrollRunDto));
+      return this.createOrganizationRun(organization_id, run_dto as CreatePayrollRunDto);
     }
 
     if (!store_id) {
@@ -445,41 +458,76 @@ export class OrgPayrollService {
       );
     }
     const store = await this.assertStore(store_id);
-    return this.inStoreContext(store.id, () => this.runs.create({ ...run_dto, store_id: store.id }));
+    return this.writeInContextOf(store.id, () => this.runs.create({ ...run_dto, store_id: store.id }));
+  }
+
+  /**
+   * P2-1: «one run of the organization per period» is atomic. The check and
+   * the insert run while this transaction holds
+   * `pg_advisory_xact_lock(KEY, organization_id)`: a second click waits for the
+   * first to commit and then sees its run (409). The insert goes through the
+   * store service on its own connection and completes BEFORE this transaction
+   * commits, so the lock covers it. No unique index: runs created before this
+   * rule may already repeat a period (P-F7.2 = A) and must stay untouched.
+   */
+  private createOrganizationRun(organization_id: number, run_dto: CreatePayrollRunDto) {
+    return this.globalPrisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ORG_RUN_CREATE_LOCK_KEY}::integer, ${organization_id}::integer)`;
+        const existing = await tx.payroll_runs.findFirst({
+          where: {
+            organization_id,
+            store_id: null,
+            period_start: new Date(run_dto.period_start),
+            period_end: new Date(run_dto.period_end),
+            status: { not: 'cancelled' as const },
+          },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new VendixHttpException(
+            ErrorCodes.PAYROLL_ORG_PERIOD_DUP_001,
+            `Ya existe la nómina de ${formatPayrollPeriod(run_dto.period_start, run_dto.period_end)} de la organización.`,
+          );
+        }
+        return this.inOrganizationContext(() => this.runs.create(run_dto));
+      },
+      { timeout: 30000 },
+    );
   }
 
   async deleteRun(id: number) {
     const run = await this.assertRun(id);
-    return this.inContextOf(run.store_id, () => this.runs.remove(id));
+    return this.writeInContextOf(run.store_id, () => this.runs.remove(id));
   }
 
   async calculate(id: number) {
     const run = await this.assertRun(id);
     await this.assertProcessReady(run);
-    const result = await this.inContextOf(run.store_id, () => this.flow.calculate(id));
+    const result = await this.writeInContextOf(run.store_id, () => this.flow.calculate(id));
     return { ...(result as object), store_breakdown: await this.storeBreakdown(id) };
   }
 
   async approve(id: number) {
     const run = await this.assertRun(id);
     await this.assertProcessReady(run);
-    return this.inContextOf(run.store_id, () => this.flow.approve(id));
+    return this.writeInContextOf(run.store_id, () => this.flow.approve(id));
   }
 
   async revertApproval(id: number, reason?: string) {
     const run = await this.assertRun(id);
-    return this.inContextOf(run.store_id, () => this.flow.revertApproval(id, reason));
+    return this.writeInContextOf(run.store_id, () => this.flow.revertApproval(id, reason));
   }
 
   /** «Marcar pagada»: never asks for the plan (R10). */
   async markPaid(id: number) {
     const run = await this.assertRun(id);
-    return this.inContextOf(run.store_id, () => this.flow.pay(id));
+    return this.writeInContextOf(run.store_id, () => this.flow.pay(id));
   }
 
   async cancel(id: number) {
     const run = await this.assertRun(id);
-    return this.inContextOf(run.store_id, () => this.flow.cancel(id));
+    return this.writeInContextOf(run.store_id, () => this.flow.cancel(id));
   }
 
   async getDianStatus(id: number) {
@@ -488,22 +536,12 @@ export class OrgPayrollService {
   }
 
   /**
-   * P-F7.1 = A (F7-R15): the electronic payroll is one document per employee,
-   * so the plan decides EACH employee through the plan of its primary store
-   * (`PlanEmissionGateService.assertIncludes`, never the «any store has
-   * emission» rule of the organization). The others stay «Sin transmitir por el
-   * plan de {tienda}». No employee transmittable by plan -> the 403 of F2.
-   * A run of one store is judged by that store alone (the flow does it).
-   */
-  /**
-   * F7-R15 · P-F7.1: each employee's document is judged with the plan (and the
+   * F7-R15: each employee's document is judged with the plan (and the
    * subscription) of their PRIMARY store, never with the organization's «any
-   * store has emission» rule. Transmission is all-or-nothing: if any employee
-   * cannot be transmitted (store without electronic payroll, or no primary
-   * store), nothing is sent and the answer names the stores to fix. A partial
-   * send would leave the run without its accrual and withholdings (the run is
-   * booked once, on full DIAN acceptance), so it is not offered until that
-   * accounting rule is decided.
+   * store has emission» rule. Conservative behavior while P-F7.1 stays open:
+   * if one employee cannot be transmitted (store without electronic payroll or
+   * blocked, or no primary store), nothing is sent and the answer names the
+   * stores to fix. A run of one store is judged by that store alone.
    */
   async sendToDian(id: number) {
     const run = await this.assertRun(id);
@@ -582,11 +620,41 @@ export class OrgPayrollService {
   }
 
   /**
-   * F7-R13: costs by the PRIMARY store of each employee (`employee_stores`),
-   * not by the accounting line (F9 is not merged). Employees without a primary
-   * store go to «Sin establecimiento» and raise «Asigna la tienda de {nombre}»,
-   * which never blocks calculating.
+   * F7-R13 · P2-2: once the run is booked (accrual entry not voided), the
+   * store of each employee is the F9 line dimension of that entry
+   * (`COALESCE(line.store_id, entry.store_id)`), so a booked or paid run never
+   * changes establishment when the employee moves. Lines without a store go to
+   * «Sin establecimiento» like the F9 reports.
+   *
+   * Before booking (draft/calculated) the run is still editable, so the cost
+   * goes by the employee's current PRIMARY store. Employees without one go to
+   * «Sin establecimiento» and raise «Asigna la tienda de {nombre}», which never
+   * blocks calculating.
    */
+  private async bookedStoreByEmployee(
+    run_id: number,
+  ): Promise<Map<number, { id: number; name: string } | null> | null> {
+    const entry = (await this.orgPrisma.accounting_entries.findFirst({
+      where: {
+        source_type: 'payroll.approved',
+        source_id: run_id,
+        status: { not: 'voided' as const },
+      },
+      select: { id: true, store: { select: { id: true, name: true } } },
+    })) as { id: number; store: { id: number; name: string } | null } | null;
+    if (!entry) return null;
+    const lines = (await this.orgPrisma.accounting_entry_lines.findMany({
+      where: { entry_id: entry.id, third_party_type: 'employee' },
+      select: { third_party_id: true, store: { select: { id: true, name: true } } },
+    })) as Array<{ third_party_id: number | null; store: { id: number; name: string } | null }>;
+    const by_employee = new Map<number, { id: number; name: string } | null>();
+    for (const line of lines) {
+      if (line.third_party_id == null || by_employee.get(line.third_party_id)) continue;
+      by_employee.set(line.third_party_id, line.store ?? entry.store ?? null);
+    }
+    return by_employee;
+  }
+
   async storeBreakdown(run_id: number) {
     const items = (await this.orgPrisma.payroll_items.findMany({
       where: { payroll_run_id: run_id },
@@ -619,12 +687,16 @@ export class OrgPayrollService {
     const unassigned = emptyTotals();
     const totals = emptyTotals();
     const pending: Array<{ code: string; employee_id: number; message: string }> = [];
+    const booked = await this.bookedStoreByEmployee(run_id);
 
     for (const item of items) {
       add(totals, item);
-      const primary = primaryStoreOf(item.employee);
-      if (!primary?.store) {
+      const store = booked
+        ? (booked.get(item.employee_id) ?? null)
+        : (primaryStoreOf(item.employee)?.store ?? null);
+      if (!store) {
         add(unassigned, item);
+        if (booked) continue;
         pending.push({
           code: 'employee.primary_store',
           employee_id: item.employee_id,
@@ -632,10 +704,10 @@ export class OrgPayrollService {
         });
         continue;
       }
-      let bucket = by_store.get(primary.store.id);
+      let bucket = by_store.get(store.id);
       if (!bucket) {
-        bucket = { store_id: primary.store.id, store_name: primary.store.name, ...emptyTotals() };
-        by_store.set(primary.store.id, bucket);
+        bucket = { store_id: store.id, store_name: store.name, ...emptyTotals() };
+        by_store.set(store.id, bucket);
       }
       add(bucket, item);
     }
@@ -705,18 +777,18 @@ export class OrgPayrollService {
   async createNovelty(dto: CreateNoveltyDto) {
     const employee = await this.assertEmployee(dto.employee_id);
     const primary = primaryStoreOf(employee);
-    return this.inContextOf(primary?.store_id, () => this.novelties.create(dto));
+    return this.writeInContextOf(primary?.store_id, () => this.novelties.create(dto));
   }
 
   async updateNovelty(id: number, dto: UpdateNoveltyDto) {
     const novelty = await this.assertNovelty(id);
     if (dto.employee_id) await this.assertEmployee(dto.employee_id);
-    return this.inContextOf(novelty.store_id, () => this.novelties.update(id, dto));
+    return this.writeInContextOf(novelty.store_id, () => this.novelties.update(id, dto));
   }
 
   async removeNovelty(id: number) {
     const novelty = await this.assertNovelty(id);
-    return this.inContextOf(novelty.store_id, () => this.novelties.remove(id));
+    return this.writeInContextOf(novelty.store_id, () => this.novelties.remove(id));
   }
 
   // ─── settlements ─────────────────────────────────────────────────
@@ -751,27 +823,27 @@ export class OrgPayrollService {
         `Asigna la tienda de ${fullName(employee)}`,
       );
     }
-    return this.inContextOf(primary?.store_id, () => this.settlementFlow.createAndCalculate(dto));
+    return this.writeInContextOf(primary?.store_id, () => this.settlementFlow.createAndCalculate(dto));
   }
 
   async recalculateSettlement(id: number) {
     const settlement = await this.assertSettlement(id);
-    return this.inContextOf(settlement.store_id, () => this.settlementFlow.recalculate(id));
+    return this.writeInContextOf(settlement.store_id, () => this.settlementFlow.recalculate(id));
   }
 
   async approveSettlement(id: number, dto: ApproveSettlementDto) {
     const settlement = await this.assertSettlement(id);
-    return this.inContextOf(settlement.store_id, () => this.settlementFlow.approve(id, dto));
+    return this.writeInContextOf(settlement.store_id, () => this.settlementFlow.approve(id, dto));
   }
 
   async paySettlement(id: number) {
     const settlement = await this.assertSettlement(id);
-    return this.inContextOf(settlement.store_id, () => this.settlementFlow.pay(id));
+    return this.writeInContextOf(settlement.store_id, () => this.settlementFlow.pay(id));
   }
 
   async cancelSettlement(id: number) {
     const settlement = await this.assertSettlement(id);
-    return this.inContextOf(settlement.store_id, () => this.settlementFlow.cancel(id));
+    return this.writeInContextOf(settlement.store_id, () => this.settlementFlow.cancel(id));
   }
   // ─── organization-wide reads/writes without a store service ──────
   // F7-R1 forbids `withoutScope`: these use the unscoped global client with

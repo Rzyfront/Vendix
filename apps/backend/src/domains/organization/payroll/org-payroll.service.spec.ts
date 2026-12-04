@@ -46,6 +46,11 @@ describe('OrgPayrollService (F7b)', () => {
       suspendedStores?: number[];
       existingOrgRun?: boolean;
       ready?: boolean;
+      employeePrimaryStore?: { id: number; name: string } | null;
+      novelty?: { id: number; store_id: number | null } | null;
+      settlement?: { id: number; store_id: number | null } | null;
+      accrualEntry?: { id: number; store: { id: number; name: string } | null } | null;
+      accrualLines?: Array<{ third_party_id: number; store: { id: number; name: string } | null }>;
     } = {},
   ) => {
     const seen: Record<string, unknown> = {};
@@ -65,11 +70,33 @@ describe('OrgPayrollService (F7b)', () => {
         count: jest.fn(async () => 0),
       },
       payroll_items: { findMany: jest.fn(async () => opts.items ?? []) },
-      payroll_novelties: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
+      payroll_novelties: {
+        findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
+          opts.novelty && where.organization_id === ORG && where.id === opts.novelty.id ? opts.novelty : null,
+        ),
+        findMany: jest.fn(async () => []),
+        count: jest.fn(async () => 0),
+      },
+      accounting_entries: { findFirst: jest.fn(async () => opts.accrualEntry ?? null) },
+      accounting_entry_lines: { findMany: jest.fn(async () => opts.accrualLines ?? []) },
       employees: {
         findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
           where.organization_id === ORG && where.id === 3
-            ? { id: 3, first_name: 'Ana', last_name: 'Pérez', employee_stores: [] }
+            ? {
+                id: 3,
+                first_name: 'Ana',
+                last_name: 'Pérez',
+                employee_stores: opts.employeePrimaryStore
+                  ? [
+                      {
+                        store_id: opts.employeePrimaryStore.id,
+                        is_primary: true,
+                        status: 'active',
+                        store: opts.employeePrimaryStore,
+                      },
+                    ]
+                  : [],
+              }
             : null,
         ),
         findMany: jest.fn(async () => []),
@@ -78,10 +105,19 @@ describe('OrgPayrollService (F7b)', () => {
     };
     const tx = {
       employee_stores: { updateMany: jest.fn(async () => ({})), upsert: jest.fn(async () => ({})) },
+      payroll_runs: orgPrisma.payroll_runs,
+      $executeRaw: jest.fn(async () => 1),
     };
     const globalPrisma = {
       tx,
       $transaction: jest.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+      payroll_settlements: {
+        findFirst: jest.fn(async ({ where }: { where: { id: number; organization_id: number } }) =>
+          opts.settlement && where.organization_id === ORG && where.id === opts.settlement.id
+            ? opts.settlement
+            : null,
+        ),
+      },
       employees: {
         findFirst: jest.fn(async ({ where }: { where: { id: number; organization_id: number } }) =>
           where.organization_id === ORG && where.id === 3 ? { id: 3 } : null,
@@ -141,6 +177,19 @@ describe('OrgPayrollService (F7b)', () => {
         missing: [{ code: 'x', message: 'Falta un empleado activo.' }],
       })),
     };
+    const novelties = {
+      create: jest.fn(async () => ({ id: 70 })),
+      update: jest.fn(async () => ({ id: 70 })),
+      remove: jest.fn(async () => undefined),
+      findOne: jest.fn(async () => ({ id: 70 })),
+    };
+    const settlementFlow = {
+      createAndCalculate: jest.fn(async () => ({ id: 80 })),
+      recalculate: jest.fn(async () => ({ id: 80 })),
+      approve: jest.fn(async () => ({ id: 80 })),
+      pay: jest.fn(async () => ({ id: 80 })),
+      cancel: jest.fn(async () => ({ id: 80 })),
+    };
     const service = new OrgPayrollService(
       orgPrisma as never,
       globalPrisma as never,
@@ -148,14 +197,27 @@ describe('OrgPayrollService (F7b)', () => {
       employees as never,
       runs as never,
       flow as never,
-      { create: jest.fn(), update: jest.fn(), remove: jest.fn(), findOne: jest.fn() } as never,
-      { locateInOrganization: jest.fn(), findAllOfOrganization: jest.fn() } as never,
-      {} as never,
+      novelties as never,
+      { locateInOrganization: jest.fn(), findAllOfOrganization: jest.fn(), findOne: jest.fn() } as never,
+      settlementFlow as never,
       planGate as never,
       readiness as never,
       storeGate as never,
     );
-    return { service, orgPrisma, globalPrisma, employees, runs, flow, planGate, readiness, storeGate, seen };
+    return {
+      service,
+      orgPrisma,
+      globalPrisma,
+      employees,
+      runs,
+      flow,
+      novelties,
+      settlementFlow,
+      planGate,
+      readiness,
+      storeGate,
+      seen,
+    };
   };
 
   const expectHttp = async (promise: Promise<unknown>, status: number, code?: string, message?: string) => {
@@ -331,7 +393,7 @@ describe('OrgPayrollService (F7b)', () => {
     });
   });
 
-  describe('DIAN transmission per employee (P-F7.1 = A, F7-R15)', () => {
+  describe('DIAN transmission per employee (F7-R15, conservative while P-F7.1 is open)', () => {
     const item = (id: number, name: string, store: { id: number; name: string } | null, dian = 'not_applicable') => ({
       id,
       employee_id: id,
@@ -393,6 +455,216 @@ describe('OrgPayrollService (F7b)', () => {
       const { service, flow } = build({ run: { id: 50, organization_id: ORG, store_id: 2, status: 'approved' } });
       await inOrg(() => service.sendToDian(50));
       expect(flow.sendToDian).toHaveBeenCalledWith(50);
+    });
+  });
+
+  describe('B2 · subscription gate on every store write from the organization (P1-1)', () => {
+    const SUR = stores[1];
+    const blocked = { suspendedStores: [SUR.id] };
+    const storeRun = { id: 50, organization_id: ORG, store_id: SUR.id, status: 'calculated', send_status: 'not_applicable' };
+    const deny = (p: Promise<unknown>) => expectHttp(p, 403, 'SUBSCRIPTION_004');
+
+    it('employees: create in a blocked store, update or terminate an employee of a blocked store, or move one into it', async () => {
+      const { service, employees, globalPrisma } = build({ ...blocked, employeePrimaryStore: SUR });
+      await inOrg(async () => {
+        await deny(service.createEmployee({ primary_store_id: SUR.id, first_name: 'Ana' } as never));
+        await deny(service.updateEmployee(3, { base_salary: 1 } as never));
+        await deny(service.terminateEmployee(3));
+      });
+      expect(employees.create).not.toHaveBeenCalled();
+      expect(employees.update).not.toHaveBeenCalled();
+      expect(employees.terminate).not.toHaveBeenCalled();
+
+      const moving = build({ ...blocked, employeePrimaryStore: stores[0] });
+      await inOrg(() => deny(moving.service.updateEmployee(3, { primary_store_id: SUR.id } as never)));
+      expect(moving.globalPrisma.$transaction).not.toHaveBeenCalled();
+      expect(globalPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('runs of a store: create, delete, calculate, approve, revert, mark paid and cancel answer the store 403', async () => {
+      const { service, runs, flow } = build({ ...blocked, scope: 'STORE', run: storeRun });
+      await inOrg(async () => {
+        await deny(
+          service.createRun({ store_id: SUR.id, frequency: 'monthly', period_start: '2026-12-01', period_end: '2026-12-31' } as never),
+        );
+        await deny(service.deleteRun(50));
+        await deny(service.calculate(50));
+        await deny(service.approve(50));
+        await deny(service.revertApproval(50, 'error'));
+        await deny(service.markPaid(50));
+        await deny(service.cancel(50));
+      });
+      expect(runs.create).not.toHaveBeenCalled();
+      expect(runs.remove).not.toHaveBeenCalled();
+      for (const fn of [flow.calculate, flow.approve, flow.revertApproval, flow.pay, flow.cancel]) {
+        expect(fn).not.toHaveBeenCalled();
+      }
+    });
+
+    it('reads of a blocked store stay open (detail and DIAN status)', async () => {
+      const { service, runs, storeGate } = build({ ...blocked, run: storeRun });
+      await inOrg(async () => {
+        await service.getRun(50);
+        await service.getDianStatus(50);
+      });
+      expect(runs.findOne).toHaveBeenCalledWith(50);
+      expect(storeGate.assertStoreOperable).not.toHaveBeenCalled();
+    });
+
+    it('novelties: create for an employee of a blocked store, update and delete a novelty of that store', async () => {
+      const { service, novelties } = build({ ...blocked, employeePrimaryStore: SUR, novelty: { id: 70, store_id: SUR.id } });
+      await inOrg(async () => {
+        await deny(service.createNovelty({ employee_id: 3, novelty_type: 'bonus' } as never));
+        await deny(service.updateNovelty(70, { notes: 'x' } as never));
+        await deny(service.removeNovelty(70));
+      });
+      expect(novelties.create).not.toHaveBeenCalled();
+      expect(novelties.update).not.toHaveBeenCalled();
+      expect(novelties.remove).not.toHaveBeenCalled();
+    });
+
+    it('settlements: create, recalculate, approve, pay and cancel of a blocked store answer the store 403', async () => {
+      const { service, settlementFlow } = build({
+        ...blocked,
+        employeePrimaryStore: SUR,
+        settlement: { id: 80, store_id: SUR.id },
+      });
+      await inOrg(async () => {
+        await deny(service.createSettlement({ employee_id: 3 } as never));
+        await deny(service.recalculateSettlement(80));
+        await deny(service.approveSettlement(80, {} as never));
+        await deny(service.paySettlement(80));
+        await deny(service.cancelSettlement(80));
+      });
+      for (const fn of Object.values(settlementFlow)) expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('an operable store writes normally, and the gate is asked for that store before entering its context', async () => {
+      const { service, flow, storeGate } = build({ run: { ...storeRun, store_id: 1 } });
+      await inOrg(() => service.calculate(50));
+      expect(storeGate.assertStoreOperable).toHaveBeenCalledWith(1);
+      expect(flow.calculate).toHaveBeenCalledWith(50);
+    });
+
+    it('a run of the organization (no store) is not judged by any store subscription', async () => {
+      const { service, flow, storeGate } = build({ ...blocked });
+      await inOrg(() => service.calculate(50));
+      expect(flow.calculate).toHaveBeenCalledWith(50);
+      expect(storeGate.assertStoreOperable).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('one organization run per period is atomic (P2-1)', () => {
+    it('two simultaneous clicks create ONE run; the second gets the 409 with the period', async () => {
+      const { service, globalPrisma, orgPrisma, runs } = build();
+      // Simulates Postgres: the advisory lock serializes the transactions and
+      // the run inserted by the first is visible to the second after commit.
+      const created: Array<Record<string, unknown>> = [];
+      let queue = Promise.resolve();
+      globalPrisma.$transaction.mockImplementation(async (cb: (t: unknown) => Promise<unknown>) => {
+        let release!: () => void;
+        const previous = queue;
+        queue = new Promise<void>((r) => (release = r));
+        const tx = {
+          $executeRaw: jest.fn(async () => {
+            await previous;
+            return 1;
+          }),
+          payroll_runs: orgPrisma.payroll_runs,
+        };
+        try {
+          return await cb(tx);
+        } finally {
+          release();
+        }
+      });
+      orgPrisma.payroll_runs.findFirst.mockImplementation(async () => (created.length ? { id: 51 } : null));
+      runs.create.mockImplementation(async (dto: Record<string, unknown>) => {
+        await new Promise((r) => setTimeout(r, 5));
+        created.push(dto);
+        return { id: 51 };
+      });
+      const dto = { frequency: 'monthly', period_start: '2026-12-01', period_end: '2026-12-31' } as never;
+
+      const results = await inOrg(() =>
+        Promise.allSettled([service.createRun(dto), service.createRun(dto)]),
+      );
+
+      expect(created).toHaveLength(1);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(rejected.reason).toBeInstanceOf(VendixHttpException);
+      expect(rejected.reason.getStatus()).toBe(409);
+      expect(rejected.reason.errorCode).toBe('PAYROLL_ORG_PERIOD_DUP_001');
+      expect(JSON.stringify(rejected.reason.getResponse())).toContain(
+        'Ya existe la nómina de diciembre de 2026 de la organización.',
+      );
+    });
+
+    it('locks per organization before checking the period', async () => {
+      const { service, globalPrisma } = build();
+      await inOrg(() =>
+        service.createRun({ frequency: 'monthly', period_start: '2026-12-01', period_end: '2026-12-31' } as never),
+      );
+      const sql = (globalPrisma.tx.$executeRaw.mock.calls[0] as unknown[])[0] as TemplateStringsArray;
+      expect(sql.join('?')).toContain('pg_advisory_xact_lock');
+      expect((globalPrisma.tx.$executeRaw.mock.calls[0] as unknown[]).slice(1)).toEqual([471208, ORG]);
+    });
+  });
+
+  describe('cost by store of a booked run uses the F9 line dimension (P2-2)', () => {
+    // Luis was in Sur when the run was booked and now has Norte as primary.
+    const items = [
+      {
+        id: 2,
+        employee_id: 4,
+        total_earnings: 200,
+        total_deductions: 20,
+        total_employer_costs: 40,
+        net_pay: 180,
+        employee: {
+          id: 4,
+          first_name: 'Luis',
+          last_name: 'Gómez',
+          employee_stores: [{ store_id: 1, is_primary: true, status: 'active', store: stores[0] }],
+        },
+      },
+    ];
+
+    it('a booked (paid) run keeps the store of its entry lines when the employee moves', async () => {
+      const { service, orgPrisma } = build({
+        items,
+        accrualEntry: { id: 900, store: null },
+        accrualLines: [{ third_party_id: 4, store: stores[1] }],
+      });
+      const breakdown = await inOrg(() => service.storeBreakdown(50));
+      expect(orgPrisma.accounting_entries.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { source_type: 'payroll.approved', source_id: 50, status: { not: 'voided' } },
+        }),
+      );
+      expect(breakdown.stores).toEqual([
+        expect.objectContaining({ store_id: 2, store_name: 'Sur', total_employer_costs: 40 }),
+      ]);
+      expect(breakdown.unassigned).toBeNull();
+    });
+
+    it('a booked line without store reads the entry header store, else «Sin establecimiento» without a task', async () => {
+      const header = build({ items, accrualEntry: { id: 900, store: stores[1] }, accrualLines: [{ third_party_id: 4, store: null }] });
+      const withHeader = await inOrg(() => header.service.storeBreakdown(50));
+      expect(withHeader.stores).toEqual([expect.objectContaining({ store_name: 'Sur' })]);
+
+      const none = build({ items, accrualEntry: { id: 900, store: null }, accrualLines: [{ third_party_id: 4, store: null }] });
+      const withoutStore = await inOrg(() => none.service.storeBreakdown(50));
+      expect(withoutStore.stores).toEqual([]);
+      expect(withoutStore.unassigned).toMatchObject({ label: 'Sin establecimiento', employee_count: 1 });
+      expect(withoutStore.pending).toEqual([]);
+    });
+
+    it('a run not booked yet goes by the current primary store', async () => {
+      const { service } = build({ items });
+      const breakdown = await inOrg(() => service.storeBreakdown(50));
+      expect(breakdown.stores).toEqual([expect.objectContaining({ store_name: 'Norte' })]);
     });
   });
 

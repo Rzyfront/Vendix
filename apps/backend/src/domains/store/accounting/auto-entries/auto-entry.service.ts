@@ -123,6 +123,12 @@ export interface PayrollAccrualItem {
   cost_center: string;
   employee_name?: string;
   employee_document?: string;
+  /**
+   * F7-R13 · F9 M5a: active primary store of the employee when the accrual is
+   * booked. Stamped on the lines of a run WITHOUT a store (organization run),
+   * so the cost keeps its establishment even if the employee moves later.
+   */
+  primary_store_id?: number | null;
   total_earnings: number;
   total_deductions: number;
   net_pay: number;
@@ -4201,6 +4207,11 @@ export class AutoEntryService {
             first_name: true,
             last_name: true,
             document_number: true,
+            employee_stores: {
+              where: { is_primary: true, status: 'active' },
+              select: { store_id: true },
+              take: 1,
+            },
           },
         },
       },
@@ -4208,6 +4219,7 @@ export class AutoEntryService {
     return (rows as any[]).map((r) => ({
       payroll_item_id: r.id,
       employee_id: r.employee_id,
+      primary_store_id: r.employee?.employee_stores?.[0]?.store_id ?? null,
       cost_center: r.employee?.cost_center || 'administrative',
       employee_name: r.employee
         ? `${r.employee.first_name} ${r.employee.last_name}`.trim()
@@ -4612,12 +4624,21 @@ export class AutoEntryService {
 
           const lines: (AutoEntryLine | null)[] = [];
           for (const item of items) {
+            const item_lines = await this.buildPayrollAccrualLinesForItem(
+              data.organization_id,
+              data.store_id,
+              item,
+            );
+            // F7-R13 · F9 M5a: a run of the organization (header without a
+            // store) books each employee's lines in their primary store, so
+            // the cost by establishment is frozen with the entry. Accounts are
+            // still resolved with the header store (unchanged mapping).
+            const line_store_id =
+              data.store_id == null ? (item.primary_store_id ?? null) : null;
             lines.push(
-              ...(await this.buildPayrollAccrualLinesForItem(
-                data.organization_id,
-                data.store_id,
-                item,
-              )),
+              ...(line_store_id != null
+                ? item_lines.map((l) => (l ? { ...l, store_id: line_store_id } : l))
+                : item_lines),
             );
           }
 
