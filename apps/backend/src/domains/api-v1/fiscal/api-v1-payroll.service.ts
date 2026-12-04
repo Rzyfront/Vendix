@@ -385,8 +385,8 @@ export class ApiV1PayrollService {
       ...(q.employee_document && { employee_document_number: q.employee_document }),
       ...((q.period_from || q.period_to) && {
         period_end: {
-          ...(q.period_from && { gte: civil(q.period_from) }),
-          ...(q.period_to && { lte: civil(q.period_to) }),
+          ...(q.period_from && { gte: new Date(`${q.period_from}T00:00:00.000Z`) }),
+          ...(q.period_to && { lte: new Date(`${q.period_to}T00:00:00.000Z`) }),
         },
       }),
     };

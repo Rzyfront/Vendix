@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
@@ -9,6 +9,7 @@ import {
   IsISO8601,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -45,7 +46,8 @@ export const PAYROLL_FREQUENCY_CODES = {
 } as const;
 export type V1PayrollFrequency = keyof typeof PAYROLL_FREQUENCY_CODES;
 
-const MAX_AMOUNT = 1_000_000_000_000;
+/** Largest value of the DECIMAL(14,2) columns: anything above is a 422, never a 500. */
+const MAX_AMOUNT = 999_999_999_999.99;
 const MAX_LINES = 50;
 const DATE = { strict: true, strictSeparator: true } as const;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -157,10 +159,12 @@ export class V1PayrollEmployeeDto {
   worker_subtype?: string;
 
   @IsOptional()
+  @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
   high_risk_pension?: boolean;
 
   @IsOptional()
+  @Transform(({ obj, key }) => obj[key])
   @IsBoolean()
   integral_salary?: boolean;
 
@@ -179,6 +183,7 @@ export class V1PayrollEmployeeDto {
   termination_date?: string;
 
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollWorkLocationDto)
   work_location!: V1PayrollWorkLocationDto;
@@ -302,6 +307,7 @@ export class V1PayrollEarningsDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(MAX_LINES)
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => V1PayrollOvertimeDto)
   overtime?: V1PayrollOvertimeDto[];
@@ -309,16 +315,19 @@ export class V1PayrollEarningsDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(MAX_LINES)
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => V1PayrollBonusDto)
   bonuses?: V1PayrollBonusDto[];
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollPrimasDto)
   primas?: V1PayrollPrimasDto;
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollCesantiasDto)
   cesantias?: V1PayrollCesantiasDto;
@@ -326,6 +335,7 @@ export class V1PayrollEarningsDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(MAX_LINES)
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => V1PayrollVacationDto)
   vacations?: V1PayrollVacationDto[];
@@ -333,6 +343,7 @@ export class V1PayrollEarningsDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(MAX_LINES)
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => V1PayrollDisabilityDto)
   disabilities?: V1PayrollDisabilityDto[];
@@ -340,6 +351,7 @@ export class V1PayrollEarningsDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(MAX_LINES)
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => V1PayrollLicenseDto)
   licenses?: V1PayrollLicenseDto[];
@@ -393,6 +405,7 @@ export class V1PayrollDeductionsDto {
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(MAX_LINES)
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => V1PayrollOtherDeductionDto)
   other_deductions?: V1PayrollOtherDeductionDto[];
@@ -416,31 +429,37 @@ export class V1PayrollTotalsDto {
 
 export class V1CreatePayrollDocumentDto {
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollPeriodDto)
   period!: V1PayrollPeriodDto;
 
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollEmployeeDto)
   employee!: V1PayrollEmployeeDto;
 
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollPaymentDto)
   payment!: V1PayrollPaymentDto;
 
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollEarningsDto)
   earnings!: V1PayrollEarningsDto;
 
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollDeductionsDto)
   deductions!: V1PayrollDeductionsDto;
 
   @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => V1PayrollTotalsDto)
   totals!: V1PayrollTotalsDto;

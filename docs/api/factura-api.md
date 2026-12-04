@@ -206,7 +206,7 @@ Respuesta (201):
 }
 ```
 
-`status` es `accepted` (la DIAN lo aceptó), `rejected` (la DIAN lo rechazó: el motivo va en `emission.message`) o `error` (no se pudo enviar, por ejemplo sin certificado). En los dos últimos casos el documento queda numerado; la misma `Idempotency-Key` devuelve ese mismo documento. Para corregirlo, envía uno nuevo con otra llave.
+`status` es `accepted` (la DIAN lo aceptó), `rejected` (la DIAN lo rechazó: el motivo va en `emission.message`) o `error` (no se pudo enviar, por ejemplo sin certificado). En los dos últimos casos el documento queda numerado; la misma `Idempotency-Key` devuelve ese mismo documento. Para corregirlo, envía uno nuevo con otra llave. Si una caída del servidor deja el documento en `pending` (creado pero sin enviar), la misma llave lo devuelve así: emite uno nuevo con otra llave.
 
 ## 5. Llave de prueba (simulación)
 

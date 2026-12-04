@@ -271,6 +271,33 @@ describe('/api/v1/payroll-documents (nómina electrónica ya liquidada)', () => 
       expect(kit.touchedCore()).toEqual([]);
     });
 
+    it.each([
+      ['employee', (b: any) => (b.employee = [])],
+      ['employee.work_location', (b: any) => (b.employee.work_location = [])],
+      ['period', (b: any) => (b.period = [])],
+      ['payment', (b: any) => (b.payment = [])],
+      ['totals', (b: any) => (b.totals = [])],
+      ['earnings.primas', (b: any) => (b.earnings.primas = [])],
+      ['earnings.bonuses', (b: any) => (b.earnings.bonuses = [[]])],
+    ])('un array donde va un objeto (%s): 422, nunca 500 ni un documento a medias', async (field, patch) => {
+      const e = await failure(create(body(patch)));
+      expect(errorCode(e)).toBe('API_V1_VALIDATION');
+      expect(Object.keys((e.getResponse() as any).details.fields)).toContain(field);
+      expect(kit.touchedCore()).toEqual([]);
+    });
+
+    it('booleanos como texto ("false") no se convierten en true: 422', async () => {
+      const e = await failure(create(body((b) => (b.employee.integral_salary = 'false'))));
+      expect(errorCode(e)).toBe('API_V1_VALIDATION');
+      expect(Object.keys((e.getResponse() as any).details.fields)).toEqual(['employee.integral_salary']);
+    });
+
+    it('un monto por encima de lo que guarda la columna DECIMAL(14,2): 422', async () => {
+      const e = await failure(create(body((b) => (b.employee.salary = 1_000_000_000_000))));
+      expect(errorCode(e)).toBe('API_V1_VALIDATION');
+      expect(Object.keys((e.getResponse() as any).details.fields)).toEqual(['employee.salary']);
+    });
+
     it('store_id en el cuerpo: 422 como en factura (el comercio sale de la llave)', async () => {
       const e = await failure(create(body((b) => (b.store_id = 2))));
       expect(errorCode(e)).toBe('API_V1_VALIDATION');
