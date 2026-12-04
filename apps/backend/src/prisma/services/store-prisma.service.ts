@@ -1,4 +1,8 @@
 import {
+  storeVisibilityWhere,
+  type StoreVisibilityModel,
+} from '../../common/helpers/store-visibility.helper';
+import {
   Injectable,
   UnauthorizedException,
   ForbiddenException,
@@ -403,6 +407,11 @@ export class StorePrismaService extends BasePrismaService {
     accounts_payable: [],
     ap_payments: ['accounts_payable'],
     ap_payment_schedules: ['accounts_payable'],
+    // F1 · T1.4 (R10 · DT-80): presupuestos, activos fijos y novedades de
+    // nómina — lo de la tienda y lo de la organización, nunca otra tienda.
+    payroll_novelties: [],
+    fixed_assets: [],
+    budgets: [],
   };
 
   private readonly fiscal_entity_models_with_store_id = [
@@ -964,7 +973,11 @@ export class StorePrismaService extends BasePrismaService {
       this.applyNestedFilter(
         security_filter,
         store_path,
-        this.buildOrgModelStoreScope(fiscal_scope, context.store_id),
+        this.buildOrgModelStoreScope(
+          fiscal_scope,
+          context.store_id,
+          (store_path[store_path.length - 1] ?? model) as StoreVisibilityModel,
+        ),
       );
     }
 
@@ -1089,17 +1102,18 @@ export class StorePrismaService extends BasePrismaService {
   }
 
   /**
-   * FQ1 · TQ1.4 — predicado por tienda de un modelo de alcance organización
-   * con `store_id` opcional. En STORE: lo de la tienda y lo de la
-   * organización (`store_id null`). En ORGANIZATION (o sin `fiscal_scope`)
-   * no agrega nada todavía: lo decide T1.4 (F1a).
+   * FQ1 · TQ1.4 + F1 · T1.4 — predicado por tienda de un modelo de alcance
+   * organización con `store_id` opcional: lo de la tienda y lo de la
+   * organización (`store_id null`), en STORE y en ORGANIZATION (R10). Delega
+   * en `storeVisibilityWhere`, fuente única de las tablas A y B.
    */
   buildOrgModelStoreScope(
     fiscal_scope: 'STORE' | 'ORGANIZATION' | null,
     store_id: number,
+    model: StoreVisibilityModel = 'accounts_payable',
   ): Record<string, unknown> | null {
-    if (fiscal_scope !== 'STORE') return null;
-    return { OR: [{ store_id }, { store_id: null }] };
+    const where = storeVisibilityWhere(model, { fiscal_scope, store_id });
+    return Object.keys(where).length > 0 ? where : null;
   }
 
   /** Mezcla `filter` dentro de `target` siguiendo la ruta de relaciones. */
@@ -1862,30 +1876,78 @@ export class StorePrismaService extends BasePrismaService {
 
   // Service stations & service-session models (CP A.2). Child records are
   // relationally scoped through their service session/proposal.
-  get service_stations() { return this.scoped_client.service_stations; }
-  get service_station_services() { return this.scoped_client.service_station_services; }
-  get service_station_providers() { return this.scoped_client.service_station_providers; }
-  get service_station_schedules() { return this.scoped_client.service_station_schedules; }
-  get service_station_exceptions() { return this.scoped_client.service_station_exceptions; }
-  get service_allocations() { return this.scoped_client.service_allocations; }
-  get service_sessions() { return this.scoped_client.service_sessions; }
-  get service_subjects() { return this.scoped_client.service_subjects; }
-  get service_session_tokens() { return this.scoped_client.service_session_tokens; }
-  get service_progress_events() { return this.scoped_client.service_progress_events; }
-  get service_budgets() { return this.scoped_client.service_budgets; }
-  get service_deposits() { return this.scoped_client.service_deposits; }
-  get payment_requests() { return this.scoped_client.payment_requests; }
-  get service_station_rate_windows() { return this.scoped_client.service_station_rate_windows; }
-  get booking_series() { return this.scoped_client.booking_series; }
-  get service_plan_departures() { return this.scoped_client.service_plan_departures; }
-  get service_plan_pax_prices() { return this.scoped_client.service_plan_pax_prices; }
-  get service_plan_activities() { return this.scoped_client.service_plan_activities; }
-  get service_plan_booking_tasks() { return this.scoped_client.service_plan_booking_tasks; }
-  get service_change_proposals() { return this.scoped_client.service_change_proposals; }
-  get service_proposal_decisions() { return this.scoped_client.service_proposal_decisions; }
-  get service_contact_attempts() { return this.scoped_client.service_contact_attempts; }
-  get service_session_email_deliveries() { return this.scoped_client.service_session_email_deliveries; }
-  get service_reminder_logs() { return this.scoped_client.service_reminder_logs; }
+  get service_stations() {
+    return this.scoped_client.service_stations;
+  }
+  get service_station_services() {
+    return this.scoped_client.service_station_services;
+  }
+  get service_station_providers() {
+    return this.scoped_client.service_station_providers;
+  }
+  get service_station_schedules() {
+    return this.scoped_client.service_station_schedules;
+  }
+  get service_station_exceptions() {
+    return this.scoped_client.service_station_exceptions;
+  }
+  get service_allocations() {
+    return this.scoped_client.service_allocations;
+  }
+  get service_sessions() {
+    return this.scoped_client.service_sessions;
+  }
+  get service_subjects() {
+    return this.scoped_client.service_subjects;
+  }
+  get service_session_tokens() {
+    return this.scoped_client.service_session_tokens;
+  }
+  get service_progress_events() {
+    return this.scoped_client.service_progress_events;
+  }
+  get service_budgets() {
+    return this.scoped_client.service_budgets;
+  }
+  get service_deposits() {
+    return this.scoped_client.service_deposits;
+  }
+  get payment_requests() {
+    return this.scoped_client.payment_requests;
+  }
+  get service_station_rate_windows() {
+    return this.scoped_client.service_station_rate_windows;
+  }
+  get booking_series() {
+    return this.scoped_client.booking_series;
+  }
+  get service_plan_departures() {
+    return this.scoped_client.service_plan_departures;
+  }
+  get service_plan_pax_prices() {
+    return this.scoped_client.service_plan_pax_prices;
+  }
+  get service_plan_activities() {
+    return this.scoped_client.service_plan_activities;
+  }
+  get service_plan_booking_tasks() {
+    return this.scoped_client.service_plan_booking_tasks;
+  }
+  get service_change_proposals() {
+    return this.scoped_client.service_change_proposals;
+  }
+  get service_proposal_decisions() {
+    return this.scoped_client.service_proposal_decisions;
+  }
+  get service_contact_attempts() {
+    return this.scoped_client.service_contact_attempts;
+  }
+  get service_session_email_deliveries() {
+    return this.scoped_client.service_session_email_deliveries;
+  }
+  get service_reminder_logs() {
+    return this.scoped_client.service_reminder_logs;
+  }
 
   // Reviews models
   get reviews() {

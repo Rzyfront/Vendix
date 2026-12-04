@@ -9,15 +9,19 @@ describe('NoveltiesService', () => {
         findFirst: jest.fn().mockResolvedValue({ id: 700, status: 'active' }),
       },
       payroll_novelties: {
-        create: jest.fn().mockImplementation(({ data }: any) =>
-          Promise.resolve({ id: 1, status: 'pending', ...data }),
-        ),
+        create: jest
+          .fn()
+          .mockImplementation(({ data }: any) =>
+            Promise.resolve({ id: 1, status: 'pending', ...data }),
+          ),
         findFirst: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
-        update: jest.fn().mockImplementation(({ where, data }: any) =>
-          Promise.resolve({ id: where.id, ...data }),
-        ),
+        update: jest
+          .fn()
+          .mockImplementation(({ where, data }: any) =>
+            Promise.resolve({ id: where.id, ...data }),
+          ),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         delete: jest.fn().mockResolvedValue({ id: 1 }),
       },
@@ -257,5 +261,69 @@ describe('NoveltiesService', () => {
     // With an explicit tx it must use the tx client, not the scoped prisma
     await service.releaseFromRun(55, tx);
     expect(tx.payroll_novelties.updateMany).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ─── F1 · T1.4 (F1-R6, F1-R9): novedades de la organización ───
+describe('NoveltiesService — novedades de la organización vistas desde la tienda', () => {
+  const org = { id: 5, store_id: null, status: 'pending', employee_id: 700 };
+  const own = { id: 6, store_id: 2, status: 'pending', employee_id: 700 };
+
+  const build = () => {
+    const prisma: any = {
+      payroll_novelties: {
+        findMany: jest.fn().mockResolvedValue([own, org]),
+        count: jest.fn().mockResolvedValue(2),
+        findFirst: jest.fn(({ where }: any) =>
+          Promise.resolve([own, org].find((r) => r.id === where.id) ?? null),
+        ),
+        update: jest.fn(),
+        delete: jest.fn(),
+      },
+      employees: { findFirst: jest.fn() },
+    };
+    return { prisma, service: new NoveltiesService(prisma) };
+  };
+  const asStore = <T>(fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.run(
+      {
+        organization_id: 1,
+        store_id: 2,
+        user_id: 9,
+        app_type: 'STORE_ADMIN',
+      } as any,
+      fn,
+    );
+
+  it('la lista rotula solo la novedad de la organización', async () => {
+    const { service } = build();
+    const { data } = await asStore(() => service.findAll({} as any));
+    expect(data[0]).toEqual(own);
+    expect(data[1]).toMatchObject({
+      owner_scope: 'organization',
+      owner_label: 'De la organización',
+    });
+  });
+
+  it.each([
+    ['update', (s: NoveltiesService) => s.update(5, { notes: 'x' } as any)],
+    ['remove', (s: NoveltiesService) => s.remove(5)],
+  ])(
+    '%s sobre una novedad de la organización → 403 sin escribir',
+    async (_n, run) => {
+      const { service, prisma } = build();
+      const err: any = await asStore(() => run(service)).catch((e) => e);
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect(err.getStatus()).toBe(403);
+      expect(prisma.payroll_novelties.update).not.toHaveBeenCalled();
+      expect(prisma.payroll_novelties.delete).not.toHaveBeenCalled();
+    },
+  );
+
+  it('editar la novedad propia sigue funcionando', async () => {
+    const { service, prisma } = build();
+    prisma.payroll_novelties.update.mockResolvedValue({ id: 6 });
+    await asStore(() => service.update(6, { notes: 'x' } as any));
+    expect(prisma.payroll_novelties.update).toHaveBeenCalled();
   });
 });

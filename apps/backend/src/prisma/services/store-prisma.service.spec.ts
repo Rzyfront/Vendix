@@ -52,9 +52,9 @@ describe('StorePrismaService', () => {
     const extensions = (service as any).createStoreQueryExtensions();
 
     expect(extensions.booking_reschedule_requests).toBeDefined();
-    expect(
-      typeof extensions.booking_reschedule_requests.findUnique,
-    ).toBe('function');
+    expect(typeof extensions.booking_reschedule_requests.findUnique).toBe(
+      'function',
+    );
     expect(typeof extensions.booking_reschedule_requests.update).toBe(
       'function',
     );
@@ -105,7 +105,7 @@ describe('StorePrismaService', () => {
   /**
    * FQ1 · TQ1.4 (K-07): bajo fiscal_scope STORE, la tienda solo ve sus
    * cuentas por pagar y las de la organización (store_id null), nunca las de
-   * otra tienda. Bajo ORGANIZATION no cambia todavía (T1.4).
+   * otra tienda. F1 · T1.4 extiende la regla a ORGANIZATION.
    */
   describe('accounts_payable por tienda (FQ1 TQ1.4)', () => {
     const STORE_FILTER = { OR: [{ store_id: 70 }, { store_id: null }] };
@@ -135,21 +135,44 @@ describe('StorePrismaService', () => {
 
     it('STORE: la lista filtra por la tienda o la organización', async () => {
       await expect(
-        scopedWhere('accounts_payable', 'findMany', { where: { status: 'open' } }, 'STORE'),
-      ).resolves.toEqual({ status: 'open', organization_id: 1, ...STORE_FILTER });
+        scopedWhere(
+          'accounts_payable',
+          'findMany',
+          { where: { status: 'open' } },
+          'STORE',
+        ),
+      ).resolves.toEqual({
+        status: 'open',
+        organization_id: 1,
+        ...STORE_FILTER,
+      });
     });
 
     it('STORE: buscar una cuenta para pagarla también filtra por tienda', async () => {
       await expect(
-        scopedWhere('accounts_payable', 'findFirst', { where: { id: 9 } }, 'STORE'),
+        scopedWhere(
+          'accounts_payable',
+          'findFirst',
+          { where: { id: 9 } },
+          'STORE',
+        ),
       ).resolves.toEqual({ id: 9, organization_id: 1, ...STORE_FILTER });
     });
 
     it('STORE: una búsqueda con su propio OR conserva ambos filtros', async () => {
       const search = { OR: [{ document_number: 'X' }, { notes: 'X' }] };
       await expect(
-        scopedWhere('accounts_payable', 'findMany', { where: { ...search } }, 'STORE'),
-      ).resolves.toEqual({ ...search, organization_id: 1, AND: [STORE_FILTER] });
+        scopedWhere(
+          'accounts_payable',
+          'findMany',
+          { where: { ...search } },
+          'STORE',
+        ),
+      ).resolves.toEqual({
+        ...search,
+        organization_id: 1,
+        AND: [STORE_FILTER],
+      });
     });
 
     it.each(['ap_payments', 'ap_payment_schedules'])(
@@ -163,25 +186,73 @@ describe('StorePrismaService', () => {
       },
     );
 
-    it('ORGANIZATION: sin cambios, solo organización', async () => {
+    // F1 · T1.4 (R10 · DT-80): bajo ORGANIZATION también se quita lo de otra
+    // tienda; lo de la organización (store_id null) sigue visible y pagable.
+    it('ORGANIZATION: filtra por la tienda o la organización (F1 T1.4)', async () => {
       await expect(
-        scopedWhere('accounts_payable', 'findMany', { where: {} }, 'ORGANIZATION'),
-      ).resolves.toEqual({ organization_id: 1 });
+        scopedWhere(
+          'accounts_payable',
+          'findMany',
+          { where: {} },
+          'ORGANIZATION',
+        ),
+      ).resolves.toEqual({ organization_id: 1, ...STORE_FILTER });
+    });
+
+    it.each([
+      ['budgets', 'STORE'],
+      ['budgets', 'ORGANIZATION'],
+      ['fixed_assets', 'STORE'],
+      ['fixed_assets', 'ORGANIZATION'],
+      ['payroll_novelties', 'STORE'],
+      ['payroll_novelties', 'ORGANIZATION'],
+    ] as const)(
+      '%s bajo %s: lo de la tienda y lo de la organización (F1 T1.4)',
+      async (model, scope) => {
+        await expect(
+          scopedWhere(model, 'findMany', { where: {} }, scope),
+        ).resolves.toEqual({ organization_id: 1, ...STORE_FILTER });
+      },
+    );
+
+    it('un presupuesto de otra tienda pedido por id queda fuera (F1 T1.4)', async () => {
+      await expect(
+        scopedWhere(
+          'budgets',
+          'findFirst',
+          { where: { id: 5 } },
+          'ORGANIZATION',
+        ),
+      ).resolves.toEqual({ id: 5, organization_id: 1, ...STORE_FILTER });
     });
 
     it('otros modelos de organización no consultan el fiscal_scope', async () => {
-      const where = await scopedWhere('suppliers', 'findMany', { where: {} }, 'STORE');
+      const where = await scopedWhere(
+        'suppliers',
+        'findMany',
+        { where: {} },
+        'STORE',
+      );
       expect(where).toEqual({ organization_id: 1 });
-      expect((service as any).baseClient.organizations.findUnique).not.toHaveBeenCalled();
+      expect(
+        (service as any).baseClient.organizations.findUnique,
+      ).not.toHaveBeenCalled();
     });
 
     describe('fiscal_scope memorizado por petición (P2-2)', () => {
       function setup() {
-        const findUnique = jest.fn().mockResolvedValue({ fiscal_scope: 'STORE' });
+        const findUnique = jest
+          .fn()
+          .mockResolvedValue({ fiscal_scope: 'STORE' });
         (service as any).baseClient = { organizations: { findUnique } };
         const query = jest.fn().mockResolvedValue(null);
         const scope = (model: string) =>
-          (service as any).applyStoreScoping(model, 'findMany', { where: {} }, query);
+          (service as any).applyStoreScoping(
+            model,
+            'findMany',
+            { where: {} },
+            query,
+          );
         return { findUnique, query, scope };
       }
       const ctx = () => ({ organization_id: 1, store_id: 70 }) as any;
@@ -197,7 +268,10 @@ describe('StorePrismaService', () => {
           ]),
         );
         expect(findUnique).toHaveBeenCalledTimes(1);
-        expect(query.mock.calls[0][0].where).toEqual({ organization_id: 1, ...STORE_FILTER });
+        expect(query.mock.calls[0][0].where).toEqual({
+          organization_id: 1,
+          ...STORE_FILTER,
+        });
       });
 
       it('cada petición consulta de nuevo (no se comparte entre peticiones)', async () => {
@@ -206,7 +280,10 @@ describe('StorePrismaService', () => {
         findUnique.mockResolvedValue({ fiscal_scope: 'ORGANIZATION' });
         await RequestContextService.run(ctx(), () => scope('accounts_payable'));
         expect(findUnique).toHaveBeenCalledTimes(2);
-        expect(query.mock.calls[1][0].where).toEqual({ organization_id: 1 });
+        expect(query.mock.calls[1][0].where).toEqual({
+          organization_id: 1,
+          ...STORE_FILTER,
+        });
       });
 
       it('sin AsyncLocalStorage no memoriza', async () => {
@@ -229,10 +306,23 @@ describe('StorePrismaService', () => {
     });
 
     it('la relación compartida del scope no se muta entre llamadas', async () => {
-      await scopedWhere('ap_payments', 'findMany', { where: {} }, 'STORE');
-      await expect(
-        scopedWhere('ap_payments', 'findMany', { where: {} }, 'ORGANIZATION'),
-      ).resolves.toEqual({ accounts_payable: { organization_id: 1 } });
+      const first = await scopedWhere(
+        'ap_payments',
+        'findMany',
+        { where: {} },
+        'STORE',
+      );
+      const snapshot = JSON.parse(JSON.stringify(first));
+      await scopedWhere(
+        'ap_payments',
+        'findMany',
+        { where: {} },
+        'ORGANIZATION',
+      );
+      expect(first).toEqual(snapshot);
+      expect(first).toEqual({
+        accounts_payable: { organization_id: 1, ...STORE_FILTER },
+      });
     });
   });
 });
