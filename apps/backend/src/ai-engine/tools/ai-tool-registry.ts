@@ -108,6 +108,10 @@ export interface ToolExecutionOptions {
   agentKey?: string;
 }
 
+/** FV0 · TV0.9 (DT-58): fiscal tools of Vex run only inside a store. */
+export const FISCAL_TOOLS_STORE_ONLY_MESSAGE =
+  'Vex hace cambios fiscales y contables solo dentro de una tienda; en el panel de la organización se hacen a mano.';
+
 export const toolPreviewHash = (preview: unknown): string =>
   createHash('sha256').update(canonicalJson(preview)).digest('hex');
 
@@ -755,6 +759,19 @@ export class AIToolRegistry {
           `Insufficient permissions for tool "${name}"`,
         );
       }
+    }
+
+    // FV0 · TV0.9 (R7 · RV0.9, DT-58): fiscal and accounting changes through
+    // Vex happen only inside a store. From the organization panel (or without
+    // a store in context) they are not offered and nothing runs.
+    if (
+      tool.fiscalResponsibility &&
+      (!requestContext?.store_id || requestContext?.app_type === 'ORG_ADMIN')
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_AGENT_004,
+        FISCAL_TOOLS_STORE_ONLY_MESSAGE,
+      );
     }
 
     // Validación en el borde (T3): ningún `preview` ni `handler` ejecuta con

@@ -129,6 +129,10 @@ function previewError(
   return { status: 'error', target, changes: [], message, domain };
 }
 
+/** FV0 · TV0.9 (P2 = A): what the store sees when the organization owns its fiscal identity. */
+export const FISCAL_DATA_OWNED_BY_ORGANIZATION =
+  'La identidad fiscal de esta tienda la lleva la organización: desde aquí solo se puede consultar. Cámbiala en el panel de la organización.';
+
 /** Llaves escribibles de `fiscal_data` aceptadas por F-84. */
 const FISCAL_DATA_FIELDS = [
   'nit',
@@ -540,7 +544,7 @@ export function createSettingsAdminTools(
       requiresConfirmation: true,
       fiscalResponsibility: 'strict',
       irreversible: true,
-      preview: async (args) => {
+      preview: async (args, context) => {
         const patch = extractFiscalPatch(args ?? {});
         if (!patch) {
           return previewError(
@@ -548,6 +552,21 @@ export function createSettingsAdminTools(
             'Sin cambios: pasa al menos un campo fiscal (nit, legal_name, tax_responsibilities, fiscal_address, municipality_code, …).',
             'settings-admin',
           );
+        }
+        // FV0 · TV0.9 (R7 · RV0.9, P2 = A): under fiscal scope ORGANIZATION the
+        // fiscal identity belongs to the organization; the store screen only
+        // reads it, so Vex shows the same and never mints a token.
+        if (context?.organization_id) {
+          const scope = await deps.fiscalScopeService
+            .getFiscalScope(context.organization_id)
+            .catch(() => null);
+          if (scope === 'ORGANIZATION') {
+            return previewError(
+              'Identidad fiscal',
+              FISCAL_DATA_OWNED_BY_ORGANIZATION,
+              'settings-admin',
+            );
+          }
         }
         let current: Record<string, any> = {};
         try {
