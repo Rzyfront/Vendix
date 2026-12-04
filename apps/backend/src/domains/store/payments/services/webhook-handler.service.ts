@@ -1,4 +1,6 @@
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
+import { ErrorCodes } from '../../../../common/errors';
+import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
 import {
   Injectable,
@@ -1162,9 +1164,12 @@ export class WebhookHandlerService {
       const eligibility =
         await this.invoicing.getElectronicEmissionEligibility();
       if (!eligibility.eligible) {
-        this.logger.warn(
-          `Order ${orderId}: store not eligible to emit (${eligibility.reason}); draft kept for manual send`,
-        );
+        // F2 (DT-44): sin marca, igual que antes. El código del primer candado
+        // que falla (plan → área → habilitación) queda en el log; con el área
+        // activa es un pendiente real y se registra como error (DT-34).
+        const line = `Order ${orderId}: store not eligible to emit [${eligibility.code ?? 'n/a'}] (${eligibility.reason}); draft kept for manual send`;
+        if (eligibility.alert) this.logger.error(line);
+        else this.logger.log(line);
         return;
       }
       if (invoice.status === 'draft') {
@@ -1178,6 +1183,18 @@ export class WebhookHandlerService {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : String(error ?? 'unknown');
+      const code = fiscalErrorCodeOf(error);
+      // F2-R10 (DT-44): plan sin emisión o área sin activar no son fallos de
+      // la venta: sin marca «Factura sin emitir», pero con el código en el log.
+      if (
+        code === ErrorCodes.PLAN_MODULE_NOT_INCLUDED.code ||
+        code === ErrorCodes.INVOICING_AREA_001.code
+      ) {
+        this.logger.error(
+          `Order ${orderId}: invoice auto-send blocked [${code}] (${message}); draft kept, no fiscal alert`,
+        );
+        return;
+      }
       try {
         const current = await this.prisma.invoices.findFirst({
           where: { order_id: orderId, invoice_type: 'sales_invoice' },
@@ -1197,8 +1214,8 @@ export class WebhookHandlerService {
           `Order ${orderId}: could not persist fiscal alert: ${(flagErr as Error)?.message}`,
         );
       }
-      this.logger.warn(
-        `Order ${orderId}: invoice auto-send failed (${message}); flagged for manual send`,
+      this.logger.error(
+        `Order ${orderId}: invoice auto-send failed [${code ?? 'n/a'}] (${message}); flagged for manual send`,
       );
     }
   }

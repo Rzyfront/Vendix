@@ -963,6 +963,67 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(invoicingService.createFromOrder).not.toHaveBeenCalled();
       expect(result.invoice_id).toBe(777);
     });
+
+    // F2-R10 (DT-34, DT-44): la orden se crea siempre. Los candados fiscales
+    // van al log como error con su código; solo un fallo real con el área
+    // activa marca la orden «Factura sin emitir».
+    describe('F2 · candados fiscales en la emisión automática', () => {
+      const arrange = (error: unknown) => {
+        mockOrderCreate(10000);
+        fiscalStatusService.getStoreInvoicingState.mockResolvedValue('ACTIVE');
+        invoicingService.getEcommerceInvoicingSettings.mockResolvedValue({ auto_emit: true });
+        storePrisma.invoice_resolutions.findFirst.mockResolvedValue({ id: 1 });
+        storePrisma.dian_configurations.findFirst.mockResolvedValue({ id: 1 });
+        storePrisma.orders.update = jest.fn().mockResolvedValue({});
+        invoicingService.createFromOrder.mockRejectedValue(error);
+        return {
+          errorLog: jest.spyOn((service as any).logger, 'error'),
+          warnLog: jest.spyOn((service as any).logger, 'warn'),
+        };
+      };
+      const vendixError = (code: string) =>
+        new VendixHttpException({ code, httpStatus: 403, devMessage: code } as never, `bloqueado ${code}`);
+      const checkoutOnce = () =>
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        } as any) as Promise<any>;
+
+      it('plan sin emisión ⇒ orden creada, sin marca, logger.error con el código', async () => {
+        const { errorLog } = arrange(vendixError('PLAN_MODULE_NOT_INCLUDED'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(result.invoice_id).toBeNull();
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+        expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[PLAN_MODULE_NOT_INCLUDED]'));
+      });
+
+      it('área activa con fallo real (habilitación) ⇒ orden creada y marcada «Factura sin emitir»', async () => {
+        const { errorLog } = arrange(vendixError('INVOICING_ENABLEMENT_001'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(storePrisma.orders.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+        });
+        expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[INVOICING_ENABLEMENT_001]'));
+      });
+
+      it('error genérico ⇒ igual que hoy: warn, sin marca, orden creada', async () => {
+        const { warnLog, errorLog } = arrange(new Error('boom'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+        expect(warnLog).toHaveBeenCalledWith(expect.stringContaining('Invoice creation skipped for ecommerce order 1: boom'));
+        expect(errorLog).not.toHaveBeenCalledWith(expect.stringContaining('Invoice creation blocked'));
+      });
+    });
   });
 
   describe('bookings con y sin estación (punto 2 review)', () => {
