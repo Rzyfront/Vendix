@@ -724,6 +724,17 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.exogenous_config_audit;
   }
 
+  // FF2 (RF0.2): el motor de la exógena lee el plan de cuentas y la nómina
+  // de UNA entidad fiscal, siempre con organization_id y accounting_entity_id
+  // explícitos en `ExogenousEngineService` (nunca withoutScope()).
+  get chart_of_accounts() {
+    return this.baseClient.chart_of_accounts;
+  }
+
+  get payroll_items() {
+    return this.baseClient.payroll_items;
+  }
+
   // ICA Municipal Rates (global - no scoping)
   get ica_municipal_rates() {
     return this.baseClient.ica_municipal_rates;
