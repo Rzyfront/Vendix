@@ -241,6 +241,18 @@ export class ExogenousConfigService {
     const rules = this.normalizeRules(template, concept, dto.rules);
 
     return this.prisma.$transaction(async (tx: any) => {
+      // Subir la versión primero bloquea la fila de la configuración: un
+      // guardado simultáneo espera a que este confirme y luego lee sus reglas.
+      // Sin este orden, en READ COMMITTED el segundo `deleteMany` no ve lo que
+      // insertó el primero y las dos tandas de reglas quedan mezcladas.
+      const updated = await tx.exogenous_configs.update({
+        where: { id: config.id },
+        data: {
+          version: { increment: 1 },
+          updated_by_user_id: ctx.user_id ?? null,
+          updated_at: new Date(),
+        },
+      });
       const before = await tx.exogenous_config_rules.findMany({
         where: { config_id: config.id, concept_code },
         orderBy: { sort_order: 'asc' },
@@ -258,14 +270,6 @@ export class ExogenousConfigService {
           })),
         });
       }
-      const updated = await tx.exogenous_configs.update({
-        where: { id: config.id },
-        data: {
-          version: { increment: 1 },
-          updated_by_user_id: ctx.user_id ?? null,
-          updated_at: new Date(),
-        },
-      });
       await tx.exogenous_config_audit.create({
         data: {
           config_id: config.id,

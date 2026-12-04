@@ -235,6 +235,33 @@ describe('ExogenousConfigService (FF1 · TF1.3)', () => {
     expect(history.map((h: Row) => h.action).sort()).toEqual(['CREATE_FROM_TEMPLATE', 'UPDATE_CONCEPT']);
   });
 
+  it('bloquea la configuración antes de leer y reemplazar las reglas (guardados simultáneos)', async () => {
+    await service.createFromTemplate(ORG_A, 2027, '1001');
+    const order: string[] = [];
+    prisma.exogenous_configs.update.mockImplementationOnce(async (args: any) => {
+      order.push('lock');
+      const row = db.configs.find((c) => c.id === args.where.id)!;
+      row.version += 1;
+      return { ...row };
+    });
+    const find = prisma.exogenous_config_rules.findMany.getMockImplementation();
+    prisma.exogenous_config_rules.findMany.mockImplementationOnce(async (args: any) => {
+      order.push('read');
+      return find!(args);
+    });
+    const del = prisma.exogenous_config_rules.deleteMany.getMockImplementation();
+    prisma.exogenous_config_rules.deleteMany.mockImplementationOnce(async (args: any) => {
+      order.push('delete');
+      return del!(args);
+    });
+
+    await service.updateConcept(ORG_A, 2027, '1001', '5002', {
+      rules: [{ column_code: 'pago_deducible', account_pattern: '5111', movement: 'DEBIT' }],
+    });
+
+    expect(order).toEqual(['lock', 'read', 'delete']);
+  });
+
   it('cambiar 2027 no altera la copia 2026 de la misma entidad', async () => {
     db.templates.push({ ...TEMPLATE_2027, id: 401, fiscal_year: 2026 });
     await service.createFromTemplate(ORG_A, 2026, '1001');
