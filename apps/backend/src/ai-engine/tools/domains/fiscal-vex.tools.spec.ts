@@ -1,0 +1,517 @@
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { AuditService } from '../../../common/audit/audit.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { planEmissionMessage } from '../../../domains/store/subscriptions/services/plan-emission-gate.service';
+import { VexFiscalAuditService } from '../../../domains/store/vex/services/vex-fiscal-audit.service';
+import { AI_FISCAL_WRITE_APPLIED } from '../../../domains/store/vex/services/vex-fiscal-audit.labels';
+import { AIToolRegistry } from '../ai-tool-registry';
+import { FISCAL_WRITE_APPLIED_EVENT } from '../fiscal-write-applied.event';
+import { createFiscalVexTools } from './fiscal-vex.tools';
+
+/**
+ * FV1 · TV1 (R1, R5, R10 · RV1.1, RV0.7) — Vex en obligaciones, impuestos y el
+ * asistente fiscal. Specs de comportamiento con efectos, a través del registro
+ * real (propuesta → token → aplicar) y del auditor real de FV0:
+ *  - las consultas no escriben;
+ *  - «¿qué me falta para facturar?» = la lista del asistente;
+ *  - sin plan con emisión, el aviso de plan y no se escribe;
+ *  - aplicar deja una fila de auditoría con antes y después;
+ *  - nada de ids internos en lo que ve el usuario (DT-68).
+ */
+const PERMISSIONS = [
+  'store:fiscal:dashboard:read',
+  'store:fiscal:obligations:read',
+  'store:fiscal:obligations:write',
+  'store:fiscal:evidence:write',
+  'withholding:write',
+];
+const ctx = {
+  user_id: 3,
+  store_id: 7,
+  organization_id: 2,
+  permissions: PERMISSIONS,
+  roles: ['owner'],
+  is_owner: true,
+  is_super_admin: false,
+};
+const scope = <T>(work: () => Promise<T>) =>
+  RequestContextService.runIsolated(ctx, work) as Promise<T>;
+
+const FISCAL_CTX = {
+  organization_id: 2,
+  store_id: 7,
+  fiscal_scope: 'STORE',
+  accounting_entity_id: 55,
+  accounting_entity: { id: 55, legal_name: 'Tienda Centro SAS', tax_id: '900123456' },
+};
+
+/** La lista del asistente tal cual la entrega la fuente única (F5-R1). */
+const WIZARD_LIST = {
+  invoicing: [
+    {
+      key: 'dian.certificate',
+      label: 'Certificado digital',
+      family: 'invoicing',
+      blocks_emission: true,
+      action_route: '/admin/invoicing/activation',
+      store_id: 7,
+      store_name: 'Tienda Centro',
+    },
+    {
+      key: 'taxes.default',
+      label: 'Impuestos',
+      family: 'invoicing',
+      blocks_emission: false,
+      action_route: '/admin/taxes',
+      detail: 'Faltan las tarifas',
+      store_id: 7,
+      store_name: 'Tienda Centro',
+    },
+  ],
+  accounting: [
+    {
+      key: 'accounting.puc',
+      label: 'Plan de cuentas',
+      family: 'accounting',
+      blocks_emission: false,
+      action_route: '/admin/fiscal/wizard',
+      store_id: 7,
+      store_name: 'Tienda Centro',
+    },
+  ],
+  payroll: [],
+};
+
+const OBLIGATION = {
+  id: 901,
+  type: 'vat_return',
+  status: 'submitted',
+  periodicity: 'bimonthly',
+  period_year: 2026,
+  period_month: null,
+  period_start: new Date('2026-09-01T00:00:00Z'),
+  period_end: new Date('2026-10-31T00:00:00Z'),
+  evidence: null,
+};
+
+const CONCEPT = {
+  id: 41,
+  code: 'RETEICA-BOG',
+  name: 'ReteICA Bogotá servicios',
+  rate: 0.00966,
+  min_uvt_threshold: 4,
+  withholding_type: 'reteica',
+  applies_to: 'service',
+  account_code: '236801',
+  is_active: true,
+};
+
+function blockingGate() {
+  return {
+    assertIncludes: jest.fn(async (family: string, _c: unknown, opts: any) => {
+      throw new VendixHttpException(
+        ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+        planEmissionMessage(opts?.document ?? 'invoice', 'Emprendedor', ': Pro'),
+        { reason: 'emission', family },
+      );
+    }),
+  };
+}
+
+function build(over: { gate?: any; obligation?: any } = {}) {
+  const deps = {
+    contextResolver: { resolveForStore: jest.fn().mockResolvedValue(FISCAL_CTX) },
+    fiscalScopeService: { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(55) },
+    emissionPending: { all: jest.fn().mockResolvedValue(WIZARD_LIST) },
+    obligationsService: {
+      findOne: jest.fn().mockResolvedValue(over.obligation ?? OBLIGATION),
+      updateStatus: jest.fn(async (_c: unknown, _id: number, dto: any) => ({
+        ...(over.obligation ?? OBLIGATION),
+        status: dto.status,
+      })),
+      taxpayerProfile: jest.fn().mockResolvedValue({
+        nit: '900123456',
+        vat_responsible: true,
+        inc_responsible: false,
+        income_regime: 'SIMPLE',
+        large_taxpayer: false,
+        person_type: 'JURIDICA',
+        vat_periodicity: null,
+        raw_vat_periodicity: null,
+        taxpayer_regime: 'SIMPLE',
+      }),
+      detectDefaultTypes: jest
+        .fn()
+        .mockResolvedValue(['vat_return', 'exogenous_report', 'simple_annual_return']),
+    },
+    evidenceService: {
+      attachToObligation: jest.fn().mockResolvedValue({ id: 77, evidence_type: 'payment_receipt' }),
+    },
+    withholdingTaxService: {
+      findAllConcepts: jest.fn().mockResolvedValue([CONCEPT]),
+      updateConcept: jest.fn(async (_id: number, dto: any) => ({ ...CONCEPT, ...dto })),
+      createConcept: jest.fn(async (dto: any) => ({ id: 42, ...dto, is_active: true })),
+    },
+    planEmissionGate: over.gate,
+  };
+
+  const created: any[] = [];
+  const prisma = {
+    audit_logs: {
+      create: jest.fn(async ({ data }: any) => {
+        created.push(data);
+        return data;
+      }),
+    },
+    organizations: {
+      findUnique: jest.fn(async () => ({ name: 'Tech Solutions', fiscal_scope: 'STORE' })),
+    },
+    stores: { findUnique: jest.fn(async () => ({ name: 'Tienda Centro' })) },
+  };
+  const auditor = new VexFiscalAuditService(new AuditService(prisma as any), prisma as any);
+  const events = new EventEmitter2();
+  events.on(FISCAL_WRITE_APPLIED_EVENT, (e) => auditor.onFiscalWriteApplied(e));
+  const confirmations = {
+    issue: jest.fn().mockResolvedValue('tok'),
+    redeem: jest.fn().mockResolvedValue('ok'),
+  };
+  const registry = new AIToolRegistry(confirmations as any, events);
+  registry.registerMany(createFiscalVexTools(deps as any));
+  return { deps, registry, confirmations, audit: created };
+}
+
+/** Escrituras de cada dependencia: ninguna debe correr en una consulta. */
+function writeCalls(deps: ReturnType<typeof build>['deps']) {
+  return [
+    deps.obligationsService.updateStatus,
+    deps.evidenceService.attachToObligation,
+    deps.withholdingTaxService.updateConcept,
+    deps.withholdingTaxService.createConcept,
+  ].reduce((n, fn) => n + fn.mock.calls.length, 0);
+}
+
+async function proposal(registry: AIToolRegistry, tool: string, args: Record<string, unknown>) {
+  const error: any = await registry.executeTool(tool, args).catch((e) => e);
+  return { error, preview: error?.getResponse?.()?.details?.preview };
+}
+
+async function apply(registry: AIToolRegistry, tool: string, args: Record<string, unknown>) {
+  return JSON.parse(
+    await registry.executeTool(tool, args, { confirmationToken: 'tok' }),
+  );
+}
+
+async function read(registry: AIToolRegistry, tool: string, args: Record<string, unknown> = {}) {
+  return JSON.parse(await registry.executeTool(tool, args));
+}
+
+describe('get_fiscal_wizard_pending_items · «¿qué me falta para facturar?»', () => {
+  it('responde con la lista del asistente, en el mismo orden y con los mismos textos', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items');
+
+      expect(deps.emissionPending.all).toHaveBeenCalledWith({ organization_id: 2, store_id: 7 });
+      const shown = answer.areas.flatMap((a: any) => a.items.map((i: any) => i.label));
+      const source = [...WIZARD_LIST.invoicing, ...WIZARD_LIST.accounting].map((i) => i.label);
+      expect(shown).toEqual(source);
+      expect(answer.areas.map((a: any) => a.area)).toEqual([
+        'Facturación electrónica',
+        'Contabilidad',
+      ]);
+      expect(answer.areas[0].items[1]).toEqual({
+        label: 'Impuestos',
+        detail: 'Faltan las tarifas',
+        blocks_emission: false,
+        where_to_fix: '/admin/taxes',
+        store: 'Tienda Centro',
+      });
+      expect(answer.can_invoice).toBe(false);
+      expect(answer.summary).toBe('Te faltan 1 paso(s) para poder facturar: Certificado digital.');
+    }));
+
+  it('no escribe, no pide confirmación y no muestra ids ni claves internas', () =>
+    scope(async () => {
+      const { deps, registry, confirmations, audit } = build();
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items');
+      const text = JSON.stringify(answer);
+      expect(text).not.toMatch(/store_id|"key"|dian\.certificate|\b7\b/);
+      expect(writeCalls(deps)).toBe(0);
+      expect(confirmations.issue).not.toHaveBeenCalled();
+      expect(audit).toHaveLength(0);
+    }));
+
+  it('sin pendientes que bloqueen, dice que puede facturar', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      deps.emissionPending.all.mockResolvedValueOnce({ invoicing: [], accounting: [], payroll: [] });
+      const answer = await read(registry, 'get_fiscal_wizard_pending_items');
+      expect(answer).toEqual({
+        can_invoice: true,
+        summary: 'Nada bloquea la facturación electrónica según el asistente.',
+        areas: [],
+      });
+    }));
+});
+
+describe('diagnose_tax_obligations_by_regime · sin escribir', () => {
+  it('diagnostica con la clasificación y los tipos de «Generar obligaciones»', () =>
+    scope(async () => {
+      const { deps, registry, confirmations, audit } = build();
+      const answer = await read(registry, 'diagnose_tax_obligations_by_regime', {
+        period_year: 2026,
+      });
+
+      expect(deps.obligationsService.detectDefaultTypes).toHaveBeenCalledWith(FISCAL_CTX, {
+        period_year: 2026,
+      });
+      expect(answer).toMatchObject({
+        period: '2026',
+        regime: 'Régimen Simple de Tributación',
+        vat_responsible: true,
+        person_type: 'Persona jurídica',
+        obligations: [
+          'Declaración de IVA',
+          'Información exógena',
+          'Declaración anual del Régimen Simple',
+        ],
+        writes: false,
+      });
+      expect(answer.notes).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/Régimen Simple el ICA va dentro del impuesto unificado/),
+          'Falta indicar si tu IVA es bimestral o cuatrimestral en tus datos fiscales.',
+        ]),
+      );
+      expect(JSON.stringify(answer)).not.toMatch(/vat_return|simple_annual_return|900123456/);
+      expect(writeCalls(deps)).toBe(0);
+      expect(confirmations.issue).not.toHaveBeenCalled();
+      expect(audit).toHaveLength(0);
+    }));
+
+  it('un mes inválido se rechaza sin consultar', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      const answer = await read(registry, 'diagnose_tax_obligations_by_regime', {
+        period_year: 2026,
+        period_month: 13,
+      });
+      expect(answer.error).toBe('Mes no válido: usa un número de 1 a 12.');
+      expect(deps.obligationsService.detectDefaultTypes).not.toHaveBeenCalled();
+    }));
+});
+
+describe('configure_withholding_and_ica · vista previa, confirmación y plan', () => {
+  it('propone con antes y después, sin escribir hasta confirmar', () =>
+    scope(async () => {
+      const { deps, registry, confirmations } = build();
+      const { error, preview } = await proposal(registry, 'configure_withholding_and_ica', {
+        concept_code: 'reteica-bog',
+        rate_percent: 1.104,
+      });
+
+      expect(error?.errorCode).toBe('AI_AGENT_005');
+      expect(preview).toMatchObject({
+        status: 'ok',
+        target: 'Concepto de retención «ReteICA Bogotá servicios»',
+        changes: [{ field: 'rate', label: 'Tarifa', from: '0.966 %', to: '1.104 %' }],
+        fiscalResponsibility: 'strict',
+      });
+      expect(JSON.stringify(preview)).not.toMatch(/\b41\b/);
+      expect(confirmations.issue).toHaveBeenCalledTimes(1);
+      expect(writeCalls(deps)).toBe(0);
+    }));
+
+  it('al confirmar escribe con el servicio de la pantalla y deja auditoría con antes y después', () =>
+    scope(async () => {
+      const { deps, registry, audit } = build();
+      const answer = await apply(registry, 'configure_withholding_and_ica', {
+        concept_code: 'RETEICA-BOG',
+        rate_percent: 1.104,
+      });
+
+      // Solo la tarifa: el tipo (reteICA) y la base mínima no se tocan.
+      expect(deps.withholdingTaxService.updateConcept).toHaveBeenCalledWith(41, {
+        rate: 0.01104,
+      });
+      expect(answer).toMatchObject({ applied: true, action: 'Concepto actualizado' });
+      expect(audit).toHaveLength(1);
+      expect(audit[0].action).toBe(AI_FISCAL_WRITE_APPLIED);
+      expect(audit[0].old_values).toEqual({ rate: '0.966 %' });
+      expect(audit[0].new_values).toMatchObject({ rate: '1.104 %' });
+      expect(audit[0].metadata).toMatchObject({
+        action_label: 'Configurar retenciones e ICA',
+        module_label: 'Retenciones y exógena',
+        fiscal_responsibility: 'strict',
+        irreversible: false,
+      });
+    }));
+
+  it('un código nuevo con sus datos se crea; sin datos, se explica qué falta y no escribe', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      const missing = await proposal(registry, 'configure_withholding_and_ica', {
+        concept_code: 'RF-HON',
+        rate_percent: 10,
+      });
+      expect(missing.preview.status).toBe('error');
+      expect(missing.preview.message).toMatch(/No existe un concepto con el código RF-HON/);
+
+      const answer = await apply(registry, 'configure_withholding_and_ica', {
+        concept_code: 'RF-HON',
+        name: 'Honorarios',
+        rate_percent: 10,
+        applies_to: 'fees',
+        withholding_type: 'retefuente',
+      });
+      expect(deps.withholdingTaxService.createConcept).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'RF-HON', rate: 0.1, applies_to: 'fees' }),
+      );
+      expect(answer).toMatchObject({ applied: true, action: 'Concepto creado' });
+    }));
+
+  it('sin plan con emisión: el aviso de plan, sin token y sin escribir (ni con token)', () =>
+    scope(async () => {
+      const gate = blockingGate();
+      const { deps, registry, confirmations, audit } = build({ gate });
+      const { preview } = await proposal(registry, 'configure_withholding_and_ica', {
+        concept_code: 'RETEICA-BOG',
+        rate_percent: 1.104,
+      });
+      expect(preview.status).toBe('error');
+      expect(preview.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(preview.message).toBe(planEmissionMessage('invoice', 'Emprendedor', ': Pro'));
+      expect(confirmations.issue).not.toHaveBeenCalled();
+
+      const forced = await apply(registry, 'configure_withholding_and_ica', {
+        concept_code: 'RETEICA-BOG',
+        rate_percent: 1.104,
+      });
+      expect(forced.error).toBe(planEmissionMessage('invoice', 'Emprendedor', ': Pro'));
+      expect(writeCalls(deps)).toBe(0);
+      expect(audit).toHaveLength(0);
+    }));
+});
+
+describe('record_fiscal_payment_or_evidence · período y obligación reales', () => {
+  const PAYMENT = {
+    kind: 'payment',
+    obligation_id: 901,
+    expected_period_year: 2026,
+    expected_period_month: 10,
+    expected_type: 'vat_return',
+    reference: 'Formulario 300 n.º 4910',
+    amount: 1250000,
+    paid_at: '2026-11-20',
+  };
+
+  it('la vista previa nombra la obligación, advierte que no se deshace y no escribe', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      const { preview } = await proposal(registry, 'record_fiscal_payment_or_evidence', PAYMENT);
+      expect(preview).toMatchObject({
+        status: 'warning',
+        target: 'IVA bimestral sep-oct 2026',
+        fiscalResponsibility: 'strict',
+        message: 'Una obligación pagada queda cerrada y no se puede reabrir.',
+      });
+      expect(preview.changes).toEqual(
+        expect.arrayContaining([
+          { field: 'estado', label: 'Estado', from: 'Presentada', to: 'Pagada' },
+          { field: 'valor_pagado', label: 'Valor pagado', from: null, to: 1250000 },
+        ]),
+      );
+      expect(JSON.stringify(preview)).not.toMatch(/\b901\b/);
+      expect(writeCalls(deps)).toBe(0);
+    }));
+
+  it('si el usuario habló de otro período o impuesto, no registra sobre la obligación equivocada', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      for (const wrong of [
+        { expected_period_month: 12 },
+        { expected_period_year: 2025 },
+        { expected_type: 'withholding_return' },
+      ]) {
+        const { preview } = await proposal(registry, 'record_fiscal_payment_or_evidence', {
+          ...PAYMENT,
+          ...wrong,
+        });
+        expect(preview.status).toBe('error');
+        expect(preview.message).toMatch(/«IVA bimestral sep-oct 2026», que no corresponde/);
+      }
+      const forced = await apply(registry, 'record_fiscal_payment_or_evidence', {
+        ...PAYMENT,
+        expected_period_month: 12,
+      });
+      expect(forced.error).toMatch(/no corresponde/);
+      expect(writeCalls(deps)).toBe(0);
+    }));
+
+  it('el pago solo procede si la obligación está presentada o aceptada; fecha futura o previa al período, no', () =>
+    scope(async () => {
+      const pending = build({ obligation: { ...OBLIGATION, status: 'ready' } });
+      const notSubmitted = await proposal(pending.registry, 'record_fiscal_payment_or_evidence', PAYMENT);
+      expect(notSubmitted.preview.message).toMatch(/solo se registra el pago de una obligación presentada o aceptada/);
+
+      const { registry } = build();
+      const future = await proposal(registry, 'record_fiscal_payment_or_evidence', {
+        ...PAYMENT,
+        paid_at: '2999-01-01',
+      });
+      expect(future.preview.message).toBe('La fecha del pago no puede ser futura.');
+      const before = await proposal(registry, 'record_fiscal_payment_or_evidence', {
+        ...PAYMENT,
+        paid_at: '2026-08-31',
+      });
+      expect(before.preview.message).toMatch(/anterior al período/);
+    }));
+
+  it('al confirmar adjunta la evidencia, la marca pagada y audita antes y después', () =>
+    scope(async () => {
+      const { deps, registry, audit } = build();
+      const answer = await apply(registry, 'record_fiscal_payment_or_evidence', PAYMENT);
+
+      expect(deps.evidenceService.attachToObligation).toHaveBeenCalledWith(
+        [FISCAL_CTX],
+        901,
+        expect.objectContaining({ evidence_type: 'payment_receipt' }),
+      );
+      expect(deps.obligationsService.updateStatus).toHaveBeenCalledWith(
+        [FISCAL_CTX],
+        901,
+        expect.objectContaining({
+          status: 'paid',
+          evidence_id: 77,
+          payment_info: { amount: 1250000, paid_at: '2026-11-20', reference: 'Formulario 300 n.º 4910' },
+        }),
+      );
+      expect(answer).toMatchObject({ applied: true, obligation: 'IVA bimestral sep-oct 2026', status: 'Pagada' });
+      expect(audit).toHaveLength(1);
+      expect(audit[0].old_values).toMatchObject({ estado: 'Presentada' });
+      expect(audit[0].new_values).toMatchObject({ estado: 'Pagada', valor_pagado: 1250000 });
+      expect(audit[0].metadata).toMatchObject({
+        action_label: 'Registrar pago o evidencia de una obligación',
+        module_label: 'Obligaciones fiscales',
+        irreversible: true,
+      });
+    }));
+
+  it('solo evidencia: adjunta sin cambiar el estado', () =>
+    scope(async () => {
+      const { deps, registry } = build({ obligation: { ...OBLIGATION, status: 'ready' } });
+      const answer = await apply(registry, 'record_fiscal_payment_or_evidence', {
+        kind: 'evidence',
+        obligation_id: 901,
+        evidence_type: 'declaration_pdf',
+      });
+      expect(deps.evidenceService.attachToObligation).toHaveBeenCalledTimes(1);
+      expect(deps.obligationsService.updateStatus).not.toHaveBeenCalled();
+      expect(answer).toEqual({
+        applied: true,
+        obligation: 'IVA bimestral sep-oct 2026',
+        evidence: 'Formulario de la declaración (PDF)',
+      });
+    }));
+});

@@ -57,6 +57,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/accounting.tools.ts': 'fiscal',
   'ai-engine/tools/domains/finance-ops.tools.ts': 'fiscal',
   'ai-engine/tools/domains/fiscal.tools.ts': 'fiscal',
+  // FV1 · TV1: obligaciones, impuestos y asistente fiscal.
+  'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
   'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
   'ai-engine/tools/domains/receivables-payables.tools.ts': 'fiscal',
@@ -150,6 +152,8 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   mark_declaration_submitted: 'strict',
   run_close_checks: 'strict',
   close_fiscal_session: 'strict',
+  // FV1 · TV1: pago o evidencia de una obligación (irreversible)
+  record_fiscal_payment_or_evidence: 'strict',
   // Facturación electrónica
   validate_invoice: 'strict',
   send_invoice_dian: 'strict',
@@ -162,6 +166,8 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   submit_exogenous_report: 'strict',
   create_tax_category: 'strict',
   update_tax_category: 'strict',
+  // FV1 · TV1: conceptos de retención y reteICA (reversible)
+  configure_withholding_and_ica: 'strict',
   // Datos fiscales de la tienda (Q25/DT-58: migrar el alcance fiscal ya no
   // es una escritura de Vex; es del panel de la organización)
   update_fiscal_data: 'strict',
@@ -459,4 +465,45 @@ describe('fiscal-responsibility · contrato del registro', () => {
       );
       expect(consent.preview.fiscalResponsibility).toBe('strict');
     }));
+});
+
+describe('fiscal-responsibility-coverage · FV1 (TV1) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('las cuatro herramientas de FV1 están en el catálogo con su contrato', () => {
+    const pending = registry.get('get_fiscal_wizard_pending_items');
+    const diagnose = registry.get('diagnose_tax_obligations_by_regime');
+    const configure = registry.get('configure_withholding_and_ica');
+    const record = registry.get('record_fiscal_payment_or_evidence');
+
+    // Consultas (N0): sin confirmación ni aviso (R8).
+    for (const read of [pending, diagnose]) {
+      expect(read?.readOnly).toBe(true);
+      expect(read?.requiresConfirmation).toBeUndefined();
+      expect(read?.fiscalResponsibility).toBeUndefined();
+    }
+    // Retenciones e ICA (N1): fiscal, reversible.
+    expect(configure?.requiresConfirmation).toBe(true);
+    expect(configure?.fiscalResponsibility).toBe('strict');
+    expect(configure?.irreversible).toBeUndefined();
+    // Pago o evidencia (N2): fiscal e irreversible.
+    expect(record?.requiresConfirmation).toBe(true);
+    expect(record?.fiscalResponsibility).toBe('strict');
+    expect(record?.irreversible).toBe(true);
+  });
+
+  it('toda emisión existente (facturar, enviar, aceptar o rechazar, nómina) es irreversible: nunca entra a un lote', () => {
+    const emissions = [
+      'create_invoice_from_order',
+      'send_invoice_dian',
+      'accept_invoice',
+      'send_payroll_dian',
+    ];
+    expect(
+      emissions.filter((name) => registry.get(name)?.irreversible !== true),
+    ).toEqual([]);
+    expect(
+      emissions.filter((name) => registry.get(name)?.fiscalResponsibility !== 'strict'),
+    ).toEqual([]);
+  });
 });
