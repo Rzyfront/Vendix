@@ -48,12 +48,12 @@ import {
   isFiscalStageReadFallbackUrl,
   isFiscalStageReady,
   isFiscalStageSetupUrl,
-  FISCAL_MANAGEMENT_PERMISSIONS,
+  FISCAL_MANAGEMENT_TRUSTED_ROLES,
+  fiscalManagementPermissionFor,
   type FiscalArea,
   type FiscalSetupRequirement,
   type FiscalStageRouteGate,
 } from '../models/fiscal-status.model';
-import { FISCAL_MANAGEMENT_TRUSTED_ROLES } from '../guards/fiscal-management.guard';
 
 /**
  * Terminal garantizado de la cadena de fallback "primer módulo activo".
@@ -763,9 +763,10 @@ export class MenuFilterService {
 
   /**
    * Fiscal setup entries (`fiscalSetupPermissions`): only the owner or a user
-   * meeting EVERY requirement may see them (a requirement lists equivalent
-   * alternatives). The fiscal management requirement is also met by the
-   * trusted roles of `fiscalManagementGuard`, the guard of the wizard route.
+   * meeting EVERY requirement may see them. The fiscal management requirement
+   * resolves to the permission of the current app (store or organization,
+   * never interchangeable) or a trusted role of `fiscalManagementGuard`, the
+   * guard of the wizard route.
    */
   private canSeeFiscalSetup(item: MenuItem, hasPermission: (permission: string) => boolean): boolean {
     const requirements = item.fiscalSetupPermissions;
@@ -779,11 +780,10 @@ export class MenuFilterService {
   ): boolean {
     if (this.authFacade.isOwner()) return true;
     return requirements.every((requirement) => {
-      const alternatives: readonly string[] = typeof requirement === 'string' ? [requirement] : requirement;
-      if (alternatives.some(hasPermission)) return true;
+      if (typeof requirement === 'string') return hasPermission(requirement);
       return (
-        alternatives.some((permission) => FISCAL_MANAGEMENT_PERMISSIONS.includes(permission)) &&
-        this.authFacade.hasAnyRole(FISCAL_MANAGEMENT_TRUSTED_ROLES)
+        hasPermission(fiscalManagementPermissionFor(this.authFacade.selectedAppType())) ||
+        this.authFacade.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES])
       );
     });
   }
