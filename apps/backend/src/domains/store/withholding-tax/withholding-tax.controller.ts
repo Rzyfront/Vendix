@@ -8,6 +8,7 @@ import {
   Param,
   ParseIntPipe,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { WithholdingTaxService } from './withholding-tax.service';
 import { ResponseService } from '@common/responses/response.service';
@@ -20,6 +21,7 @@ import {
   CalculationsQueryDto,
 } from './dto';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 
 /**
@@ -55,6 +57,8 @@ function resolveCertificateYear(raw?: string): number {
 }
 
 @Controller('store/withholding-tax')
+// FQ1 · TQ1.3 (I-11): sin la guarda los `@Permissions` no se evaluaban.
+@UseGuards(PermissionsGuard)
 export class WithholdingTaxController {
   constructor(
     private readonly withholding_tax_service: WithholdingTaxService,
@@ -146,7 +150,11 @@ export class WithholdingTaxController {
   // ===== Preview (no persistence) =====
 
   @Post('preview')
-  @Permissions('withholding:read')
+  // FQ1 · TQ1.3: el POS calcula la retención del carrito con este endpoint.
+  // Al activarse PermissionsGuard, `cashier` y `carrier` (sin
+  // `withholding:read`) perderían la retención en pantalla mientras el cobro
+  // sigue saliendo neto; con `store:pos:access` conservan lo de hoy.
+  @Permissions('withholding:read', 'store:pos:access')
   async previewWithholding(@Body() dto: PreviewWithholdingDto) {
     const result = await this.withholding_tax_service.previewWithholding(dto);
     return this.response_service.success(result);
