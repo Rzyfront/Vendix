@@ -78,6 +78,8 @@ function entryMatches(e: any, where: any): boolean {
   if (where.AND && !where.AND.every((w: any) => entryMatches(e, w))) return false;
   if (where.OR && !where.OR.some((w: any) => entryMatches(e, w))) return false;
   if ('store_id' in where && e.store_id !== where.store_id) return false;
+  const some = where.accounting_entry_lines?.some;
+  if (some && !LINES.some((l) => l.entry_id === e.id && (l.store_id ?? null) === some.store_id)) return false;
   if (where.fiscal_period_id != null && e.fiscal_period_id !== where.fiscal_period_id) return false;
   if (where.accounting_entity_id != null && e.accounting_entity_id !== where.accounting_entity_id) return false;
   if (where.status) {
@@ -93,12 +95,24 @@ function entryMatches(e: any, where: any): boolean {
   return true;
 }
 
+/** Line filters: `store_id`, `entry.store_id` and `OR` (F9-R5 / P2-1). */
+function lineMatches(l: any, where: any): boolean {
+  if (where.OR && !where.OR.some((w: any) => lineMatches(l, w))) return false;
+  if ('store_id' in where && (l.store_id ?? null) !== where.store_id) return false;
+  if (where.entry && 'store_id' in where.entry) {
+    const e = ENTRIES.find((x) => x.id === l.entry_id);
+    if (e?.store_id !== where.entry.store_id) return false;
+  }
+  return true;
+}
+
 function buildPrisma() {
   const lineIn = (where: any) =>
     LINES.filter(
       (l) =>
         (!where.entry_id?.in || where.entry_id.in.includes(l.entry_id)) &&
-        (where.account_id == null || l.account_id === where.account_id),
+        (where.account_id == null || l.account_id === where.account_id) &&
+        lineMatches(l, where),
     );
   const sums = (lines: any[]) => ({
     debit_amount: lines.reduce((s, l) => s + l.debit_amount, 0),
@@ -228,5 +242,119 @@ describe('AccountingReportsService · two stores, one NIT (fiscal_scope ORGANIZA
       difference: 0,
       is_balanced: true,
     });
+  });
+});
+
+/**
+ * F9 · F9-R10 (probe 21 repeated): from a store under fiscal_scope
+ * ORGANIZATION there is no consolidated view and no filter by another store.
+ * Asking for store B (or for every store) from store A still reads only A, in
+ * the five reports.
+ */
+describe('F9-R10 · probe 21 from store A: no consolidated, no other store', () => {
+  const foreign = [
+    { store_id: STORE_B },
+    { store_id: undefined },
+    { store_id: 'none' },
+  ];
+
+  it.each(foreign)('trial balance with %j still adds only A', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getTrialBalance({ fiscal_period_id: 1, ...extra } as any),
+    );
+    expect(report.totals.total_debit).toBe(200);
+  });
+
+  it.each(foreign)('income statement with %j: only A (200)', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getIncomeStatement({ fiscal_period_id: 1, ...extra } as any),
+    );
+    expect(report.revenue.total).toBe(200);
+  });
+
+  it.each(foreign)('balance sheet with %j: only A (1200)', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getBalanceSheet({ fiscal_period_id: 1, ...extra } as any),
+    );
+    expect(report.assets.total).toBe(1200);
+  });
+
+  it.each(foreign)('general ledger with %j: only A lines', async (extra) => {
+    const report: any = await asStore(STORE_A, () =>
+      service().getGeneralLedger({ fiscal_period_id: 1, account_id: 1, ...extra } as any),
+    );
+    expect(report.lines.map((l: any) => l.entry_id)).toEqual([3]);
+    expect(report.lines.every((l: any) => l.store?.id === STORE_A)).toBe(true);
+  });
+
+  it('A and B each read their own sales; only the organization adds both', async () => {
+    const a: any = await asStore(STORE_A, () => service().getIncomeStatement({ fiscal_period_id: 1 } as any));
+    const b: any = await asStore(STORE_B, () => service().getIncomeStatement({ fiscal_period_id: 1 } as any));
+    const org: any = await asOrganization(() => service().getIncomeStatement({ fiscal_period_id: 1 } as any));
+    expect(a.revenue.total).toBe(200);
+    expect(b.revenue.total).toBe(700);
+    expect(org.revenue.total).toBe(900);
+  });
+});
+
+/**
+ * F9-R5 / P2-1: a line may carry its own store (M5a). The store of a line is
+ * `COALESCE(line.store_id, entry.store_id)`, also in the store's reports:
+ *   Asiento 98 (cabecera A): Caja 300 (línea A) + Caja 900 (línea B) / Ventas 1200 (sin tienda → A)
+ *   Asiento 97 (cabecera B): Mercancías 60 (línea A) / Proveedores 60 (sin tienda → B)
+ */
+describe('AccountingReportsService · lines with their own store (F9-R5)', () => {
+  const added_lines: any[] = [];
+  beforeAll(() => {
+    entry(98, STORE_A, 1, '2027-01-20', []);
+    entry(97, STORE_B, 1, '2027-01-21', []);
+    const line = (entry_id: number, account_id: number, debit_amount: number, credit_amount: number, store_id: number | null) => {
+      const l = { id: LINES.length + 1, entry_id, account_id, debit_amount, credit_amount, store_id, description: null, third_party_name: null };
+      LINES.push(l);
+      added_lines.push(l);
+    };
+    line(98, 1, 300, 0, STORE_A);
+    line(98, 1, 900, 0, STORE_B);
+    line(98, 5, 0, 1200, null);
+    line(97, 2, 60, 0, STORE_A);
+    line(97, 3, 0, 60, null);
+  });
+  afterAll(() => {
+    for (const id of [97, 98]) ENTRIES.splice(ENTRIES.findIndex((e) => e.id === id), 1);
+    for (const l of added_lines) LINES.splice(LINES.indexOf(l), 1);
+  });
+
+  const tb = (store_id: number) =>
+    asStore(store_id, () => service().getTrialBalance({ fiscal_period_id: 1 } as any));
+  const debitOf = (report: any, code: string) =>
+    report.accounts.find((a: any) => a.account_code === code)?.total_debit ?? 0;
+  const creditOf = (report: any, code: string) =>
+    report.accounts.find((a: any) => a.account_code === code)?.total_credit ?? 0;
+
+  it('store A never adds store B’s line inside an entry headed by A, and adds its own line inside B’s entry', async () => {
+    const a = await tb(STORE_A);
+    expect(debitOf(a, '110505')).toBe(200 + 300); // never the 900 of B
+    expect(creditOf(a, '413595')).toBe(200 + 1200);
+    expect(debitOf(a, '143505')).toBe(60);
+    expect(creditOf(a, '220505')).toBe(0); // the counterpart of 97 is B's
+  });
+
+  it('store B reads its line inside A’s entry and not A’s line inside its own', async () => {
+    const b = await tb(STORE_B);
+    expect(debitOf(b, '110505')).toBe(700 + 900);
+    expect(debitOf(b, '143505')).toBe(400);
+    expect(creditOf(b, '220505')).toBe(400 + 60);
+    expect(creditOf(b, '413595')).toBe(700);
+  });
+
+  it('A + B + entity still add up to the organization view', async () => {
+    const [a, b, org] = await Promise.all([
+      tb(STORE_A),
+      tb(STORE_B),
+      asOrganization(() => service().getTrialBalance({ fiscal_period_id: 1 } as any)),
+    ]);
+    // entity entry 6 (Caja 50) is only in the organization view
+    expect(debitOf(a, '110505') + debitOf(b, '110505') + 50).toBe(debitOf(org, '110505'));
+    expect(debitOf(a, '143505') + debitOf(b, '143505')).toBe(debitOf(org, '143505'));
   });
 });

@@ -5,6 +5,7 @@ import { catchError, map, switchMap } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
+  ButtonComponent,
   CardComponent,
   EmptyStateComponent,
   FilterConfig,
@@ -19,6 +20,7 @@ import {
   TableColumn,
 } from '../../../../../../shared/components/index';
 import { toApiErrorView } from '../../../../../../core/utils/api-error-view';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
@@ -26,6 +28,17 @@ import {
   JournalEntryRow,
   OrgAccountingService,
 } from '../../services/org-accounting.service';
+import { OrgJournalEntryCreateModalComponent } from './org-journal-entry-create-modal.component';
+import { OrgEstablishmentSelection } from '../../../shared/components/org-fiscal-scope-selector.component';
+
+/** F9-R13: the establishment of an entry, by name. */
+export const NO_ESTABLISHMENT_LABEL = 'Sin establecimiento (organización)';
+export function entryEstablishmentLabel(row: JournalEntryRow | null | undefined): string {
+  if (row?.store?.name) return row.store.name;
+  // F9-R7: a transfer between stores is internal, never income.
+  if (row?.source_type === 'stock_transfer') return 'Traslados internos';
+  return NO_ESTABLISHMENT_LABEL;
+}
 
 interface PageMeta {
   total: number;
@@ -38,8 +51,10 @@ interface PageMeta {
   selector: 'vendix-org-journal-entries',
   standalone: true,
   imports: [
+    ButtonComponent,
     CardComponent,
     EmptyStateComponent,
+    OrgJournalEntryCreateModalComponent,
     InputsearchComponent,
     OptionsDropdownComponent,
     PaginationComponent,
@@ -96,8 +111,8 @@ interface PageMeta {
               <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
                 Asientos contables ({{ meta().total }})
               </h2>
-              <p class="hidden text-sm text-text-secondary md:block">
-                Movimiento fiscal real del alcance seleccionado.
+              <p class="text-xs text-text-secondary md:text-sm" data-testid="journal-scope">
+                {{ scopeLabel() }}
               </p>
             </div>
 
@@ -120,6 +135,17 @@ interface PageMeta {
                 (filterChange)="onFilterChange($event)"
                 (clearAllFilters)="clearFilters()"
               />
+
+              @if (canCreate()) {
+                <app-button
+                  variant="primary"
+                  size="sm"
+                  data-testid="journal-new-entry"
+                  (clicked)="createOpen.set(true)"
+                >
+                  Nuevo asiento
+                </app-button>
+              }
             </div>
           </div>
         </div>
@@ -168,6 +194,15 @@ interface PageMeta {
           }
         </div>
       </app-card>
+
+      @if (createOpen()) {
+        <vendix-org-journal-entry-create-modal
+          [isOpen]="createOpen()"
+          [initialEstablishment]="establishment()"
+          (isOpenChange)="createOpen.set($event)"
+          (created)="reload()"
+        />
+      }
 
       @if (selectedEntry(); as entry) {
         <app-card customClasses="mt-3">
@@ -228,6 +263,7 @@ export class OrgJournalEntriesComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly auth = inject(AuthFacade);
 
   readonly loading = signal(true);
   readonly rows = signal<JournalEntryRow[]>([]);
@@ -240,6 +276,14 @@ export class OrgJournalEntriesComponent {
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 25, totalPages: 1 });
+  readonly createOpen = signal(false);
+  /** P3-4: «Nuevo asiento» only for who may create (the API answers 403). */
+  readonly canCreate = computed(() =>
+    this.auth.hasPermission('organization:accounting:journal_entries:create'),
+  );
+  /** F9-R2: establishment of the panel selector, and its label from the API. */
+  readonly establishment = signal<OrgEstablishmentSelection>(null);
+  readonly scopeLabel = signal('Todos (consolidado)');
 
   readonly totalDebit = computed(() =>
     this.rows().reduce((sum, row) => sum + this.asNumber(row.total_debit), 0),
@@ -292,7 +336,12 @@ export class OrgJournalEntriesComponent {
       priority: 1,
       transform: (value) => this.formatDate(value),
     },
-    { key: 'store.name', label: 'Tienda', priority: 3, defaultValue: 'Organización' },
+    {
+      key: 'store.name',
+      label: 'Establecimiento',
+      priority: 3,
+      transform: (_value, row) => entryEstablishmentLabel(row),
+    },
     { key: 'description', label: 'Descripción', priority: 2, defaultValue: '—' },
     {
       key: 'total_debit',
@@ -338,7 +387,12 @@ export class OrgJournalEntriesComponent {
     footerTransform: (value) => this.formatMoney(value),
     detailKeys: [
       { key: 'entry_date', label: 'Fecha', icon: 'calendar', transform: (value) => this.formatDate(value) },
-      { key: 'store.name', label: 'Tienda', icon: 'store', transform: (value) => value || 'Organización' },
+      {
+        key: 'store.name',
+        label: 'Establecimiento',
+        icon: 'store',
+        transform: (_value, row) => entryEstablishmentLabel(row),
+      },
       { key: 'total_credit', label: 'Crédito', icon: 'arrow-down-circle', transform: (value) => this.formatMoney(value) },
     ],
   };
@@ -358,6 +412,9 @@ export class OrgJournalEntriesComponent {
           this.errorRequestId.set(null);
           const page = Number(params.get('page') || 1);
           const storeId = params.get('store_id');
+          this.establishment.set(
+            storeId === 'none' ? 'none' : storeId && Number(storeId) > 0 ? Number(storeId) : null,
+          );
           const search = params.get('search') || '';
           const status = params.get('status') || '';
           const entryType = params.get('entry_type') || '';
@@ -396,6 +453,10 @@ export class OrgJournalEntriesComponent {
       .subscribe((res) => {
         this.rows.set(res?.data ?? []);
         this.meta.set(this.normalizeMeta(res?.meta));
+        this.scopeLabel.set(
+          (res?.meta as { scope_label?: string } | undefined)?.scope_label ||
+            'Todos (consolidado)',
+        );
         this.loading.set(false);
       });
   }

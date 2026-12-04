@@ -171,7 +171,14 @@ describe('Contabilidad de tienda: asientos por tienda (F1 T1.3)', () => {
         fiscal_period_id: 3,
         status: { in: ['posted', 'voided'] },
       });
-      expect(where.AND[1]).toEqual({ store_id: 70 });
+      // F9-R5 / P2-1: its entries, plus the entries holding a line of it;
+      // the lines are then read by COALESCE(line.store_id, entry.store_id).
+      expect(where.AND[1]).toEqual({
+        OR: [
+          { store_id: 70 },
+          { accounting_entry_lines: { some: { store_id: 70 } } },
+        ],
+      });
     });
 
     it('STORE: el balance de prueba consulta igual que la base', async () => {

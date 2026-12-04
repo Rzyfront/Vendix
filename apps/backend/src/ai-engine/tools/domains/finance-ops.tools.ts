@@ -8,6 +8,7 @@ import { BudgetVarianceService } from '../../../domains/store/accounting/budgets
 import { ReconciliationService } from '../../../domains/store/accounting/bank-reconciliation/reconciliation.service';
 import { ReconciliationMatchingService } from '../../../domains/store/accounting/bank-reconciliation/reconciliation-matching.service';
 import { ConsolidationService } from '../../../domains/store/accounting/consolidation/consolidation.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
 
 /**
  * Familia finance-ops de Vexi (paso 12, track B). 4 reads (`readOnly: true`)
@@ -490,6 +491,15 @@ export function createFinanceOpsTools(
       },
       requiredPermissions: [PERM_CONSOLIDATION_READ],
       handler: guard(async (args) => {
+        // R2 / F9-R10: the consolidation is seen only from the organization;
+        // from a store it would expose sibling stores' adjustments.
+        if (RequestContextService.getContext()?.app_type !== 'ORG_ADMIN') {
+          return {
+            error: 'La consolidación se ve desde el panel de la organización.',
+            next_step:
+              'Pide a un administrador de la organización que la revise en Organización → Contabilidad → Consolidación.',
+          };
+        }
         if (args?.session_id !== undefined && args.session_id !== null) {
           const session_id = Number(args.session_id);
           if (!Number.isInteger(session_id) || session_id <= 0) {

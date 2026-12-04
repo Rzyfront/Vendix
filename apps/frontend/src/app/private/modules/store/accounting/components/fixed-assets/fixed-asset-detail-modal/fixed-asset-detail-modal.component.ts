@@ -6,6 +6,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { AccountingService } from '../../../services/accounting.service';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { organizationOwnedLabel } from '../../../../../../../shared/utils/organization-owned.util';
 import {
   FixedAsset,
   DepreciationScheduleEntry,
@@ -58,6 +59,9 @@ import {
                     [class]="getStatusClass(asset()?.status ?? '')">
                 {{ getStatusLabel(asset()?.status ?? '') }}
               </span>
+              @if (owner_label(); as owner) {
+                <p class="mt-1 text-[10px] font-bold uppercase text-text-secondary">{{ owner }}</p>
+              }
             </div>
             <div>
               <p class="text-xs text-text-secondary">Metodo</p>
@@ -212,7 +216,7 @@ import {
           }
 
           <!-- Actions (only for active assets) -->
-          @if (asset()?.status === 'active') {
+          @if (asset()?.status === 'active' && !owner_label()) {
             <div class="border-t border-border pt-4">
               <h4 class="text-sm font-semibold text-text-primary mb-3">Acciones</h4>
 
@@ -276,6 +280,8 @@ export class FixedAssetDetailModalComponent {
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
   readonly asset = input<FixedAsset | null>(null);
+  // R4: the organization's assets are read-only in the store.
+  readonly owner_label = computed(() => organizationOwnedLabel(this.asset()));
   readonly assetUpdated = output<void>();
 
   private accounting_service = inject(AccountingService);

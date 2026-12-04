@@ -7,6 +7,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { entryLineStoreId } from '../shared/entry-line-store';
 
 type EntryStatus = 'draft' | 'posted' | 'voided';
 
@@ -105,6 +106,7 @@ export async function voidEntryWithReversal(
       third_party_type?: string | null;
       third_party_name?: string | null;
       third_party_tax_id?: string | null;
+      store_id?: number | null;
     }>;
   },
   actor: { organization_id: number; user_id?: number | null },
@@ -188,6 +190,8 @@ export async function voidEntryWithReversal(
         third_party_type: line.third_party_type ?? null,
         third_party_name: line.third_party_name ?? null,
         third_party_tax_id: line.third_party_tax_id ?? null,
+        // F9 · M5a: the reversal keeps the store of each original line.
+        store_id: entryLineStoreId(line.store_id, entry.store_id),
       })),
     });
   }

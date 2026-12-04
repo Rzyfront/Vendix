@@ -1676,6 +1676,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Los ajustes de consolidación no cuadran: el débito debe ser igual al crédito.',
   CONSOLIDATION_NOT_MULTI_STORE:
     'La consolidación solo está disponible para organizaciones con más de una tienda.',
+  CONSOLIDATION_ORG_ONLY:
+    'La consolidación se ve desde el panel de la organización.',
   CONSOLIDATION_SESSION_ALREADY_COMPLETED:
     'Esta consolidación ya se completó y no se puede modificar.',
   CONSOLIDATION_SESSION_NOT_DRAFT:

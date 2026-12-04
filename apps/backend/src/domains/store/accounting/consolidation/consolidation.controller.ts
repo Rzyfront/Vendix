@@ -16,13 +16,18 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { ConsolidationService } from './consolidation.service';
 import { IntercompanyDetectionService } from './intercompany-detection.service';
 import { ConsolidatedReportsService } from './consolidated-reports.service';
+import { ConsolidationOrgOnlyGuard } from './consolidation-org-only.guard';
 import { CreateSessionDto } from './dto/create-session.dto';
 import { QuerySessionDto } from './dto/query-session.dto';
 import { QueryTransactionsDto } from './dto/query-transactions.dto';
 import { CreateAdjustmentDto } from './dto/create-adjustment.dto';
 
+/**
+ * Store panel: consolidation is seen only from the organization (R2,
+ * F9-R10). The routes stay so old clients get a clear 403 instead of a 404.
+ */
 @Controller('store/accounting/consolidation')
-@UseGuards(PermissionsGuard)
+@UseGuards(PermissionsGuard, ConsolidationOrgOnlyGuard)
 export class ConsolidationController {
   constructor(
     private readonly consolidation_service: ConsolidationService,

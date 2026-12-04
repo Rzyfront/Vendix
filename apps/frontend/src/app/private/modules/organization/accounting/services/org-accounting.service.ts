@@ -49,7 +49,118 @@ export interface JournalEntryRow {
   total_credit?: string | number;
   store_id?: number | null;
   store?: { id: number; name: string } | null;
+  source_type?: string | null;
   accounting_entry_lines?: JournalEntryLineRow[];
+}
+
+/** F9: one account row of the organization's financial reports. */
+export interface OrgReportAccountRow {
+  account_id: number | null;
+  account_code: string;
+  account_name: string;
+  section?: string;
+  total_debit: number;
+  total_credit: number;
+  balance: number;
+  signed_balance?: number;
+  is_synthetic?: boolean;
+}
+
+/** F9-R2 / F9-R7: what the report read, by name (never an id). */
+export interface OrgReportMeta {
+  scope: 'establishment' | 'entity' | 'management_consolidated';
+  establishment: 'store' | 'none' | 'all';
+  store_name: string | null;
+  entity_name: string | null;
+  entity_tax_id: string | null;
+  scope_label: string;
+  title: string;
+}
+
+export interface OrgReportSection {
+  accounts: OrgReportAccountRow[];
+  total: number;
+}
+
+export interface OrgTrialBalanceReport {
+  accounts: OrgReportAccountRow[];
+  totals: { total_debit: number; total_credit: number; difference: number; is_balanced: boolean };
+  meta: OrgReportMeta;
+}
+
+export interface OrgIncomeStatementReport {
+  revenue: OrgReportSection;
+  cost_of_sales: OrgReportSection;
+  production_costs: OrgReportSection;
+  operating_expenses: OrgReportSection;
+  gross_profit: number;
+  net_income: number;
+  meta: OrgReportMeta;
+}
+
+export interface OrgBalanceSheetReport {
+  assets: OrgReportSection;
+  liabilities: OrgReportSection;
+  equity: OrgReportSection;
+  memorandum_accounts: {
+    note: string;
+    accounts: OrgReportAccountRow[];
+    total_debit: number;
+    total_credit: number;
+  };
+  balance_check: {
+    total_assets: number;
+    total_liabilities_and_equity: number;
+    difference: number;
+    is_balanced: boolean;
+  };
+  meta: OrgReportMeta;
+}
+
+export interface OrgGeneralLedgerReport {
+  account: { code: string; name: string };
+  opening_balance: number;
+  lines: Array<{
+    line_id: number;
+    entry_number: string;
+    entry_date: string;
+    entry_description: string | null;
+    line_description: string | null;
+    store: { name: string } | null;
+    debit_amount: number;
+    credit_amount: number;
+    running_balance: number;
+  }>;
+  totals: { total_debit: number; total_credit: number; final_balance: number };
+  closing_balance: number;
+  meta: OrgReportMeta;
+}
+
+export type OrgFinancialReportKind =
+  | 'trial-balance'
+  | 'income-statement'
+  | 'balance-sheet'
+  | 'general-ledger';
+
+export interface OrgFinancialReportQuery {
+  fiscal_period_id: number;
+  /** A store, `'none'` («Sin establecimiento») or absent («Todos»). */
+  store_id?: number | 'none' | null;
+  account_id?: number | null;
+}
+
+/** F9-R4: manual entry of the organization; `store_id: null` = «Sin establecimiento». */
+export interface OrgCreateJournalEntryDto {
+  fiscal_period_id: number;
+  entry_date: string;
+  description?: string;
+  store_id: number | null;
+  lines: Array<{
+    account_id: number;
+    description?: string;
+    debit_amount: number;
+    credit_amount: number;
+  }>;
 }
 
 export interface FiscalPeriodRow {
@@ -93,6 +204,25 @@ export class OrgAccountingService {
   getJournalEntries(query?: Record<string, any>): Observable<ApiResponse<JournalEntryRow[]>> {
     return this.http.get<ApiResponse<JournalEntryRow[]>>(
       `${this.apiUrl}/organization/accounting/journal-entries`,
+      { params: this.toParams(query) },
+    );
+  }
+
+  /** F9-R4: «Nuevo asiento» from the organization. */
+  createJournalEntry(dto: OrgCreateJournalEntryDto): Observable<ApiResponse<JournalEntryRow>> {
+    return this.http.post<ApiResponse<JournalEntryRow>>(
+      `${this.apiUrl}/organization/accounting/journal-entries`,
+      dto,
+    );
+  }
+
+  /** F9: financial reports by establishment and consolidated. */
+  getFinancialReport<T>(
+    kind: OrgFinancialReportKind,
+    query: OrgFinancialReportQuery,
+  ): Observable<ApiResponse<T>> {
+    return this.http.get<ApiResponse<T>>(
+      `${this.apiUrl}/organization/reports/financial/${kind}`,
       { params: this.toParams(query) },
     );
   }

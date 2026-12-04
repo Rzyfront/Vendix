@@ -198,14 +198,15 @@ export interface CreateAdjustmentPayload {
  * Organization-level consolidation accounting service.
  *
  * Consumes the backend consolidation controller mounted at
- * `store/accounting/consolidation/*`. The backend resolves the active
+ * `organization/accounting/consolidation/*` (F9-R6). The backend resolves the active
  * organization from the authenticated context (scoped Prisma), so no
  * organization_id is sent from the client.
  */
 @Injectable({ providedIn: 'root' })
 export class OrgConsolidationService {
   private readonly http = inject(HttpClient);
-  private readonly base = `${environment.apiUrl}/store/accounting/consolidation`;
+  // F9-R6: the organization's own endpoint (no store:* permissions needed).
+  private readonly base = `${environment.apiUrl}/organization/accounting/consolidation`;
 
   // ===== Sessions CRUD / lifecycle =====
 

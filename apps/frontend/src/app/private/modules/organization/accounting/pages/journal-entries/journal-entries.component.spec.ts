@@ -7,6 +7,7 @@ import { of, throwError } from 'rxjs';
 import { OrgJournalEntriesComponent } from './journal-entries.component';
 import { OrgAccountingService } from '../../services/org-accounting.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
  * FQ2 (RQ2.8, RQ2.9) — Libro diario: si la carga falla se ve el mensaje real
@@ -16,7 +17,7 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
   let fixture: ComponentFixture<OrgJournalEntriesComponent>;
   let getEntries: jasmine.Spy;
 
-  function setup(first: unknown) {
+  function setup(first: unknown, permissions: string[] = []) {
     getEntries = jasmine.createSpy('getJournalEntries').and.returnValues(first, of({
       data: [],
       meta: { total: 0, page: 1, limit: 25, totalPages: 1 },
@@ -26,6 +27,10 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: OrgAccountingService, useValue: { getJournalEntries: getEntries } },
+        {
+          provide: AuthFacade,
+          useValue: { hasPermission: (p: string) => permissions.includes(p) },
+        },
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (v: unknown) => String(v) },
@@ -115,5 +120,18 @@ describe('OrgJournalEntriesComponent — fallo de carga (FQ2)', () => {
     expect(t).toContain('Venta de contado');
     expect(t).toContain('413505 · Ventas');
     expect(t).toContain('Ingreso por ventas');
+  });
+
+  it('«Nuevo asiento» solo se ve con organization:accounting:journal_entries:create (P3-4)', () => {
+    const empty = of({ data: [], meta: { total: 0, page: 1, limit: 25, totalPages: 1 } });
+    const button = () =>
+      (fixture.nativeElement as HTMLElement).querySelector('[data-testid="journal-new-entry"]');
+
+    setup(empty);
+    expect(button()).toBeNull();
+
+    TestBed.resetTestingModule();
+    setup(empty, ['organization:accounting:journal_entries:create']);
+    expect(button()).not.toBeNull();
   });
 });

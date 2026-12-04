@@ -5398,6 +5398,11 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Consolidation is only available for multi-store organizations',
   },
+  CONSOLIDATION_ORG_ONLY: {
+    code: 'CONSOLIDATION_ORG_ONLY',
+    httpStatus: 403,
+    devMessage: 'La consolidación se ve desde la organización.',
+  },
   CONSOLIDATION_SESSION_NOT_DRAFT: {
     code: 'CONSOLIDATION_SESSION_NOT_DRAFT',
     httpStatus: 400,

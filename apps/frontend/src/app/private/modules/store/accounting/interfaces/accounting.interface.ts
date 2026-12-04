@@ -1,3 +1,4 @@
+import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 // ── Chart of Accounts ──────────────────────────────────────────────
 export interface ChartAccount {
   id: number;
@@ -512,7 +513,7 @@ export interface FixedAssetCategory {
   is_active: boolean;
 }
 
-export interface FixedAsset {
+export interface FixedAsset extends OrganizationOwnership {
   id: number;
   category_id?: number;
   category?: FixedAssetCategory;
@@ -568,7 +569,7 @@ export interface AssetReportRow {
 }
 
 // ── Budgets ─────────────────────────────────────────────────────
-export interface Budget {
+export interface Budget extends OrganizationOwnership {
   id: number;
   fiscal_period_id: number;
   fiscal_period?: FiscalPeriod;

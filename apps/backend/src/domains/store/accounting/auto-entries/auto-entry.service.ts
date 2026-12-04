@@ -22,6 +22,7 @@ import {
   getCents,
   formatCents,
 } from '../../tables/utils/split-allocation.util';
+import { entryLineStoreId } from '../shared/entry-line-store';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -101,6 +102,12 @@ export interface AutoEntryLine {
    * y la línea se postea igual que hoy (sin regresión).
    */
   third_party?: AutoEntryThirdParty;
+  /**
+   * F9 · M5a: store of THIS line when it differs from the header (e.g. the
+   * origin and destination of a transfer between stores). Omitted = the
+   * line copies the header store (`entryLineStoreId`).
+   */
+  store_id?: number | null;
 }
 
 /**
@@ -1467,6 +1474,8 @@ export class AutoEntryService {
             third_party_type: line.third_party?.type ?? null,
             third_party_name: line.third_party?.name ?? null,
             third_party_tax_id: line.third_party?.tax_id ?? null,
+            // F9 · M5a: its own store when it brings one, else the header's.
+            store_id: entryLineStoreId(line.store_id, created_entry.store_id),
           };
         }),
       });
@@ -8733,12 +8742,33 @@ export class AutoEntryService {
       ),
     ]);
 
+    // F9-R5 (plan r6): a transfer between two stores of the same entity is a
+    // document of several stores, so its header carries no store and it reads
+    // as «Sin establecimiento (organización)» («Traslados internos»), never as
+    // the store that happened to send the event.
+    const between_stores =
+      data.from_store_id != null &&
+      data.to_store_id != null &&
+      data.from_store_id !== data.to_store_id;
+
+    // F9-R5 (P2-3): each line carries its store, so each store's reports
+    // move its own inventory: destination line → to_store, origin line →
+    // from_store.
+    const [destination, origin] = lines;
+    const store_lines = between_stores
+      ? [
+          destination && { ...destination, store_id: data.to_store_id },
+          origin && { ...origin, store_id: data.from_store_id },
+        ]
+      : lines;
+
     return this.createAutoEntry({
       source_type: 'stock_transfer',
       source_id: data.transfer_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Transferencia de inventario ${data.transfer_number}`,
-      lines,
+      store_id: between_stores ? undefined : data.store_id,
+      description: `Transferencia de inventario ${data.transfer_number}`,
+      lines: store_lines,
       user_id: data.user_id,
     });
   }

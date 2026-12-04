@@ -65,10 +65,15 @@ export class CreateJournalEntryDto {
   @Type(() => Number)
   source_id?: number;
 
+  /**
+   * Only the organization panel picks it: a store of the organization, or
+   * `null` for «Sin establecimiento (organización)» (F9-R4). From a store,
+   * the store of the context always wins.
+   */
   @IsOptional()
   @IsNumber()
   @Type(() => Number)
-  store_id?: number;
+  store_id?: number | null;
 
   @IsArray()
   @ValidateNested({ each: true })
