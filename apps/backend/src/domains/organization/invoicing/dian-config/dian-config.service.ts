@@ -7,7 +7,8 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { CreateDianConfigDto } from '../../../store/invoicing/dian-config/dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from '../../../store/invoicing/dian-config/dto/update-dian-config.dto';
 import { CertificateValidationResult } from '../../../store/invoicing/dian-config/certificates/certificate-issuer.interface';
-import { certificateNitMatches } from '../../../store/invoicing/dian-config/certificates/nit-match.util';
+import { certificateNitMatches,
+  certificateOtherNitMessage } from '../../../store/invoicing/dian-config/certificates/nit-match.util';
 import { findInheritableCertificate } from '../../../store/invoicing/dian-config/certificates/inheritance.util';
 import { redactDianConfigForHttp } from '../../../store/invoicing/dian-config/dian-config-redaction.util';
 
@@ -408,7 +409,9 @@ export class OrgDianConfigService {
     const config_nit = this.onlyDigits(config.nit);
     const certificate_nit = this.onlyDigits(certificate_info?.tax_id);
     if (config_nit && !certificate_nit) {
-      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004, undefined, {
+      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004,
+        certificateOtherNitMessage(null, config_nit),
+        {
         dian_configuration_id: id,
         expected_nit: config_nit,
         certificate_nit: null,
@@ -423,7 +426,9 @@ export class OrgDianConfigService {
         dv: config.nit_dv,
       })
     ) {
-      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004, undefined, {
+      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004,
+        certificateOtherNitMessage(certificate_nit, config_nit),
+        {
         dian_configuration_id: id,
         expected_nit: config_nit,
         certificate_nit,

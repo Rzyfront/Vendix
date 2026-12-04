@@ -2,7 +2,6 @@ import {
   IsString,
   IsOptional,
   IsBoolean,
-  IsUUID,
   MaxLength,
   MinLength,
   Matches,
@@ -105,15 +104,20 @@ export class CreateDianConfigDto {
   // La columna es NOT NULL, así que la ausencia se guarda como cadena vacía: es
   // lo que los tres lectores del dato (`readiness`, checklist de plataforma,
   // directorio de tenants) ya interpretan como "sin configurar".
+  //
+  // F5-R5 (R3 · DT-6): in the test environment the assistant is permissive —
+  // missing or malformed values are saved and reported as pending; they are
+  // judged by the test set (DIAN_TEST_SET_010) and by production readiness.
+  // A production row still needs them up front.
   @ValidateIf(
     (o: CreateDianConfigDto) =>
-      o.certificate_branch !== 'without_cert' || !!o.software_id,
+      (o.environment === 'production' &&
+        o.certificate_branch !== 'without_cert') ||
+      !!o.software_id,
   )
   @TrimString()
   @IsString()
-  @IsUUID(undefined, {
-    message: 'software_id must be the UUID issued by the DIAN portal',
-  })
+  @MaxLength(100)
   software_id?: string;
 
   // The PIN is numeric in practice but its format is not contractually fixed by
@@ -126,7 +130,9 @@ export class CreateDianConfigDto {
   // habilitación lo sigue reportando como pendiente.
   @ValidateIf(
     (o: CreateDianConfigDto) =>
-      o.certificate_branch !== 'without_cert' || !!o.software_pin,
+      (o.environment === 'production' &&
+        o.certificate_branch !== 'without_cert') ||
+      !!o.software_pin,
   )
   @TrimString()
   @IsString()
@@ -162,8 +168,6 @@ export class CreateDianConfigDto {
   @IsOptional()
   @TrimString()
   @IsString()
-  @IsUUID(undefined, {
-    message: 'test_set_id must be the TestSetId UUID issued by the DIAN portal',
-  })
+  @MaxLength(100)
   test_set_id?: string;
 }

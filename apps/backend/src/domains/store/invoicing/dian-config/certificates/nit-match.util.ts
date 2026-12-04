@@ -42,3 +42,17 @@ export function certificateNitMatches(params: {
   if (base.length === cert.length + 1 && base.startsWith(cert)) return true;
   return false;
 }
+
+/**
+ * F5-R4 (A1 · DT-83): what the merchant reads when the certificate belongs to
+ * another NIT — what happened and how to fix it, with NITs, never ids.
+ */
+export function certificateOtherNitMessage(
+  certificate_nit: string | null | undefined,
+  expected_nit: string,
+): string {
+  const happened = certificate_nit
+    ? `Este certificado es de otro NIT (${certificate_nit}). Así no va a funcionar la emisión.`
+    : 'Este certificado no indica a qué NIT pertenece. Así no va a funcionar la emisión.';
+  return `${happened} Sube el certificado digital del NIT ${expected_nit}.`;
+}

@@ -438,3 +438,100 @@ describe('FiscalStatusService — deriveSatisfiedSteps.dian_config (habilitació
     ).toBe(false);
   });
 });
+
+/**
+ * F5-R3 / F5-R4 (Q6 = A · A1) — T5.2: finishing the assistant with missing
+ * steps activates the areas (no more FISCAL_STATUS_INCOMPLETE); finishing
+ * without any area still blocks with a clear message.
+ */
+describe('FiscalStatusService — finalizeActivation (F5 permissive)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createDefaultFiscalStatusBlock } = require('../interfaces/fiscal-status.interface');
+
+  const setup = (satisfied: string[], state: 'WIP' | 'INACTIVE' = 'WIP') => {
+    const block = createDefaultFiscalStatusBlock();
+    for (const area of ['invoicing', 'accounting', 'payroll'] as const) {
+      block[area].state = area === 'invoicing' ? state : 'INACTIVE';
+    }
+    block.invoicing.wizard.selected_areas = ['invoicing'];
+    block.invoicing.wizard.step_sequence = [
+      'area_selection',
+      'legal_data',
+      'dian_config',
+      'default_taxes',
+      'validation',
+    ];
+    let written: any = null;
+    const resolver = {
+      getStatusBlock: jest.fn().mockResolvedValue({
+        fiscal_scope: 'STORE',
+        store_id: 10,
+        fiscal_status: block,
+        source_exists: true,
+      }),
+      writeStatusBlock: jest.fn(async (_o: number, _s: number, mutator: any) => {
+        written = await mutator(JSON.parse(JSON.stringify(block)));
+        return { fiscal_scope: 'STORE', store_id: 10, fiscal_status: written };
+      }),
+    };
+    const service = new FiscalStatusService(
+      { withoutScope: () => ({}) } as any,
+      resolver as any,
+      { emit: jest.fn() } as any,
+      {} as any,
+    );
+    jest
+      .spyOn(service as any, 'computeSatisfiedSteps')
+      .mockResolvedValue(new Set(satisfied));
+    jest.spyOn(service as any, 'writeAuditRows').mockResolvedValue(undefined);
+    return { service, resolver, written: () => written };
+  };
+
+  it('missing steps → 200, area ACTIVE, flagged with pending and the missing steps returned', async () => {
+    const { service, written } = setup(['default_taxes']);
+
+    const result = await service.finalizeActivation({
+      organization_id: 1,
+      store_id: 10,
+      selected_areas: ['invoicing'],
+    });
+
+    expect(result.fiscal_status.invoicing.state).toBe('ACTIVE');
+    expect(written().invoicing.activated_with_pending).toBe(true);
+    expect(result.areas).toEqual(['invoicing']);
+    expect(result.missing_steps).toEqual({ invoicing: ['legal_data', 'dian_config'] });
+  });
+
+  it('complete → ACTIVE exactly as before, without the pending flag', async () => {
+    const { service, written } = setup(['legal_data', 'dian_config', 'default_taxes']);
+
+    const result = await service.finalizeActivation({
+      organization_id: 1,
+      store_id: 10,
+      selected_areas: ['invoicing'],
+    });
+
+    expect(result.fiscal_status.invoicing.state).toBe('ACTIVE');
+    expect(written().invoicing.activated_with_pending).toBe(false);
+    expect(result.missing_steps).toEqual({});
+  });
+
+  it('A1: finishing without any area blocks with «Elige al menos un área para terminar el asistente.»', async () => {
+    const { service, resolver } = setup([]);
+    const block = createDefaultFiscalStatusBlock();
+    resolver.getStatusBlock.mockResolvedValue({
+      fiscal_scope: 'STORE',
+      store_id: 10,
+      fiscal_status: block,
+      source_exists: true,
+    });
+
+    await expect(
+      service.finalizeActivation({ organization_id: 1, store_id: 10, selected_areas: [] }),
+    ).rejects.toMatchObject({
+      errorCode: 'FISCAL_STATUS_INVALID_TRANSITION',
+      message: 'Elige al menos un área para terminar el asistente.',
+    });
+    expect(resolver.writeStatusBlock).not.toHaveBeenCalled();
+  });
+});

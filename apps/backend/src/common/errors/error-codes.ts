@@ -3055,6 +3055,21 @@ export const ErrorCodes = {
    * allá se activa el área fiscal, acá se termina el set de pruebas ante la
    * DIAN. Un solo código obligaría a un mensaje que no sirve para ninguno.
    */
+  /**
+   * F5-R8 (Q6 = A): the invoicing area was activated with pending items and
+   * one of them still blocks emission. Nothing goes to the DIAN until it is
+   * completed; `details.pending` lists what is missing.
+   */
+  INVOICING_PENDING_001: {
+    code: 'INVOICING_PENDING_001',
+    httpStatus: 403,
+    devMessage:
+      'Electronic emission is held until the pending fiscal setup items are completed',
+    suggested_action: {
+      label: 'Ver qué falta',
+      route: '/admin/fiscal',
+    },
+  },
   INVOICING_ENABLEMENT_001: {
     code: 'INVOICING_ENABLEMENT_001',
     httpStatus: 403,
@@ -5000,6 +5015,21 @@ export const ErrorCodes = {
    * la habilitación, así que enviar con otro emisor gasta el envío y la numeración
    * en documentos que no puede aceptar. Se detecta antes de reservar consecutivos.
    */
+  /**
+   * F5-R7: the test set was requested without what the DIAN needs (certificate,
+   * Software ID, PIN, TestSetId). Answered with `details.pending` and ZERO calls
+   * to the DIAN, so no consecutive is reserved.
+   */
+  DIAN_TEST_SET_010: {
+    code: 'DIAN_TEST_SET_010',
+    httpStatus: 412,
+    devMessage:
+      'The DIAN test set cannot run yet: required enablement data is missing (see details.pending)',
+    suggested_action: {
+      label: 'Completar la activación',
+      route: '/admin/invoicing/activation',
+    },
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,
@@ -7107,6 +7137,21 @@ export const ErrorCodes = {
     code: 'FISCAL_STATUS_INCOMPLETE',
     httpStatus: 409,
     devMessage: 'Fiscal area cannot be activated with incomplete required steps',
+  },
+  /**
+   * F5-R4 (A1 · DT-83): the same NIT is being configured for a second store of
+   * the organization in per-store fiscal mode. Applies only when a NIT is
+   * configured or changed (P-F5.1 = A); stores that already share it keep
+   * working.
+   */
+  FISCAL_NIT_DUPLICATE: {
+    code: 'FISCAL_NIT_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'This NIT is already configured for another store of the organization',
+    suggested_action: {
+      label: 'Configurar el modo fiscal de la organización',
+      route: '/admin/fiscal/wizard',
+    },
   },
 
   // Multi-tarifa (Price Tiers)
