@@ -213,7 +213,7 @@ describe('WithholdingResolverService.evaluate (pure core)', () => {
         base: 1_000_000,
         uvtValue: UVT,
         concepts: [retefuente, reteiva],
-        tenant: { tax_regime: 'SIMPLIFICADO', is_self_withholder: false },
+        tenant: { tax_regime: 'SIMPLE', is_self_withholder: false },
         customer: agentCustomer,
       });
       // retefuente gated; reteiva still suffered
