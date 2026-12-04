@@ -19,6 +19,9 @@ import type { CellLine, EngineFormat, EngineRow } from './exogenous-engine.types
 export const LAST_NOT_GUARANTEED_YEAR = 2026;
 export const NOT_GUARANTEED_NOTICE =
   'No garantizado para presentar: Vendix no promete la exógena de este año gravable. Úsala como revisión; el soporte es el auxiliar por tercero.';
+/** Razón de `can_generate: false` en un año no garantizado sin bloqueantes. */
+export const OFFICIAL_FILE_NOT_GUARANTEED =
+  'Sin bloqueantes en la revisión. El archivo oficial de este año gravable no está garantizado: Vendix no lo genera para presentar.';
 
 export interface PreviewThirdParty {
   document_type: string | null;
@@ -51,6 +54,12 @@ export interface ExogenousPreview {
   totals: Record<string, number>;
   grand_total: number;
   validations: ExogenousValidationResult;
+  /** La revisión no tiene bloqueantes (no dice nada del archivo oficial). */
+  review_clean: boolean;
+  /**
+   * Se puede generar el archivo oficial: sin bloqueantes y en un año que
+   * Vendix garantiza (> LAST_NOT_GUARANTEED_YEAR). FF4 lee este campo.
+   */
   can_generate: boolean;
   generate_blocked_reason: string | null;
 }
@@ -119,7 +128,9 @@ export class ExogenousPreviewService {
   ): Promise<ExogenousCellDetail> {
     const { format, result } = await this.engine.compute(ctx, fiscal_year, format_code);
     const row = result.rows.find(
-      (r) => r.concept_code === cell.concept_code && r.third_party.nit === cell.nit,
+      (r) =>
+        r.concept_code === cell.concept_code &&
+        r.third_party.nit === cell.nit.toUpperCase(),
     );
     const column = format.columns.find((c) => c.code === cell.column_code);
     if (!row || !column) {
@@ -278,6 +289,7 @@ export class ExogenousPreviewService {
       };
     });
     const blocking = validations.blocking.length;
+    const not_guaranteed = format.fiscal_year <= LAST_NOT_GUARANTEED_YEAR;
     return {
       fiscal_year: format.fiscal_year,
       format: {
@@ -287,16 +299,19 @@ export class ExogenousPreviewService {
         dian_resolution: format.dian_resolution,
         config_version: format.config_version,
       },
-      notice: format.fiscal_year <= LAST_NOT_GUARANTEED_YEAR ? NOT_GUARANTEED_NOTICE : null,
+      notice: not_guaranteed ? NOT_GUARANTEED_NOTICE : null,
       columns: format.columns.map((c) => ({ code: c.code, name: c.name })),
       rows: preview_rows,
       totals,
       grand_total: round2(Object.values(totals).reduce((a, b) => a + b, 0)),
       validations,
-      can_generate: blocking === 0,
+      review_clean: blocking === 0,
+      can_generate: blocking === 0 && !not_guaranteed,
       generate_blocked_reason:
         blocking === 0
-          ? null
+          ? not_guaranteed
+            ? OFFICIAL_FILE_NOT_GUARANTEED
+            : null
           : blocking === 1
             ? `No se puede generar: ${validations.blocking[0].message}`
             : `No se puede generar: hay ${blocking} bloqueantes por corregir.`,

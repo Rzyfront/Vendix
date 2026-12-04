@@ -22,6 +22,8 @@ export const EXOGENOUS_PREVIEW_TEXTS = {
   blockingHeading: 'Bloqueantes por corregir',
   warningsHeading: 'Advertencias',
   readyToGenerate: 'Sin bloqueantes: la vista previa está lista para generar.',
+  /** Año no garantizado sin bloqueantes: neutro, nunca «lista» (R6 · Q37 · DT-71). */
+  reviewClean: 'Sin bloqueantes en la revisión.',
   concept: 'Concepto',
   thirdParty: 'Tercero',
   total: 'Total',

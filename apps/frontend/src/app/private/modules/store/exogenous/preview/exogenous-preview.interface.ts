@@ -37,6 +37,9 @@ export interface ExogenousPreview {
   totals: Record<string, number>;
   grand_total: number;
   validations: { blocking: ExogenousIssue[]; warnings: ExogenousIssue[] };
+  /** La revisión no tiene bloqueantes (no dice nada del archivo oficial). */
+  review_clean: boolean;
+  /** Se puede generar el archivo oficial (nunca en un año no garantizado). */
   can_generate: boolean;
   generate_blocked_reason: string | null;
 }

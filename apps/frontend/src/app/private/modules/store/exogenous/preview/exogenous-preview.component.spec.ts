@@ -49,6 +49,7 @@ describe('ExogenousPreviewComponent (FF2)', () => {
       ],
       warnings: [],
     },
+    review_clean: false,
     can_generate: false,
     generate_blocked_reason:
       'No se puede generar: La cuenta 5115 Impuestos tiene movimiento en 2026 ($250.000,00) y no está asignada a ningún formato.',
@@ -147,6 +148,32 @@ describe('ExogenousPreviewComponent (FF2)', () => {
     expect(table).toContain('Asesores Andinos SAS');
     expect(table).toContain('31 900123456-8');
     expect(table).toContain('$1110000');
+  });
+
+  it('2026 sin bloqueantes dice «Sin bloqueantes en la revisión», nunca «lista para generar» (P2-4)', async () => {
+    permissions = ['store:exogenous:config:read', 'store:exogenous:preview'];
+    api.preview.and.returnValue(
+      of({
+        success: true,
+        data: {
+          ...PREVIEW,
+          validations: { blocking: [], warnings: [] },
+          review_clean: true,
+          can_generate: false,
+          generate_blocked_reason:
+            'Sin bloqueantes en la revisión. El archivo oficial de este año gravable no está garantizado: Vendix no lo genera para presentar.',
+        },
+      }),
+    );
+    const fixture = setup();
+    await fixture.whenStable();
+    fixture.componentInstance.loadPreview();
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+
+    expect(text(el, 'preview-notice')).toContain('No garantizado para presentar');
+    expect(text(el, 'preview-generate-status')).toBe('Sin bloqueantes en la revisión.');
+    expect(el.textContent).not.toContain('lista para generar');
   });
 
   it('los formatos bloqueados no se pueden elegir', () => {

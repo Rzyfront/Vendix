@@ -3,7 +3,9 @@ import { ExogenousEngineService } from './exogenous-engine.service';
 import { ExogenousValidationService } from './exogenous-validation.service';
 import {
   ExogenousPreviewService,
+  LAST_NOT_GUARANTEED_YEAR,
   NOT_GUARANTEED_NOTICE,
+  OFFICIAL_FILE_NOT_GUARANTEED,
 } from './exogenous-preview.service';
 import {
   CTX,
@@ -64,10 +66,29 @@ describe('ExogenousPreviewService (TF2.3)', () => {
     ]);
     expect(preview.totals).toEqual({ pago_deducible: 3_600_000, ret_renta: 110_000 });
     expect(preview.grand_total).toBe(3_710_000);
+    expect(preview.review_clean).toBe(false);
     expect(preview.can_generate).toBe(false);
     expect(preview.generate_blocked_reason).toBe(
       'No se puede generar: Beatriz Bernal (NIT 1020304050) no tiene dirección ni municipio registrado; el formato 1001 lo exige.',
     );
+  });
+
+  it('P2-4: 2026 sin bloqueantes nunca queda «lista para generar»; 2027 sí', async () => {
+    const { service } = build();
+    const toPreview = (fiscal_year: number) =>
+      (service as any).toPreview(
+        { fiscal_year, format_code: '1001', name: 'Pagos', format_version: '10', dian_resolution: 'Res', config_version: 1, columns: [], concepts: [], rules: [], minor_amount_threshold: null, generic_nit: null },
+        [],
+        { blocking: [], warnings: [] },
+      );
+
+    const y2026 = toPreview(LAST_NOT_GUARANTEED_YEAR);
+    expect(y2026).toMatchObject({ notice: NOT_GUARANTEED_NOTICE, review_clean: true, can_generate: false });
+    expect(y2026.generate_blocked_reason).toBe(OFFICIAL_FILE_NOT_GUARANTEED);
+    expect(y2026.generate_blocked_reason).not.toContain('lista para generar');
+
+    const y2027 = toPreview(LAST_NOT_GUARANTEED_YEAR + 1);
+    expect(y2027).toMatchObject({ notice: null, review_clean: true, can_generate: true, generate_blocked_reason: null });
   });
 
   it('la respuesta no expone ids internos', async () => {

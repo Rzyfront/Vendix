@@ -1,6 +1,6 @@
 import { Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { forkJoin } from 'rxjs';
+import { Subscription, forkJoin } from 'rxjs';
 import {
   AlertBannerComponent,
   ButtonComponent,
@@ -126,10 +126,19 @@ interface FormatOption {
             </app-alert-banner>
           }
 
-          <p data-testid="preview-generate-status"
-            [class]="p.can_generate ? 'text-sm font-medium text-[var(--color-success)]' : 'text-sm font-medium text-[var(--color-error)]'">
-            {{ p.can_generate ? t.readyToGenerate : p.generate_blocked_reason }}
-          </p>
+          @if (p.can_generate) {
+            <p data-testid="preview-generate-status" class="text-sm font-medium text-[var(--color-success)]">
+              {{ t.readyToGenerate }}
+            </p>
+          } @else if (p.review_clean) {
+            <p data-testid="preview-generate-status" class="text-sm font-medium text-text-secondary">
+              {{ t.reviewClean }}
+            </p>
+          } @else {
+            <p data-testid="preview-generate-status" class="text-sm font-medium text-[var(--color-error)]">
+              {{ p.generate_blocked_reason }}
+            </p>
+          }
 
           @if (p.rows.length === 0) {
             <p class="text-sm text-text-secondary">{{ t.emptyRows }}</p>
@@ -288,13 +297,18 @@ export class ExogenousPreviewComponent {
     this.errorMessage.set(null);
   }
 
+  private formatsSubscription?: Subscription;
+
   loadFormats(
     scope: ExogenousPreviewScope = this.scope(),
     year: number = this.year(),
     store_id: string | null = this.storeId(),
   ): void {
     this.preview.set(null);
-    forkJoin({
+    // Un cambio de año cancela la consulta anterior: una respuesta vieja no
+    // pisa el selector del año nuevo.
+    this.formatsSubscription?.unsubscribe();
+    this.formatsSubscription = forkJoin({
       templates: this.api.listTemplates(scope, year),
       configs: this.api.listConfigs(scope, year, store_id),
     })
