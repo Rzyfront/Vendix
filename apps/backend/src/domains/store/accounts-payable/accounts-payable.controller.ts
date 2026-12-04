@@ -1,7 +1,16 @@
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { UseGuards } from '@nestjs/common';
-import { Controller, Get, Post, Body, Param, Query, Req } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Param,
+  ParseIntPipe,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AccountsPayableService } from './accounts-payable.service';
 import { ApAgingService } from './services/ap-aging.service';
@@ -116,8 +125,8 @@ export class AccountsPayableController {
   // ─── DETAIL ────────────────────────────────────────────────
   @Get(':id')
   @Permissions('store:accounts_payable:read')
-  async findOne(@Param('id') id: string) {
-    const result = await this.ap_service.findOne(+id);
+  async findOne(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.ap_service.findOne(id);
     return this.response_service.success(result);
   }
 
@@ -125,11 +134,11 @@ export class AccountsPayableController {
   @Post(':id/payment')
   @Permissions('store:accounts_payable:payment')
   async registerPayment(
-    @Param('id') id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: RegisterApPaymentDto,
     @Req() req: any,
   ) {
-    const result = await this.ap_service.registerPayment(+id, dto, req.user.id);
+    const result = await this.ap_service.registerPayment(id, dto, req.user.id);
     return this.response_service.success(
       result,
       'Pago registrado exitosamente',
@@ -140,10 +149,10 @@ export class AccountsPayableController {
   @Post(':id/schedule')
   @Permissions('store:accounts_payable:schedule')
   async schedulePayment(
-    @Param('id') id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: ScheduleApPaymentDto,
   ) {
-    const result = await this.scheduling_service.schedulePayment(+id, dto);
+    const result = await this.scheduling_service.schedulePayment(id, dto);
     return this.response_service.success(
       result,
       'Pago programado exitosamente',
@@ -153,8 +162,8 @@ export class AccountsPayableController {
   // ─── CANCEL SCHEDULE ───────────────────────────────────────
   @Post('schedules/:scheduleId/cancel')
   @Permissions('store:accounts_payable:schedule')
-  async cancelSchedule(@Param('scheduleId') scheduleId: string) {
-    const result = await this.scheduling_service.cancelSchedule(+scheduleId);
+  async cancelSchedule(@Param('scheduleId', ParseIntPipe) scheduleId: number) {
+    const result = await this.scheduling_service.cancelSchedule(scheduleId);
     return this.response_service.success(
       result,
       'Pago programado cancelado exitosamente',
@@ -164,8 +173,8 @@ export class AccountsPayableController {
   // ─── WRITE OFF ─────────────────────────────────────────────
   @Post(':id/write-off')
   @Permissions('store:accounts_payable:write_off')
-  async writeOff(@Param('id') id: string, @Req() req: any) {
-    const result = await this.ap_service.writeOff(+id, req.user.id);
+  async writeOff(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    const result = await this.ap_service.writeOff(id, req.user.id);
     return this.response_service.success(
       result,
       'Cuenta castigada exitosamente',
