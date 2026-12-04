@@ -131,6 +131,13 @@ const REPORTS_SUB_TABS: AccountingSubTab[] = [
     icon: 'scale',
     route: '/admin/accounting/reports/inventory-reconciliation',
   },
+  {
+    // FV0 · TV0.7: what Vex changed in fiscal/accounting data (P1 = A).
+    id: 'vex-log',
+    label: 'Registro de Vex',
+    icon: 'bot',
+    route: '/admin/accounting/reports/vex-log',
+  },
 ];
 
 export const accountingRoutes: Routes = [
@@ -422,6 +429,13 @@ export const accountingRoutes: Routes = [
             loadComponent: () =>
               import('./components/reports/inventory-reconciliation/inventory-reconciliation.component').then(
                 (c) => c.InventoryReconciliationComponent,
+              ),
+          },
+          {
+            path: 'vex-log',
+            loadComponent: () =>
+              import('./components/reports/vex-fiscal-log/vex-fiscal-log.component').then(
+                (c) => c.VexFiscalLogComponent,
               ),
           },
         ],
