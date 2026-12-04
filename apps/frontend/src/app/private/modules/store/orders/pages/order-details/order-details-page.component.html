@@ -896,12 +896,16 @@
             <div slot="header" class="oi-header flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 text-left">
               <div class="oi-header-title flex min-w-0 flex-wrap items-center gap-2">
                 <h3 class="text-lg font-bold text-text-primary">Ítems de la Orden</h3>
-                <!-- Como develop: el conteo con su palabra, en texto visible. -->
+                <!-- «N productos» o «X productos sin entregar» si queda algo. -->
                 <span
-                  class="inline-flex h-6 items-center justify-center rounded-md bg-text-secondary/10 px-2 text-xs font-semibold text-text-secondary"
+                  class="inline-flex h-6 items-center justify-center rounded-md px-2 text-xs font-semibold"
+                  [class.bg-text-secondary/10]="pendingDeliveryLines().length === 0"
+                  [class.text-text-secondary]="pendingDeliveryLines().length === 0"
+                  [class.bg-warning/15]="pendingDeliveryLines().length > 0"
+                  [class.text-warning]="pendingDeliveryLines().length > 0"
                   data-testid="order-items-count"
                 >
-                  {{ orderData.order_items?.length || 0 }} productos
+                  {{ itemsCountLabel() }}
                 </span>
                 @if (cancellationPaid()) {
                   <app-tooltip
@@ -990,8 +994,29 @@
                     </app-button>
                   </app-tooltip>
                 }
-                <!-- Cocina física: reimpresión de comanda y entrega en bloque. -->
-                @if (kitchenTicketPrint.isPhysicalKitchen() && (printableTicketIds().length > 0 || deliverableKitchenItems().length > 0)) {
+                <!-- Entrega en bloque: todas las líneas que el backend deja
+                     entregar ya (misma regla que el control de cada ítem). -->
+                @if (deliverableItems().length > 0) {
+                  <app-tooltip
+                    [content]="'Marca como entregados los ' + deliverableItems().length + ' ítem(s) pendientes que ya se pueden entregar'"
+                    color="default"
+                    size="sm"
+                  >
+                    <app-button
+                      variant="success"
+                      size="sm"
+                      [loading]="deliveringAll()"
+                      [disabled]="deliveringAll()"
+                      (clicked)="deliverItems(deliverableItems())"
+                      data-testid="order-items-deliver-all"
+                    >
+                      <app-icon slot="icon" name="check-check" [size]="14" />
+                      Entregar todo
+                    </app-button>
+                  </app-tooltip>
+                }
+                <!-- Cocina física: reimpresión de comanda. -->
+                @if (kitchenTicketPrint.isPhysicalKitchen() && printableTicketIds().length > 0) {
                   <app-tooltip
                     [content]="printableTicketIds().length === 0 ? 'Aún no hay comandas para imprimir' : 'Vuelve a imprimir las comandas de cocina de esta orden'"
                     color="default"
@@ -1014,21 +1039,6 @@
                       </app-button>
                     </span>
                   </app-tooltip>
-                  @if (deliverableKitchenItems().length > 0) {
-                    <app-tooltip content="Marca como entregados todos los platos que siguen en cocina" color="default" size="sm">
-                      <app-button
-                        variant="success"
-                        size="sm"
-                        [loading]="deliveringAll()"
-                        [disabled]="deliveringAll()"
-                        (clicked)="deliverAllKitchenItems()"
-                        data-testid="kitchen-deliver-all"
-                      >
-                        <app-icon slot="icon" name="check-check" [size]="14" />
-                        Entregar todo
-                      </app-button>
-                    </app-tooltip>
-                  }
                 }
               </div>
             </div>
@@ -1204,50 +1214,44 @@
                       }
                     </div>
 
-                    <!-- Avisos de la línea en texto visible (igual que develop,
-                         escritorio y celular): receta faltante, orden cobrada
-                         → Reembolso, y el motivo de la cancelación. -->
+                    <!-- Avisos de la línea: solo píldoras cortas; el motivo va
+                         en el tooltip y la acción en el menú «…» (sin párrafos). -->
                     @if (row.hasNotices) {
-                      <div class="oi-notes text-xs" data-testid="order-item-notices">
+                      <div class="oi-notes flex flex-wrap gap-1" data-testid="order-item-notices">
                         @if (row.missingRecipe) {
-                          <div
-                            class="oi-recipe-notice flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-text-primary"
-                            role="status"
-                            data-testid="order-item-missing-recipe"
+                          <app-tooltip
+                            content="Va a producción y no tiene receta vigente. Créala desde «Crear receta» en el menú de acciones"
+                            color="default"
+                            size="sm"
                           >
-                            <span class="inline-flex items-center gap-1.5 font-medium">
-                              <app-icon name="alert-triangle" [size]="13" class="shrink-0 text-warning" />
-                              Esta línea va a producción y no tiene receta vigente
+                            <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-missing-recipe">
+                              <app-badge variant="warning" size="sm">
+                                <span class="oi-badge-text font-semibold"><app-icon name="alert-triangle" [size]="12" />Sin receta</span>
+                              </app-badge>
                             </span>
-                            @if (item.product_id) {
-                              <button
-                                type="button"
-                                class="oi-focus inline-flex items-center gap-1 rounded-md border border-warning/50 bg-surface px-2 py-0.5 font-semibold text-text-primary transition-colors hover:bg-warning/15"
-                                (click)="openCreateRecipeForItem(item)"
-                                data-testid="order-item-create-recipe"
-                              >
-                                Crear receta
-                              </button>
-                            }
-                          </div>
+                          </app-tooltip>
                         }
                         @if (row.refundHint) {
-                          <p class="text-warning" data-testid="order-item-paid-notice">
-                            Orden cobrada: no se puede cancelar este plato.
-                            <button
-                              type="button"
-                              class="oi-focus rounded-sm font-semibold underline"
-                              (click)="openRefundModal()"
-                              data-testid="order-item-open-refund"
-                            >
-                              Abrir Reembolso
-                            </button>
-                          </p>
+                          <app-tooltip
+                            content="Orden cobrada: este plato no se cancela, se reembolsa. Usa «Procesar reembolso» en el menú de acciones"
+                            color="default"
+                            size="sm"
+                          >
+                            <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-paid-notice">
+                              <app-badge variant="warning" size="sm">
+                                <span class="oi-badge-text font-semibold"><app-icon name="lock" [size]="12" />Reembolso</span>
+                              </app-badge>
+                            </span>
+                          </app-tooltip>
                         }
-                        @if (item.cancelled_at && item.cancellation_reason) {
-                          <p class="break-words text-error" data-testid="order-item-cancel-reason">
-                            Motivo: {{ item.cancellation_reason }}
-                          </p>
+                        @if (row.cancelReason; as reason) {
+                          <app-tooltip [content]="'Motivo de la cancelación: ' + reason" color="default" size="sm">
+                            <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-item-cancel-reason">
+                              <app-badge variant="error" size="sm">
+                                <span class="oi-badge-text font-semibold"><app-icon name="info" [size]="12" />Motivo</span>
+                              </app-badge>
+                            </span>
+                          </app-tooltip>
                         }
                       </div>
                     }
@@ -1337,6 +1341,31 @@
 
                   <!-- ACCIONES -->
                   <div class="oi-actions" role="cell">
+                    <!-- Control compacto de entrega: casilla para marcar,
+                         marcada en verde cuando ya se entregó. -->
+                    @if (row.delivery !== 'none') {
+                      <app-tooltip [content]="row.deliveryHint" color="default" size="sm" position="left">
+                        <button
+                          type="button"
+                          class="oi-focus oi-deliver"
+                          [class.oi-deliver--done]="row.delivery === 'delivered'"
+                          [class.oi-deliver--waiting]="row.delivery === 'waiting'"
+                          role="checkbox"
+                          [attr.aria-checked]="row.delivery === 'delivered'"
+                          [attr.aria-disabled]="row.delivery !== 'deliverable' || deliveringItemId() === item.id ? 'true' : null"
+                          [attr.aria-label]="row.deliveryHint + ': ' + item.product_name"
+                          [attr.data-delivery]="row.delivery"
+                          (click)="row.delivery === 'deliverable' && deliveringItemId() !== item.id && deliverItem(item)"
+                          data-testid="order-item-deliver-toggle"
+                        >
+                          @if (deliveringItemId() === item.id) {
+                            <app-icon name="loader-2" [size]="12" [spin]="true" />
+                          } @else if (row.delivery === 'delivered') {
+                            <app-icon name="check" [size]="12" />
+                          }
+                        </button>
+                      </app-tooltip>
+                    }
                     <app-tooltip
                       [content]="menu.length ? 'Acciones de este ítem' : 'No hay acciones disponibles para este ítem en su estado actual'"
                       color="default"
