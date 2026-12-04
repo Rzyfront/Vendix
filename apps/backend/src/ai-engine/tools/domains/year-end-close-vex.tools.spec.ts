@@ -175,7 +175,7 @@ function seed(over: { blocking?: number } = {}) {
     count: jest.fn(async () => 0),
   });
 
-  const prisma: any = {
+  const fakeDb: any = {
     fiscal_close_sessions: table('fiscal_close_sessions'),
     fiscal_close_checks: table('fiscal_close_checks'),
     fiscal_periods: table('fiscal_periods'),
@@ -195,7 +195,7 @@ function seed(over: { blocking?: number } = {}) {
       ),
     },
     $transaction: jest.fn((work: (tx: any) => Promise<unknown>) =>
-      work(prisma),
+      work(fakeDb),
     ),
   };
   // Cualquier otra tabla que lean las revisiones: vacía.
@@ -209,7 +209,7 @@ function seed(over: { blocking?: number } = {}) {
     'accounts_payable',
     'products',
   ]) {
-    prisma[model] = {
+    fakeDb[model] = {
       count: jest.fn(async () => 0),
       findMany: jest.fn(async () => []),
     };
@@ -221,13 +221,13 @@ function seed(over: { blocking?: number } = {}) {
     }),
   };
   const closeService = new FiscalCloseService(
-    prisma,
+    fakeDb,
     { emit: jest.fn() } as any,
     fiscalAudit as any,
   );
   const hash = () =>
     createHash('sha256').update(JSON.stringify(db)).digest('hex');
-  return { db, prisma, closeService, hash };
+  return { db, fakeDb, closeService, hash };
 }
 
 function build(over: { blocking?: number; fiscal_scope?: string } = {}) {
@@ -662,7 +662,7 @@ describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno
 
 describe('cerrar y reabrir nunca entran en un lote (R3 · DT-54)', () => {
   function batchService(registry: AIToolRegistry) {
-    const prisma = {
+    const fakeDb = {
       ai_agent_write_batches: {
         createMany: jest.fn(),
         findFirst: jest.fn(),
@@ -685,12 +685,12 @@ describe('cerrar y reabrir nunca entran en un lote (R3 · DT-54)', () => {
     const blocks = { create: jest.fn(), toUiBlock: jest.fn() } as any;
     return {
       service: new WriteBatchService(
-        prisma,
+        fakeDb,
         batchRegistry,
         planApproval,
         blocks,
       ),
-      prisma,
+      fakeDb,
     };
   }
 
@@ -700,7 +700,7 @@ describe('cerrar y reabrir nunca entran en un lote (R3 · DT-54)', () => {
   ])('%s se rechaza en un lote y va sola con su tarjeta', (tool, args) =>
     scope(async () => {
       const { registry } = build();
-      const { service, prisma } = batchService(registry);
+      const { service, fakeDb } = batchService(registry);
       const res: any = await service.propose({
         conversationId: 1,
         goal: 'Cierre',
@@ -711,7 +711,7 @@ describe('cerrar y reabrir nunca entran en un lote (R3 · DT-54)', () => {
         reason: 'irreversible',
         step_order: 1,
       });
-      expect(prisma.ai_agent_write_batches.createMany).not.toHaveBeenCalled();
+      expect(fakeDb.ai_agent_write_batches.createMany).not.toHaveBeenCalled();
     }),
   );
 });
