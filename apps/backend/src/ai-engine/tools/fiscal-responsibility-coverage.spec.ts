@@ -507,3 +507,31 @@ describe('fiscal-responsibility-coverage · FV1 (TV1) en el catálogo real', () 
     ).toEqual([]);
   });
 });
+
+describe('fiscal-responsibility-coverage · FV2 (TV2) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('trazabilidad, libro auxiliar y exportaciones son consultas: sin tarjeta ni aviso (R8)', () => {
+    for (const name of [
+      'trace_journal_entry_origin',
+      'find_journal_entries_by_source',
+      'get_subsidiary_ledger',
+      'export_journal_entries',
+      'export_subsidiary_ledger',
+      'export_report',
+    ]) {
+      const tool = registry.get(name);
+      expect(tool?.readOnly).toBe(true);
+      expect(tool?.requiresConfirmation).toBeUndefined();
+      expect(tool?.fiscalResponsibility).toBeUndefined();
+    }
+  });
+
+  it('anular un asiento: contable, irreversible (nunca en lote) y con motivo', () => {
+    const tool = registry.get('void_journal_entry');
+    expect(tool?.requiresConfirmation).toBe(true);
+    expect(tool?.fiscalResponsibility).toBe('standard');
+    expect(tool?.irreversible).toBe(true);
+    expect(tool?.parameters.required).toContain('reason');
+  });
+});

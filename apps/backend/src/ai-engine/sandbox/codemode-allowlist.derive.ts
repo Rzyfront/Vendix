@@ -44,6 +44,13 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   export_report: 'loopback HTTP fetch that also uploads a file artifact',
   get_report: 'loopback HTTP fetch of the report endpoints, outside the registry ALS',
   get_pila_flatfile: 'generates a file artifact instead of reading rows',
+  // Read-only since FV0 but never script material (the list was stale on develop):
+  export_payroll_ach: 'generates the ACH bank file and uploads the artifact to storage',
+  migrate_fiscal_scope:
+    'fixed refusal that points to the organization panel; reads no rows a script could use',
+  // FV2 · TV2: Vex exports build an XLSX and upload it to S3.
+  export_journal_entries: 'builds an XLSX and uploads the file artifact to S3',
+  export_subsidiary_ledger: 'builds an XLSX and uploads the file artifact to S3',
   list_entry_failures:
     'listUnresolved filters by organization and store since FQ1 (withoutScope() plus explicit tenant where); reopening in codemode waits for FV0 with its own test',
   get_employee_fiscal_profile:

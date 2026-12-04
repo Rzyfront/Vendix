@@ -1009,51 +1009,153 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(deps.entryFlowService.post).not.toHaveBeenCalled();
     });
 
-    it('F-4 preview warning: anuncia el asiento de reversión', async () => {
+    // FV2 · TV2: anular exige motivo y período abierto.
+    const OPEN_POSTED = {
+      ...POSTED,
+      status: 'posted',
+      fiscal_period: { name: 'Septiembre 2026', status: 'open' },
+    };
+    const CLOSED_POSTED = {
+      ...OPEN_POSTED,
+      fiscal_period: { name: 'Agosto 2026', status: 'closed' },
+    };
+    const REASON = 'Se registró dos veces la misma venta';
+
+    it('F-4 preview warning: anuncia la reversión y el motivo, con nombres (sin ids)', async () => {
       const { deps, tools } = buildTools();
-      deps.journalEntriesService.findOne.mockResolvedValue(POSTED);
+      deps.journalEntriesService.findOne.mockResolvedValue(OPEN_POSTED);
 
       const result = await preview(tools, 'void_journal_entry', {
         entry_id: 901,
+        reason: REASON,
       });
 
       expect(result.status).toBe('warning');
-      expect(result.target).toContain('MAN-2026-000001');
-      expect(result.changes).toContainEqual(
-        expect.objectContaining({
+      expect(result.target).toBe('MAN-2026-000001 — Ajuste de caja septiembre');
+      expect(result.changes).toEqual([
+        { field: 'status', label: 'Estado del asiento', from: 'Contabilizado', to: 'Anulado' },
+        {
           field: 'reversal',
+          label: 'Asiento de reversión',
+          from: null,
           to: expect.stringContaining('efecto neto cero'),
-        }),
-      );
+        },
+        { field: 'reason', label: 'Motivo', from: null, to: REASON },
+      ]);
+      expect(JSON.stringify(result)).not.toContain('901');
+      expect(deps.entryFlowService.void).not.toHaveBeenCalled();
     });
 
-    it('F-4 handler happy anula vía flow y reporta el reverso', async () => {
+    it('F-4 handler happy anula vía flow con el motivo y reporta el reverso', async () => {
       const { deps, tools } = buildTools();
-      deps.journalEntriesService.findOne.mockResolvedValue(POSTED);
+      deps.journalEntriesService.findOne.mockResolvedValue(OPEN_POSTED);
       deps.entryFlowService.void.mockResolvedValue({
-        voided_entry: { id: 901, entry_number: 'MAN-2026-000001' },
-        reversal_entry: { entry_number: 'AE-2026-000115' },
+        ...OPEN_POSTED,
+        status: 'voided',
+      });
+      deps.journalEntriesService.findAll.mockResolvedValue({
+        data: [
+          {
+            id: 902,
+            entry_number: 'AE-2026-000115',
+            source: { reversal_of_entry_number: 'MAN-2026-000001' },
+          },
+        ],
       });
 
-      const answer = await run(tools, 'void_journal_entry', { entry_id: 901 });
+      const answer = await run(tools, 'void_journal_entry', {
+        entry_id: 901,
+        reason: REASON,
+      });
 
-      expect(deps.entryFlowService.void).toHaveBeenCalledWith(901);
+      expect(deps.entryFlowService.void).toHaveBeenCalledWith(901, {
+        reason: REASON,
+      });
       expect(answer.voided).toEqual({
-        id: 901,
         entry_number: 'MAN-2026-000001',
-        status: 'voided',
+        status: 'Anulado',
+        reason: REASON,
         reversal_entry_number: 'AE-2026-000115',
       });
     });
 
+    it('F-4 resuelve el asiento por su número, como lo nombra la persona', async () => {
+      const { deps, tools } = buildTools();
+      deps.journalEntriesService.findAll.mockResolvedValue({
+        data: [{ id: 901, entry_number: 'MAN-2026-000001' }],
+      });
+      deps.journalEntriesService.findOne.mockResolvedValue(OPEN_POSTED);
+
+      const result = await preview(tools, 'void_journal_entry', {
+        entry_number: 'man-2026-000001',
+        reason: REASON,
+      });
+
+      expect(result.status).toBe('warning');
+      expect(deps.journalEntriesService.findOne).toHaveBeenCalledWith(901);
+    });
+
+    it('F-4 sad: sin motivo → rechazo en preview y handler, void intacto', async () => {
+      const { deps, tools } = buildTools();
+      deps.journalEntriesService.findOne.mockResolvedValue(OPEN_POSTED);
+
+      const result = await preview(tools, 'void_journal_entry', { entry_id: 901 });
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('hace falta el motivo');
+
+      const answer = await run(tools, 'void_journal_entry', {
+        entry_id: 901,
+        reason: '  ',
+      });
+      expect(answer.error).toContain('hace falta el motivo');
+      expect(deps.entryFlowService.void).not.toHaveBeenCalled();
+    });
+
+    it('F-4 sad: período cerrado → rechazo claro, void intacto', async () => {
+      const { deps, tools } = buildTools();
+      deps.journalEntriesService.findOne.mockResolvedValue(CLOSED_POSTED);
+
+      const result = await preview(tools, 'void_journal_entry', {
+        entry_id: 901,
+        reason: REASON,
+      });
+      expect(result.status).toBe('error');
+      expect(result.message).toBe(
+        'El asiento MAN-2026-000001 es del período Agosto 2026, que está cerrado. Desde Vex solo se anulan asientos de un período abierto.',
+      );
+
+      const answer = await run(tools, 'void_journal_entry', {
+        entry_id: 901,
+        reason: REASON,
+      });
+      expect(answer.error).toContain('que está cerrado');
+      expect(answer.next_step).toContain('reabra el período');
+      expect(deps.entryFlowService.void).not.toHaveBeenCalled();
+    });
+
     it('F-4 sad: borrador no se anula → error, void intacto', async () => {
       const { deps, tools } = buildTools();
-      deps.journalEntriesService.findOne.mockResolvedValue(DRAFT);
+      deps.journalEntriesService.findOne.mockResolvedValue({
+        ...DRAFT,
+        fiscal_period: { name: 'Septiembre 2026', status: 'open' },
+      });
 
-      const answer = await run(tools, 'void_journal_entry', { entry_id: 901 });
+      const answer = await run(tools, 'void_journal_entry', {
+        entry_id: 901,
+        reason: REASON,
+      });
 
-      expect(answer.error).toContain('ya no está posteado');
+      expect(answer.error).toContain('solo se anulan asientos contabilizados');
       expect(deps.entryFlowService.void).not.toHaveBeenCalled();
+    });
+
+    it('F-4 contrato: escritura contable irreversible (nunca en lote) y exige motivo', () => {
+      const { tools } = buildTools();
+      const tool = getTool(tools, 'void_journal_entry');
+      expect(tool.requiresConfirmation).toBe(true);
+      expect(tool.irreversible).toBe(true);
+      expect(tool.fiscalResponsibility).toBe('standard');
+      expect(tool.parameters.required).toEqual(['reason']);
     });
   });
 

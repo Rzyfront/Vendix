@@ -191,6 +191,28 @@ describe('JournalEntryFlowService.void · FQ6', () => {
     expect(tx.accounting_entries.create.mock.calls[0][0].data.fiscal_period_id).toBe(1);
   });
 
+  it('FV2 · TV2: the void reason given in Vex stays in the reversal description', async () => {
+    const { tx, service } = build(baseEntry());
+
+    await RequestContextService.run(ctx, () =>
+      service.void(70, { reason: 'Venta registrada dos veces' }),
+    );
+
+    expect(tx.accounting_entries.create.mock.calls[0][0].data.description).toBe(
+      'Reversal of MAN-2027-000010: Anticipo Motivo: Venta registrada dos veces',
+    );
+  });
+
+  it('without a reason the reversal description stays as before', async () => {
+    const { tx, service } = build(baseEntry());
+
+    await RequestContextService.run(ctx, () => service.void(70));
+
+    expect(tx.accounting_entries.create.mock.calls[0][0].data.description).toBe(
+      'Reversal of MAN-2027-000010: Anticipo',
+    );
+  });
+
   it('closed month of the same year, declaration not presented: reversal booked in the open period', async () => {
     const { tx, prisma, service } = build(
       baseEntry({ fiscal_period: { id: 1, name: 'Enero 2027', status: 'closed' } }),

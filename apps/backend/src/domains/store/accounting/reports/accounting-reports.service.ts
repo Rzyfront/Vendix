@@ -1293,9 +1293,16 @@ export class AccountingReportsService {
               entry_date: line.entry.entry_date,
               entry_description: line.entry.description,
               line_description: line.description,
+              // FV2 · TV2 (aditivo): tipo y estado legibles del asiento y
+              // documento/DV del tercero, para la exportación de Vex (RT3).
+              entry_type_label: this.source_documents.entryTypeLabel(line.entry.entry_type),
+              status_label: this.source_documents.entryStatusLabel(line.entry.status),
+              source_reference: line.entry.source_reference ?? null,
               source: sources.get(line.entry.id) ?? null,
               third_party_name: line.third_party_name,
               third_party_tax_id: line.third_party_tax_id,
+              third_party_document_type: line.third_party_document_type ?? null,
+              third_party_dv: line.third_party_dv ?? null,
               third_party_display: this.source_documents.thirdPartyDisplay(line),
               store_name: line.store?.name ?? line.entry.store?.name ?? null,
               debit_amount: debit,

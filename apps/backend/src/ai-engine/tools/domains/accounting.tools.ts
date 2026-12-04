@@ -14,6 +14,7 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { AccountMappingService } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../../domains/store/accounting/auto-entries/accounting-entry-failure.service';
 import { ErrorCodes } from '../../../common/errors';
+import { ENTRY_STATUS_LABELS } from '../../../domains/store/accounting/source-documents/source-document-registry';
 import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { CreateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/create-account.dto';
@@ -177,6 +178,11 @@ const ACCOUNT_TYPES = [
  */
 const signedByNature = (nature: string, balance: number) =>
   nature === 'credit' ? -balance : balance;
+
+/** Estado del asiento en español (mismo catálogo de la pantalla, FT1). */
+function entryStatusLabel(status: string | null | undefined): string {
+  return (status && ENTRY_STATUS_LABELS[status]) || 'Otro';
+}
 
 const money = (value: unknown) => {
   const n = Number(value ?? 0);
@@ -701,6 +707,77 @@ export function createAccountingTools(
       );
     }
     return { ok: true, value: entry };
+  }
+
+  /** FV2 · TV2: asiento por su número tal como lo nombra la persona (DT-68). */
+  async function findEntryByNumber(entry_number: string): Promise<any | null> {
+    const wanted = entry_number.trim().toUpperCase();
+    const page: any = await deps.journalEntriesService.findAll({
+      search: entry_number.trim(),
+      limit: 20,
+      page: 1,
+    } as any);
+    const match = (page?.data ?? []).find(
+      (e: any) => String(e.entry_number ?? '').toUpperCase() === wanted,
+    );
+    return match ? deps.journalEntriesService.findOne(match.id) : null;
+  }
+
+  /**
+   * FV2 · TV2: valida la anulación igual en preview y handler — motivo,
+   * asiento contabilizado y período abierto. Lee el estado vigente siempre.
+   */
+  async function checkVoid(
+    args: Record<string, any>,
+  ): Promise<WriteResolution<{ entry: any; reason: string }>> {
+    const entry_number =
+      typeof args.entry_number === 'string' ? args.entry_number.trim() : '';
+    let entry: any = null;
+    if (entry_number && !toPositiveInt(args.entry_id)) {
+      try {
+        entry = await findEntryByNumber(entry_number);
+      } catch {
+        entry = null;
+      }
+      if (!entry) {
+        return writeFailure(
+          `Asiento ${entry_number}`,
+          `No encontré el asiento ${entry_number} en esta tienda.`,
+          'Búscalo con get_recent_journal_entries y repite con su número exacto.',
+        );
+      }
+    } else {
+      const resolved = await resolveEntryForFlow(args, 'anula');
+      if (!resolved.ok) return resolved;
+      entry = resolved.value;
+    }
+    const subject = entrySubject(entry);
+    const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+    if (reason.length < 5) {
+      return writeFailure(
+        subject,
+        'Para anular un asiento hace falta el motivo.',
+        'Pregúntale a la persona por qué lo anula y repite con reason.',
+      );
+    }
+    if (reason.length > 300) {
+      return writeFailure(subject, 'El motivo es muy largo: resúmelo en máximo 300 caracteres.');
+    }
+    if (entry.status !== 'posted') {
+      return writeFailure(
+        subject,
+        `El asiento está ${entryStatusLabel(entry.status).toLowerCase()}: solo se anulan asientos contabilizados. Un borrador se elimina desde el módulo, no se anula.`,
+      );
+    }
+    const period = entry.fiscal_period;
+    if (!period || period.status !== 'open') {
+      return writeFailure(
+        subject,
+        `El asiento ${entry.entry_number} es del período ${period?.name ?? 'sin período'}, que está cerrado. Desde Vex solo se anulan asientos de un período abierto.`,
+        'Dile a la persona que reabra el período o que el contador registre el ajuste desde Contabilidad › Asientos.',
+      );
+    }
+    return { ok: true, value: { entry, reason } };
   }
 
   function entrySubject(entry: any): string {
@@ -1785,92 +1862,113 @@ export function createAccountingTools(
       }),
     },
 
-    // ─── 14. void_journal_entry (F-4, write) ─────────────────────────
+    // ─── 14. void_journal_entry (F-4, write · FV2 TV2) ───────────────
+    // FV2 · TV2 (R1 · RV1.1): exige motivo y período abierto. Un asiento de un
+    // período cerrado se rechaza con mensaje claro (Vex no decide dónde
+    // registrar la reversión de un mes cerrado: eso es del contador en la
+    // pantalla). Irreversible → nunca entra a un lote.
     {
       name: 'void_journal_entry',
       version: '1',
       domain: 'accounting',
       description:
-        'Anula un asiento POSTEADO creando su asiento de reversión (débito↔crédito invertidos): el original queda voided y el efecto neto en libros es cero, con trazabilidad completa. Cadena habilitante: get_journal_entry (F-1) en estado posted.',
+        'Anula un asiento CONTABILIZADO creando su asiento de reversión (débito↔crédito invertidos): el original queda anulado y el efecto neto en libros es cero, con trazabilidad completa. Exige el motivo que dio la persona (pregúntaselo si no lo dijo) y que el asiento sea de un período abierto: si el período está cerrado se rechaza. Identifica el asiento por su número (entry_number, p. ej. "AE-2026-000123") tal como lo nombra la persona, o por entry_id. No se puede deshacer y va siempre con su propia confirmación, nunca en un lote. Cadena habilitante: get_journal_entry (F-1) en estado contabilizado.',
       parameters: {
         type: 'object',
         properties: {
+          entry_number: {
+            type: 'string',
+            description:
+              'Número del asiento tal como lo ve la persona (p. ej. "AE-2026-000123").',
+          },
           entry_id: {
             type: 'number',
-            description: 'ID del asiento posteado a anular (get_journal_entry).',
+            description:
+              'ID interno del asiento (get_recent_journal_entries). Úsalo solo si no tienes el número.',
+          },
+          reason: {
+            type: 'string',
+            description:
+              'Motivo de la anulación, con las palabras de la persona (mínimo 5 caracteres). Queda en el asiento de reversión y en el registro de Vex.',
           },
         },
-        required: ['entry_id'],
+        required: ['reason'],
       },
       requiredPermissions: [PERM_JOURNAL_VOID],
       requiresConfirmation: true,
       fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args, _context) => {
-        const resolved = await resolveEntryForFlow(args ?? {}, 'anula');
-        if (!resolved.ok) {
-          return writePreviewError(
-            resolved.label,
-            `${resolved.message}${resolved.nextStep ? ` ${resolved.nextStep}` : ''}`,
-          );
+        const checked = await checkVoid(args ?? {});
+        if (!checked.ok) {
+          return writePreviewError(checked.label, checked.message);
         }
-        const entry = resolved.value;
-        if (entry.status !== 'posted') {
-          return writePreviewError(
-            entrySubject(entry),
-            `El asiento está ${entry.status}: solo se anulan asientos posteados (posted → voided). Un borrador se elimina desde el módulo, no se anula.`,
-          );
-        }
+        const { entry, reason } = checked.value;
         return {
           status: 'warning',
           target: entrySubject(entry),
           changes: [
             {
               field: 'status',
-              label: 'Estado del original',
-              from: 'posted',
-              to: 'voided',
+              label: 'Estado del asiento',
+              from: entryStatusLabel(entry.status),
+              to: entryStatusLabel('voided'),
             },
             {
               field: 'reversal',
               label: 'Asiento de reversión',
               from: null,
-              to: `Se crea invertido por ${money(entry.total_debit)} (efecto neto cero)`,
+              to: `Se crea invertido por ${money(entry.total_debit)} en ${entry.fiscal_period?.name ?? 'el mismo período'} (efecto neto cero)`,
+            },
+            {
+              field: 'reason',
+              label: 'Motivo',
+              from: null,
+              to: reason,
             },
           ],
           message:
-            'La anulación no borra: crea un asiento espejo. Ambos quedan en libros para auditoría.',
+            'La anulación no borra y no se puede deshacer: crea un asiento espejo. Ambos quedan en libros para auditoría.',
           domain: 'accounting',
         };
       },
       handler: guard(async (args, context) => {
-        const resolved = await resolveEntryForFlow(args ?? {}, 'anula');
-        if (!resolved.ok) {
+        const checked = await checkVoid(args ?? {});
+        if (!checked.ok) {
           return {
-            error: resolved.message,
-            ...(resolved.nextStep && { next_step: resolved.nextStep }),
+            error: `${checked.message} No se anuló nada.`,
+            ...(checked.nextStep && { next_step: checked.nextStep }),
           };
         }
-        const entry = resolved.value;
-        if (entry.status !== 'posted') {
-          return {
-            error: `El asiento ${entry.entry_number ?? entry.id} ya no está posteado (estado actual: ${entry.status}). No se anuló nada.`,
-            next_step:
-              'Revisa el estado vigente con get_journal_entry (F-1) antes de proponer de nuevo.',
-          };
-        }
+        const { entry, reason } = checked.value;
         try {
-          const result: any = await deps.entryFlowService.void(entry.id);
+          const result: any = await deps.entryFlowService.void(entry.id, {
+            reason,
+          });
           const entity = await describeFiscalEntity(context);
+          let reversal_entry_number: string | null = null;
+          try {
+            // La reversión enlaza al original (FT1 · M4); se lee por la lista.
+            const page: any = await deps.journalEntriesService.findAll({
+              search: entry.entry_number,
+              limit: 20,
+              page: 1,
+            } as any);
+            reversal_entry_number =
+              (page?.data ?? []).find(
+                (e: any) =>
+                  e.source?.reversal_of_entry_number === entry.entry_number,
+              )?.entry_number ?? null;
+          } catch {
+            reversal_entry_number = null;
+          }
           return {
             accounting_entity: entity,
             voided: {
-              id: result?.voided_entry?.id ?? entry.id,
-              entry_number:
-                result?.voided_entry?.entry_number ?? entry.entry_number,
-              status: 'voided',
-              reversal_entry_number:
-                result?.reversal_entry?.entry_number ?? null,
+              entry_number: result?.entry_number ?? entry.entry_number,
+              status: entryStatusLabel('voided'),
+              reason,
+              reversal_entry_number,
             },
           };
         } catch (error: any) {
