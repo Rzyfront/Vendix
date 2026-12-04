@@ -13,6 +13,7 @@ import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 
 /**
  * FQ2 (RQ2.3) — el frontend de Impuestos lee el 4xx real por el canal `error`
@@ -43,7 +44,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     );
   }
 
-  function setup(list: unknown) {
+  function setup(list: unknown, config?: { basePath: string; readOnly: boolean; scope: 'store' | 'organization' }) {
     service = jasmine.createSpyObj<TaxesService>('TaxesService', [
       'listPaginated',
       'remove',
@@ -62,6 +63,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: TaxesService, useValue: service },
+        ...(config ? [{ provide: TAXES_API_CONFIG, useValue: config }] : []),
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
         {
           provide: CurrencyFormatService,
@@ -152,5 +154,44 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     fixture.componentInstance.restoreTax(tax);
     expect(service.restore).toHaveBeenCalledWith(7);
     expect(toast.toasts().some((t) => t.variant === 'success')).toBeTrue();
+  });
+
+  describe('F6-R4 · organización en lectura (I-04)', () => {
+    const ORG = { basePath: '/organization/taxes', readOnly: true, scope: 'organization' as const };
+
+    it('ORGANIZATION: lista las categorías sin crear, cargar base, editar ni archivar', async () => {
+      setup(page, ORG);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const component = fixture.componentInstance;
+      expect(component.taxes().length).toBe(1);
+      expect(component.headerActions()).toEqual([]);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh']);
+      expect(component.tableActions()).toEqual([]);
+      component.onActionClick('create');
+      component.onActionClick('seed');
+      component.onRowClick(tax);
+      expect(component.modalOpen()).toBeFalse();
+      expect(service.seedDefault).not.toHaveBeenCalled();
+      expect(text()).toContain('Categorías de impuesto de la organización');
+    });
+
+    it('ORGANIZATION sin categorías: estado vacío guiado sin «Cargar Impuestos Base»', async () => {
+      setup(of({ success: true, data: [], meta: { total: 0, page: 1, limit: 10 } }), ORG);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(text()).toContain('La organización no tiene impuestos registrados');
+      expect(text()).not.toContain('Cargar Impuestos Base');
+    });
+
+    it('STORE (sin configuración): conserva crear, cargar base, editar y archivar', async () => {
+      setup(page);
+      await fixture.whenStable();
+      const component = fixture.componentInstance;
+      expect(component.readOnly).toBeFalse();
+      expect(component.headerActions().map((a) => a.id)).toEqual(['create']);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'seed', 'create']);
+      expect(component.tableActions().map((a) => a.label)).toEqual(['Editar', 'Archivar']);
+    });
   });
 });

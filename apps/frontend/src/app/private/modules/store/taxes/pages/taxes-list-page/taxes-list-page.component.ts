@@ -40,6 +40,7 @@ import { TaxesService } from '../../services';
 import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
+import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 
 type TaxesStats = TaxCategoryStats;
 
@@ -73,6 +74,9 @@ export class TaxesListPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
+  /** F6-R4: the organization panel mounts this screen read-only. */
+  readonly readOnly = inject(TAXES_API_CONFIG).readOnly;
+  readonly isOrganization = inject(TAXES_API_CONFIG).scope === 'organization';
 
   readonly taxes = signal<TaxCategory[]>([]);
   readonly stats = signal<TaxesStats>({
@@ -107,14 +111,25 @@ export class TaxesListPageComponent implements OnInit {
     return `${s.inc} INC · ${s.exempt} exentos`;
   });
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
-    this.showArchived()
-      ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
-      : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
-    { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
-    { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
-  ]);
+  readonly dropdownActions = computed<DropdownAction[]>(() =>
+    this.readOnly
+      ? [{ label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' }]
+      : [
+          { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
+          this.showArchived()
+            ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
+            : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
+          { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
+          { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
+        ],
+  );
+
+  /** Header actions: none when the screen only reads. */
+  readonly headerActions = computed(() =>
+    this.readOnly
+      ? []
+      : [{ id: 'create', label: 'Nuevo Impuesto', icon: 'plus', variant: 'primary' as const }],
+  );
 
   readonly tableColumns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
@@ -155,7 +170,9 @@ export class TaxesListPageComponent implements OnInit {
   ];
 
   readonly tableActions = computed<TableAction[]>(() =>
-    this.showArchived()
+    this.readOnly
+      ? []
+      : this.showArchived()
       ? [
           {
             label: 'Restaurar',
@@ -282,6 +299,7 @@ export class TaxesListPageComponent implements OnInit {
   }
 
   onActionClick(action: string): void {
+    if (this.readOnly && action !== 'refresh') return;
     switch (action) {
       case 'create':
         this.createTax();
@@ -311,6 +329,7 @@ export class TaxesListPageComponent implements OnInit {
   }
 
   onRowClick(tax: TaxCategory): void {
+    if (this.readOnly) return;
     this.editTax(tax);
   }
 
@@ -379,6 +398,7 @@ export class TaxesListPageComponent implements OnInit {
   }
 
   restoreTax(tax: TaxCategory): void {
+    if (this.readOnly) return;
     this.taxesService
       .restore(tax.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -419,12 +439,16 @@ export class TaxesListPageComponent implements OnInit {
     if (this.showArchived() && !this.hasFilters) return 'No tienes impuestos archivados';
     return this.hasFilters
       ? 'Ningún impuesto coincide con tu búsqueda'
-      : 'No tienes impuestos registrados';
+      : this.isOrganization
+        ? 'La organización no tiene impuestos registrados'
+        : 'No tienes impuestos registrados';
   }
 
   getEmptyStateDescription(): string {
     return this.hasFilters
       ? 'Ajusta la búsqueda para encontrar impuestos.'
-      : 'Carga los impuestos colombianos base o crea el primero manualmente.';
+      : this.readOnly
+        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, exentos) en cuanto se registren.'
+        : 'Carga los impuestos colombianos base o crea el primero manualmente.';
   }
 }

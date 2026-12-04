@@ -772,6 +772,23 @@ export class MenuFilterService {
     );
   }
 
+  /**
+   * F6 (DT-1, DT-33): `permissionAnyOf` items show to the owner, to a user
+   * with at least one of the listed permissions, or when the user's own
+   * panel_ui of the current app explicitly shows the module (DT-33: the
+   * permission never hides what the panel shows, e.g. `fiscal_supervisor`'s
+   * Contabilidad). Items without `permissionAnyOf` are untouched.
+   */
+  private holdsAnyPermission(item: MenuItem, hasPermission: (permission: string) => boolean): boolean {
+    const permissions = item.permissionAnyOf;
+    if (!permissions?.length) return true;
+    if (this.authFacade.isOwner()) return true;
+    if (item.panelUiKey && this.authFacade.currentAppPanelUi?.()?.[item.panelUiKey] === true) {
+      return true;
+    }
+    return permissions.some((permission) => hasPermission(permission));
+  }
+
   /** True when the setup entry's area (or, for 'any', some area) is active. */
   private isFiscalSetupDone(item: MenuItem, activeFiscalAreas: FiscalArea[]): boolean {
     const area = item.hiddenWhenFiscalAreaActive;
@@ -842,6 +859,9 @@ export class MenuFilterService {
    */
   private storeFiscalStageGate(item: MenuItem): FiscalStageRouteGate | null {
     if (item.requiredFiscalScope === 'ORGANIZATION') return null;
+    // F6 (R2, R3 · DT-37): the stage gates are a store-panel rule; the
+    // organization panel shows its fiscal modules in any wizard state.
+    if (this.authFacade.selectedAppType?.() === 'ORG_ADMIN') return null;
     return fiscalStageGateForRoute(item.route);
   }
 
@@ -1013,6 +1033,9 @@ export class MenuFilterService {
         return filtered;
       }
       if (!this.canSeeFiscalSetup(item, (permission) => userPermissions.includes(permission))) {
+        return filtered;
+      }
+      if (!this.holdsAnyPermission(item, (permission) => userPermissions.includes(permission))) {
         return filtered;
       }
       const fiscalBlocked = !this.matchesFiscalScope(item, fiscalScope) || !this.matchesFiscalArea(item, activeFiscalAreas, fiscalScope);
@@ -1293,6 +1316,15 @@ export class MenuFilterService {
         visible: true,
         blockedBy: null,
         detail: 'Solo se habilita la bandeja de documentos recibidos; la emisión de facturas sigue sujeta a la activación fiscal.',
+        fixPath: null,
+      };
+    }
+
+    if (!this.holdsAnyPermission(menuItem, (permission) => this.authFacade.hasPermission(permission))) {
+      return {
+        visible: false,
+        blockedBy: 'permission',
+        detail: 'Tu rol no tiene permisos para este módulo. Pídele a tu administrador que te los asigne.',
         fixPath: null,
       };
     }

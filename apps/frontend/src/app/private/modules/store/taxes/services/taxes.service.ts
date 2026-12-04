@@ -12,6 +12,7 @@ import {
 } from '../interfaces';
 import { toApiErrorView } from '../../../../../core/utils/api-error-view';
 import { TaxRequestError } from './tax-request-error';
+import { TAXES_API_CONFIG } from './taxes-api.token';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -52,7 +53,8 @@ interface PaginatedApiResponse<T> {
 @Injectable({ providedIn: 'root' })
 export class TaxesService {
   private readonly apiUrl = environment.apiUrl;
-  private readonly basePath = '/store/taxes';
+  /** `store/taxes` by default; the organization panel provides its own (F6). */
+  private readonly basePath = inject(TAXES_API_CONFIG).basePath;
   private http = inject(HttpClient);
 
   /** Lista paginada con envelope completo (la usa la página admin). */

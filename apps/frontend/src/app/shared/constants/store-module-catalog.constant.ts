@@ -398,6 +398,8 @@ export const ORG_MODULE_ROUTES: Record<string, string[]> = {
   reports_inventory: ['/admin/reports/inventory'],
   reports_financial: ['/admin/reports/financial'],
   fiscal_operations: ['/admin/fiscal'],
+  // F6-R4: Impuestos of the organization (read-only until F7c).
+  taxes: ['/admin/taxes'],
   purchase_orders: ['/admin/purchase-orders'],
   invoicing: ['/admin/invoicing'],
   // QUI-680: fiscal onboarding (activation wizard, DIAN config, resolutions) is

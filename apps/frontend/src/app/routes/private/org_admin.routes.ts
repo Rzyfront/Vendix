@@ -3,6 +3,7 @@ import { AuthGuard } from '../../core/guards/auth.guard';
 import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard';
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
 import { orgPanelUiGuard } from '../../core/guards/panel-ui.guard';
+import { provideOrgTaxesApi } from '../../private/modules/store/taxes/services/taxes-api.config';
 
 export const orgAdminRoutes: Routes = [
   {
@@ -153,6 +154,17 @@ export const orgAdminRoutes: Routes = [
           import('../../private/modules/fiscal-operations/fiscal-operations.routes').then(
             (m) => m.fiscalOperationsRoutes,
           ),
+      },
+      // F6-R4/F6-R8 (I-04, read): Impuestos of the organization. Same screen as
+      // the store, on `organization/taxes`, read-only until F7c. Stable target
+      // of the store's «Ir a la configuración de la organización» link.
+      {
+        path: 'taxes',
+        providers: [...provideOrgTaxesApi()],
+        loadComponent: () =>
+          import(
+            '../../private/modules/store/taxes/pages/taxes-list-page/taxes-list-page.component'
+          ).then((c) => c.TaxesListPageComponent),
       },
       // Purchase Orders — ORG_ADMIN CRUD
       {
