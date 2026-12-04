@@ -4,6 +4,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { assertProductionDianUuids } from '../../../store/invoicing/dian-config/dian-production-uuid.guard';
 import { CreateDianConfigDto } from '../../../store/invoicing/dian-config/dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from '../../../store/invoicing/dian-config/dto/update-dian-config.dto';
 import { CertificateValidationResult } from '../../../store/invoicing/dian-config/certificates/certificate-issuer.interface';
@@ -155,6 +156,7 @@ export class OrgDianConfigService {
       resolved_store_id = dto.store_id;
     }
     // For ORGANIZATION: ignore any dto.store_id; row is anchored to org only.
+    assertProductionDianUuids(dto.environment || 'test', dto);
 
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
@@ -326,6 +328,8 @@ export class OrgDianConfigService {
     if (!config) {
       throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_001);
     }
+    // P1-1: same rule as the store-level service.
+    assertProductionDianUuids(dto.environment ?? config.environment, dto);
 
     const update_data: any = {};
     if (dto.name !== undefined) update_data.name = dto.name;

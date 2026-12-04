@@ -7,6 +7,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { assertProductionDianUuids } from './dian-production-uuid.guard';
 import { CreateDianConfigDto } from './dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from './dto/update-dian-config.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -384,6 +385,7 @@ export class DianConfigService {
     const operation_mode = dto.operation_mode || 'own_software';
 
     await this.assertNitNotConfiguredElsewhere(organization_id, store_id, dto.nit);
+    assertProductionDianUuids(dto.environment || 'test', dto);
 
     // La base restringe estas filas con el índice parcial
     // `dian_configurations_store_scope_uq` sobre
@@ -611,6 +613,8 @@ export class DianConfigService {
         dto.nit,
       );
     }
+    // P1-1: the shape is judged against the environment the row will end up in.
+    assertProductionDianUuids(dto.environment ?? config.environment, dto);
 
     const update_data: any = {};
 

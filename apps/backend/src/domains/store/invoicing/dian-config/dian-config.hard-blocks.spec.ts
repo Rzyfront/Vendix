@@ -136,4 +136,82 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       expect(prisma.dian_configurations.update).toHaveBeenCalledTimes(1);
     });
   });
+
+  // Fix P1-1: the wizard is permissive in `test`, never in `production`.
+  describe('Software ID / Test Set ID shape by environment', () => {
+    const UUID = '1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f';
+    const productionConfig = {
+      ...storeConfig,
+      environment: 'production',
+      enablement_status: 'enabled',
+      software_id: UUID,
+    };
+
+    it('PATCH on a production/enabled configuration with "9547" → 400 in Spanish, saves nothing', async () => {
+      const { service, prisma } = build({ config: productionConfig });
+
+      const error: any = await service
+        .update(10, { software_id: '9547' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_005');
+      expect(error.getStatus()).toBe(400);
+      const body = error.getResponse();
+      expect(body.message).toBe(
+        'En producción el Software ID debe tener el formato que entrega la DIAN ' +
+          '(8-4-4-4-12 caracteres, por ejemplo 1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f). ' +
+          'Cópialo de nuevo desde el portal de habilitación de la DIAN.',
+      );
+      expect(JSON.stringify(body)).not.toMatch(/dian_configuration_id|"id"/);
+      expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH on production with a malformed Test Set ID → 400 naming it', async () => {
+      const { service, prisma } = build({ config: productionConfig });
+
+      const error: any = await service
+        .update(10, { test_set_id: 'abc' } as any)
+        .catch((e) => e);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse().message).toContain('el Test Set ID debe tener');
+      expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH on production with a real UUID, or without touching the Software ID → 200', async () => {
+      const { service, prisma } = build({ config: productionConfig });
+
+      await service.update(10, { software_id: UUID } as any);
+      await service.update(10, { name: 'Renombrada', software_id: '' } as any);
+
+      expect(prisma.dian_configurations.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('PATCH in test with "9547" → 200: saved as typed (reported as pending)', async () => {
+      const { service, prisma } = build({
+        config: { ...storeConfig, environment: 'test' },
+      });
+
+      await service.update(10, { software_id: '9547' } as any);
+
+      expect(prisma.dian_configurations.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ software_id: '9547' }) }),
+      );
+    });
+
+    it('create in production with "9547" → 400, creates nothing', async () => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 2 } as any);
+      const { service, prisma } = build();
+
+      const error: any = await service
+        .create({ nit: '900123456', name: 'Principal', environment: 'production', software_id: '9547' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('DIAN_CONFIG_005');
+      expect(error.getStatus()).toBe(400);
+      expect(prisma.dian_configurations.create).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -4901,6 +4901,12 @@ export const ErrorCodes = {
     devMessage:
       'The software PIN does not match the one of the existing DIAN enablement for this NIT and software',
   },
+  DIAN_CONFIG_005: {
+    code: 'DIAN_CONFIG_005',
+    httpStatus: 400,
+    devMessage:
+      'A production DIAN configuration requires Software ID and TestSetId with the UUID shape issued by the DIAN portal',
+  },
   DIAN_CERT_001: {
     code: 'DIAN_CERT_001',
     httpStatus: 400,

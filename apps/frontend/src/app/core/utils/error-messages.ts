@@ -764,6 +764,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta configuración no puede heredar la habilitación del software.',
   DIAN_CONFIG_004:
     'El PIN guardado no coincide con el del software ya habilitado. Revisa el PIN e inténtalo de nuevo.',
+  DIAN_CONFIG_005:
+    'En producción el Software ID y el Test Set ID deben tener el formato que entrega la DIAN. Cópialos de nuevo desde el portal de habilitación.',
   DIAN_CERT_001: 'El archivo de certificado es invalido.',
   DIAN_CERT_002: 'La contrasena del certificado es incorrecta.',
   DIAN_CERT_003: 'El certificado digital esta vencido. Debes renovarlo.',

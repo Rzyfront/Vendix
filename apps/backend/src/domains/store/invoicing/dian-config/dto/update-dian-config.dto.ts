@@ -93,12 +93,16 @@ export class UpdateDianConfigDto {
   //
   // Vacío significa "sigo sin tenerlo", NUNCA "bórralo": el servicio ignora el
   // valor al construir el update, de modo que un PATCH del formulario no puede
-  // desconfigurar un Software ID ya registrado. Con contenido, se valida como
-  // UUID exactamente igual que antes.
-  // F5-R5 (R3 · DT-6): the assistant is permissive. Any text is saved —
-  // missing or not a UUID — and the pending list reports it («Software ID: no
-  // tiene formato válido»). The UUID shape is still required where it matters:
-  // the test set (DIAN_TEST_SET_010) and production readiness (`isDianUuid`).
+  // desconfigurar un Software ID ya registrado.
+  //
+  // F5-R5 + fix P1-1: with content, the shape depends on the environment the
+  // row ends up in (`dto.environment ?? stored environment`), which only the
+  // service knows. In `test` any text is saved and reported as pending
+  // («Software ID: no tiene formato válido»), judged by the test set
+  // (DIAN_TEST_SET_010). In `production` it must be a UUID:
+  // `assertProductionDianUuids` answers 400 (DIAN_CONFIG_005) before writing.
+  // Production readiness itself only checks presence (live rows with older
+  // values must keep emitting until someone edits them).
   @IsOptional()
   @TrimString()
   @IsString()
