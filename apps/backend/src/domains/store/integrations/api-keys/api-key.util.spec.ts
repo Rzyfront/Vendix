@@ -105,6 +105,28 @@ describe('api-key.util', () => {
         'store:workflows:task',
       ]);
     });
+    it('fiscal scopes: invoicing plus supplier reception (post-pilot F3), never review nor events', () => {
+      const fiscalUser = [
+        'invoicing:read',
+        'invoicing:write',
+        'invoicing:received:read',
+        'invoicing:received:import',
+        'invoicing:received:review',
+        'invoicing:received:events:emit',
+      ];
+      expect(effectivePermissions(fiscalUser, ['fiscal:documents:read']).sort()).toEqual([
+        'invoicing:read',
+        'invoicing:received:read',
+      ]);
+      expect(effectivePermissions(fiscalUser, ['fiscal:documents:write']).sort()).toEqual([
+        'invoicing:received:import',
+        'invoicing:write',
+      ]);
+      // A user without the reception permissions keeps exactly what it had.
+      expect(
+        effectivePermissions(['invoicing:read', 'invoicing:write'], ['fiscal:documents:read', 'fiscal:documents:write']).sort(),
+      ).toEqual(['invoicing:read', 'invoicing:write']);
+    });
     it('never grants what the acting user lacks', () => {
       expect(
         effectivePermissions(['store:workflows:read'], ['workflows:write']),

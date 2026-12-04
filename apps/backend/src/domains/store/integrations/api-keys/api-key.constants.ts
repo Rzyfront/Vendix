@@ -50,8 +50,11 @@ export const API_KEY_SCOPE_PERMISSIONS: Record<ApiKeyScope, readonly string[]> =
     // Same permissions the store panel's invoicing routes require. `write`
     // does not imply `read`; `/v1` reads accept either, so a write key can
     // follow the documents it emitted.
-    'fiscal:documents:read': ['invoicing:read'],
-    'fiscal:documents:write': ['invoicing:write'],
+    // Post-pilot F3: supplier invoices received over `/v1/received-invoices`
+    // use the panel's reception permissions (`read` lists, `import` uploads).
+    // Still intersected with the acting user's permissions.
+    'fiscal:documents:read': ['invoicing:read', 'invoicing:received:read'],
+    'fiscal:documents:write': ['invoicing:write', 'invoicing:received:import'],
   };
 
 /** Scopes that belong to Flujos: only these require the `flows` industry. */
