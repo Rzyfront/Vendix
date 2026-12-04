@@ -239,6 +239,14 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         expect.anything(),
       );
       expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      // The run remembers its withholdings so a later DIAN acceptance skips them.
+      expect(prisma.payroll_runs.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            applied_rules: expect.objectContaining({ withholdings_booked: true }),
+          },
+        }),
+      );
     });
 
     it('a store that transmits keeps today behaviour: approve books nothing', async () => {
@@ -280,7 +288,11 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     });
 
     it('a later DIAN acceptance of an already accrued run creates no second accrual or withholding', async () => {
-      const run = withRetention({ status: 'approved', accounting_entry_id: 321 });
+      const run = withRetention({
+        status: 'approved',
+        accounting_entry_id: 321,
+        applied_rules: { withholdings_booked: true },
+      });
       const { service, eventEmitter, prisma } = createService(run);
 
       await RequestContextService.run(ctx, () => service.send(run.id));
@@ -290,6 +302,49 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         expect.anything(),
       );
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('a transmitting store paid before DIAN still books its withholding on acceptance, without a second accrual', async () => {
+      // Pay before transmitting sets accounting_entry_id (payroll.paid accrual)
+      // but no withholdings were persisted: the acceptance must persist them.
+      // (send() exercises the same acceptance path as sendToDian()).
+      const run = withRetention({ status: 'approved', accounting_entry_id: 321 });
+      const { service, eventEmitter, prisma } = createService(run);
+
+      await RequestContextService.run(ctx, () => service.send(run.id));
+
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'payroll.dian_accepted',
+        expect.anything(),
+      );
+    });
+
+    it('withholdings persisted on approval are not repeated even if the accrual entry is missing', async () => {
+      const run = withRetention({
+        status: 'approved',
+        accounting_entry_id: null,
+        applied_rules: { withholdings_booked: true },
+      });
+      const { service, prisma } = createService(run);
+
+      await RequestContextService.run(ctx, () => service.send(run.id));
+
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('an approved run already booked in accounting cannot be cancelled', async () => {
+      const run = withRetention({
+        status: 'approved',
+        accounting_entry_id: 321,
+        applied_rules: { withholdings_booked: true },
+      });
+      const { service, prisma } = createService(run);
+
+      await expect(
+        RequestContextService.run(ctx, () => service.cancel(run.id)),
+      ).rejects.toThrow(/no se puede cancelar/);
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
     });
 
     it('a transmitting store without prior accrual still emits dian_accepted once with its withholding', async () => {

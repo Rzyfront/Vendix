@@ -705,10 +705,14 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return remaining.map(s => this.getStepActionLabel(s)).join(' \u2192 ');
   }
 
-  /** Only these states accept a cancellation (backend `VALID_TRANSITIONS`). */
+  /**
+   * Only these states accept a cancellation (backend `VALID_TRANSITIONS`), and
+   * never once the run is booked in accounting (the backend refuses it).
+   */
   get canCancel(): boolean {
-    const status = this.payrollRun()?.status;
-    return status === 'calculated' || status === 'approved';
+    const run = this.payrollRun();
+    if (!run || run.accounting_entry_id) return false;
+    return ['draft', 'calculated', 'approved'].includes(run.status);
   }
 
   get canProcess(): boolean {

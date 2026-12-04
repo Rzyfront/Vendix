@@ -4559,6 +4559,7 @@ export class AutoEntryService {
         id: true,
         accounting_entry_id: true,
         accounting_entity_id: true,
+        payroll_number: true,
       },
     });
     if (run?.accounting_entry_id) {
@@ -4595,7 +4596,7 @@ export class AutoEntryService {
       store_id: data.store_id,
       accounting_entity_id:
         data.accounting_entity_id ?? run?.accounting_entity_id ?? undefined,
-      description: `Nómina - Causación Run #${data.payroll_run_id}`,
+      description: `Nómina - Causación ${run?.payroll_number ?? 'del período'}`,
       lines,
       user_id: data.user_id,
     });
@@ -4645,6 +4646,7 @@ export class AutoEntryService {
         select: {
           id: true,
           accounting_entity_id: true,
+          payroll_number: true,
           accounting_entry_id: true,
         },
       });
@@ -4747,7 +4749,7 @@ export class AutoEntryService {
         organization_id: data.organization_id,
         store_id: data.store_id,
         accounting_entity_id: run?.accounting_entity_id ?? undefined,
-        description: `Nómina - Pago Run #${data.payroll_run_id}`,
+        description: `Nómina - Pago ${run?.payroll_number ?? 'del período'}`,
         lines,
         user_id: data.user_id,
       });

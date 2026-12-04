@@ -41,6 +41,9 @@ const VALID_TRANSITIONS: Record<PayrollStatus, PayrollStatus[]> = {
   cancelled: [],
 };
 
+/** Marker in `payroll_runs.applied_rules`: labor withholdings already persisted. */
+const WITHHOLDINGS_BOOKED_KEY = 'withholdings_booked';
+
 /** Spanish status names used in user-facing error messages. */
 const STATUS_LABELS_ES: Record<string, string> = {
   draft: 'Borrador',
@@ -316,8 +319,11 @@ export class PayrollFlowService {
     previous_dian_status: string | null | undefined,
   ): Promise<void> {
     if (previous_dian_status === 'accepted') return;
-    // Already booked on approval (P-FQ3.1 = A): the rows exist, do not repeat.
-    if (run.accounting_entry_id) return;
+    // Already booked (on approval for a store that does not transmit,
+    // P-FQ3.1 = A): the rows exist, do not repeat. The run's own marker is
+    // the key — the accrual entry can exist without withholdings (pay before
+    // DIAN) or be missing while withholdings exist (accrual flow disabled).
+    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return;
 
     try {
       const items = (run.payroll_items || []).filter(
@@ -414,6 +420,16 @@ export class PayrollFlowService {
           },
         });
       }
+
+      await this.prisma.payroll_runs.update({
+        where: { id: run.id },
+        data: {
+          applied_rules: {
+            ...((run.applied_rules as Record<string, unknown>) ?? {}),
+            [WITHHOLDINGS_BOOKED_KEY]: true,
+          } as any,
+        },
+      });
 
       this.logger.log(
         `Payroll run #${run.id}: persisted ${items.length} labor withholding calculation(s) for year ${year}`,
@@ -690,6 +706,18 @@ export class PayrollFlowService {
     const run = await this.getPayrollRun(id);
 
     this.validateTransition(run.status, 'cancelled');
+
+    // An approved run of a store that does not transmit already booked its
+    // expense and withholdings; cancelling it would leave them orphaned.
+    if (
+      run.accounting_entry_id ||
+      (run.applied_rules as any)?.[WITHHOLDINGS_BOOKED_KEY]
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
+      );
+    }
 
     const updated = await this.prisma.payroll_runs.update({
       where: { id },

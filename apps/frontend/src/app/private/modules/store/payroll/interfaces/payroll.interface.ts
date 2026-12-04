@@ -53,6 +53,8 @@ export interface PayrollRun {
   total_deductions: number;
   total_employer_costs: number;
   total_net_pay: number;
+  /** Set once the run's expense is booked in accounting. */
+  accounting_entry_id?: number | null;
   items?: PayrollItem[];
   created_at: string;
   updated_at: string;
