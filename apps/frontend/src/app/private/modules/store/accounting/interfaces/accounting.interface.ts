@@ -71,6 +71,8 @@ export interface EntryLine {
   /** FT1 · RT1.2: «ACME S.A.S. · NIT 900123456-7» y tienda de la línea. */
   third_party_display?: string | null;
   store_name?: string | null;
+  /** FV6 fix1 (P-FV6.2 = A): centro de costo de la línea, por código y nombre. */
+  cost_center?: { code: string; name: string } | null;
 }
 
 export type EntrySourceStatus = 'linked' | 'unavailable' | 'typed' | 'manual' | 'without_source';
@@ -361,6 +363,8 @@ export interface QueryJournalEntryDto {
   source_document_number?: string;
   account_code?: string;
   third_party?: string;
+  /** FV6 fix1/fix2: código del centro de costo de la línea (nunca id). */
+  cost_center?: string;
   amount_min?: string;
   amount_max?: string;
 }
@@ -767,6 +771,8 @@ export interface AuxiliaryLedgerLine {
   third_party_tax_id: string | null;
   third_party_display: string | null;
   store_name: string | null;
+  /** FV6 fix1: nombre del centro de costo de la línea. */
+  cost_center_name?: string | null;
   debit_amount: number;
   credit_amount: number;
   running_balance: number;
@@ -787,6 +793,8 @@ export interface AuxiliaryLedgerAccount {
 export interface AuxiliaryLedgerReport {
   account: { code: string; name: string } | null;
   third_party: { name: string | null; tax_id: string | null; display: string | null } | null;
+  /** FV6 fix1: centro de costo elegido. */
+  cost_center?: { code: string; name: string } | null;
   date_from: string | null;
   date_to: string | null;
   accounts: AuxiliaryLedgerAccount[];

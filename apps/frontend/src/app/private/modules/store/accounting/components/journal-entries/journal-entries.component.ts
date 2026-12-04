@@ -1,5 +1,7 @@
 import { Component, DestroyRef, TemplateRef, inject, computed, signal, viewChild } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { environment } from '../../../../../../../environments/environment';
 import { AccountingService } from '../../services/accounting.service';
 import { Store } from '@ngrx/store';
 import { Observable, map } from 'rxjs';
@@ -144,6 +146,7 @@ interface EntryStats {
               <app-options-dropdown
                 class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
                 [filters]="filter_configs()"
+                [filterValues]="filter_values()"
                 [actions]="dropdown_actions"
                 (filterChange)="onFilterChange($event)"
                 (actionClick)="onActionClick($event)"
@@ -209,6 +212,7 @@ interface EntryStats {
 })
 export class JournalEntriesComponent {
   private store = inject(Store);
+  private http = inject(HttpClient);
   private currencyService = inject(CurrencyFormatService);
   private accountingService = inject(AccountingService);
   private destroyRef = inject(DestroyRef);
@@ -249,6 +253,8 @@ export class JournalEntriesComponent {
 
   /** FT1 · RT1.4: tipos de documento origen (del backend, sin duplicar etiquetas). */
   private readonly source_document_type_options = signal<Array<{ value: string; label: string }>>([]);
+  /** FV6 fix2 (P2-4): centros de costo de la tienda para el filtro (por código, nunca id). */
+  private readonly cost_center_options = signal<Array<{ value: string; label: string }>>([]);
 
   readonly filter_configs = computed<FilterConfig[]>(() => [
     {
@@ -272,6 +278,15 @@ export class JournalEntriesComponent {
       label: ACCOUNTING_FILTER_LABELS.entry_type,
       type: 'select',
       options: [{ value: '', label: ACCOUNTING_FILTER_LABELS.entry_type_all }, ...ENTRY_TYPE_OPTIONS],
+    },
+    {
+      key: 'cost_center',
+      label: ACCOUNTING_FILTER_LABELS.cost_center,
+      type: 'select',
+      options: [
+        { value: '', label: ACCOUNTING_FILTER_LABELS.cost_center_any },
+        ...this.cost_center_options(),
+      ],
     },
     {
       key: 'status',
@@ -333,6 +348,13 @@ export class JournalEntriesComponent {
       label: 'Tercero',
       priority: 3,
       defaultValue: '—',
+    },
+    {
+      key: 'cost_center',
+      label: ACCOUNTING_FILTER_LABELS.cost_center,
+      priority: 3,
+      defaultValue: '—',
+      transform: (_val: any, row?: JournalEntry) => this.getCostCentersLabel(row),
     },
     { key: 'description', label: 'Descripción', sortable: true, priority: 2 },
     {
@@ -400,6 +422,12 @@ export class JournalEntriesComponent {
         icon: 'file-text',
         transform: (val: any) => val?.display || 'Sin documento origen',
       },
+      {
+        key: 'lines',
+        label: ACCOUNTING_FILTER_LABELS.cost_center,
+        icon: 'layers',
+        transform: (_val: any, row?: JournalEntry) => this.getCostCentersLabel(row),
+      },
     ],
   };
 
@@ -418,6 +446,24 @@ export class JournalEntriesComponent {
       .subscribe({
         next: (response) => this.source_document_type_options.set(response.data ?? []),
         error: () => this.source_document_type_options.set([]),
+      });
+    this.http
+      .get<{ data: Array<{ code: string; name: string; is_active: boolean }> }>(
+        `${environment.apiUrl}/store/payroll/cost-centers`,
+        { params: { include_inactive: 'true' } },
+      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) =>
+          this.cost_center_options.set(
+            (response?.data ?? []).map((c) => ({
+              value: c.code,
+              label: c.is_active
+                ? c.name
+                : `${c.name} (${ACCOUNTING_FILTER_LABELS.cost_center_inactive})`,
+            })),
+          ),
+        error: () => this.cost_center_options.set([]),
       });
   }
 
@@ -446,11 +492,38 @@ export class JournalEntriesComponent {
     this.store.dispatch(AccountingActions.setSourceDocumentTypeFilter({ source_document_type_filter }));
     const entry_type_filter = (values['entry_type'] as string) || '';
     this.store.dispatch(AccountingActions.setEntryTypeFilter({ entry_type_filter }));
+    const cost_center = String(values['cost_center'] ?? '').trim().toUpperCase();
+    const current_advanced = this.advanced_filters();
+    if ((current_advanced.cost_center ?? '') !== cost_center) {
+      this.store.dispatch(
+        AccountingActions.setAdvancedFilters({
+          filters: { ...current_advanced, cost_center },
+        }),
+      );
+    }
   }
 
   /** FT2 · RT2.1: filtros del panel «Más filtros». */
   onAdvancedFiltersChange(filters: JournalEntryAdvancedFilters): void {
+    this.filter_values.set({
+      ...this.filter_values(),
+      cost_center: filters.cost_center ?? '',
+    });
     this.store.dispatch(AccountingActions.setAdvancedFilters({ filters }));
+  }
+
+  /** FV6 fix2 (P2-4): centros de costo presentes en las líneas del asiento (por nombre, nunca ids). */
+  getCostCentersLabel(entry?: JournalEntry): string {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const line of entry?.lines ?? []) {
+      const name = line.cost_center?.name?.trim();
+      const key = line.cost_center?.code?.trim().toUpperCase() || name;
+      if (!name || !key || seen.has(key)) continue;
+      seen.add(key);
+      names.push(name);
+    }
+    return names.length > 0 ? names.join(', ') : '—';
   }
 
   onActionClick(action: string): void {

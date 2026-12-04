@@ -168,6 +168,8 @@ function lineColumns(withBalance: boolean): ReportColumn[] {
     { key: 'third_party_dv', header: 'DV', type: 'text', width: 6 },
     { key: 'third_party_name', header: 'Tercero', type: 'text', width: 30 },
     { key: 'store_name', header: 'Tienda', type: 'text', width: 22 },
+    // FV6 fix1 (P-FV6.2 = A): la columna que FV2 dejó «cuando exista».
+    { key: 'cost_center', header: 'Centro de costo', type: 'text', width: 20 },
     { key: 'description', header: 'Descripción', type: 'text', width: 40 },
     { key: 'debit', header: 'Débito', type: 'currency', width: 16 },
     { key: 'credit', header: 'Crédito', type: 'currency', width: 16 },
@@ -429,6 +431,10 @@ export function createJournalVexTools(
             type: 'string',
             description: 'NIT (sin puntos ni DV) o nombre exacto del tercero.',
           },
+          cost_center: {
+            type: 'string',
+            description: 'Código del centro de costo de la tienda (p. ej. "VEN"; los ves con list_cost_centers).',
+          },
           date_from: { type: 'string', description: 'Desde, AAAA-MM-DD.' },
           date_to: { type: 'string', description: 'Hasta, AAAA-MM-DD.' },
           max_lines: {
@@ -442,12 +448,13 @@ export function createJournalVexTools(
         const query = {
           account_code: cleanString(args.account_code),
           third_party: cleanString(args.third_party),
+          cost_center: cleanString(args.cost_center)?.toUpperCase(),
           date_from: dateArg(args.date_from, 'date_from'),
           date_to: dateArg(args.date_to, 'date_to'),
         };
-        if (!query.account_code && !query.third_party) {
+        if (!query.account_code && !query.third_party && !query.cost_center) {
           return {
-            error: 'Elige una cuenta o un tercero para ver el libro auxiliar.',
+            error: 'Elige una cuenta, un tercero o un centro de costo para ver el libro auxiliar.',
           };
         }
         const max = Math.min(
@@ -476,6 +483,7 @@ export function createJournalVexTools(
               origin: presentSource(line.source).display,
               third_party: line.third_party_display ?? null,
               store: line.store_name ?? null,
+              cost_center: line.cost_center_name ?? null,
               description: line.line_description ?? line.entry_description ?? null,
               debit: line.debit_amount,
               credit: line.credit_amount,
@@ -489,6 +497,7 @@ export function createJournalVexTools(
             ? `${ledger.account.code} ${ledger.account.name}`
             : null,
           third_party: ledger.third_party?.display ?? null,
+          cost_center: ledger.cost_center?.name ?? null,
           date_from: ledger.date_from,
           date_to: ledger.date_to,
           accounts,
@@ -539,6 +548,10 @@ export function createJournalVexTools(
             type: 'string',
             description: 'NIT (sin puntos ni DV) o nombre exacto del tercero.',
           },
+          cost_center: {
+            type: 'string',
+            description: 'Código del centro de costo de la tienda (p. ej. "VEN"; los ves con list_cost_centers).',
+          },
           source_document_type: {
             type: 'string',
             enum: DOCUMENT_TYPES,
@@ -565,6 +578,7 @@ export function createJournalVexTools(
           entry_type: cleanString(args.entry_type),
           account_code: cleanString(args.account_code),
           third_party: cleanString(args.third_party),
+          cost_center: cleanString(args.cost_center)?.toUpperCase(),
           source_document_type: cleanString(args.source_document_type),
           source_document_number: cleanString(args.source_document_number),
           source_status: cleanString(args.source_status),
@@ -637,6 +651,7 @@ export function createJournalVexTools(
               account_name: line.account?.name ?? '',
               ...thirdPartyCells(line),
               store_name: line.store_name ?? entry.store?.name ?? '',
+              cost_center: line.cost_center?.name ?? '',
               description: line.description ?? entry.description ?? '',
               debit: amount(line.debit_amount),
               credit: amount(line.credit_amount),
@@ -720,6 +735,10 @@ export function createJournalVexTools(
             type: 'string',
             description: 'NIT (sin puntos ni DV) o nombre exacto del tercero.',
           },
+          cost_center: {
+            type: 'string',
+            description: 'Código del centro de costo de la tienda (p. ej. "VEN"; los ves con list_cost_centers).',
+          },
           date_from: { type: 'string', description: 'Desde, AAAA-MM-DD.' },
           date_to: { type: 'string', description: 'Hasta, AAAA-MM-DD.' },
         },
@@ -729,12 +748,13 @@ export function createJournalVexTools(
         const query = {
           account_code: cleanString(args.account_code),
           third_party: cleanString(args.third_party),
+          cost_center: cleanString(args.cost_center)?.toUpperCase(),
           date_from: dateArg(args.date_from, 'date_from'),
           date_to: dateArg(args.date_to, 'date_to'),
         };
-        if (!query.account_code && !query.third_party) {
+        if (!query.account_code && !query.third_party && !query.cost_center) {
           return {
-            error: 'Elige una cuenta o un tercero para exportar el libro auxiliar.',
+            error: 'Elige una cuenta, un tercero o un centro de costo para exportar el libro auxiliar.',
           };
         }
         const ledger: any = await deps.reportsService.getAuxiliaryLedger(
@@ -777,6 +797,7 @@ export function createJournalVexTools(
               ...account,
               ...thirdPartyCells(line),
               store_name: line.store_name ?? '',
+              cost_center: line.cost_center_name ?? '',
               description: line.line_description ?? line.entry_description ?? '',
               debit: amount(line.debit_amount),
               credit: amount(line.credit_amount),
@@ -812,6 +833,7 @@ export function createJournalVexTools(
                     : 'Todas',
                 },
                 { filter: 'Tercero', value: ledger.third_party?.display ?? 'Todos' },
+                { filter: 'Centro de costo', value: ledger.cost_center?.name ?? 'Todos' },
                 { filter: 'Desde', value: ledger.date_from ?? 'Sin límite' },
                 { filter: 'Hasta', value: ledger.date_to ?? 'Sin límite' },
                 { filter: 'Generado', value: `${localNow(tz)} (${tz})` },
@@ -910,6 +932,7 @@ function journalFilterRows(filters: Record<string, any>) {
     rows.push({ filter: 'Cuenta', value: `${filters.account_code} (con subcuentas)` });
   }
   if (filters.third_party) rows.push({ filter: 'Tercero', value: filters.third_party });
+  if (filters.cost_center) rows.push({ filter: 'Centro de costo', value: filters.cost_center });
   if (filters.source_document_type) {
     rows.push({
       filter: 'Tipo de documento origen',

@@ -229,6 +229,8 @@ describe('FT2 · libro auxiliar (RT4.1)', () => {
     expect(text).toContain('Pago cliente');
     // Ningún id interno en pantalla (DT-68).
     expect(text).not.toContain('502');
+    // FV6 fix1: el filtro de centro de costo pide los centros de la tienda.
+    http.expectOne((r) => r.url.endsWith('/store/payroll/cost-centers')).flush({ success: true, data: [] });
     http.verify();
   });
 
@@ -244,5 +246,141 @@ describe('FT2 · libro auxiliar (RT4.1)', () => {
     await done;
     fixture.detectChanges();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('No existe la cuenta 9999');
+  });
+});
+
+describe('FV6 fix1 · centro de costo en Asientos y Libro auxiliar (P-FV6.2 = A)', () => {
+  beforeEach(configure);
+
+  const CENTERS = [
+    { id: 11, code: 'ADM', name: 'Administrativo', is_active: true },
+    { id: 13, code: 'VEN', name: 'Ventas', is_active: true },
+    { id: 14, code: 'BOD', name: 'Bodega', is_active: false },
+  ];
+
+  it('Asientos (tienda): el panel ofrece los centros por nombre y aplica su código, nunca el id', async () => {
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(JournalEntryAdvancedFiltersComponent);
+    fixture.detectChanges();
+    const emitted: JournalEntryAdvancedFilters[] = [];
+    fixture.componentInstance.filtersChange.subscribe((f) => emitted.push(f));
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelector('[data-testid="advanced-filters-toggle"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const req = http.expectOne((r) => r.url.endsWith('/store/payroll/cost-centers'));
+    expect(req.request.params.get('include_inactive')).toBe('true');
+    req.flush({ success: true, data: CENTERS });
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const filter = fixture.debugElement.query(
+      (d) => d.name === 'vendix-cost-center-filter',
+    ).componentInstance;
+    expect(filter.options().map((o: any) => o.label)).toEqual([
+      'Todos los centros de costo',
+      'Administrativo',
+      'Ventas',
+      'Bodega (inactivo)',
+    ]);
+    expect(filter.options().map((o: any) => o.value)).toEqual(['', 'ADM', 'VEN', 'BOD']);
+    filter.emit('ven');
+    fixture.componentInstance.apply();
+    expect(emitted[0]).toEqual({ ...EMPTY_ADVANCED_FILTERS, cost_center: 'VEN' });
+    expect(advancedFiltersToQuery(emitted[0])).toEqual({ cost_center: 'VEN' });
+    http.verify();
+  });
+
+  it('Asientos (organización): no pide centros de una tienda', () => {
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(JournalEntryAdvancedFiltersComponent);
+    fixture.componentRef.setInput('scope', 'organization');
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('[data-testid="advanced-filters-toggle"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    http.expectNone((r) => r.url.endsWith('/store/payroll/cost-centers'));
+    expect(fixture.nativeElement.querySelector('vendix-cost-center-filter')).toBeNull();
+  });
+
+  it('sin permiso para leer los centros cae a escribir el código', async () => {
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SubsidiaryLedgerComponent);
+    fixture.detectChanges();
+    http
+      .expectOne((r) => r.url.endsWith('/store/payroll/cost-centers'))
+      .flush({ message: 'Forbidden' }, { status: 403, statusText: 'Forbidden' });
+    fixture.detectChanges();
+    const input = fixture.nativeElement.querySelector('[data-testid="filter-cost-center-code"]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    input.value = 'ven';
+    input.dispatchEvent(new Event('input'));
+    expect(fixture.componentInstance.costCenter()).toBe('VEN');
+  });
+
+  it('Libro auxiliar: solo con el centro se puede consultar; manda su código y pinta su columna', async () => {
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SubsidiaryLedgerComponent);
+    fixture.detectChanges();
+    http.expectOne((r) => r.url.endsWith('/store/payroll/cost-centers')).flush({ success: true, data: CENTERS });
+    const el = fixture.nativeElement as HTMLElement;
+
+    expect(fixture.componentInstance.canQuery()).toBeFalse();
+    fixture.componentInstance.costCenter.set('VEN');
+    expect(fixture.componentInstance.canQuery()).toBeTrue();
+    const done = fixture.componentInstance.loadReport();
+    const req = http.expectOne((r) => r.url.endsWith('/store/accounting/reports/auxiliary-ledger'));
+    expect(req.request.params.get('cost_center')).toBe('VEN');
+    expect(req.request.params.has('account_code')).toBeFalse();
+    req.flush({
+      success: true,
+      data: {
+        account: null,
+        third_party: null,
+        cost_center: { code: 'VEN', name: 'Ventas' },
+        date_from: null,
+        date_to: null,
+        accounts: [
+          {
+            account_code: '5205',
+            account_name: 'Gastos de personal (ventas)',
+            nature: 'debit',
+            nature_label: 'Débito',
+            opening_balance: 0,
+            total_debit: 2500,
+            total_credit: 0,
+            closing_balance: 2500,
+            lines: [
+              {
+                entry_id: 16,
+                entry_number: 'AS-0016',
+                entry_date: '2026-03-31T00:00:00.000Z',
+                entry_description: 'Causación nómina',
+                line_description: null,
+                source: null,
+                third_party_name: null,
+                third_party_tax_id: null,
+                third_party_display: null,
+                store_name: 'Centro',
+                cost_center_name: 'Ventas',
+                debit_amount: 2500,
+                credit_amount: 0,
+                running_balance: 2500,
+              },
+            ],
+          },
+        ],
+        totals: { opening_balance: 0, total_debit: 2500, total_credit: 0, closing_balance: 2500 },
+        lines_truncated: false,
+        line_limit: 10000,
+      },
+    });
+    await done;
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="ledger-heading"]')!.textContent).toContain('Centro de costo: Ventas');
+    expect(fixture.componentInstance.lineColumns().map((c) => c.label)).toContain('Centro de costo');
+    expect(el.textContent).toContain('Ventas');
+    expect(el.textContent).not.toMatch(/\b13\b/);
+    http.verify();
   });
 });

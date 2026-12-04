@@ -120,6 +120,8 @@ export interface AutoEntryLine {
    * line copies the header store (`entryLineStoreId`).
    */
   store_id?: number | null;
+  /** FV6 fix1 (P-FV6.2 = A): centro de costo opcional de la línea. */
+  cost_center_id?: number | null;
 }
 
 /**
@@ -133,6 +135,8 @@ export interface PayrollAccrualItem {
   payroll_item_id: number;
   employee_id: number;
   cost_center: string;
+  /** FV6 fix1: centro de costo del empleado; sella todas sus líneas. */
+  cost_center_id?: number | null;
   employee_name?: string;
   employee_document?: string;
   /**
@@ -1522,6 +1526,8 @@ export class AutoEntryService {
               line.third_party?.document_type ?? identity?.document_type ?? null,
             // F9 · M5a: its own store when it brings one, else the header's.
             store_id: entryLineStoreId(line.store_id, created_entry.store_id),
+            // FV6 fix1: centro de costo de la línea (opcional).
+            ...(line.cost_center_id != null && { cost_center_id: line.cost_center_id }),
           };
         }),
       });
@@ -4244,6 +4250,7 @@ export class AutoEntryService {
           select: {
             id: true,
             cost_center: true,
+            cost_center_id: true,
             first_name: true,
             last_name: true,
             document_number: true,
@@ -4261,6 +4268,7 @@ export class AutoEntryService {
       employee_id: r.employee_id,
       primary_store_id: r.employee?.employee_stores?.[0]?.store_id ?? null,
       cost_center: r.employee?.cost_center || 'administrative',
+      cost_center_id: r.employee?.cost_center_id ?? null,
       employee_name: r.employee
         ? `${r.employee.first_name} ${r.employee.last_name}`.trim()
         : undefined,
@@ -4675,10 +4683,19 @@ export class AutoEntryService {
             // still resolved with the header store (unchanged mapping).
             const line_store_id =
               data.store_id == null ? (item.primary_store_id ?? null) : null;
+            // FV6 fix1 (P-FV6.2 = A): every line of the employee carries
+            // their cost center, so Asientos and Libro auxiliar filter by it.
+            const cost_center_id = item.cost_center_id ?? null;
             lines.push(
-              ...(line_store_id != null
-                ? item_lines.map((l) => (l ? { ...l, store_id: line_store_id } : l))
-                : item_lines),
+              ...item_lines.map((l) =>
+                l
+                  ? {
+                      ...l,
+                      ...(line_store_id != null && { store_id: line_store_id }),
+                      ...(cost_center_id != null && { cost_center_id }),
+                    }
+                  : l,
+              ),
             );
           }
 

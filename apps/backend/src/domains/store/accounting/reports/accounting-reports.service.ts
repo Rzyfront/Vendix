@@ -1145,10 +1145,11 @@ export class AccountingReportsService {
   async getAuxiliaryLedger(query: AuxiliaryLedgerQueryDto) {
     const account_code = query.account_code?.trim() || null;
     const third_party = query.third_party?.trim() || null;
-    if (!account_code && !third_party) {
+    const cost_center_code = query.cost_center?.trim().toUpperCase() || null;
+    if (!account_code && !third_party && !cost_center_code) {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_001,
-        'Elige una cuenta o un tercero para ver el libro auxiliar.',
+        'Elige una cuenta, un tercero o un centro de costo para ver el libro auxiliar.',
       );
     }
 
@@ -1182,6 +1183,16 @@ export class AccountingReportsService {
     ];
     if (account_ids) line_conditions.push({ account_id: { in: account_ids } });
     if (third_party) line_conditions.push(thirdPartyExactLineWhere(third_party));
+    // FV6 fix1 (P-FV6.2 = A): solo las líneas de ese centro de costo.
+    let cost_center_info: { code: string; name: string } | null = null;
+    if (cost_center_code) {
+      line_conditions.push({ cost_center: { code: cost_center_code } });
+      const center = await this.prisma.cost_centers.findFirst({
+        where: { code: cost_center_code },
+        select: { code: true, name: true },
+      });
+      cost_center_info = center ?? { code: cost_center_code, name: cost_center_code };
+    }
     const line_where: Prisma.accounting_entry_linesWhereInput = { AND: line_conditions };
 
     const [groups, movement_lines] = await Promise.all([
@@ -1201,6 +1212,7 @@ export class AccountingReportsService {
         include: {
           account: { select: { id: true, code: true, name: true, nature: true } },
           store: { select: { id: true, name: true } },
+          cost_center: { select: { code: true, name: true } },
           entry: {
             select: {
               id: true,
@@ -1305,6 +1317,7 @@ export class AccountingReportsService {
               third_party_dv: line.third_party_dv ?? null,
               third_party_display: this.source_documents.thirdPartyDisplay(line),
               store_name: line.store?.name ?? line.entry.store?.name ?? null,
+              cost_center_name: line.cost_center?.name ?? null,
               debit_amount: debit,
               credit_amount: credit,
               running_balance: running,
@@ -1326,6 +1339,7 @@ export class AccountingReportsService {
     return {
       account: filter_account,
       third_party: third_party_info,
+      cost_center: cost_center_info,
       date_from: query.date_from ?? null,
       date_to: query.date_to ?? null,
       accounts: sections,

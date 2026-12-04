@@ -23,11 +23,25 @@ describe('EmployeesService createOrAssociate fiscal scope gate', () => {
     existing,
     existingRelation,
     fiscalScope,
+    costCenters,
   }: {
     existing: any;
     existingRelation: any;
     fiscalScope: 'STORE' | 'ORGANIZATION';
+    costCenters?: Array<{
+      id: number;
+      store_id: number;
+      code: string;
+      name: string;
+      kind: 'administrative' | 'sales' | 'operational';
+      is_active: boolean;
+    }>;
   }) => {
+    const centers = costCenters ?? [
+      { id: 11, store_id: 2, code: 'ADM', name: 'Administrativo', kind: 'administrative', is_active: true },
+      { id: 13, store_id: 2, code: 'VEN', name: 'Ventas', kind: 'sales', is_active: true },
+      { id: 14, store_id: 2, code: 'BOD', name: 'Bodega', kind: 'operational', is_active: false },
+    ];
     const tx = {
       employees: {
         create: jest.fn().mockResolvedValue({ id: 999 }),
@@ -69,6 +83,19 @@ describe('EmployeesService createOrAssociate fiscal scope gate', () => {
       withoutScope: () => unscoped,
       $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
       employees: { findFirst: jest.fn().mockResolvedValue(null) },
+      cost_centers: {
+        findFirst: jest.fn().mockImplementation(async ({ where }: any = {}) =>
+          centers.find(
+            (c) =>
+              (where?.id === undefined || c.id === where.id) &&
+              (where?.code === undefined || c.code === where.code) &&
+              (where?.kind === undefined || c.kind === where.kind) &&
+              (where?.is_active === undefined || c.is_active === where.is_active) &&
+              (where?.store_id === undefined || c.store_id === where.store_id),
+          ) ?? null,
+        ),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
     };
 
     return { prisma, unscoped, tx };
@@ -246,6 +273,156 @@ describe('EmployeesService createOrAssociate fiscal scope gate', () => {
     await withContext(async () => {
       const result = await service.createOrAssociate(baseDto as any);
       expect(result.action).toBe('updated');
+    });
+  });
+
+  describe('FV6 fix2 · paridad de centro de costo (P2-2) y edición con centro inactivo (P2-3)', () => {
+    it('P2-2: al crear un empleado sin cost_center ni cost_center_id guarda cost_center_id del centro administrativo activo', async () => {
+      const { prisma, tx } = buildPrismaMocks({
+        existing: null,
+        existingRelation: null,
+        fiscalScope: 'STORE',
+      });
+      const service = new EmployeesService(prisma);
+
+      await withContext(async () => {
+        await service.createOrAssociate({ ...baseDto, employee_code: 'EMP-10' } as any);
+      });
+
+      expect(tx.employees.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            cost_center: 'administrative',
+            cost_center_id: 11,
+          }),
+        }),
+      );
+    });
+
+    it('P2-2: si el código ADM se renombró a ADMIN, crear empleado sin centro resuelve al centro ADMIN activo (nunca NULL)', async () => {
+      const { prisma, tx } = buildPrismaMocks({
+        existing: null,
+        existingRelation: null,
+        fiscalScope: 'STORE',
+        costCenters: [
+          { id: 21, store_id: 2, code: 'ADMIN', name: 'Administración', kind: 'administrative', is_active: true },
+          { id: 13, store_id: 2, code: 'VEN', name: 'Ventas', kind: 'sales', is_active: true },
+        ],
+      });
+      const service = new EmployeesService(prisma);
+
+      await withContext(async () => {
+        await service.createOrAssociate({ ...baseDto, employee_code: 'EMP-11' } as any);
+      });
+
+      expect(tx.employees.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            cost_center: 'administrative',
+            cost_center_id: 21,
+          }),
+        }),
+      );
+    });
+
+    it('P2-2: al crear o editar con un código de centro inexistente rechaza con error claro en español (nunca NULL)', async () => {
+      const { prisma } = buildPrismaMocks({
+        existing: null,
+        existingRelation: null,
+        fiscalScope: 'STORE',
+      });
+      const service = new EmployeesService(prisma);
+
+      await withContext(async () => {
+        await expect(
+          service.createOrAssociate({
+            ...baseDto,
+            employee_code: 'EMP-12',
+            cost_center: 'FANTASMA',
+          } as any),
+        ).rejects.toMatchObject({
+          errorCode: 'PAYROLL_COST_CENTER_FIND_001',
+          response: expect.objectContaining({
+            message: expect.stringContaining('FANTASMA'),
+          }),
+        });
+      });
+
+      prisma.employees.findFirst = jest.fn().mockResolvedValue({
+        id: 500,
+        cost_center_id: 11,
+        cost_center: 'administrative',
+      });
+      prisma.employees.update = jest.fn();
+
+      await withContext(async () => {
+        await expect(
+          service.update(500, { cost_center: 'FANTASMA' as any }),
+        ).rejects.toMatchObject({
+          errorCode: 'PAYROLL_COST_CENTER_FIND_001',
+          response: expect.objectContaining({
+            message: expect.stringContaining('FANTASMA'),
+          }),
+        });
+      });
+      expect(prisma.employees.update).not.toHaveBeenCalled();
+    });
+
+    it('P2-3: editar otros campos de un empleado con centro inactivo guarda sin 409 (incluso si el formulario reenvía el mismo cost_center_id)', async () => {
+      const { prisma } = buildPrismaMocks({
+        existing: null,
+        existingRelation: null,
+        fiscalScope: 'STORE',
+      });
+      prisma.employees.findFirst = jest.fn().mockResolvedValue({
+        id: 500,
+        cost_center_id: 14,
+        cost_center: 'operational',
+      });
+      prisma.employees.update = jest.fn().mockResolvedValue({
+        id: 500,
+        cost_center_id: 14,
+        base_salary: 2200000,
+      });
+      const service = new EmployeesService(prisma);
+
+      await withContext(async () => {
+        await service.update(500, {
+          base_salary: 2200000,
+          cost_center_id: 14,
+        });
+      });
+
+      expect(prisma.employees.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 500 },
+          data: expect.not.objectContaining({ cost_center_id: expect.anything() }),
+        }),
+      );
+    });
+
+    it('P2-3: cambiar el centro de costo de un empleado hacia un centro inactivo sí falla con 409 PAYROLL_COST_CENTER_INACTIVE_001', async () => {
+      const { prisma } = buildPrismaMocks({
+        existing: null,
+        existingRelation: null,
+        fiscalScope: 'STORE',
+      });
+      prisma.employees.findFirst = jest.fn().mockResolvedValue({
+        id: 500,
+        cost_center_id: 11,
+        cost_center: 'administrative',
+      });
+      prisma.employees.update = jest.fn();
+      const service = new EmployeesService(prisma);
+
+      await withContext(async () => {
+        await expect(
+          service.update(500, { cost_center_id: 14 }),
+        ).rejects.toMatchObject({
+          errorCode: 'PAYROLL_COST_CENTER_INACTIVE_001',
+        });
+      });
+      expect(prisma.employees.update).not.toHaveBeenCalled();
     });
   });
 });

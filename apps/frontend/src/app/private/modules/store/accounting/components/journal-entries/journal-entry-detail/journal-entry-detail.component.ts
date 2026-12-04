@@ -125,6 +125,9 @@ import { EntrySourceLinkComponent } from '../entry-source-link/entry-source-link
                           @if (line.third_party_display) {
                             <p class="text-xs text-text-secondary mt-0.5">{{ line.third_party_display }}</p>
                           }
+                          @if (line.cost_center) {
+                            <p class="text-xs text-text-secondary mt-0.5">Centro de costo: {{ line.cost_center.name }}</p>
+                          }
                           @if (line.store_name) {
                             <p class="text-xs text-text-secondary mt-0.5">Tienda: {{ line.store_name }}</p>
                           }
@@ -158,6 +161,9 @@ import { EntrySourceLinkComponent } from '../entry-source-link/entry-source-link
                       </div>
                       <div class="col-span-2 text-sm text-text-secondary">
                         {{ line.description || '-' }}
+                        @if (line.cost_center) {
+                          <span class="block text-xs">Centro de costo: {{ line.cost_center.name }}</span>
+                        }
                         @if (line.store_name) {
                           <span class="block text-xs">{{ line.store_name }}</span>
                         }

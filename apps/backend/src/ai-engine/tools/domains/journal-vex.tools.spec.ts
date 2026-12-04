@@ -29,6 +29,7 @@ const RT3_HEADERS = [
   'DV',
   'Tercero',
   'Tienda',
+  'Centro de costo',
   'Descripción',
   'Débito',
   'Crédito',
@@ -446,6 +447,7 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
         origin: 'Factura FE-1045',
         third_party: 'ACME S.A.S. · NIT 900123456-7',
         store: 'Tienda Centro',
+        cost_center: null,
         description: 'Cartera FE-1045',
         debit: 119000,
         credit: 0,
@@ -484,7 +486,7 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
     it('sin cuenta ni tercero → pide uno, sin consultar', async () => {
       const { deps, tools } = build();
       const answer = await run(tools, 'get_subsidiary_ledger', {});
-      expect(answer.error).toContain('Elige una cuenta o un tercero');
+      expect(answer.error).toContain('Elige una cuenta, un tercero o un centro de costo');
       expect(deps.reportsService.getAuxiliaryLedger).not.toHaveBeenCalled();
     });
   });
@@ -553,7 +555,7 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
       expect(book.names).toEqual(['Filtros', 'Asientos']);
       const lines = book.sheet('Asientos');
       expect(lines[0]).toEqual(RT3_HEADERS);
-      expect(lines[1].slice(1, 15)).toEqual([
+      expect(lines[1].slice(1, 16)).toEqual([
         'AE-2026-000123',
         'Venta',
         'Contabilizado',
@@ -567,13 +569,14 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
         '7',
         'ACME S.A.S.',
         'Tienda Centro',
+        '',
         'Cartera FE-1045',
       ]);
       expect(lines[3][4]).toBe('Sin documento origen');
       const totals = lines[lines.length - 1];
       expect(totals[1]).toBe('Totales');
-      expect(totals[15]).toBe(124000);
       expect(totals[16]).toBe(124000);
+      expect(totals[17]).toBe(124000);
       const filters = book.sheet('Filtros').map((r) => `${r[0]}: ${r[1]}`);
       expect(filters).toEqual(
         expect.arrayContaining([
@@ -669,20 +672,20 @@ describe('journal-vex.tools · FV2 (TV2)', () => {
       expect(book.names).toEqual(['Filtros', 'Resumen', 'Libro auxiliar']);
       const rows = book.sheet('Libro auxiliar');
       expect(rows[0]).toEqual([...RT3_HEADERS, 'Saldo']);
-      expect(rows[1][14]).toBe('Saldo inicial');
-      expect(rows[1][17]).toBe(50000);
+      expect(rows[1][15]).toBe('Saldo inicial');
+      expect(rows[1][18]).toBe(50000);
       expect(rows[2][1]).toBe('AE-2026-000123');
       expect(rows[2][9]).toBe('NIT');
       expect(rows[2][11]).toBe('7');
-      expect(rows[2][17]).toBe(169000);
+      expect(rows[2][18]).toBe(169000);
       expect(rows[3][4]).toBe('Sin documento origen');
-      expect(rows[4][14]).toBe('Saldo final');
-      expect(rows[4][17]).toBe(149000);
+      expect(rows[4][15]).toBe('Saldo final');
+      expect(rows[4][18]).toBe(149000);
       const totals = rows[rows.length - 1];
       expect(totals[1]).toBe('Totales');
-      expect(totals[15]).toBe(119000);
-      expect(totals[16]).toBe(20000);
-      expect(totals[17]).toBe(149000);
+      expect(totals[16]).toBe(119000);
+      expect(totals[17]).toBe(20000);
+      expect(totals[18]).toBe(149000);
       const summary = book.sheet('Resumen');
       expect(summary[1]).toEqual(['130505', 'Clientes nacionales', 'Débito', 50000, 119000, 20000, 149000]);
     });

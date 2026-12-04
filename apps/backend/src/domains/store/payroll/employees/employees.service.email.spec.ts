@@ -19,6 +19,17 @@ describe('EmployeesService linked-user email persistence', () => {
     const prisma = {
       withoutScope: () => unscoped,
       employees: { findFirst: jest.fn().mockResolvedValue(null) },
+      cost_centers: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 11,
+          store_id: 2,
+          code: 'ADM',
+          name: 'Administrativo',
+          kind: 'administrative',
+          is_active: true,
+        }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
       $transaction: jest
         .fn()
         .mockImplementation(async (callback) => callback(tx)),

@@ -6,7 +6,9 @@ import { buildReportBuffer } from '../../../../common/reports/report-builder';
 import { buildReportPdf } from '../../../../common/reports/report-pdf';
 import { buildReportFilename } from '../../../../common/reports/report-response.util';
 import {
+  PAYROLL_COST_CENTER_REPORT,
   PAYROLL_REPORTS,
+  costCenterTotals,
   PayrollReportKind,
   payrollTotals,
 } from '../../../../common/reports/payroll-report.shared';
@@ -80,6 +82,66 @@ export class PayrollReportsExportService {
       columns: definition.columns,
       rows,
       totals,
+    });
+    return { buffer, filename, totals, row_count: rows.length };
+  }
+
+  /**
+   * FV6 · TV6: XLSX de «Nómina por centro de costo» con hoja «Filtros».
+   * Las filas salen de {@link PayrollReportsService.getPayrollByCostCenter}
+   * y los totales son la suma de esas filas.
+   */
+  async exportByCostCenter(query: {
+    date_from?: string;
+    date_to?: string;
+  }): Promise<PayrollExportFile> {
+    const definition = PAYROLL_COST_CENTER_REPORT;
+    const rows = await this.reports.getPayrollByCostCenter(query.date_from, query.date_to);
+    const totals = costCenterTotals(rows);
+    const context = RequestContextService.getContext();
+    const tz = context?.store_id
+      ? await resolveStoreTimezone(this.prisma, context.store_id)
+      : undefined;
+    const generatedAt = new Date();
+    const filename = buildReportFilename(definition.filename, {
+      date: generatedAt,
+      tz,
+      extension: 'xlsx',
+    });
+    const company = await this.resolveCompany();
+    const buffer = await buildReportBuffer({
+      sheets: [
+        {
+          name: 'Filtros',
+          tz,
+          columns: [
+            { key: 'filter', header: 'Filtro', type: 'text', width: 30 },
+            { key: 'value', header: 'Valor', type: 'text', width: 70 },
+          ],
+          rows: [
+            { filter: 'Reporte', value: definition.title },
+            { filter: 'Empresa', value: company.name ?? '' },
+            { filter: 'NIT', value: company.tax_id ?? '' },
+            { filter: 'Período', value: this.periodLabel(query.date_from, query.date_to) },
+            {
+              filter: 'Nóminas incluidas',
+              value: 'Aprobadas, enviadas, aceptadas y pagadas (por fecha de fin del período)',
+            },
+            {
+              filter: 'Centro de costo',
+              value: 'El que tiene hoy cada empleado en Nómina > Empleados',
+            },
+            { filter: 'Origen', value: 'Exportado desde Vex' },
+          ],
+        },
+        {
+          name: 'Centro de costo',
+          columns: definition.columns,
+          rows,
+          totals,
+          tz,
+        },
+      ],
     });
     return { buffer, filename, totals, row_count: rows.length };
   }

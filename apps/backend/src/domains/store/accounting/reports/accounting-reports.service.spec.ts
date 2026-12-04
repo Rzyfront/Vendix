@@ -171,6 +171,9 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
     { id: 2, code: '130505', name: 'Clientes nacionales', nature: 'debit' },
     { id: 3, code: '2205', name: 'Proveedores nacionales', nature: 'credit' },
     { id: 4, code: '4135', name: 'Comercio', nature: 'credit' },
+    { id: 5, code: '5205', name: 'Gastos de personal (ventas)', nature: 'debit' },
+    { id: 6, code: '5105', name: 'Gastos de personal (administración)', nature: 'debit' },
+    { id: 7, code: '2505', name: 'Salarios por pagar', nature: 'credit' },
   ];
   const ENTRIES: Record<number, any> = {
     10: { id: 10, entry_number: 'AS-0010', entry_date: new Date('2025-12-15'), status: 'posted', description: 'Venta 2025', entry_type: 'auto_invoice', source_type: null, source_id: null, source_document_type: 'invoice', source_document_id: 501, source_reference: 'FE-1000', reversal_of_entry_id: null, store: { id: 70, name: 'Centro' } },
@@ -178,14 +181,18 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
     12: { id: 12, entry_number: 'AS-0012', entry_date: new Date('2026-03-05'), status: 'posted', description: 'Pago cliente', entry_type: 'manual', source_type: null, source_id: null, source_document_type: null, source_document_id: null, source_reference: null, reversal_of_entry_id: null, store: { id: 70, name: 'Centro' } },
     13: { id: 13, entry_number: 'AS-0013', entry_date: new Date('2026-04-01'), status: 'posted', description: 'Compra', entry_type: 'manual', source_type: null, source_id: null, source_document_type: null, source_document_id: null, source_reference: null, reversal_of_entry_id: null, store: { id: 70, name: 'Centro' } },
     14: { id: 14, entry_number: 'AS-0014', entry_date: new Date('2026-05-01'), status: 'draft', description: 'Borrador', entry_type: 'manual', source_type: null, source_id: null, source_document_type: null, source_document_id: null, source_reference: null, reversal_of_entry_id: null, store: { id: 70, name: 'Centro' } },
+    // FV6 fix1: causación de nómina de marzo, cada línea con el centro del empleado.
+    16: { id: 16, entry_number: 'AS-0016', entry_date: new Date('2026-03-31'), status: 'posted', description: 'Causación nómina', entry_type: 'auto_payroll', source_type: null, source_id: null, source_document_type: null, source_document_id: null, source_reference: null, reversal_of_entry_id: null, store: { id: 70, name: 'Centro' } },
     15: { id: 15, entry_number: 'AS-0015', entry_date: new Date('2026-08-01'), status: 'posted', description: 'Fuera de rango', entry_type: 'manual', source_type: null, source_id: null, source_document_type: null, source_document_id: null, source_reference: null, reversal_of_entry_id: null, store: { id: 70, name: 'Centro' } },
   };
+  const VENTAS = { code: 'VEN', name: 'Ventas' };
+  const ADMIN = { code: 'ADM', name: 'Administrativo' };
   const ACME = { third_party_tax_id: '900123456', third_party_name: 'ACME S.A.S.', third_party_type: 'customer' };
   const BETA = { third_party_tax_id: '800555111', third_party_name: 'Beta Ltda', third_party_type: 'supplier' };
   const line = (id: number, entry_id: number, account_id: number, debit: number, credit: number, tp: any = {}) => ({
     id, entry_id, account_id, debit_amount: debit, credit_amount: credit, description: null,
     third_party_type: null, third_party_tax_id: null, third_party_name: null, third_party_dv: null,
-    third_party_document_type: null, store_id: null, store: null, ...tp,
+    third_party_document_type: null, store_id: null, store: null, cost_center: null, ...tp,
   });
   const LINES = [
     line(1, 10, 2, 1000, 0, ACME), // saldo inicial ACME en 130505
@@ -198,6 +205,11 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
     line(8, 13, 2, 700, 0, BETA),
     line(9, 14, 2, 999, 0, ACME), // borrador: nunca se lee
     line(10, 15, 2, 50, 0, ACME), // después de date_to
+    // FV6 fix1: Ana (Ventas) devengó 2.500; Marta (Administrativo) 3.000.
+    line(11, 16, 5, 2500, 0, { cost_center: VENTAS }),
+    line(12, 16, 7, 0, 2500, { cost_center: VENTAS }),
+    line(13, 16, 6, 3000, 0, { cost_center: ADMIN }),
+    line(14, 16, 7, 0, 3000, { cost_center: ADMIN }),
   ];
 
   const dateOk = (date: Date, f: any) =>
@@ -218,6 +230,7 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
       if (key === 'AND') return cond.every((c: any) => matches(row, c));
       if (key === 'OR') return cond.some((c: any) => matches(row, c));
       if (key === 'entry') return matches(ENTRIES[row.entry_id], cond);
+      if (key === 'cost_center') return row.cost_center != null && matches(row.cost_center, cond);
       return fieldOk(row[key], cond);
     });
   };
@@ -250,6 +263,11 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
               account: ACCOUNTS.find((a) => a.id === l.account_id),
               entry: ENTRIES[l.entry_id],
             })),
+        ),
+      },
+      cost_centers: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          [VENTAS, ADMIN].find((c) => c.code === where.code) ?? null,
         ),
       },
       // Resolver de documentos (FT1): FE-1045 de ACME.
@@ -350,6 +368,46 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
     expect(result.accounts[0].lines.map((l: any) => l.entry_number)).toEqual(['AS-0013']);
   });
 
+  it('FV6 fix1: por centro de costo solo salen sus líneas, con su columna, y suma lo mismo que el reporte', async () => {
+    const { service } = build();
+    const result: any = await run(() =>
+      service.getAuxiliaryLedger({ cost_center: 'ven', date_from: '2026-01-01', date_to: '2026-06-30' }),
+    );
+    expect(result.cost_center).toEqual({ code: 'VEN', name: 'Ventas' });
+    expect(result.accounts.map((a: any) => a.account_code)).toEqual(['2505', '5205']);
+    const lines = result.accounts.flatMap((a: any) => a.lines);
+    expect(lines.map((l: any) => l.cost_center_name)).toEqual(['Ventas', 'Ventas']);
+    expect(JSON.stringify(result)).not.toMatch(/"cost_center_id"/);
+
+    // Reporte de nómina por centro de costo con el mismo ítem (Ana en Ventas).
+    const { buildCostCenterRows } = require('../../../../common/reports/payroll-report.shared');
+    const report = buildCostCenterRows(
+      [
+        { employee_id: 501, cost_center: 'sales', center: { ...VENTAS, kind: 'sales' }, total_earnings: 2500, total_deductions: 0, total_employer_costs: 0, net_pay: 2500 },
+        { employee_id: 503, cost_center: 'administrative', center: { ...ADMIN, kind: 'administrative' }, total_earnings: 3000, total_deductions: 0, total_employer_costs: 0, net_pay: 3000 },
+      ],
+      [{ ...ADMIN, kind: 'administrative' }, { ...VENTAS, kind: 'sales' }],
+    );
+    const ventas = report.find((r: any) => r.code === 'VEN');
+    const expense = result.accounts.find((a: any) => a.account_code === '5205');
+    const payable = result.accounts.find((a: any) => a.account_code === '2505');
+    expect(expense.total_debit).toBe(ventas.earnings);
+    expect(payable.total_credit).toBe(ventas.net_pay);
+  });
+
+  it('FV6 fix1: centro de costo + cuenta se cruzan en la misma línea', async () => {
+    const { service } = build();
+    const both: any = await run(() =>
+      service.getAuxiliaryLedger({ account_code: '5105', cost_center: 'VEN' }),
+    );
+    expect(both.accounts).toEqual([]);
+    const admin: any = await run(() =>
+      service.getAuxiliaryLedger({ account_code: '25', cost_center: 'ADM' }),
+    );
+    expect(admin.accounts).toHaveLength(1);
+    expect(admin.accounts[0]).toMatchObject({ account_code: '2505', total_credit: 3000 });
+  });
+
   it('sin rango: no hay saldo inicial y entran todos los movimientos contabilizados', async () => {
     const { service } = build();
     const result: any = await run(() => service.getAuxiliaryLedger({ account_code: '2205' }));
@@ -361,7 +419,9 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
     const { service } = build();
     await expect(run(() => service.getAuxiliaryLedger({}))).rejects.toThrow(VendixHttpException);
     await expect(run(() => service.getAuxiliaryLedger({}))).rejects.toMatchObject({
-      response: expect.objectContaining({ message: expect.stringContaining('Elige una cuenta o un tercero') }),
+      response: expect.objectContaining({
+        message: expect.stringContaining('Elige una cuenta, un tercero o un centro de costo'),
+      }),
     });
     await expect(run(() => service.getAuxiliaryLedger({ account_code: '9999' }))).rejects.toThrow(VendixHttpException);
   });

@@ -7,6 +7,7 @@ import { FiscalScopeService } from '../../../../common/services/fiscal-scope.ser
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
   PAYROLL_REPORT_RUN_STATUSES,
+  buildCostCenterRows,
   PayrollProvisionAmounts,
   addProvisions,
   buildProvisionRow,
@@ -212,6 +213,56 @@ export class PayrollReportsService {
 
     return employees.map((emp) =>
       buildProvisionRow(emp, provisionsByEmployee.get(emp.id)),
+    );
+  }
+  /**
+   * FV6 · TV6 (+ fix1): Nómina por centro de costo. Los MISMOS ítems de
+   * {@link getPayrollByEmployee} (mismo alcance, mismas corridas, mismo
+   * rango por `period_end`) agrupados por el centro de costo del empleado.
+   * Desde una tienda salen también sus centros sin nómina.
+   */
+  async getPayrollByCostCenter(dateFrom?: string, dateTo?: string) {
+    const scope = await this.resolveScope();
+
+    const items = await this.prisma.payroll_items.findMany({
+      where: {
+        payroll_run: this.buildRunWhere(scope, dateFrom, dateTo),
+      },
+      select: {
+        employee_id: true,
+        total_earnings: true,
+        total_deductions: true,
+        total_employer_costs: true,
+        net_pay: true,
+        employee: {
+          select: {
+            cost_center: true,
+            cost_center_ref: { select: { code: true, name: true, kind: true } },
+          },
+        },
+      },
+    });
+
+    const store_id = this.getContext().store_id;
+    const centers = store_id
+      ? await this.prisma.cost_centers.findMany({
+          where: { is_active: true },
+          select: { code: true, name: true, kind: true },
+          orderBy: { code: 'asc' },
+        })
+      : null;
+
+    return buildCostCenterRows(
+      items.map((item: any) => ({
+        employee_id: item.employee_id,
+        cost_center: item.employee?.cost_center,
+        center: item.employee?.cost_center_ref ?? null,
+        total_earnings: item.total_earnings,
+        total_deductions: item.total_deductions,
+        total_employer_costs: item.total_employer_costs,
+        net_pay: item.net_pay,
+      })),
+      centers,
     );
   }
 }

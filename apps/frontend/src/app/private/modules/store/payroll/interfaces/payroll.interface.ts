@@ -25,6 +25,9 @@ export interface Employee {
   position?: string;
   department?: string;
   cost_center?: 'operational' | 'administrative' | 'sales';
+  /** FV6 fix1: centro de costo de la tienda. */
+  cost_center_id?: number | null;
+  cost_center_ref?: Pick<CostCenter, 'id' | 'code' | 'name' | 'kind' | 'is_active'> | null;
   base_salary: number;
   payment_frequency: 'monthly' | 'biweekly' | 'weekly';
   bank_name?: string;
@@ -224,6 +227,7 @@ export interface CreateEmployeeDto {
   position?: string;
   department?: string;
   cost_center?: 'operational' | 'administrative' | 'sales';
+  cost_center_id?: number | null;
   base_salary: number;
   payment_frequency: 'monthly' | 'biweekly' | 'weekly';
   bank_name?: string;
@@ -325,6 +329,27 @@ export interface EmployeeListResponse {
     limit: number;
     totalPages: number;
   };
+}
+
+/** FV6 fix1: centro de costo de la tienda (Nómina > Configuración). */
+export type CostCenterKind = 'administrative' | 'sales' | 'operational';
+
+export interface CostCenter {
+  id: number;
+  code: string;
+  name: string;
+  kind: CostCenterKind;
+  kind_label: string;
+  puc_group: string;
+  is_active: boolean;
+  active_employees: number;
+}
+
+export interface CostCenterPayload {
+  code?: string;
+  name?: string;
+  kind?: CostCenterKind;
+  is_active?: boolean;
 }
 
 export interface ApiResponse<T> {

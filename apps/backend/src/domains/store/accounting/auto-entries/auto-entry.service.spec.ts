@@ -1382,6 +1382,34 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
     expect(posted.lines.every((l: any) => l.store_id === undefined)).toBe(true);
   });
 
+  it('FV6 fix1 (P-FV6.2 = A): every accrual line of an employee carries their cost center', async () => {
+    const { service, post } = build();
+    const items = (service as any).prisma.withoutScope().payroll_items;
+    const [base] = await items.findMany();
+    items.findMany.mockResolvedValueOnce([
+      { ...base, employee: { ...base.employee, cost_center: 'sales', cost_center_id: 13 } },
+    ]);
+    await service.onPayrollApproved(event);
+    expect(items.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        include: {
+          employee: { select: expect.objectContaining({ cost_center: true, cost_center_id: true }) },
+        },
+      }),
+    );
+    const posted = post.mock.calls[0][0] as any;
+    expect(posted.lines.map((l: any) => l.cost_center_id)).toEqual([13, 13]);
+    // Same debits as the employee's accrual (what the report sums as Devengado).
+    expect(posted.lines.reduce((s: number, l: any) => s + l.debit_amount, 0)).toBe(1000);
+  });
+
+  it('FV6 fix1: an employee without cost center leaves the lines without one (unchanged)', async () => {
+    const { service, post } = build();
+    await service.onPayrollApproved(event);
+    const posted = post.mock.calls[0][0] as any;
+    expect(posted.lines.every((l: any) => !('cost_center_id' in l))).toBe(true);
+  });
+
   it('FQ3 r2 · P2-2: a live (posted) accrual found by origin still blocks a second one', async () => {
     const { service, db, post } = build();
     db.entries.push({ id: 801, source_type: 'payroll.approved', source_id: 50, status: 'posted' });
