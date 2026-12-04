@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { BehaviorSubject, Subject, of } from 'rxjs';
+import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
 import { ManufacturingOrder } from '../../../interfaces';
@@ -20,6 +20,8 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
   let restaurantGetById: jasmine.Spy;
   let isRestaurant: boolean;
   let navigate: jasmine.Spy;
+  let saleDetailOf: jasmine.Spy;
+  let sseReload: (() => void) | null;
 
   const orderOf = (id: number, extra: Partial<ManufacturingOrder> = {}) =>
     ({
@@ -41,6 +43,8 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
     restaurantGetById = jasmine.createSpy('restaurantGetById').and.returnValue(of({}));
     isRestaurant = false;
     navigate = jasmine.createSpy('navigate');
+    saleDetailOf = jasmine.createSpy('getSaleDetail').and.returnValue(throwError(() => 'sin red'));
+    sseReload = null;
 
     TestBed.configureTestingModule({
       providers: [
@@ -51,6 +55,7 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
           useValue: {
             getById: (id: number) => requests[id].asObservable(),
             getShortages: () => of([]),
+            getSaleDetail: saleDetailOf,
           },
         },
         {
@@ -58,7 +63,14 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
           useValue: { get: () => of({ lot_required: false }) },
         },
         { provide: ProductionOrdersService, useValue: { getById: restaurantGetById } },
-        { provide: ProductionSseService, useValue: { listen: () => undefined } },
+        {
+          provide: ProductionSseService,
+          useValue: {
+            listen: (_ref: unknown, cb: () => void) => {
+              sseReload = cb;
+            },
+          },
+        },
         { provide: AuthFacade, useValue: { isRestaurant: () => isRestaurant } },
         { provide: ToastService, useValue: { error: () => undefined, success: () => undefined } },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(false) } },
@@ -116,10 +128,82 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
     expect(page.saleDetail()?.sale_order?.order_number).toBe('ORD-77');
   });
 
-  it('S23: en una tienda de restaurante la venta ligada se lee como antes', () => {
+  it('notas siempre visibles: en una tienda solo de Planta trae la nota de la orden y las líneas con su nota', () => {
+    saleDetailOf.and.returnValue(
+      of({
+        sale_order: {
+          id: 77, order_number: 'ORD-77', state: 'processing',
+          customer_name: 'Ana Ruiz', due_at: null, notes: 'Empacar por separado',
+        },
+        order_lines: [{ order_item_id: 501, quantity: 2, notes: 'Sin nueces', addons: [] }],
+      }),
+    );
+    const page = create();
+    requests[1].next(
+      orderOf(1, { order_id: 77, sale_order: { id: 77, order_number: 'ORD-77', state: 'processing' } }),
+    );
+
+    expect(saleDetailOf).toHaveBeenCalledWith(1);
+    expect(restaurantGetById).not.toHaveBeenCalled();
+    expect(page.saleDetail()?.sale_order?.notes).toBe('Empacar por separado');
+    expect(page.saleDetail()?.order_lines?.[0].notes).toBe('Sin nueces');
+  });
+
+  it('notas siempre visibles: en una tienda de restaurante también lee la venta por el endpoint de Planta', () => {
     isRestaurant = true;
-    create();
+    saleDetailOf.and.returnValue(
+      of({
+        sale_order: { id: 77, order_number: 'ORD-77', state: 'processing', notes: 'Sin cebolla' },
+        order_lines: [],
+      }),
+    );
+    const page = create();
     requests[1].next(orderOf(1, { order_id: 77 }));
-    expect(restaurantGetById).toHaveBeenCalledWith(1);
+
+    expect(saleDetailOf).toHaveBeenCalledWith(1);
+    expect(restaurantGetById).not.toHaveBeenCalled();
+    expect(page.saleDetail()?.sale_order?.notes).toBe('Sin cebolla');
+  });
+
+  it('notas siempre visibles: si el endpoint de Planta falla, queda el enlace a la venta', () => {
+    isRestaurant = true;
+    const page = create();
+    requests[1].next(
+      orderOf(1, { order_id: 77, sale_order: { id: 77, order_number: 'ORD-77', state: 'processing' } }),
+    );
+
+    expect(page.saleDetail()?.sale_order?.order_number).toBe('ORD-77');
+  });
+
+  it('notas siempre visibles: una recarga silenciosa por SSE no borra la nota mientras llega la respuesta', () => {
+    const detail = {
+      sale_order: {
+        id: 77, order_number: 'ORD-77', state: 'processing',
+        customer_name: 'Ana Ruiz', due_at: null, notes: 'Empacar por separado',
+      },
+      order_lines: [{ order_item_id: 501, quantity: 2, notes: 'Sin nueces', addons: [] }],
+    };
+    const pending = new Subject<typeof detail>();
+    saleDetailOf.and.returnValue(of(detail));
+    const page = create();
+    const order = orderOf(1, {
+      order_id: 77,
+      sale_order: { id: 77, order_number: 'ORD-77', state: 'processing' },
+    });
+    requests[1].next(order);
+    expect(page.saleDetail()?.sale_order?.notes).toBe('Empacar por separado');
+
+    // SSE: la misma orden cambia y se recarga en silencio.
+    saleDetailOf.and.returnValue(pending.asObservable());
+    expect(sseReload).not.toBeNull();
+    sseReload!();
+    requests[1].next(order);
+
+    // Mientras la venta vuelve a cargar, la nota y las líneas siguen en pantalla.
+    expect(page.saleDetail()?.sale_order?.notes).toBe('Empacar por separado');
+    expect(page.saleDetail()?.order_lines?.[0].notes).toBe('Sin nueces');
+
+    pending.next({ ...detail, sale_order: { ...detail.sale_order, notes: 'Nota nueva' } });
+    expect(page.saleDetail()?.sale_order?.notes).toBe('Nota nueva');
   });
 });

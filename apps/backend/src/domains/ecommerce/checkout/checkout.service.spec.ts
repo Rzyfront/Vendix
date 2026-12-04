@@ -2399,6 +2399,37 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(result.payment_id).toBeNull();
     });
 
+    it('notas siempre visibles (e-commerce): la nota de la orden y la nota de cada producto se guardan para cocina', async () => {
+      mockWhatsappCheckoutEnabled();
+      let capturedOrderData: any;
+      prisma.orders.create.mockImplementation(({ data }: any) => {
+        capturedOrderData = data;
+        return Promise.resolve({
+          id: 3,
+          store_id: STORE_ID,
+          order_number: data.order_number,
+          grand_total: 10000,
+          currency: data.currency,
+          state: data.state,
+          order_items: [],
+        });
+      });
+
+      await service.checkout(
+        baseDto({
+          notes: '  Alergia al maní  ',
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1, notes: '  Sin queso  ' }],
+        }) as any,
+      );
+
+      // `orders.notes` es la que lee el KDS y el detalle de Producción/Planta.
+      expect(capturedOrderData.notes).toBe('Alergia al maní');
+      // `order_items.notes` es la que el disparo a cocina copia al ticket.
+      const items = capturedOrderData.order_items.create;
+      expect(items).toHaveLength(1);
+      expect(items[0].notes).toBe('Sin queso');
+    });
+
     it('con envío pendiente y observación: notes lleva solo la observación e internal_notes solo el aviso (sin duplicado)', async () => {
       mockWhatsappCheckoutEnabled();
       let capturedOrderData: any;

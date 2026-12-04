@@ -37,7 +37,7 @@
        dentro de un plato) con borde izquierdo distinto al amber de notas por
        ítem, para que no se confundan. Solo renderiza con nota no vacía. -->
   @if (orderNote()) {
-    <div class="kds-card__order-note" role="note" [attr.title]="'Nota de la orden: ' + orderNote()">
+    <div class="kds-card__order-note" role="note">
       <app-icon name="sticky-note" [size]="14" />
       <div>
         <span class="kds-card__order-note-label">Nota de la orden</span>

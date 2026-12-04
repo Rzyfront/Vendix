@@ -284,6 +284,20 @@ const NO_TIME_KEY = 'no-time';
                           </div>
                         </header>
 
+                        @if (card.order_notes?.trim(); as orderNote) {
+                          <!-- The sale order note is always visible on the card. -->
+                          <div
+                            class="mt-2 flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs"
+                            role="note"
+                            data-testid="day-card-order-note"
+                          >
+                            <app-icon name="sticky-note" [size]="14" class="mt-0.5 shrink-0 text-warning" />
+                            <p class="min-w-0 whitespace-pre-wrap text-text-primary">
+                              <span class="font-semibold">Nota de la orden:</span> {{ orderNote }}
+                            </p>
+                          </div>
+                        }
+
                         <ul class="mt-2 flex flex-col divide-y divide-border">
                           @for (po of card.production_orders; track po.id) {
                             <li class="flex flex-col gap-2 py-2">
