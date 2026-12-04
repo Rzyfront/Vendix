@@ -19,6 +19,7 @@ import { S3Module } from '@common/services/s3.module';
 import { SettingsModule } from '../../settings/settings.module';
 import { AccountsPayableModule } from '../../accounts-payable/accounts-payable.module';
 import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
+import { WithholdingTaxModule } from '../../withholding-tax/withholding-tax.module';
 
 @Module({
   imports: [
@@ -30,6 +31,8 @@ import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
     // FASE 3 — el PurchaseOrdersService inyecta AccountsPayableService para
     // espejar pagos PO→AP y backfill de anticipos.
     AccountsPayableModule,
+    // R9 · DT-76 — LateWithholdingService (retención tardía en el pago).
+    WithholdingTaxModule,
     // ia-cargas F3 — lector común de documentos (páginas, texto nativo primero)
     // y extracción con esquema para facturas, revalidación y comprobantes.
     AiIngestModule,

@@ -1,0 +1,102 @@
+import { VendixHttpException } from '@common/errors/vendix-http.exception';
+import { ErrorCodes } from '@common/errors/error-codes';
+import { InvoiceFlowService } from './invoice-flow.service';
+
+/**
+ * R9 · DT-76 — al aceptar un documento soporte sin la UVT del año, la
+ * retención practicada no se pierde en silencio: su compra queda con una
+ * retención tardía pendiente.
+ */
+describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', () => {
+  const build = (resolvePracticed: jest.Mock) => {
+    const withholdingFlow = {
+      resolvePracticed,
+      persistWithholdingLines: jest.fn(),
+    };
+    const lateWithholding = { registerPending: jest.fn().mockResolvedValue(undefined) };
+    const service = new InvoiceFlowService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      withholdingFlow as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      undefined,
+      undefined,
+      lateWithholding as never,
+    );
+    return { service: service as any, withholdingFlow, lateWithholding };
+  };
+
+  const invoice = {
+    id: 55,
+    organization_id: 1,
+    store_id: 2,
+    accounting_entity_id: 3,
+    supplier_id: 7,
+    purchase_order_id: 100,
+    subtotal_amount: '1000000.00',
+    tax_amount: '190000.00',
+  };
+
+  it('documento soporte sin UVT → la compra queda con la retención pendiente', async () => {
+    const { service, lateWithholding, withholdingFlow } = build(
+      jest
+        .fn()
+        .mockRejectedValue(
+          new VendixHttpException(ErrorCodes.WHT_UVT_NOT_FOUND, 'sin UVT'),
+        ),
+    );
+
+    const batches = await service.resolveWithholdingBatches(invoice, true);
+    const persisted = await service.persistWithholdingBatches(invoice, batches);
+
+    expect(persisted).toEqual([]);
+    expect(withholdingFlow.persistWithholdingLines).not.toHaveBeenCalled();
+    expect(lateWithholding.registerPending).toHaveBeenCalledWith({
+      organization_id: 1,
+      store_id: 2,
+      accounting_entity_id: 3,
+      purchase_order_id: 100,
+      supplier_id: 7,
+      invoice_id: 55,
+      year: new Date().getFullYear(),
+      base_amount: 1_000_000,
+      iva_amount: 190_000,
+    });
+  });
+
+  it('otro error de retención sigue degradando a vacío sin pendiente', async () => {
+    const { service, lateWithholding } = build(
+      jest.fn().mockRejectedValue(new Error('boom')),
+    );
+
+    const batches = await service.resolveWithholdingBatches(invoice, true);
+    await service.persistWithholdingBatches(invoice, batches);
+
+    expect(batches).toEqual([]);
+    expect(lateWithholding.registerPending).not.toHaveBeenCalled();
+  });
+
+  it('documento soporte sin compra: no hay pago al que engancharla', async () => {
+    const { service, lateWithholding } = build(
+      jest
+        .fn()
+        .mockRejectedValue(
+          new VendixHttpException(ErrorCodes.WHT_UVT_NOT_FOUND, 'sin UVT'),
+        ),
+    );
+    const sinCompra = { ...invoice, purchase_order_id: null };
+
+    const batches = await service.resolveWithholdingBatches(sinCompra, true);
+    await service.persistWithholdingBatches(sinCompra, batches);
+
+    expect(lateWithholding.registerPending).not.toHaveBeenCalled();
+  });
+});

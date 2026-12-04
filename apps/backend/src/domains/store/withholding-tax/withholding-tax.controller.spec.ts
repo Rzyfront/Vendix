@@ -30,6 +30,9 @@ const EXPECTED: Record<string, string[]> = {
     'store:cash_registers:open_session',
   ],
   'POST apply/:invoiceId': ['withholding:write'],
+  // R9 · DT-76 — retención tardía: ver y decidir.
+  'GET late': ['withholding:read'],
+  'POST late/:id/resolve': ['withholding:write'],
   'GET calculations': ['withholding:read'],
   'GET certificates/employee/:employeeId': ['withholding:read'],
   'GET certificates/suffered/:counterpartyType/:counterpartyId': ['withholding:read'],

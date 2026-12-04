@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -14,12 +15,20 @@ import {
   operationIsGoverned,
 } from '../workflows/gates/approval-gate';
 import { lockPurchaseOrderRow } from '../orders/purchase-orders/purchase-order-row-lock';
+import {
+  LateWithholdingService,
+  LatePaymentDeduction,
+} from '../withholding-tax/late-withholding.service';
 
 @Injectable()
 export class AccountsPayableService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly event_emitter: EventEmitter2,
+    // R9 · DT-76 — el pago de la CxP de una compra también descuenta su
+    // retención tardía. Opcional por los specs que construyen con `new`.
+    @Optional()
+    private readonly lateWithholding?: LateWithholdingService,
   ) {}
 
   // ─── LIST ──────────────────────────────────────────────────
@@ -220,6 +229,9 @@ export class AccountsPayableService {
         })
       : ({ status: 'free' } as const);
 
+    // Se asigna dentro del callback de la transacción: el `as` evita que TS
+    // lo estreche a `null` después.
+    let lateDeduction = null as LatePaymentDeduction | null;
     const result = await this.prisma.$transaction(async (tx) => {
       await consumeApproval(tx, gate);
       // QUI-714 — una CxP que nace de una OC bloquea primero la orden, igual
@@ -277,6 +289,25 @@ export class AccountsPayableService {
           tx,
         );
 
+        // R9 · DT-76 — misma regla que el pago desde la OC: la retención
+        // pendiente de la compra (o una diferida del proveedor) se descuenta
+        // de este pago. Cancela `dto.amount`; sale de caja el neto.
+        if (this.lateWithholding) {
+          lateDeduction = await this.lateWithholding.applyOnPaymentInTx(tx, {
+            organization_id: ap.organization_id,
+            purchase_order_id: ap.source_id,
+            supplier_id: ap.supplier_id,
+            payment_id: mirror.purchase_order_payment_id,
+            payment_amount: Number(dto.amount),
+          });
+          if (lateDeduction.withholding_amount > 0) {
+            await tx.purchase_order_payments.update({
+              where: { id: mirror.purchase_order_payment_id },
+              data: { withholding_amount: lateDeduction.withholding_amount },
+            });
+          }
+        }
+
         // Recalc payment_status del PO in-line (mismo algoritmo que
         // PurchaseOrdersService.recalculatePaymentStatus — duplicado a
         // propósito para evitar dependencia circular PO↔AP; cualquier
@@ -330,9 +361,15 @@ export class AccountsPayableService {
       payment_method: dto.payment_method,
       document_number: ap.document_number,
       user_id,
+      ...(lateDeduction?.lines.length
+        ? { withholding_breakdown: lateDeduction.lines }
+        : {}),
     });
 
-    return result;
+    return {
+      ...result,
+      withholding_amount: lateDeduction?.withholding_amount ?? 0,
+    };
   }
 
   /** Helper que el lado PO llama en su registerPayment para resolver la

@@ -1359,6 +1359,7 @@ export class AutoEntryService {
       'depreciation.period': 'auto_depreciation',
       'disposal.fixed_asset': 'auto_depreciation',
       'withholding.applied': 'auto_expense',
+      'withholding.late_absorbed': 'auto_expense',
       payroll_item: 'auto_payroll',
       'settlement.approved': 'auto_payroll',
       'settlement.paid': 'auto_payroll',
@@ -6325,6 +6326,12 @@ export class AutoEntryService {
     user_id?: number;
     /** Snapshot del proveedor. Ver onPurchaseOrderReceived. */
     supplier?: { id: number; name?: string; tax_id?: string };
+    /**
+     * R9 · DT-76 — retención tardía descontada del pago (role `practiced`).
+     * El pago cancela `amount` de la deuda; a caja/banco sale `amount − Σ`
+     * y cada retención va como crédito a su pasivo 2365xx.
+     */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
@@ -6334,6 +6341,14 @@ export class AutoEntryService {
           tax_id: data.supplier.tax_id,
         }
       : undefined;
+
+    const withheld = Math.round(
+      (data.withholding_breakdown ?? []).reduce(
+        (sum, line) => sum + Number(line.amount || 0),
+        0,
+      ) * 100,
+    ) / 100;
+    const cash_amount = Math.round((data.amount - withheld) * 100) / 100;
 
     // Débito según naturaleza del pago: anticipo (activo 133005) vs pago normal
     // (extinción de CxP 2205).
@@ -6363,10 +6378,20 @@ export class AutoEntryService {
         cash_bank_key,
         `Pago OC #${data.purchase_order_id}`,
         0,
-        data.amount,
+        cash_amount,
         data.store_id,
       ),
     ]);
+    if (withheld > 0) {
+      lines.push(
+        ...(await this.resolveWithholdingLines({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          breakdown: data.withholding_breakdown,
+          side: 'credit',
+        })),
+      );
+    }
 
     return this.createAutoEntry({
       source_type: data.is_advance
@@ -8362,6 +8387,8 @@ export class AutoEntryService {
     user_id: number;
     /** Snapshot del proveedor cuya cuenta por pagar se cancela. */
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** R9 · DT-76 — retención tardía descontada del pago (CR 2365xx). */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
@@ -8371,6 +8398,15 @@ export class AutoEntryService {
           tax_id: data.supplier.tax_id,
         }
       : undefined;
+
+    const withheld =
+      Math.round(
+        (data.withholding_breakdown ?? []).reduce(
+          (sum, line) => sum + Number(line.amount || 0),
+          0,
+        ) * 100,
+      ) / 100;
+    const cash_amount = Math.round((data.amount - withheld) * 100) / 100;
 
     const lines = await Promise.all([
       this.resolveAccountLine(
@@ -8387,10 +8423,20 @@ export class AutoEntryService {
         'ap.payment.cash_bank',
         'Banco (pago CxP)',
         0,
-        data.amount,
+        cash_amount,
         data.store_id,
       ),
     ]);
+    if (withheld > 0) {
+      lines.push(
+        ...(await this.resolveWithholdingLines({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          breakdown: data.withholding_breakdown,
+          side: 'credit',
+        })),
+      );
+    }
 
     return this.createAutoEntry({
       source_type: 'ap_payment',
@@ -8406,6 +8452,62 @@ export class AutoEntryService {
    * ap.written_off: DR Cuentas por Pagar → CR Otros Ingresos
    * Write-off of an accounts payable (supplier forgave the debt).
    */
+  /**
+   * withholding.late_absorbed (R9 · DT-76): el contador decide que la empresa
+   * asume la retención de una compra ya pagada → DR gasto (5315) / CR pasivo
+   * de retención por tipo (2365xx/2367xx/2368xx). El proveedor no se toca.
+   * Idempotente por `late_withholdings.id`.
+   */
+  async onLateWithholdingAbsorbed(data: {
+    late_withholding_id: number;
+    purchase_order_id: number;
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+    amount: number;
+    withholding_breakdown: WithholdingLine[];
+    user_id?: number;
+    supplier?: { id: number; name?: string; tax_id?: string };
+  }) {
+    const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
+      ? {
+          id: data.supplier.id,
+          type: 'supplier',
+          name: data.supplier.name,
+          tax_id: data.supplier.tax_id,
+        }
+      : undefined;
+
+    const lines: (AutoEntryLine | null)[] = [
+      await this.resolveAccountLine(
+        data.organization_id,
+        'withholding.late_absorbed.expense',
+        `Retención asumida — OC #${data.purchase_order_id}`,
+        data.amount,
+        0,
+        data.store_id,
+        supplier_third_party,
+      ),
+      ...(await this.resolveWithholdingLines({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        breakdown: data.withholding_breakdown,
+        side: 'credit',
+      })),
+    ];
+
+    return this.createAutoEntry({
+      source_type: 'withholding.late_absorbed',
+      source_id: data.late_withholding_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      accounting_entity_id: data.accounting_entity_id,
+      description: `Retención tardía asumida — orden de compra #${data.purchase_order_id}`,
+      lines,
+      user_id: data.user_id,
+    });
+  }
+
   async onApWrittenOff(data: {
     ap_id: number;
     organization_id: number;

@@ -228,3 +228,33 @@ export interface EmployeeIncomeCertificateData {
   total_withholding: number;
   monthly_breakdown: EmployeeIncomeCertificateRow[];
 }
+
+/** R9 · DT-76 — salidas del contador para una retención tardía. */
+export type LateWithholdingAction = 'defer' | 'absorb' | 'not_applicable';
+
+export type LateWithholdingStatus =
+  | 'pending'
+  | 'applied'
+  | 'deferred'
+  | 'absorbed'
+  | 'not_applicable';
+
+/** R9 · DT-76 — retención que no se pudo practicar al causar la compra. */
+export interface LateWithholding {
+  id: number;
+  purchase_order_id: number;
+  purchase_order_number: string | null;
+  supplier_name: string | null;
+  year: number;
+  base_amount: number;
+  reason: string;
+  status: LateWithholdingStatus;
+  /** `null` mientras falte la UVT del año. */
+  estimated_amount: number | null;
+  purchase_balance: number;
+  actions_available: LateWithholdingAction[];
+  withholding_amount: number | null;
+  resolution_note: string | null;
+  resolved_at: string | null;
+  created_at: string;
+}

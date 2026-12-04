@@ -3,6 +3,7 @@ import { ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { allocatePaymentToSchedules } from './purchase-order-schedule-allocation';
 
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -56,6 +57,18 @@ jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
 const purchaseVatContributionProvider = () => ({
   provide: PurchaseVatContributionService,
   useValue: { reserve: jest.fn().mockResolvedValue({ id: 1 }) },
+});
+
+/** R9 · DT-76 — sin retención tardía: el pago no descuenta nada. */
+const lateWithholdingProvider = () => ({
+  provide: LateWithholdingService,
+  useValue: {
+    applyOnPaymentInTx: jest.fn().mockResolvedValue({
+      withholding_amount: 0,
+      lines: [],
+      late_withholding_ids: [],
+    }),
+  },
 });
 
 describe('PurchaseOrdersService.receive()', () => {
@@ -233,6 +246,7 @@ describe('PurchaseOrdersService.receive()', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: mockPrismaService },
         { provide: StockLevelManager, useValue: mockStockLevelManager },
         { provide: CostingService, useValue: mockCostingService },
@@ -1053,6 +1067,7 @@ describe('PurchaseOrdersService.receive()', () => {
         providers: [
           PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
           { provide: StorePrismaService, useValue: mockPrismaService },
           { provide: StockLevelManager, useValue: mockStockLevelManager },
           { provide: CostingService, useValue: mockCostingService },
@@ -1494,6 +1509,7 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: mockPrismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: mockCostingService },
@@ -2182,6 +2198,7 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
         providers: [
           PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
           { provide: StorePrismaService, useValue: mockPrismaService },
           { provide: StockLevelManager, useValue: {} as any },
           {
@@ -2479,6 +2496,7 @@ describe('PurchaseOrdersService.update() — descuento: 0-100 % y precedencia mo
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: mockPrismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -2777,6 +2795,7 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -3825,6 +3844,7 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -3991,6 +4011,7 @@ describe('PurchaseOrdersService.buildPurchaseTaxGroups() — F-214', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: {} as any },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -4344,6 +4365,7 @@ describe('PurchaseOrdersService.findNewItemConflicts()', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -4509,6 +4531,7 @@ describe('QUI-712 — próximo pago de OC sin desfase de día por timezone', () 
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -4584,6 +4607,7 @@ describe('decorateWithNextPaymentDate — QUI-711', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -4674,6 +4698,7 @@ describe('QUI-713: próximo pago y pago de cuota con cuotas materializadas', () 
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -4875,6 +4900,7 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: {} as any },
         { provide: CostingService, useValue: {} as any },
@@ -5334,5 +5360,155 @@ describe('QUI-714: borrar un borrador limpia los vínculos pago ↔ cuota', () =
       where: { payment: { purchase_order_id: 5 } },
     });
     expect(order).toEqual(['allocations', 'order']);
+  });
+});
+
+describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta', () => {
+  const LINE = {
+    withholding_type: 'retefuente' as const,
+    concept_code: 'COMPRAS',
+    concept_id: 3,
+    rate: 0.025,
+    base: 1_000_000,
+    amount: 25_000,
+    role: 'practiced' as const,
+    account_role: 'withholding.practiced.retefuente_payable',
+  };
+
+  let service: PurchaseOrdersService;
+  let tx: any;
+  let eventEmitter: { emit: jest.Mock };
+  let lateWithholding: { applyOnPaymentInTx: jest.Mock };
+
+  beforeEach(async () => {
+    tx = {
+      purchase_order_payments: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+        create: jest.fn().mockResolvedValue({
+          id: 77,
+          amount: 1_190_000,
+          withholding_amount: 0,
+          payment_method: 'cash',
+          payment_date: new Date('2027-02-04T00:00:00Z'),
+        }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      purchase_order_payment_allocations: {
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      purchase_order_payment_schedules: {
+        update: jest.fn().mockResolvedValue({}),
+      },
+      accounts_payable: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      purchase_orders: { update: jest.fn().mockResolvedValue({}) },
+    };
+    const prismaService = {
+      purchase_orders: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 100,
+          organization_id: 1,
+          supplier_id: 7,
+          total_amount: 1_190_000,
+          location: { store_id: 1 },
+        }),
+      },
+      purchase_order_receptions: { count: jest.fn().mockResolvedValue(1) },
+      $transaction: jest.fn((cb: any) => cb(tx)),
+    };
+    eventEmitter = { emit: jest.fn() };
+    lateWithholding = {
+      applyOnPaymentInTx: jest.fn().mockResolvedValue({
+        withholding_amount: 25_000,
+        lines: [LINE],
+        late_withholding_ids: [1],
+      }),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        PurchaseOrdersService,
+        purchaseVatContributionProvider(),
+        { provide: LateWithholdingService, useValue: lateWithholding },
+        { provide: StorePrismaService, useValue: prismaService },
+        { provide: StockLevelManager, useValue: {} as any },
+        { provide: CostingService, useValue: {} as any },
+        { provide: CostingMethodResolverService, useValue: {} as any },
+        { provide: InventorySerialNumbersService, useValue: {} as any },
+        { provide: SerialNumberEnforcementService, useValue: {} as any },
+        { provide: AuditService, useValue: { logCustom: jest.fn() } },
+        { provide: S3Service, useValue: {} as any },
+        { provide: SettingsService, useValue: {} as any },
+        {
+          provide: FiscalScopeService,
+          useValue: {
+            resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue(null),
+          },
+        },
+        { provide: EventEmitter2, useValue: eventEmitter },
+        { provide: AccountsPayableService, useValue: {} as any },
+        VatResponsibilityService,
+      ],
+    }).compile();
+
+    service = module.get(PurchaseOrdersService);
+    jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(5);
+    jest
+      .spyOn(service as any, 'recalculatePaymentStatus')
+      .mockResolvedValue('paid');
+  });
+
+  it('cancela el monto del pago, guarda la retención descontada y la manda al asiento', async () => {
+    const result = await service.registerPayment(100, {
+      amount: 1_190_000,
+      payment_date: '2027-02-04',
+      payment_method: 'cash',
+    } as any);
+
+    expect(lateWithholding.applyOnPaymentInTx).toHaveBeenCalledWith(tx, {
+      organization_id: 1,
+      purchase_order_id: 100,
+      supplier_id: 7,
+      payment_id: 77,
+      payment_amount: 1_190_000,
+    });
+    expect(tx.purchase_order_payments.update).toHaveBeenCalledWith({
+      where: { id: 77 },
+      data: { withholding_amount: 25_000 },
+    });
+    expect(result).toMatchObject({ id: 77, withholding_amount: 25_000 });
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'purchase_order.payment',
+      expect.objectContaining({
+        purchase_order_id: 100,
+        amount: 1_190_000,
+        withholding_breakdown: [LINE],
+      }),
+    );
+  });
+
+  it('sin retención tardía el pago y su evento quedan como antes', async () => {
+    lateWithholding.applyOnPaymentInTx.mockResolvedValue({
+      withholding_amount: 0,
+      lines: [],
+      late_withholding_ids: [],
+    });
+
+    await service.registerPayment(100, {
+      amount: 500_000,
+      payment_date: '2027-02-04',
+      payment_method: 'cash',
+    } as any);
+
+    expect(tx.purchase_order_payments.update).not.toHaveBeenCalled();
+    const [, payload] = eventEmitter.emit.mock.calls.find(
+      (c: any[]) => c[0] === 'purchase_order.payment',
+    )!;
+    expect(payload).not.toHaveProperty('withholding_breakdown');
+    expect(payload.amount).toBe(500_000);
   });
 });

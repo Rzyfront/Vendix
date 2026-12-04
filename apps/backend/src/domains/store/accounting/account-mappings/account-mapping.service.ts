@@ -607,6 +607,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
     code: '2205',
     description: 'Proveedores (neto después de retención)',
   },
+  // R9 · DT-76 — retención tardía de una compra ya pagada que la empresa
+  // asume: gasto propio contra el pasivo con la DIAN (2365xx por tipo).
+  'withholding.late_absorbed.expense': {
+    code: '5315',
+    description: 'Retención asumida (gasto no deducible)',
+  },
   // Withholding ENGINE (Block B) — dual-role routing by withholding_type.
   // practiced (retenedor, tenant buys → liability credit): 2365/2367/2368.
   //   The generic retefuente default is 236525 (Compras); per-concept
@@ -1220,6 +1226,7 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'wallet.debit': 'Uso de wallet',
   'wallet.topup': 'Recarga de wallet',
   'withholding.applied': 'Retención aplicada',
+  'withholding.late_absorbed': 'Retención tardía asumida',
   'withholding.practiced': 'Retención practicada',
   'withholding.suffered': 'Retención sufrida',
 };

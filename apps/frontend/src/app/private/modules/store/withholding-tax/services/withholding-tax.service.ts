@@ -15,6 +15,8 @@ import {
   EmployeeIncomeCertificateData,
   PaginatedApiResponse,
   CreateUvtValueDto,
+  LateWithholding,
+  LateWithholdingAction,
 } from '../interfaces/withholding.interface';
 
 @Injectable({ providedIn: 'root' })
@@ -143,5 +145,29 @@ export class WithholdingTaxService {
 
   getStats(): Observable<any> {
     return this.http.get(`${this.apiUrl}/store/withholding-tax/stats`);
+  }
+
+  /** R9 · DT-76 — retenciones tardías de una compra (incluye las resueltas). */
+  getLateWithholdings(purchase_order_id: number): Observable<LateWithholding[]> {
+    const params = new HttpParams()
+      .set('purchase_order_id', String(purchase_order_id))
+      .set('include_resolved', 'true');
+    return this.http
+      .get<{ data: LateWithholding[] }>(`${this.apiUrl}/store/withholding-tax/late`, { params })
+      .pipe(map((res) => res?.data ?? []));
+  }
+
+  /** R9 · DT-76 — decisión del contador sobre una compra ya pagada. */
+  resolveLateWithholding(
+    id: number,
+    action: LateWithholdingAction,
+    note?: string,
+  ): Observable<LateWithholding> {
+    return this.http
+      .post<{ data: LateWithholding }>(
+        `${this.apiUrl}/store/withholding-tax/late/${id}/resolve`,
+        { action, ...(note ? { note } : {}) },
+      )
+      .pipe(map((res) => res.data));
   }
 }

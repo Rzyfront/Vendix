@@ -1216,6 +1216,8 @@ export class AccountingEventsListener {
     is_advance?: boolean;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** R9 · DT-76 — retención tardía descontada de este pago. */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     try {
       if (
@@ -1241,6 +1243,7 @@ export class AccountingEventsListener {
         is_advance: event.is_advance,
         user_id: event.user_id,
         supplier: event.supplier,
+        withholding_breakdown: event.withholding_breakdown,
       });
       if (entry) {
         this.logger.log(
@@ -2094,6 +2097,43 @@ export class AccountingEventsListener {
 
   // ===== WITHHOLDING TAX (Retención en la Fuente) =====
 
+  /** R9 · DT-76 — retención tardía asumida por la empresa (gasto). */
+  @OnEvent('withholding.late_absorbed')
+  async handleLateWithholdingAbsorbed(event: {
+    late_withholding_id: number;
+    purchase_order_id: number;
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+    amount: number;
+    withholding_breakdown: WithholdingLine[];
+    user_id?: number;
+    supplier?: { id: number; name?: string; tax_id?: string };
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'withholding',
+          event.organization_id,
+        ))
+      )
+        return;
+      await this.auto_entry_service.onLateWithholdingAbsorbed({
+        ...event,
+        amount: Number(event.amount),
+      });
+      this.logger.log(
+        `Auto-entry created for withholding.late_absorbed #${event.late_withholding_id}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for withholding.late_absorbed #${event.late_withholding_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   @OnEvent('withholding.applied')
   async handleWithholdingApplied(event: {
     organization_id: number;
@@ -2552,6 +2592,8 @@ export class AccountingEventsListener {
     payment_method?: string;
     document_number?: string;
     user_id: number;
+    /** R9 · DT-76 — retención tardía descontada de este pago. */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     try {
       if (
@@ -2571,6 +2613,7 @@ export class AccountingEventsListener {
         payment_method: event.payment_method,
         document_number: event.document_number,
         user_id: event.user_id,
+        withholding_breakdown: event.withholding_breakdown,
       });
       this.logger.log(
         `Auto-entry created for ap.payment_registered AP #${event.ap_id}`,

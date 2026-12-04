@@ -8,9 +8,11 @@ import { ApEventsListener } from './listeners/ap-events.listener';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { ApDueNotificationsJob } from './jobs/ap-due-notifications.job';
+import { WithholdingTaxModule } from '../withholding-tax/withholding-tax.module';
 
 @Module({
-  imports: [PrismaModule, ResponseModule],
+  // WithholdingTaxModule: retención tardía en el pago (R9 · DT-76).
+  imports: [PrismaModule, ResponseModule, WithholdingTaxModule],
   controllers: [AccountsPayableController],
   providers: [
     AccountsPayableService,

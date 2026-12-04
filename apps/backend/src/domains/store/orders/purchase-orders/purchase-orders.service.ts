@@ -91,6 +91,11 @@ import { toPublicCostingMethod } from '../../inventory/shared/helpers/costing-me
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
 import { AuditService } from '@common/audit/audit.service';
+import {
+  LateWithholdingService,
+  LatePaymentDeduction,
+} from '../../withholding-tax/late-withholding.service';
+import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { S3Service } from '@common/services/s3.service';
 import { SettingsService } from '../../settings/settings.service';
 import { CostPreviewDto } from './dto/cost-preview.dto';
@@ -420,6 +425,8 @@ export class PurchaseOrdersService {
     // default pre-F4 es Paso 0.1 — fuera de P0.1.
     private vatService: VatResponsibilityService,
     private purchaseVatContributionService: PurchaseVatContributionService,
+    // R9 · DT-76 — retención tardía que el pago descuenta sola.
+    private lateWithholdingService: LateWithholdingService,
   ) {}
 
   /**
@@ -6909,6 +6916,8 @@ export class PurchaseOrdersService {
     amount: number;
     paymentMethod: string;
     userId?: number;
+    /** R9 · DT-76 — retención tardía descontada de este pago. */
+    withholdingBreakdown?: WithholdingLine[];
   }) {
     try {
       const {
@@ -6917,6 +6926,7 @@ export class PurchaseOrdersService {
         amount,
         paymentMethod,
         userId,
+        withholdingBreakdown,
       } = params;
       const receptionsCount = await this.prisma.purchase_order_receptions.count(
         {
@@ -6959,6 +6969,9 @@ export class PurchaseOrdersService {
         is_advance,
         user_id: userId,
         supplier,
+        ...(withholdingBreakdown?.length
+          ? { withholding_breakdown: withholdingBreakdown }
+          : {}),
       });
     } catch (error) {
       this.logger.error(
@@ -7022,7 +7035,7 @@ export class PurchaseOrdersService {
     // Mirrors and backfill (Fase 3) MUST run inside the same $transaction so
     // the helper's SUM() sees the new row before committing — and so a failed
     // recompute rolls back the payment insert (no half-state on disk).
-    const { payment, paymentStatus } = await this.prisma.$transaction(
+    const { payment, paymentStatus, lateDeduction } = await this.prisma.$transaction(
       async (tx) => {
         await consumeApproval(tx, gate);
         // QUI-714 — bloqueo de la orden ANTES de la guarda de sobrepago: dos
@@ -7057,6 +7070,25 @@ export class PurchaseOrdersService {
             source: 'po_modal',
           },
         });
+
+        // R9 · DT-76 — retención tardía: si la compra tiene una pendiente (y
+        // este pago prueba que aún hay saldo) o el contador difirió una de
+        // este proveedor, se descuenta aquí. El pago sigue cancelando
+        // `dto.amount` de la deuda; de caja sale `dto.amount - retención`.
+        const lateDeduction: LatePaymentDeduction =
+          await this.lateWithholdingService.applyOnPaymentInTx(tx, {
+            organization_id: po.organization_id,
+            purchase_order_id: purchaseOrderId,
+            supplier_id: po.supplier_id ?? null,
+            payment_id: created.id,
+            payment_amount: Number(dto.amount),
+          });
+        if (lateDeduction.withholding_amount > 0) {
+          await tx.purchase_order_payments.update({
+            where: { id: created.id },
+            data: { withholding_amount: lateDeduction.withholding_amount },
+          });
+        }
 
         // QUI-714 — el pago se reparte entre las cuotas del plan (una o
         // varias elegidas, abono parcial, sobrante a la siguiente, sin cuota
@@ -7152,7 +7184,7 @@ export class PurchaseOrdersService {
           payment_method: created.payment_method,
         });
 
-        return { payment: created, paymentStatus: status };
+        return { payment: created, paymentStatus: status, lateDeduction };
       },
     );
 
@@ -7166,6 +7198,12 @@ export class PurchaseOrdersService {
           amount: dto.amount,
           method: dto.payment_method,
           payment_id: payment.id,
+          ...(lateDeduction.withholding_amount > 0
+            ? {
+                late_withholding_amount: lateDeduction.withholding_amount,
+                late_withholding_ids: lateDeduction.late_withholding_ids,
+              }
+            : {}),
         },
         purchaseOrderId,
       );
@@ -7184,9 +7222,13 @@ export class PurchaseOrdersService {
       amount: Number(dto.amount),
       paymentMethod: dto.payment_method,
       userId,
+      withholdingBreakdown: lateDeduction.lines,
     });
 
-    return payment;
+    return {
+      ...payment,
+      withholding_amount: lateDeduction.withholding_amount,
+    };
   }
 
   /**

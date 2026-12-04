@@ -1,0 +1,506 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Prisma, late_withholding_status_enum } from '@prisma/client';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { AuditService } from '@common/audit/audit.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '@common/errors/vendix-http.exception';
+import { ErrorCodes } from '@common/errors/error-codes';
+import { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
+import { WithholdingFlowService } from './withholding-flow.service';
+
+/**
+ * R9 · DT-76 — retención tardía en compras. Decisión del dueño (textual):
+ * «Automática solo si la compra todavía tiene saldo por pagar. Si ya se pagó,
+ * decide el contador: descontarla del próximo pago, asumirla como gasto o
+ * marcar “no aplica”.»
+ *
+ * Una fila `late_withholdings` por compra nace cuando la retención practicada
+ * no se pudo calcular al causarla (hoy: faltaba la UVT del año al aceptar el
+ * documento soporte). Después:
+ *  - `pending`: el siguiente pago de ESA compra la descuenta sola
+ *    ({@link applyOnPaymentInTx}); si aún falta la UVT, sigue pendiente.
+ *  - compra ya pagada: el contador elige ({@link resolve}):
+ *      `defer`          → `deferred`: el próximo pago al mismo proveedor la descuenta.
+ *      `absorb`         → `absorbed`: la empresa la asume (gasto vs. pasivo DIAN).
+ *      `not_applicable` → `not_applicable`: con nota obligatoria; no se reintenta.
+ *
+ * Idempotencia: `withholding_calculations` es única por (compra, concepto); la
+ * fila tardía pasa a un estado terminal en la misma transacción que escribe el
+ * cálculo, así que aplicar dos veces no duplica nada.
+ */
+export type LateWithholdingAction = 'defer' | 'absorb' | 'not_applicable';
+
+export const LATE_WITHHOLDING_REASON_UVT_MISSING = 'uvt_missing';
+
+/** Lo que el pago de una compra debe descontar de caja. */
+export interface LatePaymentDeduction {
+  withholding_amount: number;
+  lines: WithholdingLine[];
+  late_withholding_ids: number[];
+}
+
+const EMPTY_DEDUCTION: LatePaymentDeduction = {
+  withholding_amount: 0,
+  lines: [],
+  late_withholding_ids: [],
+};
+
+/** Lo que ve el usuario de una retención tardía (sin ids técnicos en pantalla). */
+export interface LateWithholdingView {
+  id: number;
+  purchase_order_id: number;
+  purchase_order_number: string | null;
+  supplier_name: string | null;
+  year: number;
+  base_amount: number;
+  reason: string;
+  status: late_withholding_status_enum;
+  /** Monto con la UVT vigente; `null` mientras falte la UVT del año. */
+  estimated_amount: number | null;
+  purchase_balance: number;
+  actions_available: LateWithholdingAction[];
+  withholding_amount: number | null;
+  resolution_note: string | null;
+  resolved_at: Date | null;
+  created_at: Date;
+}
+
+const round2 = (value: number): number =>
+  Math.round((value + Number.EPSILON) * 100) / 100;
+
+type LateRow = {
+  id: number;
+  organization_id: number;
+  store_id: number | null;
+  accounting_entity_id: number | null;
+  purchase_order_id: number;
+  supplier_id: number;
+  year: number;
+  base_amount: Prisma.Decimal | number;
+  iva_amount: Prisma.Decimal | number;
+  status: late_withholding_status_enum;
+};
+
+@Injectable()
+export class LateWithholdingService {
+  private readonly logger = new Logger(LateWithholdingService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly withholdingFlow: WithholdingFlowService,
+    private readonly auditService: AuditService,
+    private readonly eventEmitter: EventEmitter2,
+  ) {}
+
+  /** True cuando el error es «falta la UVT del año». */
+  static isUvtMissing(error: unknown): boolean {
+    return (
+      error instanceof VendixHttpException &&
+      error.errorCode === ErrorCodes.WHT_UVT_NOT_FOUND.code
+    );
+  }
+
+  /**
+   * Deja la retención de una compra como pendiente. Una por compra: si ya
+   * existe no se toca (la decisión del contador o un cobro previo prevalecen).
+   */
+  async registerPending(params: {
+    organization_id: number;
+    store_id?: number | null;
+    accounting_entity_id?: number | null;
+    purchase_order_id: number;
+    supplier_id: number;
+    invoice_id?: number | null;
+    year: number;
+    base_amount: number;
+    iva_amount?: number;
+    reason?: string;
+  }): Promise<void> {
+    const existing = await this.prisma.late_withholdings.findFirst({
+      where: {
+        organization_id: params.organization_id,
+        purchase_order_id: params.purchase_order_id,
+      },
+      select: { id: true },
+    });
+    if (existing) return;
+
+    await this.prisma.late_withholdings.create({
+      data: {
+        organization_id: params.organization_id,
+        store_id: params.store_id ?? null,
+        accounting_entity_id: params.accounting_entity_id ?? null,
+        purchase_order_id: params.purchase_order_id,
+        supplier_id: params.supplier_id,
+        invoice_id: params.invoice_id ?? null,
+        year: params.year,
+        base_amount: new Prisma.Decimal(round2(params.base_amount)),
+        iva_amount: new Prisma.Decimal(round2(params.iva_amount ?? 0)),
+        reason: params.reason ?? LATE_WITHHOLDING_REASON_UVT_MISSING,
+        status: 'pending',
+      },
+    });
+  }
+
+  /**
+   * Corre DENTRO de la transacción del pago de una compra, después de crear la
+   * fila del pago. Descuenta:
+   *  - la retención `pending` de esa compra (el pago existe → aún tenía saldo);
+   *  - las `deferred` del mismo proveedor (decisión del contador).
+   * Cada una se aplica entera o no se aplica: si el pago no la cubre, o si aún
+   * falta la UVT, queda como estaba para el siguiente pago.
+   */
+  async applyOnPaymentInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      organization_id: number;
+      purchase_order_id: number;
+      supplier_id: number | null;
+      payment_id: number;
+      payment_amount: number;
+    },
+  ): Promise<LatePaymentDeduction> {
+    const candidates: LateRow[] = await tx.late_withholdings.findMany({
+      where: {
+        organization_id: params.organization_id,
+        OR: [
+          { purchase_order_id: params.purchase_order_id, status: 'pending' },
+          ...(params.supplier_id != null
+            ? [{ supplier_id: params.supplier_id, status: 'deferred' as const }]
+            : []),
+        ],
+      },
+      orderBy: { id: 'asc' },
+    });
+    if (candidates.length === 0) return EMPTY_DEDUCTION;
+
+    let available = round2(params.payment_amount);
+    const deduction: LatePaymentDeduction = {
+      withholding_amount: 0,
+      lines: [],
+      late_withholding_ids: [],
+    };
+
+    for (const late of candidates) {
+      const computed = await this.computeLines(late, tx);
+      if (computed === null) continue; // aún falta la UVT → sigue igual
+
+      if (computed.amount <= 0) {
+        // Con la UVT del año no hay retención (base bajo el mínimo, régimen…).
+        await tx.late_withholdings.update({
+          where: { id: late.id },
+          data: {
+            status: 'not_applicable',
+            withholding_amount: new Prisma.Decimal(0),
+            resolution_note:
+              'Calculada con la UVT del año: la compra no genera retención.',
+            resolved_at: new Date(),
+          },
+        });
+        continue;
+      }
+
+      if (computed.amount > available + 0.005) continue; // el pago no la cubre
+
+      await this.withholdingFlow.persistWithholdingLines({
+        organization_id: late.organization_id,
+        store_id: late.store_id,
+        accounting_entity_id: late.accounting_entity_id,
+        purchase_order_id: late.purchase_order_id,
+        supplier_id: late.supplier_id,
+        role: 'practiced',
+        counterparty_type: computed.counterparty_type,
+        uvt_value_used: computed.uvt_value_used,
+        year: late.year,
+        lines: computed.lines,
+        client: tx,
+      });
+      await tx.late_withholdings.update({
+        where: { id: late.id },
+        data: {
+          status: 'applied',
+          withholding_amount: new Prisma.Decimal(computed.amount),
+          applied_payment_id: params.payment_id,
+          resolved_at: new Date(),
+        },
+      });
+
+      available = round2(available - computed.amount);
+      deduction.withholding_amount = round2(
+        deduction.withholding_amount + computed.amount,
+      );
+      deduction.lines.push(...computed.lines);
+      deduction.late_withholding_ids.push(late.id);
+    }
+
+    return deduction;
+  }
+
+  /** Pendientes visibles (pantalla de la compra y Retenciones). */
+  async list(params: {
+    purchase_order_id?: number;
+    include_resolved?: boolean;
+  }): Promise<LateWithholdingView[]> {
+    const rows = await this.prisma.late_withholdings.findMany({
+      where: {
+        ...(params.purchase_order_id != null
+          ? { purchase_order_id: params.purchase_order_id }
+          : {}),
+        ...(params.include_resolved
+          ? {}
+          : { status: { in: ['pending', 'deferred'] } }),
+      },
+      include: {
+        purchase_order: {
+          select: { id: true, order_number: true, total_amount: true },
+        },
+        supplier: { select: { id: true, name: true } },
+      },
+      orderBy: { created_at: 'desc' },
+    });
+
+    const out: LateWithholdingView[] = [];
+    for (const row of rows) {
+      const balance = await this.purchaseBalance(row.purchase_order_id);
+      let estimated_amount: number | null = row.withholding_amount
+        ? Number(row.withholding_amount)
+        : null;
+      if (row.status === 'pending' || row.status === 'deferred') {
+        const computed = await this.computeLines(row);
+        estimated_amount = computed ? computed.amount : null;
+      }
+      out.push({
+        id: row.id,
+        purchase_order_id: row.purchase_order_id,
+        purchase_order_number: row.purchase_order?.order_number ?? null,
+        supplier_name: row.supplier?.name ?? null,
+        year: row.year,
+        base_amount: Number(row.base_amount),
+        reason: row.reason,
+        status: row.status,
+        estimated_amount,
+        purchase_balance: balance,
+        /** Las tres salidas del contador solo cuando la compra ya está pagada. */
+        actions_available:
+          row.status === 'pending' && balance <= 0.005
+            ? (['defer', 'absorb', 'not_applicable'] as LateWithholdingAction[])
+            : row.status === 'deferred'
+              ? (['absorb', 'not_applicable'] as LateWithholdingAction[])
+              : [],
+        withholding_amount:
+          row.withholding_amount != null ? Number(row.withholding_amount) : null,
+        resolution_note: row.resolution_note,
+        resolved_at: row.resolved_at,
+        created_at: row.created_at,
+      });
+    }
+    return out;
+  }
+
+  /** Decisión del contador sobre una retención de una compra ya pagada. */
+  async resolve(
+    id: number,
+    action: LateWithholdingAction,
+    note?: string,
+  ): Promise<LateWithholdingView> {
+    const user_id = RequestContextService.getUserId() ?? null;
+    const trimmed = note?.trim() || null;
+
+    const late = await this.prisma.late_withholdings.findFirst({
+      where: { id },
+      include: {
+        supplier: { select: { id: true, name: true, tax_id: true } },
+      },
+    });
+    if (!late) {
+      throw new VendixHttpException(ErrorCodes.WHT_LATE_NOT_FOUND);
+    }
+    const allowed =
+      late.status === 'pending' ||
+      (late.status === 'deferred' && action !== 'defer');
+    if (!allowed) {
+      throw new VendixHttpException(ErrorCodes.WHT_LATE_ALREADY_RESOLVED);
+    }
+    if (
+      late.status === 'pending' &&
+      (await this.purchaseBalance(late.purchase_order_id)) > 0.005
+    ) {
+      throw new VendixHttpException(ErrorCodes.WHT_LATE_PURCHASE_HAS_BALANCE);
+    }
+    if (action === 'not_applicable' && !trimmed) {
+      throw new VendixHttpException(ErrorCodes.WHT_LATE_NOTE_REQUIRED);
+    }
+
+    let absorbed: { amount: number; lines: WithholdingLine[] } | null = null;
+
+    if (action === 'absorb') {
+      // Asumirla exige la UVT: sin ella el error WHT_UVT_NOT_FOUND llega tal cual.
+      const computed = await this.computeLines(late, undefined, true);
+      if (!computed || computed.amount <= 0) {
+        throw new VendixHttpException(ErrorCodes.WHT_LATE_NOTHING_TO_WITHHOLD);
+      }
+      await this.prisma.$transaction(async (tx) => {
+        await this.claim(tx, late.id, late.status, {
+          status: 'absorbed',
+          withholding_amount: new Prisma.Decimal(computed.amount),
+          resolution_note: trimmed,
+          resolved_by_user_id: user_id,
+          resolved_at: new Date(),
+        });
+        await this.withholdingFlow.persistWithholdingLines({
+          organization_id: late.organization_id,
+          store_id: late.store_id,
+          accounting_entity_id: late.accounting_entity_id,
+          purchase_order_id: late.purchase_order_id,
+          supplier_id: late.supplier_id,
+          role: 'practiced',
+          counterparty_type: computed.counterparty_type,
+          uvt_value_used: computed.uvt_value_used,
+          year: late.year,
+          lines: computed.lines,
+          client: tx,
+        });
+      });
+      absorbed = { amount: computed.amount, lines: computed.lines };
+    } else {
+      await this.prisma.$transaction(async (tx) => {
+        await this.claim(tx, late.id, late.status, {
+          status: action === 'defer' ? 'deferred' : 'not_applicable',
+          resolution_note: trimmed,
+          resolved_by_user_id: user_id,
+          resolved_at: new Date(),
+        });
+      });
+    }
+
+    try {
+      await this.auditService.logCustom(
+        user_id ?? 0,
+        'LATE_WITHHOLDING_RESOLVED',
+        'late_withholdings',
+        {
+          action,
+          purchase_order_id: late.purchase_order_id,
+          previous_status: late.status,
+          note: trimmed,
+          amount: absorbed?.amount ?? null,
+        },
+        late.id,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to audit late withholding #${late.id}: ${(error as Error).message}`,
+      );
+    }
+
+    if (absorbed) {
+      this.eventEmitter.emit('withholding.late_absorbed', {
+        late_withholding_id: late.id,
+        purchase_order_id: late.purchase_order_id,
+        organization_id: late.organization_id,
+        store_id: late.store_id ?? undefined,
+        accounting_entity_id: late.accounting_entity_id ?? undefined,
+        amount: absorbed.amount,
+        withholding_breakdown: absorbed.lines,
+        user_id: user_id ?? undefined,
+        supplier: late.supplier
+          ? {
+              id: late.supplier.id,
+              name: late.supplier.name,
+              tax_id: late.supplier.tax_id ?? undefined,
+            }
+          : undefined,
+      });
+    }
+
+    const [row] = await this.list({
+      purchase_order_id: late.purchase_order_id,
+      include_resolved: true,
+    });
+    return row;
+  }
+
+  /**
+   * Cambio de estado condicionado al estado leído: dos decisiones simultáneas
+   * (o una decisión y un pago) no pueden resolver la misma fila dos veces.
+   */
+  private async claim(
+    tx: Prisma.TransactionClient,
+    id: number,
+    expected_status: late_withholding_status_enum,
+    data: Prisma.late_withholdingsUpdateManyMutationInput,
+  ): Promise<void> {
+    const { count } = await tx.late_withholdings.updateMany({
+      where: {
+        id,
+        status: expected_status,
+      },
+      data,
+    });
+    if (count !== 1) {
+      throw new VendixHttpException(ErrorCodes.WHT_LATE_ALREADY_RESOLVED);
+    }
+  }
+
+  /** Saldo de la compra: total − pagos registrados (nunca negativo). */
+  private async purchaseBalance(purchase_order_id: number): Promise<number> {
+    const [po, agg] = await Promise.all([
+      this.prisma.purchase_orders.findFirst({
+        where: { id: purchase_order_id },
+        select: { total_amount: true },
+      }),
+      this.prisma.purchase_order_payments.aggregate({
+        where: { purchase_order_id },
+        _sum: { amount: true },
+      }),
+    ]);
+    if (!po) return 0;
+    return Math.max(
+      round2(Number(po.total_amount) - Number(agg._sum.amount ?? 0)),
+      0,
+    );
+  }
+
+  /**
+   * Calcula la retención con la UVT del año de la compra. `null` cuando aún
+   * falta la UVT (salvo `rethrow`, que deja pasar ese error al usuario).
+   */
+  private async computeLines(
+    late: LateRow,
+    client?: Prisma.TransactionClient,
+    rethrow = false,
+  ): Promise<{
+    amount: number;
+    lines: WithholdingLine[];
+    uvt_value_used: number;
+    counterparty_type: string | null;
+  } | null> {
+    try {
+      const resolution = await this.withholdingFlow.resolvePracticed({
+        organization_id: late.organization_id,
+        store_id: late.store_id,
+        supplier_id: late.supplier_id,
+        base: Number(late.base_amount),
+        ivaAmount: Number(late.iva_amount),
+        year: late.year,
+        ...(client ? { client } : {}),
+      });
+      const lines = resolution.lines.filter(
+        (line) => typeof line.concept_id === 'number' && line.amount > 0,
+      );
+      const amount = round2(
+        lines.reduce((sum, line) => sum + Number(line.amount), 0),
+      );
+      return {
+        amount,
+        lines,
+        uvt_value_used: resolution.uvt_value_used,
+        counterparty_type: resolution.counterparty_type,
+      };
+    } catch (error) {
+      if (!rethrow && LateWithholdingService.isUvtMissing(error)) return null;
+      throw error;
+    }
+  }
+}
