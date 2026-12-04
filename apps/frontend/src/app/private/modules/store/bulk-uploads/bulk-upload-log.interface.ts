@@ -17,7 +17,8 @@ export type BulkUploadType =
   | 'menu_items'
   | 'recipes'
   | 'services'
-  | 'service_stations';
+  | 'service_stations'
+  | 'journal_entries';
 
 /**
  * `queued`/`running` solo los tienen las cargas que corren como trabajo del
@@ -47,6 +48,7 @@ export const BULK_UPLOAD_TYPE_LABELS: Record<BulkUploadType, string> = {
   recipes: 'Recetas',
   services: 'Servicios y planes',
   service_stations: 'Estaciones de servicio',
+  journal_entries: 'Asientos contables',
 };
 
 export const BULK_UPLOAD_STATUS_LABELS: Record<BulkUploadStatus, string> = {

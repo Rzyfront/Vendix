@@ -77,6 +77,7 @@ export const FISCAL_TOOL_LABELS: Readonly<Record<string, string>> = {
   update_fiscal_data: 'Cambiar datos fiscales',
   start_fiscal_wizard: 'Activar áreas fiscales',
   configure_exogenous_mapping: 'Cambiar la configuración de la exógena',
+  apply_fiscal_import: 'Importar asientos o saldos iniciales',
 };
 
 export function fiscalModuleLabel(domain: string | undefined): string {

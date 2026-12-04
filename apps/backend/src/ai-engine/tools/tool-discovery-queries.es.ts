@@ -3303,6 +3303,27 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'bájame el Excel de la información exógena',
     'necesito el archivo de la exógena del año',
   ],
+  download_fiscal_import_template: [
+    'dame la plantilla para importar asientos contables',
+    'necesito el formato de Excel para subir saldos iniciales',
+    '¿cómo debo armar el archivo para importar la contabilidad?',
+    'plantilla del importador de asientos',
+    'quiero cargar los asientos del año desde Excel, pásame el formato',
+  ],
+  prepare_fiscal_import: [
+    'revisa este Excel de asientos antes de importarlo',
+    'te adjunto los saldos iniciales a 31 de diciembre, mira si cuadran',
+    'valida el archivo de asientos de enero sin guardar nada',
+    '¿qué filas de mi archivo contable tienen errores?',
+    'importa la contabilidad de este archivo',
+  ],
+  apply_fiscal_import: [
+    'sí, importa los asientos que revisaste',
+    'confirma la importación de los saldos iniciales',
+    'carga los asientos del archivo ya revisado',
+    'aplica la importación contable',
+    'ya corregí todo, importa el archivo',
+  ],
   configure_exogenous_mapping: [
     'asigna la cuenta 511025 al concepto 5002 de la exógena',
     'quita la cuenta 511095 del formato 1001',
