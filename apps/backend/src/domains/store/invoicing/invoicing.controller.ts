@@ -556,7 +556,11 @@ export class InvoicingController {
     );
   }
 
+  // Validar numera el borrador sin número y gasta un consecutivo DIAN que no
+  // se devuelve: conserva la guarda de área como la emisión (P2-2, F1-R3).
   @Patch(':id/validate')
+  @UseGuards(ModuleFlowGuard)
+  @RequireModuleFlow('invoicing')
   @Permissions('invoicing:write')
   async validate(@Param('id', ParseIntPipe) id: number) {
     await this.invoicing_service.assertPersistedAcquirerEmail(id);

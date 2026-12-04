@@ -79,7 +79,7 @@ const CONTROLLERS: Record<string, string> = {
     '../../domains/store/withholding-tax/withholding-tax.controller',
 };
 
-/** Rutas que conservan `ModuleFlowGuard`: emisión, aceptar/rechazar y eventos DIAN. */
+/** Rutas que conservan `ModuleFlowGuard`: emisión, validar (numera), aceptar/rechazar y eventos DIAN. */
 const EXPECTED_MODULE_FLOW: Record<string, Record<string, string>> = {
   InvoicingController: {
     'POST purchase-orders/:purchaseOrderId/support-document': 'invoicing',
@@ -87,6 +87,8 @@ const EXPECTED_MODULE_FLOW: Record<string, Record<string, string>> = {
     'POST financial-accounts/:accountId/emit': 'invoicing',
     'POST :id/events': 'invoicing',
     'POST :id/issue': 'invoicing',
+    // Numera el borrador: gasta consecutivo DIAN (P2-2 de la revisión r1).
+    'PATCH :id/validate': 'invoicing',
     'PATCH :id/send': 'invoicing',
     'PATCH :id/accept': 'invoicing',
     'PATCH :id/reject': 'invoicing',
