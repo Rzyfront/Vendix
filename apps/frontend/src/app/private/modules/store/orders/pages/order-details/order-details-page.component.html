@@ -9,8 +9,8 @@
   }
 
   <!-- Error State -->
-  @if (error) {
-    <div class="bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
+  @if (error(); as errorMessage) {
+    <div class="bg-red-50 border border-red-200 rounded-lg p-4 mb-6" role="alert" data-testid="order-load-error">
       <div class="flex">
         <div class="text-red-500 mr-3">
           <app-icon
@@ -20,8 +20,8 @@
           ></app-icon>
         </div>
         <div>
-          <h3 class="text-red-800 font-medium">Error</h3>
-          <p class="text-red-600">{{ error }}</p>
+          <p class="text-red-800 font-medium">{{ errorMessage }}</p>
+          <p class="text-sm text-red-700">Revisa tu conexión e inténtalo de nuevo.</p>
           <app-button
             variant="outline"
             (clicked)="loadData()"
@@ -276,27 +276,39 @@
             }}</span>
           </div>
           <span class="w-px h-3.5 bg-border"></span>
-          <button
-            type="button"
-            (click)="focusGestionEnvio()"
-            [disabled]="orderData.delivery_type === 'dine_in'"
-            [title]="orderData.delivery_type === 'dine_in' ? 'Consumo en mesa: no requiere envío' : 'Editar envío: ir a Gestión de Envío'"
-            [attr.aria-label]="orderData.delivery_type === 'dine_in' ? 'Consumo en mesa: no requiere envío' : 'Editar envío: ir a Gestión de Envío'"
-            class="od-strip-delivery flex items-center gap-1.5 text-text-primary font-medium enabled:cursor-pointer enabled:hover:underline underline-offset-2"
-          >
-            <app-icon
-              [name]="deliveryConfig().icon"
-              size="14"
-              class="text-text-secondary"
-            ></app-icon>
-            <span class="od-strip-key">Entrega:</span>
-            <span class="od-strip-value text-text-secondary font-normal">{{
-              deliveryConfig().label
-            }}</span>
-            @if (orderData.delivery_type !== 'dine_in') {
+          <!-- Consumo en mesa no requiere envío: texto plano, no un botón
+               siempre deshabilitado. -->
+          @if (orderData.delivery_type === 'dine_in') {
+            <span class="od-strip-delivery flex items-center gap-1.5 text-text-primary font-medium">
+              <app-icon
+                [name]="deliveryConfig().icon"
+                size="14"
+                class="text-text-secondary"
+              ></app-icon>
+              <span class="od-strip-key">Entrega:</span>
+              <span class="od-strip-value text-text-secondary font-normal">{{
+                deliveryConfig().label
+              }}</span>
+            </span>
+          } @else {
+            <button
+              type="button"
+              (click)="focusGestionEnvio()"
+              class="oi-focus od-strip-delivery flex items-center gap-1.5 rounded text-text-primary font-medium cursor-pointer hover:underline underline-offset-2"
+            >
+              <app-icon
+                [name]="deliveryConfig().icon"
+                size="14"
+                class="text-text-secondary"
+              ></app-icon>
+              <span class="od-strip-key">Entrega:</span>
+              <span class="od-strip-value text-text-secondary font-normal">{{
+                deliveryConfig().label
+              }}</span>
               <app-icon name="pencil" size="11" class="text-text-secondary"></app-icon>
-            }
-          </button>
+              <span class="sr-only">(editar en Gestión de Envío)</span>
+            </button>
+          }
           <!-- Estado de producción de la orden (antes, barra dentro de
                «Ítems de la Orden»). Desde sm va en esta fila; en celular la
                fila no tiene espacio y va como segunda línea de la franja. -->
@@ -832,7 +844,7 @@
                         [class.text-rose-700]="booking.status === 'cancelled' || booking.status === 'no_show'"
                         [class.bg-rose-50]="booking.status === 'cancelled' || booking.status === 'no_show'"
                       >
-                        {{ booking.status }}
+                        {{ bookingStatusLabel(booking.status) }}
                       </span>
                     </div>
                     <div class="flex items-center flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
@@ -913,7 +925,7 @@
                     color="default"
                     size="sm"
                   >
-                    <span class="oi-paid inline-flex rounded-full" data-testid="order-items-paid">
+                    <span tabindex="0" class="oi-focus oi-paid inline-flex rounded-full" data-testid="order-items-paid">
                       <app-badge variant="warning" size="sm">
                         <span class="inline-flex items-center gap-1 font-semibold">
                           <app-icon name="lock" [size]="12" />
@@ -1047,13 +1059,15 @@
                  «Resumen de compra» (ronda 2). -->
             @if (splitLocked()) {
               <div class="px-4 pt-3 text-left sm:px-6">
-                <p
-                  class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-xs text-text-primary"
-                  data-testid="split-locked-reason"
-                >
-                  <app-icon name="split" [size]="14" class="mt-0.5 shrink-0 text-warning" />
-                  <span>{{ splitLockedReason }}</span>
-                </p>
+                <app-tooltip [content]="splitLockedReason" color="default" size="sm">
+                  <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="split-locked-reason">
+                    <app-badge variant="warning" size="sm">
+                      <span class="oi-badge-text font-semibold">
+                        <app-icon name="split" [size]="12" />Cuenta dividida
+                      </span>
+                    </app-badge>
+                  </span>
+                </app-tooltip>
               </div>
             }
 
@@ -1270,7 +1284,7 @@
                       >
                         <span
                           class="oi-focus inline-flex max-w-full rounded-full"
-                          [attr.tabindex]="chip.focusable ? 0 : null"
+                          [attr.tabindex]="chip.focusable || chip.hint ? 0 : null"
                           [attr.data-testid]="chip.testId"
                           [attr.data-production-status]="chip.productionStatus ?? null"
                         >
@@ -1366,8 +1380,11 @@
                         </button>
                       </app-tooltip>
                     }
+                    <!-- Sin acciones para la línea (cancelada, entregada…):
+                         no se pinta un «…» inerte. -->
+                    @if (menu.length || row.busy) {
                     <app-tooltip
-                      [content]="menu.length ? 'Acciones de este ítem' : 'No hay acciones disponibles para este ítem en su estado actual'"
+                      content="Acciones de este ítem"
                       color="default"
                       size="sm"
                       position="left"
@@ -1378,8 +1395,6 @@
                         #menuOrigin="cdkOverlayOrigin"
                         class="oi-focus oi-more inline-flex h-8 w-8 items-center justify-center rounded-md border border-border text-text-primary transition-colors hover:bg-text-secondary/10 disabled:cursor-not-allowed disabled:opacity-50"
                         [class.oi-more--open]="openItemMenuId() === item.id"
-                        [class.oi-more--empty]="menu.length === 0"
-                        [attr.aria-disabled]="menu.length === 0 ? 'true' : null"
                         aria-haspopup="menu"
                         [attr.aria-expanded]="openItemMenuId() === item.id"
                         [attr.aria-label]="'Acciones de ' + item.product_name"
@@ -1448,8 +1463,13 @@
                         }
                       </div>
                     </ng-template>
+                    }
                   </div>
                 </div>
+              } @empty {
+                <p class="px-4 py-6 text-center text-sm text-text-secondary sm:px-6" data-testid="order-items-empty">
+                  Esta orden no tiene productos.
+                </p>
               }
             </div>
 
@@ -1511,9 +1531,7 @@
                   </h3>
 
                   @if (!showShippingMethodCard()) {
-                    <p class="text-xs text-amber-700 mb-3">
-                      Esta orden no tiene un metodo de envio asignado. Asigna uno para definir el tipo de entrega.
-                    </p>
+                    <p class="text-xs text-amber-700 mb-3">Sin método de envío asignado.</p>
                     <app-button
                       variant="primary"
                       [fullWidth]="true"
@@ -1528,16 +1546,24 @@
                       <div class="flex justify-center py-3">
                         <app-spinner size="md" color="text-amber-600" />
                       </div>
+                    } @else if (shippingMethodsError()) {
+                      <div class="flex items-center justify-between gap-2 py-2" role="alert" data-testid="shipping-methods-error">
+                        <p class="text-xs text-amber-700">No se pudieron cargar los métodos de envío.</p>
+                        <app-button variant="outline" size="xsm" (clicked)="openShippingAssignCard()">
+                          <app-icon slot="icon" name="refresh-cw" size="12"></app-icon>
+                          Reintentar
+                        </app-button>
+                      </div>
                     } @else if (shippingMethods().length === 0) {
-                      <p class="text-xs text-amber-600 italic py-2">
-                        No hay metodos de envio activos configurados.
-                      </p>
+                      <p class="text-xs text-amber-700 py-2">No hay métodos de envío activos.</p>
                     } @else {
                       <div class="space-y-1.5 mb-3 max-h-48 overflow-y-auto">
                         @for (method of shippingMethods(); track method.id) {
                           <button
+                            type="button"
                             (click)="onShippingMethodSelect(method.id)"
-                            class="w-full text-left p-2.5 rounded-lg border transition-all text-sm flex items-center gap-2.5"
+                            [attr.aria-pressed]="selectedShippingMethodId() === method.id"
+                            class="oi-focus w-full text-left p-2.5 rounded-lg border transition-all text-sm flex items-center gap-2.5"
                             [ngClass]="{
                               'border-amber-400 bg-amber-100 ring-1 ring-amber-400':
                                 selectedShippingMethodId() === method.id,
@@ -1568,7 +1594,7 @@
                       @if (isCalculatingRate()) {
                         <div class="flex items-center gap-2 py-2 mb-2 text-xs text-amber-700">
                           <app-spinner size="sm" color="text-amber-600" />
-                          Calculando tarifa para la direccion del cliente…
+                          Calculando tarifa…
                         </div>
                       } @else if (calculatedRate(); as r) {
                         <div class="mb-2 p-3 bg-emerald-50 border border-emerald-200 rounded-lg">
@@ -1747,8 +1773,10 @@
                       >
                     </div>
                     <button
+                      type="button"
                       (click)="copyTrackingNumber()"
-                      class="flex-shrink-0 p-2 rounded-lg hover:bg-gray-100 transition-colors text-gray-500 hover:text-gray-700"
+                      aria-label="Copiar número de rastreo"
+                      class="oi-focus flex-shrink-0 p-2 rounded-lg hover:bg-gray-100 transition-colors text-gray-500 hover:text-gray-700"
                     >
                       <app-icon name="copy" size="16"></app-icon>
                     </button>
@@ -1967,9 +1995,11 @@
                               inst.state === "overdue"
                             ) {
                               <button
+                                type="button"
                                 (click)="payInstallment(inst)"
-                                class="p-1.5 rounded-lg hover:bg-primary/10 text-primary transition-colors"
+                                class="oi-focus p-1.5 rounded-lg hover:bg-primary/10 text-primary transition-colors"
                                 title="Pagar cuota"
+                                [attr.aria-label]="'Pagar cuota ' + inst.installment_number"
                               >
                                 <app-icon
                                   name="credit-card"
@@ -1984,8 +2014,10 @@
                                       inst.installment_number
                                     )
                                   "
-                                  class="p-1.5 rounded-lg hover:bg-red-50 text-red-400 hover:text-red-600 transition-colors"
+                                  type="button"
+                                  class="oi-focus p-1.5 rounded-lg hover:bg-red-50 text-red-400 hover:text-red-600 transition-colors"
                                   title="Condonar cuota"
+                                  [attr.aria-label]="'Condonar cuota ' + inst.installment_number"
                                 >
                                   <app-icon
                                     name="x-circle"
@@ -2040,8 +2072,9 @@
                     ) {
                       <div class="flex gap-2 pt-1.5">
                         <button
+                          type="button"
                           (click)="payInstallment(inst)"
-                          class="flex-1 px-2 py-1.5 text-[10px] font-bold text-primary bg-primary/10 rounded-lg hover:bg-primary/20 transition-colors flex items-center justify-center gap-1"
+                          class="oi-focus flex-1 px-2 py-1.5 text-[10px] font-bold text-primary bg-primary/10 rounded-lg hover:bg-primary/20 transition-colors flex items-center justify-center gap-1"
                         >
                           <app-icon name="credit-card" size="12"></app-icon>
                           Pagar
@@ -2054,7 +2087,8 @@
                                 inst.installment_number
                               )
                             "
-                            class="px-2 py-1.5 text-[10px] font-bold text-red-500 bg-red-50 rounded-lg hover:bg-red-100 transition-colors flex items-center justify-center gap-1"
+                            type="button"
+                            class="oi-focus px-2 py-1.5 text-[10px] font-bold text-red-500 bg-red-50 rounded-lg hover:bg-red-100 transition-colors flex items-center justify-center gap-1"
                           >
                             <app-icon name="x-circle" size="12"></app-icon>
                             Condonar
@@ -2069,7 +2103,7 @@
           }
 
           <!-- 5. DESPACHO / REMISIONES (trazabilidad orden → remisión → ruta) -->
-          @if (dispatchNotes().length > 0) {
+          @if (dispatchNotes().length > 0 || dispatchNotesError()) {
             <app-card
               class="od-o-items"
               title="Despacho / Remisiones"
@@ -2077,6 +2111,15 @@
               [responsivePadding]="true"
             >
               <div class="flex flex-col gap-3 pt-1">
+                @if (dispatchNotesError()) {
+                  <div class="flex items-center justify-between gap-2" role="alert" data-testid="dispatch-notes-error">
+                    <p class="text-sm text-text-secondary">No se pudieron cargar las remisiones.</p>
+                    <app-button variant="outline" size="xsm" (clicked)="loadDispatchNotes()">
+                      <app-icon slot="icon" name="refresh-cw" size="12"></app-icon>
+                      Reintentar
+                    </app-button>
+                  </div>
+                }
                 @for (note of dispatchNotes(); track note.id) {
                   <div
                     class="flex flex-col gap-2 rounded-xl border border-border bg-[var(--color-surface)] p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -2212,17 +2255,15 @@
                 Factura Electrónica
               </h2>
               @if (invoiceLocked()) {
-                <div
-                  class="mb-2 flex items-start gap-2 rounded-lg border border-border bg-surface p-2.5 text-xs text-text-secondary"
-                  role="status"
-                >
-                  <app-icon name="lock" size="14" class="mt-0.5 shrink-0"></app-icon>
-                  <div class="min-w-0">
-                    @if (creditInvoiceLabel(); as creditLabel) {
-                      <p class="font-semibold text-text-primary">{{ creditLabel }}</p>
-                    }
-                    <p>{{ invoiceLockedMessage }}</p>
-                  </div>
+                <!-- Píldora corta; la instrucción (nota crédito) va al tooltip. -->
+                <div class="mb-2" role="status">
+                  <app-tooltip [content]="invoiceLockedMessage" color="default" size="sm">
+                    <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="invoice-locked-pill">
+                      <app-badge variant="neutral" size="sm">
+                        <span class="oi-badge-text font-semibold"><app-icon name="lock" [size]="12" />{{ creditInvoiceLabel() ?? 'Facturada' }}</span>
+                      </app-badge>
+                    </span>
+                  </app-tooltip>
                 </div>
               }
               <!-- Orden dividida: resumen + una tarjeta por cuenta. Orden
@@ -2502,7 +2543,8 @@
                     ) {
                       <button
                         type="button"
-                        class="mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
+                        class="oi-focus mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
+                        [attr.aria-label]="'Resolver manualmente el reembolso de ' + (refund.amount | currency)"
                         (click)="openResolveRefundModal(refund)"
                       >
                         Resolver manualmente
@@ -2608,6 +2650,15 @@
                                 >
                                   Emitir ahora
                                 </app-button>
+                              } @else {
+                                <app-button
+                                  variant="primary"
+                                  size="sm"
+                                  (clicked)="retryRefundNote(refund)"
+                                  data-testid="refund-note-retry"
+                                >
+                                  Reintentar
+                                </app-button>
                               }
                             </div>
                           }
@@ -2663,7 +2714,7 @@
                 </p>
                 <button
                   type="button"
-                  class="px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
+                  class="oi-focus px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
                   (click)="focusSplitAccounts()"
                 >
                   Ir a las cuentas
@@ -2688,16 +2739,22 @@
                   @if (canRegisterUnpaidPayment()) {
                     <button
                       type="button"
-                      class="mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                      class="oi-focus mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white disabled:opacity-50 disabled:cursor-not-allowed"
                       [disabled]="isProcessingAction()"
                       (click)="openPayModal()"
                     >
                       Registrar cobro
                     </button>
                   } @else {
-                    <p class="text-xs text-text-secondary mt-1">
-                      Despacha o entrega la orden para registrar el cobro
-                    </p>
+                    <div class="mt-1.5">
+                      <app-tooltip content="Despacha o entrega la orden para registrar el cobro." color="default" size="sm">
+                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="unpaid-collect-after-dispatch">
+                          <app-badge variant="info" size="sm">
+                            <span class="oi-badge-text font-semibold"><app-icon name="truck" [size]="12" />Cobro al despachar</span>
+                          </app-badge>
+                        </span>
+                      </app-tooltip>
+                    </div>
                   }
                 </div>
               </div>
@@ -2713,6 +2770,39 @@
                     >
                       {{ action.label }}
                     </app-alert-banner>
+                  } @else if (action.enabled === false) {
+                    <!-- Deshabilitada por regla de negocio: el motivo va en un
+                         tooltip alcanzable con teclado (mismo patrón que
+                         «Imprimir comanda») y el lector oye acción + motivo. -->
+                    <app-tooltip [content]="actionDisabledReason(action)" color="default" size="sm" class="block">
+                      <span
+                        tabindex="0"
+                        class="oi-focus oi-disabled-wrap block rounded-xl"
+                        [attr.aria-label]="action.label + ': ' + actionDisabledReason(action)"
+                        data-testid="order-flow-action-disabled"
+                      >
+                        <app-button
+                          [variant]="
+                            action.variant === 'danger'
+                              ? 'outline-danger'
+                              : action.variant === 'warning'
+                                ? 'outline-warning'
+                                : action.variant === 'success'
+                                  ? 'success'
+                                  : 'primary'
+                          "
+                          [fullWidth]="true"
+                          [disabled]="true"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="action.icon"
+                            size="16"
+                          ></app-icon>
+                          {{ action.label }}
+                        </app-button>
+                      </span>
+                    </app-tooltip>
                   } @else {
                     <app-button
                       [variant]="
@@ -2725,8 +2815,7 @@
                               : 'primary'
                       "
                       [fullWidth]="true"
-                      [disabled]="isProcessingAction() || action.enabled === false"
-                      [ariaLabel]="action.enabled === false ? actionDisabledReason(action) : ''"
+                      [disabled]="isProcessingAction()"
                       (clicked)="executeAction(action.id)"
                     >
                       <app-icon
@@ -2749,27 +2838,42 @@
 
             @if (canFastTrack()) {
               <div class="mt-4 pt-4 border-t border-border">
-                <label
-                  class="flex items-start gap-3 p-3 bg-amber-50 rounded-xl border border-amber-200"
-                  [class.cursor-pointer]="!fastTrackSplitBlocked()"
-                  [class.opacity-60]="fastTrackSplitBlocked()"
-                  [attr.title]="fastTrackSplitBlocked() ? splitLockedReason : null"
-                >
-                  <input
-                    type="checkbox"
-                    [checked]="fastTrackEnabled() && !fastTrackSplitBlocked()"
-                    [disabled]="fastTrackSplitBlocked()"
-                    (change)="fastTrackEnabled.set($any($event.target).checked)"
-                    class="mt-0.5"
-                  />
-                  <div>
-                    <p class="text-sm font-bold text-amber-800">Procesar orden completa</p>
-                    <p class="text-xs text-text-secondary mt-0.5">
-                      Ejecuta en cadena: confirmar pago (si falta), despachar, entregar y finalizar.
-                      Cada paso queda en el historial. Si algun paso falla, la orden queda en el ultimo estado completado y podras reintentar.
-                    </p>
-                  </div>
-                </label>
+                <!-- Ayuda larga y motivo de bloqueo en tooltip accesible
+                     (antes: párrafo de tres frases y `title` solo con ratón). -->
+                <div class="flex items-start gap-3 p-3 bg-amber-50 rounded-xl border border-amber-200">
+                  <label
+                    class="flex flex-1 items-start gap-3"
+                    [class.cursor-pointer]="!fastTrackSplitBlocked()"
+                    [class.opacity-60]="fastTrackSplitBlocked()"
+                  >
+                    <input
+                      type="checkbox"
+                      [checked]="fastTrackEnabled() && !fastTrackSplitBlocked()"
+                      [disabled]="fastTrackSplitBlocked()"
+                      (change)="fastTrackEnabled.set($any($event.target).checked)"
+                      class="mt-0.5"
+                    />
+                    <span>
+                      <span class="block text-sm font-bold text-amber-800">Procesar orden completa</span>
+                      <span class="block text-xs text-text-secondary mt-0.5">Pago, despacho, entrega y cierre en cadena.</span>
+                    </span>
+                  </label>
+                  <app-tooltip
+                    [content]="fastTrackSplitBlocked() ? splitLockedReason : 'Cada paso queda en el historial. Si alguno falla, la orden queda en el último paso completado y puedes reintentar.'"
+                    color="default"
+                    size="sm"
+                    position="left"
+                  >
+                    <span
+                      tabindex="0"
+                      class="oi-focus inline-flex rounded-full p-0.5 text-amber-700"
+                      [attr.aria-label]="fastTrackSplitBlocked() ? 'Motivo del bloqueo' : 'Más información'"
+                      data-testid="fast-track-help"
+                    >
+                      <app-icon [name]="fastTrackSplitBlocked() ? 'lock' : 'info'" [size]="14" />
+                    </span>
+                  </app-tooltip>
+                </div>
 
                 @if (fastTrackEnabled() && !fastTrackSplitBlocked()) {
                   <app-button
@@ -2797,9 +2901,13 @@
 
             @if (orderData.state === 'cancelled') {
               <div class="space-y-2.5">
-                <p class="text-sm text-text-secondary">
-                  Orden cancelada: los importes originales se conservan para el historial, pero no hay saldo por cobrar.
-                </p>
+                <app-tooltip content="Orden cancelada: los importes originales se conservan para el historial." color="default" size="sm">
+                  <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="cancelled-no-balance">
+                    <app-badge variant="neutral" size="sm">
+                      <span class="oi-badge-text font-semibold"><app-icon name="ban" [size]="12" />Sin saldo por cobrar</span>
+                    </app-badge>
+                  </span>
+                </app-tooltip>
                 <div class="flex justify-between items-center text-sm">
                   <span class="text-text-secondary">Importe original</span>
                   <span class="font-semibold text-gray-900">{{ orderData.grand_total || 0 | currency }}</span>
@@ -3002,13 +3110,13 @@
                       }}</span>
                     </div>
                   }
-                  <p
-                    class="text-xs text-text-secondary"
-                    data-testid="order-withholding-note"
-                  >
-                    La practicó el cliente como agente retenedor; se declara
-                    ante la DIAN, no es saldo por cobrar.
-                  </p>
+                  <app-tooltip content="La practicó el cliente como agente retenedor; se declara ante la DIAN, no es saldo por cobrar." color="default" size="sm">
+                    <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-withholding-note">
+                      <app-badge variant="info" size="sm">
+                        <span class="oi-badge-text font-semibold"><app-icon name="info" [size]="12" />No es saldo por cobrar</span>
+                      </app-badge>
+                    </span>
+                  </app-tooltip>
                   <div class="flex justify-between items-center text-sm">
                     <span class="text-text-secondary">Neto recibido</span>
                     <span
@@ -3065,7 +3173,15 @@
                   }}</span>
                 </div>
                 <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Pendiente</span>
+                  <span class="flex items-center gap-1.5 text-text-secondary">
+                    Pendiente
+                    <!-- La mora no depende solo del color del monto. -->
+                    @if (overdueCount() > 0) {
+                      <app-badge variant="error" size="sm" data-testid="credit-overdue-pill">
+                        <span class="oi-badge-text font-semibold"><app-icon name="alert-triangle" [size]="12" />En mora ({{ overdueCount() }})</span>
+                      </app-badge>
+                    }
+                  </span>
                   <span
                     class="font-bold"
                     [ngClass]="
