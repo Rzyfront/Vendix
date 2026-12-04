@@ -1562,6 +1562,8 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       notes: '  Cumpleaños: traer vela  ',
       users: { first_name: 'Ana', last_name: 'Ruiz' },
       fulfillment_schedule: { scheduled_start: new Date('2026-11-10T15:00:00Z') },
+      // QUI-898 — nota informal de la mesa: llega a Producción y Planta.
+      table_sessions: [{ informal_notes: '  Cumpleaños: vela en el postre  ' }],
     });
     prismaMock.order_items.findMany.mockResolvedValue([
       {
@@ -1605,6 +1607,12 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       due_at: new Date('2026-11-10T15:00:00Z'),
       // Regla "las notas siempre se ven": nota de la orden, recortada.
       notes: 'Cumpleaños: traer vela',
+      table_note: 'Cumpleaños: vela en el postre',
+    });
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select.table_sessions).toEqual({
+      select: { informal_notes: true },
+      orderBy: { opened_at: 'desc' },
+      take: 1,
     });
     expect(prismaMock.orders.findFirst.mock.calls[0][0].select.notes).toBe(true);
     expect(detail.order_lines).toEqual([

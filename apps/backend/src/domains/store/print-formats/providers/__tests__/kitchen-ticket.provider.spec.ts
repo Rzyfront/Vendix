@@ -11,6 +11,8 @@
  *  5. Exclusiones con prefijo "SIN ".
  *  6. En físico no viaja `kds_name` ni `kds_station_type`.
  *  7. Composer: el HTML trae "SIN " y "PARA LLEVAR".
+ *  8. Nota informal de la mesa (QUI-898): viaja como `document.table_note`
+ *     y la comanda la imprime en el bloque de notas.
  */
 import { KitchenTicketDataProvider } from '../kitchen-ticket.provider';
 import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
@@ -56,7 +58,9 @@ describe('KitchenTicketDataProvider', () => {
     ...over,
   });
 
-  const build = (opts: { mode?: string; ticket?: any; siblings?: any[] } = {}) => {
+  const build = (
+    opts: { mode?: string; ticket?: any; siblings?: any[]; session?: any } = {},
+  ) => {
     const ticket = opts.ticket ?? ticketRow();
     const findMany = jest.fn().mockResolvedValue(
       opts.siblings ?? [
@@ -72,7 +76,7 @@ describe('KitchenTicketDataProvider', () => {
         findFirst: jest.fn().mockResolvedValue(ticket),
         findMany,
       },
-      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(opts.session ?? null) },
       store_settings: {
         findFirst: jest.fn().mockResolvedValue({
           settings: { restaurant: { kitchen_mode: opts.mode ?? 'virtual' } },
@@ -217,5 +221,62 @@ describe('KitchenTicketDataProvider', () => {
     const notesHtml = (composer as any).renderNotesSection({ id: 'sec_notes' }, data, 'dummy');
     expect(notesHtml).toContain('Nota de la orden');
     expect(notesHtml).toContain('Alergia a nueces');
+  });
+
+  describe('nota informal de la mesa (QUI-898)', () => {
+    const session = (informal_notes: string | null) => ({
+      id: 55,
+      table: { id: 7, name: '4', zone: 'Salón' },
+      opener: { first_name: 'Luis', last_name: 'Gómez' },
+      informal_notes,
+    });
+    const composer = () =>
+      new PrintLayoutComposerService({ escapeHtml: (v: any) => String(v ?? '') } as any);
+
+    it('la comanda lleva la nota de la mesa recortada, aparte de la nota de la orden', async () => {
+      const { provider } = build({ session: session('  Cumpleaños: sacar el postre con vela  ') });
+      const data = await provider.fetchDocumentData(3, 1);
+      expect(data.document.table_note).toBe('Cumpleaños: sacar el postre con vela');
+      expect(data.document.notes).toBe('Alergia a nueces');
+
+      const html = (composer() as any).renderNotesSection({ id: 'sec_notes' }, data, 'dummy');
+      expect(html).toContain('Nota de la orden');
+      expect(html).toContain('Nota de la mesa');
+      expect(html).toContain('Cumpleaños: sacar el postre con vela');
+    });
+
+    it('sin nota de la orden, el bloque de notas igual imprime la nota de la mesa', async () => {
+      const { provider } = build({
+        ticket: ticketRow({ order: orderRow({ notes: null }) }),
+        session: session('Mesa de la ventana'),
+      });
+      const data = await provider.fetchDocumentData(3, 1);
+      const html = (composer() as any).renderNotesSection({ id: 'sec_notes' }, data, 'dummy');
+      expect(html).not.toContain('Nota de la orden');
+      expect(html).toContain('Nota de la mesa');
+      expect(html).toContain('Mesa de la ventana');
+    });
+
+    it('nota vacía o solo espacios: sin campo ni bloque residual', async () => {
+      const { provider } = build({
+        ticket: ticketRow({ order: orderRow({ notes: null }) }),
+        session: session('   '),
+      });
+      const data = await provider.fetchDocumentData(3, 1);
+      expect(data.document.table_note).toBeUndefined();
+      const html = (composer() as any).renderNotesSection({ id: 'sec_notes' }, data, 'dummy');
+      expect(html).toBe('');
+    });
+
+    it('un documento que no es comanda nunca imprime la nota de la mesa', () => {
+      const html = (composer() as any).renderNotesSection(
+        { id: 'sec_notes' },
+        { document: { notes: 'Gracias', table_note: 'interna' } },
+        'dummy',
+      );
+      expect(html).toContain('Gracias');
+      expect(html).not.toContain('Nota de la mesa');
+      expect(html).not.toContain('interna');
+    });
   });
 });
