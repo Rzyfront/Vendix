@@ -274,11 +274,15 @@ export const SUBSCRIPTION_VAT_EXCLUSION_NOTE =
  */
 export function buildSubscriptionInvoiceNotes(
   saasInvoiceNumber: string,
+  options: { vatExcluded?: boolean } = {},
 ): string {
   const reference = saasInvoiceNumber.trim();
   const trace = reference
     ? `Factura electrónica generada desde la factura SaaS ${reference}.`
     : 'Factura electrónica de suscripción SaaS.';
+  // Plan gravado (S13): la factura desglosa IVA, así que la leyenda de exclusión
+  // se omite. Ausente ⇒ excluida, el comportamiento histórico.
+  if (options.vatExcluded === false) return trace;
   return `${trace} ${SUBSCRIPTION_VAT_EXCLUSION_NOTE}`;
 }
 

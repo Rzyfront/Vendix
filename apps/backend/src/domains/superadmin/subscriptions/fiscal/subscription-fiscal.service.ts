@@ -6651,17 +6651,32 @@ export class SubscriptionFiscalService {
     // sólo existía como línea negativa: la DIAN recompone bruto, base y total
     // desde las líneas, y una línea negativa descuadra los tres (DAU02 / DAU04 /
     // DAU06). Acá alimenta el `cac:AllowanceCharge` de documento.
-    const documentDiscount = resolveSubscriptionDocumentDiscount(
+    const resolvedDiscount = resolveSubscriptionDocumentDiscount(
       invoice.metadata,
     );
 
-    const items = this.buildProviderItems(invoice, documentDiscount);
+    // IVA REAL (S13): la tarifa la fijó `issueInvoice` en la línea persistida
+    // (`vat_excluded: false` + `tax_rate_pct`). Sin tarifa la factura sigue
+    // EXCLUIDA y todo lo que sigue es idéntico a antes.
+    const vatRatePct = this.resolveDeclaredVatRate(invoice);
+    const taxed = vatRatePct !== null;
+
+    // Con IVA, el crédito por cambio de plan baja a las LÍNEAS: la base gravable
+    // que la DIAN recompone es `cbc:LineExtensionAmount` de cada línea (FAX07),
+    // y `issueInvoice` grava el subtotal NETO del crédito. Un descuento de
+    // documento dejaría la base en el bruto y el IVA no cuadraría.
+    const documentDiscount = taxed ? '0.00' : resolvedDiscount;
+    const items = this.buildProviderItems(
+      invoice,
+      resolvedDiscount,
+      vatRatePct,
+    );
 
     // El importe de impuestos de la CABECERA se deriva de las filas declaradas,
     // no de la columna: si las dos discreparan, el documento diría en el total
     // legal algo distinto de lo que desglosa. Con el servicio excluido ambas son
     // cero, y el cero queda EXPLICADO por la leyenda de `notes`.
-    const taxes = this.buildTaxRows(invoice);
+    const taxes = this.buildTaxRows(invoice, items, vatRatePct);
     const taxTotal = this.money(
       taxes.reduce(
         (acc, row) => acc.plus(new Prisma.Decimal(row.tax_amount)),
@@ -6723,7 +6738,11 @@ export class SubscriptionFiscalService {
       // Trazabilidad + LEYENDA DE EXCLUSIÓN, compuestas por el contrato fiscal.
       // Antes sólo iba la trazabilidad: un IVA en cero sin leyenda no distingue
       // «excluido por ley» de «se olvidó calcularlo».
-      notes: buildSubscriptionInvoiceNotes(invoice.invoice_number),
+      // Con IVA la leyenda de exclusión se omite: afirmaría lo contrario de lo
+      // que el documento desglosa.
+      notes: buildSubscriptionInvoiceNotes(invoice.invoice_number, {
+        vatExcluded: !taxed,
+      }),
       customer_email: org?.email ?? undefined,
       customer_address: this.buildCustomerAddress(org),
       // Read the adquiriente's real fiscal identity. The previous code inferred
@@ -6813,14 +6832,40 @@ export class SubscriptionFiscalService {
    * afirmaría que la operación está gravada a tarifa cero, que es otra figura
    * jurídica. Quien DICE por qué no hay impuesto es la leyenda de `notes`.
    *
-   * `subscription_invoices.tax_amount` se escribe siempre en cero, así que un
-   * valor distinto significa que alguien empezó a gravar este riel sin recorrer
-   * las 8 capas del contrato de `tax_type`. Se avisa en vez de dejarlo caer en
-   * silencio: emitirlo con el arreglo vacío descuadraría el total legal.
+   * EXCEPCIÓN — PLAN GRAVADO (S13). Cuando el plan tiene `tax_rate_pct > 0`,
+   * `issueInvoice` persiste la línea con `vat_excluded: false` y su tarifa, y
+   * cobra el IVA en `tax_amount`/`total`. Entonces se declara UNA fila de IVA
+   * (esquema 01) cuya base y cuota son la suma de las líneas gravadas, para que
+   * la cabecera cuadre con lo que desglosan las líneas (FAS07 / FAX07).
+   *
+   * Sin tarifa, un `tax_amount` distinto de cero es un dato inconsistente: se
+   * avisa en vez de dejarlo caer en silencio.
    */
   private buildTaxRows(
     invoice: SubscriptionInvoiceForFiscal,
+    items: UblDocumentLine[] = [],
+    vatRatePct: Prisma.Decimal | null = null,
   ): ProviderInvoiceTax[] {
+    if (vatRatePct) {
+      const taxedLines = items.filter((line) => line.omit_tax_total === false);
+      const taxable = taxedLines.reduce(
+        (acc, line) => acc.plus(new Prisma.Decimal(dianLineExtension(line))),
+        DECIMAL_ZERO,
+      );
+      const taxAmount = taxedLines.reduce(
+        (acc, line) => acc.plus(new Prisma.Decimal(line.tax_amount)),
+        DECIMAL_ZERO,
+      );
+      return [
+        {
+          tax_name: 'IVA',
+          tax_type: 'iva',
+          tax_rate: vatRatePct.toFixed(2),
+          taxable_amount: this.money(taxable),
+          tax_amount: this.money(taxAmount),
+        },
+      ];
+    }
     const tax = new Prisma.Decimal(invoice.tax_amount ?? 0);
     if (tax.greaterThan(DECIMAL_ZERO)) {
       this.logger.warn(
@@ -6848,6 +6893,7 @@ export class SubscriptionFiscalService {
   private buildProviderItems(
     invoice: SubscriptionInvoiceForFiscal,
     documentDiscount: string,
+    vatRatePct: Prisma.Decimal | null = null,
   ): UblDocumentLine[] {
     const plan = invoice.store_subscription.plan;
     const declared: UblDocumentLine[] = [];
@@ -6856,14 +6902,22 @@ export class SubscriptionFiscalService {
       const line = this.buildProviderItem(item, invoice);
       if (line) declared.push(line);
     }
-    if (declared.length > 0) return declared;
+    if (declared.length > 0) {
+      if (vatRatePct) {
+        this.applyVatToLines(declared, documentDiscount, vatRatePct);
+      }
+      return declared;
+    }
 
     // RESPALDO: la factura no tiene ninguna línea declarable (JSON vacío, o sólo
     // la línea negativa del crédito). Se declara UNA línea por el BRUTO —el total
-    // persistido MÁS el descuento— para que el `AllowanceCharge` de documento
-    // tenga sobre qué aplicarse y el total legal siga cerrando en `total`.
-    // Publicar acá el neto restaría el crédito por segunda vez.
-    const gross = new Prisma.Decimal(invoice.total).plus(documentDiscount);
+    // persistido SIN impuesto MÁS el descuento— para que el `AllowanceCharge` de
+    // documento tenga sobre qué aplicarse y el total legal siga cerrando en
+    // `total`. Publicar acá el neto restaría el crédito por segunda vez. Con
+    // `tax_amount` en cero (todo plan sin tarifa) la cifra es la de siempre.
+    const gross = new Prisma.Decimal(invoice.total)
+      .minus(invoice.tax_amount ?? 0)
+      .plus(documentDiscount);
     return [
       {
         description: buildSubscriptionLineDescription({
@@ -6952,6 +7006,93 @@ export class SubscriptionFiscalService {
       // explícitamente `vat_excluded: false` volvería a informarlo.
       omit_tax_total: item.vat_excluded !== false,
     };
+  }
+
+  /**
+   * Tarifa de IVA que la factura declara, o `null` si está EXCLUIDA.
+   *
+   * Sale de la línea persistida, no del plan: el plan puede cambiar de tarifa
+   * después de emitida la factura, y reenviar un documento viejo no puede
+   * cambiar su impuesto. Sólo cuenta una línea declarable (importe > 0) que diga
+   * explícitamente `vat_excluded: false` con una tarifa legible y positiva.
+   */
+  private resolveDeclaredVatRate(
+    invoice: SubscriptionInvoiceForFiscal,
+  ): Prisma.Decimal | null {
+    const rates = new Map<string, Prisma.Decimal>();
+    for (const item of this.readPersistedLineItems(invoice.line_items)) {
+      if (item.vat_excluded !== false) continue;
+      const total =
+        this.decimalOrNull(item.total) ??
+        this.decimalOrNull(item.unit_price)?.times(
+          this.decimalOrNull(item.quantity) ?? 1,
+        ) ??
+        null;
+      if (!total || total.lessThanOrEqualTo(DECIMAL_ZERO)) continue;
+      const rate = this.decimalOrNull(item.tax_rate_pct);
+      if (rate && rate.greaterThan(DECIMAL_ZERO)) {
+        rates.set(rate.toFixed(2), rate);
+      }
+    }
+    if (rates.size > 1) {
+      this.logger.warn(
+        `La factura SaaS ${invoice.invoice_number} trae líneas con tarifas de IVA ` +
+          `distintas (${[...rates.keys()].join(', ')}); se declara la primera.`,
+      );
+    }
+    return rates.values().next().value ?? null;
+  }
+
+  /**
+   * Grava las líneas declaradas a `vatRatePct` (muta en sitio).
+   *
+   * 1. El crédito por cambio de plan (descuento de documento) se reparte como
+   *    descuento de LÍNEA, proporcional a su importe y con el residuo en la
+   *    última. Así `cbc:LineExtensionAmount` —la base que la DIAN recompone—
+   *    es el subtotal NETO, que es lo que `issueInvoice` gravó.
+   * 2. Cada línea con `omit_tax_total: false` declara `tax_amount =
+   *    neto × tarifa`, con el mismo redondeo de dinero que `issueInvoice`
+   *    (2 decimales, ROUND_HALF_EVEN), y `total_amount = neto + IVA`.
+   *
+   * La línea hereda el tributo de la cabecera (una sola fila de IVA), el camino
+   * del documento de tributo único en `UblCommonBuilder.buildLineTaxTotal`.
+   */
+  private applyVatToLines(
+    lines: UblDocumentLine[],
+    documentDiscount: string,
+    vatRatePct: Prisma.Decimal,
+  ): void {
+    const discount = new Prisma.Decimal(documentDiscount || 0);
+    const grossTotal = lines.reduce(
+      (acc, line) => acc.plus(new Prisma.Decimal(dianLineExtension(line))),
+      DECIMAL_ZERO,
+    );
+    let allocated = DECIMAL_ZERO;
+    lines.forEach((line, index) => {
+      const lineGross = new Prisma.Decimal(dianLineExtension(line));
+      if (discount.greaterThan(DECIMAL_ZERO) && grossTotal.greaterThan(DECIMAL_ZERO)) {
+        const share =
+          index === lines.length - 1
+            ? discount.minus(allocated)
+            : discount
+                .times(lineGross)
+                .dividedBy(grossTotal)
+                .toDecimalPlaces(2, Prisma.Decimal.ROUND_DOWN);
+        allocated = allocated.plus(share);
+        line.discount_amount = this.money(share);
+      }
+      const net = new Prisma.Decimal(dianLineExtension(line));
+      if (line.omit_tax_total !== false) {
+        line.total_amount = this.money(net);
+        return;
+      }
+      const tax = net
+        .times(vatRatePct)
+        .dividedBy(100)
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_EVEN);
+      line.tax_amount = this.money(tax);
+      line.total_amount = this.money(net.plus(tax));
+    });
   }
 
   /**
