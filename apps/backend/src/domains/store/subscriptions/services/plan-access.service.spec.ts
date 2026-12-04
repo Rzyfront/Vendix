@@ -81,7 +81,9 @@ describe('PlanAccessService', () => {
     };
     const prisma: any = {
       stores: {
-        findMany: jest.fn(async () => (opts.orgStores ?? []).map((id) => ({ id }))),
+        findMany: jest.fn(async () =>
+          (opts.orgStores ?? []).map((id) => ({ id, name: id === 1 ? 'Norte' : 'Sur' })),
+        ),
       },
       subscription_plans: {
         findUnique: jest.fn(async ({ where }: any) =>
@@ -129,6 +131,37 @@ describe('PlanAccessService', () => {
     await expect(
       build({ resolverError: true, planByStore: { 1: 'vendix-impulsa' } }).svc.storeState(1),
     ).resolves.toMatchObject({ current_plan: null, switches: NONE });
+  });
+
+  it('F6 (R9 · DT-73): the plan of each store, by name, never the union', async () => {
+    const { svc, prisma } = build({
+      planByStore: { 1: 'vendix-impulsa', 2: 'empresarial-pro-monthly' },
+      orgStores: [1, 2],
+    });
+    const stores = await svc.storesPlanState(9);
+    expect(prisma.stores.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organization_id: 9, is_active: true } }),
+    );
+    expect(stores).toEqual([
+      {
+        store_id: 1,
+        store_name: 'Norte',
+        current_plan: { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' },
+        switches: SWITCHES['vendix-impulsa'],
+      },
+      {
+        store_id: 2,
+        store_name: 'Sur',
+        current_plan: { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', cycle: 'monthly' },
+        switches: SWITCHES['empresarial-pro-monthly'],
+      },
+    ]);
+    // Unresolvable plan: null switches (never restrict); no organization: none.
+    const failing = build({ resolverError: true, orgStores: [1] });
+    await expect(failing.svc.storesPlanState(9)).resolves.toEqual([
+      { store_id: 1, store_name: 'Norte', current_plan: null, switches: NONE },
+    ]);
+    await expect(build({ orgStores: [1] }).svc.storesPlanState(null)).resolves.toEqual([]);
   });
 
   it('organization: a switch is off only when every active store has it off', async () => {
