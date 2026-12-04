@@ -176,7 +176,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       await fixture.whenStable();
       fixture.detectChanges();
       expect(service.listPaginated).toHaveBeenCalledTimes(1);
-      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10 });
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active' });
       expect(fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]')).toBeNull();
     });
 
@@ -185,12 +185,15 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       setup(page, ORG);
       await fixture.whenStable();
       fixture.detectChanges();
-      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, store_id: 11 });
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active', store_id: 11 });
+      expect(service.getStats).toHaveBeenCalledWith(11);
       const select = fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]') as HTMLSelectElement;
       expect(Array.from(select.options).map((o) => o.textContent?.trim())).toEqual(['Norte', 'Sur']);
       select.value = '12';
       select.dispatchEvent(new Event('change'));
-      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, store_id: 12 });
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active', store_id: 12 });
+      // KPIs follow the chosen store (organization/taxes/stats answers TAX_STORE_REQUIRED without it).
+      expect(service.getStats).toHaveBeenCalledWith(12);
     });
 
     it('ORGANIZATION: lista las categorías sin crear, cargar base, editar ni archivar', async () => {
@@ -224,7 +227,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       setup(page);
       await fixture.whenStable();
       const component = fixture.componentInstance;
-      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10 });
+      expect(service.listPaginated.calls.mostRecent().args[0]).toEqual({ page: 1, limit: 10, status: 'active' });
       expect(fixture.nativeElement.querySelector('[data-testid="org-fiscal-store-select"]')).toBeNull();
       expect(component.readOnly).toBeFalse();
       expect(component.headerActions().map((a) => a.id)).toEqual(['create']);
