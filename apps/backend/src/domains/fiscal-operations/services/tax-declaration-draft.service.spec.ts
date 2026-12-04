@@ -53,6 +53,13 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
       },
+      received_tax_qualifications: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      orders: { findMany: jest.fn().mockResolvedValue([]) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
+      withholding_calculations: { findMany: jest.fn().mockResolvedValue([]) },
+      stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }]) },
       invoices: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -622,8 +629,11 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     expect(preview.totals).toEqual({
       gross_base_amount: draft.gross_base_amount,
       taxable_base_amount: draft.taxable_base_amount,
+      exempt_amount: draft.exempt_amount,
+      excluded_amount: draft.excluded_amount,
       generated_tax_amount: draft.generated_tax_amount,
       deductible_tax_amount: draft.deductible_tax_amount,
+      credit_amount: draft.credit_amount,
       balance_due: draft.balance_due,
       balance_favor: draft.balance_favor,
       total_payable: draft.total_payable,
@@ -671,13 +681,13 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       undated_received_document_count: 0,
       pending_or_unclassified_positive_tax_ids: [601, 603],
     });
-    expect(preview.validation_summary.errors).toEqual([
+    expect(preview.validation_summary.errors).toEqual([]);
+    expect(preview.validation_summary.warnings).toContainEqual(
       expect.objectContaining({
         code: 'RECEIVED_VAT_QUALIFICATION_PENDING',
-        received_document_id: 501,
-        received_tax_ids: [601, 603],
+        items: [expect.objectContaining({ document_number: null })],
       }),
-    ]);
+    );
     expect(preview.validation_summary.warnings).toContainEqual({ code: 'SOURCE_COVERAGE_UNKNOWN' });
     expect(preview.totals).toMatchObject({ generated_tax_amount: 190, deductible_tax_amount: 95 });
     expect(prisma.received_documents.findMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -695,7 +705,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     expect(tx.tax_declaration_lines.createMany).not.toHaveBeenCalled();
 
     await RequestContextService.run(requestContext, () => service.createDraft(context, dto));
-    expect(getDraftData().status).toBe('needs_review');
+    expect(getDraftData().status).toBe('ready');
     expect(preview.source_snapshot).toEqual(getDraftData().source_snapshot);
     expect(preview.validation_summary).toEqual(getDraftData().validation_summary);
   });
@@ -723,7 +733,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     expect(empty.validation_summary.errors).toEqual([]);
   });
 
-  it('blocks received documents with unexplained header tax and invalid or negative IVA rows', async () => {
+  it('warns (without blocking) for received documents with unexplained header tax and invalid or negative IVA rows', async () => {
     const { service, prisma } = createService();
     prisma.received_documents.findMany.mockResolvedValueOnce([
       {
@@ -745,20 +755,184 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     const preview = await service.preview(context, {
       declaration_type: 'vat', period_year: 2026, period_month: 3,
     });
-    expect(preview.validation_summary.errors).toEqual([
-      expect.objectContaining({
-        code: 'RECEIVED_VAT_QUALIFICATION_PENDING', received_document_id: 701,
-        received_tax_ids: [], has_unrepresented_positive_header_tax: true,
-      }),
-      expect.objectContaining({
-        code: 'RECEIVED_VAT_QUALIFICATION_PENDING', received_document_id: 702,
-        received_tax_ids: [703, 704], has_unrepresented_positive_header_tax: false,
-      }),
-    ]);
+    expect(preview.validation_summary.errors).toEqual([]);
+    const pending = (preview.validation_summary.warnings as any[]).find(
+      (warning) => warning.code === 'RECEIVED_VAT_QUALIFICATION_PENDING',
+    );
+    expect(pending.items).toHaveLength(2);
     expect(preview.source_snapshot.received_vat_coverage).toMatchObject({
       counted_received_tax_ids: [],
       pending_or_unclassified_positive_tax_ids: [],
     });
+  });
+
+  it('approves VAT with two unqualified received invoices: warns by number and supplier and excludes them (DT-42)', async () => {
+    const { service, prisma, getDraftData } = createService();
+    prisma.received_documents.findMany.mockResolvedValueOnce([
+      {
+        id: 811, version: 1, source_hash: 'h1', document_type: 'invoice', processing_status: 'ready',
+        validation_status: 'valid', review_status: 'approved', fiscal_status: 'accepted',
+        issue_date: new Date('2026-03-05T00:00:00.000Z'), tax_amount: '38.00',
+        invoice_number: 'FE-100', issuer_name: 'Proveedor Sur', issuer_tax_id: '900111111',
+        supplier: null, taxes: [{ id: 1, tax_type: 'iva', amount: '38.00', treatment: 'pending' }],
+      },
+      {
+        id: 812, version: 1, source_hash: 'h2', document_type: 'invoice', processing_status: 'ready',
+        validation_status: 'valid', review_status: 'approved', fiscal_status: 'accepted',
+        issue_date: new Date('2026-03-06T00:00:00.000Z'), tax_amount: '19.00',
+        invoice_number: 'FE-200', issuer_name: null, issuer_tax_id: null,
+        supplier: { name: 'Proveedor Norte', tax_id: '900222222' },
+        taxes: [{ id: 2, tax_type: 'iva', amount: '19.00', treatment: 'pending' }],
+      },
+      {
+        id: 813, version: 1, source_hash: 'h3', document_type: 'invoice', processing_status: 'ready',
+        validation_status: 'valid', review_status: 'approved', fiscal_status: 'accepted',
+        issue_date: new Date('2026-03-07T00:00:00.000Z'), tax_amount: '19.00',
+        invoice_number: 'FE-300', issuer_name: 'Proveedor Calificado', issuer_tax_id: '900333333',
+        supplier: null, taxes: [{ id: 3, tax_type: 'iva', amount: '19.00', treatment: 'deductible' }],
+      },
+    ] as any);
+    prisma.received_tax_qualifications.findMany.mockResolvedValueOnce([
+      { document_id: 813, outcome: 'qualified', revision: 1 },
+      { document_id: 811, outcome: 'pending', revision: 1 },
+    ] as any);
+    const dto = { declaration_type: 'vat' as const, period_year: 2026, period_month: 3 };
+
+    const preview = await service.preview(context, dto);
+    expect(preview.validation_summary.errors).toEqual([]);
+    const pending = (preview.validation_summary.warnings as any[]).find(
+      (warning) => warning.code === 'RECEIVED_VAT_QUALIFICATION_PENDING',
+    );
+    expect(pending).toEqual({
+      code: 'RECEIVED_VAT_QUALIFICATION_PENDING',
+      message: '2 facturas recibidas quedaron fuera porque no están calificadas',
+      items: [
+        { document_number: 'FE-100', supplier_name: 'Proveedor Sur', supplier_nit: '900111111' },
+        { document_number: 'FE-200', supplier_name: 'Proveedor Norte', supplier_nit: '900222222' },
+      ],
+    });
+    expect(JSON.stringify(pending)).not.toMatch(/"(id|received_document_id|received_tax_ids)"/);
+    // Unqualified invoices never reach the deductible total.
+    expect(preview.totals).toMatchObject({ generated_tax_amount: 190, deductible_tax_amount: 95 });
+
+    await RequestContextService.run(requestContext, () => service.createDraft(context, dto));
+    expect(getDraftData().status).toBe('ready');
+  });
+
+  it('puts a sale without an electronic document into the bimester of its own date, not the entry date (art. 429 ET)', async () => {
+    const { service, prisma } = createService();
+    prisma.invoices.findMany.mockResolvedValue([]);
+    prisma.orders.findMany.mockResolvedValue([
+      {
+        id: 4001, order_number: 'POS-0001', state: 'finished',
+        completed_at: new Date('2026-02-28T15:00:00.000Z'), placed_at: null, created_at: new Date('2026-03-01T01:00:00.000Z'),
+        customer_alias: 'Mostrador',
+        order_items: [{ id: 1, total_price: 1190, order_item_taxes: [{ id: 5, tax_type: 'iva', tax_rate: 0.19, tax_amount: 190, is_inclusive: true }] }],
+        refunds: [],
+      },
+    ] as any);
+    const preview = await service.preview(context, {
+      declaration_type: 'vat', period_year: 2026, period_month: 2, periodicity: 'bimonthly',
+    });
+    expect(preview.period_start).toEqual(new Date('2026-01-01T00:00:00.000Z'));
+    const where = prisma.orders.findMany.mock.calls[0][0].where;
+    expect(JSON.stringify(where)).toContain('2026-01-01');
+    expect(JSON.stringify(where)).toContain('2026-03-01');
+    expect(preview.totals).toMatchObject({ generated_tax_amount: 190 });
+    expect(preview.lines).toContainEqual(expect.objectContaining({
+      line_type: 'vat_generated', source_type: 'order', tax_amount: 190, description: 'Venta sin documento electrónico POS-0001',
+    }));
+  });
+
+  it('credits suffered ReteIVA and reports exempt and excluded sales in VAT', async () => {
+    const { service, prisma } = createService();
+    prisma.invoices.findMany.mockResolvedValue([
+      {
+        id: 21, invoice_type: 'sales_invoice', invoice_number: 'FV-21', status: 'accepted', dian_status: 'accepted',
+        supplier_id: null, customer_id: 1, customer_name: 'Cliente', customer_tax_id: '1', subtotal_amount: 1000,
+        issue_date: new Date('2026-03-10T10:00:00.000Z'),
+        invoice_taxes: [{ id: 1, tax_type: 'iva', tax_rate: 19, taxable_amount: 1000, tax_amount: 190 }], supplier: null,
+      },
+      {
+        id: 22, invoice_type: 'sales_invoice', invoice_number: 'FV-22', status: 'accepted', dian_status: 'accepted',
+        supplier_id: null, customer_id: 1, customer_name: 'Cliente', customer_tax_id: '1', subtotal_amount: 500,
+        issue_date: new Date('2026-03-11T10:00:00.000Z'),
+        invoice_taxes: [{ id: 2, tax_type: 'iva', tax_rate: 0, taxable_amount: 500, tax_amount: 0 }], supplier: null,
+      },
+      {
+        id: 23, invoice_type: 'sales_invoice', invoice_number: 'FV-23', status: 'accepted', dian_status: 'accepted',
+        supplier_id: null, customer_id: 1, customer_name: 'Cliente', customer_tax_id: '1', subtotal_amount: 300,
+        issue_date: new Date('2026-03-12T10:00:00.000Z'), invoice_taxes: [], supplier: null,
+      },
+      {
+        id: 24, invoice_type: 'credit_note', invoice_number: 'NC-24', status: 'accepted', dian_status: 'accepted',
+        supplier_id: null, customer_id: 1, customer_name: 'Cliente', customer_tax_id: '1', subtotal_amount: 100,
+        issue_date: new Date('2026-03-13T10:00:00.000Z'),
+        invoice_taxes: [{ id: 3, tax_type: 'iva', tax_rate: 19, taxable_amount: 100, tax_amount: 19 }], supplier: null,
+      },
+    ] as any);
+    prisma.withholding_calculations.findMany.mockResolvedValue([
+      { id: 1, withholding_type: 'reteiva', role: 'suffered', withholding_amount: 10 },
+    ] as any);
+    const preview = await service.preview(context, { declaration_type: 'vat', period_year: 2026, period_month: 3 });
+    expect(preview.totals).toMatchObject({
+      generated_tax_amount: 171, // 190 - 19 credit note
+      exempt_amount: 500,
+      excluded_amount: 300,
+      credit_amount: 10,
+      balance_due: 161,
+      total_payable: 161,
+    });
+    const whereArg = prisma.withholding_calculations.findMany.mock.calls[0][0].where;
+    expect(whereArg).toMatchObject({ role: 'suffered', withholding_type: 'reteiva' });
+  });
+
+  it('INC includes accepted POS equivalents and subtracts equivalent adjustment notes', async () => {
+    const { service, prisma } = createService();
+    const base = { status: 'accepted', dian_status: 'accepted', supplier_id: null, customer_id: null, customer_name: null, customer_tax_id: null, supplier: null };
+    prisma.invoices.findMany.mockResolvedValue([
+      { ...base, id: 31, invoice_type: 'pos_equivalent_document', invoice_number: 'POS-31', issue_date: new Date('2026-03-02T10:00:00.000Z'),
+        invoice_taxes: [{ id: 1, tax_type: 'inc', taxable_amount: 1000, tax_amount: 80 }] },
+      { ...base, id: 32, invoice_type: 'equivalent_adjustment_note', invoice_number: 'NA-32', issue_date: new Date('2026-03-03T10:00:00.000Z'),
+        invoice_taxes: [{ id: 2, tax_type: 'inc', taxable_amount: 250, tax_amount: 20 }] },
+      { ...base, id: 33, invoice_type: 'credit_note', invoice_number: 'NC-33', issue_date: new Date('2026-03-04T10:00:00.000Z'),
+        invoice_taxes: [{ id: 3, tax_type: 'inc', taxable_amount: 125, tax_amount: 10 }] },
+    ] as any);
+    const preview = await service.preview(context, { declaration_type: 'inc', period_year: 2026, period_month: 3 });
+    const where = prisma.invoices.findMany.mock.calls[0][0].where;
+    expect(where.invoice_type.in).toEqual(expect.arrayContaining(['pos_equivalent_document', 'equivalent_adjustment_note']));
+    expect(preview.totals).toMatchObject({ generated_tax_amount: 50, taxable_base_amount: 625 });
+  });
+
+  it('withholding declarations read the source document date and keep one form 350', async () => {
+    const { service, prisma } = createService();
+    prisma.withholding_calculations.findMany.mockResolvedValue([]);
+    await service.preview(context, { declaration_type: 'withholding', period_year: 2026, period_month: 3 });
+    const where = prisma.withholding_calculations.findMany.mock.calls[0][0].where;
+    expect(where.role).toBe('practiced');
+    expect(JSON.stringify(where.OR)).toContain('issue_date');
+  });
+
+  it('requires a file or a filing number (radicado) to mark a declaration as submitted', async () => {
+    const { service, prisma } = createService();
+    const approved = approvalDraft({ status: 'approved', declaration_type: 'inc', evidence_id: null, notes: null });
+    prisma.tax_declaration_drafts.findFirst.mockResolvedValue(approved as any);
+    const submittedAt = '2026-04-20T10:00:00.000Z';
+
+    await expect(
+      service.markSubmitted([context], 801, { submitted_at: submittedAt } as any),
+    ).rejects.toThrow('Adjunta el archivo de la declaración presentada o escribe el número de radicado');
+    expect(prisma.tax_declaration_drafts.update).not.toHaveBeenCalled();
+
+    prisma.tax_declaration_drafts.update.mockResolvedValueOnce({ ...approved, status: 'submitted' } as any);
+    await RequestContextService.run(requestContext, () =>
+      service.markSubmitted([context], 801, { submitted_at: submittedAt, external_reference: ' 123456789 ' } as any),
+    );
+    expect(prisma.tax_declaration_drafts.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'submitted', notes: 'Radicado: 123456789' }),
+      }),
+    );
   });
 
   const approvalDraft = (overrides: Record<string, unknown> = {}) => ({
@@ -2048,6 +2222,7 @@ describe('TaxDeclarationDraftService ICA calculation (multi-store, multi-municip
       invoices: {
         findMany: jest.fn().mockResolvedValue(invoices),
       },
+      withholding_calculations: { findMany: jest.fn().mockResolvedValue([]) },
       organizations: {
         findUnique: jest.fn().mockResolvedValue({ ciiu_code: null }),
       },
@@ -2226,5 +2401,47 @@ describe('TaxDeclarationDraftService ICA calculation (multi-store, multi-municip
     expect(draft.gross_base_amount).toBe(2_000_000);
     expect(draft.generated_tax_amount).toBe(10_000);
     expect(draft.total_payable).toBe(10_000);
+  });
+
+  it('ICA excludes drafts, includes POS equivalents with their adjustment notes and credits suffered ReteICA', async () => {
+    const singleStoreContext: FiscalOperationsContext = {
+      organization_id: 1, store_id: 10, fiscal_scope: 'STORE', operating_scope: 'STORE',
+      accounting_entity_id: 55, accounting_entity: { id: 55 }, can_read: true, can_write: true,
+    } as any;
+    const mk = (id: number, invoice_type: string, subtotal_amount: number) => ({
+      id, store_id: 10, invoice_type, invoice_number: `D-${id}`, subtotal_amount,
+      issue_date: new Date('2026-05-05T10:00:00.000Z'),
+    });
+    const { service, prisma, getDraftData } = createService({
+      stores: [{ id: 10, municipality_code: '11001', ciiu_code: null }],
+      invoices: [
+        mk(1, 'sales_invoice', 2_000_000),
+        mk(2, 'pos_equivalent_document', 1_000_000),
+        mk(3, 'credit_note', 200_000),
+        mk(4, 'equivalent_adjustment_note', 100_000),
+      ],
+      rates: { '11001:null': { rate_per_mil: 10, municipality_name: 'Bogotá' } },
+    });
+    (service as any).prisma.stores.findUnique = jest
+      .fn()
+      .mockResolvedValue({ id: 10, municipality_code: '11001', ciiu_code: null });
+    prisma.withholding_calculations.findMany.mockResolvedValue([
+      { id: 9, withholding_amount: 5_000 },
+    ] as any);
+
+    await RequestContextService.run({ ...requestContext, store_id: 10 }, () =>
+      service.createDraft(singleStoreContext, { declaration_type: 'ica', period_year: 2026, period_month: 5 }),
+    );
+
+    const where = prisma.invoices.findMany.mock.calls[0][0].where;
+    expect(where.status.notIn).toEqual(expect.arrayContaining(['draft', 'cancelled', 'voided', 'rejected']));
+    expect(where.invoice_type.in).toEqual(expect.arrayContaining(['pos_equivalent_document', 'equivalent_adjustment_note']));
+    expect(prisma.withholding_calculations.findMany.mock.calls[0][0].where)
+      .toMatchObject({ role: 'suffered', withholding_type: 'reteica' });
+    const draft = getDraftData();
+    expect(draft.gross_base_amount).toBe(2_700_000); // 2.0M + 1.0M - 0.2M - 0.1M
+    expect(draft.generated_tax_amount).toBe(27_000);
+    expect(draft.credit_amount).toBe(5_000);
+    expect(draft.total_payable).toBe(22_000);
   });
 });
