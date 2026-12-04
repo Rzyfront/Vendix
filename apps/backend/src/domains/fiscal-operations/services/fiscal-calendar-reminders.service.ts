@@ -514,7 +514,7 @@ export class FiscalCalendarRemindersService {
         status: deadline.due_date_verified ? 'pending' : 'blocked',
         blocking_reason: deadline.due_date_verified
           ? null
-          : `${CALENDAR_BLOCK_PREFIX} ${deadline.warning ?? 'A verified fiscal deadline is not configured.'}`,
+          : `${CALENDAR_BLOCK_PREFIX} ${deadline.warning ?? 'Aún no tenemos el vencimiento oficial de esta obligación.'}`,
         notes: null,
         periodicity: target.periodicity,
         due_date: deadline.due_date,

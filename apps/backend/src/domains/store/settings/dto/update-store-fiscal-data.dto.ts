@@ -146,16 +146,19 @@ export class UpdateStoreFiscalDataDto {
   tax_responsibilities?: string[];
 
   @ApiPropertyOptional({
-    enum: ['monthly', 'bimonthly', 'four_monthly'],
+    enum: ['bimonthly', 'four_monthly'],
     example: 'bimonthly',
     description:
-      'Periodicidad de la declaración de IVA (art. 600 ET). Solo aplica si el tenant es responsable de IVA (O-48). Ausente ⇒ bimonthly.',
+      'Periodicidad de la declaración de IVA (art. 600 ET): bimestral o cuatrimestral; el IVA no es mensual. Solo aplica si el tenant es responsable de IVA (O-48). Sin ella, «Generar obligaciones» pide configurarla (FQ4).',
   })
   @IsOptional()
   @Transform(blankToUndefined)
   @IsString()
-  @IsIn(['monthly', 'bimonthly', 'four_monthly'])
-  vat_periodicity?: 'monthly' | 'bimonthly' | 'four_monthly';
+  @IsIn(['bimonthly', 'four_monthly'], {
+    message:
+      'La periodicidad del IVA es bimestral o cuatrimestral (art. 600 ET); el IVA no se declara mensualmente.',
+  })
+  vat_periodicity?: 'bimonthly' | 'four_monthly';
 
   @ApiPropertyOptional({
     enum: ['replace', 'keep'],

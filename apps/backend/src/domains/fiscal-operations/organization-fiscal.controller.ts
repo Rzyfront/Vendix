@@ -154,8 +154,10 @@ export class OrganizationFiscalController {
   async generateObligations(@Body() dto: GenerateFiscalObligationsDto) {
     const context = await this.mutationContext(dto);
     return this.response.created(
-      await this.obligations.generateForContext(context, dto),
-      'Fiscal obligations generated',
+      // FQ4 (RQ4.1): prevalidación + conteo; la UI lee `can_proceed`,
+      // `items`, `created_count` y `message`.
+      await this.obligations.generateWithPreflight(context, dto),
+      'Prevalidación y generación de obligaciones',
     );
   }
 
