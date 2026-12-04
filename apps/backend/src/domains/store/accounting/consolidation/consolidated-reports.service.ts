@@ -1,7 +1,43 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { AccountingReportsService } from '../reports/accounting-reports.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
+import {
+  AccountingReportsService,
+  ReportSection,
+  accountSection,
+  signedBySection,
+} from '../reports/accounting-reports.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+
+/**
+ * Where the consolidated reports read their figures (F9-R8): per store and
+ * combined. The store panel reads its own store only (F9-R10: a store never
+ * adds another store); the organization panel passes its own source, which
+ * respects `store_id` (OrgFinancialReportsService).
+ */
+export interface ConsolidationReportSource {
+  /** Stores shown one by one, with their own figures. */
+  listStores(organization_id: number): Promise<Array<{ id: number; name: string }>>;
+  getTrialBalance(q: { fiscal_period_id: number; store_id?: number }): Promise<any>;
+  getBalanceSheet(q: { fiscal_period_id: number; store_id?: number }): Promise<any>;
+  getIncomeStatement(q: { fiscal_period_id: number; store_id?: number }): Promise<any>;
+}
+
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+const sectionOf = (a: any): ReportSection =>
+  a.section ?? accountSection(a.account_code, a.account_type);
+
+/** Signed by the section it is presented in; never `Math.abs` (F9-R8). */
+const signed = (a: any) => ({
+  ...a,
+  signed_balance: signedBySection(sectionOf(a), a.total_debit, a.total_credit),
+});
+
+const total = (rows: any[]) =>
+  round2(rows.reduce((acc: number, a: any) => acc + a.signed_balance, 0));
 
 @Injectable()
 export class ConsolidatedReportsService {
@@ -9,6 +45,29 @@ export class ConsolidatedReportsService {
     private readonly prisma: StorePrismaService,
     private readonly accounting_reports: AccountingReportsService,
   ) {}
+
+  /**
+   * Store panel source: the store reports read the store of the context
+   * (F1); the per-store list holds that store alone, so a store never shows
+   * a sibling's figures as its own (F9-R10).
+   */
+  private storeSource(): ConsolidationReportSource {
+    return {
+      listStores: async (organization_id: number) => {
+        const store_id = RequestContextService.getStoreId();
+        return this.prisma.stores.findMany({
+          where: {
+            organization_id,
+            ...(store_id ? { id: store_id } : { id: -1 }),
+          },
+          select: { id: true, name: true },
+        });
+      },
+      getTrialBalance: (q) => this.accounting_reports.getTrialBalance(q),
+      getBalanceSheet: (q) => this.accounting_reports.getBalanceSheet(q),
+      getIncomeStatement: (q) => this.accounting_reports.getIncomeStatement(q),
+    };
+  }
 
   private async getSessionWithPeriod(session_id: number) {
     const session = await this.prisma.consolidation_sessions.findFirst({
@@ -40,7 +99,6 @@ export class ConsolidatedReportsService {
    * For each adjustment, add debit/subtract credit from the matching account balance.
    */
   private applyAdjustments(accounts: any[], adjustments: any[]) {
-    // Build a map of adjustments by account_id
     const adj_map = new Map<
       number,
       { total_debit: number; total_credit: number }
@@ -74,20 +132,21 @@ export class ConsolidatedReportsService {
 
   /**
    * Consolidated Trial Balance:
-   * 1. Get combined trial balance (no store_id = all stores)
+   * 1. Get combined trial balance (no store_id = all stores of the source)
    * 2. Get adjustments for the session
    * 3. Apply adjustments to produce consolidated figures
    */
-  async getConsolidatedTrialBalance(session_id: number) {
+  async getConsolidatedTrialBalance(
+    session_id: number,
+    source: ConsolidationReportSource = this.storeSource(),
+  ) {
     const session = await this.getSessionWithPeriod(session_id);
     const adjustments = await this.getSessionAdjustments(session_id);
 
-    // Combined trial balance (all stores)
-    const combined = await this.accounting_reports.getTrialBalance({
+    const combined = await source.getTrialBalance({
       fiscal_period_id: session.fiscal_period_id,
     });
 
-    // Apply adjustments
     const consolidated_accounts = this.applyAdjustments(
       combined.accounts,
       adjustments,
@@ -106,6 +165,7 @@ export class ConsolidatedReportsService {
       combined: {
         accounts: combined.accounts,
         totals: combined.totals,
+        meta: combined.meta,
       },
       adjustments,
       consolidated: {
@@ -117,25 +177,22 @@ export class ConsolidatedReportsService {
 
   /**
    * Consolidated Balance Sheet:
-   * 1. Get individual store balance sheets
-   * 2. Get combined balance sheet
-   * 3. Apply adjustments
+   * 1. Each store's balance sheet (the source passes and respects store_id)
+   * 2. Combined balance sheet
+   * 3. Adjustments applied to the combined trial balance, signed by section;
+   *    memorandum accounts (8 and 9) never enter the totals (F9-R9).
    */
-  async getConsolidatedBalanceSheet(session_id: number) {
+  async getConsolidatedBalanceSheet(
+    session_id: number,
+    source: ConsolidationReportSource = this.storeSource(),
+  ) {
     const session = await this.getSessionWithPeriod(session_id);
     const adjustments = await this.getSessionAdjustments(session_id);
 
-    // Get all stores in the organization
-    const context_org_id = session.organization_id;
-    const stores = await this.prisma.stores.findMany({
-      where: { organization_id: context_org_id },
-      select: { id: true, name: true },
-    });
-
-    // Individual store balance sheets
+    const stores = await source.listStores(session.organization_id);
     const store_balances = await Promise.all(
-      stores.map(async (store: any) => {
-        const balance = await this.accounting_reports.getBalanceSheet({
+      stores.map(async (store) => {
+        const balance = await source.getBalanceSheet({
           fiscal_period_id: session.fiscal_period_id,
           store_id: store.id,
         });
@@ -143,42 +200,34 @@ export class ConsolidatedReportsService {
       }),
     );
 
-    // Combined balance sheet (all stores)
-    const combined = await this.accounting_reports.getBalanceSheet({
+    const combined = await source.getBalanceSheet({
       fiscal_period_id: session.fiscal_period_id,
     });
 
-    // Apply adjustments to combined trial balance then re-classify
-    const combined_trial = await this.accounting_reports.getTrialBalance({
+    const combined_trial = await source.getTrialBalance({
       fiscal_period_id: session.fiscal_period_id,
     });
     const consolidated_accounts = this.applyAdjustments(
       combined_trial.accounts,
       adjustments,
-    );
+    ).map(signed);
 
     const assets = consolidated_accounts.filter(
-      (a: any) => a.account_type === 'asset',
+      (a: any) => sectionOf(a) === 'asset',
     );
     const liabilities = consolidated_accounts.filter(
-      (a: any) => a.account_type === 'liability',
+      (a: any) => sectionOf(a) === 'liability',
     );
     const equity = consolidated_accounts.filter(
-      (a: any) => a.account_type === 'equity',
+      (a: any) => sectionOf(a) === 'equity',
+    );
+    const memorandum = consolidated_accounts.filter(
+      (a: any) => sectionOf(a) === 'memorandum',
     );
 
-    const total_assets = assets.reduce(
-      (sum: number, a: any) => sum + a.balance,
-      0,
-    );
-    const total_liabilities = liabilities.reduce(
-      (sum: number, a: any) => sum + Math.abs(a.balance),
-      0,
-    );
-    const total_equity = equity.reduce(
-      (sum: number, a: any) => sum + Math.abs(a.balance),
-      0,
-    );
+    const total_assets = total(assets);
+    const total_liabilities = total(liabilities);
+    const total_equity = total(equity);
 
     return {
       session,
@@ -189,11 +238,15 @@ export class ConsolidatedReportsService {
         assets: { accounts: assets, total: total_assets },
         liabilities: { accounts: liabilities, total: total_liabilities },
         equity: { accounts: equity, total: total_equity },
+        memorandum_accounts: {
+          note: 'Cuentas de orden (informativas): no suman a los totales ni al cuadre.',
+          accounts: memorandum,
+        },
         balance_check: {
           total_assets,
-          total_liabilities_and_equity: total_liabilities + total_equity,
+          total_liabilities_and_equity: round2(total_liabilities + total_equity),
           is_balanced:
-            Math.abs(total_assets - (total_liabilities + total_equity)) < 0.01,
+            Math.round((total_assets - total_liabilities - total_equity) * 100) === 0,
         },
       },
     };
@@ -201,24 +254,21 @@ export class ConsolidatedReportsService {
 
   /**
    * Consolidated Income Statement:
-   * 1. Get individual store income statements
-   * 2. Get combined income statement
-   * 3. Apply adjustments
+   * 1. Each store's income statement (the source passes and respects store_id)
+   * 2. Combined income statement
+   * 3. Adjustments applied, each line signed by its section (F9-R8)
    */
-  async getConsolidatedIncomeStatement(session_id: number) {
+  async getConsolidatedIncomeStatement(
+    session_id: number,
+    source: ConsolidationReportSource = this.storeSource(),
+  ) {
     const session = await this.getSessionWithPeriod(session_id);
     const adjustments = await this.getSessionAdjustments(session_id);
 
-    // Get all stores in the organization
-    const stores = await this.prisma.stores.findMany({
-      where: { organization_id: session.organization_id },
-      select: { id: true, name: true },
-    });
-
-    // Individual store income statements
+    const stores = await source.listStores(session.organization_id);
     const store_statements = await Promise.all(
-      stores.map(async (store: any) => {
-        const statement = await this.accounting_reports.getIncomeStatement({
+      stores.map(async (store) => {
+        const statement = await source.getIncomeStatement({
           fiscal_period_id: session.fiscal_period_id,
           store_id: store.id,
         });
@@ -226,35 +276,29 @@ export class ConsolidatedReportsService {
       }),
     );
 
-    // Combined income statement (all stores)
-    const combined = await this.accounting_reports.getIncomeStatement({
+    const combined = await source.getIncomeStatement({
       fiscal_period_id: session.fiscal_period_id,
     });
 
-    // Apply adjustments
-    const combined_trial = await this.accounting_reports.getTrialBalance({
+    const combined_trial = await source.getTrialBalance({
       fiscal_period_id: session.fiscal_period_id,
     });
     const consolidated_accounts = this.applyAdjustments(
       combined_trial.accounts,
       adjustments,
-    );
+    ).map(signed);
 
     const revenue_accounts = consolidated_accounts.filter(
-      (a: any) => a.account_type === 'revenue',
+      (a: any) => sectionOf(a) === 'revenue',
     );
-    const expense_accounts = consolidated_accounts.filter(
-      (a: any) => a.account_type === 'expense',
+    const expense_accounts = consolidated_accounts.filter((a: any) =>
+      ['operating_expense', 'cost_of_sales', 'production_cost'].includes(
+        sectionOf(a),
+      ),
     );
 
-    const total_revenue = revenue_accounts.reduce(
-      (sum: number, a: any) => sum + Math.abs(a.balance),
-      0,
-    );
-    const total_expenses = expense_accounts.reduce(
-      (sum: number, a: any) => sum + Math.abs(a.balance),
-      0,
-    );
+    const total_revenue = total(revenue_accounts);
+    const total_expenses = total(expense_accounts);
 
     return {
       session,
@@ -264,7 +308,7 @@ export class ConsolidatedReportsService {
       consolidated: {
         revenue: { accounts: revenue_accounts, total: total_revenue },
         expenses: { accounts: expense_accounts, total: total_expenses },
-        net_income: total_revenue - total_expenses,
+        net_income: round2(total_revenue - total_expenses),
       },
     };
   }

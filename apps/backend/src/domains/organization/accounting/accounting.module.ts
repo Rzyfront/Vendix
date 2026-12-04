@@ -28,6 +28,11 @@ import { OrgFixedAssetsController } from './legacy-records/org-fixed-assets.cont
 import { OrgBudgetsController } from './legacy-records/org-budgets.controller';
 import { OrgLegacyRecordsService } from './legacy-records/org-legacy-records.service';
 
+// F9-R6: consolidation from the organization (reads the org financial reports).
+import { OrgReportsModule } from '../reports/reports.module';
+import { OrgConsolidationController } from './consolidation/org-consolidation.controller';
+import { OrgConsolidationService } from './consolidation/org-consolidation.service';
+
 // DefaultChartOfAccountsSeederService is provided & exported by StoreAccountingModule
 // (imported above) — no additional registration needed for the org gemelo endpoint.
 
@@ -42,7 +47,7 @@ import { OrgLegacyRecordsService } from './legacy-records/org-legacy-records.ser
  * accounting business rules without duplicating them.
  */
 @Module({
-  imports: [PrismaModule, ResponseModule, StoreAccountingModule],
+  imports: [PrismaModule, ResponseModule, StoreAccountingModule, OrgReportsModule],
   controllers: [
     OrgChartOfAccountsController,
     OrgJournalEntriesController,
@@ -50,6 +55,7 @@ import { OrgLegacyRecordsService } from './legacy-records/org-legacy-records.ser
     OrgFiscalPeriodsController,
     OrgFixedAssetsController,
     OrgBudgetsController,
+    OrgConsolidationController,
   ],
   providers: [
     ModuleFlowGuard,
@@ -59,6 +65,7 @@ import { OrgLegacyRecordsService } from './legacy-records/org-legacy-records.ser
     OrgAccountMappingsService,
     OrgFiscalPeriodsService,
     OrgLegacyRecordsService,
+    OrgConsolidationService,
   ],
   exports: [
     OrgAccountingScopeService,

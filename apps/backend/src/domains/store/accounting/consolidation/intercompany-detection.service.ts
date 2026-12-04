@@ -184,7 +184,11 @@ export class IntercompanyDetectionService {
   async eliminateTransaction(txn_id: number) {
     const txn = await this.prisma.intercompany_transactions.findFirst({
       where: { id: txn_id },
-      include: { session: true },
+      include: {
+        session: true,
+        from_store: { select: { name: true } },
+        to_store: { select: { name: true } },
+      },
     });
 
     if (!txn) {
@@ -219,7 +223,8 @@ export class IntercompanyDetectionService {
         type: 'elimination',
         debit_amount: amount,
         credit_amount: amount,
-        description: `IC elimination: Store ${txn.from_store_id} ↔ Store ${txn.to_store_id}`,
+        // F9-R13: stores by name, never by internal id.
+        description: `Eliminación intercompañía: ${txn.from_store?.name ?? 'tienda origen'} ↔ ${txn.to_store?.name ?? 'tienda destino'}`,
         created_by_user_id: context.user_id || null,
       },
     });
@@ -398,7 +403,7 @@ export class IntercompanyDetectionService {
           type: 'elimination',
           debit_amount: amount,
           credit_amount: amount,
-          description: `Auto IC elimination: ${txn.from_store?.name || txn.from_store_id} ↔ ${txn.to_store?.name || txn.to_store_id}`,
+          description: `Eliminación intercompañía automática: ${txn.from_store?.name ?? 'tienda origen'} ↔ ${txn.to_store?.name ?? 'tienda destino'}`,
           created_by_user_id: context.user_id || null,
         },
       });
@@ -426,7 +431,7 @@ export class IntercompanyDetectionService {
           type: 'elimination',
           debit_amount: amount,
           credit_amount: amount,
-          description: `Auto IC elimination: Store ${txn.from_store?.name || txn.from_store_id} → Store ${txn.to_store?.name || txn.to_store_id}`,
+          description: `Eliminación intercompañía automática: ${txn.from_store?.name ?? 'tienda origen'} → ${txn.to_store?.name ?? 'tienda destino'}`,
           created_by_user_id: context.user_id || null,
         },
       });
