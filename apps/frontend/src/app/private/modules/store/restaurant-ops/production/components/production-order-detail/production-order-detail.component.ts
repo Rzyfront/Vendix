@@ -21,6 +21,7 @@ import {
   IconComponent,
   SpinnerComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { formatStockWarningSummary } from '../../../../../../../core/utils/stock-shortage.util';
@@ -56,6 +57,7 @@ import { openDialogOnce, productionErrorMessage } from '../../utils/production-a
     CurrencyPipe,
     IconComponent,
     SpinnerComponent,
+    TooltipComponent,
     ProductionSaleLinesComponent,
   ],
   template: `
@@ -100,14 +102,21 @@ import { openDialogOnce, productionErrorMessage } from '../../utils/production-a
         </div>
 
         @if (hasMissingRecipe()) {
-          <div
-            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200"
-            role="status"
-          >
-            <span class="inline-flex items-center gap-1.5 font-medium">
-              <app-icon name="alert-triangle" [size]="15" />
-              Esta línea va a producción y no tiene receta vigente
-            </span>
+          <div class="flex flex-wrap items-center gap-2" role="status">
+            <app-tooltip
+              content="Esta línea va a producción y no tiene receta vigente"
+              color="default"
+              size="sm"
+            >
+              <span tabindex="0" data-testid="missing-recipe-pill">
+                <app-badge variant="warning" size="sm">
+                  <span class="inline-flex items-center gap-1">
+                    <app-icon name="alert-triangle" [size]="12" />
+                    Sin receta
+                  </span>
+                </app-badge>
+              </span>
+            </app-tooltip>
             <button
               type="button"
               class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"

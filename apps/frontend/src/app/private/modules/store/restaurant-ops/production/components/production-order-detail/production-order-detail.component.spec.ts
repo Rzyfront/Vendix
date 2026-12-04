@@ -1,7 +1,8 @@
 import { TestBed, ComponentFixture } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
-import { DialogService, ToastService } from '../../../../../../../shared/components';
+import { DialogService, ToastService, TooltipComponent } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { ProductionOrder, ProductionOrderLine } from '../../interfaces';
 import { ProductionOrdersService } from '../../services/production-orders.service';
@@ -42,6 +43,11 @@ describe('ProductionOrderDetailComponent — S3 supplies table', () => {
     }) as ProductionOrder;
 
   const root = () => fixture.nativeElement as HTMLElement;
+  const tooltipOf = (pill: Element | null | undefined): string =>
+    fixture.debugElement
+      .queryAll(By.directive(TooltipComponent))
+      .find((d) => !!pill && (d.nativeElement as HTMLElement).contains(pill))
+      ?.componentInstance.content() ?? '';
   const text = () => (root().textContent ?? '').replace(/\s+/g, ' ');
   const headers = () => Array.from(root().querySelectorAll('th')).map((th) => (th.textContent ?? '').trim());
 
@@ -93,6 +99,20 @@ describe('ProductionOrderDetailComponent — S3 supplies table', () => {
 
     expect(text()).toContain('1.234,5');
     expect(text()).toContain('0,0025');
+  });
+
+  it('marks a line without a current recipe with the short "Sin receta" pill and explains it in the tooltip', async () => {
+    await render(orderOf({ production_recipe_state: 'missing' } as Partial<ProductionOrder>));
+
+    const pill = root().querySelector('[data-testid="missing-recipe-pill"]');
+    expect(pill?.textContent?.trim()).toBe('Sin receta');
+    expect(tooltipOf(pill)).toContain('Esta línea va a producción y no tiene receta vigente');
+    expect(text()).toContain('Crear receta');
+  });
+
+  it('shows no recipe pill when the recipe is current', async () => {
+    await render(orderOf());
+    expect(root().querySelector('[data-testid="missing-recipe-pill"]')).toBeNull();
   });
 
   it('says "Sin desglose de consumo" when the order has no lines', async () => {
