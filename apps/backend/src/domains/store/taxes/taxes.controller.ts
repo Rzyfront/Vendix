@@ -11,7 +11,6 @@ import {
   ParseIntPipe,
   HttpCode,
   HttpStatus,
-  BadRequestException,
 } from '@nestjs/common';
 import { TaxesService } from './taxes.service';
 import {
@@ -61,9 +60,7 @@ export class TaxesController {
       const fiscalScope =
         await this.fiscalScope.requireFiscalScope(organization_id);
       if (fiscalScope === 'ORGANIZATION') {
-        throw new BadRequestException(
-          'Taxes are managed at organization level for this organization.',
-        );
+        throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
       }
     }
     const result = await this.defaultTaxesSeeder.seed({
@@ -88,21 +85,14 @@ export class TaxesController {
     @Body() createTaxCategoryDto: CreateTaxCategoryDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    try {
-      const tax = await this.taxesService.create(
-        createTaxCategoryDto,
-        req.user,
-      );
-      return this.responseService.created(
-        tax,
-        'Categoría de impuesto creada exitosamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        'Error al crear categoría de impuesto',
-        error.message,
-      );
-    }
+    const tax = await this.taxesService.create(
+      createTaxCategoryDto,
+      req.user,
+    );
+    return this.responseService.created(
+      tax,
+      'Categoría de impuesto creada exitosamente',
+    );
   }
 
   @ApiOperation({
@@ -112,27 +102,20 @@ export class TaxesController {
   @Get()
   @Permissions('store:taxes:read')
   async findAll(@Query() query: TaxCategoryQueryDto) {
-    try {
-      const result = await this.taxesService.findAll(query);
+    const result = await this.taxesService.findAll(query);
 
-      if (result.data && result.meta) {
-        return this.responseService.paginated(
-          result.data,
-          result.meta.total,
-          result.meta.page,
-          result.meta.limit,
-          'Categorías de impuestos obtenidas exitosamente',
-        );
-      } else {
-        return this.responseService.success(
-          result,
-          'Categorías de impuestos obtenidas exitosamente',
-        );
-      }
-    } catch (error) {
-      return this.responseService.error(
-        'Error al obtener categorías de impuestos',
-        error.message,
+    if (result.data && result.meta) {
+      return this.responseService.paginated(
+        result.data,
+        result.meta.total,
+        result.meta.page,
+        result.meta.limit,
+        'Categorías de impuestos obtenidas exitosamente',
+      );
+    } else {
+      return this.responseService.success(
+        result,
+        'Categorías de impuestos obtenidas exitosamente',
       );
     }
   }
@@ -147,18 +130,11 @@ export class TaxesController {
     @Param('id', ParseIntPipe) id: number,
     @Req() req: AuthenticatedRequest,
   ) {
-    try {
-      const tax = await this.taxesService.findOne(id, req.user);
-      return this.responseService.success(
-        tax,
-        'Categoría de impuesto obtenida exitosamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        'Error al obtener categoría de impuesto',
-        error.message,
-      );
-    }
+    const tax = await this.taxesService.findOne(id, req.user);
+    return this.responseService.success(
+      tax,
+      'Categoría de impuesto obtenida exitosamente',
+    );
   }
 
   @ApiOperation({
@@ -172,22 +148,15 @@ export class TaxesController {
     @Body() updateTaxCategoryDto: UpdateTaxCategoryDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    try {
-      const tax = await this.taxesService.update(
-        id,
-        updateTaxCategoryDto,
-        req.user,
-      );
-      return this.responseService.updated(
-        tax,
-        'Categoría de impuesto actualizada exitosamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        'Error al actualizar categoría de impuesto',
-        error.message,
-      );
-    }
+    const tax = await this.taxesService.update(
+      id,
+      updateTaxCategoryDto,
+      req.user,
+    );
+    return this.responseService.updated(
+      tax,
+      'Categoría de impuesto actualizada exitosamente',
+    );
   }
 
   @ApiOperation({
@@ -200,16 +169,9 @@ export class TaxesController {
     @Param('id', ParseIntPipe) id: number,
     @Req() req: AuthenticatedRequest,
   ) {
-    try {
-      await this.taxesService.remove(id, req.user);
-      return this.responseService.deleted(
-        'Categoría de impuesto eliminada exitosamente',
-      );
-    } catch (error) {
-      return this.responseService.error(
-        'Error al eliminar categoría de impuesto',
-        error.message,
-      );
-    }
+    await this.taxesService.remove(id, req.user);
+    return this.responseService.deleted(
+      'Categoría de impuesto eliminada exitosamente',
+    );
   }
 }

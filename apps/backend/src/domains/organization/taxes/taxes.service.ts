@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import {
   CreateTaxCategoryDto,
@@ -36,7 +36,10 @@ export class OrgTaxesService {
   private requireOrganizationId(): number {
     const context = RequestContextService.getContext();
     if (!context || typeof context.organization_id !== 'number') {
-      throw new BadRequestException('Organization context is required');
+      throw new VendixHttpException(
+        ErrorCodes.ORG_CONTEXT_001,
+        'Falta el contexto de la organización. Vuelve a iniciar sesión e inténtalo de nuevo.',
+      );
     }
     return context.organization_id;
   }
@@ -60,9 +63,7 @@ export class OrgTaxesService {
         select: { id: true },
       });
       if (!store) {
-        throw new BadRequestException(
-          'Store does not belong to the current organization',
-        );
+        throw new VendixHttpException(ErrorCodes.TAX_STORE_NOT_IN_ORGANIZATION_001);
       }
       return { organization_id, fiscal_scope, store_id: store.id };
     }
@@ -76,9 +77,7 @@ export class OrgTaxesService {
       return { organization_id, fiscal_scope, store_id: stores[0].id };
     }
 
-    throw new BadRequestException(
-      'store_id is required when fiscal_scope is STORE',
-    );
+    throw new VendixHttpException(ErrorCodes.TAX_STORE_REQUIRED_001);
   }
 
   async create(dto: CreateTaxCategoryDto, _user: any) {
@@ -186,6 +185,15 @@ export class OrgTaxesService {
 
   async remove(id: number, user: any) {
     await this.findOne(id, user);
+
+    // FQ2 (RQ2.3): mismo rechazo claro que en tienda cuando hay productos.
+    const products_in_use = await this.prisma
+      .withoutScope()
+      .product_tax_assignments.count({ where: { tax_category_id: id } });
+    if (products_in_use > 0) {
+      throw new VendixHttpException(ErrorCodes.TAX_CATEGORY_IN_USE_001);
+    }
+
     return this.prisma.withoutScope().tax_categories.delete({ where: { id } });
   }
 }

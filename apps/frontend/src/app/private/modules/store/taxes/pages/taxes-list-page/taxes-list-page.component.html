@@ -102,16 +102,19 @@
     <!-- Empty State -->
     @if (!isLoading() && taxes().length === 0) {
       <app-empty-state
-        icon="receipt"
-        [title]="getEmptyStateTitle()"
-        [description]="getEmptyStateDescription()"
-        [actionButtonText]="hasFilters ? 'Limpiar Búsqueda' : 'Cargar Impuestos Base'"
+        [mode]="emptyMode()"
+        [icon]="emptyMode() === 'error' ? 'alert-triangle' : 'receipt'"
+        [title]="emptyMode() === 'error' ? '' : getEmptyStateTitle()"
+        [description]="emptyMode() === 'error' ? (loadError()?.message ?? null) : getEmptyStateDescription()"
+        [requestId]="loadError()?.requestId ?? null"
+        [errorStatus]="loadError()?.status ?? null"
+        actionButtonText="Cargar Impuestos Base"
         [showActionButton]="true"
         [showRefreshButton]="true"
-        [showClearFilters]="hasFilters"
-        (actionClick)="hasFilters ? clearFilters() : seedDefaults()"
+        (actionClick)="seedDefaults()"
         (refreshClick)="loadTaxes()"
-        (clearFiltersClick)="clearFilters()"
+        (retry)="loadTaxes()"
+        (clearFilters)="clearFilters()"
       />
     }
 

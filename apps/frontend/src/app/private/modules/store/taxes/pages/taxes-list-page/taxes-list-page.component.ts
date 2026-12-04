@@ -7,6 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -35,6 +36,8 @@ import {
   taxRatePercent,
 } from '../../interfaces';
 import { TaxesService } from '../../services';
+import { taxErrorView } from '../../services/tax-request-error';
+import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
 
 interface TaxesStats {
@@ -75,6 +78,7 @@ export class TaxesListPageComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
 
   readonly taxes = signal<TaxCategory[]>([]);
   readonly stats = signal<TaxesStats>({
@@ -89,6 +93,8 @@ export class TaxesListPageComponent implements OnInit {
   readonly filters = signal({ page: 1, limit: 10 });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
+  /** Fallo de la última carga de la lista (`null` = cargó bien). */
+  readonly loadError = signal<ApiErrorView | null>(null);
 
   readonly searchTerm = signal('');
 
@@ -205,6 +211,7 @@ export class TaxesListPageComponent implements OnInit {
 
   loadTaxes(): void {
     this.isLoading.set(true);
+    this.loadError.set(null);
 
     const query: { page: number; limit: number; search?: string } = {
       page: this.filters().page,
@@ -226,9 +233,9 @@ export class TaxesListPageComponent implements OnInit {
           this.isLoading.set(false);
         },
         error: (error) => {
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al cargar los impuestos',
-          );
+          // La carga falló: se muestra el error con «Reintentar», nunca «No tienes impuestos».
+          this.loadError.set(taxErrorView(error, 'Error al cargar los impuestos'));
+          this.taxes.set([]);
           this.isLoading.set(false);
         },
       });
@@ -307,11 +314,7 @@ export class TaxesListPageComponent implements OnInit {
           this.loadTaxes();
         },
         error: (error) => {
-          this.toastService.error(
-            typeof error === 'string'
-              ? error
-              : 'Error al cargar los impuestos base',
-          );
+          this.showError(error, 'Error al cargar los impuestos base');
           this.isLoading.set(false);
         },
       });
@@ -343,9 +346,8 @@ export class TaxesListPageComponent implements OnInit {
           this.loadTaxes();
         },
         error: (error) => {
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al archivar el impuesto',
-          );
+          // 409 `TAX_CATEGORY_IN_USE_001`: toast rojo con la acción; el impuesto sigue en la tabla.
+          this.showError(error, 'Error al archivar el impuesto');
         },
       });
   }
@@ -353,6 +355,26 @@ export class TaxesListPageComponent implements OnInit {
   get hasFilters(): boolean {
     return this.searchTerm().length > 0;
   }
+
+  /** Toast rojo con el mensaje real, su acción y, en 5xx, el número de soporte. */
+  private showError(error: unknown, fallback: string): void {
+    const view = taxErrorView(error, fallback);
+    const action = view.suggestedAction;
+    this.toastService.error(view.message, {
+      action: action
+        ? {
+            label: action.label,
+            onClick: () => void this.router.navigateByUrl(action.route),
+          }
+        : undefined,
+      requestId: view.requestId ?? undefined,
+    });
+  }
+
+  /** Qué estado vacío pintar: fallo de carga, filtro sin resultados o lista vacía. */
+  readonly emptyMode = computed<'empty' | 'filtered' | 'error'>(() =>
+    this.loadError() ? 'error' : this.searchTerm().length > 0 ? 'filtered' : 'empty',
+  );
 
   getEmptyStateTitle(): string {
     return this.hasFilters
