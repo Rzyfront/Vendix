@@ -461,9 +461,13 @@ function duplicatedAccounts(
  * Cuantías menores: el tercero que no llega al tope de la plantilla se reporta
  * sumado en el NIT genérico. Cómo se mide el tope lo decide la configuración
  * del formato (EXO-T0):
- * - `total_tercero` (por defecto): suma de todos los valores del tercero en el
- *   formato (todos sus conceptos y columnas). 60.000 + 60.000 = 120.000 con
- *   tope de 100.000 se reporta aparte.
+ * - `total_tercero` (por defecto): suma lo pagado o abonado al tercero en todo
+ *   el formato (todos sus conceptos), solo en las columnas que la plantilla
+ *   marca con `counts_for_minor_amount` (en la 1001 los pagos, en la 1007 los
+ *   ingresos): IVA, retenciones y devoluciones no cuentan para el tope.
+ *   60.000 + 60.000 = 120.000 con tope de 100.000 se reporta aparte; 90.000 de
+ *   pago + 10.000 de retención queda en cuantías menores. Si la plantilla no
+ *   marca ninguna columna, cuentan todas.
  * - `por_columna`: cada celda por separado bajo el tope (comportamiento
  *   anterior); el mismo caso cae en cuantías menores.
  */
@@ -483,8 +487,13 @@ function applyMinorAmounts(format: EngineFormat, rows: EngineRow[]): EngineRow[]
   const by_total = (format.minor_amount_basis ?? DEFAULT_MINOR_AMOUNT_BASIS) === 'total_tercero';
   const party_totals = new Map<string, number>();
   if (by_total) {
+    const marked = format.columns.filter((c) => c.counts_for_minor_amount).map((c) => c.code);
+    const counts = marked.length > 0 ? new Set(marked) : null;
     for (const row of rows) {
-      const sum = Object.values(row.cells).reduce((acc, v) => acc + v, 0);
+      const sum = Object.entries(row.cells).reduce(
+        (acc, [column, v]) => (counts && !counts.has(column) ? acc : acc + v),
+        0,
+      );
       party_totals.set(row.third_party.nit, (party_totals.get(row.third_party.nit) ?? 0) + sum);
     }
   }

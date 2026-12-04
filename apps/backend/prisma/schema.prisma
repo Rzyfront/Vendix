@@ -11713,7 +11713,8 @@ model exogenous_format_templates {
   name                   String    @db.VarChar(255)
   description            String?   @db.Text
   dian_resolution        String    @db.VarChar(255)
-  // [{ code, name }] columnas del formato en el orden de la DIAN.
+  // [{ code, name, counts_for_minor_amount? }] columnas del formato en el orden
+  // de la DIAN; counts_for_minor_amount marca los pagos o abonos (EXO-T0).
   columns                Json
   minor_amount_threshold Decimal?  @db.Decimal(15, 2)
   generic_nit            String?   @db.VarChar(20)

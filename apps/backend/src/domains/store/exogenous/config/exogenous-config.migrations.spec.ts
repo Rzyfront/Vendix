@@ -313,3 +313,43 @@ describe('M11 — tope de cuantías menores configurable (EXO-T0)', () => {
     expect(SCHEMA).toMatch(/minor_amount_basis\s+exogenous_minor_amount_basis_enum\s+@default\(total_tercero\)/);
   });
 });
+
+describe('M12 — columnas que cuentan para el tope de cuantías menores (EXO-T0)', () => {
+  const M12 = readFileSync(
+    join(MIGRATIONS, '20270209090100_exogenous_minor_amount_columns/migration.sql'),
+    'utf8',
+  );
+  const SQL = M12.replace(/--.*$/gm, '');
+  const targets = Object.fromEntries(
+    [...SQL.matchAll(/\('(\d{4})', ARRAY\[([^\]]*)\]\)/g)].map((m) => [
+      m[1],
+      [...m[2].matchAll(/'([^']+)'/g)].map((c) => c[1]),
+    ]),
+  );
+  const templateColumns = (code: string) => {
+    const m = M7.match(new RegExp(`VALUES \\(2026, '${code}', 1, [\\s\\S]*?'(\\[[^']*\\])'::jsonb`));
+    return (JSON.parse(m![1]) as Array<{ code: string }>).map((c) => c.code);
+  };
+
+  it('marca solo pagos o abonos: en la 1001 los pagos, en la 1007 los ingresos (sin devoluciones)', () => {
+    expect(targets).toEqual({
+      '1001': ['pago_deducible', 'pago_no_deducible'],
+      '1007': ['ingresos'],
+      '1008': ['saldo'],
+      '1009': ['saldo'],
+    });
+    for (const [code, columns] of Object.entries(targets)) {
+      for (const column of columns) expect(templateColumns(code)).toContain(column);
+    }
+    expect(targets['1001']).not.toEqual(expect.arrayContaining(['ret_renta']));
+    expect(targets['1007']).not.toContain('devoluciones');
+  });
+
+  it('UPDATE acotado e idempotente, sin nada destructivo', () => {
+    expect(M12).toContain('-- DATA IMPACT:');
+    expect(SQL).not.toMatch(/\b(DROP|TRUNCATE|DELETE|CASCADE|RENAME)\b/i);
+    expect(SQL).toMatch(/WHERE t\."format_code" = targets\."format_code"\s+AND t\."fiscal_year" = 2026\s+AND t\."version" = 1\s+AND t\."is_system" = true/);
+    expect(SQL).toContain(`IS DISTINCT FROM 'true'::jsonb`);
+    expect(SQL).toContain('ORDER BY e.ord');
+  });
+});

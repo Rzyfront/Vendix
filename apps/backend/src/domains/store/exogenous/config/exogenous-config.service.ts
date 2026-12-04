@@ -34,6 +34,8 @@ export interface ExogenousRuleSnapshot {
 export interface TemplateColumn {
   code: string;
   name: string;
+  /** EXO-T0: pago o abono que cuenta para el tope de cuantías menores. */
+  counts_for_minor_amount?: boolean;
 }
 
 export interface ConceptTemplate {

@@ -25,6 +25,11 @@ export interface EngineConcept {
 export interface EngineColumn {
   code: string;
   name: string;
+  /**
+   * EXO-T0: la columna es un pago o abono y cuenta para el tope de cuantías
+   * menores medido sobre el total del tercero (lo declara la plantilla).
+   */
+  counts_for_minor_amount?: boolean;
 }
 
 /** Plantilla + copia que alimentan un cálculo (un formato, un año). */

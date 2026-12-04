@@ -358,8 +358,9 @@ describe('computeExogenousFormat · tope de cuantías menores (EXO-T0)', () => {
     dian_resolution: 'Res',
     config_version: 1,
     columns: [
-      { code: 'pago_deducible', name: 'Pago deducible' },
-      { code: 'pago_no_deducible', name: 'Pago no deducible' },
+      { code: 'pago_deducible', name: 'Pago deducible', counts_for_minor_amount: true },
+      { code: 'pago_no_deducible', name: 'Pago no deducible', counts_for_minor_amount: true },
+      { code: 'ret_renta', name: 'Retención en renta' },
     ],
     concepts: [
       { concept_code: '5002', name: 'Honorarios' },
@@ -369,27 +370,32 @@ describe('computeExogenousFormat · tope de cuantías menores (EXO-T0)', () => {
       { concept_code: '5002', column_code: 'pago_deducible', source: 'ACCOUNTING', account_pattern: '511025', match_type: 'EXACT', exclude: false, movement: 'DEBIT', source_field: null },
       { concept_code: '5002', column_code: 'pago_no_deducible', source: 'ACCOUNTING', account_pattern: '511030', match_type: 'EXACT', exclude: false, movement: 'DEBIT', source_field: null },
       { concept_code: '5004', column_code: 'pago_deducible', source: 'ACCOUNTING', account_pattern: '513505', match_type: 'EXACT', exclude: false, movement: 'DEBIT', source_field: null },
+      { concept_code: '5002', column_code: 'ret_renta', source: 'ACCOUNTING', account_pattern: '236515', match_type: 'EXACT', exclude: false, movement: 'CREDIT', source_field: null },
     ],
     minor_amount_threshold: 100_000,
     ...(minor_amount_basis ? { minor_amount_basis } : {}),
     generic_nit: GENERIC,
   });
-  const line = (line_id: number, account_code: string, tax_id: string, debit: number) => ({
+  const line = (line_id: number, account_code: string, tax_id: string, debit: number, credit = 0) => ({
     line_id, entry_number: `CE-${line_id}`, entry_date: new Date('2026-05-01T00:00:00Z'),
     entry_description: null, line_description: null, source_document_type: null, source_reference: null,
-    account_code, account_name: account_code, account_nature: 'debit' as const,
-    debit, credit: 0, third_party_tax_id: tax_id, third_party_dv: null,
+    account_code, account_name: account_code, account_nature: credit > 0 ? ('credit' as const) : ('debit' as const),
+    debit, credit, third_party_tax_id: tax_id, third_party_dv: null,
     third_party_document_type: '31', third_party_name: `Tercero ${tax_id}`, third_party_type: null, third_party_id: null,
   });
   // X: 60.000 de honorarios + 60.000 de servicios = 120.000 (dos conceptos).
   // Y: 60.000 deducible + 60.000 no deducible = 120.000 (dos columnas).
   // Z: 40.000 en total, siempre cuantía menor.
+  // W: pago de 90.000 + retención en renta de 10.000: la retención no es pago.
+  const NIT_W = '900111222';
   const ledger = [
     line(1, '511025', NIT_X, 60_000),
     line(2, '513505', NIT_X, 60_000),
     line(3, '511025', NIT_Y, 60_000),
     line(4, '511030', NIT_Y, 60_000),
     line(5, '511025', '79000010', 40_000),
+    line(6, '511025', NIT_W, 90_000),
+    line(7, '236515', NIT_W, 0, 10_000),
   ];
   const compute = (basis?: 'total_tercero' | 'por_columna') =>
     computeExogenousFormat({ format: format(basis), ledger_lines: ledger, payroll_lines: [], trial: [] }).rows;
@@ -401,8 +407,10 @@ describe('computeExogenousFormat · tope de cuantías menores (EXO-T0)', () => {
       expect(find(rows, '5002', NIT_X)?.cells).toEqual({ pago_deducible: 60_000 });
       expect(find(rows, '5004', NIT_X)?.cells).toEqual({ pago_deducible: 60_000 });
       expect(find(rows, '5002', NIT_Y)?.cells).toEqual({ pago_deducible: 60_000, pago_no_deducible: 60_000 });
-      // Solo el tercero de 40.000 queda en el NIT genérico.
-      expect(find(rows, '5002', GENERIC)?.cells).toEqual({ pago_deducible: 40_000 });
+      // En cuantías menores: el tercero de 40.000 y W (90.000 de pago; su
+      // retención de 10.000 no cuenta para el tope).
+      expect(find(rows, '5002', NIT_W)).toBeUndefined();
+      expect(find(rows, '5002', GENERIC)?.cells).toEqual({ pago_deducible: 130_000, ret_renta: 10_000 });
       expect(find(rows, '5004', GENERIC)).toBeUndefined();
     }
   });
@@ -412,8 +420,41 @@ describe('computeExogenousFormat · tope de cuantías menores (EXO-T0)', () => {
     expect(find(rows, '5002', NIT_X)).toBeUndefined();
     expect(find(rows, '5004', NIT_X)).toBeUndefined();
     expect(find(rows, '5002', NIT_Y)).toBeUndefined();
-    expect(find(rows, '5002', GENERIC)?.cells).toEqual({ pago_deducible: 160_000, pago_no_deducible: 60_000 });
+    expect(find(rows, '5002', NIT_W)).toBeUndefined();
+    expect(find(rows, '5002', GENERIC)?.cells).toEqual({ pago_deducible: 250_000, pago_no_deducible: 60_000, ret_renta: 10_000 });
     expect(find(rows, '5004', GENERIC)?.cells).toEqual({ pago_deducible: 60_000 });
+  });
+
+  it('caso W: pago de 90.000 + retención en renta de 10.000 va a cuantías menores por defecto', () => {
+    const rows = compute();
+    expect(find(rows, '5002', NIT_W)).toBeUndefined();
+    expect(rows.some((r) => r.third_party.nit === NIT_W)).toBe(false);
+  });
+
+  it('1007: las devoluciones no se suman a los ingresos para el tope', () => {
+    const f1007: EngineFormat = {
+      ...format(),
+      format_code: '1007',
+      columns: [
+        { code: 'ingresos', name: 'Ingresos', counts_for_minor_amount: true },
+        { code: 'devoluciones', name: 'Devoluciones' },
+      ],
+      concepts: [{ concept_code: '4001', name: 'Ingresos' }],
+      rules: [
+        { concept_code: '4001', column_code: 'ingresos', source: 'ACCOUNTING', account_pattern: '413505', match_type: 'EXACT', exclude: false, movement: 'CREDIT', source_field: null },
+        { concept_code: '4001', column_code: 'devoluciones', source: 'ACCOUNTING', account_pattern: '417505', match_type: 'EXACT', exclude: false, movement: 'DEBIT', source_field: null },
+      ],
+      minor_amount_threshold: 500_000,
+    };
+    // 400.000 de ingresos + 200.000 de devoluciones: sumarlas daría 600.000.
+    const rows = computeExogenousFormat({
+      format: f1007,
+      ledger_lines: [line(11, '413505', NIT_X, 0, 400_000), line(12, '417505', NIT_X, 200_000)],
+      payroll_lines: [],
+      trial: [],
+    }).rows;
+    expect(find(rows, '4001', NIT_X)).toBeUndefined();
+    expect(find(rows, '4001', GENERIC)?.cells).toEqual({ ingresos: 400_000, devoluciones: 200_000 });
   });
 
   it('el motor toma el valor de la configuración y, sin él, usa total_tercero', async () => {

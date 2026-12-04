@@ -96,7 +96,11 @@ export class ExogenousEngineService {
       format_version: template.format_version,
       dian_resolution: template.dian_resolution,
       config_version: config.version,
-      columns: columns.map((c) => ({ code: c.code, name: c.name })),
+      columns: columns.map((c) => ({
+        code: c.code,
+        name: c.name,
+        ...(c.counts_for_minor_amount === true ? { counts_for_minor_amount: true } : {}),
+      })),
       concepts: template.concepts.map((c) => ({
         concept_code: c.concept_code,
         name: c.name,
