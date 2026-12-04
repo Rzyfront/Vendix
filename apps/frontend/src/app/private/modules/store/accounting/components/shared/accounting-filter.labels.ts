@@ -22,6 +22,9 @@ export const ACCOUNTING_FILTER_LABELS = {
   entry_type: 'Tipo',
   entry_type_all: 'Todos los tipos',
   cost_center: 'Centro de costo',
+  cost_center_any: 'Todos los centros de costo',
+  cost_center_placeholder: 'Código, ej. VEN',
+  cost_center_inactive: 'inactivo',
 } as const;
 
 /** Tipos de asiento con su etiqueta en español (mismo catálogo que el backend). */
@@ -42,7 +45,7 @@ export const ENTRY_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }>
 export const AUXILIARY_LEDGER_LABELS = {
   title: 'Libro auxiliar',
   account_heading: 'Cuenta',
-  hint: 'Elige una cuenta, un tercero o los dos.',
+  hint: 'Elige una cuenta, un tercero, un centro de costo o varios.',
   query: 'Consultar',
   opening_balance: 'Saldo inicial',
   closing_balance: 'Saldo final',
@@ -50,7 +53,7 @@ export const AUXILIARY_LEDGER_LABELS = {
   total_credit: 'Créditos',
   nature: 'Naturaleza',
   empty: 'Sin movimientos para estos filtros',
-  start: 'Elige una cuenta o un tercero y presiona Consultar',
+  start: 'Elige una cuenta, un tercero o un centro de costo y presiona Consultar',
   error: 'No se pudo cargar el libro auxiliar',
   truncated: (limit: string) =>
     `Se muestran los primeros ${limit} movimientos; los saldos incluyen todos. Acota las fechas para ver el resto.`,
@@ -60,6 +63,7 @@ export const AUXILIARY_LEDGER_LABELS = {
     source: 'Documento origen',
     third_party: 'Tercero',
     store: 'Tienda',
+    cost_center: 'Centro de costo',
     description: 'Descripción',
     debit: 'Débito',
     credit: 'Crédito',

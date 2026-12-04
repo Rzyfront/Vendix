@@ -16,6 +16,7 @@ import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import { AuxiliaryLedgerLine, AuxiliaryLedgerReport } from '../../../interfaces/accounting.interface';
 import { EntrySourceLinkComponent } from '../../journal-entries/entry-source-link/entry-source-link.component';
 import { ThirdPartyPickerComponent } from '../../shared/third-party-picker/third-party-picker.component';
+import { CostCenterFilterComponent } from '../../shared/cost-center-filter/cost-center-filter.component';
 import {
   ACCOUNTING_FILTER_LABELS,
   AUXILIARY_LEDGER_LABELS,
@@ -44,6 +45,7 @@ interface ApiResponse<T> {
     ResponsiveDataViewComponent,
     EntrySourceLinkComponent,
     ThirdPartyPickerComponent,
+    CostCenterFilterComponent,
   ],
   template: `
     <div class="w-full">
@@ -63,7 +65,7 @@ interface ApiResponse<T> {
             </div>
             <p class="text-xs text-text-secondary">{{ labels.hint }}</p>
 
-            <div class="grid grid-cols-1 gap-2 md:grid-cols-5 md:items-end">
+            <div class="grid grid-cols-1 gap-2 md:grid-cols-6 md:items-end">
               <app-input
                 data-testid="ledger-account"
                 [label]="filterLabels.account"
@@ -79,6 +81,10 @@ interface ApiResponse<T> {
                   (picked)="thirdPartyLabel.set($event?.display ?? null)"
                 ></vendix-third-party-picker>
               </div>
+              <vendix-cost-center-filter
+                [value]="costCenter()"
+                (valueChange)="costCenter.set($event)"
+              ></vendix-cost-center-filter>
               <app-input
                 type="date"
                 [label]="filterLabels.date_from"
@@ -123,6 +129,9 @@ interface ApiResponse<T> {
               }
               @if (r.third_party) {
                 <span>{{ filterLabels.third_party }}: <span class="font-bold">{{ thirdPartyLabel() ?? r.third_party.display }}</span></span>
+              }
+              @if (r.cost_center) {
+                <span>{{ filterLabels.cost_center }}: <span class="font-bold">{{ r.cost_center.name }}</span></span>
               }
             </div>
 
@@ -214,6 +223,8 @@ export class SubsidiaryLedgerComponent {
   /** NIT (o nombre) del tercero elegido en el buscador; nunca un id. */
   readonly thirdParty = signal<string | null>(null);
   readonly thirdPartyLabel = signal<string | null>(null);
+  /** FV6 fix1: código del centro de costo; nunca un id. */
+  readonly costCenter = signal('');
   readonly dateFrom = signal<string | null>(null);
   readonly dateTo = signal<string | null>(null);
 
@@ -230,6 +241,7 @@ export class SubsidiaryLedgerComponent {
     { key: 'source', label: this.labels.columns.source, template: this.sourceCell() },
     { key: 'third_party_display', label: this.labels.columns.third_party, defaultValue: '—' },
     { key: 'store_name', label: this.labels.columns.store, defaultValue: '—' },
+    { key: 'cost_center_name', label: this.labels.columns.cost_center, defaultValue: '—' },
     {
       key: 'line_description',
       label: this.labels.columns.description,
@@ -245,7 +257,7 @@ export class SubsidiaryLedgerComponent {
     subtitleTransform: (row: AuxiliaryLedgerLine) =>
       [this.date(row.entry_date), row.source?.display].filter(Boolean).join(' · '),
     noteTransform: (row: AuxiliaryLedgerLine) =>
-      [row.third_party_display, row.store_name, this.description(row)].filter((v) => v && v !== '—').join(' · '),
+      [row.third_party_display, row.store_name, row.cost_center_name, this.description(row)].filter((v) => v && v !== '—').join(' · '),
     detailKeys: [
       { key: 'debit_amount', label: this.labels.columns.debit, icon: 'arrow-down-circle', transform: (v) => this.amount(v) },
       { key: 'credit_amount', label: this.labels.columns.credit, icon: 'arrow-up-circle', transform: (v) => this.amount(v) },
@@ -255,7 +267,9 @@ export class SubsidiaryLedgerComponent {
     footerTransform: (v) => this.money(v),
   };
 
-  readonly canQuery = computed(() => this.accountCode().trim().length > 0 || !!this.thirdParty());
+  readonly canQuery = computed(
+    () => this.accountCode().trim().length > 0 || !!this.thirdParty() || !!this.costCenter(),
+  );
   readonly truncatedMessage = computed(() =>
     this.labels.truncated(String(this.report()?.line_limit ?? '').replace(/\B(?=(\d{3})+(?!\d))/g, '.')),
   );
@@ -285,6 +299,7 @@ export class SubsidiaryLedgerComponent {
     const account = this.accountCode().trim();
     if (account) params = params.set('account_code', account);
     if (this.thirdParty()) params = params.set('third_party', this.thirdParty()!);
+    if (this.costCenter()) params = params.set('cost_center', this.costCenter());
     if (this.dateFrom()) params = params.set('date_from', this.dateFrom()!);
     if (this.dateTo()) params = params.set('date_to', this.dateTo()!);
 

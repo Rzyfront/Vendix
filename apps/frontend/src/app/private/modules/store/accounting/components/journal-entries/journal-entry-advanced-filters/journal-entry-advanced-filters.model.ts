@@ -10,6 +10,8 @@ export interface JournalEntryAdvancedFilters {
   source_document_number: string;
   amount_min: string;
   amount_max: string;
+  /** FV6 fix1: código del centro de costo de la línea (nunca id); solo en tienda. */
+  cost_center?: string;
 }
 
 export const EMPTY_ADVANCED_FILTERS: JournalEntryAdvancedFilters = {
@@ -20,6 +22,7 @@ export const EMPTY_ADVANCED_FILTERS: JournalEntryAdvancedFilters = {
   source_document_number: '',
   amount_min: '',
   amount_max: '',
+  cost_center: '',
 };
 
 /** Cuántos filtros del panel están activos (para el contador del botón). */

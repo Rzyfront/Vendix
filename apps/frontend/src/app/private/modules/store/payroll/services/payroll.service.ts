@@ -50,6 +50,8 @@ import {
   BankOption,
   BankDataValidationResult,
   ExportAchDto,
+  CostCenter,
+  CostCenterPayload,
 } from '../interfaces/payroll.interface';
 import {
   BulkEmployeeAnalysisResult,
@@ -100,6 +102,22 @@ export class PayrollService {
 
   getAvailableUsers(): Observable<ApiResponse<AvailableUser[]>> {
     return this.http.get<ApiResponse<AvailableUser[]>>(this.getApiUrl('employees/available-users'));
+  }
+
+  // ─── Cost centers (FV6 fix1) ─────────────────────────────
+
+  getCostCenters(includeInactive = false): Observable<ApiResponse<CostCenter[]>> {
+    return this.http.get<ApiResponse<CostCenter[]>>(this.getApiUrl('cost-centers'), {
+      params: includeInactive ? { include_inactive: 'true' } : {},
+    });
+  }
+
+  createCostCenter(dto: CostCenterPayload): Observable<ApiResponse<CostCenter>> {
+    return this.http.post<ApiResponse<CostCenter>>(this.getApiUrl('cost-centers'), dto);
+  }
+
+  updateCostCenter(id: number, dto: CostCenterPayload): Observable<ApiResponse<CostCenter>> {
+    return this.http.patch<ApiResponse<CostCenter>>(this.getApiUrl(`cost-centers/${id}`), dto);
   }
 
   // ─── Fiscal profile (art. 387 ET — deducciones retefuente laboral) ───

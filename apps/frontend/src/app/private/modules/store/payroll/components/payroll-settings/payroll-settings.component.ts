@@ -19,6 +19,7 @@ import { InputComponent } from '../../../../../../shared/components/input/input.
 import {
   SelectorComponent,
   SelectorOption } from '../../../../../../shared/components/selector/selector.component';
+import { CostCentersCardComponent } from './cost-centers-card/cost-centers-card.component';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   StickyHeaderComponent,
@@ -135,6 +136,7 @@ const PERCENT_FIELDS = new Set<string>(PERCENT_KEYS);
     InputComponent,
     SelectorComponent,
     StickyHeaderComponent,
+    CostCentersCardComponent,
     DatePipe,
     NgClass,
   ],
@@ -429,6 +431,9 @@ const PERCENT_FIELDS = new Set<string>(PERCENT_KEYS);
           </div>
         </form>
       }
+
+      <!-- FV6 fix1: centros de costo de la tienda -->
+      <vendix-cost-centers-card />
     </div>
   `,
   styles: [

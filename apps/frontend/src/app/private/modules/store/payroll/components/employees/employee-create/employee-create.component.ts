@@ -182,8 +182,8 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
 
               <app-selector
                 label="Centro de Costo"
-                formControlName="cost_center"
-                [options]="costCenterOptions"
+                formControlName="cost_center_id"
+                [options]="costCenterOptions()"
               ></app-selector>
             </div>
           </div>
@@ -398,11 +398,8 @@ export class EmployeeCreateComponent {
     { label: 'Nivel V (6.960%)', value: 5 },
   ];
 
-  costCenterOptions: SelectorOption[] = [
-    { label: 'Administrativo', value: 'administrative' },
-    { label: 'Operativo / Producción', value: 'operational' },
-    { label: 'Ventas', value: 'sales' },
-  ];
+  /** FV6 fix1: centros de costo de la tienda, por nombre (nunca id). */
+  readonly costCenterOptions = signal<SelectorOption[]>([]);
 
   constructor(
     private fb: FormBuilder,
@@ -429,7 +426,7 @@ export class EmployeeCreateComponent {
       salary_type: ['ordinary'],
       position: [''],
       department: [''],
-      cost_center: ['administrative'],
+      cost_center_id: [null as number | null],
       // Compensation
       base_salary: [null, [Validators.required, Validators.min(1)]],
       payment_frequency: ['monthly', [Validators.required]],
@@ -444,6 +441,7 @@ export class EmployeeCreateComponent {
     });
 
     this.loadAvailableUsers();
+    this.loadCostCenters();
 
     this.employeeForm
       .get('user_id')!
@@ -531,7 +529,7 @@ export class EmployeeCreateComponent {
       salary_type: formValue.salary_type || undefined,
       position: formValue.position || undefined,
       department: formValue.department || undefined,
-      cost_center: formValue.cost_center || undefined,
+      cost_center_id: formValue.cost_center_id ? Number(formValue.cost_center_id) : undefined,
       base_salary: Number(formValue.base_salary),
       payment_frequency: formValue.payment_frequency,
       bank_name: formValue.bank_name || undefined,
@@ -571,7 +569,7 @@ export class EmployeeCreateComponent {
       contract_type: 'indefinite',
       salary_type: 'ordinary',
       payment_frequency: 'monthly',
-      cost_center: 'administrative',
+      cost_center_id: this.costCenterOptions().find((o) => o.label === 'Administrativo')?.value ?? null,
       hire_date: toLocalDateString(),
       arl_risk_level: 1,
     });
@@ -580,4 +578,26 @@ export class EmployeeCreateComponent {
   onClose() {
     this.isOpen.set(false);
   }
+
+  /** FV6 fix1: centros activos de la tienda; el sembrado Administrativo por defecto. */
+  private loadCostCenters(): void {
+    this.payrollService
+      .getCostCenters()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          const centers = res.data ?? [];
+          this.costCenterOptions.set(
+            centers.map((c) => ({ value: c.id, label: c.name, description: c.puc_group })),
+          );
+          const control = this.employeeForm.get('cost_center_id');
+          if (control && control.value == null) {
+            const fallback = centers.find((c) => c.code === 'ADM') ?? centers[0];
+            if (fallback) control.setValue(fallback.id);
+          }
+        },
+        error: () => this.costCenterOptions.set([]),
+      });
+  }
+
 }

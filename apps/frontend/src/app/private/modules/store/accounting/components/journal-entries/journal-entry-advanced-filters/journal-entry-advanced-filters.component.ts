@@ -2,6 +2,7 @@ import { Component, computed, effect, input, output, signal } from '@angular/cor
 
 import { ButtonComponent, IconComponent } from '../../../../../../../shared/components/index';
 import { ThirdPartyPickerComponent } from '../../shared/third-party-picker/third-party-picker.component';
+import { CostCenterFilterComponent } from '../../shared/cost-center-filter/cost-center-filter.component';
 import { ACCOUNTING_FILTER_LABELS } from '../../shared/accounting-filter.labels';
 import {
   EMPTY_ADVANCED_FILTERS,
@@ -14,7 +15,7 @@ export * from './journal-entry-advanced-filters.model';
 @Component({
   selector: 'vendix-journal-entry-advanced-filters',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, ThirdPartyPickerComponent],
+  imports: [ButtonComponent, IconComponent, ThirdPartyPickerComponent, CostCenterFilterComponent],
   template: `
     <div class="flex flex-col gap-2">
       <button
@@ -107,6 +108,12 @@ export * from './journal-entry-advanced-filters.model';
               (input)="patch('amount_max', $any($event.target).value)"
             />
           </label>
+          @if (scope() === 'store') {
+            <vendix-cost-center-filter
+              [value]="draft().cost_center ?? ''"
+              (valueChange)="patch('cost_center', $event)"
+            ></vendix-cost-center-filter>
+          }
           <div class="flex items-end justify-end gap-2 md:col-span-4">
             <app-button variant="outline" size="sm" (clicked)="clear()">{{ labels.clear }}</app-button>
             <app-button variant="primary" size="sm" data-testid="advanced-filters-apply" (clicked)="apply()">
