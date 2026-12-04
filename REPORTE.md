@@ -1,57 +1,36 @@
-# Reporte: Súper Admin configura la fiscalidad de las tiendas de una organización aliada
+# REPORTE · Nómina por API: reintentos con la misma llave (P2-1 y P2-2 de la revisión de #1650)
 
-Rama `feat/superadmin-fiscal-tiendas-aliado` desde `origin/develop`. PR a `develop`, sin merge.
+Rama `fix/nomina-api-reintentos` desde `origin/develop` (db7632dad). PR a develop, sin merge. Sin migraciones.
 
-## Historia de usuario
+## Historias de usuario
 
-Como **Súper Admin** en la consola de Vendix (`/super-admin`), quiero abrir la **«Configuración fiscal»** de cada tienda de una **organización aliada** (`account_type = 'API_PARTNER'`) desde el perfil de esa organización, para configurar su fiscalidad igual que la de cualquier tienda de Vendix.
+**P2-1.** Como aliado que emite nómina por `POST /api/v1/payroll-documents`, quiero que si el servidor se cae a mitad de la emisión, reintentar con la misma `Idempotency-Key` termine ese mismo documento (número y envío a la DIAN), para no quedarme con un documento huérfano en `pending` sin número ni tener que emitir otro.
 
-### Pasos en pantalla
-1. Entrar como Súper Admin, ir a **Organizaciones** y abrir una organización aliada.
-2. Pestaña **Tiendas**: aparece la marca «Aliado API», el texto «Cada tienda del aliado tiene su propia configuración fiscal. Ábrela con «Configuración fiscal».» y, en cada fila, la acción **Configuración fiscal** (icono de documento con check).
-3. Pulsar **Configuración fiscal** en una tienda: se abre la ficha de esa tienda en **Configuración › Identidad fiscal** (la pantalla existente). Desde ahí siguen disponibles «Documentos electrónicos» (habilitaciones DIAN, certificado, numeración, set de pruebas).
-4. Si la organización tiene NIT único (alcance fiscal de organización), la acción abre la identidad fiscal de la organización, que es donde vive esa configuración.
+**P2-2.** Como el mismo aliado, quiero que si el envío falló (sin certificado, caída de conexión con la DIAN), reintentar con la misma llave vuelva a enviar el mismo documento y me dé el estado nuevo, para no tener que cambiar de llave ni duplicar el comprobante; y si la DIAN lo rechazó por datos inválidos, que la misma llave me siga devolviendo ese rechazo sin reenviar.
 
-### Criterios de aceptación (lo que se ve)
-- La acción «Configuración fiscal» aparece en cada tienda de la pestaña Tiendas; «Abrir ficha» sigue igual.
-- Abre la pantalla fiscal existente de la tienda (o de la organización con NIT único).
-- Si la tienda ya no pertenece a esa organización, no navega y muestra «Esta tienda no pertenece a la organización.».
-- Un usuario del aliado (owner/manager de su organización) no ve ni alcanza nada de esto: la consola y el endpoint son solo de Súper Admin (403).
+### Cómo probarlo (curl con llave `vdx_live_…` del comercio)
 
-## Qué cambia
+1. Sin configuración DIAN de nómina activa (o sin certificado en producción), `POST /api/v1/payroll-documents` con `Idempotency-Key: k1` y el cuerpo de ejemplo de `docs/api/factura-api.md`. Se ve: 201, `status: error`, `number: NEA<id>`, el motivo en `emission.message`.
+2. Activar la configuración y repetir el mismo `POST` con `k1`. Se ve: 200, **el mismo `id` y `number`**, `status: accepted`, `idempotency_replayed: true`, `emission.success: true`. `GET /api/v1/payroll-documents` muestra un solo documento.
+3. Un documento que la DIAN rechazó (`status: rejected`): repetir con su llave. Se ve: 200, el mismo rechazo, sin nuevo envío (el `dian_message` no cambia).
+4. Un cuerpo que no cuadra (400 `API_V1_PAYROLL_INCONSISTENT`) repetido con la misma llave: el mismo 400, nada creado.
+5. Caída simulada (fila `pending` sin número o numerada sin enviar, con más de 5 minutos): repetir con la llave. Se ve: el mismo documento numerado y enviado. Si la fila es reciente (primer intento en curso), responde 409 `API_V1_IDEMPOTENCY_IN_PROGRESS` o el documento en `pending`, sin reenviar.
 
-**Backend**
-- Nuevo `GET /api/superadmin/organizations/:id/stores/:storeId/fiscal-entry` (`OrganizationsController`).
-  - Resuelve la tienda **dentro** de la organización (`where: { id, organization_id }`): tienda de otra organización → **404**, igual que una inexistente (no confirma que exista).
-  - Organización inexistente o la organización plataforma → **404**.
-  - Devuelve el destino en la consola de tenants: `{ scope: 'stores', tenant_id: <tienda> }` o, con `fiscal_scope = ORGANIZATION`, `{ scope: 'organizations', tenant_id: <org> }`. Misma escalera de fallback que `FiscalScopeService`.
-  - Seguridad: clase con `RolesGuard` + `@Roles(SUPER_ADMIN)`; método con `PermissionsGuard` + `@Permissions('superadmin:tenants:read')`, permiso que ya existe (el de la consola de tenants). **No se agregan permisos.**
-- La configuración fiscal en sí sigue por el rail existente `superadmin/tenants/:scope/:tenantId/*` (`TenantContextRunner`), sin cambios.
+### Criterios de aceptación
+- Un solo documento por llave en todos los casos; el número nunca cambia.
+- `error` → la misma llave reintenta y actualiza el estado (y el mensaje si vuelve a fallar).
+- `rejected` (datos inválidos para la DIAN) y 400/422 del cuerpo → misma respuesta, sin reenviar.
+- Dos reintentos simultáneos de un `error`: solo uno reenvía.
 
-**Frontend**
-- `TenantStoresComponent` (pestaña Tiendas del perfil de organización): acción «Configuración fiscal» (`file-check`, icono del sistema), texto guía para organizaciones aliadas y `openFiscal()` que consulta el endpoint y navega a `/super-admin/{stores|organizations}/:id/configuration/fiscal`.
-- `SuperadminTenantApiService.getOrganizationStoreFiscalEntry()` e interfaz `OrganizationStoreFiscalEntry`.
-
-**No se tocó** nómina ni documento soporte (F7 de Luna) ni el panel del aliado. No se leyó nada de esos módulos.
+## Notas técnicas
+- `ApiV1PayrollService.resume`: los tres caminos que encuentran un documento existente (replay de idempotencia, segunda barrera por llave, carrera P2002) pasan por él. Retoma solo `error`, o `pending` sin `sent_at` y sin tocar por más del TTL de idempotencia (5 min), con un `updateMany` condicional como reclamo atómico; luego numera si falta (`assignNumber`) y envía (`emit`) sobre la misma fila.
+- "Error de validación": el motor DSPNE solo lanza errores de configuración, certificado, firma o conexión (el builder no lanza); los datos inválidos llegan como rechazo DIAN (`rejected`) o como 400/422 antes de crear nada. Por eso `error` se reintenta y `rejected` no.
+- Guía `docs/api/factura-api.md` actualizada (sección Nómina electrónica).
+- Limitación conocida (fuera de alcance): si el primer envío llegó a la DIAN pero la respuesta se perdió (timeout), el reenvío con el mismo número puede volver como rechazo por documento ya procesado.
 
 ## Verificación
+- `npx jest --runInBand --config jest.isolated.config.js src/domains/api-v1/api-v1-payroll.controller.spec.ts`: 44/44 (8 nuevos).
+- RED contra el servicio de develop: fallan los 5 de reintento; pasan los 3 que fijan "no reenviar" (rechazo DIAN, 400 del cuerpo, pendiente reciente).
+- `test:path` con ts-jest por defecto muere por OOM (conocido, Prisma .d.ts); se usó la config aislada que usa CI.
 
-| Comando | Resultado |
-| --- | --- |
-| `npx jest --runInBand --config jest.isolated.config.js src/domains/superadmin/organizations/organization-stores.spec.ts` | 9/9 (RED observado antes: métodos inexistentes) |
-| `npx jest --runInBand --config jest.isolated.config.js src/domains/organization/api-partner/fiscal/api-partner-fiscal.spec.ts` (existente, lado aliado) | 15/15 |
-| `ng test --watch=false --aot --include=.../tenant-stores.component.spec.ts` | 8/8 (AOT tipa plantillas) |
-
-Tests de ataque nuevos (`organization-stores.spec.ts`):
-- id de tienda de OTRA organización → 404 y la consulta va filtrada por `organization_id`.
-- organización inexistente o plataforma → 404 sin consultar tiendas.
-- owner / admin / manager (los roles de un usuario del aliado) → 403; solo `super_admin` pasa.
-- el endpoint exige `superadmin:tenants:read`.
-
-Lado aliado, ya cubierto y en verde (`api-partner-fiscal.spec.ts`): tienda de otra organización aliada → 404; tienda de organización regular → 404; token de organización no aliada → 403.
-
-Pendiente: verificación en vivo (curl / Playwright contra el vhost). Docker no estaba disponible en esta máquina durante la sesión y el MCP de Playwright no conectó.
-
-Nota: `REPORTE.md` está trackeado en develop con el reporte de otro PR; este archivo se escribe en el worktree pero no se commitea, y su contenido va en la descripción del PR.
-
-Risk: item 2 (endpoint nuevo de Súper Admin que resuelve acceso a tiendas de otra organización: autorización y scoping por tenant).
+Risk: item 4 (reclamo concurrente de la fila al reintentar) y área fiscal DIAN.
