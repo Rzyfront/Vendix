@@ -339,3 +339,90 @@ describe('computeExogenousFormat · tipos de movimiento (RF1.1)', () => {
     ]);
   });
 });
+
+/**
+ * EXO-T0: el tope de cuantías menores se mide por defecto sobre el total del
+ * tercero en el formato; la configuración puede pedir medirlo por columna.
+ */
+describe('computeExogenousFormat · tope de cuantías menores (EXO-T0)', () => {
+  const NIT_X = '900555777';
+  const NIT_Y = '79000009';
+  const GENERIC = '222222222';
+  const format = (
+    minor_amount_basis?: 'total_tercero' | 'por_columna',
+  ): EngineFormat => ({
+    fiscal_year: 2026,
+    format_code: '1001',
+    name: 'Pagos',
+    format_version: '10',
+    dian_resolution: 'Res',
+    config_version: 1,
+    columns: [
+      { code: 'pago_deducible', name: 'Pago deducible' },
+      { code: 'pago_no_deducible', name: 'Pago no deducible' },
+    ],
+    concepts: [
+      { concept_code: '5002', name: 'Honorarios' },
+      { concept_code: '5004', name: 'Servicios' },
+    ],
+    rules: [
+      { concept_code: '5002', column_code: 'pago_deducible', source: 'ACCOUNTING', account_pattern: '511025', match_type: 'EXACT', exclude: false, movement: 'DEBIT', source_field: null },
+      { concept_code: '5002', column_code: 'pago_no_deducible', source: 'ACCOUNTING', account_pattern: '511030', match_type: 'EXACT', exclude: false, movement: 'DEBIT', source_field: null },
+      { concept_code: '5004', column_code: 'pago_deducible', source: 'ACCOUNTING', account_pattern: '513505', match_type: 'EXACT', exclude: false, movement: 'DEBIT', source_field: null },
+    ],
+    minor_amount_threshold: 100_000,
+    ...(minor_amount_basis ? { minor_amount_basis } : {}),
+    generic_nit: GENERIC,
+  });
+  const line = (line_id: number, account_code: string, tax_id: string, debit: number) => ({
+    line_id, entry_number: `CE-${line_id}`, entry_date: new Date('2026-05-01T00:00:00Z'),
+    entry_description: null, line_description: null, source_document_type: null, source_reference: null,
+    account_code, account_name: account_code, account_nature: 'debit' as const,
+    debit, credit: 0, third_party_tax_id: tax_id, third_party_dv: null,
+    third_party_document_type: '31', third_party_name: `Tercero ${tax_id}`, third_party_type: null, third_party_id: null,
+  });
+  // X: 60.000 de honorarios + 60.000 de servicios = 120.000 (dos conceptos).
+  // Y: 60.000 deducible + 60.000 no deducible = 120.000 (dos columnas).
+  // Z: 40.000 en total, siempre cuantía menor.
+  const ledger = [
+    line(1, '511025', NIT_X, 60_000),
+    line(2, '513505', NIT_X, 60_000),
+    line(3, '511025', NIT_Y, 60_000),
+    line(4, '511030', NIT_Y, 60_000),
+    line(5, '511025', '79000010', 40_000),
+  ];
+  const compute = (basis?: 'total_tercero' | 'por_columna') =>
+    computeExogenousFormat({ format: format(basis), ledger_lines: ledger, payroll_lines: [], trial: [] }).rows;
+  const find = (rows: ReturnType<typeof compute>, concept: string, nit: string) =>
+    rows.find((r) => r.concept_code === concept && r.third_party.nit === nit);
+
+  it('por defecto (sin valor) mide el total del tercero: 60.000 + 60.000 = 120.000 se reporta aparte', () => {
+    for (const rows of [compute(), compute('total_tercero')]) {
+      expect(find(rows, '5002', NIT_X)?.cells).toEqual({ pago_deducible: 60_000 });
+      expect(find(rows, '5004', NIT_X)?.cells).toEqual({ pago_deducible: 60_000 });
+      expect(find(rows, '5002', NIT_Y)?.cells).toEqual({ pago_deducible: 60_000, pago_no_deducible: 60_000 });
+      // Solo el tercero de 40.000 queda en el NIT genérico.
+      expect(find(rows, '5002', GENERIC)?.cells).toEqual({ pago_deducible: 40_000 });
+      expect(find(rows, '5004', GENERIC)).toBeUndefined();
+    }
+  });
+
+  it('por columna, cada valor de 60.000 queda bajo el tope y el tercero cae en cuantías menores', () => {
+    const rows = compute('por_columna');
+    expect(find(rows, '5002', NIT_X)).toBeUndefined();
+    expect(find(rows, '5004', NIT_X)).toBeUndefined();
+    expect(find(rows, '5002', NIT_Y)).toBeUndefined();
+    expect(find(rows, '5002', GENERIC)?.cells).toEqual({ pago_deducible: 160_000, pago_no_deducible: 60_000 });
+    expect(find(rows, '5004', GENERIC)?.cells).toEqual({ pago_deducible: 60_000 });
+  });
+
+  it('el motor toma el valor de la configuración y, sin él, usa total_tercero', async () => {
+    const run = async (options = {}) => {
+      const db = createFakeExogenousDb(buildLedger(options));
+      const engine = new ExogenousEngineService(db.client, new ExogenousConfigService(db.client));
+      return (await engine.compute(CTX, 2026, '1001')).format.minor_amount_basis;
+    };
+    expect(await run()).toBe('total_tercero');
+    expect(await run({ minor_amount_basis: 'por_columna' })).toBe('por_columna');
+  });
+});

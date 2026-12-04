@@ -10935,6 +10935,12 @@ enum exogenous_config_action_enum {
   UPDATE_CONCEPT
   RESTORE_CONCEPT
   RESTORE_FORMAT
+  UPDATE_MINOR_AMOUNT_BASIS
+}
+
+enum exogenous_minor_amount_basis_enum {
+  total_tercero
+  por_columna
 }
 
 enum exogenous_report_status_enum {
@@ -11751,6 +11757,9 @@ model exogenous_configs {
   format_code          String    @db.VarChar(10)
   template_id          Int
   version              Int       @default(1)
+  // Cómo se mide el tope de cuantías menores: sobre el total del tercero en el
+  // formato (por defecto) o celda por celda.
+  minor_amount_basis   exogenous_minor_amount_basis_enum @default(total_tercero)
   created_by_user_id   Int?
   updated_by_user_id   Int?
   created_at           DateTime  @default(now()) @db.Timestamp(6)

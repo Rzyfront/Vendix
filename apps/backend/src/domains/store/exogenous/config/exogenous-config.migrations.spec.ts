@@ -287,3 +287,29 @@ describe('M9 — la llave vieja solo cubre lo generado con el motor anterior (P2
     expect(model).toContain('@@unique([accounting_entity_id, fiscal_year, format_code, generation_number]');
   });
 });
+
+describe('M11 — tope de cuantías menores configurable (EXO-T0)', () => {
+  const M11 = readFileSync(
+    join(MIGRATIONS, '20270209090000_exogenous_minor_amount_basis/migration.sql'),
+    'utf8',
+  );
+  const SCHEMA = readFileSync(join(MIGRATIONS, '../schema.prisma'), 'utf8');
+
+  // Sentencias sin los comentarios: el encabezado DATA IMPACT nombra lo que no hace.
+  const SQL = M11.replace(/--.*$/gm, '');
+
+  it('es aditiva e idempotente: nada destructivo ni mutación de filas', () => {
+    expect(M11).toContain('-- DATA IMPACT:');
+    expect(SQL).not.toMatch(/\b(DROP|TRUNCATE|DELETE|UPDATE|CASCADE|RENAME)\b/i);
+    expect(SQL.match(/^\s*(ALTER|CREATE|DO|END|BEGIN|IF)\b/gim)?.length).toBeGreaterThan(0);
+    expect(M11).toContain(`ADD VALUE IF NOT EXISTS 'UPDATE_MINOR_AMOUNT_BASIS'`);
+    expect(M11).toMatch(/ADD COLUMN IF NOT EXISTS "minor_amount_basis"/);
+    expect(M11).toMatch(/IF NOT EXISTS \(SELECT 1 FROM pg_type WHERE typname = 'exogenous_minor_amount_basis_enum'\)/);
+  });
+
+  it('el valor por defecto es total_tercero, en la migración y en el schema', () => {
+    expect(M11).toMatch(/CREATE TYPE "exogenous_minor_amount_basis_enum" AS ENUM \('total_tercero', 'por_columna'\)/);
+    expect(M11).toMatch(/"minor_amount_basis" "exogenous_minor_amount_basis_enum" NOT NULL DEFAULT 'total_tercero'/);
+    expect(SCHEMA).toMatch(/minor_amount_basis\s+exogenous_minor_amount_basis_enum\s+@default\(total_tercero\)/);
+  });
+});

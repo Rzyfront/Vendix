@@ -7,6 +7,7 @@ import {
   ExogenousMovement,
   ExogenousRuleDto,
   UpdateConceptRulesDto,
+  UpdateMinorAmountBasisDto,
 } from './exogenous-config.dto';
 
 /**
@@ -280,6 +281,45 @@ export class ExogenousConfigService {
           concept_code,
           before: { rules: before.map((r: ExogenousRuleSnapshot) => this.snapshot(r)) },
           after: { rules },
+          user_id: ctx.user_id ?? null,
+        },
+      });
+      return updated;
+    });
+  }
+
+  /**
+   * EXO-T0: cambia cómo se mide el tope de cuantías menores del formato. Sube
+   * la versión y deja el valor de antes y de después en el historial.
+   */
+  async updateMinorAmountBasis(
+    ctx: ExogenousConfigContext,
+    fiscal_year: number,
+    format_code: string,
+    dto: UpdateMinorAmountBasisDto,
+  ) {
+    const config = await this.findConfigOrThrow(ctx, fiscal_year, format_code);
+    return this.prisma.$transaction(async (tx: any) => {
+      // Bloquea la fila antes de leer el valor anterior (ver updateConcept).
+      const updated = await tx.exogenous_configs.update({
+        where: { id: config.id },
+        data: {
+          version: { increment: 1 },
+          minor_amount_basis: dto.minor_amount_basis,
+          updated_by_user_id: ctx.user_id ?? null,
+          updated_at: new Date(),
+        },
+      });
+      await tx.exogenous_config_audit.create({
+        data: {
+          config_id: config.id,
+          organization_id: ctx.organization_id,
+          accounting_entity_id: ctx.accounting_entity_id,
+          config_version: updated.version,
+          action: 'UPDATE_MINOR_AMOUNT_BASIS',
+          concept_code: null,
+          before: { minor_amount_basis: config.minor_amount_basis ?? null },
+          after: { minor_amount_basis: dto.minor_amount_basis },
           user_id: ctx.user_id ?? null,
         },
       });

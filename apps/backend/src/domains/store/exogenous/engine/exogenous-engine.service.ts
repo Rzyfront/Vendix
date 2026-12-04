@@ -9,6 +9,10 @@ import {
 } from '../config/exogenous-config.service';
 import { isBlockedLegacyFormat } from '../exogenous-generator.service';
 import { computeExogenousFormat } from './exogenous-engine';
+import {
+  DEFAULT_MINOR_AMOUNT_BASIS,
+  type ExogenousMinorAmountBasis,
+} from '../config/exogenous-config.dto';
 import type {
   EngineFormat,
   EngineResult,
@@ -111,6 +115,9 @@ export class ExogenousEngineService {
         template.minor_amount_threshold == null
           ? null
           : num(template.minor_amount_threshold),
+      minor_amount_basis:
+        (config as { minor_amount_basis?: ExogenousMinorAmountBasis | null })
+          .minor_amount_basis ?? DEFAULT_MINOR_AMOUNT_BASIS,
       generic_nit: template.generic_nit ?? null,
     };
   }
