@@ -38,6 +38,7 @@ import {
 } from './api-v1-fiscal.util';
 import {
   ApiV1IdempotencyService,
+  IDEMPOTENCY_PENDING_TTL_MS,
   IdempotencyScope,
   requestHash,
 } from './api-v1-idempotency.service';
@@ -214,6 +215,13 @@ export function checkPayrollConsistency(dto: V1CreatePayrollDocumentDto): void {
  * environment, Idempotency-Key): a crashed first request is replayed by the
  * TTL takeover instead of numbering a second document.
  *
+ * A retry with the same key also finishes what the first request left
+ * undone, on the same row (`resume`): a document left `pending` by a crashed
+ * request (no number, or numbered but never sent) is numbered and sent, and a
+ * document whose send failed (`error`: configuration, certificate,
+ * connection) is sent again. A DIAN rejection (`rejected`: the data is
+ * invalid) is final: the same key answers the same document, never resent.
+ *
  * Test keys only get simulations (P26): the same validation (422/400), and
  * nothing is stored, numbered nor sent.
  */
@@ -260,15 +268,16 @@ export class ApiV1PayrollService {
     };
     const start = await this.idempotency.begin(scope, requestHash(body));
     if (start.kind === 'replay') {
-      return { document: toV1Payroll(await this.findRow(principal, start.document_id)), replayed: true };
+      return this.resume(principal, await this.findRow(principal, start.document_id), dto);
     }
 
     // Second barrier: a document already created with this key (its first
-    // request died before completing the row) is replayed, never renumbered.
+    // request died before completing the row) is never renumbered nor
+    // duplicated: it is replayed, or finished if it was left halfway.
     const prior = await this.findByKey(principal, key);
     if (prior) {
       await this.idempotency.complete(start.row_id, prior.id);
-      return { document: toV1Payroll(prior), replayed: true };
+      return this.resume(principal, prior, dto);
     }
 
     const table = this.prisma.api_v1_payroll_documents;
@@ -300,22 +309,81 @@ export class ApiV1PayrollService {
         const winner = await this.findByKey(principal, key);
         if (winner) {
           await this.idempotency.complete(start.row_id, winner.id);
-          return { document: toV1Payroll(winner), replayed: true };
+          return this.resume(principal, winner, dto);
         }
       }
       await this.idempotency.release(start.row_id);
       throw err;
     }
 
-    row = await table.update({
+    row = await this.assignNumber(row);
+    await this.idempotency.complete(start.row_id, row.id);
+    return { document: await this.emit(row.id, dto), replayed: false };
+  }
+
+  /**
+   * The document a retry with the same key finds (same body: the hash was
+   * already checked). A finished one (`accepted`, `rejected`) or one still in
+   * flight is answered as it is. One left unfinished is completed on the same
+   * row, after an atomic claim so two retries never send it twice:
+   *  - `error` (the send failed: configuration, certificate, connection):
+   *    sent again;
+   *  - `pending` and untouched for longer than the idempotency TTL (its
+   *    request died before numbering or before sending): numbered if it has
+   *    no number yet, then sent.
+   */
+  private async resume(
+    principal: ApiKeyPrincipal,
+    row: Record<string, any>,
+    dto: V1CreatePayrollDocumentDto,
+  ): Promise<{ document: V1PayrollDocument & { emission?: V1Emission }; replayed: true }> {
+    const now = new Date();
+    const table = this.prisma.api_v1_payroll_documents;
+    let claim: Record<string, unknown> | null = null;
+    if (row.status === 'error') {
+      claim = { id: row.id, status: 'error' };
+    } else if (row.status === 'pending' && !row.sent_at) {
+      const touched = new Date(row.updated_at ?? row.created_at).getTime();
+      if (now.getTime() - touched > IDEMPOTENCY_PENDING_TTL_MS) {
+        claim = {
+          id: row.id,
+          status: 'pending',
+          updated_at: { lt: new Date(now.getTime() - IDEMPOTENCY_PENDING_TTL_MS) },
+        };
+      }
+    }
+    if (!claim) return { document: toV1Payroll(row), replayed: true };
+
+    const taken = await table.updateMany({
+      where: claim,
+      data: { status: 'pending', updated_at: now },
+    });
+    if (taken.count !== 1) {
+      // Another retry claimed it first: answer its current state.
+      return { document: toV1Payroll(await this.findRow(principal, row.id)), replayed: true };
+    }
+    this.logger.log(`/v1 payroll document ${row.id} resumed from ${row.status} by a retry`);
+    const numbered = await this.assignNumber({ ...row, status: 'pending' });
+    return { document: await this.emit(numbered.id, dto), replayed: true };
+  }
+
+  /** `NEA` + row id, only once: a numbered row keeps its number. */
+  private async assignNumber(row: Record<string, any>): Promise<Record<string, any>> {
+    if (row.number) return row;
+    return this.prisma.api_v1_payroll_documents.update({
       where: { id: row.id },
       data: { number: `${V1_PAYROLL_PREFIX}${row.id}` },
     });
-    await this.idempotency.complete(start.row_id, row.id);
+  }
 
-    const { emission, data } = await this.send(row.id, dto);
-    const sent = await table.update({ where: { id: row.id }, data });
-    return { document: { ...toV1Payroll(sent), emission }, replayed: false };
+  /** Sends the numbered row and stores the DIAN result on it. */
+  private async emit(
+    id: number,
+    dto: V1CreatePayrollDocumentDto,
+  ): Promise<V1PayrollDocument & { emission: V1Emission }> {
+    const { emission, data } = await this.send(id, dto);
+    const sent = await this.prisma.api_v1_payroll_documents.update({ where: { id }, data });
+    return { ...toV1Payroll(sent), emission };
   }
 
   /** Emits with the ERP engine; never throws (the result goes in `emission`). */
