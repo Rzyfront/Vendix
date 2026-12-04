@@ -31,6 +31,7 @@ import {
   buildOrderItemFallbackChip,
   buildOrderItemPriceRows,
   buildOrderItemStateChips,
+  bookingStatusLabel,
   resolveOrderItemBookings,
   OrderItemFallbackChip,
   OrderItemPriceRows,
@@ -56,7 +57,7 @@ import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
-import { switchMap, finalize } from 'rxjs/operators';
+import { switchMap, finalize, catchError } from 'rxjs/operators';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -1642,6 +1643,10 @@ export class OrderDetailsPageComponent {
    * "Despacho / Remisiones" traceability card.
    */
   dispatchNotes = signal<DispatchNote[]>([]);
+  /** La carga de remisiones falló: la tarjeta muestra el aviso y «Reintentar». */
+  dispatchNotesError = signal(false);
+  /** Etiqueta en español del estado de una cita (no el valor crudo). */
+  readonly bookingStatusLabel = bookingStatusLabel;
   private rawTimeline = signal<any[]>([]);
   /**
    * order-truth-and-invoice-tz plan, Step 7 — mirrors
@@ -1652,7 +1657,7 @@ export class OrderDetailsPageComponent {
   private timelineLegacy = signal<boolean>(true);
   readonly isLegacyTimeline = computed<boolean>(() => this.timelineLegacy());
   isLoading = signal(false);
-  error: string | null = null;
+  error = signal<string | null>(null);
 
   // Role check
   isPrivilegedUser = signal(false);
@@ -2191,6 +2196,8 @@ export class OrderDetailsPageComponent {
 
   // Shipping method assignment
   shippingMethods = signal<StoreShippingMethod[]>([]);
+  /** La carga de métodos falló: se distingue de «no hay métodos activos». */
+  shippingMethodsError = signal(false);
   isLoadingShippingMethods = signal(false);
   showShippingMethodCard = signal(false);
   selectedShippingMethodId = signal<number | null>(null);
@@ -3656,11 +3663,15 @@ export class OrderDetailsPageComponent {
     if (!this.orderId) return;
 
     this.isLoading.set(true);
-    this.error = null;
+    this.error.set(null);
 
     forkJoin({
       order: this.ordersService.getOrderById(this.orderId),
-      timeline: this.ordersService.getOrderTimeline(this.orderId),
+      // El historial es secundario: si falla, la orden se muestra igual
+      // con el historial vacío en vez de tumbar toda la vista.
+      timeline: this.ordersService
+        .getOrderTimeline(this.orderId)
+        .pipe(catchError(() => of(null))),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -3772,7 +3783,7 @@ export class OrderDetailsPageComponent {
         },
         error: (err) => {
           console.error('Error loading order data:', err);
-          this.error = 'No se pudo cargar la informacion de la orden.';
+          this.error.set('No se pudo cargar la orden.');
           this.isLoading.set(false);
         },
       });
@@ -5751,19 +5762,24 @@ export class OrderDetailsPageComponent {
 
   /**
    * Load the dispatch notes (remisiones) for the current order. Failures are
-   * non-fatal: the card simply stays hidden. Called from `loadData()`.
+   * non-fatal: the card shows a short notice with «Reintentar». Called from
+   * `loadData()` and from that retry button.
    */
-  private loadDispatchNotes(): void {
+  loadDispatchNotes(): void {
     if (!this.orderId) return;
     const numericOrderId = Number(this.orderId);
     if (!Number.isFinite(numericOrderId)) return;
+    this.dispatchNotesError.set(false);
     this.dispatchNotesService
       .getByOrder(numericOrderId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (notes) =>
           this.dispatchNotes.set(Array.isArray(notes) ? notes : []),
-        error: () => this.dispatchNotes.set([]),
+        error: () => {
+          this.dispatchNotes.set([]);
+          this.dispatchNotesError.set(true);
+        },
       });
   }
 
@@ -5806,6 +5822,7 @@ export class OrderDetailsPageComponent {
     this.showShippingMethodCard.set(true);
     if (this.shippingMethods().length === 0) {
       this.isLoadingShippingMethods.set(true);
+      this.shippingMethodsError.set(false);
       this.shippingMethodsService
         .getStoreShippingMethods()
         .pipe(takeUntilDestroyed(this.destroyRef))
@@ -5816,6 +5833,7 @@ export class OrderDetailsPageComponent {
           },
           error: () => {
             this.shippingMethods.set([]);
+            this.shippingMethodsError.set(true);
             this.isLoadingShippingMethods.set(false);
           },
         });
@@ -8048,7 +8066,14 @@ export class OrderDetailsPageComponent {
     const refund = (notice.suggested_refund_ids ?? [])
       .map((id) => this.orderRefunds().find((r) => r.id === id))
       .find((r) => r != null && candidates.has(r.id));
-    if (refund) this.startRefundNote(refund);
+    if (refund) {
+      this.startRefundNote(refund);
+      return;
+    }
+    // Sin reembolso con detalle mapeable: antes el clic no hacía nada.
+    this.toastService.info(
+      'No hay un reembolso con detalle listo para esta nota crédito.',
+    );
   }
 
   getAuditActionLabel(action: string): string {
@@ -8926,6 +8951,12 @@ export class OrderDetailsPageComponent {
     this.refundNoteState.set(null);
     this.refundSourceChoices.set({});
     this.refundShippingChoice.set(null);
+  }
+
+  /** Reintenta crear la nota cuando la creación falló (sin nota en borrador). */
+  retryRefundNote(refund: RefundRecord): void {
+    this.dismissRefundNote();
+    this.startRefundNote(refund);
   }
 
   onRefundNoteIssued(invoice: Invoice): void {

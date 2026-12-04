@@ -70,7 +70,7 @@ export interface OrderItemStateChip {
   hintEnd?: string;
   /** `data-production-status` del chip de la orden de producción. */
   productionStatus?: string;
-  /** Solo el respaldo: su ayuda vive únicamente en el tooltip y debe recibir foco. */
+  /** Fuerza el foco aunque no haya `hint` (el chip de respaldo). Los chips con `hint` siempre lo reciben. */
   focusable?: boolean;
 }
 
@@ -373,6 +373,7 @@ function isBookingList(
   return Array.isArray(value);
 }
 
-function bookingStatusLabel(status: string): string {
+/** Spanish label for a booking status (raw value as fallback). */
+export function bookingStatusLabel(status: string): string {
   return BOOKING_STATUS_LABELS[status] ?? status;
 }
