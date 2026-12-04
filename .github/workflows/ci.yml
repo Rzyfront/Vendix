@@ -155,10 +155,8 @@ jobs:
       - name: nest build
         working-directory: apps/backend
 
-        # 8 GB, igual que el chequeo de tipos: con FV7 el build quedó por
-        # encima de 6 GB (el cliente Prisma es el peso, no el código nuevo).
         env:
-          NODE_OPTIONS: --max-old-space-size=8192
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build
       - name: assert build assets
         working-directory: apps/backend
