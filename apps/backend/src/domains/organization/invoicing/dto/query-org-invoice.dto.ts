@@ -45,6 +45,9 @@ export class QueryOrgInvoiceDto {
     'credit_note',
     'debit_note',
     'export_invoice',
+    // F6 (D-04): the «Documentos soporte» tab of the organization reads them.
+    'support_document',
+    'support_adjustment_note',
   ])
   invoice_type?: string;
 

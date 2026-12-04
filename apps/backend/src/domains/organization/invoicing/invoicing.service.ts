@@ -7,6 +7,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { QueryOrgInvoiceDto } from './dto/query-org-invoice.dto';
 
+/** Statuses of a document that was actually issued (F-08). */
+const ISSUED_INVOICE_STATUSES = ['validated', 'sent', 'accepted'];
+/** Issued document types that add to «Facturado»; credit notes subtract. */
+const BILLED_POSITIVE_TYPES = ['sales_invoice', 'export_invoice', 'debit_note'];
+
 const ORG_INVOICE_INCLUDE = {
   store: { select: { id: true, name: true, slug: true } },
   resolution: {
@@ -122,16 +127,19 @@ export class OrgInvoicingService {
       customer_id: query.customer_id,
     });
 
-    const [totals, byStatus, byStore] = await Promise.all([
+    // F-08: «Facturado» (subtotal/tax/withholding/total) counts only issued
+    // documents (validated, sent, accepted) and nets credit notes out. Drafts,
+    // rejected, cancelled and voided documents, purchases and support
+    // documents never inflate it. `invoice_count`, `by_status` and `by_store`
+    // keep describing every document in scope.
+    const issuedWhere: Prisma.invoicesWhereInput = {
+      AND: [where, { status: { in: ISSUED_INVOICE_STATUSES as any } }],
+    };
+
+    const [totals, byStatus, byStore, issuedByType] = await Promise.all([
       this.orgPrisma.invoices.aggregate({
         where,
         _count: { id: true },
-        _sum: {
-          subtotal_amount: true,
-          tax_amount: true,
-          withholding_amount: true,
-          total_amount: true,
-        },
       }),
       this.orgPrisma.invoices.groupBy({
         by: ['status'],
@@ -145,7 +153,37 @@ export class OrgInvoicingService {
         _count: { id: true },
         _sum: { total_amount: true },
       }),
+      this.orgPrisma.invoices.groupBy({
+        by: ['invoice_type'],
+        where: issuedWhere,
+        _sum: {
+          subtotal_amount: true,
+          tax_amount: true,
+          withholding_amount: true,
+          total_amount: true,
+        },
+      }),
     ]);
+
+    const billed = {
+      subtotal_amount: 0,
+      tax_amount: 0,
+      withholding_amount: 0,
+      total_amount: 0,
+    };
+    for (const row of issuedByType) {
+      const type = String(row.invoice_type);
+      const sign = BILLED_POSITIVE_TYPES.includes(type)
+        ? 1
+        : type === 'credit_note'
+          ? -1
+          : 0;
+      if (sign === 0) continue;
+      billed.subtotal_amount += sign * Number(row._sum?.subtotal_amount || 0);
+      billed.tax_amount += sign * Number(row._sum?.tax_amount || 0);
+      billed.withholding_amount += sign * Number(row._sum?.withholding_amount || 0);
+      billed.total_amount += sign * Number(row._sum?.total_amount || 0);
+    }
 
     const storeIds = byStore.map((row) => row.store_id).filter(Boolean) as number[];
     const stores = storeIds.length
@@ -161,10 +199,10 @@ export class OrgInvoicingService {
       store_id: scope.store_id,
       accounting_entity_id: scope.accounting_entity_id,
       invoice_count: totals._count.id,
-      subtotal_amount: Number(totals._sum.subtotal_amount || 0),
-      tax_amount: Number(totals._sum.tax_amount || 0),
-      withholding_amount: Number(totals._sum.withholding_amount || 0),
-      total_amount: Number(totals._sum.total_amount || 0),
+      subtotal_amount: billed.subtotal_amount,
+      tax_amount: billed.tax_amount,
+      withholding_amount: billed.withholding_amount,
+      total_amount: billed.total_amount,
       by_status: byStatus.map((row) => ({
         status: row.status,
         count: row._count.id,
