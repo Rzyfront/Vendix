@@ -114,6 +114,19 @@ export class FiscalProcessReadinessService {
     this.emissionEvaluator = evaluator;
   }
 
+  /**
+   * F5-R8 (DT-39): the emission lock asked without throwing — area active and
+   * no blocking pending item. `null` when the invoicing module is not loaded
+   * (callers keep their previous behavior).
+   */
+  async isAreaAutomationReady(
+    _area: 'invoicing',
+    ctx: { organization_id: number; store_id: number | null },
+  ): Promise<EmissionEvaluation | null> {
+    if (!this.emissionEvaluator) return null;
+    return this.emissionEvaluator(ctx);
+  }
+
   async isProcessReady(
     process: FiscalProcess,
     ctx: FiscalProcessContext,

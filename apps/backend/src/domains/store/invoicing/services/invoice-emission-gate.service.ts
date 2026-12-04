@@ -3,6 +3,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
+import { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
+import { FiscalEmissionPendingService } from '@common/services/fiscal-emission-pending.service';
 import {
   EmissionEvaluation,
   EmissionPendingItem,
@@ -155,6 +157,12 @@ export class InvoiceEmissionGateService implements OnModuleInit {
     // al iniciar el módulo para que haya un solo candado y no dos.
     @Optional()
     private readonly processReadiness?: FiscalProcessReadinessService,
+    // F5-R8 (Q6 = A): an area activated with pending items holds emission
+    // until they are completed. Optional for specs built with `new`.
+    @Optional()
+    private readonly statusResolver?: FiscalStatusResolverService,
+    @Optional()
+    private readonly emissionPending?: FiscalEmissionPendingService,
   ) {}
 
   onModuleInit(): void {
@@ -189,7 +197,70 @@ export class InvoiceEmissionGateService implements OnModuleInit {
     await this.assertInvoicingAreaEnabled(context, family);
     if (opts.enablement !== false) {
       await this.assertElectronicEmissionLive(context, family);
+      await this.assertNoBlockingPending(context, family);
     }
+  }
+
+  /**
+   * F5-R8 (Q6 = A · DT-39): the third data lock. When the assistant activated
+   * the invoicing area with steps still missing (`activated_with_pending`),
+   * nothing is sent to the DIAN while a pending item with `blocks_emission`
+   * remains. Completing them releases emission on the next action, with no
+   * listener or migration. Areas activated complete (or before F5) are never
+   * flagged, so they behave exactly as before.
+   */
+  async assertNoBlockingPending(
+    context: EmissionGateContext,
+    family: PlanEmissionFamily = 'invoicing',
+  ): Promise<void> {
+    if (family !== 'invoicing' || !this.statusResolver || !this.emissionPending) {
+      return;
+    }
+    const organization_id = Number(context.organization_id);
+    if (!Number.isFinite(organization_id)) return;
+    const store_id = context.store_id != null ? Number(context.store_id) : null;
+
+    const { fiscal_status } = await this.statusResolver.getStatusBlock(
+      organization_id,
+      store_id,
+    );
+    if (fiscal_status.invoicing?.activated_with_pending !== true) return;
+
+    const blocking = (
+      await this.emissionPending.emissionPending(
+        { organization_id, store_id },
+        'invoicing',
+      )
+    ).filter((item) => item.blocks_emission);
+    if (blocking.length === 0) return;
+
+    const pending: EmissionPendingItem[] = blocking.map((item) => ({
+      key: item.key,
+      label: item.label,
+      action_route: item.action_route,
+    }));
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_PENDING_001,
+      `${emissionDataMessage(pending)} La emisión electrónica empieza a funcionar cuando completes lo pendiente.`,
+      {
+        family,
+        ...(store_id != null && { store_id }),
+        pending,
+        wizard_url: EMISSION_WIZARD_URL,
+      },
+    );
+  }
+
+  /**
+   * F5-R8 (DT-39): «¿puede la automatización emitir en esta área?». Area
+   * ACTIVE/LOCKED and no blocking pending item = the same `evaluate` of F2
+   * plus the pending items. One lock, asked instead of thrown.
+   */
+  async isAreaAutomationReady(
+    area: 'invoicing',
+    context: EmissionGateContext,
+  ): Promise<EmissionEvaluation> {
+    return this.evaluate(area, 'invoice', context);
   }
 
   /**
