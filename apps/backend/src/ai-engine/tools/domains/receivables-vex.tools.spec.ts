@@ -9,6 +9,7 @@ import {
 } from '../../../domains/store/accounts-receivable/services/payment-agreement.service';
 import { AccountsReceivableService } from '../../../domains/store/accounts-receivable/accounts-receivable.service';
 import { VexFiscalAuditService } from '../../../domains/store/vex/services/vex-fiscal-audit.service';
+import { WriteBatchService } from '../../../domains/store/vex/services/write-batch.service';
 import { AI_FISCAL_WRITE_APPLIED } from '../../../domains/store/vex/services/vex-fiscal-audit.labels';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { FISCAL_WRITE_APPLIED_EVENT } from '../fiscal-write-applied.event';
@@ -939,4 +940,148 @@ describe('write_off_receivable · castigar cartera', () => {
     expect(updates[1].notes).not.toMatch(/Motivo/);
     expect(events.emit.mock.calls[1][1]).not.toHaveProperty('reason');
   });
+});
+
+describe('castigo y acuerdo · nunca en un lote (R3 / A2)', () => {
+  /**
+   * Lote real (`WriteBatchService.propose`) sobre el registro real de cartera.
+   * El clasificador del plan no marca nada: el rechazo sale del propio
+   * contrato de la herramienta (`irreversible: true`).
+   */
+  function batch() {
+    const built = build();
+    const createMany = jest.fn().mockResolvedValue({ count: 1 });
+    const batchPrisma = {
+      ai_agent_write_batches: {
+        createMany,
+        findFirst: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      ai_conversations: {
+        findFirst: jest.fn(async ({ where }: any) => ({ id: where.id })),
+      },
+    };
+    const blocks = { create: jest.fn(), toUiBlock: jest.fn() };
+    const service = new WriteBatchService(
+      batchPrisma as any,
+      built.registry,
+      { classifySteps: jest.fn().mockReturnValue({ reconfirm: [] }) } as any,
+      blocks as any,
+    );
+    return { ...built, service, createMany, blocks };
+  }
+
+  const PROFILE_STEP = {
+    tool: 'update_customer_collection_profile',
+    arguments: { customer_id: ANA.id, email: 'cobros@ana.co' },
+    label: 'Correo de cobro de Ana Ruiz',
+  };
+
+  it.each([
+    {
+      tool: 'write_off_receivable',
+      arguments: { receivable_id: 13, reason: 'Cliente ilocalizable tras 180 días' },
+      label: 'Castigar la cuenta FV-1003',
+    },
+    {
+      tool: 'create_payment_agreement',
+      arguments: {
+        receivable_id: 12,
+        num_installments: 3,
+        start_date: '2027-01-15',
+        interest_rate: 3,
+      },
+      label: 'Acuerdo de pago de FV-1002',
+    },
+  ])('un lote con $tool se rechaza: sin lote, sin token y sin escribir', (step) =>
+    scope(async () => {
+      const h = batch();
+      // Solo, o acompañado de un cambio reversible: siempre fuera del lote.
+      for (const steps of [[step], [step, PROFILE_STEP]]) {
+        const answer: any = await h.service.propose({
+          conversationId: 9,
+          goal: 'Gestionar la cartera de Ana y Bruno',
+          steps,
+        });
+        expect(answer).toMatchObject({ refused: true, reason: 'irreversible' });
+        expect(answer.explanation).toMatch(/no se puede deshacer/);
+        expect(answer.explanation).toMatch(/No la incluí en el lote/);
+        expect(answer).not.toHaveProperty('batches');
+      }
+      expect(h.createMany).not.toHaveBeenCalled();
+      expect(h.blocks.create).not.toHaveBeenCalled();
+      expect(h.confirmations.issue).not.toHaveBeenCalled();
+      expect(h.deps.accountsReceivableService.writeOff).not.toHaveBeenCalled();
+      expect(h.deps.agreementService.create).not.toHaveBeenCalled();
+      expect(writeCalls(h.deps, h.arPrisma)).toBe(0);
+    }),
+  );
+
+  it('el mismo lote sin el paso irreversible sí se propone (control)', () =>
+    scope(async () => {
+      const h = batch();
+      const answer: any = await h.service.propose({
+        conversationId: 9,
+        goal: 'Actualizar datos de cobro',
+        steps: [PROFILE_STEP],
+      });
+      expect(answer.batches).toHaveLength(1);
+      expect(h.createMany).toHaveBeenCalledTimes(1);
+      expect(writeCalls(h.deps, h.arPrisma)).toBe(0);
+    }));
+});
+
+describe('fecha de corte · día de la tienda, no de UTC', () => {
+  // 3 de diciembre, 20:30 en Bogotá = 4 de diciembre, 01:30 en UTC.
+  const BOGOTA_NIGHT = new Date('2026-12-04T01:30:00Z');
+  beforeEach(() =>
+    jest.useFakeTimers({
+      now: BOGOTA_NIGHT,
+      doNotFake: [
+        'nextTick',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'hrtime',
+        'performance',
+      ],
+    }),
+  );
+  afterEach(() => jest.useRealTimers());
+
+  it('después de las 19:00 en Bogotá, edades, estado de cuenta y Excel dicen que el corte es hoy', () =>
+    scope(async () => {
+      const { registry, uploads } = build();
+
+      const aging = await read(registry, 'get_receivables_aging');
+      expect(aging.as_of).toBe('2026-12-03');
+
+      const statement = await read(registry, 'get_customer_statement', {
+        customer_name: 'Ana Ruiz',
+      });
+      expect(statement.as_of).toBe('2026-12-03');
+
+      await read(registry, 'export_receivables_report');
+      const book = new Workbook();
+      await book.xlsx.load(uploads[0].buffer as any);
+      const filterText = book
+        .getWorksheet('Filtros')!
+        .getSheetValues()
+        .flat()
+        .join(' | ');
+      expect(filterText).toMatch(/Fecha de corte \| 2026-12-03/);
+      expect(filterText).not.toMatch(/2026-12-04/);
+    }));
+
+  it('sigue la zona configurada de la tienda (en UTC el corte ya es el día siguiente)', () =>
+    scope(async () => {
+      const { deps, registry } = build();
+      deps.storeTimezone.mockResolvedValue('UTC');
+      const aging = await read(registry, 'get_receivables_aging');
+      expect(aging.as_of).toBe('2026-12-04');
+    }));
 });

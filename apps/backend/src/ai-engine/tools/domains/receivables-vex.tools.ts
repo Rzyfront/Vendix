@@ -22,7 +22,10 @@ import type { S3Service } from '../../../common/services/s3.service';
 import { buildReportBuffer } from '../../../common/reports/report-builder';
 import type { ReportColumn } from '../../../common/reports/report-column.types';
 import { buildReportFilename } from '../../../common/reports/report-response.util';
-import { DEFAULT_STORE_TIMEZONE } from '../../../common/utils/store-timezone.util';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  localDateString,
+} from '../../../common/utils/store-timezone.util';
 
 /**
  * FV4 · TV4 (R1, R14 · RV1.1) — Vex en cartera.
@@ -168,6 +171,30 @@ const isoDay = (value: unknown): string | null => {
 /** Pesos legibles en la tarjeta («$ 1.250.000» o «$ 1.250.000,5»). */
 export function money(value: unknown): string {
   return `$ ${num(value).toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * Fecha de corte: el día civil de `now` en la zona de la tienda, no en UTC
+ * (en Bogotá, después de las 19:00 UTC ya es «mañana»). Zona inválida → la
+ * de la plataforma.
+ */
+function storeDayIn(now: Date, tz: string): string {
+  try {
+    return localDateString(now, tz);
+  } catch {
+    return localDateString(now, DEFAULT_STORE_TIMEZONE);
+  }
+}
+
+async function storeDay(
+  deps: Pick<ReceivablesVexToolDeps, 'storeTimezone'>,
+  store_id: number | undefined,
+  now: Date,
+): Promise<string> {
+  const tz = await deps
+    .storeTimezone(store_id)
+    .catch(() => DEFAULT_STORE_TIMEZONE);
+  return storeDayIn(now, tz);
 }
 
 function localNow(tz: string): string {
@@ -631,7 +658,7 @@ export function createReceivablesVexTools(
         },
       },
       requiredPermissions: [PERM_AR_READ],
-      handler: guard(async (args) => {
+      handler: guard(async (args, context) => {
         const now = new Date();
         const [screen, detail] = await Promise.all([
           deps.agingService.getAgingReport(),
@@ -678,7 +705,7 @@ export function createReceivablesVexTools(
             by_age: presentBuckets(entry.buckets),
           }));
         return {
-          as_of: isoDay(now),
+          as_of: await storeDay(deps, context.store_id, now),
           by_age: presentBuckets(screen.buckets),
           total: num(screen.total),
           accounts: screen.record_count,
@@ -716,7 +743,7 @@ export function createReceivablesVexTools(
         },
       },
       requiredPermissions: [PERM_AR_READ],
-      handler: guard(async (args) => {
+      handler: guard(async (args, context) => {
         const resolved = await resolveCustomer(args);
         if (!resolved.ok) return resolved.result;
         const { rows, total, capped } = await customerReceivables(
@@ -796,7 +823,7 @@ export function createReceivablesVexTools(
             email: first.customer?.email ?? null,
             phone: first.customer?.phone ?? null,
           },
-          as_of: isoDay(now),
+          as_of: await storeDay(deps, context.store_id, now),
           totals: {
             accounts: rows.length,
             open_accounts,
@@ -939,7 +966,7 @@ export function createReceivablesVexTools(
               rows: [
                 { filter: 'Reporte', value: 'Cartera por edades' },
                 { filter: 'Cliente', value: customer_label },
-                { filter: 'Fecha de corte', value: isoDay(now) ?? '' },
+                { filter: 'Fecha de corte', value: storeDayIn(now, tz) },
                 {
                   filter: 'Estados incluidos',
                   value: 'Abierta, Parcial y Vencida',
