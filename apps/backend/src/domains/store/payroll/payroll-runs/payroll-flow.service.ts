@@ -224,25 +224,68 @@ export class PayrollFlowService {
    * encendida (`electronic_emission_enabled`), llegue por donde llegue. Va
    * antes de cualquier transmisión o cambio de estado.
    */
-  private async assertPlanIncludesPayroll(run: {
-    organization_id: number | null;
-    store_id: number | null;
-  }): Promise<void> {
+  private async assertPlanIncludesPayroll(
+    run: {
+      organization_id: number | null;
+      store_id: number | null;
+    },
+    document: 'payroll' | 'payroll_adjustment' = 'payroll',
+  ): Promise<void> {
     // La corrida manda: una nómina de organización (`store_id` nulo) se juzga
     // con el plan de la organización, no con el de la tienda de la sesión. El
     // contexto solo suple una corrida sin organización.
     if (run.organization_id != null) {
-      await this.plan_emission_gate?.assertIncludes('payroll', {
-        organization_id: run.organization_id,
-        store_id: run.store_id ?? null,
-      });
+      await this.plan_emission_gate?.assertIncludes(
+        'payroll',
+        {
+          organization_id: run.organization_id,
+          store_id: run.store_id ?? null,
+        },
+        { document },
+      );
       return;
     }
     const context = RequestContextService.getContext();
-    await this.plan_emission_gate?.assertIncludes('payroll', {
-      organization_id: context?.organization_id ?? null,
-      store_id: run.store_id ?? context?.store_id ?? null,
-    });
+    await this.plan_emission_gate?.assertIncludes(
+      'payroll',
+      {
+        organization_id: context?.organization_id ?? null,
+        store_id: run.store_id ?? context?.store_id ?? null,
+      },
+      { document },
+    );
+  }
+
+  /**
+   * F2-R9 (DT-4): después del plan, los datos. Transmitir a la DIAN exige la
+   * habilitación de nómina electrónica activa (la misma regla de
+   * `hasActivePayrollEnablement`, que también decide `can_transmit`). Código
+   * existente `PAYROLL_PROVIDER_002` (412), con `pending` agregado (DT-3).
+   * Una corrida sin entidad fiscal no se puede juzgar y sigue como hoy.
+   */
+  private async assertPayrollEnablementReady(run: {
+    organization_id: number | null;
+    store_id: number | null;
+    accounting_entity_id?: number | null;
+  }): Promise<void> {
+    if (run.organization_id == null || run.accounting_entity_id == null) return;
+    if (await this.hasActivePayrollEnablement(run)) return;
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_PROVIDER_002,
+      'Así no va a funcionar la emisión: falta la habilitación de nómina electrónica ante la DIAN. Complétala para poder transmitir la nómina; mientras tanto puedes aprobarla y marcarla pagada.',
+      {
+        family: 'payroll',
+        ...(run.store_id != null && { store_id: run.store_id }),
+        pending: [
+          {
+            key: 'dian.payroll_enablement',
+            label: 'Habilitación de nómina electrónica',
+            action_route: '/admin/invoicing/dian-config/payroll',
+          },
+        ],
+        wizard_url: '/admin/fiscal/wizard',
+      },
+    );
   }
 
   private getContext() {
@@ -1489,6 +1532,8 @@ export class PayrollFlowService {
         `No se puede enviar a la DIAN una nómina «${STATUS_LABELS_ES[run.status] ?? run.status}». Debe estar «Aprobada» o «Pagada».`,
       );
     }
+    // F2-R9: data after the plan; the run's own state answers first, as before.
+    await this.assertPayrollEnablementReady(run);
 
     const payroll_items = run.payroll_items || [];
 
@@ -1600,7 +1645,7 @@ export class PayrollFlowService {
     },
   ) {
     const run = await this.getPayrollRun(payroll_run_id);
-    await this.assertPlanIncludesPayroll(run);
+    await this.assertPlanIncludesPayroll(run, 'payroll_adjustment');
 
     // Adjustment notes can only be sent for runs already sent/accepted/paid
     if (!['sent', 'accepted', 'paid'].includes(run.status)) {
@@ -1609,6 +1654,8 @@ export class PayrollFlowService {
         `No se puede enviar una nota de ajuste desde una nómina «${STATUS_LABELS_ES[run.status] ?? run.status}». Debe estar «Enviada», «Aceptada» o «Pagada».`,
       );
     }
+    // F2-R9: data after the plan and the run's state.
+    await this.assertPayrollEnablementReady(run);
 
     const payroll_items = run.payroll_items || [];
     const item = payroll_items.find((i: any) => i.id === payroll_item_id);

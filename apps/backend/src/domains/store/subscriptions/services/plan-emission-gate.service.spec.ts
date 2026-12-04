@@ -1,4 +1,8 @@
-import { PlanEmissionGateService } from './plan-emission-gate.service';
+import {
+  PLAN_EMISSION_OBLIGATION_LINE,
+  PlanEmissionDocument,
+  PlanEmissionGateService,
+} from './plan-emission-gate.service';
 
 /**
  * QUI-680: the fiscal onboarding is open on every plan; the plan only stops
@@ -68,8 +72,9 @@ describe('PlanEmissionGateService', () => {
     expect(error.getStatus()).toBe(403);
     const body = error.getResponse();
     expect(body.message).toBe(
-      'Tu plan Emprendedor no incluye la emisión de documentos electrónicos (facturas, notas crédito y débito, documento soporte y documento equivalente POS). Puedes dejar lista tu configuración de facturación; para emitir, cambia a un plan que la incluya: Empresarial Pro · IA Business.',
+      'No puedes emitir facturas porque tu plan Emprendedor no tiene facturación electrónica. Puedes dejar todo configurado y tus facturas en borrador; para emitirlas, cambia a un plan que la incluya: Empresarial Pro · IA Business. Si estás obligado a facturar electrónicamente, necesitas emitirlo con un plan que lo incluya o con tu proveedor actual.',
     );
+    // F2-R4 · DT-3: every field of before stays; `family`/`document` are added.
     expect(body.details).toEqual({
       module: 'invoicing',
       module_name: 'Facturación electrónica',
@@ -77,6 +82,8 @@ describe('PlanEmissionGateService', () => {
       required_plans: offers,
       upgrade_url: '/admin/subscription/plans?from=invoicing',
       reason: 'emission',
+      family: 'invoicing',
+      document: 'invoice',
     });
     expect(planAccess.emissionForStore).toHaveBeenCalledWith(10);
     expect(planAccess.emissionDenial).toHaveBeenCalledWith('invoicing', emprendedor);
@@ -142,11 +149,13 @@ describe('PlanEmissionGateService', () => {
 
     expect(error.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
     expect(error.getResponse().message).toBe(
-      'Tu plan Emprendedor no incluye la nómina electrónica. Puedes dejar lista tu configuración; para transmitirla a la DIAN, cambia a un plan que la incluya: Empresarial Pro · IA Business.',
+      'No puedes transmitir la nómina electrónica porque tu plan Emprendedor no la incluye. Puedes registrar empleados y liquidar la nómina; para transmitirla a la DIAN, cambia a un plan que la incluya: Empresarial Pro · IA Business.',
     );
     expect(error.getResponse().details).toMatchObject({
       module: 'payroll',
       reason: 'emission',
+      family: 'payroll',
+      document: 'payroll',
     });
   });
 
@@ -160,7 +169,9 @@ describe('PlanEmissionGateService', () => {
     expect(planAccess.emissionBlockedForOrganization).toHaveBeenCalledWith(6);
     expect(planAccess.emissionForStore).not.toHaveBeenCalled();
     expect(error.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
-    expect(error.getResponse().message).toMatch(/^Tu plan actual no incluye/);
+    expect(error.getResponse().message).toMatch(
+      /^No puedes emitir facturas porque tu plan actual no tiene/,
+    );
     expect(error.getResponse().details.current_plan).toBeNull();
   });
 
@@ -182,11 +193,73 @@ describe('PlanEmissionGateService', () => {
     );
 
     expect(error.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
-    expect(error.getResponse().message).toMatch(/cambia a un plan que la incluya\.$/);
+    expect(error.getResponse().message).toContain(
+      `cambia a un plan que la incluya. ${PLAN_EMISSION_OBLIGATION_LINE}`,
+    );
     expect(error.getResponse().details).toMatchObject({
       module: 'invoicing',
       required_plans: [],
       reason: 'emission',
+    });
+  });
+
+  /**
+   * F2-R4 · F2-R12 (S3 table): one exact text per document; the plan and the
+   * document are named, never an internal id.
+   */
+  describe('F2 · message per document', () => {
+    const OPTS = ': Empresarial Pro · IA Business';
+    const A1 = ` ${PLAN_EMISSION_OBLIGATION_LINE}`;
+    const cases: Array<[PlanEmissionDocument, 'invoicing' | 'payroll', string]> = [
+      ['invoice', 'invoicing', `No puedes emitir facturas porque tu plan Emprendedor no tiene facturación electrónica. Puedes dejar todo configurado y tus facturas en borrador; para emitirlas, cambia a un plan que la incluya${OPTS}.${A1}`],
+      ['credit_note', 'invoicing', `No puedes emitir notas crédito ni débito porque tu plan Emprendedor no tiene facturación electrónica. Puedes dejar todo configurado y tus notas en borrador; para emitirlas, cambia a un plan que la incluya${OPTS}.${A1}`],
+      ['debit_note', 'invoicing', `No puedes emitir notas crédito ni débito porque tu plan Emprendedor no tiene facturación electrónica. Puedes dejar todo configurado y tus notas en borrador; para emitirlas, cambia a un plan que la incluya${OPTS}.${A1}`],
+      ['support_document', 'invoicing', `No puedes emitir documentos soporte porque tu plan Emprendedor no tiene facturación electrónica. Puedes dejar todo configurado y tus documentos soporte en borrador; para emitirlos, cambia a un plan que la incluya${OPTS}.${A1}`],
+      ['support_adjustment', 'invoicing', `No puedes emitir documentos soporte porque tu plan Emprendedor no tiene facturación electrónica. Puedes dejar todo configurado y tus documentos soporte en borrador; para emitirlos, cambia a un plan que la incluya${OPTS}.${A1}`],
+      ['pos_equivalent', 'invoicing', `La venta quedó registrada, pero no se emitió el documento electrónico POS porque tu plan Emprendedor no tiene facturación electrónica. Para emitirlo, cambia a un plan que la incluya${OPTS}.${A1}`],
+      ['document_event', 'invoicing', `No puedes aceptar ni rechazar ante la DIAN documentos ya emitidos porque tu plan Emprendedor no tiene facturación electrónica. El documento FE-120 queda como está; para cerrarlo, cambia a un plan que la incluya${OPTS}.`],
+      ['received_event', 'invoicing', `No puedes enviar a la DIAN eventos de facturas recibidas (acuse, recibo, aceptación o reclamo) porque tu plan Emprendedor no tiene facturación electrónica. Sin plan, regístralos en el portal de la DIAN para no perder los plazos; para hacerlo desde Vendix, cambia a un plan que la incluya${OPTS}.`],
+      ['payroll', 'payroll', `No puedes transmitir la nómina electrónica porque tu plan Emprendedor no la incluye. Puedes registrar empleados y liquidar la nómina; para transmitirla a la DIAN, cambia a un plan que la incluya${OPTS}.`],
+      ['payroll_adjustment', 'payroll', `No puedes transmitir la nómina electrónica porque tu plan Emprendedor no la incluye. Puedes registrar empleados y liquidar la nómina; para transmitirla a la DIAN, cambia a un plan que la incluya${OPTS}.`],
+    ];
+
+    it.each(cases)('%s ⇒ exact text, family and document in details', async (document, family, text) => {
+      const { gate } = build({ store: { current: emprendedor, enabled: false } });
+      const error = await catchError(
+        gate.assertIncludes(
+          family,
+          { organization_id: 6, store_id: 10 },
+          { document, document_number: 'FE-120' },
+        ),
+      );
+      expect(error.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(error.getStatus()).toBe(403);
+      expect(error.getResponse().message).toBe(text);
+      expect(error.getResponse().details).toMatchObject({
+        reason: 'emission',
+        family,
+        document,
+        module: family,
+      });
+      // DT-68: no internal id in the text (store 10, organization 6).
+      expect(error.getResponse().message).not.toMatch(/\b(10|6)\b|#\d/);
+    });
+
+    it('document_event without number ⇒ «El documento queda como está», no id', async () => {
+      const { gate } = build({ store: { current: emprendedor, enabled: false } });
+      const error = await catchError(
+        gate.assertIncludes('invoicing', { organization_id: 6, store_id: 10 }, { document: 'document_event' }),
+      );
+      expect(error.getResponse().message).toContain('El documento queda como está;');
+    });
+
+    it('plan with emission ⇒ no message for any document (F2-R14)', async () => {
+      const { gate } = build({ store: { current: emprendedor, enabled: true } });
+      for (const [document, family] of cases) {
+        await expect(
+          gate.assertIncludes(family, { organization_id: 6, store_id: 10 }, { document }),
+        ).resolves.toBeUndefined();
+      }
     });
   });
 

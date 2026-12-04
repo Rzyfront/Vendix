@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DianDirectProvider } from '../../store/invoicing/providers/dian-direct/dian-direct.provider';
 import { DianPreparedDocumentEvent, DianPreparedEventTransmissionResult } from '../../store/invoicing/providers/dian-direct/interfaces/dian-event.interface';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { PlanEmissionGateService } from '../../store/subscriptions/services/plan-emission-gate.service';
 import { ReceivedDocumentsContext } from '../received-documents.service';
 import { ReceivedBuyerEventPayloadService } from './received-buyer-event-payload.service';
 import { ReceivedBuyerEventReservationService, ReserveReceivedBuyerEventInput } from './received-buyer-event-reservation.service';
@@ -20,9 +21,21 @@ export class ReceivedBuyerEventDispatchService {
     private readonly reservations: ReceivedBuyerEventReservationService,
     private readonly payloads: ReceivedBuyerEventPayloadService,
     private readonly dian: DianDirectProvider,
+    // P-F2.1 = A (Q46 = B · DT-72): sending a buyer event to the DIAN asks for
+    // the plan. Optional for the specs that build with `new`.
+    @Optional()
+    private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   async execute(ctx: ReceivedDocumentsContext, documentId: number, input: ReserveReceivedBuyerEventInput): Promise<DispatchResult> {
+    // Plan first (DT-4), before the reservation spends an event number. The
+    // store of the context decides; an organization-level context is judged
+    // with the organization's plan (DT-73).
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      { organization_id: ctx.organization_id, store_id: ctx.store_id },
+      { document: 'received_event' },
+    );
     const reservation = await this.reservations.reserve(ctx, documentId, input);
     if (reservation.duplicate) {
       return {

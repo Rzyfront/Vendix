@@ -18,6 +18,75 @@ export interface PlanEmissionContext {
 }
 
 /**
+ * F2 (F2-R4 · DT-3): the document the action emits or transmits. It only picks
+ * the message and travels in `details.document`; the rule is the same for all.
+ * `document_event` = accept/reject/RADIAN event on a document the store already
+ * issued (Q46 = B · DT-72); `received_event` = buyer event on a supplier
+ * invoice received (P-F2.1).
+ */
+export type PlanEmissionDocument =
+  | 'invoice'
+  | 'credit_note'
+  | 'debit_note'
+  | 'support_document'
+  | 'support_adjustment'
+  | 'pos_equivalent'
+  | 'document_event'
+  | 'received_event'
+  | 'payroll'
+  | 'payroll_adjustment';
+
+export interface PlanEmissionOptions {
+  document?: PlanEmissionDocument;
+  /** Number the merchant sees (never an internal id), for `document_event`. */
+  document_number?: string | null;
+}
+
+/** A1 (Q45 = A · DT-82): closing line of the invoicing and POS messages. */
+export const PLAN_EMISSION_OBLIGATION_LINE =
+  'Si estás obligado a facturar electrónicamente, necesitas emitirlo con un plan que lo incluya o con tu proveedor actual.';
+
+export function defaultEmissionDocument(
+  family: PlanEmissionFamily,
+): PlanEmissionDocument {
+  return family === 'payroll' ? 'payroll' : 'invoice';
+}
+
+/**
+ * Message of `PLAN_MODULE_NOT_INCLUDED` per document (F2-R4, S3 table). Names
+ * the plan and the document by what the merchant sees, never by id (DT-68).
+ */
+export function planEmissionMessage(
+  document: PlanEmissionDocument,
+  plan_name: string,
+  options: string,
+  document_number?: string | null,
+): string {
+  const a1 = ` ${PLAN_EMISSION_OBLIGATION_LINE}`;
+  switch (document) {
+    case 'invoice':
+      return `No puedes emitir facturas porque tu plan ${plan_name} no tiene facturación electrónica. Puedes dejar todo configurado y tus facturas en borrador; para emitirlas, cambia a un plan que la incluya${options}.${a1}`;
+    case 'credit_note':
+    case 'debit_note':
+      return `No puedes emitir notas crédito ni débito porque tu plan ${plan_name} no tiene facturación electrónica. Puedes dejar todo configurado y tus notas en borrador; para emitirlas, cambia a un plan que la incluya${options}.${a1}`;
+    case 'support_document':
+    case 'support_adjustment':
+      return `No puedes emitir documentos soporte porque tu plan ${plan_name} no tiene facturación electrónica. Puedes dejar todo configurado y tus documentos soporte en borrador; para emitirlos, cambia a un plan que la incluya${options}.${a1}`;
+    case 'pos_equivalent':
+      return `La venta quedó registrada, pero no se emitió el documento electrónico POS porque tu plan ${plan_name} no tiene facturación electrónica. Para emitirlo, cambia a un plan que la incluya${options}.${a1}`;
+    case 'document_event': {
+      const doc = document_number ? `El documento ${document_number}` : 'El documento';
+      return `No puedes aceptar ni rechazar ante la DIAN documentos ya emitidos porque tu plan ${plan_name} no tiene facturación electrónica. ${doc} queda como está; para cerrarlo, cambia a un plan que la incluya${options}.`;
+    }
+    case 'received_event':
+      return `No puedes enviar a la DIAN eventos de facturas recibidas (acuse, recibo, aceptación o reclamo) porque tu plan ${plan_name} no tiene facturación electrónica. Sin plan, regístralos en el portal de la DIAN para no perder los plazos; para hacerlo desde Vendix, cambia a un plan que la incluya${options}.`;
+    case 'payroll':
+    case 'payroll_adjustment':
+      return `No puedes transmitir la nómina electrónica porque tu plan ${plan_name} no la incluye. Puedes registrar empleados y liquidar la nómina; para transmitirla a la DIAN, cambia a un plan que la incluya${options}.`;
+  }
+}
+
+/**
  * Plan gate of the EMISSION of electronic documents (QUI-680, QUI-680b).
  *
  * Business rule: there is no "fiscal" switch per plan. The fiscal onboarding
@@ -75,6 +144,7 @@ export class PlanEmissionGateService {
   async assertIncludes(
     family: PlanEmissionFamily,
     context: PlanEmissionContext,
+    opts: PlanEmissionOptions = {},
   ): Promise<void> {
     const store_id = context.store_id != null ? Number(context.store_id) : null;
     const organization_id =
@@ -116,17 +186,24 @@ export class PlanEmissionGateService {
     ];
     const plan_name = current?.name ?? 'actual';
     const options = plan_names.length ? `: ${plan_names.join(' · ')}` : '';
-    const message =
-      family === 'invoicing'
-        ? `Tu plan ${plan_name} no incluye la emisión de documentos electrónicos (facturas, notas crédito y débito, documento soporte y documento equivalente POS). Puedes dejar lista tu configuración de facturación; para emitir, cambia a un plan que la incluya${options}.`
-        : `Tu plan ${plan_name} no incluye la nómina electrónica. Puedes dejar lista tu configuración; para transmitirla a la DIAN, cambia a un plan que la incluya${options}.`;
+    const document = opts.document ?? defaultEmissionDocument(family);
+    const message = planEmissionMessage(
+      document,
+      plan_name,
+      options,
+      opts.document_number,
+    );
 
     this.logger.log(
       `PLAN_EMISSION_BLOCKED family=${family} store=${store_id} org=${organization_id} plan=${current?.code ?? 'n/a'}`,
     );
+    // DT-3: additive contract. `family`/`document` are new; every field the
+    // paywall, the POS and the mobile app read today stays.
     throw new VendixHttpException(ErrorCodes.PLAN_MODULE_NOT_INCLUDED, message, {
       ...denial,
       reason: 'emission',
+      family,
+      document,
     });
   }
 

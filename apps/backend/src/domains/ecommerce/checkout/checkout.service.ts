@@ -37,6 +37,8 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { SettingsService } from '../../store/settings/settings.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { fiscalErrorCodeOf } from '../../store/invoicing/services/invoice-emission-gate.service';
+import { INVOICE_AUTO_SEND_FAILED_ALERT } from '../../store/invoicing/pos/presential-pos-sale';
 import { RentalQuoteService } from '../../store/service-stations/rental-quote/rental-quote.service';
 import type { FullTaxRow } from '../../store/orders/utils/catalog-line-pricing.util';
 import { STATION_CHARGES_ONLINE_WHERE } from '../../store/service-stations/station-online-charge.util';
@@ -1337,10 +1339,39 @@ export class CheckoutService {
       const invoice = await this.invoicingService.createFromOrder(orderId);
       return invoice.id;
     } catch (error) {
+      // F2-R10 (DT-34, DT-44): la orden se crea siempre. Los candados fiscales
+      // ya no se tragan con un `warn`: van a `error` con su código. Plan sin
+      // emisión o área sin activar no marcan la orden; con el área activa, un
+      // pendiente o fallo real la deja con «Factura sin emitir».
+      const code = fiscalErrorCodeOf(error);
+      const is_plan = code === ErrorCodes.PLAN_MODULE_NOT_INCLUDED.code;
+      if (is_plan || code?.startsWith('INVOICING_')) {
+        this.logger.error(
+          `Invoice creation blocked for ecommerce order ${orderId} [${code}]: ${error.message}`,
+        );
+        if (!is_plan && code !== ErrorCodes.INVOICING_AREA_001.code) {
+          await this.flagInvoiceNotIssued(orderId);
+        }
+        return null;
+      }
       this.logger.warn(
         `Invoice creation skipped for ecommerce order ${orderId}: ${error.message}`,
       );
       return null;
+    }
+  }
+
+  /** «Factura sin emitir» (DT-44). Nunca tumba el checkout. */
+  private async flagInvoiceNotIssued(orderId: number): Promise<void> {
+    try {
+      await this.store_prisma.orders.update({
+        where: { id: orderId },
+        data: { fiscal_alert_code: INVOICE_AUTO_SEND_FAILED_ALERT },
+      });
+    } catch (flagErr) {
+      this.logger.error(
+        `Order ${orderId}: could not persist fiscal alert: ${(flagErr as Error)?.message}`,
+      );
     }
   }
 

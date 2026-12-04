@@ -1106,10 +1106,11 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       ),
     ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
 
-    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith('payroll', {
-      organization_id: 1,
-      store_id: 2,
-    });
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith(
+      'payroll',
+      { organization_id: 1, store_id: 2 },
+      { document: 'payroll' },
+    );
     expect(payrollProvider.sendPayroll).not.toHaveBeenCalled();
     expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
   });
@@ -1133,10 +1134,11 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       ),
     ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
 
-    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith('payroll', {
-      organization_id: 1,
-      store_id: 2,
-    });
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith(
+      'payroll',
+      { organization_id: 1, store_id: 2 },
+      { document: 'payroll' },
+    );
     expect(dianProvider.sendPayroll).not.toHaveBeenCalled();
     expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
   });
@@ -1156,10 +1158,11 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       ),
     ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
 
-    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith('payroll', {
-      organization_id: 1,
-      store_id: null,
-    });
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith(
+      'payroll',
+      { organization_id: 1, store_id: null },
+      { document: 'payroll' },
+    );
   });
 
   it('QUI-680: a plan without electronic payroll stops sendAdjustment before the provider', async () => {
@@ -1190,14 +1193,96 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     expect(error).toBeInstanceOf(VendixHttpException);
     expect((error as VendixHttpException).getStatus()).toBe(403);
     expect(error).toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
-    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith('payroll', {
-      organization_id: 1,
-      store_id: 2,
-    });
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledWith(
+      'payroll',
+      { organization_id: 1, store_id: 2 },
+      { document: 'payroll_adjustment' },
+    );
     expect(payrollProvider.sendPayroll).not.toHaveBeenCalled();
     expect(dianProvider.sendPayroll).not.toHaveBeenCalled();
     expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
     expect(prisma.payroll_items.update).not.toHaveBeenCalled();
+  });
+
+  // F2-R9 (DT-4): plan first, then data. With the plan, transmitting to the
+  // DIAN without an active payroll enablement answers the existing
+  // PAYROLL_PROVIDER_002 with what is missing; the run keeps its state.
+  it('F2-R9: plan OK and no DIAN payroll enablement ⇒ PAYROLL_PROVIDER_002 with pending, nothing sent', async () => {
+    const run = runFixture({ status: 'approved' });
+    const planEmissionGate = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
+    const { service, prisma, dianProvider } = createService(run, null, planEmissionGate, null);
+
+    const error: any = await RequestContextService.run(
+      { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+      () => service.sendToDian(run.id),
+    ).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(VendixHttpException);
+    expect(error.errorCode).toBe('PAYROLL_PROVIDER_002');
+    expect(error.getStatus()).toBe(412);
+    expect(error.message).toMatch(/^Así no va a funcionar la emisión: falta la habilitación de nómina electrónica ante la DIAN\./);
+    expect(error.getResponse().details).toEqual({
+      family: 'payroll',
+      store_id: 2,
+      pending: [
+        {
+          key: 'dian.payroll_enablement',
+          label: 'Habilitación de nómina electrónica',
+          action_route: '/admin/invoicing/dian-config/payroll',
+        },
+      ],
+      wizard_url: '/admin/fiscal/wizard',
+    });
+    expect(planEmissionGate.assertIncludes).toHaveBeenCalledTimes(1);
+    expect(dianProvider.sendPayroll).not.toHaveBeenCalled();
+    expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+  });
+
+  it('F2 (DT-4): plan without payroll AND no enablement ⇒ the plan answers; the data is not read', async () => {
+    const run = runFixture({ status: 'approved' });
+    const planEmissionGate = { assertIncludes: jest.fn().mockRejectedValue(planDenied()) };
+    const { service, prisma } = createService(run, null, planEmissionGate, null);
+
+    await expect(
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        () => service.sendToDian(run.id),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
+    expect(prisma.withoutScope().dian_configurations.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('F2-R9: a draft run without enablement still answers PAYROLL_STATUS_001 (state before data, as before)', async () => {
+    const run = runFixture({ status: 'draft' });
+    const planEmissionGate = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
+    const { service } = createService(run, null, planEmissionGate, null);
+
+    await expect(
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        () => service.sendToDian(run.id),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PAYROLL_STATUS_001' });
+  });
+
+  it('F2-R9: sendAdjustment without enablement ⇒ PAYROLL_PROVIDER_002, provider untouched', async () => {
+    const run = runFixture({ status: 'accepted' });
+    const planEmissionGate = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
+    const { service, dianProvider } = createService(run, null, planEmissionGate, null);
+
+    await expect(
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        () =>
+          service.sendAdjustment(run.id, 600, {
+            cune: 'cune-prev',
+            document_number: 'NE-1',
+            generation_date: '2026-11-30',
+            adjustment_type: '1',
+          }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PAYROLL_PROVIDER_002' });
+    expect(dianProvider.sendPayroll).not.toHaveBeenCalled();
   });
 
   describe('labor withholding persistence on DIAN acceptance', () => {
