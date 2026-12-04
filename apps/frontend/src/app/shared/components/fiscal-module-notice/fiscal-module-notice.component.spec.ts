@@ -6,7 +6,6 @@ import {
   FISCAL_NOTICE_COPY,
   FISCAL_NOTICE_DIAN_EVENTS_LINE,
   FISCAL_NOTICE_NEUTRAL_LINE,
-  FISCAL_NOTICE_PAYROLL_NEUTRAL_LINE,
   FISCAL_SETUP_COPY,
   FiscalModuleNoticeComponent,
   FiscalSetupArea,
@@ -122,13 +121,12 @@ describe('FiscalModuleNoticeComponent (S4 kind plan)', () => {
     );
   });
 
-  it('P-F4.1 A: Nómina lleva la línea neutra con las palabras de nómina, no la de facturar', () => {
+  it('DT-82: Nómina lleva la misma línea neutra de facturación, igual que «Marcar pagada»', () => {
     const payroll = text(render({ family: 'payroll', enabled: false }));
     expect(payroll).toContain(
-      'Si estás obligado a la nómina electrónica, necesitas transmitirla con un plan que la incluya o con tu proveedor actual.',
+      'Si estás obligado a facturar electrónicamente, necesitas emitirlo con un plan que lo incluya o con tu proveedor actual',
     );
-    expect(payroll).toContain(FISCAL_NOTICE_PAYROLL_NEUTRAL_LINE);
-    expect(payroll).not.toContain(FISCAL_NOTICE_NEUTRAL_LINE);
+    expect(payroll).toContain(FISCAL_NOTICE_NEUTRAL_LINE);
   });
 
   it('S4: textos literales de Documentos soporte y del cobro del POS', () => {

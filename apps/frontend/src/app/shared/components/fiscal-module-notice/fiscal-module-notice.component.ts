@@ -30,7 +30,7 @@ interface NoticeCopy {
   body: string;
   /** Heading of the consolidated view, after the store names (F6-P1 A). */
   storesVerb?: string;
-  /** Neutral line closing the body (DT-82; P-F4.1 A for payroll). */
+  /** Neutral line closing the body (DT-82); `null` = none. */
   neutralLine: string | null;
   switchKey: PlanSwitchKey;
 }
@@ -48,13 +48,6 @@ export const FISCAL_NOTICE_NEUTRAL_LINE =
  */
 export const FISCAL_NOTICE_DIAN_EVENTS_LINE =
   'Aceptar o rechazar ante la DIAN documentos ya emitidos también necesita un plan con facturación electrónica.';
-
-/**
- * P-F4.1 A: the DT-82 neutral line with the payroll words (the obligation in
- * Nómina is the electronic payroll, not invoicing).
- */
-export const FISCAL_NOTICE_PAYROLL_NEUTRAL_LINE =
-  'Si estás obligado a la nómina electrónica, necesitas transmitirla con un plan que la incluya o con tu proveedor actual.';
 
 export const FISCAL_NOTICE_COPY: Readonly<Record<FiscalNoticeFamily, NoticeCopy>> = {
   invoicing: {
@@ -82,7 +75,9 @@ export const FISCAL_NOTICE_COPY: Readonly<Record<FiscalNoticeFamily, NoticeCopy>
     title: 'No puedes transmitir la nómina electrónica porque tu plan no la incluye',
     body: 'Puedes registrar empleados y liquidar la nómina. Para transmitirla a la DIAN, mejora tu plan.',
     storesVerb: 'no pueden transmitir la nómina electrónica porque su plan no la incluye',
-    neutralLine: FISCAL_NOTICE_PAYROLL_NEUTRAL_LINE,
+    // DT-82 (encargo F4): the same line as invoicing, word for word, as in
+    // «Marcar pagada».
+    neutralLine: FISCAL_NOTICE_NEUTRAL_LINE,
     switchKey: 'electronic_emission_enabled',
   },
   auto_accounting: {

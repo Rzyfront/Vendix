@@ -11,7 +11,6 @@ import {
   FISCAL_NOTICE_COPY,
   FISCAL_NOTICE_DIAN_EVENTS_LINE,
   FISCAL_NOTICE_NEUTRAL_LINE,
-  FISCAL_NOTICE_PAYROLL_NEUTRAL_LINE,
   FiscalModuleNoticeComponent,
 } from '../fiscal-module-notice/fiscal-module-notice.component';
 import { invoicingRoutes } from '../../../private/modules/store/invoicing/invoicing.routes';
@@ -124,10 +123,10 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
     expect(plan(host)?.textContent).not.toContain(FISCAL_NOTICE_COPY.invoicing.title);
   });
 
-  it('Nómina: aviso de transmisión con su línea neutra (P-F4.1 A) y banda de nómina', async () => {
+  it('Nómina: aviso de transmisión con la misma línea neutra (DT-82) y banda de nómina', async () => {
     const host = await render(payrollRoutes, '/admin/payroll/employees');
     expect(plan(host)?.textContent).toContain(FISCAL_NOTICE_COPY.payroll.title);
-    expect(plan(host)?.textContent).toContain(FISCAL_NOTICE_PAYROLL_NEUTRAL_LINE);
+    expect(plan(host)?.textContent).toContain(FISCAL_NOTICE_NEUTRAL_LINE);
     expect(setup(host)?.textContent).toContain('Aún no has configurado la nómina');
   });
 
