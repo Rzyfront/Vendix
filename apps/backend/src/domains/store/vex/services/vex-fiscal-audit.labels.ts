@@ -73,6 +73,7 @@ export const FISCAL_TOOL_LABELS: Readonly<Record<string, string>> = {
   record_fiscal_payment_or_evidence: 'Registrar pago o evidencia de una obligación',
   update_fiscal_data: 'Cambiar datos fiscales',
   start_fiscal_wizard: 'Activar áreas fiscales',
+  configure_exogenous_mapping: 'Cambiar la configuración de la exógena',
 };
 
 export function fiscalModuleLabel(domain: string | undefined): string {
