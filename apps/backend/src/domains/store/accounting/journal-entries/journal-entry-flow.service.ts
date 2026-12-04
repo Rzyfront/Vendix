@@ -209,6 +209,8 @@ export async function voidEntryWithReversal(
         third_party_document_type: line.third_party_document_type ?? null,
         // F9 · M5a: the reversal keeps the store of each original line.
         store_id: entryLineStoreId(line.store_id, entry.store_id),
+        // FV6 fix1: and its cost center, so the filter by center nets to zero.
+        ...(line.cost_center_id != null && { cost_center_id: line.cost_center_id }),
       })),
     });
   }

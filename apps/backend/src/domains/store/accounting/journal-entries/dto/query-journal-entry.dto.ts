@@ -103,6 +103,12 @@ export class QueryJournalEntryDto {
   @MaxLength(255)
   third_party?: string;
 
+  /** FV6 fix1 (P-FV6.2 = A): centro de costo por su código (ADM, VEN…), nunca por id. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  cost_center?: string;
+
   /** FT2 · RT2.1: rango de montos sobre el total del asiento. */
   @IsOptional()
   @Type(() => Number)

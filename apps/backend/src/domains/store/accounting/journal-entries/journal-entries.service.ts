@@ -41,6 +41,8 @@ const ENTRY_INCLUDE = {
           nature: true,
         },
       },
+      // FV6 fix1: centro de costo de la línea, por código y nombre (DT-68).
+      cost_center: { select: { code: true, name: true } },
     },
     orderBy: { id: 'asc' as const },
   },
@@ -120,6 +122,9 @@ export async function entryFilterConditions(
   // se compara exacto, aceptando el NIT guardado con puntos o con DV.
   const third_party = query.third_party?.trim();
   if (third_party) line_conditions.push(thirdPartyExactLineWhere(third_party));
+  // FV6 fix1 (P-FV6.2 = A): centro de costo por su código, en la misma línea.
+  const cost_center = query.cost_center?.trim().toUpperCase();
+  if (cost_center) line_conditions.push({ cost_center: { code: cost_center } });
   if (line_scope) line_conditions.push(line_scope);
   if (line_conditions.length > 0) {
     conditions.push({
@@ -571,6 +576,8 @@ export class JournalEntriesService {
       }
     }
 
+    await this.assertLineCostCenters(create_dto.lines, store_id);
+
     // Validate all accounts exist and accept entries
     const account_ids = create_dto.lines.map((line) => line.account_id);
     const accounts = await this.prisma.chart_of_accounts.findMany({
@@ -632,6 +639,7 @@ export class JournalEntriesService {
           debit_amount: new Prisma.Decimal(line.debit_amount),
           credit_amount: new Prisma.Decimal(line.credit_amount),
           store_id: entryLineStoreId(null, created_entry.store_id),
+          ...(line.cost_center_id != null && { cost_center_id: line.cost_center_id }),
         })),
       });
 
@@ -640,6 +648,37 @@ export class JournalEntriesService {
 
     // Return with full includes
     return this.findOne(entry.id);
+  }
+
+  /**
+   * FV6 fix1 (P-FV6.2 = A): el centro de costo de una línea es opcional y,
+   * si viene, tiene que ser un centro activo de la tienda del asiento.
+   */
+  private async assertLineCostCenters(
+    lines: Array<{ cost_center_id?: number | null }>,
+    store_id: number | null,
+  ): Promise<void> {
+    const ids = [
+      ...new Set(lines.map((l) => l.cost_center_id).filter((v): v is number => v != null)),
+    ];
+    if (ids.length === 0) return;
+    const centers = await this.prisma
+      .withoutScope()
+      .cost_centers.findMany({
+        where: {
+          id: { in: ids },
+          organization_id: this.getContext().organization_id,
+          is_active: true,
+          ...(store_id != null && { store_id }),
+        },
+        select: { id: true },
+      });
+    if (store_id == null || centers.length !== ids.length) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_VALIDATE_001,
+        'El centro de costo de una línea no existe en la tienda del asiento o está inactivo.',
+      );
+    }
   }
 
   async update(id: number, update_dto: UpdateJournalEntryDto) {
@@ -700,6 +739,8 @@ export class JournalEntriesService {
         );
       }
 
+      await this.assertLineCostCenters(update_dto.lines, entry.store_id ?? null);
+
       // Validate accounts
       const account_ids = update_dto.lines.map((line) => line.account_id);
       const accounts = await this.prisma.chart_of_accounts.findMany({
@@ -752,6 +793,7 @@ export class JournalEntriesService {
             debit_amount: new Prisma.Decimal(line.debit_amount),
             credit_amount: new Prisma.Decimal(line.credit_amount),
             store_id: entryLineStoreId(null, entry.store_id),
+            ...(line.cost_center_id != null && { cost_center_id: line.cost_center_id }),
           })),
         });
       });

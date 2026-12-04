@@ -25,6 +25,8 @@ const GAMMA = { third_party_name: 'Gamma SA', third_party_tax_id: '19001234560' 
 const ANA = { third_party_name: 'Ana' };
 const ANA_TORRES = { third_party_name: 'Ana Torres' };
 const account = (code: string) => ({ code });
+// FV6 fix1 (P-FV6.2 = A): centro de costo de la línea, por código.
+const VENTAS = { code: 'VEN', name: 'Ventas' };
 const ln = (code: string, store_id: number | null, tp: Record<string, string> = {}) => ({
   account: account(code),
   store_id,
@@ -72,7 +74,8 @@ const ENTRIES = [
   entry({
     id: 4, entry_number: 'AS-4', entry_date: new Date('2026-05-01'), total_debit: 50,
     entry_type: 'auto_expense',
-    accounting_entry_lines: [ln('5105', 70), ln('1105', 70)],
+    // FV6 fix1: la línea de gasto lleva centro de costo (Ventas); la de caja, no.
+    accounting_entry_lines: [{ ...ln('5105', 70), cost_center: VENTAS }, ln('1105', 70)],
   }),
   // Otra tienda de la organización (solo para la organización).
   entry({
@@ -152,6 +155,7 @@ function matches(row: any, where: any): boolean {
       return value != null && matches(value, cond.is);
     }
     if (key === 'account' || key === 'entry') return matches(value, cond);
+    if (key === 'cost_center') return value != null && matches(value, cond);
     return fieldMatches(value, cond);
   });
 }
@@ -242,6 +246,15 @@ describe('Filtros de asientos (FT2 · TT2.2, RT2.1)', () => {
       expect(await storeList({ account_code: '1305', third_party: '800555111' }, 72)).toEqual(['AS-7']);
     });
 
+    it('FV6 fix1: centro de costo por su código (sin distinguir mayúsculas), en la misma línea que la cuenta', async () => {
+      expect(await storeList({ cost_center: 'VEN' })).toEqual(['AS-4']);
+      expect(await storeList({ cost_center: 'ven' })).toEqual(['AS-4']);
+      expect(await storeList({ cost_center: 'ADM' })).toEqual([]);
+      expect(await storeList({ cost_center: 'VEN', account_code: '5105' })).toEqual(['AS-4']);
+      // La línea de caja 1105 no tiene centro: cuenta + centro no se cruzan.
+      expect(await storeList({ cost_center: 'VEN', account_code: '1105' })).toEqual([]);
+    });
+
     it('cuenta con subcuentas: 1305 trae 130505 y 13050501', async () => {
       expect(await storeList({ account_code: '1305' })).toEqual(['AS-1', 'AS-3']);
       expect(await storeList({ account_code: '130505' })).toEqual(['AS-1', 'AS-3']);
@@ -294,6 +307,10 @@ describe('Filtros de asientos (FT2 · TT2.2, RT2.1)', () => {
   });
 
   describe('desde la organización', () => {
+    it('FV6 fix1: el centro de costo también filtra desde la organización', async () => {
+      expect(await orgList({ cost_center: 'VEN' })).toEqual(['AS-4']);
+    });
+
     it('los mismos filtros, sobre todas las tiendas', async () => {
       expect(await orgList({ third_party: '900123456' })).toEqual(['AS-1', 'AS-3', 'AS-5', 'AS-7']);
       expect(await orgList({ account_code: '1305', date_to: '2026-02-28' })).toEqual(['AS-1', 'AS-5']);

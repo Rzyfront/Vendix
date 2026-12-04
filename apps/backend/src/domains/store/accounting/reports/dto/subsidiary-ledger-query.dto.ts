@@ -71,7 +71,13 @@ export class AuxiliaryLedgerQueryDto {
   @IsOptional()
   @IsString()
   @MaxLength(255)
-  third_party?: string;
+third_party?: string;
+
+  /** FV6 fix1 (P-FV6.2 = A): centro de costo por su código, nunca por id. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  cost_center?: string;
 
   @IsOptional()
   @IsDateString()

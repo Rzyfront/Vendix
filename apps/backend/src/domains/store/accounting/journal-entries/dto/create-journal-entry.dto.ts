@@ -39,6 +39,12 @@ export class CreateEntryLineDto {
   @IsNumber()
   @Type(() => Number)
   credit_amount: number;
+
+  /** FV6 fix1 (P-FV6.2 = A): centro de costo opcional de la línea. */
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  cost_center_id?: number | null;
 }
 
 export class CreateJournalEntryDto {
