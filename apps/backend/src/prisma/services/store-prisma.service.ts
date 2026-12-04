@@ -384,6 +384,27 @@ export class StorePrismaService extends BasePrismaService {
     'fiscal_operation_events',
   ];
 
+  /**
+   * FQ1 · TQ1.4 (K-07). Modelos de alcance organización con `store_id`
+   * opcional que, bajo `fiscal_scope` STORE, una tienda solo ve si son suyos
+   * o de la organización (`store_id null`: compras recibidas en la bodega
+   * central, gastos aprobados desde la organización). Nunca los de otra
+   * tienda. Antes se filtraban solo por `organization_id`, así que la tienda A
+   * listaba y pagaba cuentas por pagar de la tienda B.
+   *
+   * Clave = modelo consultado; valor = ruta de relaciones hasta el modelo que
+   * lleva `store_id` (`[]` si es el mismo). T1.4 (F1a) agrega aquí los demás
+   * modelos y el caso ORGANIZATION reutilizando `buildOrgModelStoreScope`.
+   */
+  private readonly org_models_store_filtered_in_store_scope: Record<
+    string,
+    string[]
+  > = {
+    accounts_payable: [],
+    ap_payments: ['accounts_payable'],
+    ap_payment_schedules: ['accounts_payable'],
+  };
+
   private readonly fiscal_entity_models_with_store_id = [
     'invoice_resolutions',
     'accounting_entries',
@@ -935,6 +956,18 @@ export class StorePrismaService extends BasePrismaService {
       security_filter.organization_id = context.organization_id;
     }
 
+    const store_path = this.org_models_store_filtered_in_store_scope[model];
+    if (store_path && context.organization_id && context.store_id) {
+      const fiscal_scope = await this.resolveFiscalScope(
+        context.organization_id,
+      );
+      this.applyNestedFilter(
+        security_filter,
+        store_path,
+        this.buildOrgModelStoreScope(fiscal_scope, context.store_id),
+      );
+    }
+
     if (Object.keys(security_filter).length > 0) {
       scoped_args.where = this.mergeScopedWhere(
         scoped_args.where,
@@ -956,23 +989,8 @@ export class StorePrismaService extends BasePrismaService {
       return { id: null, fiscal_scope: 'STORE' };
     }
 
-    const organization = await this.baseClient.organizations.findUnique({
-      where: { id: context.organization_id },
-      select: {
-        fiscal_scope: true,
-        operating_scope: true,
-        account_type: true,
-      },
-    });
-
-    if (!organization) return { id: null, fiscal_scope: 'STORE' };
-
-    const fiscal_scope =
-      organization.fiscal_scope ||
-      organization.operating_scope ||
-      (organization.account_type === 'MULTI_STORE_ORG'
-        ? 'ORGANIZATION'
-        : 'STORE');
+    const fiscal_scope = await this.resolveFiscalScope(context.organization_id);
+    if (!fiscal_scope) return { id: null, fiscal_scope: 'STORE' };
 
     if (fiscal_scope === 'ORGANIZATION') {
       const entity = await this.baseClient.accounting_entities.findFirst({
@@ -1006,6 +1024,61 @@ export class StorePrismaService extends BasePrismaService {
     });
 
     return { id: entity?.id ?? null, fiscal_scope: 'STORE' };
+  }
+
+  /**
+   * `fiscal_scope` efectivo de la organización (con el mismo respaldo de
+   * siempre: `operating_scope` y luego `account_type`). `null` si la
+   * organización no existe.
+   */
+  private async resolveFiscalScope(
+    organization_id: number,
+  ): Promise<'STORE' | 'ORGANIZATION' | null> {
+    const organization = await this.baseClient.organizations.findUnique({
+      where: { id: organization_id },
+      select: {
+        fiscal_scope: true,
+        operating_scope: true,
+        account_type: true,
+      },
+    });
+
+    if (!organization) return null;
+
+    return (organization.fiscal_scope ||
+      organization.operating_scope ||
+      (organization.account_type === 'MULTI_STORE_ORG'
+        ? 'ORGANIZATION'
+        : 'STORE')) as 'STORE' | 'ORGANIZATION';
+  }
+
+  /**
+   * FQ1 · TQ1.4 — predicado por tienda de un modelo de alcance organización
+   * con `store_id` opcional. En STORE: lo de la tienda y lo de la
+   * organización (`store_id null`). En ORGANIZATION (o sin `fiscal_scope`)
+   * no agrega nada todavía: lo decide T1.4 (F1a).
+   */
+  buildOrgModelStoreScope(
+    fiscal_scope: 'STORE' | 'ORGANIZATION' | null,
+    store_id: number,
+  ): Record<string, unknown> | null {
+    if (fiscal_scope !== 'STORE') return null;
+    return { OR: [{ store_id }, { store_id: null }] };
+  }
+
+  /** Mezcla `filter` dentro de `target` siguiendo la ruta de relaciones. */
+  private applyNestedFilter(
+    target: Record<string, any>,
+    path: string[],
+    filter: Record<string, unknown> | null,
+  ) {
+    if (!filter) return;
+    let node = target;
+    for (const relation of path) {
+      node[relation] = { ...(node[relation] ?? {}) };
+      node = node[relation];
+    }
+    Object.assign(node, filter);
   }
 
   private buildFiscalEntityDirectScope(

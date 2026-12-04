@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { StorePrismaService } from '../services/store-prisma.service';
+import { RequestContextService } from '@common/context/request-context.service';
 
 describe('StorePrismaService', () => {
   let service: StorePrismaService;
@@ -98,6 +99,87 @@ describe('StorePrismaService', () => {
       );
 
       expect(result).toEqual({ store_id: 99, AND: [{ store_id: 11 }] });
+    });
+  });
+
+  /**
+   * FQ1 · TQ1.4 (K-07): bajo fiscal_scope STORE, la tienda solo ve sus
+   * cuentas por pagar y las de la organización (store_id null), nunca las de
+   * otra tienda. Bajo ORGANIZATION no cambia todavía (T1.4).
+   */
+  describe('accounts_payable por tienda (FQ1 TQ1.4)', () => {
+    const STORE_FILTER = { OR: [{ store_id: 70 }, { store_id: null }] };
+
+    async function scopedWhere(
+      model: string,
+      operation: string,
+      args: any,
+      fiscal_scope: 'STORE' | 'ORGANIZATION' | null,
+    ) {
+      (service as any).baseClient = {
+        organizations: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue(fiscal_scope ? { fiscal_scope } : null),
+        },
+      };
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 70 } as any);
+      const query = jest.fn().mockResolvedValue(null);
+      await (service as any).applyStoreScoping(model, operation, args, query);
+      return query.mock.calls[0][0].where;
+    }
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('STORE: la lista filtra por la tienda o la organización', async () => {
+      await expect(
+        scopedWhere('accounts_payable', 'findMany', { where: { status: 'open' } }, 'STORE'),
+      ).resolves.toEqual({ status: 'open', organization_id: 1, ...STORE_FILTER });
+    });
+
+    it('STORE: buscar una cuenta para pagarla también filtra por tienda', async () => {
+      await expect(
+        scopedWhere('accounts_payable', 'findFirst', { where: { id: 9 } }, 'STORE'),
+      ).resolves.toEqual({ id: 9, organization_id: 1, ...STORE_FILTER });
+    });
+
+    it('STORE: una búsqueda con su propio OR conserva ambos filtros', async () => {
+      const search = { OR: [{ document_number: 'X' }, { notes: 'X' }] };
+      await expect(
+        scopedWhere('accounts_payable', 'findMany', { where: { ...search } }, 'STORE'),
+      ).resolves.toEqual({ ...search, organization_id: 1, AND: [STORE_FILTER] });
+    });
+
+    it.each(['ap_payments', 'ap_payment_schedules'])(
+      'STORE: %s filtra por la tienda de su cuenta por pagar',
+      async (model) => {
+        await expect(
+          scopedWhere(model, 'findMany', { where: {} }, 'STORE'),
+        ).resolves.toEqual({
+          accounts_payable: { organization_id: 1, ...STORE_FILTER },
+        });
+      },
+    );
+
+    it('ORGANIZATION: sin cambios, solo organización', async () => {
+      await expect(
+        scopedWhere('accounts_payable', 'findMany', { where: {} }, 'ORGANIZATION'),
+      ).resolves.toEqual({ organization_id: 1 });
+    });
+
+    it('otros modelos de organización no consultan el fiscal_scope', async () => {
+      const where = await scopedWhere('suppliers', 'findMany', { where: {} }, 'STORE');
+      expect(where).toEqual({ organization_id: 1 });
+      expect((service as any).baseClient.organizations.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('la relación compartida del scope no se muta entre llamadas', async () => {
+      await scopedWhere('ap_payments', 'findMany', { where: {} }, 'STORE');
+      await expect(
+        scopedWhere('ap_payments', 'findMany', { where: {} }, 'ORGANIZATION'),
+      ).resolves.toEqual({ accounts_payable: { organization_id: 1 } });
     });
   });
 });
