@@ -26,6 +26,7 @@ import {
 } from '../../forms/legal-data-form/legal-data-form.component';
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
+import { ToastService } from '../../toast/toast.service';
 import { RutScannerModalComponent } from '../components/rut-scanner-modal.component';
 import {
   RutScanResult,
@@ -46,6 +47,10 @@ const NIT_ALLOWED_CHARS = /^[0-9.\-\s]+$/;
  * F5-R12 · Lo que no va a funcionar con estos datos legales. Son avisos: el
  * paso se guarda y se avanza igual. Textos fijos de la spec.
  */
+/** F5 fix P2-1: aviso (no bloqueo) de los datos legales heredados incompletos. */
+export const INHERITED_LEGAL_DATA_INCOMPLETE =
+  'La organización aún no completó sus datos legales';
+
 export function legalDataWarnings(
   value: Partial<LegalDataValue> | null | undefined,
 ): string[] {
@@ -198,6 +203,7 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
   private readonly service = inject(FiscalActivationWizardService);
   private readonly fiscalOps = inject(FiscalOperationsService);
   private readonly http = inject(HttpClient);
+  private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly stepId: FiscalWizardStepId = 'legal_data';
@@ -207,9 +213,10 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
   /** Último valor del formulario (base de los avisos de F5-R12). */
   private readonly currentValue = signal<LegalDataValue | null>(null);
   /** F5-R12: avisos en vivo; no bloquean guardar ni continuar. */
-  readonly warnings = computed(() =>
-    this.readOnlyForStore() ? [] : legalDataWarnings(this.currentValue()),
-  );
+  readonly warnings = computed(() => {
+    if (!this.readOnlyForStore()) return legalDataWarnings(this.currentValue());
+    return this.valid() ? [] : [INHERITED_LEGAL_DATA_INCOMPLETE];
+  });
   readonly initial = signal<Partial<LegalDataValue> | null>(null);
 
   /**
@@ -500,11 +507,20 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
   async submit(): Promise<{ ref: Record<string, unknown> } | null> {
     if (this.readOnlyForStore()) {
       if (!this.valid()) {
-        this.localError.set(
-          'La configuración fiscal heredada todavía no tiene datos legales completos.',
-        );
-        return null;
+        // F5 fix P2-1 (R2 · A1): no es un bloqueo. La tienda no puede editar
+        // los datos de su organización, así que avanza con el aviso a la vista
+        // y el paso queda «Con pendientes» (sin guardar nada en su nombre).
+        this.localError.set(null);
+        this.service.setStepWarnings(this.stepId, [
+          INHERITED_LEGAL_DATA_INCOMPLETE,
+        ]);
+        this.toast.warning(INHERITED_LEGAL_DATA_INCOMPLETE);
+        this.service.skipStep();
+        return {
+          ref: { scope: 'ORGANIZATION', inherited: true, incomplete: true },
+        };
       }
+      this.service.setStepWarnings(this.stepId, []);
       const ref = {
         scope: 'ORGANIZATION',
         inherited: true,
