@@ -25,7 +25,7 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { OrgJournalEntriesService } from './journal-entries.service';
 import { CreateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { UpdateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/update-journal-entry.dto';
-import { QueryJournalEntryDto } from '../../../store/accounting/journal-entries/dto/query-journal-entry.dto';
+import { OrgQueryJournalEntryDto } from './dto/org-query-journal-entry.dto';
 
 /**
  * Org-native journal entries controller. Reads are consolidated across the
@@ -42,13 +42,21 @@ export class OrgJournalEntriesController {
 
   @Get()
   @Permissions('organization:accounting:journal_entries:read')
-  async findAll(@Query() query: QueryJournalEntryDto) {
+  async findAll(@Query() query: OrgQueryJournalEntryDto) {
     const result = await this.journalEntries.findAll(query);
+    // F9-R2: which establishment the list read, by name.
     return this.responseService.paginated(
       result.data,
       result.meta.total,
       result.meta.page,
       result.meta.limit,
+      undefined,
+      undefined,
+      {
+        establishment: result.meta.establishment,
+        store_name: result.meta.store_name,
+        scope_label: result.meta.scope_label,
+      },
     );
   }
 

@@ -147,10 +147,14 @@ export class JournalEntriesService {
     const context = this.getContext();
     // F1 r1 P2-6: desde una tienda, la tienda es siempre la del contexto; solo
     // la organización (ORG_ADMIN) elige la tienda con `store_id`.
+    // F9-R4: la organización puede mandar `store_id: null` («Sin
+    // establecimiento (organización)»): el asiento queda sin tienda.
     const store_id =
       context.app_type !== 'ORG_ADMIN' && context.store_id
         ? context.store_id
-        : create_dto.store_id || context.store_id || null;
+        : create_dto.store_id === null
+          ? null
+          : create_dto.store_id || context.store_id || null;
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id!,

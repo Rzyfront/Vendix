@@ -2,7 +2,6 @@ import { Module } from '@nestjs/common';
 
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { ResponseModule } from '@common/responses/response.module';
-import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { InventoryModule } from '../../store/inventory/inventory.module';
 
 import { OrgSalesReportsController } from './sales/org-sales-reports.controller';
@@ -51,8 +50,6 @@ import { OrgPayrollReportsService } from './payroll/org-payroll-reports.service'
     OrgInventoryReportsService,
     OrgFinancialReportsService,
     OrgPayrollReportsService,
-    // F9: financial reports branch by fiscal_scope (DT-14).
-    FiscalScopeService,
   ],
 })
 export class OrgReportsModule {}
