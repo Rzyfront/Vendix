@@ -3698,6 +3698,26 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/exogenous/reports/generate',
       method: 'POST',
     },
+    // FF1 (R2 · DT-49, A3 · DT-85): permiso propio de la configuración de
+    // formatos por año; la vista previa llega con FF2.
+    {
+      name: 'store:exogenous:config:read',
+      description: 'Consultar la configuración de formatos de exógena por año',
+      path: '/api/store/exogenous/config/:year',
+      method: 'GET',
+    },
+    {
+      name: 'store:exogenous:config:write',
+      description: 'Editar la configuración de formatos de exógena por año',
+      path: '/api/store/exogenous/config/:year/:format_code',
+      method: 'POST',
+    },
+    {
+      name: 'store:exogenous:preview',
+      description: 'Ver la vista previa y las validaciones de la exógena',
+      path: '/api/store/exogenous/preview/:year/:format_code',
+      method: 'POST',
+    },
 
     // ──── Paystubs (Nómina) ────
     {
@@ -4406,6 +4426,26 @@ export async function seedPermissionsAndRoles(
       name: 'organization:exogenous:submit',
       description: 'Marcar reportes de exógena como presentados a nivel organización',
       path: '/api/organization/exogenous/reports/:id/submit',
+      method: 'POST',
+    },
+    // FF1 (R2 · DT-49, A3 · DT-85): permiso propio de la configuración de
+    // formatos por año; la vista previa llega con FF2.
+    {
+      name: 'organization:exogenous:config:read',
+      description: 'Consultar la configuración de formatos de exógena por año',
+      path: '/api/organization/exogenous/config/:year',
+      method: 'GET',
+    },
+    {
+      name: 'organization:exogenous:config:write',
+      description: 'Editar la configuración de formatos de exógena por año',
+      path: '/api/organization/exogenous/config/:year/:format_code',
+      method: 'POST',
+    },
+    {
+      name: 'organization:exogenous:preview',
+      description: 'Ver la vista previa y las validaciones de la exógena',
+      path: '/api/organization/exogenous/preview/:year/:format_code',
       method: 'POST',
     },
 
