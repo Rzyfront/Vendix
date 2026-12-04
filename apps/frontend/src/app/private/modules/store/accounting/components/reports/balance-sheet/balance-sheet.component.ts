@@ -1,5 +1,4 @@
-import { Component, inject, effect, signal, computed } from '@angular/core';
-import { DecimalPipe } from '@angular/common';
+import { Component, inject, signal, computed } from '@angular/core';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
 
@@ -19,18 +18,18 @@ import {
   IconComponent,
   SelectorComponent,
 } from '../../../../../../../shared/components/index';
-// F-225 (ADR-16): mismo kernel de dinero que `pos-cart.service.ts` — ver
-// `apps/frontend/tsconfig.app.json` (`paths`). `Math.abs(a - b) < 0.01`
-// exige diferencia CERO centavos (no tolera ni 1); la traducción fiel es
-// `!differsByAtLeastCents(a, b, 1)` (umbral por defecto), no `2`.
-import { differsByAtLeastCents } from '@money-kernel/money-compare';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import { UnpostedDocumentsNoticeComponent } from '../shared/unposted-documents-notice.component';
+import { accountRowKey } from '../shared/report-labels';
+import { ReportAccountRow } from '../../../interfaces/accounting.interface';
 
 @Component({
   selector: 'vendix-balance-sheet',
   standalone: true,
   imports: [
-    DecimalPipe,
-
+    CurrencyPipe,
+    UnpostedDocumentsNoticeComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
@@ -62,7 +61,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
               <app-selector
                 [options]="periodOptions()"
                 placeholder="Seleccionar periodo..."
-                (selectionChange)="onPeriodChange($event)"
+                (valueChange)="onPeriodChange($event)"
                 class="flex-1 md:w-48"
               ></app-selector>
               <app-button variant="outline" size="sm" (clicked)="loadReport()">
@@ -85,6 +84,15 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
           }
 
           @if (report(); as report) {
+            <vendix-unposted-documents-notice
+              [notice]="report.unposted_documents"
+              [fiscalPeriodId]="selectedPeriodId()"
+            ></vendix-unposted-documents-notice>
+            @if (report.basis?.cut_off_date; as cutOff) {
+              <p class="mb-3 text-xs text-text-secondary">
+                Saldos acumulados al {{ dateLabel(cutOff) }}
+              </p>
+            }
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <!-- Assets -->
               <div
@@ -97,7 +105,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                 </div>
                 @if (report.assets.accounts.length) {
                   <div class="divide-y divide-border">
-                    @for (row of report.assets.accounts; track row.account_id) {
+                    @for (row of report.assets.accounts; track trackKey(row)) {
                       <div class="px-4 py-2 flex justify-between items-center">
                         <div>
                           <span class="text-xs font-mono text-text-secondary mr-2">{{
@@ -106,7 +114,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                           <span class="text-sm">{{ row.account_name }}</span>
                         </div>
                         <span class="text-sm font-mono font-medium">{{
-                          row.balance | number: '1.2-2'
+                          row.signed_balance | currency
                         }}</span>
                       </div>
                     }
@@ -119,7 +127,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                     >Total Activos</span
                   >
                   <span class="text-sm font-mono font-bold text-[var(--color-info)]">{{
-                    report.total_assets | number: '1.2-2'
+                    report.assets.total | currency
                   }}</span>
                 </div>
               </div>
@@ -139,7 +147,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                     <div class="divide-y divide-border">
                       @for (
                         row of report.liabilities.accounts;
-                        track row.account_id
+                        track trackKey(row)
                       ) {
                         <div
                           class="px-4 py-2 flex justify-between items-center"
@@ -152,7 +160,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                             <span class="text-sm">{{ row.account_name }}</span>
                           </div>
                           <span class="text-sm font-mono font-medium">{{
-                            row.balance | number: '1.2-2'
+                            row.signed_balance | currency
                           }}</span>
                         </div>
                       }
@@ -165,7 +173,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                       >Total Pasivos</span
                     >
                     <span class="text-sm font-mono font-bold text-warning">{{
-                      report.liabilities.total | number: '1.2-2'
+                      report.liabilities.total | currency
                     }}</span>
                   </div>
                 </div>
@@ -183,7 +191,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                     <div class="divide-y divide-border">
                       @for (
                         row of report.equity.accounts;
-                        track row.account_id
+                        track trackKey(row)
                       ) {
                         <div
                           class="px-4 py-2 flex justify-between items-center"
@@ -196,11 +204,20 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                             <span class="text-sm">{{ row.account_name }}</span>
                           </div>
                           <span class="text-sm font-mono font-medium">{{
-                            row.balance | number: '1.2-2'
+                            row.signed_balance | currency
                           }}</span>
                         </div>
                       }
                     </div>
+                  }
+                  @if (report.result_of_the_year; as result) {
+                    <p class="px-4 py-2 text-xs text-text-secondary border-t border-border">
+                      Incluye el resultado del ejercicio {{ result.year }}:
+                      {{ result.current | currency }}
+                      @if (result.prior_unclosed) {
+                        · ejercicios anteriores sin cerrar: {{ result.prior_unclosed | currency }}
+                      }
+                    </p>
                   }
                   <div
                     class="px-4 py-3 bg-purple-50 border-t border-border flex justify-between"
@@ -209,7 +226,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                       >Total Patrimonio</span
                     >
                     <span class="text-sm font-mono font-bold text-purple-800">{{
-                      report.equity.total | number: '1.2-2'
+                      report.equity.total | currency
                     }}</span>
                   </div>
                 </div>
@@ -220,7 +237,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
             <div
               class="mt-4 p-4 rounded-lg border"
               [class]="
-                isBalanced(report)
+                report.balance_check.is_balanced
                   ? 'bg-success-light border-success'
                   : 'bg-error-light border-error'
               "
@@ -228,35 +245,58 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2">
                   <app-icon
-                    [name]="
-                      isBalanced(report) ? 'check-circle' : 'alert-circle'
-                    "
+                    [name]="report.balance_check.is_balanced ? 'check-circle' : 'alert-circle'"
                     [size]="20"
-                    [class]="
-                      isBalanced(report) ? 'text-success' : 'text-error'
-                    "
+                    [class]="report.balance_check.is_balanced ? 'text-success' : 'text-error'"
                   ></app-icon>
                   <span
                     class="text-sm font-medium"
-                    [class]="
-                      isBalanced(report) ? 'text-success' : 'text-error'
-                    "
+                    [class]="report.balance_check.is_balanced ? 'text-success' : 'text-error'"
                   >
                     {{
-                      isBalanced(report)
-                        ? 'El balance general está balanceado'
-                        : 'El balance general NO está balanceado'
+                      report.balance_check.is_balanced
+                        ? 'Balanceado'
+                        : 'No cuadra por ' + (report.balance_check.difference | currency)
                     }}
                   </span>
                 </div>
                 <div class="text-right text-sm font-mono">
-                  <span class="text-text-secondary">P+P: </span>
+                  <span class="text-text-secondary">Pasivo + Patrimonio: </span>
                   <span class="font-bold">{{
-                    report.total_liabilities_equity | number: '1.2-2'
+                    report.balance_check.total_liabilities_and_equity | currency
                   }}</span>
                 </div>
               </div>
             </div>
+
+            <!-- Memorandum accounts (informative only; never added to totals) -->
+            @if (report.memorandum_accounts; as memo) {
+              @if (memo.accounts.length) {
+                <div
+                  class="mt-4 bg-[var(--color-surface)] rounded-xl border border-border overflow-hidden"
+                >
+                  <div class="px-4 py-3 bg-[var(--color-surface-secondary)] border-b border-border">
+                    <h3 class="text-sm font-bold text-text-primary uppercase">
+                      Cuentas de orden (informativas)
+                    </h3>
+                    <p class="text-xs text-text-secondary mt-1">{{ memo.note }}</p>
+                  </div>
+                  <div class="divide-y divide-border">
+                    @for (row of memo.accounts; track trackKey(row)) {
+                      <div class="px-4 py-2 flex justify-between items-center">
+                        <div>
+                          <span class="text-xs font-mono text-text-secondary mr-2">{{ row.account_code }}</span>
+                          <span class="text-sm">{{ row.account_name }}</span>
+                        </div>
+                        <span class="text-sm font-mono font-medium">{{
+                          row.signed_balance | currency
+                        }}</span>
+                      </div>
+                    }
+                  </div>
+                </div>
+              }
+            }
           } @else {
             <div
               class="flex flex-col items-center justify-center py-16 text-text-secondary"
@@ -293,13 +333,8 @@ export class BalanceSheetComponent {
     }))
   );
 
-  constructor() {
-    // Auto-update period options when periods change (via computed)
-    // Effect no longer needed — computed handles it
-  }
-
-  onPeriodChange(value: any): void {
-    this.selectedPeriodId.set(value);
+  onPeriodChange(value: string | number | null): void {
+    this.selectedPeriodId.set(value === null || value === '' ? null : Number(value));
     this.loadReport();
   }
 
@@ -314,11 +349,11 @@ export class BalanceSheetComponent {
     }
   }
 
-  isBalanced(report: BalanceSheetReport): boolean {
-    return !differsByAtLeastCents(
-      report.total_assets,
-      report.total_liabilities_equity,
-      1,
-    );
+  trackKey(row: ReportAccountRow): string {
+    return accountRowKey(row);
+  }
+
+  dateLabel(value: string): string {
+    return formatDateOnlyUTC(value);
   }
 }

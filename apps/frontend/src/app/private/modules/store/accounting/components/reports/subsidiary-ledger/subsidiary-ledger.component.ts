@@ -1,6 +1,6 @@
 import { Component, inject, signal, computed } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { DecimalPipe, NgClass } from '@angular/common';
+import { NgClass } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 
@@ -16,7 +16,7 @@ import type {
   TableColumn,
   ItemListCardConfig,
 } from '../../../../../../../shared/components/index';
-import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 
 /**
@@ -85,7 +85,7 @@ type LedgerMode = 'account' | 'third_party';
   selector: 'vendix-subsidiary-ledger',
   standalone: true,
   imports: [
-    DecimalPipe,
+    CurrencyPipe,
     NgClass,
     FormsModule,
     ButtonComponent,
@@ -242,7 +242,7 @@ type LedgerMode = 'account' | 'third_party';
                         }
                       </div>
                       <span class="text-sm font-bold font-mono">
-                        {{ group.closing_balance | number: '1.2-2' }}
+                        {{ group.closing_balance | currency }}
                       </span>
                     </div>
                   </div>
@@ -274,9 +274,9 @@ type LedgerMode = 'account' | 'third_party';
               emptyMessage="Sin movimientos para este tercero"
             ></app-responsive-data-view>
             <div class="mt-3 flex justify-end gap-4 text-sm font-mono">
-              <span>Débito: {{ report.totals.total_debit | number: '1.2-2' }}</span>
-              <span>Crédito: {{ report.totals.total_credit | number: '1.2-2' }}</span>
-              <span class="font-bold">Saldo: {{ report.totals.final_balance | number: '1.2-2' }}</span>
+              <span>Débito: {{ report.totals.total_debit | currency }}</span>
+              <span>Crédito: {{ report.totals.total_credit | currency }}</span>
+              <span class="font-bold">Saldo: {{ report.totals.final_balance | currency }}</span>
             </div>
           } @else {
             <div class="flex flex-col items-center justify-center py-16 text-text-secondary">

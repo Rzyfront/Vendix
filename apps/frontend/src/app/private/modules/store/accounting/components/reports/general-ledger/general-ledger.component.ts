@@ -1,14 +1,15 @@
-import { Component, inject, effect, signal, computed } from '@angular/core';
-import { DatePipe, DecimalPipe } from '@angular/common';
+import { Component, inject, signal, computed } from '@angular/core';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
 
 import {
+  ChartAccount,
   FiscalPeriod,
   GeneralLedgerReport,
 } from '../../../interfaces/accounting.interface';
 import {
   selectGeneralLedger,
+  selectLeafAccounts,
   selectReportLoading,
   selectFiscalPeriods,
 } from '../../../state/selectors/accounting.selectors';
@@ -19,13 +20,16 @@ import {
   IconComponent,
   SelectorComponent,
 } from '../../../../../../../shared/components/index';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import { UnpostedDocumentsNoticeComponent } from '../shared/unposted-documents-notice.component';
 
 @Component({
   selector: 'vendix-general-ledger',
   standalone: true,
   imports: [
-    DatePipe,
-    DecimalPipe,
+    CurrencyPipe,
+    UnpostedDocumentsNoticeComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
@@ -33,7 +37,6 @@ import {
   ],
   template: `
     <div class="w-full">
-      <!-- Unified Container -->
       <app-card
         [responsive]="true"
         [padding]="false"
@@ -53,15 +56,23 @@ import {
             >
               Libro Mayor
             </h2>
-            <div class="flex items-center gap-2 w-full md:w-auto">
+            <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2 w-full md:w-auto">
               <app-selector
                 [options]="periodOptions()"
                 placeholder="Seleccionar periodo..."
-                (selectionChange)="onPeriodChange($event)"
+                (valueChange)="onPeriodChange($event)"
                 class="flex-1 md:w-48"
               ></app-selector>
+              <app-selector
+                [options]="accountOptions()"
+                [searchable]="true"
+                placeholder="Seleccionar cuenta..."
+                searchPlaceholder="Buscar por código o nombre"
+                (valueChange)="onAccountChange($event)"
+                class="flex-1 md:w-72"
+              ></app-selector>
               <app-button variant="outline" size="sm" (clicked)="loadReport()">
-                <app-icon name="refresh-cw" [size]="14" slot="icon" ></app-icon>
+                <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
               </app-button>
             </div>
           </div>
@@ -80,157 +91,109 @@ import {
           }
 
           @if (report(); as report) {
-            @if (report.accounts.length === 0) {
+            <vendix-unposted-documents-notice
+              [notice]="report.unposted_documents"
+              [fiscalPeriodId]="selectedPeriodId()"
+            ></vendix-unposted-documents-notice>
+
+            <div class="mb-3">
+              <p class="text-sm text-text-primary">
+                <span class="font-mono text-text-secondary">{{ report.account.code }}</span>
+                <span class="font-bold ml-2">{{ report.account.name }}</span>
+              </p>
+            </div>
+
+            <div
+              class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] border border-border overflow-hidden"
+            >
               <div
-                class="flex flex-col items-center justify-center py-16 text-text-secondary"
+                class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-2 bg-[var(--color-surface-secondary)]
+                          text-xs font-semibold text-text-secondary uppercase border-b border-border"
               >
-                <app-icon name="book" [size]="48"></app-icon>
-                <p class="mt-4">No hay movimientos para este periodo</p>
+                <div class="col-span-2">Fecha</div>
+                <div class="col-span-2">Asiento</div>
+                <div class="col-span-3">Descripción</div>
+                <div class="col-span-2 text-right">Débito</div>
+                <div class="col-span-1 text-right">Crédito</div>
+                <div class="col-span-2 text-right">Saldo</div>
               </div>
-            } @else {
-              <div class="space-y-4">
-                @for (account of report.accounts; track account.account_id) {
-                  <div
-                    class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)]
-                              border border-border overflow-hidden"
-                  >
-                    <!-- Account Header -->
-                    <div
-                      class="px-4 py-3 bg-[var(--color-surface-secondary)] border-b border-border cursor-pointer"
-                      (click)="toggleAccount(account.account_id)"
-                    >
-                      <div class="flex items-center justify-between">
-                        <div class="flex items-center gap-2">
-                          <app-icon
-                            [name]="
-                              isAccountExpanded(account.account_id)
-                                ? 'chevron-down'
-                                : 'chevron-right'
-                            "
-                            [size]="16"
-                          ></app-icon>
-                          <span class="text-sm font-mono text-text-secondary">{{
-                            account.account_code
-                          }}</span>
-                          <span class="text-sm font-bold text-text-primary">{{
-                            account.account_name
-                          }}</span>
+
+              <!-- Opening balance -->
+              <div class="px-4 py-2 flex justify-between items-center border-b border-border bg-[var(--color-surface-secondary)]">
+                <span class="text-sm font-semibold text-text-primary">Saldo inicial</span>
+                <span class="text-sm font-mono font-bold">{{ report.opening_balance | currency }}</span>
+              </div>
+
+              @if (report.lines.length === 0) {
+                <div class="flex flex-col items-center justify-center py-12 text-text-secondary">
+                  <app-icon name="book" [size]="40"></app-icon>
+                  <p class="mt-3 text-sm">No hay movimientos de esta cuenta en el periodo</p>
+                </div>
+              } @else {
+                <div class="divide-y divide-border">
+                  @for (line of report.lines; track line.line_id) {
+                    <!-- Mobile -->
+                    <div class="md:hidden p-3">
+                      <div class="flex justify-between items-start">
+                        <div>
+                          <p class="text-xs text-text-secondary">
+                            {{ dateLabel(line.entry_date) }} - {{ line.entry_number }}
+                          </p>
+                          <p class="text-sm">{{ line.line_description || line.entry_description }}</p>
+                          @if (line.third_party_name) {
+                            <p class="text-xs text-text-secondary">{{ line.third_party_name }}</p>
+                          }
                         </div>
-                        <div
-                          class="flex items-center gap-4 text-xs text-text-secondary"
-                        >
-                          <span
-                            >Saldo Inicial:
-                            {{
-                              account.opening_balance | number: '1.2-2'
-                            }}</span
-                          >
-                          <span class="font-bold text-text-primary">
-                            Saldo Final:
-                            {{ account.closing_balance | number: '1.2-2' }}
-                          </span>
+                        <div class="text-right">
+                          @if (line.debit_amount > 0) {
+                            <p class="text-xs text-[var(--color-info)]">D: {{ line.debit_amount | currency }}</p>
+                          }
+                          @if (line.credit_amount > 0) {
+                            <p class="text-xs text-success">C: {{ line.credit_amount | currency }}</p>
+                          }
+                          <p class="text-sm font-bold font-mono">{{ line.running_balance | currency }}</p>
                         </div>
                       </div>
                     </div>
-
-                    <!-- Account Entries (collapsible) -->
-                    @if (isAccountExpanded(account.account_id)) {
-                      <!-- Table Header -->
-                      <div
-                        class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-2 bg-[var(--color-surface-secondary)]
-                                  text-xs font-semibold text-text-secondary uppercase border-b border-border"
-                      >
-                        <div class="col-span-2">Fecha</div>
-                        <div class="col-span-2">Asiento #</div>
-                        <div class="col-span-3">Descripción</div>
-                        <div class="col-span-2 text-right">Débito</div>
-                        <div class="col-span-2 text-right">Crédito</div>
-                        <div class="col-span-1 text-right">Saldo</div>
-                      </div>
-
-                      <div class="divide-y divide-border">
-                        @for (entry of account.entries; track $index) {
-                          <!-- Mobile -->
-                          <div class="md:hidden p-3">
-                            <div class="flex justify-between items-start">
-                              <div>
-                                <p class="text-xs text-text-secondary">
-                                  {{ entry.entry_date | date: 'shortDate':'UTC' }} -
-                                  {{ entry.entry_number }}
-                                </p>
-                                <p class="text-sm">{{ entry.description }}</p>
-                              </div>
-                              <div class="text-right">
-                                @if (entry.debit_amount > 0) {
-                                  <p class="text-xs text-[var(--color-info)]">
-                                    D:
-                                    {{ entry.debit_amount | number: '1.2-2' }}
-                                  </p>
-                                }
-                                @if (entry.credit_amount > 0) {
-                                  <p class="text-xs text-success">
-                                    C:
-                                    {{ entry.credit_amount | number: '1.2-2' }}
-                                  </p>
-                                }
-                                <p class="text-sm font-bold font-mono">
-                                  {{ entry.running_balance | number: '1.2-2' }}
-                                </p>
-                              </div>
-                            </div>
-                          </div>
-                          <!-- Desktop -->
-                          <div
-                            class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-2 items-center hover:bg-[var(--color-surface-secondary)] transition-colors"
-                          >
-                            <div class="col-span-2 text-sm text-gray-600">
-                              {{ entry.entry_date | date: 'shortDate':'UTC' }}
-                            </div>
-                            <div
-                              class="col-span-2 text-sm font-mono text-text-secondary"
-                            >
-                              {{ entry.entry_number }}
-                            </div>
-                            <div class="col-span-3 text-sm truncate">
-                              {{ entry.description }}
-                            </div>
-                            <div
-                              class="col-span-2 text-right text-sm font-mono"
-                            >
-                              {{
-                                entry.debit_amount > 0
-                                  ? (entry.debit_amount | number: '1.2-2')
-                                  : '-'
-                              }}
-                            </div>
-                            <div
-                              class="col-span-2 text-right text-sm font-mono"
-                            >
-                              {{
-                                entry.credit_amount > 0
-                                  ? (entry.credit_amount | number: '1.2-2')
-                                  : '-'
-                              }}
-                            </div>
-                            <div
-                              class="col-span-1 text-right text-sm font-mono font-bold"
-                            >
-                              {{ entry.running_balance | number: '1.2-2' }}
-                            </div>
-                          </div>
+                    <!-- Desktop -->
+                    <div
+                      class="hidden md:grid md:grid-cols-12 gap-2 px-4 py-2 items-center hover:bg-[var(--color-surface-secondary)] transition-colors"
+                    >
+                      <div class="col-span-2 text-sm text-gray-600">{{ dateLabel(line.entry_date) }}</div>
+                      <div class="col-span-2 text-sm font-mono text-text-secondary">{{ line.entry_number }}</div>
+                      <div class="col-span-3 text-sm truncate">
+                        {{ line.line_description || line.entry_description }}
+                        @if (line.third_party_name) {
+                          <span class="block text-xs text-text-secondary">{{ line.third_party_name }}</span>
                         }
                       </div>
-                    }
-                  </div>
-                }
+                      <div class="col-span-2 text-right text-sm font-mono">
+                        @if (line.debit_amount > 0) { {{ line.debit_amount | currency }} } @else { - }
+                      </div>
+                      <div class="col-span-1 text-right text-sm font-mono">
+                        @if (line.credit_amount > 0) { {{ line.credit_amount | currency }} } @else { - }
+                      </div>
+                      <div class="col-span-2 text-right text-sm font-mono font-bold">
+                        {{ line.running_balance | currency }}
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+
+              <!-- Totals -->
+              <div class="px-4 py-3 bg-[var(--color-surface-secondary)] border-t border-border flex flex-wrap gap-x-6 gap-y-1 justify-end text-sm">
+                <span>Débito: <span class="font-mono font-bold">{{ report.totals.total_debit | currency }}</span></span>
+                <span>Crédito: <span class="font-mono font-bold">{{ report.totals.total_credit | currency }}</span></span>
+                <span>Saldo final: <span class="font-mono font-bold">{{ report.closing_balance | currency }}</span></span>
               </div>
-            }
+            </div>
           } @else {
             <div
               class="flex flex-col items-center justify-center py-16 text-text-secondary"
             >
               <app-icon name="book" [size]="48"></app-icon>
-              <p class="mt-4">Selecciona un periodo para generar el reporte</p>
+              <p class="mt-4">Selecciona un periodo y una cuenta para generar el reporte</p>
             </div>
           }
         </div>
@@ -241,7 +204,6 @@ import {
 export class GeneralLedgerComponent {
   private store = inject(Store);
 
-  // Signal-based state
   readonly report = toSignal(this.store.select(selectGeneralLedger), {
     initialValue: null as GeneralLedgerReport | null,
   });
@@ -251,50 +213,52 @@ export class GeneralLedgerComponent {
   readonly periods = toSignal(this.store.select(selectFiscalPeriods), {
     initialValue: [] as FiscalPeriod[],
   });
+  readonly accounts = toSignal(this.store.select(selectLeafAccounts), {
+    initialValue: [] as ChartAccount[],
+  });
 
-  // ✅ Migrated to signals (Section 9 + Section 10 — antipatrón variables planas + Set mutable)
   readonly selectedPeriodId = signal<number | null>(null);
-  readonly periodOptions = computed(() =>
-    this.periods().map((p) => ({
-      value: p.id,
-      label: p.name,
-    }))
-  );
-  // ✅ Set mutable → signal (Section 10 — legítimo uso en estado de expansión)
-  readonly expandedAccountIds = signal(new Set<number>());
+  readonly selectedAccountId = signal<number | null>(null);
 
-  constructor() {
-    // Auto-update period options when periods change (via computed)
-    // Effect no longer needed — computed handles it
+  readonly periodOptions = computed(() =>
+    this.periods().map((p) => ({ value: p.id, label: p.name })),
+  );
+  readonly accountOptions = computed(() =>
+    this.accounts().map((a) => ({
+      value: a.id,
+      label: `${a.code} — ${a.name}`,
+    })),
+  );
+
+  onPeriodChange(value: string | number | null): void {
+    this.selectedPeriodId.set(toId(value));
+    this.loadReport();
   }
 
-  onPeriodChange(value: any): void {
-    this.selectedPeriodId.set(value);
+  onAccountChange(value: string | number | null): void {
+    this.selectedAccountId.set(toId(value));
     this.loadReport();
   }
 
   loadReport(): void {
     const periodId = this.selectedPeriodId();
-    if (periodId) {
+    const accountId = this.selectedAccountId();
+    if (periodId && accountId) {
       this.store.dispatch(
         loadGeneralLedger({
-          query: { fiscal_period_id: periodId },
+          query: { fiscal_period_id: periodId, account_id: accountId },
         }),
       );
     }
   }
 
-  toggleAccount(id: number): void {
-    const expanded = new Set(this.expandedAccountIds());
-    if (expanded.has(id)) {
-      expanded.delete(id);
-    } else {
-      expanded.add(id);
-    }
-    this.expandedAccountIds.set(expanded);
+  dateLabel(value: string): string {
+    return value ? formatDateOnlyUTC(value) : '';
   }
+}
 
-  isAccountExpanded(id: number): boolean {
-    return this.expandedAccountIds().has(id);
-  }
+function toId(value: string | number | null): number | null {
+  if (value === null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }

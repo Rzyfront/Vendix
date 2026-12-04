@@ -17,6 +17,8 @@ import {
   BalanceSheetReport,
   IncomeStatementReport,
   GeneralLedgerReport,
+  ClosePreflightResult,
+  UnpostedDocumentsList,
   AccountMapping,
   AccountingListResponse,
   ApiResponse,
@@ -165,7 +167,29 @@ export class AccountingService {
     );
   }
 
+  getClosePreflight(id: number): Observable<ApiResponse<ClosePreflightResult>> {
+    return this.http.get<ApiResponse<ClosePreflightResult>>(
+      this.getApiUrl(`fiscal-periods/${id}/close-preflight`),
+    );
+  }
+
   // ── Reports ──────────────────────────────────────────────────────
+  getUnpostedDocuments(query: {
+    fiscal_period_id: number;
+    type?: 'sales' | 'purchases' | 'payments';
+    page?: number;
+    limit?: number;
+  }): Observable<ApiResponse<UnpostedDocumentsList>> {
+    const params: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== null) params[key] = value;
+    }
+    return this.http.get<ApiResponse<UnpostedDocumentsList>>(
+      this.getApiUrl('reports/unposted-documents'),
+      { params },
+    );
+  }
+
   getTrialBalance(query: ReportQueryDto): Observable<ApiResponse<TrialBalanceReport>> {
     const params: Record<string, any> = {};
     for (const [key, value] of Object.entries(query)) {

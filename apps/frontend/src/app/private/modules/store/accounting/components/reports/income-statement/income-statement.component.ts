@@ -1,8 +1,6 @@
-import { Component, inject, computed, effect, signal } from '@angular/core';
-import { DecimalPipe } from '@angular/common';
+import { Component, inject, computed, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
-import { Observable } from 'rxjs';
 
 import {
   FiscalPeriod,
@@ -20,12 +18,17 @@ import {
   IconComponent,
   SelectorComponent,
 } from '../../../../../../../shared/components/index';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { UnpostedDocumentsNoticeComponent } from '../shared/unposted-documents-notice.component';
+import { accountRowKey } from '../shared/report-labels';
+import { ReportAccountRow } from '../../../interfaces/accounting.interface';
 
 @Component({
   selector: 'vendix-income-statement',
   standalone: true,
   imports: [
-    DecimalPipe,
+    CurrencyPipe,
+    UnpostedDocumentsNoticeComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
@@ -57,7 +60,7 @@ import {
               <app-selector
                 [options]="periodOptions()"
                 placeholder="Seleccionar periodo..."
-                (selectionChange)="onPeriodChange($event)"
+                (valueChange)="onPeriodChange($event)"
                 class="flex-1 md:w-48"
               ></app-selector>
               <app-button variant="outline" size="sm" (clicked)="loadReport()">
@@ -80,8 +83,11 @@ import {
           }
 
           @if (report(); as report) {
+            <vendix-unposted-documents-notice
+              [notice]="report.unposted_documents"
+              [fiscalPeriodId]="selectedPeriodId()"
+            ></vendix-unposted-documents-notice>
             <div class="space-y-4">
-              <!-- Revenue Section -->
               <div
                 class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] border border-border overflow-hidden"
               >
@@ -92,21 +98,14 @@ import {
                 </div>
                 @if (report.revenue.accounts.length) {
                   <div class="divide-y divide-border">
-                    @for (
-                      row of report.revenue.accounts;
-                      track row.account_id
-                    ) {
+                    @for (row of report.revenue.accounts; track trackKey(row)) {
                       <div class="px-4 py-2 flex justify-between items-center">
                         <div>
-                          <span class="text-xs font-mono text-text-secondary mr-2">{{
-                            row.account_code
-                          }}</span>
+                          <span class="text-xs font-mono text-text-secondary mr-2">{{ row.account_code }}</span>
                           <span class="text-sm">{{ row.account_name }}</span>
                         </div>
-                        <span
-                          class="text-sm font-mono font-medium text-success"
-                        >
-                          {{ row.balance | number: '1.2-2' }}
+                        <span class="text-sm font-mono font-medium text-success">
+                          {{ row.signed_balance | currency }}
                         </span>
                       </div>
                     }
@@ -115,41 +114,30 @@ import {
                 <div
                   class="px-4 py-3 bg-success-light border-t border-border flex justify-between"
                 >
-                  <span class="text-sm font-bold text-success"
-                    >Total Ingresos</span
-                  >
+                  <span class="text-sm font-bold text-success">Total Ingresos</span>
                   <span class="text-sm font-mono font-bold text-success">
-                    {{ report.total_revenue | number: '1.2-2' }}
+                    {{ report.revenue.total | currency }}
                   </span>
                 </div>
               </div>
-
-              <!-- Expenses Section -->
               <div
                 class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] border border-border overflow-hidden"
               >
                 <div class="px-4 py-3 bg-error-light border-b border-border">
                   <h3 class="text-sm font-bold text-error uppercase">
-                    Gastos
+                    Costo de ventas
                   </h3>
                 </div>
-                @if (report.expenses.accounts.length) {
+                @if (report.cost_of_sales.accounts.length) {
                   <div class="divide-y divide-border">
-                    @for (
-                      row of report.expenses.accounts;
-                      track row.account_id
-                    ) {
+                    @for (row of report.cost_of_sales.accounts; track trackKey(row)) {
                       <div class="px-4 py-2 flex justify-between items-center">
                         <div>
-                          <span class="text-xs font-mono text-text-secondary mr-2">{{
-                            row.account_code
-                          }}</span>
+                          <span class="text-xs font-mono text-text-secondary mr-2">{{ row.account_code }}</span>
                           <span class="text-sm">{{ row.account_name }}</span>
                         </div>
-                        <span
-                          class="text-sm font-mono font-medium text-error"
-                        >
-                          {{ row.balance | number: '1.2-2' }}
+                        <span class="text-sm font-mono font-medium text-error">
+                          {{ row.signed_balance | currency }}
                         </span>
                       </div>
                     }
@@ -158,11 +146,82 @@ import {
                 <div
                   class="px-4 py-3 bg-error-light border-t border-border flex justify-between"
                 >
-                  <span class="text-sm font-bold text-error"
-                    >Total Gastos</span
-                  >
+                  <span class="text-sm font-bold text-error">Total Costo de ventas</span>
                   <span class="text-sm font-mono font-bold text-error">
-                    {{ report.total_expenses | number: '1.2-2' }}
+                    {{ report.cost_of_sales.total | currency }}
+                  </span>
+                </div>
+              </div>
+              @if (report.production_costs.accounts.length) {
+              <div
+                class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] border border-border overflow-hidden"
+              >
+                <div class="px-4 py-3 bg-error-light border-b border-border">
+                  <h3 class="text-sm font-bold text-error uppercase">
+                    Costos de producción
+                  </h3>
+                </div>
+                @if (report.production_costs.accounts.length) {
+                  <div class="divide-y divide-border">
+                    @for (row of report.production_costs.accounts; track trackKey(row)) {
+                      <div class="px-4 py-2 flex justify-between items-center">
+                        <div>
+                          <span class="text-xs font-mono text-text-secondary mr-2">{{ row.account_code }}</span>
+                          <span class="text-sm">{{ row.account_name }}</span>
+                        </div>
+                        <span class="text-sm font-mono font-medium text-error">
+                          {{ row.signed_balance | currency }}
+                        </span>
+                      </div>
+                    }
+                  </div>
+                }
+                <div
+                  class="px-4 py-3 bg-error-light border-t border-border flex justify-between"
+                >
+                  <span class="text-sm font-bold text-error">Total Costos de producción</span>
+                  <span class="text-sm font-mono font-bold text-error">
+                    {{ report.production_costs.total | currency }}
+                  </span>
+                </div>
+              </div>
+              }
+
+              <!-- Gross profit -->
+              <div class="px-4 py-3 rounded-xl border border-border bg-[var(--color-surface-secondary)] flex justify-between">
+                <span class="text-sm font-bold text-text-primary">Utilidad bruta</span>
+                <span class="text-sm font-mono font-bold">{{ report.gross_profit | currency }}</span>
+              </div>
+
+              <div
+                class="bg-[var(--color-surface)] rounded-xl shadow-[0_2px_8px_rgba(0,0,0,0.07)] border border-border overflow-hidden"
+              >
+                <div class="px-4 py-3 bg-error-light border-b border-border">
+                  <h3 class="text-sm font-bold text-error uppercase">
+                    Gastos operacionales
+                  </h3>
+                </div>
+                @if (report.operating_expenses.accounts.length) {
+                  <div class="divide-y divide-border">
+                    @for (row of report.operating_expenses.accounts; track trackKey(row)) {
+                      <div class="px-4 py-2 flex justify-between items-center">
+                        <div>
+                          <span class="text-xs font-mono text-text-secondary mr-2">{{ row.account_code }}</span>
+                          <span class="text-sm">{{ row.account_name }}</span>
+                        </div>
+                        <span class="text-sm font-mono font-medium text-error">
+                          {{ row.signed_balance | currency }}
+                        </span>
+                      </div>
+                    }
+                  </div>
+                }
+                <div
+                  class="px-4 py-3 bg-error-light border-t border-border flex justify-between"
+                >
+                  <span class="text-sm font-bold text-error">Total Gastos operacionales</span>
+                  <span class="text-sm font-mono font-bold text-error">
+                    {{ report.operating_expenses.total | currency }}
                   </span>
                 </div>
               </div>
@@ -179,40 +238,22 @@ import {
                 <div class="flex items-center justify-between">
                   <div class="flex items-center gap-3">
                     <app-icon
-                      [name]="
-                        report.net_income >= 0 ? 'trending-up' : 'trending-down'
-                      "
+                      [name]="report.net_income >= 0 ? 'trending-up' : 'trending-down'"
                       [size]="24"
-                      [class]="
-                        report.net_income >= 0
-                          ? 'text-success'
-                          : 'text-error'
-                      "
+                      [class]="report.net_income >= 0 ? 'text-success' : 'text-error'"
                     ></app-icon>
                     <span
                       class="text-lg font-bold"
-                      [class]="
-                        report.net_income >= 0
-                          ? 'text-success'
-                          : 'text-error'
-                      "
+                      [class]="report.net_income >= 0 ? 'text-success' : 'text-error'"
                     >
-                      {{
-                        report.net_income >= 0
-                          ? 'Ganancia Neta'
-                          : 'Pérdida Neta'
-                      }}
+                      Resultado del periodo
                     </span>
                   </div>
                   <span
                     class="text-xl font-mono font-bold"
-                    [class]="
-                      report.net_income >= 0
-                        ? 'text-success'
-                        : 'text-error'
-                    "
+                    [class]="report.net_income >= 0 ? 'text-success' : 'text-error'"
                   >
-                    {{ report.net_income | number: '1.2-2' }}
+                    {{ report.net_income | currency }}
                   </span>
                 </div>
               </div>
@@ -253,13 +294,13 @@ export class IncomeStatementComponent {
   );
   readonly selectedPeriodId = signal<number | null>(null);
 
-  constructor() {
-    // ✅ Removed unused effect — computed handles reactivity automatically
+  onPeriodChange(value: string | number | null): void {
+    this.selectedPeriodId.set(value === null || value === '' ? null : Number(value));
+    this.loadReport();
   }
 
-  onPeriodChange(value: any): void {
-    this.selectedPeriodId.set(value);
-    this.loadReport();
+  trackKey(row: ReportAccountRow): string {
+    return accountRowKey(row);
   }
 
   loadReport(): void {

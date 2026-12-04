@@ -464,7 +464,7 @@ export class ReportDataAdapterService {
           section,
           account_code: a.account_code || '',
           account_name: a.account_name || '',
-          balance: Number(a.balance || 0),
+          balance: Number(a.signed_balance ?? a.balance ?? 0),
         });
       }
       rows.push({ section, account_code: '', account_name: `Total ${section}`, balance: Number(total || 0), is_total: true });
@@ -493,7 +493,7 @@ export class ReportDataAdapterService {
           section,
           account_code: a.account_code || '',
           account_name: a.account_name || '',
-          balance: Number(a.balance || 0),
+          balance: Number(a.signed_balance ?? a.balance ?? 0),
         });
       }
       rows.push({ section, account_code: '', account_name: `Total ${section}`, balance: Number(total || 0), is_total: true });

@@ -2,7 +2,8 @@ import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 import { of } from 'rxjs';
-import { map, switchMap, exhaustMap, catchError, withLatestFrom } from 'rxjs/operators';
+import { map, switchMap, exhaustMap, catchError, withLatestFrom, tap } from 'rxjs/operators';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AccountingService } from '../../services/accounting.service';
 import * as AccountingActions from '../actions/accounting.actions';
 import { selectAccountingState } from '../selectors/accounting.selectors';
@@ -27,6 +28,7 @@ export class AccountingEffects {
   private actions$ = inject(Actions);
   private store = inject(Store);
   private accounting_service = inject(AccountingService);
+  private toast = inject(ToastService);
 
   // ── Chart of Accounts ────────────────────────────────────────────
   loadAccounts$ = createEffect(() =>
@@ -248,6 +250,26 @@ export class AccountingEffects {
         ),
       ),
     ),
+  );
+
+  // Surface the backend message (e.g. «Requiere decisión del contador: …», HTTP 409)
+  // instead of failing silently after the detail modal closes.
+  voidEntryFailure$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(AccountingActions.voidEntryFailure),
+        tap(({ error }) => this.toast.error(error)),
+      ),
+    { dispatch: false },
+  );
+
+  closeFiscalPeriodFailure$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(AccountingActions.closeFiscalPeriodFailure),
+        tap(({ error }) => this.toast.error(error)),
+      ),
+    { dispatch: false },
   );
 
   // Cascade: filter change reloads entries
