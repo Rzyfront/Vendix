@@ -8951,6 +8951,7 @@ model accounting_entities {
   fiscal_tax_payments            fiscal_tax_payments[]
   received_buyer_event_enablements received_buyer_event_enablements[]
   exogenous_configs             exogenous_configs[]
+  exogenous_reports             exogenous_reports[]
 
   @@unique([organization_id, store_id, scope, fiscal_scope], map: "accounting_entities_org_store_scope_fiscal_scope_key")
   @@index([organization_id, scope], map: "accounting_entities_organization_scope_idx")
@@ -11634,12 +11635,24 @@ model exogenous_reports {
   created_by_user_id  Int?
   created_at          DateTime?                    @default(now()) @db.Timestamp(6)
   updated_at          DateTime?                    @default(now()) @db.Timestamp(6)
+  // FF1 · M8 (RF4.2 · DT-50): cada generación es un registro nuevo. NULL en
+  // lo generado con el motor viejo (se rotula aparte).
+  config_id            Int?
+  accounting_entity_id Int?
+  generation_number    Int?
+  format_version       String?                      @db.VarChar(10)
+  config_version       Int?
 
   organization           organizations            @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   store                  stores?                  @relation(fields: [store_id], references: [id], onDelete: Cascade)
+  config                 exogenous_configs?       @relation(fields: [config_id], references: [id], onDelete: Restrict)
+  accounting_entity      accounting_entities?     @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict)
   exogenous_report_lines exogenous_report_lines[]
 
+  // Llave vieja: se retira en una migración aparte tras comprobar producción.
   @@unique([organization_id, fiscal_year, format_code])
+  @@unique([accounting_entity_id, fiscal_year, format_code, generation_number], map: "exogenous_reports_entity_year_format_generation_key")
+  @@index([config_id])
   @@index([organization_id, fiscal_year])
   @@index([store_id])
 }
@@ -11655,6 +11668,8 @@ model exogenous_report_lines {
   tax_amount         Decimal @default(0) @db.Decimal(15, 2)
   withholding_amount Decimal @default(0) @db.Decimal(15, 2)
   line_data          Json?
+  // FF1 · M8: valores por columna del formato (código de columna → valor).
+  columns            Json?
 
   report exogenous_reports @relation(fields: [report_id], references: [id], onDelete: Cascade)
 
@@ -11728,6 +11743,7 @@ model exogenous_configs {
   template          exogenous_format_templates @relation(fields: [template_id], references: [id], onDelete: Restrict)
   rules             exogenous_config_rules[]
   audit             exogenous_config_audit[]
+  reports           exogenous_reports[]
 
   @@unique([accounting_entity_id, fiscal_year, format_code], map: "exogenous_configs_entity_year_format_key")
   @@index([organization_id, fiscal_year])
