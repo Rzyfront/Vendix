@@ -69,6 +69,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
   // FV3 · TV3: Vex en nómina.
   'ai-engine/tools/domains/payroll-vex.tools.ts': 'fiscal',
+  // FV6 fix1: crear y editar centros de costo (clasifican la causación de nómina)
+  'ai-engine/tools/domains/cost-center-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/receivables-payables.tools.ts': 'fiscal',
   // FV4 · TV4: cartera (edades, estado de cuenta, acuerdo y castigo).
   'ai-engine/tools/domains/receivables-vex.tools.ts': 'fiscal',
@@ -150,6 +152,9 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   update_customer_collection_profile: 'standard',
   create_payment_agreement: 'standard',
   write_off_receivable: 'standard',
+  // FV6 fix1 · centros de costo por tienda (contables)
+  create_cost_center: 'standard',
+  update_cost_center: 'standard',
   // FV7 · TV7: cerrar y reabrir el ejercicio (irreversibles, de a uno)
   execute_year_end_close: 'strict',
   reopen_fiscal_period: 'strict',
@@ -694,5 +699,30 @@ describe('fiscal-responsibility-coverage · FV7 (TV7) en el catálogo real', () 
       expect(tool?.domain).toBe('fiscal');
     }
     expect(registry.get('reopen_fiscal_period')?.parameters.required).toContain('reason');
+  });
+});
+
+describe('fiscal-responsibility-coverage · FV6 (TV6) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('centro de costo: consulta, reporte y exportación sin tarjeta; crear y editar con aviso standard, de a una', () => {
+    // Consultas y exportación (N0): sin confirmación ni aviso (R8).
+    for (const name of ['list_cost_centers', 'get_cost_center_report', 'export_cost_center_report']) {
+      const tool = registry.get(name);
+      expect(tool?.readOnly).toBe(true);
+      expect(tool?.requiresConfirmation).toBeUndefined();
+      expect(tool?.fiscalResponsibility).toBeUndefined();
+      expect(tool?.domain).toBe('payroll');
+    }
+    // FV6 fix1 (P-FV6.1 = A): la tabla `cost_centers` por tienda. Escrituras
+    // N1 con aviso standard, fuera de un lote (sin `compensate`) y editables.
+    for (const name of ['create_cost_center', 'update_cost_center']) {
+      const tool = registry.get(name);
+      expect(tool?.requiresConfirmation).toBe(true);
+      expect(tool?.fiscalResponsibility).toBe('standard');
+      expect(tool?.compensate).toBeUndefined();
+      expect(tool?.irreversible).toBeFalsy();
+      expect(tool?.domain).toBe('payroll');
+    }
   });
 });

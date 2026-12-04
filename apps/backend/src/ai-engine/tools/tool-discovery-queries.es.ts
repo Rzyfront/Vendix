@@ -1109,6 +1109,27 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'necesito la colilla de la cajera',
     'mándame el desprendible en PDF',
   ],
+  list_cost_centers: [
+    'qué centros de costo tengo',
+    'cuántos empleados hay en cada centro de costo',
+    'muéstrame los centros de costo de la tienda',
+    'a qué cuenta va la nómina de ventas',
+    'quiénes están en el centro de costo administrativo',
+  ],
+  get_cost_center_report: [
+    'cuánto me cuesta la nómina por centro de costo',
+    'reporte de nómina por centro de costo de este año',
+    'cuánto gasté en nómina de ventas este semestre',
+    'compara el costo de personal administrativo y operativo',
+    'costo total de nómina por centro de costo de noviembre',
+  ],
+  export_cost_center_report: [
+    'descarga el reporte por centro de costo en Excel',
+    'exporta la nómina por centro de costo',
+    'bájame el Excel de costos de personal por centro de costo',
+    'dame el archivo del centro de costo de este año',
+    'exporta el costo de nómina de ventas, administración y operación',
+  ],
   record_fiscal_payment_or_evidence: [
     'ya pagué el IVA de septiembre-octubre, regístralo',
     'registra el pago de la retención de noviembre',
