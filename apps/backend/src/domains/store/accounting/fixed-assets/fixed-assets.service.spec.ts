@@ -117,4 +117,147 @@ describe('FixedAssetsService — activos de la organización', () => {
       prisma.fixed_assets.findMany.mock.calls[0][0].where,
     ).not.toHaveProperty('store_id');
   });
+
+  /** F1 r2 P1-N1: crear desde la tienda y luego operar lo creado. */
+  describe('creado desde la tienda (dos tiendas: 2 y la hermana 3)', () => {
+    const sister = { ...own, id: 3, store_id: 3 };
+    const dto = {
+      name: 'Horno',
+      acquisition_date: '2026-01-01',
+      acquisition_cost: 1200,
+      salvage_value: 0,
+      useful_life_months: 12,
+      depreciation_method: 'straight_line',
+    };
+    // StorePrismaService deja ver a la tienda 2 solo lo suyo y lo de la organización.
+    const buildScoped = () => {
+      const rows: any[] = [{ ...org }, { ...sister }];
+      const visible = (r: any) => r.store_id === null || r.store_id === 2;
+      const tx = {
+        depreciation_entries: { create: jest.fn() },
+        fixed_assets: { update: jest.fn() },
+      };
+      const prisma: any = {
+        fixed_assets: {
+          findFirst: jest.fn(({ where }: any) =>
+            Promise.resolve(
+              rows.find((r) => r.id === where.id && visible(r)) ?? null,
+            ),
+          ),
+          findMany: jest.fn(({ where }: any) =>
+            Promise.resolve(
+              rows.filter(
+                (r) =>
+                  visible(r) &&
+                  r.status === where.status &&
+                  (where.store_id === undefined ||
+                    r.store_id === where.store_id),
+              ),
+            ),
+          ),
+          create: jest.fn(({ data }: any) => {
+            const row = {
+              id: 10,
+              status: 'active',
+              accumulated_depreciation: 0,
+              ...data,
+            };
+            rows.push(row);
+            return Promise.resolve(row);
+          }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        fixed_asset_categories: { findFirst: jest.fn() },
+        depreciation_entries: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        $transaction: jest.fn((fn: any) => fn(tx)),
+      };
+      const calculator = { calculateMonthlyAmount: jest.fn(() => 100) };
+      const emitter = { emit: jest.fn() };
+      return {
+        prisma,
+        tx,
+        emitter,
+        service: new FixedAssetsService(
+          prisma,
+          calculator as any,
+          emitter as any,
+        ),
+      };
+    };
+
+    it('crear sin store_id guarda la tienda del contexto, no la del cliente', async () => {
+      const { service, prisma } = buildScoped();
+      await asStore(() => service.create(dto as any));
+      await asStore(() => service.create({ ...dto, store_id: 3 } as any));
+      expect(prisma.fixed_assets.create.mock.calls[0][0].data.store_id).toBe(2);
+      expect(prisma.fixed_assets.create.mock.calls[1][0].data.store_id).toBe(2);
+    });
+
+    it('desde la organización se respeta el store_id del DTO o queda de la organización', async () => {
+      const { service, prisma } = buildScoped();
+      await asOrg(() => service.create({ ...dto, store_id: 3 } as any));
+      await asOrg(() => service.create(dto as any));
+      expect(prisma.fixed_assets.create.mock.calls[0][0].data.store_id).toBe(3);
+      expect(
+        prisma.fixed_assets.create.mock.calls[1][0].data.store_id,
+      ).toBeNull();
+    });
+
+    it.each([
+      ['update', (s: FixedAssetsService) => s.update(10, { name: 'x' } as any)],
+      ['retire', (s: FixedAssetsService) => s.retire(10)],
+      [
+        'dispose',
+        (s: FixedAssetsService) =>
+          s.dispose(10, { disposal_date: '2026-06-01' } as any),
+      ],
+    ])('%s sobre lo recién creado por la tienda → escribe', async (_n, run) => {
+      const { service, prisma } = buildScoped();
+      await asStore(() => service.create(dto as any));
+      await asStore(() => run(service));
+      expect(prisma.fixed_assets.update).toHaveBeenCalledTimes(1);
+      expect(prisma.fixed_assets.update.mock.calls[0][0].where).toEqual({
+        id: 10,
+      });
+    });
+
+    it('correr la depreciación desde la tienda deprecia lo recién creado y nada más', async () => {
+      const { service, tx, emitter } = buildScoped();
+      await asStore(() => service.create(dto as any));
+      const result: any = await asStore(() =>
+        service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
+      );
+      expect(tx.fixed_assets.update).toHaveBeenCalledTimes(1);
+      expect(tx.fixed_assets.update.mock.calls[0][0].where).toEqual({
+        id: 10,
+      });
+      expect(emitter.emit).toHaveBeenCalledWith(
+        'depreciation.posted',
+        expect.objectContaining({ asset_id: 10, store_id: 2 }),
+      );
+      expect(JSON.stringify(result)).toContain('"asset_id":10');
+    });
+
+    it('la tienda sigue sin poder editar lo de la organización (403)', async () => {
+      const { service, prisma } = buildScoped();
+      const err: any = await asStore(() =>
+        service.update(2, { name: 'x' } as any),
+      ).catch((e) => e);
+      expect(err.getStatus()).toBe(403);
+      expect(prisma.fixed_assets.update).not.toHaveBeenCalled();
+    });
+
+    it('la tienda no alcanza lo de la tienda hermana (404, sin escribir)', async () => {
+      const { service, prisma } = buildScoped();
+      const err: any = await asStore(() =>
+        service.update(3, { name: 'x' } as any),
+      ).catch((e) => e);
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect(err.getStatus()).toBe(404);
+      expect(prisma.fixed_assets.update).not.toHaveBeenCalled();
+    });
+  });
 });

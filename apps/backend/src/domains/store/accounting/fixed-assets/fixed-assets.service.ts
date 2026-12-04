@@ -39,6 +39,15 @@ export class FixedAssetsService {
     return context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null);
   }
 
+  /**
+   * F1 r2 P1-N1: desde una tienda, lo creado es siempre de la tienda del
+   * contexto (el cliente no manda `store_id` y no se le cree); solo la
+   * organización (ORG_ADMIN) elige la tienda o lo deja de la organización.
+   */
+  private creationStoreId(dto_store_id?: number | null): number | null {
+    return this.requestStoreId() ?? (dto_store_id || null);
+  }
+
   private isOrganizationOwned(row: { store_id?: number | null }): boolean {
     return (
       row.store_id === null &&
@@ -177,7 +186,7 @@ export class FixedAssetsService {
     const asset = await this.prisma.fixed_assets.create({
       data: {
         organization_id: context.organization_id,
-        store_id: dto.store_id || null,
+        store_id: this.creationStoreId(dto.store_id),
         category_id: dto.category_id || null,
         asset_number,
         name: dto.name,

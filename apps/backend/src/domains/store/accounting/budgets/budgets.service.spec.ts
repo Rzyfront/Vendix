@@ -117,4 +117,96 @@ describe('BudgetsService — presupuestos de la organización', () => {
       }),
     );
   });
+
+  /** F1 r2 P1-N1: crear desde la tienda y luego operar lo creado. */
+  describe('creado desde la tienda (dos tiendas: 2 y la hermana 3)', () => {
+    const sister = { id: 3, store_id: 3, status: 'draft', budget_lines: [] };
+    // StorePrismaService deja ver a la tienda 2 solo lo suyo y lo de la organización.
+    const buildScoped = () => {
+      const rows: any[] = [org, sister];
+      const built = build(rows);
+      built.prisma.budgets.findFirst.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          rows.find(
+            (r) =>
+              r.id === where.id && (r.store_id === null || r.store_id === 2),
+          ) ?? null,
+        ),
+      );
+      built.prisma.budgets.create.mockImplementation(({ data }: any) => {
+        const row = { id: 10, status: 'draft', budget_lines: [], ...data };
+        rows.push(row);
+        return Promise.resolve(row);
+      });
+      return built;
+    };
+
+    it('crear sin store_id guarda la tienda del contexto, no la del cliente', async () => {
+      const { service, prisma } = buildScoped();
+      await asStore(() =>
+        service.create({ fiscal_period_id: 1, name: 'P' } as any),
+      );
+      await asStore(() =>
+        service.create({ fiscal_period_id: 1, name: 'Q', store_id: 3 } as any),
+      );
+      expect(prisma.budgets.create.mock.calls[0][0].data.store_id).toBe(2);
+      expect(prisma.budgets.create.mock.calls[1][0].data.store_id).toBe(2);
+    });
+
+    it('desde la organización se respeta el store_id del DTO o queda de la organización', async () => {
+      const { service, prisma } = buildScoped();
+      await asOrg(() =>
+        service.create({ fiscal_period_id: 1, name: 'P', store_id: 3 } as any),
+      );
+      await asOrg(() =>
+        service.create({ fiscal_period_id: 1, name: 'Q' } as any),
+      );
+      expect(prisma.budgets.create.mock.calls[0][0].data.store_id).toBe(3);
+      expect(prisma.budgets.create.mock.calls[1][0].data.store_id).toBeNull();
+    });
+
+    it.each([
+      ['update', (s: BudgetsService) => s.update(10, { name: 'x' } as any)],
+      ['approve', (s: BudgetsService) => s.approve(10)],
+      ['remove', (s: BudgetsService) => s.remove(10)],
+    ])('%s sobre lo recién creado por la tienda → escribe', async (_n, run) => {
+      const { service, prisma } = buildScoped();
+      await asStore(() =>
+        service.create({ fiscal_period_id: 1, name: 'P' } as any),
+      );
+      await asStore(() => run(service));
+      const writes =
+        prisma.budgets.update.mock.calls.length +
+        prisma.budgets.delete.mock.calls.length;
+      expect(writes).toBe(1);
+    });
+
+    it('lo recién creado no viene rotulado como de la organización', async () => {
+      const { service } = buildScoped();
+      await asStore(() =>
+        service.create({ fiscal_period_id: 1, name: 'P' } as any),
+      );
+      const row: any = await asStore(() => service.findOne(10));
+      expect(row.owner_scope).toBeUndefined();
+    });
+
+    it('la tienda sigue sin poder editar lo de la organización (403)', async () => {
+      const { service, prisma } = buildScoped();
+      const err: any = await asStore(() =>
+        service.update(2, { name: 'x' } as any),
+      ).catch((e) => e);
+      expect(err.getStatus()).toBe(403);
+      expect(prisma.budgets.update).not.toHaveBeenCalled();
+    });
+
+    it('la tienda no alcanza lo de la tienda hermana (404, sin escribir)', async () => {
+      const { service, prisma } = buildScoped();
+      const err: any = await asStore(() =>
+        service.update(3, { name: 'x' } as any),
+      ).catch((e) => e);
+      expect(err).toBeInstanceOf(VendixHttpException);
+      expect(err.getStatus()).toBe(404);
+      expect(prisma.budgets.update).not.toHaveBeenCalled();
+    });
+  });
 });
