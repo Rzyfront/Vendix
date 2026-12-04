@@ -61,6 +61,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
   'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
+  // FV3 · TV3: Vex en nómina.
+  'ai-engine/tools/domains/payroll-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/receivables-payables.tools.ts': 'fiscal',
   'ai-engine/tools/domains/withholding.tools.ts': 'fiscal',
   // Datos fiscales de la tienda junto a roles y permisos
@@ -144,6 +146,12 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   calculate_settlement: 'standard',
   approve_settlement: 'standard',
   pay_settlement: 'standard',
+  // FV3 · TV3: alta de empleado y nómina en borrador (contables)
+  create_employee: 'standard',
+  create_payroll_run: 'standard',
+  // FV3 · TV3: retención en la fuente laboral y aportes (fiscales)
+  update_employee_fiscal_profile: 'strict',
+  update_payroll_settings: 'strict',
   // Obligaciones y declaraciones
   generate_fiscal_obligations: 'strict',
   create_declaration_draft: 'strict',
@@ -533,5 +541,34 @@ describe('fiscal-responsibility-coverage · FV2 (TV2) en el catálogo real', () 
     expect(tool?.fiscalResponsibility).toBe('standard');
     expect(tool?.irreversible).toBe(true);
     expect(tool?.parameters.required).toContain('reason');
+  });
+});
+
+describe('fiscal-responsibility-coverage · FV3 (TV3) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('las siete herramientas de nómina de FV3 están en el catálogo con su contrato', () => {
+    // Consultas y exportaciones (N0): sin confirmación ni aviso (R8).
+    for (const name of ['get_payroll_settings', 'export_payroll_report', 'export_paystub_pdf']) {
+      const read = registry.get(name);
+      expect(read?.readOnly).toBe(true);
+      expect(read?.requiresConfirmation).toBeUndefined();
+      expect(read?.fiscalResponsibility).toBeUndefined();
+    }
+    // Escrituras (N1): confirmación y aviso; fuera de un lote de varios por
+    // no tener `compensate` (WriteBatchService.prepareStep).
+    const expected: Record<string, 'standard' | 'strict'> = {
+      create_employee: 'standard',
+      create_payroll_run: 'standard',
+      update_employee_fiscal_profile: 'strict',
+      update_payroll_settings: 'strict',
+    };
+    for (const [name, responsibility] of Object.entries(expected)) {
+      const tool = registry.get(name);
+      expect(tool?.requiresConfirmation).toBe(true);
+      expect(tool?.fiscalResponsibility).toBe(responsibility);
+      expect(tool?.compensate).toBeUndefined();
+      expect(tool?.domain).toBe('payroll');
+    }
   });
 });

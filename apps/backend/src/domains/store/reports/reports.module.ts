@@ -9,5 +9,7 @@ import { PayrollReportsService } from './payroll/payroll-reports.service';
   imports: [PrismaModule, ResponseModule],
   controllers: [ReportsController],
   providers: [PayrollReportsService, PayrollReportsExportService],
+  // FV3 · TV3: Vex exports the same payroll reports (PayrollModule).
+  exports: [PayrollReportsExportService],
 })
 export class ReportsModule {}
