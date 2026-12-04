@@ -34,6 +34,8 @@ const LINES = [
   { org: 1, store_id: 70, entry: { store_id: 70 }, third_party_type: 'customer', third_party_name: 'Ana Contable', third_party_tax_id: '800100200', third_party_dv: null, third_party_document_type: null },
   { org: 1, store_id: null, entry: { store_id: 70 }, third_party_type: 'supplier', third_party_name: 'Ana Distribuciones', third_party_tax_id: '900111222', third_party_dv: '5', third_party_document_type: 'NIT' },
   { org: 1, store_id: 71, entry: { store_id: 71 }, third_party_type: 'customer', third_party_name: 'Ana Tienda B', third_party_tax_id: '800300400', third_party_dv: null, third_party_document_type: null },
+  // NIT guardado con DV en la línea (verificador FT2, advertencia 1).
+  { org: 1, store_id: 70, entry: { store_id: 70 }, third_party_type: 'customer', third_party_name: 'Ana Con DV', third_party_tax_id: '811222333-4', third_party_dv: null, third_party_document_type: null },
   { org: 2, store_id: 90, entry: { store_id: 90 }, third_party_type: 'customer', third_party_name: 'Ana Otra Org', third_party_tax_id: '800500600', third_party_dv: null, third_party_document_type: null },
 ];
 
@@ -135,7 +137,13 @@ const names = (rows: Array<{ name: string | null }>) => rows.map((r) => r.name).
 describe('Búsqueda de terceros (FT2 · TT2.3, RT2.2)', () => {
   it('desde la tienda A: líneas, clientes, proveedores y empleados de la tienda A', async () => {
     const result = await fromStore(70, 'ana');
-    expect(names(result)).toEqual(['Ana Contable', 'Ana Distribuciones', 'Ana Pérez', 'Ana Torres']);
+    expect(names(result)).toEqual(['Ana Con DV', 'Ana Contable', 'Ana Distribuciones', 'Ana Pérez', 'Ana Torres']);
+  });
+
+  it('un NIT guardado con DV o con puntos se elige por su número, sin el DV pegado', async () => {
+    const [found] = await fromStore(70, 'con dv');
+    expect(found.value).toBe('811222333');
+    expect(found.display).toBe('Ana Con DV · NIT 811222333-4');
   });
 
   it('desde la tienda A no salen los que solo existen en la tienda B', async () => {
@@ -158,7 +166,7 @@ describe('Búsqueda de terceros (FT2 · TT2.3, RT2.2)', () => {
 
   it('desde la organización: todas sus tiendas; con tienda, solo esa', async () => {
     expect(names(await fromOrg(1, 'ana'))).toEqual([
-      'Ana Contable', 'Ana Distribuciones', 'Ana Gómez', 'Ana Insumos', 'Ana López', 'Ana Pérez', 'Ana Tienda B', 'Ana Torres',
+      'Ana Con DV', 'Ana Contable', 'Ana Distribuciones', 'Ana Gómez', 'Ana Insumos', 'Ana López', 'Ana Pérez', 'Ana Tienda B', 'Ana Torres',
     ]);
     const only_b = names(await fromOrg(1, 'ana', 71));
     expect(only_b).toEqual(['Ana Distribuciones', 'Ana Gómez', 'Ana Insumos', 'Ana López', 'Ana Tienda B']);
@@ -186,7 +194,7 @@ describe('Búsqueda de terceros (FT2 · TT2.3, RT2.2)', () => {
 
   it('en tienda con fiscal_scope STORE el scope de Prisma acota las líneas (sin filtro extra)', async () => {
     const result = names(await fromStore(70, 'ana', 'STORE'));
-    expect(result).toEqual(['Ana Contable', 'Ana Distribuciones', 'Ana Pérez', 'Ana Torres']);
+    expect(result).toEqual(['Ana Con DV', 'Ana Contable', 'Ana Distribuciones', 'Ana Pérez', 'Ana Torres']);
   });
 
   it('menos de 2 letras → vacío, sin consultar', async () => {
@@ -206,7 +214,12 @@ describe('Tercero en filtros: NIT o nombre, nunca id', () => {
 
   it('el tercero elegido se lee exacto por NIT (también guardado como NIT-DV) o por nombre', () => {
     expect(thirdPartyExactLineWhere('900123456')).toEqual({
-      OR: [{ third_party_tax_id: '900123456' }, { third_party_tax_id: { startsWith: '900123456-' } }],
+      OR: [
+        { third_party_tax_id: '900123456' },
+        { third_party_tax_id: { startsWith: '900123456-' } },
+        { third_party_tax_id: '900.123.456' },
+        { third_party_tax_id: { startsWith: '900.123.456-' } },
+      ],
     });
     expect(thirdPartyExactLineWhere('Beta Ltda')).toEqual({
       third_party_name: { equals: 'Beta Ltda', mode: 'insensitive' },

@@ -26,6 +26,24 @@ export function thirdPartyTaxDigits(value: string): string {
 }
 
 /**
+ * NIT tal como quedó guardado («900123456-7», «900.123.456», «900123456») →
+ * número sin DV ni puntos y, si venía, su DV.
+ */
+export function splitStoredTaxId(tax_id: string | null | undefined): { digits: string; dv: string | null } {
+  const text = (tax_id ?? '').trim();
+  const dv_match = /^[\d.\s]+-\s*(\d)$/.exec(text);
+  return {
+    digits: thirdPartyTaxDigits(text) || onlyDigits(text),
+    dv: dv_match ? dv_match[1] : null,
+  };
+}
+
+/** «900123456» → «900.123.456» (como se escribe a mano). */
+function dottedNit(digits: string): string {
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+/**
  * FT2 · RT2.1: línea del asiento de un tercero buscado por NIT o nombre
  * (nunca por id, DT-68). El NIT se compara sin puntos ni DV.
  */
@@ -48,10 +66,14 @@ export function thirdPartyExactLineWhere(value: string): Prisma.accounting_entry
   const text = value.trim();
   const digits = thirdPartyTaxDigits(text);
   if (digits.length >= 3) {
+    const dotted = dottedNit(digits);
     return {
       OR: [
         { third_party_tax_id: digits },
         { third_party_tax_id: { startsWith: `${digits}-` } },
+        ...(dotted !== digits
+          ? [{ third_party_tax_id: dotted }, { third_party_tax_id: { startsWith: `${dotted}-` } }]
+          : []),
       ],
     };
   }
@@ -119,7 +141,7 @@ interface Candidate {
 
 /** Clave estable del tercero: el NIT sin DV ni puntos o, sin NIT, el nombre. */
 export function thirdPartyKey(tax_id: string | null | undefined, name: string | null | undefined): string {
-  const digits = onlyDigits(tax_id);
+  const { digits } = splitStoredTaxId(tax_id);
   return digits || (name ?? '').trim();
 }
 
@@ -206,7 +228,8 @@ export async function searchThirdParties(
   for (const c of candidates) {
     const key = thirdPartyKey(c.tax_id, c.name);
     if (!key) continue;
-    const digits_key = onlyDigits(c.tax_id);
+    const stored = splitStoredTaxId(c.tax_id);
+    const digits_key = stored.digits;
     const map_key = digits_key ? `nit:${digits_key}` : `name:${key.toLowerCase()}`;
     const current =
       merged.get(map_key) ??
@@ -223,7 +246,7 @@ export async function searchThirdParties(
       } as ThirdPartyResult & { _types: Set<string> });
     current.name = current.name ?? c.name;
     current.document_type = current.document_type ?? (c.document_type ? String(c.document_type).toUpperCase() : null);
-    current.dv = current.dv ?? (c.dv ? String(c.dv).slice(0, 1) : null);
+    current.dv = current.dv ?? (c.dv ? String(c.dv).slice(0, 1) : stored.dv);
     if (c.type) current._types.add(c.type);
     const origin = ORIGIN_LABELS[c.origin];
     if (!current.origins.includes(origin)) current.origins.push(origin);
