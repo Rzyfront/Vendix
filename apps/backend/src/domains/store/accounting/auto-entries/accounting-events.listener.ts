@@ -605,14 +605,18 @@ export class AccountingEventsListener {
     }
   }
 
-  // NOTA: no existe un handler @OnEvent('payroll.approved'). El evento
-  // EventEmitter2 `payroll.approved` NUNCA se emite — `PayrollFlowService.approve()`
-  // solo estampa `approved_by`/`approved_at` sin emitir (ver payroll-flow.service.spec).
-  // La causación fiscal entra por `payroll.dian_accepted` (ruta electrónica) y el
-  // pago por `payroll.paid`. Ojo: el string `payroll.approved` SÍ sigue vivo como
-  // `source_type` persistido y prefijo de mapping keys en auto-entry.service.ts /
-  // account-mapping.service.ts (naming histórico, igual que invoice.accepted vs
-  // source_type 'invoice.validated'); no confundir el nombre del evento con esos.
+  // `payroll.approved` (P-FQ3.1 = A): lo emite `PayrollFlowService.approve()`
+  // SOLO para tiendas que no transmiten nómina electrónica, así la causación
+  // (gasto + retención) nace al aprobar. La ruta electrónica entra por
+  // `payroll.dian_accepted`. Ambas llegan a `onPayrollApproved`, idempotente por
+  // corrida (`source_type` 'payroll.approved' + `source_id`=run id y
+  // `payroll_runs.accounting_entry_id`), de modo que una aceptación DIAN posterior
+  // no duplica el asiento. El pago entra por `payroll.paid`.
+  @OnEvent('payroll.approved')
+  async handlePayrollApproved(event: Parameters<AccountingEventsListener['handlePayrollDianAccepted']>[0]) {
+    await this.createPayrollAcceptedEntry(event);
+  }
+
   @OnEvent('payroll.dian_accepted')
   async handlePayrollDianAccepted(event: {
     payroll_run_id: number;

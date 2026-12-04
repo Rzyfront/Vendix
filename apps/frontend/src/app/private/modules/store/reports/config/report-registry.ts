@@ -1794,6 +1794,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     columns: [
       { key: 'period', header: 'Período', type: 'text' },
       { key: 'payroll_number', header: 'No. Nómina', type: 'text' },
+      { key: 'status_label', header: 'Estado', type: 'text' },
+      { key: 'frequency_label', header: 'Frecuencia', type: 'text' },
+      { key: 'payment_date', header: 'Fecha de pago', type: 'text' },
       { key: 'employee_count', header: 'Empleados', type: 'number', footer: 'sum' },
       { key: 'total_earnings', header: 'Devengado', type: 'currency', footer: 'sum' },
       { key: 'total_deductions', header: 'Deducciones', type: 'currency', footer: 'sum' },
@@ -1808,6 +1811,16 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'net_pay', label: 'Total Neto', type: 'currency', icon: 'dollar-sign' },
     ],
     dataEndpoint: 'store/reports/payroll/summary',
+    exportEndpoint: 'store/reports/payroll/summary/export',
+    pdfEndpoint: 'store/reports/payroll/summary/export-pdf',
+    defaultRangeMonthsBack: 1,
+    rowAction: {
+      label: 'Ver nómina',
+      icon: 'eye',
+      route: '/admin/payroll/runs',
+      idKey: 'run_id',
+      queryParam: 'run',
+    },
   },
 
   {
@@ -1827,6 +1840,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'employee_name', header: 'Empleado', type: 'text' },
       { key: 'position', header: 'Cargo', type: 'text' },
       { key: 'department', header: 'Departamento', type: 'text' },
+      { key: 'payroll_period', header: 'Período', type: 'text' },
+      { key: 'worked_days', header: 'Días trabajados', type: 'number' },
       { key: 'base_salary', header: 'Salario Base', type: 'currency' },
       { key: 'earnings', header: 'Devengado', type: 'currency', footer: 'sum' },
       { key: 'deductions', header: 'Deducciones', type: 'currency', footer: 'sum' },
@@ -1840,6 +1855,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Registros', type: 'number', icon: 'users' },
     ],
     dataEndpoint: 'store/reports/payroll/by-employee',
+    exportEndpoint: 'store/reports/payroll/by-employee/export',
+    pdfEndpoint: 'store/reports/payroll/by-employee/export-pdf',
+    defaultRangeMonthsBack: 1,
   },
 
   {
@@ -1872,6 +1890,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_provisions', label: 'Total Provisiones', type: 'currency', icon: 'dollar-sign' },
     ],
     dataEndpoint: 'store/reports/payroll/provisions',
+    exportEndpoint: 'store/reports/payroll/provisions/export',
+    pdfEndpoint: 'store/reports/payroll/provisions/export-pdf',
+    defaultRangeMonthsBack: 1,
   },
 
   // ─── DESPACHOS (3) ──────────────────────────────────────────────────────────

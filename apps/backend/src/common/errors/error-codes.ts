@@ -4477,169 +4477,208 @@ export const ErrorCodes = {
   PAYROLL_FIND_001: {
     code: 'PAYROLL_FIND_001',
     httpStatus: 404,
-    devMessage: 'Employee not found',
+    devMessage:
+      'No encontramos al empleado. Puede que se haya eliminado.',
   },
   PAYROLL_FIND_002: {
     code: 'PAYROLL_FIND_002',
     httpStatus: 404,
-    devMessage: 'Payroll run not found',
+    devMessage:
+      'No encontramos la nómina. Puede que se haya eliminado.',
   },
   PAYROLL_FIND_003: {
     code: 'PAYROLL_FIND_003',
     httpStatus: 404,
-    devMessage: 'Payroll item not found',
+    devMessage:
+      'No encontramos el detalle de ese empleado en la nómina.',
   },
   PAYROLL_CREATE_001: {
     code: 'PAYROLL_CREATE_001',
     httpStatus: 400,
-    devMessage: 'Error creating employee',
+    devMessage:
+      'No pudimos crear el empleado. Revisa los datos e inténtalo de nuevo.',
   },
   PAYROLL_CREATE_002: {
     code: 'PAYROLL_CREATE_002',
     httpStatus: 400,
-    devMessage: 'Error creating payroll run',
+    devMessage:
+      'No pudimos crear la nómina. Revisa los datos e inténtalo de nuevo.',
   },
   PAYROLL_DUP_001: {
     code: 'PAYROLL_DUP_001',
     httpStatus: 409,
-    devMessage: 'Employee code already exists',
+    devMessage:
+      'Ya existe un empleado con ese código. Usa otro código.',
   },
   PAYROLL_DUP_002: {
     code: 'PAYROLL_DUP_002',
     httpStatus: 409,
-    devMessage: 'Employee document already exists',
+    devMessage:
+      'Ya existe un empleado con ese documento.',
   },
   PAYROLL_DUP_003: {
     code: 'PAYROLL_DUP_003',
     httpStatus: 409,
-    devMessage: 'Payroll number already exists',
+    devMessage:
+      'Ya existe una nómina con ese número. Inténtalo de nuevo.',
   },
   PAYROLL_CROSS_STORE_FISCAL_001: {
     code: 'PAYROLL_CROSS_STORE_FISCAL_001',
     httpStatus: 409,
     devMessage:
-      'Employee belongs to another store with a different fiscal entity (NIT). Cross-store association blocked under STORE fiscal_scope.',
+      'Este empleado pertenece a otra tienda con un NIT distinto, por eso no se puede asociar a esta tienda.',
   },
   PAYROLL_ASSOCIATE_CONFIRM_001: {
     code: 'PAYROLL_ASSOCIATE_CONFIRM_001',
     httpStatus: 409,
     devMessage:
-      'Employee already exists in the organization. Confirmation required to associate to the current store.',
+      'Este empleado ya existe en tu organización. Confirma si quieres asociarlo a esta tienda.',
   },
   PAYROLL_VALIDATE_001: {
     code: 'PAYROLL_VALIDATE_001',
     httpStatus: 400,
-    devMessage: 'Payroll validation failed',
+    devMessage:
+      'Revisa los datos de la nómina: hay información incompleta o inválida.',
   },
   PAYROLL_STATUS_001: {
     code: 'PAYROLL_STATUS_001',
     httpStatus: 409,
-    devMessage: 'Invalid payroll status transition',
+    devMessage:
+      'Esta nómina no puede pasar a ese estado desde el estado en que está.',
+  },
+  PAYROLL_PERIOD_DUP_001: {
+    code: 'PAYROLL_PERIOD_DUP_001',
+    httpStatus: 409,
+    devMessage:
+      'Uno o más empleados de esta nómina ya están en otra nómina del mismo periodo (aprobada, enviada o pagada). Quítalos de esta nómina o revierte la aprobación de la otra.',
+  },
+  PAYROLL_REVERT_001: {
+    code: 'PAYROLL_REVERT_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta nómina ya no se puede revertir: solo se revierte una nómina aprobada que no se ha pagado ni transmitido a la DIAN.',
   },
   PAYROLL_CALC_001: {
     code: 'PAYROLL_CALC_001',
     httpStatus: 400,
-    devMessage: 'Payroll calculation failed - no active employees found',
+    devMessage:
+      'No hay empleados activos para calcular la nómina. Agrega al menos uno.',
   },
   PAYROLL_PROVIDER_001: {
     code: 'PAYROLL_PROVIDER_001',
     httpStatus: 502,
-    devMessage: 'Payroll provider error',
+    devMessage:
+      'El proveedor de nómina electrónica no respondió bien. Inténtalo de nuevo en unos minutos.',
   },
   PAYROLL_PROVIDER_002: {
     code: 'PAYROLL_PROVIDER_002',
     httpStatus: 412,
-    devMessage: 'DIAN own-software payroll configuration is not enabled',
+    devMessage:
+      'Falta habilitar la nómina electrónica con la DIAN. Completa la configuración para poder enviarla.',
   },
   PAYROLL_PERM_001: {
     code: 'PAYROLL_PERM_001',
     httpStatus: 403,
-    devMessage: 'Access denied to payroll resource',
+    devMessage:
+      'No tienes permiso para ver o cambiar esta información de nómina.',
   },
   PAYROLL_BULK_001: {
     code: 'PAYROLL_BULK_001',
     httpStatus: 400,
-    devMessage: 'Bulk upload batch size exceeded',
+    devMessage:
+      'La carga masiva supera el máximo de empleados por archivo. Divide el archivo e inténtalo de nuevo.',
   },
   PAYROLL_BULK_002: {
     code: 'PAYROLL_BULK_002',
     httpStatus: 400,
-    devMessage: 'Bulk upload row validation failed',
+    devMessage:
+      'Hay filas del archivo con datos inválidos. Corrígelas e inténtalo de nuevo.',
   },
   PAYROLL_BULK_003: {
     code: 'PAYROLL_BULK_003',
     httpStatus: 400,
-    devMessage: 'Duplicate document in bulk upload batch',
+    devMessage:
+      'El archivo repite un mismo documento. Deja una sola fila por empleado.',
   },
   PAYROLL_BULK_004: {
     code: 'PAYROLL_BULK_004',
     httpStatus: 400,
-    devMessage: 'Email required when is_user is true',
+    devMessage:
+      'Falta el correo del empleado: es obligatorio cuando se le crea un usuario.',
   },
   PAYROLL_BULK_005: {
     code: 'PAYROLL_BULK_005',
     httpStatus: 409,
-    devMessage: 'User already linked to another employee',
+    devMessage:
+      'Ese usuario ya está vinculado a otro empleado.',
   },
   PAYROLL_BULK_006: {
     code: 'PAYROLL_BULK_006',
     httpStatus: 409,
-    devMessage: 'Username already exists for this organization',
+    devMessage:
+      'Ese nombre de usuario ya existe en tu organización. Usa otro.',
   },
   PAYROLL_BULK_007: {
     code: 'PAYROLL_BULK_007',
     httpStatus: 409,
-    devMessage: 'Email already exists for this organization',
+    devMessage:
+      'Ese correo ya existe en tu organización. Usa otro.',
   },
   PAYROLL_BULK_008: {
     code: 'PAYROLL_BULK_008',
     httpStatus: 400,
-    devMessage: 'Unexpected error processing employee in bulk upload',
+    devMessage:
+      'No pudimos procesar uno de los empleados del archivo. Inténtalo de nuevo.',
   },
   PAYROLL_VALIDATE_002: {
     code: 'PAYROLL_VALIDATE_002',
     httpStatus: 400,
-    devMessage: 'User with CUSTOMER role cannot be linked as employee',
+    devMessage:
+      'Un usuario con rol de cliente no puede vincularse como empleado.',
   },
   PAYROLL_FISCAL_PROFILE_001: {
     code: 'PAYROLL_FISCAL_PROFILE_001',
     httpStatus: 400,
     devMessage:
-      'fixed_retention_rate is required when retention_procedure is proc2',
+      'Indica la tasa fija de retención: es obligatoria cuando el procedimiento de retención es el 2.',
   },
   PAYROLL_FISCAL_PROFILE_002: {
     code: 'PAYROLL_FISCAL_PROFILE_002',
     httpStatus: 404,
-    devMessage: 'Employee fiscal profile not found',
+    devMessage:
+      'No encontramos el perfil fiscal del empleado.',
   },
   PAYROLL_FISCAL_PROFILE_003: {
     code: 'PAYROLL_FISCAL_PROFILE_003',
     httpStatus: 400,
     devMessage:
-      'No payroll income history found in the lookback window to calculate the fixed semester rate (art. 386 ET)',
+      'No hay historial de ingresos de nómina suficiente para calcular la tasa fija semestral (art. 386 ET).',
   },
 
   // Payroll novelties
   NOV_FIND_001: {
     code: 'NOV_FIND_001',
     httpStatus: 404,
-    devMessage: 'Payroll novelty not found',
+    devMessage:
+      'No encontramos la novedad de nómina. Puede que se haya eliminado.',
   },
   NOV_VALIDATE_001: {
     code: 'NOV_VALIDATE_001',
     httpStatus: 400,
-    devMessage: 'Employee not found or inactive for payroll novelty',
+    devMessage:
+      'El empleado no existe o está inactivo, por eso no se le puede registrar la novedad.',
   },
   NOV_VALIDATE_002: {
     code: 'NOV_VALIDATE_002',
     httpStatus: 400,
     devMessage:
-      'Payroll novelty is missing the required quantity (hours/days/amount) for its type',
+      'A la novedad le falta la cantidad (horas, días o valor) que exige su tipo.',
   },
   NOV_STATUS_001: {
     code: 'NOV_STATUS_001',
     httpStatus: 409,
-    devMessage: 'Only pending payroll novelties can be modified or deleted',
+    devMessage:
+      'Solo se pueden modificar o eliminar las novedades que están pendientes.',
   },
 
   // Accounting

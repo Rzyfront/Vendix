@@ -144,7 +144,7 @@ export class NoveltiesListComponent {
     titleTransform: (item: any) =>
       item?.employee
         ? `${item.employee.first_name} ${item.employee.last_name}`
-        : `Empleado #${item?.employee_id}`,
+        : 'Empleado sin nombre',
     subtitleKey: 'novelty_type',
     subtitleTransform: (item: any) => getNoveltyTypeLabel(item?.novelty_type),
     avatarFallbackIcon: 'calendar-days',

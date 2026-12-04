@@ -256,7 +256,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
 
     // Deduction novelty flows into other_deductions and the totals
     expect(calc.deductions.other_deductions).toEqual([
-      { description: 'Novedad #6', amount: 50_000 },
+      { description: 'Otra deducción', amount: 50_000 },
     ]);
     // 2.300.000 + 200.000 (transport) + 595.000 (salary novelties)
     // + 383.333,33 (vacation) + 153.341 (incapacity)
@@ -358,6 +358,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
     const advances = {
       calculateDeductionForPayroll: jest.fn().mockResolvedValue(0),
       applyPayrollDeduction: jest.fn(),
+      revertDeductionsForRun: jest.fn().mockResolvedValue(undefined),
     };
     const rules_service = {
       getUvtValueForYear: jest.fn().mockResolvedValue(UVT_2026),
@@ -548,5 +549,131 @@ describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC 
     expect(calc.provisions.severance).toBe(
       Math.round((ss / 12) * 100) / 100,
     );
+  });
+});
+
+describe('PayrollCalculationService — commercial month days and advances on recalculation', () => {
+  const rules = COLOMBIAN_PAYROLL_DEFAULTS_2026;
+  const employee_row = () => ({
+    id: 700,
+    base_salary: new Prisma.Decimal(2_300_000),
+    arl_risk_level: 1,
+    salary_type: 'ordinary',
+  });
+
+  const build = (advances: any) => {
+    const created_items: any[] = [];
+    const tx = {
+      payroll_items: {
+        deleteMany: jest.fn().mockResolvedValue({}),
+        create: jest.fn().mockImplementation(({ data }: any) => {
+          created_items.push(data);
+          return Promise.resolve({ id: 900 + created_items.length, ...data });
+        }),
+      },
+      payroll_runs: { update: jest.fn().mockResolvedValue({}) },
+    };
+    const prisma: any = {
+      employees: { findMany: jest.fn().mockResolvedValue([employee_row()]) },
+      payroll_runs: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 55, accounting_entity_id: 9 }),
+      },
+      payroll_novelties: { findMany: jest.fn().mockResolvedValue([]) },
+      payroll_items: { findFirst: jest.fn().mockResolvedValue({ id: 901 }) },
+      withoutScope: jest.fn().mockReturnValue({
+        employee_fiscal_profiles: { findMany: jest.fn().mockResolvedValue([]) },
+      }),
+      $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
+    };
+    const service = new PayrollCalculationService(
+      prisma,
+      advances,
+      { getUvtValueForYear: jest.fn().mockResolvedValue(52374) } as any,
+      {
+        findPendingForPeriod: jest.fn().mockResolvedValue([]),
+        attachToRun: jest.fn().mockResolvedValue(undefined),
+        releaseFromRun: jest.fn().mockResolvedValue(undefined),
+      } as any,
+    );
+    return { service, created_items };
+  };
+
+  const idleAdvances = () => ({
+    calculateDeductionForPayroll: jest.fn().mockResolvedValue(0),
+    applyPayrollDeduction: jest.fn(),
+    revertDeductionsForRun: jest.fn().mockResolvedValue(undefined),
+  });
+
+  const workedDays = async (start: string, end: string) => {
+    const { service, created_items } = build(idleAdvances());
+    await service.calculateForRun(
+      55,
+      new Date(start),
+      new Date(end),
+      null,
+      rules,
+    );
+    return created_items[0].worked_days;
+  };
+
+  it('pays a full February (28 days) as 30 commercial days', async () => {
+    expect(await workedDays('2026-02-01', '2026-02-28')).toBe(30);
+  });
+
+  it('pays a full leap February (29 days) as 30 commercial days', async () => {
+    expect(await workedDays('2028-02-01', '2028-02-29')).toBe(30);
+  });
+
+  it('pays a full 31-day month as 30 days and keeps partial periods', async () => {
+    expect(await workedDays('2026-01-01', '2026-01-31')).toBe(30);
+    expect(await workedDays('2026-06-01', '2026-06-30')).toBe(30);
+    expect(await workedDays('2026-02-01', '2026-02-15')).toBe(15);
+    expect(await workedDays('2026-03-16', '2026-03-31')).toBe(15);
+  });
+
+  it('gives back the advance deducted by the previous calculation before deducting again (N-08)', async () => {
+    const state = { pending: 1_000_000, applied_by_run: 0 };
+    const advances = {
+      calculateDeductionForPayroll: jest
+        .fn()
+        .mockImplementation(async () => Math.min(200_000, state.pending)),
+      applyPayrollDeduction: jest
+        .fn()
+        .mockImplementation(async (_e: number, _i: number, amount: number) => {
+          state.pending -= amount;
+          state.applied_by_run += amount;
+        }),
+      revertDeductionsForRun: jest.fn().mockImplementation(async () => {
+        state.pending += state.applied_by_run;
+        state.applied_by_run = 0;
+      }),
+    };
+    const { service, created_items } = build(advances);
+    const period = [new Date('2026-06-01'), new Date('2026-06-30')] as const;
+
+    await service.calculateForRun(55, period[0], period[1], null, rules);
+    await service.calculateForRun(55, period[0], period[1], null, rules);
+
+    expect(state.pending).toBe(800_000); // one installment, not two
+    expect(created_items.map((i) => i.deductions.advance_deduction)).toEqual([
+      200_000, 200_000,
+    ]);
+    expect(advances.revertDeductionsForRun).toHaveBeenCalledWith(55);
+    expect(
+      advances.revertDeductionsForRun.mock.invocationCallOrder[1],
+    ).toBeLessThan(
+      advances.calculateDeductionForPayroll.mock.invocationCallOrder[1],
+    );
+  });
+
+  it('revertAdvanceDeductions (used by cancel) delegates to the advances service', async () => {
+    const advances = idleAdvances();
+    const { service } = build(advances);
+
+    await service.revertAdvanceDeductions(77);
+
+    expect(advances.revertDeductionsForRun).toHaveBeenCalledWith(77);
   });
 });

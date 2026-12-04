@@ -24,6 +24,7 @@ import {
   payPayrollRun,
   payPayrollRunSuccess,
   cancelPayrollRun,
+  revertPayrollRunApproval,
   calculatePayrollRunFailure,
   approvePayrollRunFailure,
   sendPayrollRunFailure,
@@ -81,6 +82,11 @@ import type {
 } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-detail.component';
+import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
+
+/** R10 · DT-82: neutral plan notice shown next to «Enviar a la DIAN» and «Marcar pagada». */
+export const PAYROLL_PLAN_NOTICE =
+  'Si estás obligado a facturar electrónicamente, necesitas emitirlo con un plan que lo incluya o con tu proveedor actual';
 
 @Component({
   selector: 'vendix-payroll-run-detail',
@@ -134,7 +140,7 @@ import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-
 
           <!-- 1. STEPS LINE -->
           <app-steps-line
-            [steps]="statusSteps"
+            [steps]="statusSteps()"
             [currentStep]="currentStatusIndex"
             size="sm"
             orientation="horizontal"
@@ -205,11 +211,22 @@ import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-
                   <p class="text-[11px] text-[var(--color-text-secondary)] mt-1">{{ msg }}</p>
                 }
 
+                @if (!canTransmit()) {
+                  <p class="text-[11px] text-[var(--color-text-secondary)] mt-1" data-testid="payroll-plan-notice">
+                    @if (planBlocksPayroll()) {
+                      Tu plan no incluye la nómina electrónica.
+                    } @else {
+                      Tu tienda no tiene activa la habilitación de nómina electrónica ante la DIAN.
+                    }
+                    {{ planNotice }}.
+                  </p>
+                }
+
                 @if (!dianAccepted()) {
                   <div class="mt-2">
                     <app-button variant="primary" size="sm" (clicked)="onSendDian()" [loading]="dianLoading()">
                       <app-icon slot="icon" name="send" [size]="14" class="mr-1"></app-icon>
-                      {{ dianStatusView() ? 'Reenviar a DIAN' : 'Enviar a DIAN' }}
+                      {{ dianStatusView() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
                     </app-button>
                   </div>
                 }
@@ -373,8 +390,45 @@ import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-
             </div>
           }
 
+          <!-- 7b. REVERTIR APROBACION (FQ3 r2 · P2-2): aprobada por error, sin pagar ni transmitir -->
+          @if (canRevertApproval) {
+            <div class="mt-4 pt-4 border-t border-[var(--color-border)]" data-testid="revert-approval">
+              @if (!revertConfirm()) {
+                <button (click)="revertConfirm.set(true)"
+                        data-testid="revert-approval-open"
+                        class="text-xs text-warning hover:text-warning underline underline-offset-2 transition-colors">
+                  Revertir aprobación
+                </button>
+              } @else {
+                <div class="p-3 bg-warning-light rounded-xl border border-warning">
+                  <p class="text-sm font-semibold text-text-primary">Revertir la aprobación de {{ payrollRun()!.payroll_number }}</p>
+                  <p class="text-xs text-text-secondary mt-1">
+                    La nómina vuelve a «Calculada» para que la corrijas. Si ya estaba registrada en contabilidad,
+                    su asiento queda anulado con un contraasiento y sus retenciones salen de la declaración.
+                    Queda registro de quién la revirtió y por qué.
+                  </p>
+                  <input type="text" maxlength="500"
+                         data-testid="revert-approval-reason"
+                         class="mt-2 w-full rounded-lg border border-[var(--color-border)] bg-surface px-3 py-2 text-sm"
+                         placeholder="Motivo (opcional), p. ej. periodo equivocado"
+                         [value]="revertReason()"
+                         (input)="revertReason.set($any($event.target).value)" />
+                  <div class="flex items-center gap-2 mt-3">
+                    <app-button variant="primary" size="sm" (clicked)="onRevertApproval()" [loading]="loading()"
+                                data-testid="revert-approval-confirm">
+                      Sí, revertir aprobación
+                    </app-button>
+                    <app-button variant="ghost" size="sm" (clicked)="revertConfirm.set(false)">
+                      No, volver
+                    </app-button>
+                  </div>
+                </div>
+              }
+            </div>
+          }
+
           <!-- 8. CANCELAR NOMINA (en body, al final, con doble confirmacion) -->
-          @if (canProcess && payrollRun()!.status !== 'draft') {
+          @if (canCancel) {
             <div class="mt-4 pt-4 border-t border-[var(--color-border)]">
               @if (!cancelConfirmStep()) {
                 <button (click)="cancelConfirmStep.set(1)"
@@ -441,6 +495,11 @@ import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-
                   Procesar Completo
                 </app-button>
               } @else {
+                @if (!canTransmit() && payrollRun()?.status === 'approved') {
+                  <p class="max-w-xs text-[11px] leading-tight text-[var(--color-text-secondary)]" data-testid="payroll-pay-notice">
+                    {{ planNotice }}
+                  </p>
+                }
                 <app-button
                   [variant]="nextStepVariant"
                   (clicked)="onNextStep()"
@@ -477,6 +536,27 @@ export class PayrollRunDetailComponent {
 
   private currencyService = inject(CurrencyFormatService);
   private payrollService = inject(PayrollService);
+  private accessGate = inject(AccessGateService);
+
+  readonly planNotice = PAYROLL_PLAN_NOTICE;
+
+  /** The plan in force does not include electronic emission. */
+  readonly planBlocksPayroll = computed(
+    () => this.accessGate.planSwitch('electronic_emission_enabled') === false,
+  );
+
+  /**
+   * DT-41 · FQ3 r1 P1-2: a store transmits electronic payroll only when its
+   * plan includes it AND its DIAN payroll enablement is active. The backend
+   * decides it (`can_transmit`, same rule that books the accrual on approval);
+   * a store that does not transmit goes from «Aprobada» straight to «Pagada».
+   * Before the detail loads (list row), only the plan switch is known.
+   */
+  readonly canTransmit = computed(() => {
+    const fromBackend = this.payrollRun()?.can_transmit;
+    if (typeof fromBackend === 'boolean') return fromBackend;
+    return !this.planBlocksPayroll();
+  });
   private store = inject(Store);
   private actions$ = inject(Actions);
   private destroyRef = inject(DestroyRef);
@@ -534,13 +614,13 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   private banksRequested = false;
 
   // ── StepsLine ─────────────────────────────────────────
-  statusSteps: StepsLineItem[] = [
+  readonly statusSteps = computed<StepsLineItem[]>(() => [
     { label: 'Borrador' },
     { label: 'Calculada' },
     { label: 'Aprobada' },
-    { label: 'Enviada' },
+    ...(this.canTransmit() ? [{ label: 'Enviada' }] : []),
     { label: 'Pagada' },
-  ];
+  ]);
   currentStatusIndex = 0;
 
   // ── Quick process ─────────────────────────────────────
@@ -553,6 +633,10 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
 
   // ── Cancel confirmation (0=hidden, 1=first confirm, 2=final confirm) ──
   readonly cancelConfirmStep = signal<0 | 1 | 2>(0);
+
+  // ── Revert approval (FQ3 r2 · P2-2) ──
+  readonly revertConfirm = signal(false);
+  readonly revertReason = signal('');
 
   // ── Employee detail sub-modal ─────────────────────────
   readonly employeeDetailOpen = signal(false);
@@ -624,7 +708,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   private readonly STEP_CONFIG: Record<string, { label: string }> = {
     draft: { label: 'Calculando nomina...' },
     calculated: { label: 'Aprobando...' },
-    approved: { label: 'Enviando...' },
+    approved: { label: 'Procesando...' },
     sent: { label: 'Registrando pago...' },
   };
 
@@ -677,6 +761,33 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return remaining.map(s => this.getStepActionLabel(s)).join(' \u2192 ');
   }
 
+  /**
+   * Only these states accept a cancellation (backend `VALID_TRANSITIONS`), and
+   * never once the run is booked in accounting (the backend refuses it).
+   */
+  get canCancel(): boolean {
+    const run = this.payrollRun();
+    if (!run || run.accounting_entry_id || run.applied_rules?.withholdings_booked) {
+      return false;
+    }
+    return ['draft', 'calculated', 'approved'].includes(run.status);
+  }
+
+  /**
+   * FQ3 r2 · P2-2: an approval made by mistake can be reverted while the run
+   * is «Aprobada», unpaid and never transmitted to DIAN (backend rule).
+   */
+  get canRevertApproval(): boolean {
+    const run = this.payrollRun();
+    return (
+      !!run &&
+      run.status === 'approved' &&
+      !run.cune &&
+      run.dian_status !== 'accepted' &&
+      run.send_status !== 'sent_ok'
+    );
+  }
+
   get canProcess(): boolean {
     const run = this.payrollRun();
     return !!run && !['paid', 'cancelled'].includes(run.status);
@@ -688,7 +799,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     const labels: Record<string, string> = {
       draft: 'Calcular Nomina',
       calculated: 'Aprobar',
-      approved: 'Enviar',
+      approved: this.canTransmit() ? 'Enviar' : 'Marcar Pagada',
       sent: 'Marcar Pagada',
       accepted: 'Marcar Pagada',
     };
@@ -701,7 +812,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     const variants: Record<string, ButtonVariant> = {
       draft: 'primary',
       calculated: 'success',
-      approved: 'primary',
+      approved: this.canTransmit() ? 'primary' : 'success',
       sent: 'success',
       accepted: 'success',
     };
@@ -727,7 +838,8 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     const actionMap: Record<string, () => void> = {
       draft: () => this.store.dispatch(calculatePayrollRun({ id })),
       calculated: () => this.store.dispatch(approvePayrollRun({ id })),
-      approved: () => this.store.dispatch(sendPayrollRun({ id })),
+      approved: () =>
+        this.store.dispatch(this.canTransmit() ? sendPayrollRun({ id }) : payPayrollRun({ id })),
       sent: () => this.store.dispatch(payPayrollRun({ id })),
       accepted: () => this.store.dispatch(payPayrollRun({ id })),
     };
@@ -746,6 +858,8 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
         dispatchFn();
         try {
           await actionPromise;
+        } catch {
+          // The view was destroyed while waiting: nothing left to update.
         } finally {
           this.loading.set(false);
         }
@@ -755,6 +869,18 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     } else {
       this.loading.set(false);
     }
+  }
+
+  onRevertApproval(): void {
+    const run = this.payrollRun();
+    if (run) {
+      const reason = this.revertReason().trim();
+      this.store.dispatch(
+        revertPayrollRunApproval({ id: run.id, ...(reason && { reason }) }),
+      );
+    }
+    this.revertConfirm.set(false);
+    this.revertReason.set('');
   }
 
   onCancelPayroll(): void {
@@ -795,7 +921,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     const actionMap: Record<string, any> = {
       draft: calculatePayrollRun({ id }),
       calculated: approvePayrollRun({ id }),
-      approved: sendPayrollRun({ id }),
+      approved: this.canTransmit() ? sendPayrollRun({ id }) : payPayrollRun({ id }),
       sent: payPayrollRun({ id }),
     };
 
@@ -808,7 +934,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     const nextStatusMap: Record<string, string> = {
       draft: 'calculated',
       calculated: 'approved',
-      approved: 'sent',
+      approved: this.canTransmit() ? 'sent' : 'paid',
       sent: 'paid',
     };
 
@@ -900,7 +1026,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
         groups.set(key, {
           employeeName: novelty.employee
             ? `${novelty.employee.first_name} ${novelty.employee.last_name}`
-            : `Empleado #${novelty.employee_id}`,
+            : 'Empleado sin nombre',
           novelties: [],
         });
       }
@@ -995,7 +1121,8 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   getRemainingSteps(status: string): string[] {
     const idx = this.STEPS_ORDER.indexOf(status as any);
     if (idx === -1) return [];
-    return this.STEPS_ORDER.slice(idx + 1) as unknown as string[];
+    const remaining = this.STEPS_ORDER.slice(idx + 1) as unknown as string[];
+    return this.canTransmit() ? remaining : remaining.filter((step) => step !== 'sent');
   }
 
   private getStepActionLabel(step: string): string {
@@ -1020,7 +1147,9 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       cancelled: -1,
       rejected: -1,
     };
-    this.currentStatusIndex = statusMap[run?.status || 'draft'] ?? 0;
+    const index = statusMap[run?.status || 'draft'] ?? 0;
+    // Without the «Enviada» step, «Pagada» is one position earlier.
+    this.currentStatusIndex = !this.canTransmit() && index >= 4 ? index - 1 : index;
   }
 
   private rebuildTableData(): void {
@@ -1034,7 +1163,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       _originalItem: item,
       employee_name: item.employee
         ? `${item.employee.first_name} ${item.employee.last_name}`
-        : `Empleado #${item.employee_id}`,
+        : 'Empleado sin nombre',
       base_salary_fmt: this.formatNumber(item.base_salary),
       worked_days: item.worked_days,
       worked_days_label: `${item.worked_days} dias`,
@@ -1049,7 +1178,9 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     const map: Record<string, { success: any; failure: any }> = {
       draft: { success: calculatePayrollRunSuccess, failure: calculatePayrollRunFailure },
       calculated: { success: approvePayrollRunSuccess, failure: approvePayrollRunFailure },
-      approved: { success: sendPayrollRunSuccess, failure: sendPayrollRunFailure },
+      approved: this.canTransmit()
+        ? { success: sendPayrollRunSuccess, failure: sendPayrollRunFailure }
+        : { success: payPayrollRunSuccess, failure: payPayrollRunFailure },
       sent: { success: payPayrollRunSuccess, failure: payPayrollRunFailure },
       accepted: { success: payPayrollRunSuccess, failure: payPayrollRunFailure },
     };

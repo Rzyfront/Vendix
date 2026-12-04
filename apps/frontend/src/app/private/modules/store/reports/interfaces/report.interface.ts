@@ -55,6 +55,19 @@ export interface ReportDefinition {
   exportFilename: string;
   dataEndpoint: string;
   exportEndpoint?: string;
+  /** Endpoint del PDF del reporte (mismas filas y totales que la pantalla y el XLSX). */
+  pdfEndpoint?: string;
+  /**
+   * Acción por fila que lleva a otra pantalla (p. ej. «Ver nómina»). El id
+   * viaja en la URL, nunca se muestra al usuario.
+   */
+  rowAction?: ReportRowAction;
+  /**
+   * Meses hacia atrás desde el inicio del mes actual para el rango por
+   * defecto. Con el rango sin tocar («Este mes»), evita «Sin datos» a
+   * inicio de mes cuando lo útil ocurrió el mes anterior.
+   */
+  defaultRangeMonthsBack?: number;
   fullViewRoute?: string;
   route: string;
   type?: ReportType;
@@ -106,6 +119,17 @@ export interface ReportDataFilter {
   label: string;
   placeholder?: string;
   optionsSource?: 'categories' | 'plants';
+}
+
+export interface ReportRowAction {
+  label: string;
+  icon?: string;
+  /** Ruta destino (sin id). */
+  route: string;
+  /** Clave de la fila con el id interno que se envía como query param. */
+  idKey: string;
+  /** Nombre del query param. */
+  queryParam: string;
 }
 
 export interface ReportColumn {

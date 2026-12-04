@@ -229,6 +229,20 @@ export const cancelPayrollRunFailure = createAction(
   props<{ error: string }>(),
 );
 
+// FQ3 r2 · P2-2: undo an approval made by mistake (unpaid, untransmitted).
+export const revertPayrollRunApproval = createAction(
+  '[Payroll] Revert Payroll Run Approval',
+  props<{ id: number; reason?: string }>(),
+);
+export const revertPayrollRunApprovalSuccess = createAction(
+  '[Payroll] Revert Payroll Run Approval Success',
+  props<{ payrollRun: PayrollRun }>(),
+);
+export const revertPayrollRunApprovalFailure = createAction(
+  '[Payroll] Revert Payroll Run Approval Failure',
+  props<{ error: string }>(),
+);
+
 // ─── Payroll Run Stats ────────────────────────────────────
 export const loadPayrollRunStats = createAction('[Payroll] Load Payroll Run Stats');
 export const loadPayrollRunStatsSuccess = createAction(

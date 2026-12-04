@@ -236,6 +236,13 @@ export class PayrollService {
     );
   }
 
+  /** FQ3 r2 · P2-2: «Revertir aprobación». */
+  revertPayrollRunApproval(id: number, reason?: string): Observable<ApiResponse<PayrollRun>> {
+    return this.http
+      .patch<ApiResponse<PayrollRun>>(this.getApiUrl(`runs/${id}/revert-approval`), reason ? { reason } : {})
+      .pipe(map((res) => ({ ...res, data: this.mapPayrollRun(res.data) })));
+  }
+
   getPayrollRunStats(): Observable<ApiResponse<PayrollStats>> {
     return this.http.get<ApiResponse<PayrollStats>>(this.getApiUrl('runs/stats'));
   }
@@ -298,7 +305,7 @@ export class PayrollService {
   }
 
   getSettlementPayslip(id: number): Observable<Blob> {
-    return this.http.get(this.getApiUrl(`settlements/${id}/payslip`), { responseType: 'blob' });
+    return this.http.get(this.getApiUrl(`settlements/${id}/payslip/pdf`), { responseType: 'blob' });
   }
 
   // ─── Advances ─────────────────────────────────────────
@@ -391,6 +398,14 @@ export class PayrollService {
     });
   }
 
+  /** Official PILA flat file (Res. 2388/2016), plain text download. */
+  downloadPilaFlatFile(year: number, month: number): Observable<Blob> {
+    return this.http.get(this.getApiUrl('pila/flat-file'), {
+      params: { year, month },
+      responseType: 'blob',
+    });
+  }
+
   getPilaSubmissions(
     query: QueryPilaSubmissionsDto = {},
   ): Observable<PilaSubmissionListResponse> {
@@ -404,7 +419,7 @@ export class PayrollService {
   // ─── Paystubs & ACH ───────────────────────────────────
 
   getPayslip(itemId: number): Observable<Blob> {
-    return this.http.get(this.getApiUrl(`items/${itemId}/payslip`), { responseType: 'blob' });
+    return this.http.get(this.getApiUrl(`items/${itemId}/payslip/pdf`), { responseType: 'blob' });
   }
 
   generateBulkPayslips(runId: number): Observable<ApiResponse<any>> {

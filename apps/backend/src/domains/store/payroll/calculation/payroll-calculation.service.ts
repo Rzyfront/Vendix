@@ -13,6 +13,7 @@ import {
   IBC_MAX_SMMLV,
   IBC_MIN_SMMLV,
   INTEGRAL_IBC_FACTOR,
+  commercialDaysInclusive,
   getFspRate,
 } from './colombian-rules';
 import {
@@ -233,6 +234,11 @@ export class PayrollCalculationService {
       payroll_run.accounting_entity_id ?? null,
     );
 
+    // A recalculation must not deduct the same installments twice: give back
+    // whatever this run already applied BEFORE computing the new deductions
+    // (the items that carried them are replaced by the transaction below).
+    await this.advances_service.revertDeductionsForRun(payroll_run_id);
+
     // Pre-fetch advance deductions for all employees
     const advance_deductions_map = new Map<number, number>();
     for (const employee of employees) {
@@ -432,6 +438,14 @@ export class PayrollCalculationService {
   }
 
   /**
+   * Give back the advance deductions a run applied (used when the run is
+   * cancelled; recalculation does it internally in `calculateForRun`).
+   */
+  async revertAdvanceDeductions(payroll_run_id: number): Promise<void> {
+    await this.advances_service.revertDeductionsForRun(payroll_run_id);
+  }
+
+  /**
    * Pure calculation for a single employee.
    *
    * Novelties (already valuated) are folded in as follows:
@@ -597,7 +611,7 @@ export class PayrollCalculationService {
           break;
         case 'other_deduction':
           other_deduction_entries.push({
-            description: `Novedad #${novelty.novelty_id}`,
+            description: 'Otra deducción',
             amount: novelty.amount,
           });
           break;
@@ -871,22 +885,10 @@ export class PayrollCalculationService {
    * Calculate worked days between two dates using Colombian 30-day month standard.
    */
   private calculateWorkedDays(period_start: Date, period_end: Date): number {
-    const start = new Date(period_start);
-    const end = new Date(period_end);
-
-    const start_year = start.getFullYear();
-    const start_month = start.getMonth();
-    const start_day = Math.min(start.getDate(), 30);
-
-    const end_year = end.getFullYear();
-    const end_month = end.getMonth();
-    const end_day = Math.min(end.getDate(), 30);
-
-    const days =
-      (end_year - start_year) * 360 +
-      (end_month - start_month) * 30 +
-      (end_day - start_day) +
-      1; // inclusive
+    const days = commercialDaysInclusive(
+      new Date(period_start),
+      new Date(period_end),
+    );
 
     return Math.min(Math.max(days, 1), 30);
   }

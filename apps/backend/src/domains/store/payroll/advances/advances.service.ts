@@ -457,6 +457,72 @@ export class AdvancesService {
   }
 
   /**
+   * Give back every advance deduction that a payroll run applied (N-08).
+   * Used when a run is cancelled or recalculated: the paid amounts return to
+   * the advance balance, its installments go back to pending and the
+   * deduction payments are removed (they point at items that are replaced).
+   * Idempotent: a run without deductions is a no-op.
+   */
+  async revertDeductionsForRun(payroll_run_id: number): Promise<void> {
+    const payments = await this.prisma.employee_advance_payments.findMany({
+      where: {
+        payment_type: 'payroll_deduction',
+        payroll_item: { payroll_run_id },
+      },
+      orderBy: { id: 'desc' },
+    });
+
+    if (payments.length === 0) return;
+
+    await this.prisma.$transaction(async (tx: any) => {
+      for (const payment of payments) {
+        const advance = await tx.employee_advances.findFirst({
+          where: { id: payment.advance_id },
+        });
+        if (!advance) continue;
+
+        const amount = Number(payment.amount);
+        const new_amount_paid = Math.max(
+          this.round(Number(advance.amount_paid) - amount),
+          0,
+        );
+        const new_amount_pending = this.round(
+          Number(advance.amount_pending) + amount,
+        );
+
+        await tx.employee_advance_installments.updateMany({
+          where: { payment_id: payment.id },
+          data: {
+            status: 'pending',
+            paid_at: null,
+            payment_id: null,
+            payroll_item_id: null,
+            updated_at: new Date(),
+          },
+        });
+
+        await tx.employee_advances.update({
+          where: { id: advance.id },
+          data: {
+            amount_paid: new Prisma.Decimal(new_amount_paid),
+            amount_pending: new Prisma.Decimal(new_amount_pending),
+            status: new_amount_paid > 0 ? 'repaying' : 'approved',
+            completed_at: null,
+          },
+        });
+
+        await tx.employee_advance_payments.delete({
+          where: { id: payment.id },
+        });
+      }
+    });
+
+    this.logger.log(
+      `Reverted ${payments.length} advance deduction(s) of payroll run #${payroll_run_id}`,
+    );
+  }
+
+  /**
    * Apply a payroll deduction to an employee's active advances (FIFO order).
    * Called after payroll items are created.
    */

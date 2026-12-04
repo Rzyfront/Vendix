@@ -15,9 +15,12 @@ import {
 
 /** Maps payroll earnings JSON keys to display labels. */
 const EARNINGS_LABELS: Record<string, string> = {
-  base_salary: 'Salario Basico',
+  base_salary: 'Salario Básico',
   transport_subsidy: 'Auxilio de Transporte',
-  overtime: 'Horas Extra',
+  overtime: 'Horas Extra y Recargos',
+  vacations: 'Vacaciones',
+  disabilities: 'Incapacidades',
+  licenses: 'Licencias',
   night_surcharge: 'Recargo Nocturno',
   sunday_holiday: 'Dominicales y Festivos',
   commissions: 'Comisiones',
@@ -28,9 +31,12 @@ const EARNINGS_LABELS: Record<string, string> = {
 /** Maps payroll deductions JSON keys to display labels. */
 const DEDUCTIONS_LABELS: Record<string, string> = {
   health: 'Salud',
-  pension: 'Pension',
-  retention: 'Retencion en la Fuente',
+  pension: 'Pensión',
+  retention: 'Retención en la Fuente',
   advance_deduction: 'Descuento Adelanto',
+  fsp: 'Fondo de Solidaridad Pensional',
+  solidarity_fund_amount: 'Fondo de Solidaridad Pensional',
+  subsistence_fund_amount: 'Fondo de Subsistencia',
   solidarity_fund: 'Fondo de Solidaridad',
   other_deductions: 'Otras Deducciones',
 };
@@ -54,6 +60,45 @@ export class PaystubService {
    * Uploads to S3 and persists the key in `payroll_items.paystub_url`.
    */
   async generatePaystub(payroll_item_id: number): Promise<{ url: string }> {
+    const { pdf_buffer, org_id, run_id, employee_code } =
+      await this.buildPaystubPdf(payroll_item_id);
+
+    // Upload to S3
+    const s3_key = `organizations/${org_id}/payroll/paystubs/${run_id}/${employee_code}.pdf`;
+    await this.s3_service.uploadFile(pdf_buffer, s3_key, 'application/pdf');
+
+    // Persist S3 key on the payroll item
+    await this.prisma.payroll_items.update({
+      where: { id: payroll_item_id },
+      data: { paystub_url: s3_key },
+    });
+
+    const url = await this.s3_service.getPresignedUrl(s3_key);
+    return { url };
+  }
+
+  /**
+   * FQ3 · TQ3.3: the paystub as a real PDF buffer (what the browser saves).
+   * Always rebuilt from the current item so it carries every concept.
+   */
+  async getPaystubPdf(
+    payroll_item_id: number,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const { pdf_buffer, payroll_number, employee_code } =
+      await this.buildPaystubPdf(payroll_item_id);
+    return {
+      buffer: pdf_buffer,
+      filename: this.safeFilename(`colilla-${payroll_number}-${employee_code}`),
+    };
+  }
+
+  private async buildPaystubPdf(payroll_item_id: number): Promise<{
+    pdf_buffer: Buffer;
+    org_id: number;
+    run_id: number;
+    payroll_number: string;
+    employee_code: string;
+  }> {
     const item = await this.prisma.payroll_items.findFirst({
       where: { id: payroll_item_id },
       include: {
@@ -126,19 +171,13 @@ export class PaystubService {
     };
 
     const pdf_buffer = await PaystubPdfBuilder.generatePaystub(data);
-
-    // Upload to S3
-    const s3_key = `organizations/${org.id}/payroll/paystubs/${run.id}/${employee.employee_code}.pdf`;
-    await this.s3_service.uploadFile(pdf_buffer, s3_key, 'application/pdf');
-
-    // Persist S3 key on the payroll item
-    await this.prisma.payroll_items.update({
-      where: { id: payroll_item_id },
-      data: { paystub_url: s3_key },
-    });
-
-    const url = await this.s3_service.getPresignedUrl(s3_key);
-    return { url };
+    return {
+      pdf_buffer,
+      org_id: org.id,
+      run_id: run.id,
+      payroll_number: run.payroll_number,
+      employee_code: employee.employee_code,
+    };
   }
 
   /**
@@ -193,6 +232,38 @@ export class PaystubService {
   async generateSettlementPaystub(
     settlement_id: number,
   ): Promise<{ url: string }> {
+    const { pdf_buffer, org_id, settlement_number } =
+      await this.buildSettlementPdf(settlement_id);
+
+    const s3_key = `organizations/${org_id}/payroll/settlements/${settlement_number}.pdf`;
+    await this.s3_service.uploadFile(pdf_buffer, s3_key, 'application/pdf');
+
+    await this.prisma.payroll_settlements.update({
+      where: { id: settlement_id },
+      data: { document_url: s3_key },
+    });
+
+    const url = await this.s3_service.getPresignedUrl(s3_key);
+    return { url };
+  }
+
+  /** FQ3 · TQ3.3: the settlement voucher as a real PDF buffer. */
+  async getSettlementPdf(
+    settlement_id: number,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const { pdf_buffer, settlement_number } =
+      await this.buildSettlementPdf(settlement_id);
+    return {
+      buffer: pdf_buffer,
+      filename: this.safeFilename(`liquidacion-${settlement_number}`),
+    };
+  }
+
+  private async buildSettlementPdf(settlement_id: number): Promise<{
+    pdf_buffer: Buffer;
+    org_id: number;
+    settlement_number: string;
+  }> {
     const settlement = await this.prisma.payroll_settlements.findFirst({
       where: { id: settlement_id },
       include: {
@@ -258,17 +329,11 @@ export class PaystubService {
     };
 
     const pdf_buffer = await PaystubPdfBuilder.generateSettlementPaystub(data);
-
-    const s3_key = `organizations/${org.id}/payroll/settlements/${settlement.settlement_number}.pdf`;
-    await this.s3_service.uploadFile(pdf_buffer, s3_key, 'application/pdf');
-
-    await this.prisma.payroll_settlements.update({
-      where: { id: settlement_id },
-      data: { document_url: s3_key },
-    });
-
-    const url = await this.s3_service.getPresignedUrl(s3_key);
-    return { url };
+    return {
+      pdf_buffer,
+      org_id: org.id,
+      settlement_number: settlement.settlement_number,
+    };
   }
 
   /**
@@ -318,8 +383,11 @@ export class PaystubService {
   // ─── Private Helpers ─────────────────────────────────────────────
 
   /**
-   * Maps a JSON object from earnings/deductions columns to an array of
-   * { label, value } for the PDF builder.
+   * Maps the earnings/deductions JSON of a payroll item to `{ label, value }`
+   * rows. The calculation stores novelties as arrays (overtime, vacations,
+   * disabilities, licenses, bonuses, other deductions) next to plain numbers;
+   * every one of them must reach the paystub, so arrays are summed per group
+   * and aggregate/percentage helper keys never print as money.
    */
   private mapJsonToConcepts(
     json: unknown,
@@ -327,20 +395,61 @@ export class PaystubService {
   ): { label: string; value: number }[] {
     if (!json || typeof json !== 'object') return [];
 
-    const result: { label: string; value: number }[] = [];
     const obj = json as Record<string, unknown>;
+    const result: { label: string; value: number }[] = [];
+    const push = (label: string, value: number) => {
+      if (Number.isFinite(value) && value !== 0) result.push({ label, value });
+    };
+    // `fsp` is the sum of the solidarity + subsistence amounts when both are
+    // itemised; printing it too would double the deduction.
+    const itemised_fsp =
+      obj.solidarity_fund_amount !== undefined ||
+      obj.subsistence_fund_amount !== undefined;
 
     for (const [key, raw_value] of Object.entries(obj)) {
       if (SKIP_KEYS.has(key)) continue;
+      if (key.endsWith('_pct') || key === 'retention_details') continue;
+      if (key === 'fsp' && itemised_fsp) continue;
 
-      const value = Number(raw_value);
-      if (!value || value === 0) continue;
+      if (Array.isArray(raw_value)) {
+        if (key === 'other_deductions') {
+          for (const entry of raw_value as any[]) {
+            push(this.otherDeductionLabel(entry?.description), Number(entry?.amount));
+          }
+          continue;
+        }
+        const total = (raw_value as any[]).reduce(
+          (sum, entry) => sum + this.entryAmount(entry),
+          0,
+        );
+        push(label_map[key] || this.humanizeKey(key), total);
+        continue;
+      }
 
-      const label = label_map[key] || this.humanizeKey(key);
-      result.push({ label, value });
+      if (raw_value && typeof raw_value === 'object') continue;
+      push(label_map[key] || this.humanizeKey(key), Number(raw_value));
     }
 
     return result;
+  }
+
+  /** Money of one novelty entry: `payment`, `amount` or taxable + non-taxable. */
+  private entryAmount(entry: any): number {
+    if (!entry || typeof entry !== 'object') return 0;
+    if (entry.payment !== undefined) return Number(entry.payment) || 0;
+    if (entry.amount !== undefined) return Number(entry.amount) || 0;
+    return (Number(entry.taxable) || 0) + (Number(entry.non_taxable) || 0);
+  }
+
+  /** Never print an internal id ("Novedad #12"): use a readable label. */
+  private otherDeductionLabel(description?: string): string {
+    if (!description || /#\d+/.test(description)) return 'Otras Deducciones';
+    return description;
+  }
+
+  /** File name without separators or internal characters. */
+  private safeFilename(name: string): string {
+    return `${name.replace(/[^A-Za-z0-9._-]+/g, '-')}.pdf`;
   }
 
   /** Converts a snake_case key to a title-case label. */

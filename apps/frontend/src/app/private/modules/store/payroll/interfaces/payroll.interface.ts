@@ -53,6 +53,24 @@ export interface PayrollRun {
   total_deductions: number;
   total_employer_costs: number;
   total_net_pay: number;
+  /** Set once the run's expense is booked in accounting. */
+  accounting_entry_id?: number | null;
+  /** Rules snapshot; `withholdings_booked` marks withholdings already recorded. */
+  applied_rules?: { withholdings_booked?: boolean } | null;
+  /** DIAN identifiers: a transmitted run can no longer be reverted. */
+  cune?: string | null;
+  dian_status?: string;
+  send_status?: string;
+  /** FQ3 r2 · P2-2: number of the reversal entry «Revertir aprobación» posted. */
+  reversal_entry_number?: string | null;
+  /**
+   * DT-41 · FQ3 r1: backend rule «transmits electronic payroll» = plan
+   * includes it AND the DIAN payroll enablement is active. Absent only on
+   * list rows; the detail and every state change carry it.
+   */
+  can_transmit?: boolean;
+  /** Accounting side effects that did not complete (e.g. labor withholding). */
+  accounting_warnings?: string[];
   items?: PayrollItem[];
   created_at: string;
   updated_at: string;
@@ -259,7 +277,10 @@ export interface PayrollStats {
   total_net_pay: number;
   active_employees: number;
   total_employer_cost: number;
+  /** Average net pay per employee of the latest period (not accumulated). */
   avg_salary: number;
+  avg_salary_period_start?: string | null;
+  avg_salary_period_end?: string | null;
 }
 
 export interface EmployeeStats {
@@ -707,6 +728,8 @@ export interface PilaReport {
   month: number;
   employees: PilaEmployeeRow[];
   totals: PilaTotals;
+  /** Mandatory data the flat file would carry empty or invalid (FQ3 r1 · P2-3). */
+  warnings?: string[];
 }
 
 // ── PILA Submissions (tracking de generación/exportación) ──────────────

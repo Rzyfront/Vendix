@@ -19,6 +19,8 @@ import {
   enforceApproval,
   operationIsGoverned,
 } from '../../workflows/gates/approval-gate';
+import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
+import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
 
 type PayrollStatus =
   | 'draft'
@@ -40,6 +42,61 @@ const VALID_TRANSITIONS: Record<PayrollStatus, PayrollStatus[]> = {
   paid: [],
   cancelled: [],
 };
+
+/** Marker in `payroll_runs.applied_rules`: labor withholdings already persisted. */
+const WITHHOLDINGS_BOOKED_KEY = 'withholdings_booked';
+/**
+ * FQ3 r2 · P2-2: ids of the `withholding_calculations` rows the run booked, so
+ * «Revertir aprobación» removes exactly those (the rows carry no run link).
+ */
+const WITHHOLDINGS_BOOKED_IDS_KEY = 'withholdings_booked_ids';
+
+/**
+ * FQ3 r2 · P2-5: advisory-lock key (with the accounting entity id) that
+ * serializes payroll approvals of one NIT, so two runs of the same period
+ * cannot both pass the period+employee check at the same time.
+ */
+const PAYROLL_APPROVAL_PERIOD_LOCK_KEY = 471208;
+
+/**
+ * Same advisory-lock key `AutoEntryService.postPayrollAccrual` takes per run
+ * (`PAYROLL_ACCRUAL_LOCK_KEY`). Not imported: that module is heavy. Reverting
+ * takes it so an accrual still being booked cannot interleave.
+ */
+const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
+
+/**
+ * Statuses of a run that already booked (or will book on DIAN acceptance)
+ * the expense and the withholding of its employees for its period.
+ */
+const PAYROLL_BOOKING_STATUSES: PayrollStatus[] = [
+  'approved',
+  'sent',
+  'accepted',
+  'rejected',
+  'paid',
+];
+
+/** Spanish status names used in user-facing error messages. */
+const STATUS_LABELS_ES: Record<string, string> = {
+  draft: 'Borrador',
+  calculated: 'Calculada',
+  approved: 'Aprobada',
+  sent: 'Enviada',
+  accepted: 'Aceptada',
+  rejected: 'Rechazada',
+  paid: 'Pagada',
+  cancelled: 'Cancelada',
+};
+
+/**
+ * FQ3 r1 · P2-1: shown when the labor withholding could not be recorded for
+ * the withholding declaration. It is retried when the run is marked as paid.
+ */
+const PAYROLL_WITHHOLDINGS_PENDING_WARNING =
+  'La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones; se vuelve a intentar al marcar la nómina como pagada.';
+const PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING =
+  'La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y pide a tu contador que la registre.';
 
 /** Concepto de retefuente laboral sembrado por withholding-tax.seed.ts */
 const LABOR_WITHHOLDING_CONCEPT_CODE = 'RTE_SALARIOS';
@@ -95,6 +152,9 @@ export class PayrollFlowService {
     // `SubscriptionsModule`; sin él no se consulta el plan.
     @Optional()
     private readonly plan_emission_gate?: PlanEmissionGateService,
+    // FQ3 r2 · P2-2: trail of «Revertir aprobación». Global module.
+    @Optional()
+    private readonly audit_service?: AuditService,
   ) {}
 
   /**
@@ -153,8 +213,10 @@ export class PayrollFlowService {
     if (!valid_targets.includes(target_status)) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
-        `Invalid status transition: cannot change from '${current_status}' to '${target_status}'. ` +
-          `Valid transitions from '${current_status}': [${valid_targets.join(', ') || 'none (terminal state)'}]`,
+        `La nómina está «${STATUS_LABELS_ES[current_status] ?? current_status}» y no puede pasar a «${STATUS_LABELS_ES[target_status] ?? target_status}». ` +
+          (valid_targets.length
+            ? `Desde ese estado puede pasar a: ${valid_targets.map((t) => `«${STATUS_LABELS_ES[t] ?? t}»`).join(', ')}.`
+            : 'Ya no admite más cambios.'),
       );
     }
   }
@@ -221,7 +283,107 @@ export class PayrollFlowService {
     return cost_center_breakdown;
   }
 
+  /**
+   * P-FQ3.1 = A: the plan does not include electronic payroll
+   * (`PLAN_MODULE_NOT_INCLUDED`). Fail-open: no gate, or any other error,
+   * means the plan is not what stops the store.
+   */
+  private async isPayrollPlanBlocked(run: {
+    organization_id: number | null;
+    store_id: number | null;
+  }): Promise<boolean> {
+    if (!this.plan_emission_gate) return false;
+    try {
+      await this.assertPlanIncludesPayroll(run);
+      return false;
+    } catch (error) {
+      return (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.PLAN_MODULE_NOT_INCLUDED.code
+      );
+    }
+  }
+
+  /**
+   * FQ3 r1 · P1-2: the run's fiscal entity has an active DIAN electronic
+   * payroll enablement. «Active» is the same rule the DIAN payroll provider
+   * (and `FiscalProductionReadinessService.resolveOwnSoftwareConfig`) uses to
+   * transmit: in production, `enabled` in the production environment; outside
+   * production, `testing`/`test_set_passed`/`enabled`. Fail-open on a read
+   * error: the store keeps today's behaviour (treated as transmitting).
+   */
+  private async hasActivePayrollEnablement(run: {
+    organization_id: number | null;
+    accounting_entity_id?: number | null;
+  }): Promise<boolean> {
+    if (run.organization_id == null || run.accounting_entity_id == null) {
+      return false;
+    }
+    const production = process.env.NODE_ENV === 'production';
+    try {
+      const config = await this.prisma
+        .withoutScope()
+        .dian_configurations.findFirst({
+          where: {
+            organization_id: run.organization_id,
+            accounting_entity_id: run.accounting_entity_id,
+            configuration_type: 'payroll',
+            operation_mode: 'own_software',
+            enablement_status: {
+              in: production
+                ? ['enabled']
+                : ['testing', 'test_set_passed', 'enabled'],
+            },
+            ...(production && { environment: 'production' }),
+          },
+          select: { id: true },
+        });
+      return config != null;
+    } catch (error) {
+      this.logger.warn(
+        `Payroll run: could not read the DIAN payroll enablement; treated as transmitting. ${(error as Error).message}`,
+      );
+      return true;
+    }
+  }
+
+  /**
+   * DT-41 · FQ3 r1 P1-2: a store «transmits» electronic payroll only when its
+   * plan includes it AND its DIAN payroll enablement is active. The SAME rule
+   * decides the accrual on approval (backend) and «Marcar pagada» vs «Enviar»
+   * (frontend, through `can_transmit` in every run response).
+   */
+  async canTransmitPayroll(run: {
+    organization_id: number | null;
+    store_id: number | null;
+    accounting_entity_id?: number | null;
+  }): Promise<boolean> {
+    if (await this.isPayrollPlanBlocked(run)) return false;
+    return this.hasActivePayrollEnablement(run);
+  }
+
+  /** Run response with the transmission criterion the screen must follow. */
+  async withTransmission<
+    T extends {
+      organization_id: number | null;
+      store_id: number | null;
+      accounting_entity_id?: number | null;
+    },
+  >(run: T): Promise<T & { can_transmit: boolean }> {
+    return { ...run, can_transmit: await this.canTransmitPayroll(run) };
+  }
+
   private emitPayrollDianAcceptedAccounting(run: any, user_id?: number) {
+    // The accrual is booked once per run (`payroll.approved` + run id). When
+    // the store already booked it on approval, DIAN acceptance adds nothing.
+    if (run.accounting_entry_id) return;
+    this.event_emitter.emit(
+      'payroll.dian_accepted',
+      this.buildAccrualPayload(run, user_id),
+    );
+  }
+
+  private buildAccrualPayload(run: any, user_id?: number) {
     // B1: propagar `total_retention` (SUM de `payroll_items.deductions.retention`)
     // para que el asiento segregue la retefuente laboral en 236505.
     const total_retention = (run.payroll_items || []).reduce(
@@ -229,7 +391,7 @@ export class PayrollFlowService {
         sum + Number(item?.deductions?.retention || 0),
       0,
     );
-    this.event_emitter.emit('payroll.dian_accepted', {
+    return {
       payroll_run_id: run.id,
       organization_id: run.organization_id,
       store_id: run.store_id ?? undefined,
@@ -243,7 +405,7 @@ export class PayrollFlowService {
       total_retention,
       approved_by: user_id ?? run.approved_by_user_id,
       cost_center_breakdown: this.buildCostCenterBreakdown(run),
-    });
+    };
   }
 
   /**
@@ -266,14 +428,19 @@ export class PayrollFlowService {
   private async persistAcceptedRunWithholdings(
     run: any,
     previous_dian_status: string | null | undefined,
-  ): Promise<void> {
-    if (previous_dian_status === 'accepted') return;
+  ): Promise<boolean> {
+    if (previous_dian_status === 'accepted') return true;
+    // Already booked (on approval for a store that does not transmit,
+    // P-FQ3.1 = A): the rows exist, do not repeat. The run's own marker is
+    // the key — the accrual entry can exist without withholdings (pay before
+    // DIAN) or be missing while withholdings exist (accrual flow disabled).
+    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return true;
 
     try {
       const items = (run.payroll_items || []).filter(
         (item: any) => Number(item.deductions?.retention || 0) > 0,
       );
-      if (items.length === 0) return;
+      if (items.length === 0) return true;
 
       const year = new Date(run.period_start).getFullYear();
 
@@ -323,6 +490,7 @@ export class PayrollFlowService {
           },
         }));
 
+      const booked_ids: number[] = [];
       for (const item of items) {
         const retention = Number(item.deductions.retention);
         // Preferred source: the art. 383 ET detail persisted with the item
@@ -344,7 +512,7 @@ export class PayrollFlowService {
               : Number(concept.rate);
         }
 
-        await this.prisma.withholding_calculations.create({
+        const created = await this.prisma.withholding_calculations.create({
           data: {
             organization_id: run.organization_id,
             store_id: run.store_id ?? null,
@@ -363,11 +531,24 @@ export class PayrollFlowService {
             year,
           },
         });
+        if (created?.id) booked_ids.push(created.id);
       }
+
+      await this.prisma.payroll_runs.update({
+        where: { id: run.id },
+        data: {
+          applied_rules: {
+            ...((run.applied_rules as Record<string, unknown>) ?? {}),
+            [WITHHOLDINGS_BOOKED_KEY]: true,
+            [WITHHOLDINGS_BOOKED_IDS_KEY]: booked_ids,
+          } as any,
+        },
+      });
 
       this.logger.log(
         `Payroll run #${run.id}: persisted ${items.length} labor withholding calculation(s) for year ${year}`,
       );
+      return true;
     } catch (error) {
       // Never revert the DIAN acceptance because of this side effect.
       this.logger.error(
@@ -375,6 +556,7 @@ export class PayrollFlowService {
           `they will be missing from the withholding declaration until backfilled. ${(error as Error).message}`,
         (error as Error).stack,
       );
+      return false;
     }
   }
 
@@ -421,7 +603,7 @@ export class PayrollFlowService {
       `Payroll run #${id} calculated: ${calculations.length} employees`,
     );
 
-    return updated;
+    return updated ? this.withTransmission(updated) : updated;
   }
 
   /**
@@ -464,6 +646,8 @@ export class PayrollFlowService {
       : ({ status: 'free' } as const);
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      // FQ3 r2 · P2-5: one expense and one withholding per period+employee.
+      await this.assertNoPeriodOverlap(tx, run);
       await consumeApproval(tx, gate);
       const approved = await tx.payroll_runs.update({
         where: { id },
@@ -488,7 +672,31 @@ export class PayrollFlowService {
 
     this.logger.log(`Payroll run #${id} approved by user #${context.user_id}`);
 
-    return updated;
+    // P-FQ3.1 = A: a store that does not transmit books expense + withholding now.
+    const can_transmit = await this.canTransmitPayroll(updated);
+    if (can_transmit) return { ...updated, can_transmit };
+
+    const withholdings_booked = await this.persistAcceptedRunWithholdings(
+      updated,
+      null,
+    );
+    // FQ3 r1 · P1-1: WAIT for the accrual before answering. «Procesar
+    // completo» pays as soon as approve answers; a fire-and-forget accrual
+    // raced the payment (double accrual or a lost payment entry). The listener
+    // swallows its own errors, so the approval never fails because of it.
+    await this.event_emitter.emitAsync(
+      'payroll.approved',
+      this.buildAccrualPayload(updated, context.user_id),
+    );
+
+    const booked = await this.getPayrollRun(id);
+    return {
+      ...booked,
+      can_transmit,
+      ...(!withholdings_booked && {
+        accounting_warnings: [PAYROLL_WITHHOLDINGS_PENDING_WARNING],
+      }),
+    };
   }
 
   /**
@@ -567,7 +775,7 @@ export class PayrollFlowService {
       );
     }
 
-    return updated;
+    return this.withTransmission(updated);
   }
 
   /**
@@ -578,6 +786,14 @@ export class PayrollFlowService {
     const run = await this.getPayrollRun(id);
 
     this.validateTransition(run.status, 'paid');
+
+    // FQ3 r1 · P2-1: a store that does not transmit retries the withholdings
+    // its approval could not book (or an approval from before this release).
+    // The marker keeps it idempotent; the DIAN path books on acceptance.
+    const can_transmit = await this.canTransmitPayroll(run);
+    const withholdings_booked = can_transmit
+      ? true
+      : await this.persistAcceptedRunWithholdings(run, run.dian_status);
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const paid = await tx.payroll_runs.update({
@@ -623,7 +839,13 @@ export class PayrollFlowService {
 
     this.logger.log(`Payroll run #${id} marked as paid`);
 
-    return updated;
+    return {
+      ...updated,
+      can_transmit,
+      ...(!withholdings_booked && {
+        accounting_warnings: [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING],
+      }),
+    };
   }
 
   /**
@@ -634,6 +856,18 @@ export class PayrollFlowService {
     const run = await this.getPayrollRun(id);
 
     this.validateTransition(run.status, 'cancelled');
+
+    // An approved run of a store that does not transmit already booked its
+    // expense and withholdings; cancelling it would leave them orphaned.
+    if (
+      run.accounting_entry_id ||
+      (run.applied_rules as any)?.[WITHHOLDINGS_BOOKED_KEY]
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
+      );
+    }
 
     const updated = await this.prisma.payroll_runs.update({
       where: { id },
@@ -647,9 +881,260 @@ export class PayrollFlowService {
     // can be picked up by a future payroll run.
     await this.novelties_service?.releaseFromRun(id);
 
+    // Give back the advance installments this run deducted (N-08).
+    await this.calculation_service.revertAdvanceDeductions(id);
+
     this.logger.log(`Payroll run #${id} cancelled`);
 
-    return updated;
+    return this.withTransmission(updated);
+  }
+
+  /**
+   * FQ3 r2 · P2-5 (L4: idempotency per period+employee+type). The expense and
+   * the withholding are booked per run; two runs of the same period with the
+   * same employee would book them twice. Approval is therefore refused while
+   * another live run of the same NIT, with an overlapping period, already
+   * holds one of this run's employees. Runs inside the caller's transaction,
+   * under a per-NIT advisory lock, so two concurrent approvals serialize.
+   */
+  private async assertNoPeriodOverlap(tx: any, run: any) {
+    const employee_ids = Array.from(
+      new Set<number>(
+        (run.payroll_items ?? []).map((item: any) => item.employee_id),
+      ),
+    );
+    if (employee_ids.length === 0) return;
+
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_APPROVAL_PERIOD_LOCK_KEY}::integer, ${run.accounting_entity_id}::integer)`;
+
+    const clashes: Array<{
+      employee_id: number;
+      employee?: { first_name: string; last_name: string } | null;
+      payroll_run?: { payroll_number: string } | null;
+    }> = await tx.payroll_items.findMany({
+      where: {
+        employee_id: { in: employee_ids },
+        payroll_run_id: { not: run.id },
+        payroll_run: {
+          organization_id: run.organization_id,
+          accounting_entity_id: run.accounting_entity_id,
+          status: { in: PAYROLL_BOOKING_STATUSES },
+          period_start: { lte: run.period_end },
+          period_end: { gte: run.period_start },
+        },
+      },
+      select: {
+        employee_id: true,
+        employee: { select: { first_name: true, last_name: true } },
+        payroll_run: { select: { payroll_number: true } },
+      },
+    });
+    if (clashes.length === 0) return;
+
+    const detail = clashes
+      .map((clash) => {
+        const name = clash.employee
+          ? `${clash.employee.first_name} ${clash.employee.last_name}`.trim()
+          : `#${clash.employee_id}`;
+        return `${name} (nómina ${clash.payroll_run?.payroll_number ?? '?'})`;
+      })
+      .join(', ');
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_PERIOD_DUP_001,
+      `No se puede aprobar: ${detail} ya ${clashes.length === 1 ? 'está' : 'están'} en otra nómina del mismo periodo (aprobada, enviada o pagada). ` +
+        'Su gasto y su retención se registrarían dos veces. Quita a esos empleados de esta nómina o, si la otra se aprobó por error y no se ha pagado, revierte su aprobación.',
+    );
+  }
+
+  /**
+   * FQ3 r2 · P2-2: «Revertir aprobación». Undoes an approval made by mistake
+   * while the run is still «Aprobada», unpaid and never transmitted to DIAN:
+   * voids the accrual entry with a reversal entry (shared journal-entry
+   * void), deletes the labor withholdings the approval booked, and returns
+   * the run to «Calculada». The reversal entry and an audit record are the
+   * trail. Transitions: approved -> calculated.
+   */
+  async revertApproval(id: number, reason?: string) {
+    const run = await this.getPayrollRun(id);
+    const context = this.getContext();
+
+    if (run.status !== 'approved') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_REVERT_001,
+        `Esta nómina está «${STATUS_LABELS_ES[run.status] ?? run.status}». Solo se revierte una nómina «Aprobada» que no se ha pagado ni transmitido a la DIAN.`,
+      );
+    }
+    if (run.cune || run.dian_status === 'accepted' || run.send_status === 'sent_ok') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_REVERT_001,
+        'Esta nómina ya se transmitió a la DIAN, por eso no se puede revertir. Corrígela con una nota de ajuste.',
+      );
+    }
+
+    const applied_rules = (run.applied_rules as Record<string, any>) ?? {};
+    const withholding_ids: number[] = Array.isArray(
+      applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY],
+    )
+      ? applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY]
+      : [];
+    if (applied_rules[WITHHOLDINGS_BOOKED_KEY] && withholding_ids.length === 0) {
+      const has_retention = (run.payroll_items ?? []).some(
+        (item: any) => Number(item?.deductions?.retention || 0) > 0,
+      );
+      if (has_retention) {
+        // Booked before this release: the rows cannot be told apart from
+        // other runs' rows, so they are not deleted blindly.
+        throw new VendixHttpException(
+          ErrorCodes.PAYROLL_REVERT_001,
+          'Las retenciones de esta nómina se registraron antes de que existiera la reversa y no se pueden identificar una por una. Pide a tu contador que la anule con un ajuste contable.',
+        );
+      }
+    }
+
+    const result = await this.prisma.$transaction(async (tx: any) => {
+      // Same lock the accrual takes per run: an accrual being booked right
+      // now finishes before the revert reads it (or sees the run reverted).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+
+      const current = await tx.payroll_runs.findFirst({
+        where: { id: run.id },
+        select: {
+          status: true,
+          accounting_entry_id: true,
+          cune: true,
+          payment_date: true,
+        },
+      });
+      if (!current || current.status !== 'approved' || current.cune) {
+        throw new VendixHttpException(
+          ErrorCodes.PAYROLL_REVERT_001,
+          'La nómina cambió de estado mientras la revertías (se pagó o se transmitió). Recarga la página.',
+        );
+      }
+
+      const entry = await tx.accounting_entries.findFirst({
+        where: current.accounting_entry_id
+          ? { id: current.accounting_entry_id }
+          : {
+              source_type: 'payroll.approved',
+              source_id: run.id,
+              status: { not: 'voided' },
+            },
+        include: { accounting_entry_lines: true },
+      });
+      let reversal: { id: number; entry_number: string } | null = null;
+      if (entry && entry.status === 'posted') {
+        const voided = await voidEntryWithReversal(tx, entry, {
+          organization_id: run.organization_id,
+          user_id: context.user_id,
+        });
+        reversal = {
+          id: voided.reversal_entry.id,
+          entry_number: voided.reversal_entry.entry_number,
+        };
+      }
+
+      const deleted =
+        withholding_ids.length > 0
+          ? await tx.withholding_calculations.deleteMany({
+              where: {
+                id: { in: withholding_ids },
+                organization_id: run.organization_id,
+                counterparty_type: 'employee',
+              },
+            })
+          : { count: 0 };
+
+      const {
+        [WITHHOLDINGS_BOOKED_KEY]: _booked,
+        [WITHHOLDINGS_BOOKED_IDS_KEY]: _ids,
+        ...rest_rules
+      } = applied_rules;
+      const reverted = await tx.payroll_runs.update({
+        where: { id: run.id },
+        data: {
+          status: 'calculated',
+          accounting_entry_id: null,
+          approved_by_user_id: null,
+          approved_at: null,
+          applied_rules: rest_rules as any,
+        },
+        include: PAYROLL_RUN_DETAIL_INCLUDE,
+      });
+
+      return {
+        reverted,
+        entry_id: entry?.id ?? null,
+        reversal,
+        withholdings_deleted: deleted.count,
+      };
+    });
+
+    await this.audit_service?.logCustom(
+      context.user_id!,
+      'payroll_run.approval_reverted',
+      AuditResource.CUSTOM,
+      {
+        payroll_run_id: run.id,
+        payroll_number: run.payroll_number,
+        store_id: run.store_id,
+        reason: reason?.trim() || null,
+        approved_by_user_id: run.approved_by_user_id,
+        approved_at: run.approved_at,
+        voided_entry_id: result.entry_id,
+        reversal_entry_id: result.reversal?.id ?? null,
+        reversal_entry_number: result.reversal?.entry_number ?? null,
+        withholding_calculation_ids: withholding_ids,
+        withholdings_deleted: result.withholdings_deleted,
+      },
+      run.id,
+    );
+
+    this.logger.log(
+      `Payroll run #${id} approval reverted by user #${context.user_id}: ` +
+        `entry #${result.entry_id ?? '-'} voided (reversal ${result.reversal?.entry_number ?? '-'}), ` +
+        `${result.withholdings_deleted} withholding(s) removed`,
+    );
+
+    return {
+      ...(await this.withTransmission(result.reverted)),
+      reversal_entry_number: result.reversal?.entry_number ?? null,
+    };
+  }
+
+  /**
+   * FQ3 · TQ3.6 (N-18): "Salario promedio" of the latest PERIOD, not the
+   * accumulated net pay divided by today's headcount. The latest period is the
+   * most recent `period_end` among live runs (not draft/rejected/cancelled);
+   * every run ending that day counts. Average = net pay / employees paid.
+   */
+  async getLatestPeriodAverageSalary(): Promise<{
+    avg_salary: number;
+    period_start: Date | null;
+    period_end: Date | null;
+  }> {
+    const live = ['calculated', 'approved', 'sent', 'accepted', 'paid'] as any[];
+    const latest = await this.prisma.payroll_runs.findFirst({
+      where: { status: { in: live } },
+      orderBy: { period_end: 'desc' },
+      select: { period_start: true, period_end: true },
+    });
+    if (!latest) return { avg_salary: 0, period_start: null, period_end: null };
+
+    const runs = await this.prisma.payroll_runs.findMany({
+      where: { status: { in: live }, period_end: latest.period_end },
+      select: {
+        total_net_pay: true,
+        _count: { select: { payroll_items: true } },
+      },
+    });
+    const net = runs.reduce((sum, r) => sum + Number(r.total_net_pay || 0), 0);
+    const employees = runs.reduce((sum, r) => sum + r._count.payroll_items, 0);
+    return {
+      avg_salary: employees > 0 ? Math.round(net / employees) : 0,
+      period_start: latest.period_start,
+      period_end: latest.period_end,
+    };
   }
 
   getValidTransitions(current_status: string): PayrollStatus[] {
@@ -669,7 +1154,7 @@ export class PayrollFlowService {
     if (!['approved', 'paid'].includes(run.status)) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
-        `Cannot send to DIAN from '${run.status}' status. Payroll run must be 'approved' or 'paid'.`,
+        `No se puede enviar a la DIAN una nómina «${STATUS_LABELS_ES[run.status] ?? run.status}». Debe estar «Aprobada» o «Pagada».`,
       );
     }
 
@@ -678,7 +1163,7 @@ export class PayrollFlowService {
     if (payroll_items.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
-        'No payroll items found for this run. Calculate payroll first.',
+        'La nómina no tiene empleados calculados. Calcúlala primero.',
       );
     }
 
@@ -789,7 +1274,7 @@ export class PayrollFlowService {
     if (!['sent', 'accepted', 'paid'].includes(run.status)) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
-        `Cannot send adjustment note from '${run.status}' status. Payroll run must be 'sent', 'accepted', or 'paid'.`,
+        `No se puede enviar una nota de ajuste desde una nómina «${STATUS_LABELS_ES[run.status] ?? run.status}». Debe estar «Enviada», «Aceptada» o «Pagada».`,
       );
     }
 
@@ -857,7 +1342,7 @@ export class PayrollFlowService {
     if (!run.cune) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
-        'This payroll run has not been sent to DIAN yet (no CUNE found).',
+        'Esta nómina todavía no se ha enviado a la DIAN, por eso no hay estado que consultar.',
       );
     }
 

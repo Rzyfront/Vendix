@@ -85,6 +85,18 @@ export interface PilaEmployeeContribution {
   sena: number;
   icbf: number;
   compensation_fund: number;
+  /** FSP (Ley 797/2003 art. 8): subcuenta de solidaridad (campo 51). */
+  fsp_solidarity: number;
+  /** FSP: subcuenta de subsistencia (campo 52), de 4 SMMLV en adelante. */
+  fsp_subsistence: number;
+  /** Departamento DANE (2) de la ubicación laboral (campo 9). */
+  work_department_code: string;
+  /** Municipio DANE (3) de la ubicación laboral (campo 10). */
+  work_municipality_code: string;
+  /** Códigos de administradoras (campos 31, 33, 35); '' si no hay dato. */
+  pension_admin_code: string;
+  health_admin_code: string;
+  ccf_code: string;
   /**
    * Cotizante exonerado de aportes patronales de salud, SENA e ICBF
    * (Ley 1607/2012 art. 25 / Ley 1819/2016). Derivado: aplica cuando el IBC
@@ -111,6 +123,8 @@ export interface PilaPeriodTotals {
   sena: number;
   icbf: number;
   compensation_fund: number;
+  fsp_solidarity: number;
+  fsp_subsistence: number;
   total: number;
 }
 
@@ -119,6 +133,11 @@ export interface PilaPeriodReport {
   month: number;
   employees: PilaEmployeeContribution[];
   totals: PilaPeriodTotals;
+  /**
+   * FQ3 r1 · P2-3: mandatory type-2 data the file would carry empty or
+   * invalid (administrator codes, work location). Shown before downloading.
+   */
+  warnings?: string[];
 }
 
 export interface PilaCsvExport {
@@ -136,6 +155,8 @@ export interface PilaFlatFileResult {
   content: string;
   /** Número de cotizantes (registros tipo 2) incluidos. */
   cotizantes: number;
+  /** Datos obligatorios que no se pudieron completar (para avisar al usuario). */
+  warnings: string[];
 }
 
 /**

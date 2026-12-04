@@ -5,6 +5,8 @@ export interface SettlementCalculation {
   severance_interest: number;
   bonus: number;
   vacation: number;
+  /** Vacation days enjoyed but unpaid (salary, SS base); 0 when none. */
+  vacation_enjoyed: number;
   pending_salary: number;
   indemnification: number;
   gross_settlement: number;
