@@ -49,7 +49,12 @@ describe('FiscalValidationStepComponent (F5 Validación sin candado)', () => {
         },
         {
           provide: FiscalPendingService,
-          useValue: { items, refresh: jasmine.createSpy('refresh').and.resolveTo() },
+          useValue: {
+            items,
+            itemsFor: (families: readonly string[]) =>
+              items().filter((i) => families.includes(i.family)),
+            refresh: jasmine.createSpy('refresh').and.resolveTo(),
+          },
         },
       ],
     });
@@ -68,16 +73,46 @@ describe('FiscalValidationStepComponent (F5 Validación sin candado)', () => {
       item({}),
       item({ key: 'payroll.dian_config', label: 'Nómina electrónica', family: 'payroll', action_route: '/admin/payroll/settings' }),
     ]);
+    selectedAreas.set(['invoicing', 'payroll']);
     const fixture = render();
     await fixture.whenStable();
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
     const titles = Array.from(host.querySelectorAll('h3')).map((h) => h.textContent?.trim());
     expect(titles).toEqual(['Facturación', 'Nómina']);
-    const links = host.querySelectorAll<HTMLButtonElement>('[data-testid="fiscal-pending-resolve"]');
+    const links = host.querySelectorAll<HTMLButtonElement>('[data-testid="fiscal-pending-resolve"] button');
     expect(links.length).toBe(2);
     links[1].click();
     expect(navigateByUrl).toHaveBeenCalledWith('/admin/payroll/settings');
+  });
+
+  // Fix P3-2: solo los pendientes de las áreas elegidas en este asistente.
+  it('no muestra pendientes de áreas no elegidas', async () => {
+    items.set([
+      item({}),
+      item({ key: 'payroll.dian_config', label: 'Nómina electrónica', family: 'payroll', action_route: '/admin/payroll/settings' }),
+    ]);
+    selectedAreas.set(['invoicing']);
+    const fixture = render();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Certificado digital');
+    expect(text).not.toContain('Nómina electrónica');
+  });
+
+  // Fix P3-1: el encabezado alarmante solo cuando algo bloquea la emisión.
+  it('encabezado: «Así no va a funcionar la emisión» solo con pendientes que bloquean', async () => {
+    items.set([item({ key: 'legal_data.withholding_role', label: 'Agente de retención', blocks_emission: false })]);
+    const fixture = render();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const title = (fixture.nativeElement as HTMLElement).querySelector('.pending-block__title');
+    expect(title?.textContent?.trim()).toBe('Te falta completar la configuración fiscal');
+
+    items.set([item({})]);
+    fixture.detectChanges();
+    expect(title?.textContent?.trim()).toBe('Así no va a funcionar la emisión');
   });
 
   it('muestra el texto exacto «Puedes terminar ahora…» cuando queda algo pendiente', async () => {

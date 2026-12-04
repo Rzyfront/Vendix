@@ -390,7 +390,7 @@ describe('FiscalModuleNoticeComponent (kind setup, F5 pendientes)', () => {
     expect(host.querySelector('app-alert-banner')!.getAttribute('icon')).toBe('list-checks');
     expect(bands(host)).toBe(1);
     expect(pendingStub.ensureFresh).toHaveBeenCalledWith('store', null);
-    (host.querySelector('[data-testid="fiscal-setup-see-missing"]') as HTMLButtonElement).click();
+    (host.querySelector('[data-testid="fiscal-setup-see-missing"] button') as HTMLButtonElement).click();
     expect(navigate).toHaveBeenCalledWith('/admin/fiscal');
   });
 
@@ -407,6 +407,17 @@ describe('FiscalModuleNoticeComponent (kind setup, F5 pendientes)', () => {
       .textContent!;
     expect(summary).toContain('Falta: Plan de cuentas.');
     expect(summary).not.toContain('más');
+  });
+
+  // Fix P3-1: what does not block emission does not say emission will fail.
+  it('pendientes que no bloquean (Plan de cuentas): título sin «Así no va a funcionar la emisión»', () => {
+    session.status.set(statusWith({ accounting: 'ACTIVE' }));
+    pendingStub.emissionPending.set({
+      accounting: [{ ...pending('Plan de cuentas', 'accounting'), blocks_emission: false }],
+    });
+    const host = render({ area: 'accounting' });
+    expect(host.textContent).toContain('Te falta completar la configuración fiscal');
+    expect(host.textContent).not.toContain('Así no va a funcionar la emisión');
   });
 
   it('área activa sin pendientes: no pinta nada', () => {

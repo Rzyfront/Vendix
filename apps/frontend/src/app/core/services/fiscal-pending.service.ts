@@ -80,9 +80,4 @@ export class FiscalPendingService {
     this.loaded.set(true);
     this.loadedAt = Date.now();
   }
-
-  /** Fuerza el siguiente `ensureFresh` a pedir de nuevo (tras guardar algo). */
-  invalidate(): void {
-    this.loadedAt = 0;
-  }
 }

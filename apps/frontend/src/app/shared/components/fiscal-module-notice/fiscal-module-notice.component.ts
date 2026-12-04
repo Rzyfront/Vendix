@@ -17,8 +17,10 @@ import {
   completedFiscalSteps,
 } from '../../../core/models/fiscal-status.model';
 import {
+  PENDING_BLOCKING_HEADING,
   PendingFamily,
   flattenPending,
+  pendingHeading,
   pendingSummary,
 } from '../../../core/models/fiscal-pending.model';
 import type { PlanSwitchKey } from '../../constants/plan-modules';
@@ -165,7 +167,8 @@ const READY_STATES = new Set(['ACTIVE', 'LOCKED']);
  * has pending items. Rafael's literal texts.
  */
 export const FISCAL_PENDING_COPY = {
-  title: 'Así no va a funcionar la emisión',
+  /** Heading when some pending item blocks emission (see `pendingHeading`). */
+  title: PENDING_BLOCKING_HEADING,
   action: 'Ver qué falta',
 } as const;
 
@@ -255,18 +258,18 @@ export function joinStoreNames(names: readonly string[]): string {
           variant="warning"
           tone="token"
           icon="list-checks"
-          [heading]="pendingCopy.title"
+          [heading]="pendingTitle()"
         >
           <span data-testid="fiscal-setup-summary">{{ pendingText() }}</span>
-          <button
+          <app-button
             bannerActions
-            type="button"
-            class="text-sm font-semibold underline"
+            variant="ghost"
+            size="sm"
             data-testid="fiscal-setup-see-missing"
-            (click)="seeMissing()"
+            (clicked)="seeMissing()"
           >
             {{ pendingCopy.action }}
-          </button>
+          </app-button>
         </app-alert-banner>
       </div>
     } @else if (visible()) {
@@ -442,6 +445,9 @@ export class FiscalModuleNoticeComponent {
   );
 
   readonly pendingText = computed(() => pendingSummary(this.setupPending()) ?? '');
+
+  /** F5 fix P3-1: «Así no va a funcionar la emisión» only if something blocks it. */
+  readonly pendingTitle = computed(() => pendingHeading(this.setupPending()));
 
   /** `inactive` = not activated (F4); `pending` = active with pending items (F5). */
   readonly setupState = computed<'inactive' | 'pending' | 'none'>(() => {

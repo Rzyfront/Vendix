@@ -230,13 +230,13 @@ import type { ActivationContext, ActivationStepId } from '../activation-wizard.m
                   @for (item of blockers(); track item.text) {
                     <li>
                       {{ item.text }}
-                      <button
-                        type="button"
-                        class="ml-1 font-medium text-primary underline"
-                        (click)="goToStep.emit(item.step)"
+                      <app-button
+                        size="sm"
+                        variant="ghost"
+                        (clicked)="goToStep.emit(item.step)"
                       >
                         Ir al paso
-                      </button>
+                      </app-button>
                     </li>
                   }
                 </ul>

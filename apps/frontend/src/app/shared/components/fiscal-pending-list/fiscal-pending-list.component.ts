@@ -8,6 +8,7 @@ import {
   PendingItem,
   pendingItemText,
 } from '../../../core/models/fiscal-pending.model';
+import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
 
 interface PendingGroup {
@@ -25,7 +26,7 @@ interface PendingGroup {
 @Component({
   selector: 'app-fiscal-pending-list',
   standalone: true,
-  imports: [IconComponent],
+  imports: [ButtonComponent, IconComponent],
   template: `
     @if (groups().length) {
       <div class="flex flex-col gap-3" data-testid="fiscal-pending-list">
@@ -47,14 +48,14 @@ interface PendingGroup {
                 <span class="min-w-0 flex-1 text-sm text-[var(--color-text-primary)]">
                   {{ entry.text }}
                 </span>
-                <button
-                  type="button"
-                  class="text-sm font-semibold underline text-[var(--color-primary)]"
+                <app-button
+                  variant="ghost"
+                  size="sm"
                   data-testid="fiscal-pending-resolve"
-                  (click)="resolve(entry.item)"
+                  (clicked)="resolve(entry.item)"
                 >
                   Ir a resolverlo
-                </button>
+                </app-button>
               </div>
             }
           </section>

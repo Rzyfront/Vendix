@@ -10,6 +10,10 @@ import {
   REQUIRED_STEPS_BY_AREA,
 } from '../../../../core/models/fiscal-status.model';
 import { FiscalWizardStepHost } from '../wizard-step.contract';
+import {
+  AREA_PENDING_FAMILIES,
+  pendingHeading,
+} from '../../../../core/models/fiscal-pending.model';
 import { IconComponent } from '../../icon/icon.component';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
@@ -73,7 +77,7 @@ interface ValidationRow {
         <!-- F5-R13: lo que falta para emitir, agrupado por área; cada ítem
              lleva a donde se resuelve. Es la misma lista de Operación fiscal. -->
         <section class="pending-block" data-testid="fiscal-validation-pending">
-          <h2 class="pending-block__title">Así no va a funcionar la emisión</h2>
+          <h2 class="pending-block__title">{{ pendingTitle() }}</h2>
           <app-fiscal-pending-list [items]="pendingItems()" />
         </section>
       }
@@ -271,8 +275,19 @@ export class FiscalValidationStepComponent
   readonly canFinishText =
     'Puedes terminar ahora. La emisión electrónica empieza a funcionar cuando completes lo pendiente.';
 
-  /** Pendientes de emisión que manda el backend (una sola fuente, DT-5). */
-  readonly pendingItems = this.pending.items;
+  /**
+   * Pendientes de emisión que manda el backend (una sola fuente, DT-5), solo
+   * de las áreas elegidas en este asistente (fix P3-2).
+   */
+  readonly pendingItems = computed(() => {
+    const families = this.service
+      .selectedAreas()
+      .flatMap((area) => AREA_PENDING_FAMILIES[area] ?? []);
+    return this.pending.itemsFor(families);
+  });
+
+  /** Fix P3-1: el encabezado alarmante solo cuando algo bloquea la emisión. */
+  readonly pendingTitle = computed(() => pendingHeading(this.pendingItems()));
 
   /** True while the on-enter prefill refresh is in flight. */
   readonly refreshing = signal(false);

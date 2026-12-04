@@ -39,6 +39,7 @@ import {
 import { FiscalOperationsService } from '../services/fiscal-operations.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
+import { pendingHeading } from '../../../../core/models/fiscal-pending.model';
 import { FiscalPendingListComponent } from '../../../../shared/components/fiscal-pending-list/fiscal-pending-list.component';
 
 type FlowLaneKey = 'sales' | 'purchases' | 'payroll' | 'convergence';
@@ -567,7 +568,7 @@ const STATUS_LABELS: Record<FiscalFlowStageStatus, string> = {
                  fuente: FiscalPendingService, lo que manda el backend). -->
             <div class="mt-5 flex flex-col gap-2" data-testid="fiscal-ops-pending">
               <h3 class="text-sm font-semibold text-text-primary">
-                Así no va a funcionar la emisión
+                {{ pendingTitle() }}
               </h3>
               <app-fiscal-pending-list [items]="pendingItems()" />
             </div>
@@ -648,6 +649,8 @@ export class FiscalFlowDashboardComponent {
 
   /** F5-R16: pendientes de emisión del backend (tienda u organización). */
   readonly pendingItems = this.pending.items;
+  /** Fix P3-1: el encabezado alarmante solo cuando algo bloquea la emisión. */
+  readonly pendingTitle = computed(() => pendingHeading(this.pendingItems()));
 
   readonly scope = input.required<FiscalApiScope>();
   /** El padre lo incrementa cuando el usuario pide "refrescar" desde el header. */

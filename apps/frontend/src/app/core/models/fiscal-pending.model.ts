@@ -80,6 +80,25 @@ export function pendingSummary(items: readonly PendingItem[]): string | null {
   return rest === 0 ? `Falta: ${first}.` : `Falta: ${first}, y ${rest} más.`;
 }
 
+/** F5 fix P3-1: encabezado cuando algo bloquea la emisión. */
+export const PENDING_BLOCKING_HEADING = 'Así no va a funcionar la emisión';
+/** F5 fix P3-1: encabezado cuando lo que falta no detiene la emisión (`blocks_emission: false`). */
+export const PENDING_NON_BLOCKING_HEADING = 'Te falta completar la configuración fiscal';
+
+/** Encabezado de una lista de pendientes según si alguno bloquea la emisión. */
+export function pendingHeading(items: readonly PendingItem[]): string {
+  return items.some((item) => item.blocks_emission)
+    ? PENDING_BLOCKING_HEADING
+    : PENDING_NON_BLOCKING_HEADING;
+}
+
+/** F5 fix P3-2: familias de pendientes que trae cada área del asistente. */
+export const AREA_PENDING_FAMILIES: Record<'invoicing' | 'accounting' | 'payroll', readonly PendingFamily[]> = {
+  invoicing: ['invoicing', 'support_document', 'pos'],
+  accounting: ['accounting'],
+  payroll: ['payroll'],
+};
+
 /**
  * Lee `details.pending` de un error del backend (`DIAN_TEST_SET_*`): tolerante,
  * descarta entradas sin `label` y nunca lanza.
