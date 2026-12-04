@@ -20,6 +20,7 @@ import {
   StickyHeaderActionButton,
   StickyHeaderComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
@@ -53,6 +54,7 @@ const LIST_ROUTE = '/admin/manufacturing/orders';
     CardComponent,
     BadgeComponent,
     IconComponent,
+    TooltipComponent,
     CurrencyPipe,
     CompleteOrderModalComponent,
     ProductionSaleLinesComponent,

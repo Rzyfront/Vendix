@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { IconComponent } from '../../../../../../../shared/components';
+import { IconComponent, TooltipComponent } from '../../../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import {
   ProductionOrderComponent,
@@ -18,7 +18,7 @@ import {
   selector: 'app-production-sale-lines',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent],
+  imports: [RouterLink, IconComponent, TooltipComponent],
   template: `
     @if (saleOrder(); as so) {
       <div
@@ -73,12 +73,21 @@ import {
                   @if (addon.recipe?.components?.length) {
                     <!-- QUI-1000 R4: la adición descuenta el stock de su insumo;
                          su receta es solo referencia para prepararla. -->
-                    <p
-                      class="mt-1 text-[10px] uppercase tracking-wide text-text-secondary"
-                      data-testid="addon-recipe-reference-label"
+                    <app-tooltip
+                      class="mt-1"
+                      content="Receta de referencia: se descuenta del stock del insumo"
+                      color="default"
+                      size="sm"
                     >
-                      Receta de referencia — se descuenta del stock del insumo
-                    </p>
+                      <span
+                        tabindex="0"
+                        class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium text-text-secondary"
+                        data-testid="addon-recipe-reference-label"
+                      >
+                        <app-icon name="info" [size]="11" />
+                        Referencia
+                      </span>
+                    </app-tooltip>
                     <ul class="mt-1 text-xs text-text-secondary">
                       @for (c of addon.recipe!.components; track $index) {
                         <li>{{ componentText(c) }}</li>
