@@ -254,7 +254,10 @@ export class FixedAssetsService {
         dto.depreciation_start_date,
       );
     if (dto.notes !== undefined) update_data.notes = dto.notes;
-    if (dto.store_id !== undefined) update_data.store_id = dto.store_id;
+    // F1 r3 P2-N1: solo la organización (ORG_ADMIN) cambia el dueño; desde
+    // una tienda el `store_id` del cliente se ignora (no se inventan dueños).
+    if (dto.store_id !== undefined && this.requestStoreId() === null)
+      update_data.store_id = dto.store_id;
 
     return this.prisma.fixed_assets.update({
       where: { id },

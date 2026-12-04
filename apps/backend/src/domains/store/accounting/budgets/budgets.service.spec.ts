@@ -122,8 +122,8 @@ describe('BudgetsService — presupuestos de la organización', () => {
   describe('creado desde la tienda (dos tiendas: 2 y la hermana 3)', () => {
     const sister = { id: 3, store_id: 3, status: 'draft', budget_lines: [] };
     // StorePrismaService deja ver a la tienda 2 solo lo suyo y lo de la organización.
-    const buildScoped = () => {
-      const rows: any[] = [org, sister];
+    const buildScoped = (extra: any[] = []) => {
+      const rows: any[] = [org, sister, ...extra];
       const built = build(rows);
       built.prisma.budgets.findFirst.mockImplementation(({ where }: any) =>
         Promise.resolve(
@@ -207,6 +207,65 @@ describe('BudgetsService — presupuestos de la organización', () => {
       expect(err).toBeInstanceOf(VendixHttpException);
       expect(err.getStatus()).toBe(404);
       expect(prisma.budgets.update).not.toHaveBeenCalled();
+    });
+
+    /**
+     * F1-Q3 = A (DT-89): la migración 20270126100000 asigna a la tienda lo que
+     * el historial permite atribuir; lo demás queda `store_id null`, de solo
+     * lectura desde la tienda y operable desde la organización.
+     */
+    describe('registros viejos (F1-Q3 = A)', () => {
+      const actions: Array<[string, string, (s: BudgetsService, id: number) => Promise<unknown>]> = [
+        ['update', 'draft', (s, id) => s.update(id, { name: 'x' } as any)],
+        ['updateLines', 'draft', (s, id) => s.updateLines(id, { lines: [] } as any)],
+        ['approve', 'draft', (s, id) => s.approve(id)],
+        ['activate', 'approved', (s, id) => s.activate(id)],
+        ['close', 'active', (s, id) => s.close(id)],
+        ['remove', 'draft', (s, id) => s.remove(id)],
+      ];
+      const writesOf = (prisma: any) =>
+        prisma.budgets.update.mock.calls.length +
+        prisma.budgets.delete.mock.calls.length +
+        prisma.$transaction.mock.calls.length;
+      const row = (id: number, store_id: number | null, status: string) => ({
+        id,
+        store_id,
+        status,
+        fiscal_period_id: 1,
+        budget_lines: [],
+      });
+
+      it.each(actions)(
+        'con evidencia (asignado a la tienda): la tienda hace %s',
+        async (_n, status, run) => {
+          const { service, prisma } = buildScoped([row(20, 2, status)]);
+          await asStore(() => run(service, 20));
+          expect(writesOf(prisma)).toBe(1);
+        },
+      );
+
+      it.each(actions)(
+        'sin evidencia: %s desde la tienda → 403 claro, sin escribir',
+        async (_n, status, run) => {
+          const { service, prisma } = buildScoped([row(21, null, status)]);
+          const err: any = await asStore(() => run(service, 21)).catch((e) => e);
+          expect(err).toBeInstanceOf(VendixHttpException);
+          expect(err.getStatus()).toBe(403);
+          expect(JSON.stringify(err.getResponse())).toContain(
+            'Este presupuesto es de la organización. Solo se puede consultar desde la tienda.',
+          );
+          expect(writesOf(prisma)).toBe(0);
+        },
+      );
+
+      it.each(actions)(
+        'sin evidencia: la organización hace %s',
+        async (_n, status, run) => {
+          const { service, prisma } = buildScoped([row(21, null, status)]);
+          await asOrg(() => run(service, 21));
+          expect(writesOf(prisma)).toBe(1);
+        },
+      );
     });
   });
 });

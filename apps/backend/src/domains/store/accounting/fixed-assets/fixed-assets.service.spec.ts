@@ -130,8 +130,12 @@ describe('FixedAssetsService — activos de la organización', () => {
       depreciation_method: 'straight_line',
     };
     // StorePrismaService deja ver a la tienda 2 solo lo suyo y lo de la organización.
-    const buildScoped = () => {
-      const rows: any[] = [{ ...org }, { ...sister }];
+    const buildScoped = (extra: any[] = []) => {
+      const rows: any[] = [
+        { ...org },
+        { ...sister },
+        ...extra.map((r) => ({ ...r })),
+      ];
       const visible = (r: any) => r.store_id === null || r.store_id === 2;
       const tx = {
         depreciation_entries: { create: jest.fn() },
@@ -258,6 +262,104 @@ describe('FixedAssetsService — activos de la organización', () => {
       expect(err).toBeInstanceOf(VendixHttpException);
       expect(err.getStatus()).toBe(404);
       expect(prisma.fixed_assets.update).not.toHaveBeenCalled();
+    });
+
+    /**
+     * F1-Q3 = A (DT-89): la migración 20270126100000 asigna a la tienda lo que
+     * el historial permite atribuir; lo demás queda `store_id null`, de solo
+     * lectura desde la tienda y operable desde la organización.
+     */
+    describe('registros viejos (F1-Q3 = A)', () => {
+      const attributed = { ...own, id: 20, store_id: 2 };
+      const legacy = { ...org, id: 21 };
+      const writes: Array<[string, (s: FixedAssetsService, id: number) => Promise<unknown>]> = [
+        ['update', (s, id) => s.update(id, { name: 'x' } as any)],
+        ['retire', (s, id) => s.retire(id)],
+        ['dispose', (s, id) => s.dispose(id, { disposal_date: '2026-06-01' } as any)],
+      ];
+
+      it.each(writes)(
+        'con evidencia (asignado a la tienda): la tienda hace %s',
+        async (_n, run) => {
+          const { service, prisma } = buildScoped([attributed]);
+          await asStore(() => run(service, 20));
+          expect(prisma.fixed_assets.update).toHaveBeenCalledTimes(1);
+          expect(prisma.fixed_assets.update.mock.calls[0][0].where).toEqual({ id: 20 });
+        },
+      );
+
+      it('con evidencia: la depreciación de la tienda lo incluye', async () => {
+        const { service, tx } = buildScoped([attributed]);
+        await asStore(() =>
+          service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
+        );
+        expect(tx.fixed_assets.update.mock.calls.map((c: any) => c[0].where)).toEqual([
+          { id: 20 },
+        ]);
+      });
+
+      it.each(writes)(
+        'sin evidencia: %s desde la tienda → 403 claro, sin escribir ni emitir',
+        async (_n, run) => {
+          const { service, prisma, emitter } = buildScoped([legacy]);
+          const err: any = await asStore(() => run(service, 21)).catch((e) => e);
+          expect(err).toBeInstanceOf(VendixHttpException);
+          expect(err.getStatus()).toBe(403);
+          expect(JSON.stringify(err.getResponse())).toContain(
+            'Este activo fijo es de la organización. Solo se puede consultar desde la tienda.',
+          );
+          expect(prisma.fixed_assets.update).not.toHaveBeenCalled();
+          expect(emitter.emit).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(writes)(
+        'sin evidencia: la organización hace %s',
+        async (_n, run) => {
+          const { service, prisma } = buildScoped([legacy]);
+          await asOrg(() => run(service, 21));
+          expect(prisma.fixed_assets.update).toHaveBeenCalledTimes(1);
+          expect(prisma.fixed_assets.update.mock.calls[0][0].where).toEqual({ id: 21 });
+        },
+      );
+
+      it('sin evidencia: la depreciación de la tienda no lo toca; la de la organización sí', async () => {
+        const fromStore = buildScoped([legacy]);
+        await asStore(() =>
+          fromStore.service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
+        );
+        expect(fromStore.tx.fixed_assets.update).not.toHaveBeenCalled();
+
+        const fromOrg = buildScoped([legacy]);
+        await asOrg(() =>
+          fromOrg.service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
+        );
+        expect(
+          fromOrg.tx.fixed_assets.update.mock.calls.map((c: any) => c[0].where),
+        ).toContainEqual({ id: 21 });
+        expect(fromOrg.emitter.emit).toHaveBeenCalledWith(
+          'depreciation.posted',
+          expect.objectContaining({ asset_id: 21, store_id: null }),
+        );
+      });
+
+      /** F1 r3 P2-N1: la tienda no cambia el dueño por PATCH. */
+      it.each([[3], [null]])(
+        'PATCH desde la tienda con store_id %p no cambia el dueño',
+        async (store_id) => {
+          const { service, prisma } = buildScoped([attributed]);
+          await asStore(() => service.update(20, { name: 'x', store_id } as any));
+          const data = prisma.fixed_assets.update.mock.calls[0][0].data;
+          expect(data).not.toHaveProperty('store_id');
+          expect(data.name).toBe('x');
+        },
+      );
+
+      it('PATCH desde la organización sí asigna el store_id', async () => {
+        const { service, prisma } = buildScoped([legacy]);
+        await asOrg(() => service.update(21, { store_id: 2 } as any));
+        expect(prisma.fixed_assets.update.mock.calls[0][0].data.store_id).toBe(2);
+      });
     });
   });
 });
