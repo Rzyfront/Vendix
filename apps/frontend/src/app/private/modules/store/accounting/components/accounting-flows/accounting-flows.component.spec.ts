@@ -6,7 +6,6 @@ import { of } from 'rxjs';
 
 import { AccountingFlowsComponent } from './accounting-flows.component';
 import { AccessGateService } from '../../../../../../core/services/access-gate.service';
-import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
 
 @Component({ selector: 'app-card', standalone: true, template: '<ng-content />' })
 class CardStub {
@@ -27,7 +26,7 @@ class IconStub {
   readonly size = input(16);
 }
 
-describe('AccountingFlowsComponent — QUI-1092 automatic accounting switch', () => {
+describe('AccountingFlowsComponent — QUI-1092 automatic accounting switch (F4-R6)', () => {
   let fixture: ComponentFixture<AccountingFlowsComponent>;
   const autoAccounting = signal<boolean | null>(null);
   const gateStub = {
@@ -61,27 +60,13 @@ describe('AccountingFlowsComponent — QUI-1092 automatic accounting switch', ()
     }).compileComponents();
   });
 
-  it('con el plan sin contabilidad automática muestra el aviso y «Ver planes y mejorar» abre el paywall', () => {
-    create(false);
-    expect(banner()?.textContent).toContain(
-      'Tu plan no incluye la contabilidad automática; los asientos se registran a mano',
-    );
-    const button = banner()!.querySelector('app-button button') as HTMLButtonElement;
-    expect(button.textContent).toContain('Ver planes y mejorar');
-    button.click();
-    const lock = TestBed.inject(PlanPaywallService).lock();
-    expect(lock?.key).toBe('auto_accounting');
-    expect(lock?.family?.name).toBe('Contabilidad automática');
-    expect(lock?.offers.map((offer) => offer.name)).toEqual(['Empresarial Pro']);
-  });
-
-  it('con el interruptor encendido no muestra el aviso', () => {
-    create(true);
-    expect(banner()).toBeNull();
-  });
-
-  it('con el interruptor sin definir (null) no muestra el aviso', () => {
-    create(null);
-    expect(banner()).toBeNull();
+  it('F4-R6: Flujos ya no pinta su propio aviso (vive en el shell, en todas las pestañas)', () => {
+    for (const value of [false, true, null]) {
+      create(value);
+      expect(banner()).withContext(String(value)).toBeNull();
+      expect(fixture.nativeElement.textContent).withContext(String(value)).not.toContain('Ver planes y mejorar');
+      // The flows section itself is still there (R1: never hidden).
+      expect(fixture.nativeElement.textContent).withContext(String(value)).toContain('Flujos Contables');
+    }
   });
 });

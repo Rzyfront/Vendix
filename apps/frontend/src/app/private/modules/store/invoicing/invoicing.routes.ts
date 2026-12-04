@@ -104,6 +104,17 @@ export const invoicingRoutes: Routes = [
             moduleTitle: 'Facturación',
             moduleIcon: 'file-text',
             moduleBackRoute: '/admin/fiscal',
+            // F4-R1, F4-R5, F4-R7: plan notice (R3) and setup band. Documentos
+            // soporte has its own copy; Buzón de facturas only says what the
+            // plan stops (P-F4.3 A).
+            moduleFiscalNotice: {
+                family: 'invoicing',
+                area: 'invoicing',
+                tabFamilies: {
+                    'support-documents': 'support_document',
+                    'received-documents': 'received_documents',
+                },
+            },
             moduleTabs: [
                 {
                     id: 'invoices',
