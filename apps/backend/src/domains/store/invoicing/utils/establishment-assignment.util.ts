@@ -136,6 +136,11 @@ export async function syncEstablishmentAssignment(
   const added = next.filter((id) => !current_ids.has(id));
   const removed = [...current_ids].filter((id) => !next.includes(id));
 
+  // P2-2 (F8-P1 = A): el modelo permite asignar una resolución a VARIAS
+  // tiendas (tabla puente, sin único por tienda). Comparten consecutivo bajo el
+  // mismo candado `entidad:tipo` y el incremento por fila, sin repetir números,
+  // igual que la numeración compartida que M1b migró. Lo que no se permite es
+  // AMPLIAR a otra tienda una resolución que ya usó numeración (abajo).
   const consumed = resolution.current_number >= resolution.range_from;
   if (consumed && added.length > 0) {
     throw new VendixHttpException(

@@ -107,6 +107,60 @@ describe('InvoiceNumberGenerator', () => {
       });
     });
 
+    it('P2-1 · dos tiendas con resoluciones distintas numeran cada una con la suya, sin cruzar consecutivos', async () => {
+      // Norte (11) tiene «FN» y Sur (12) tiene «FS», de la misma entidad de
+      // organización. Base en memoria: la selección filtra por tienda y el
+      // incremento va por la fila elegida.
+      const rows = [
+        { id: 31, prefix: 'FN', current_number: 4, range_from: 1, range_to: 100, technical_key: VALID_CLTEC, store_ids: [11] },
+        { id: 32, prefix: 'FS', current_number: 500, range_from: 501, range_to: 600, technical_key: VALID_CLTEC, store_ids: [12] },
+      ];
+      const pick = (id: number) => {
+        const { store_ids, ...row } = rows.find((r) => r.id === id)!;
+        return { ...row };
+      };
+      const { service, tx } = createService({
+        ...orgEntity(),
+        invoice_resolutions: {
+          findFirst: jest.fn(async ({ where }: any) => {
+            const store_id = where.establishments?.some?.store_id;
+            const row = rows.find((r) => r.store_ids.includes(store_id));
+            return row ? pick(row.id) : null;
+          }),
+          updateMany: jest.fn(async ({ where, data }: any) => {
+            const row = rows.find((r) => r.id === where.id)!;
+            if (!(row.current_number < where.current_number.lt)) return { count: 0 };
+            row.current_number = data.current_number;
+            return { count: 1 };
+          }),
+          findUnique: jest.fn(async ({ where }: any) => pick(where.id)),
+        },
+      });
+      const emit = (store_id: number) =>
+        service.generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 77,
+          store_id,
+          document_type: 'sales_invoice',
+        });
+
+      const issued: string[] = [];
+      for (const store_id of [11, 12, 11, 12, 12]) {
+        issued.push((await emit(store_id)).invoice_number);
+      }
+      // En paralelo también: cada una sigue su propio cursor.
+      const parallel = await Promise.all([emit(11), emit(12)]);
+
+      expect(issued).toEqual(['FN5', 'FS501', 'FN6', 'FS502', 'FS503']);
+      expect(parallel.map((r) => r.invoice_number)).toEqual(['FN7', 'FS504']);
+      expect(rows.map((r) => r.current_number)).toEqual([7, 504]);
+      expect(
+        tx.invoice_resolutions.updateMany.mock.calls.every(
+          ([args]: any) => [31, 32].includes(args.where.id),
+        ),
+      ).toBe(true);
+    });
+
     it.each(['sales_invoice', 'support_document', 'pos_equivalent_document'])(
       'sin resolución asignada (%s) rechaza con ESTABLISHMENT_002 y no consume consecutivo',
       async (document_type) => {
