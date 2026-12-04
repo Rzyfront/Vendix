@@ -101,7 +101,8 @@ function makeDb() {
         ) {
           throw Object.assign(new Error('unique'), { code: 'P2002' });
         }
-        const row = { id: ++next_id, ...data };
+        // DEFAULT de la columna en la base (EXO-T0).
+        const row = { id: ++next_id, minor_amount_basis: 'total_tercero', ...data };
         db.configs.push(row);
         return row;
       }),
@@ -110,6 +111,8 @@ function makeDb() {
         if (data.version?.increment) row.version += data.version.increment;
         if (data.updated_by_user_id !== undefined)
           row.updated_by_user_id = data.updated_by_user_id;
+        if (data.minor_amount_basis !== undefined)
+          row.minor_amount_basis = data.minor_amount_basis;
         return { ...row };
       }),
     },
@@ -241,6 +244,29 @@ describe('ExogenousConfigService (FF1 · TF1.3)', () => {
 
     const history = await service.getHistory(ORG_A, 2027, '1001');
     expect(history.map((h: Row) => h.action).sort()).toEqual(['CREATE_FROM_TEMPLATE', 'UPDATE_CONCEPT']);
+  });
+
+  it('EXO-T0: el tope se mide por defecto sobre el total del tercero y cambiarlo queda en el historial', async () => {
+    await service.createFromTemplate(ORG_A, 2027, '1001');
+    expect(db.configs[0].minor_amount_basis).toBe('total_tercero');
+
+    await service.updateMinorAmountBasis(ORG_A, 2027, '1001', { minor_amount_basis: 'por_columna' });
+
+    expect(db.configs[0]).toMatchObject({ minor_amount_basis: 'por_columna', version: 2, updated_by_user_id: 7 });
+    expect(db.rules).toHaveLength(3);
+    const change = db.audit.find((a) => a.action === 'UPDATE_MINOR_AMOUNT_BASIS')!;
+    expect(change).toMatchObject({
+      config_version: 2,
+      user_id: 7,
+      before: { minor_amount_basis: 'total_tercero' },
+      after: { minor_amount_basis: 'por_columna' },
+    });
+    // Otra entidad no puede cambiar la configuración ajena.
+    await expectError(
+      service.updateMinorAmountBasis(ORG_B, 2027, '1001', { minor_amount_basis: 'total_tercero' }),
+      'EXOGENOUS_CONFIG_NOT_FOUND',
+    );
+    expect(db.configs[0].minor_amount_basis).toBe('por_columna');
   });
 
   it('el historial dice quién cambió con su nombre, no con su id (RF4.1 · R9 · DT-68)', async () => {

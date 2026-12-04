@@ -1,6 +1,7 @@
 import type {
   ExogenousDataSource,
   ExogenousMatchType,
+  ExogenousMinorAmountBasis,
   ExogenousMovement,
 } from '../config/exogenous-config.dto';
 
@@ -24,6 +25,11 @@ export interface EngineConcept {
 export interface EngineColumn {
   code: string;
   name: string;
+  /**
+   * EXO-T0: la columna es un pago o abono y cuenta para el tope de cuantías
+   * menores medido sobre el total del tercero (lo declara la plantilla).
+   */
+  counts_for_minor_amount?: boolean;
 }
 
 /** Plantilla + copia que alimentan un cálculo (un formato, un año). */
@@ -38,6 +44,11 @@ export interface EngineFormat {
   concepts: EngineConcept[];
   rules: EngineRule[];
   minor_amount_threshold: number | null;
+  /**
+   * EXO-T0: cómo se mide el tope. Sin valor, `total_tercero` (lo que suma el
+   * tercero en todo el formato); `por_columna`, cada celda por separado.
+   */
+  minor_amount_basis?: ExogenousMinorAmountBasis;
   generic_nit: string | null;
 }
 

@@ -11,7 +11,10 @@ import type {
   PayrollLine,
   TrialBalanceAccount,
 } from './exogenous-engine.types';
-import type { ExogenousMovement } from '../config/exogenous-config.dto';
+import {
+  DEFAULT_MINOR_AMOUNT_BASIS,
+  type ExogenousMovement,
+} from '../config/exogenous-config.dto';
 
 /**
  * Datos que la fuente «Nómina» sabe entregar por empleado (RF1.2 · DT-51).
@@ -455,13 +458,18 @@ function duplicatedAccounts(
 }
 
 /**
- * Cuantías menores: el tercero cuyos valores del concepto quedan todos por
- * debajo del tope de la plantilla se reporta sumado en el NIT genérico.
- *
- * PREGUNTA ABIERTA (Q1, PR #1641): hoy el tope se mide por columna (cada celda
- * bajo el tope). Si la DIAN lo mide sobre el total del tercero, 60.000 +
- * 60.000 = 120.000 con tope 100.000 debe reportarse aparte. Pendiente de
- * confirmar antes de FF4; no cambiar sin esa respuesta.
+ * Cuantías menores: el tercero que no llega al tope de la plantilla se reporta
+ * sumado en el NIT genérico. Cómo se mide el tope lo decide la configuración
+ * del formato (EXO-T0):
+ * - `total_tercero` (por defecto): suma lo pagado o abonado al tercero en todo
+ *   el formato (todos sus conceptos), solo en las columnas que la plantilla
+ *   marca con `counts_for_minor_amount` (en la 1001 los pagos, en la 1007 los
+ *   ingresos): IVA, retenciones y devoluciones no cuentan para el tope.
+ *   60.000 + 60.000 = 120.000 con tope de 100.000 se reporta aparte; 90.000 de
+ *   pago + 10.000 de retención queda en cuantías menores. Si la plantilla no
+ *   marca ninguna columna, cuentan todas.
+ * - `por_columna`: cada celda por separado bajo el tope (comportamiento
+ *   anterior); el mismo caso cae en cuantías menores.
  */
 function applyMinorAmounts(format: EngineFormat, rows: EngineRow[]): EngineRow[] {
   const threshold = format.minor_amount_threshold;
@@ -476,11 +484,29 @@ function applyMinorAmounts(format: EngineFormat, rows: EngineRow[]): EngineRow[]
     );
   if (threshold == null || !generic_nit) return sort(rows);
 
+  const by_total = (format.minor_amount_basis ?? DEFAULT_MINOR_AMOUNT_BASIS) === 'total_tercero';
+  const party_totals = new Map<string, number>();
+  if (by_total) {
+    const marked = format.columns.filter((c) => c.counts_for_minor_amount).map((c) => c.code);
+    const counts = marked.length > 0 ? new Set(marked) : null;
+    for (const row of rows) {
+      const sum = Object.entries(row.cells).reduce(
+        (acc, [column, v]) => (counts && !counts.has(column) ? acc : acc + v),
+        0,
+      );
+      party_totals.set(row.third_party.nit, (party_totals.get(row.third_party.nit) ?? 0) + sum);
+    }
+  }
+
   const kept: EngineRow[] = [];
   const generic = new Map<string, EngineRow>();
   for (const row of rows) {
     const values = Object.values(row.cells);
-    const is_minor = values.length > 0 && values.every((v) => Math.abs(v) < threshold);
+    const is_minor =
+      values.length > 0 &&
+      (by_total
+        ? Math.abs(round2(party_totals.get(row.third_party.nit) ?? 0)) < threshold
+        : values.every((v) => Math.abs(v) < threshold));
     if (!is_minor) {
       kept.push(row);
       continue;

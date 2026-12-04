@@ -29,6 +29,7 @@ const routes_for = (prefix: string) => ({
   'GET :year/:format_code': [`${prefix}exogenous:config:read`],
   'POST :year/:format_code': [`${prefix}exogenous:config:write`],
   'PUT :year/:format_code/concepts/:concept_code': [`${prefix}exogenous:config:write`],
+  'PUT :year/:format_code/minor-amount-basis': [`${prefix}exogenous:config:write`],
   'GET :year/:format_code/history': [`${prefix}exogenous:config:read`],
 });
 

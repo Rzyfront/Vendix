@@ -72,3 +72,19 @@ export class UpdateConceptRulesDto {
   @Type(() => ExogenousRuleDto)
   rules!: ExogenousRuleDto[];
 }
+
+/**
+ * EXO-T0: cómo se mide el tope de cuantías menores. `total_tercero` (por
+ * defecto) suma todo lo del tercero en el formato; `por_columna` compara cada
+ * valor por separado.
+ */
+export const EXOGENOUS_MINOR_AMOUNT_BASES = ['total_tercero', 'por_columna'] as const;
+export type ExogenousMinorAmountBasis = (typeof EXOGENOUS_MINOR_AMOUNT_BASES)[number];
+export const DEFAULT_MINOR_AMOUNT_BASIS: ExogenousMinorAmountBasis = 'total_tercero';
+
+export class UpdateMinorAmountBasisDto {
+  @IsIn(EXOGENOUS_MINOR_AMOUNT_BASES, {
+    message: 'El tope de cuantías menores se mide sobre el total del tercero o por columna.',
+  })
+  minor_amount_basis!: ExogenousMinorAmountBasis;
+}

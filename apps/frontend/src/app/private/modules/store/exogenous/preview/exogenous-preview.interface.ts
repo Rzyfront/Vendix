@@ -70,10 +70,19 @@ export interface ExogenousCellDetail {
   lines: ExogenousCellLine[];
 }
 
+/**
+ * EXO-T0: cómo se mide el tope de cuantías menores. `total_tercero` (por
+ * defecto) suma todo lo del tercero en el formato; `por_columna` compara cada
+ * valor por separado.
+ */
+export type ExogenousMinorAmountBasis = 'total_tercero' | 'por_columna';
+export const DEFAULT_MINOR_AMOUNT_BASIS: ExogenousMinorAmountBasis = 'total_tercero';
+
 /** Formato configurado del año (lista de la configuración, FF1). */
 export interface ExogenousConfigSummary {
   format_code: string;
   version: number;
+  minor_amount_basis?: ExogenousMinorAmountBasis;
   template?: { name: string; format_version: string; dian_resolution: string };
 }
 

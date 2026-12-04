@@ -155,6 +155,8 @@ export interface LedgerOptions {
   rules?: Row[];
   /** Conceptos de la plantilla 1001 (por defecto 5001 y 5002). */
   concepts?: Row[];
+  /** Cómo mide el tope la configuración (sin valor: columna ausente, como antes de EXO-T0). */
+  minor_amount_basis?: 'total_tercero' | 'por_columna';
 }
 
 export function buildLedger(options: LedgerOptions = {}): Record<string, Row[]> {
@@ -290,6 +292,7 @@ export function buildLedger(options: LedgerOptions = {}): Record<string, Row[]> 
     format_code: '1001',
     template_id: 100,
     version: 3,
+    ...(options.minor_amount_basis ? { minor_amount_basis: options.minor_amount_basis } : {}),
     template,
   });
   const configs = [config(200, ORG, ENTITY), config(201, ORG, OTHER_ENTITY)];

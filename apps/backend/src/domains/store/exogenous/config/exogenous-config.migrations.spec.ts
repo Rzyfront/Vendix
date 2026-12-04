@@ -287,3 +287,69 @@ describe('M9 — la llave vieja solo cubre lo generado con el motor anterior (P2
     expect(model).toContain('@@unique([accounting_entity_id, fiscal_year, format_code, generation_number]');
   });
 });
+
+describe('M11 — tope de cuantías menores configurable (EXO-T0)', () => {
+  const M11 = readFileSync(
+    join(MIGRATIONS, '20270209090000_exogenous_minor_amount_basis/migration.sql'),
+    'utf8',
+  );
+  const SCHEMA = readFileSync(join(MIGRATIONS, '../schema.prisma'), 'utf8');
+
+  // Sentencias sin los comentarios: el encabezado DATA IMPACT nombra lo que no hace.
+  const SQL = M11.replace(/--.*$/gm, '');
+
+  it('es aditiva e idempotente: nada destructivo ni mutación de filas', () => {
+    expect(M11).toContain('-- DATA IMPACT:');
+    expect(SQL).not.toMatch(/\b(DROP|TRUNCATE|DELETE|UPDATE|CASCADE|RENAME)\b/i);
+    expect(SQL.match(/^\s*(ALTER|CREATE|DO|END|BEGIN|IF)\b/gim)?.length).toBeGreaterThan(0);
+    expect(M11).toContain(`ADD VALUE IF NOT EXISTS 'UPDATE_MINOR_AMOUNT_BASIS'`);
+    expect(M11).toMatch(/ADD COLUMN IF NOT EXISTS "minor_amount_basis"/);
+    expect(M11).toMatch(/IF NOT EXISTS \(SELECT 1 FROM pg_type WHERE typname = 'exogenous_minor_amount_basis_enum'\)/);
+  });
+
+  it('el valor por defecto es total_tercero, en la migración y en el schema', () => {
+    expect(M11).toMatch(/CREATE TYPE "exogenous_minor_amount_basis_enum" AS ENUM \('total_tercero', 'por_columna'\)/);
+    expect(M11).toMatch(/"minor_amount_basis" "exogenous_minor_amount_basis_enum" NOT NULL DEFAULT 'total_tercero'/);
+    expect(SCHEMA).toMatch(/minor_amount_basis\s+exogenous_minor_amount_basis_enum\s+@default\(total_tercero\)/);
+  });
+});
+
+describe('M12 — columnas que cuentan para el tope de cuantías menores (EXO-T0)', () => {
+  const M12 = readFileSync(
+    join(MIGRATIONS, '20270209090100_exogenous_minor_amount_columns/migration.sql'),
+    'utf8',
+  );
+  const SQL = M12.replace(/--.*$/gm, '');
+  const targets = Object.fromEntries(
+    [...SQL.matchAll(/\('(\d{4})', ARRAY\[([^\]]*)\]\)/g)].map((m) => [
+      m[1],
+      [...m[2].matchAll(/'([^']+)'/g)].map((c) => c[1]),
+    ]),
+  );
+  const templateColumns = (code: string) => {
+    const m = M7.match(new RegExp(`VALUES \\(2026, '${code}', 1, [\\s\\S]*?'(\\[[^']*\\])'::jsonb`));
+    return (JSON.parse(m![1]) as Array<{ code: string }>).map((c) => c.code);
+  };
+
+  it('marca solo pagos o abonos: en la 1001 los pagos, en la 1007 los ingresos (sin devoluciones)', () => {
+    expect(targets).toEqual({
+      '1001': ['pago_deducible', 'pago_no_deducible'],
+      '1007': ['ingresos'],
+      '1008': ['saldo'],
+      '1009': ['saldo'],
+    });
+    for (const [code, columns] of Object.entries(targets)) {
+      for (const column of columns) expect(templateColumns(code)).toContain(column);
+    }
+    expect(targets['1001']).not.toEqual(expect.arrayContaining(['ret_renta']));
+    expect(targets['1007']).not.toContain('devoluciones');
+  });
+
+  it('UPDATE acotado e idempotente, sin nada destructivo', () => {
+    expect(M12).toContain('-- DATA IMPACT:');
+    expect(SQL).not.toMatch(/\b(DROP|TRUNCATE|DELETE|CASCADE|RENAME)\b/i);
+    expect(SQL).toMatch(/WHERE t\."format_code" = targets\."format_code"\s+AND t\."fiscal_year" = 2026\s+AND t\."version" = 1\s+AND t\."is_system" = true/);
+    expect(SQL).toContain(`IS DISTINCT FROM 'true'::jsonb`);
+    expect(SQL).toContain('ORDER BY e.ord');
+  });
+});

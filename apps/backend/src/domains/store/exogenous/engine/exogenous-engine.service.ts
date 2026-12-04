@@ -9,6 +9,10 @@ import {
 } from '../config/exogenous-config.service';
 import { isBlockedLegacyFormat } from '../exogenous-generator.service';
 import { computeExogenousFormat } from './exogenous-engine';
+import {
+  DEFAULT_MINOR_AMOUNT_BASIS,
+  type ExogenousMinorAmountBasis,
+} from '../config/exogenous-config.dto';
 import type {
   EngineFormat,
   EngineResult,
@@ -92,7 +96,11 @@ export class ExogenousEngineService {
       format_version: template.format_version,
       dian_resolution: template.dian_resolution,
       config_version: config.version,
-      columns: columns.map((c) => ({ code: c.code, name: c.name })),
+      columns: columns.map((c) => ({
+        code: c.code,
+        name: c.name,
+        ...(c.counts_for_minor_amount === true ? { counts_for_minor_amount: true } : {}),
+      })),
       concepts: template.concepts.map((c) => ({
         concept_code: c.concept_code,
         name: c.name,
@@ -111,6 +119,9 @@ export class ExogenousEngineService {
         template.minor_amount_threshold == null
           ? null
           : num(template.minor_amount_threshold),
+      minor_amount_basis:
+        (config as { minor_amount_basis?: ExogenousMinorAmountBasis | null })
+          .minor_amount_basis ?? DEFAULT_MINOR_AMOUNT_BASIS,
       generic_nit: template.generic_nit ?? null,
     };
   }

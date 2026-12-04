@@ -18,7 +18,10 @@ import {
   ExogenousConfigAccess,
   ExogenousConfigScopeService,
 } from './exogenous-config-scope.service';
-import { UpdateConceptRulesDto } from './exogenous-config.dto';
+import {
+  UpdateConceptRulesDto,
+  UpdateMinorAmountBasisDto,
+} from './exogenous-config.dto';
 
 /**
  * FF1 · TF1.3 (R2 · DT-49, A3 · DT-85, A5): configuración de formatos de la
@@ -94,6 +97,20 @@ export class ExogenousConfigController {
         dto,
       ),
       'Concepto actualizado',
+    );
+  }
+
+  @Put(':year/:format_code/minor-amount-basis')
+  @Permissions('store:exogenous:config:write')
+  async updateMinorAmountBasis(
+    @Param('year', ParseIntPipe) year: number,
+    @Param('format_code') format_code: string,
+    @Body() dto: UpdateMinorAmountBasisDto,
+  ) {
+    const ctx = (await this.context('write'))!;
+    return this.response_service.updated(
+      await this.config_service.updateMinorAmountBasis(ctx, year, format_code, dto),
+      'Tope de cuantías menores actualizado',
     );
   }
 

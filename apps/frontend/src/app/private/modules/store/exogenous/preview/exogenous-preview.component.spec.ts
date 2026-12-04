@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { ExogenousPreviewComponent } from './exogenous-preview.component';
 import { ExogenousPreviewApiService } from './exogenous-preview-api.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -91,6 +91,7 @@ describe('ExogenousPreviewComponent (FF2)', () => {
       'cell',
       'export',
       'createFromTemplate',
+      'updateMinorAmountBasis',
     ]);
     api.listTemplates.and.returnValue(
       of({ success: true, data: [
@@ -101,6 +102,7 @@ describe('ExogenousPreviewComponent (FF2)', () => {
     api.listConfigs.and.returnValue(of({ success: true, data: [{ format_code: '1001', version: 3 }] }));
     api.preview.and.returnValue(of({ success: true, data: PREVIEW }));
     api.cell.and.returnValue(of({ success: true, data: CELL }));
+    api.updateMinorAmountBasis.and.returnValue(of({ success: true, data: {} }));
 
     TestBed.configureTestingModule({
       imports: [ExogenousPreviewComponent],
@@ -152,6 +154,8 @@ describe('ExogenousPreviewComponent (FF2)', () => {
 
   it('2026 sin bloqueantes dice «Sin bloqueantes en la revisión», nunca «lista para generar» (P2-4)', async () => {
     permissions = ['store:exogenous:config:read', 'store:exogenous:preview'];
+    const fixture = setup();
+    // Después de setup(): setup() crea el doble de la API.
     api.preview.and.returnValue(
       of({
         success: true,
@@ -165,7 +169,6 @@ describe('ExogenousPreviewComponent (FF2)', () => {
         },
       }),
     );
-    const fixture = setup();
     await fixture.whenStable();
     fixture.componentInstance.loadPreview();
     fixture.detectChanges();
@@ -208,5 +211,76 @@ describe('ExogenousPreviewComponent (FF2)', () => {
     expect(lines).toContain('Gasto GA-1001');
     expect(lines).toContain('CE-0001');
     expect(lines).toContain('511025 Honorarios asesoría jurídica');
+  });
+
+  describe('tope de cuantías menores (EXO-T0)', () => {
+    const radio = (el: HTMLElement, basis: string) =>
+      el.querySelector(`[data-testid="minor-basis-${basis}"] input`) as HTMLInputElement;
+
+    it('muestra las dos opciones con texto claro y marca «sobre el total del tercero» por defecto', () => {
+      permissions = ['store:exogenous:config:read', 'store:exogenous:config:write'];
+      const fixture = setup();
+      const el: HTMLElement = fixture.nativeElement;
+      const block = text(el, 'minor-basis') ?? '';
+
+      expect(block).toContain('Tope de cuantías menores');
+      expect(block).toContain('Sobre el total del tercero');
+      expect(block).toContain('Por columna');
+      expect(text(el, 'minor-basis-total_tercero')).toContain('(predeterminado)');
+      expect(text(el, 'minor-basis-por_columna')).not.toContain('(predeterminado)');
+      expect(radio(el, 'total_tercero').checked).toBeTrue();
+      expect(radio(el, 'por_columna').checked).toBeFalse();
+      // Sin ids ni códigos internos a la vista.
+      expect(block).not.toContain('total_tercero');
+      expect(block).not.toContain('por_columna');
+    });
+
+    it('elegir «por columna» lo guarda y se queda marcado', () => {
+      permissions = ['store:exogenous:config:read', 'store:exogenous:config:write'];
+      const fixture = setup();
+      const el: HTMLElement = fixture.nativeElement;
+
+      radio(el, 'por_columna').click();
+      fixture.detectChanges();
+
+      expect(api.updateMinorAmountBasis).toHaveBeenCalledWith('store', new Date().getFullYear(), '1001', 'por_columna', null);
+      expect(radio(el, 'por_columna').checked).toBeTrue();
+      expect(fixture.componentInstance.selectedBasis()).toBe('por_columna');
+    });
+
+    it('si el guardado falla, vuelve al valor guardado y avisa', () => {
+      permissions = ['store:exogenous:config:read', 'store:exogenous:config:write'];
+      const fixture = setup();
+      const response = new Subject<never>();
+      api.updateMinorAmountBasis.and.returnValue(response);
+      const el: HTMLElement = fixture.nativeElement;
+
+      radio(el, 'por_columna').click();
+      fixture.detectChanges();
+      expect(radio(el, 'por_columna').disabled).toBeTrue();
+      response.error({ error: {} });
+      fixture.detectChanges();
+
+      expect(radio(el, 'total_tercero').checked).toBeTrue();
+      expect(text(el, 'preview-error')).toBeTruthy();
+    });
+
+    it('trae el valor guardado y sin permiso de escritura no se puede cambiar', () => {
+      permissions = ['store:exogenous:config:read'];
+      const fixture = (() => {
+        const f = setup();
+        api.listConfigs.and.returnValue(
+          of({ success: true, data: [{ format_code: '1001', version: 3, minor_amount_basis: 'por_columna' as const }] }),
+        );
+        f.componentInstance.loadFormats();
+        f.detectChanges();
+        return f;
+      })();
+      const el: HTMLElement = fixture.nativeElement;
+
+      expect(radio(el, 'por_columna').checked).toBeTrue();
+      expect(radio(el, 'por_columna').disabled).toBeTrue();
+      expect(radio(el, 'total_tercero').disabled).toBeTrue();
+    });
   });
 });
