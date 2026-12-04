@@ -177,7 +177,10 @@ function buildPrisma() {
   };
 }
 
-const service = () => new AccountingReportsService(buildPrisma() as any);
+// No request context: the store filter resolves to the organization view.
+const fiscalScope = { getFiscalScope: jest.fn().mockResolvedValue('STORE') };
+const service = () =>
+  new AccountingReportsService(buildPrisma() as any, fiscalScope as never);
 const byCode = (rows: any[], code: string) => rows.find((r) => r.account_code === code);
 
 describe('AccountingReportsService · FQ6 balances with a fixed ledger', () => {

@@ -11,6 +11,7 @@ import {
   ButtonComponent,
   InputComponent,
   SelectorComponent,
+  SelectorOption,
   TextareaComponent,
   ToastService,
 } from '../../../../../../../shared/components/index';
@@ -172,11 +173,13 @@ export class FixedAssetCreateModalComponent {
 
   // computed (not a getter): a getter returns a new array on every change
   // detection pass and re-feeds the selector's options input each time.
-  readonly category_options = computed(() => [
-    { value: null as number | null, label: 'Sin categoria' },
+  // «Sin categoria» keeps the null value the form sends; SelectorOption types
+  // value as string | number, hence the cast on that one option.
+  readonly category_options = computed((): SelectorOption[] => [
+    { value: null as unknown as SelectorOption['value'], label: 'Sin categoria' },
     ...this.categories()
       .filter((c) => c.is_active)
-      .map((c) => ({ value: c.id as number | null, label: c.name })),
+      .map((c) => ({ value: c.id, label: c.name })),
   ]);
 
   form = this.fb.group({

@@ -153,7 +153,12 @@ describe('JournalEntryFlowService.void · FQ6', () => {
       },
       $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
     };
-    return { tx, prisma, service: new JournalEntryFlowService(prisma) };
+    const fiscalScope = { getFiscalScope: jest.fn().mockResolvedValue('STORE') };
+    return {
+      tx,
+      prisma,
+      service: new JournalEntryFlowService(prisma, fiscalScope as never),
+    };
   };
 
   beforeEach(() => {
