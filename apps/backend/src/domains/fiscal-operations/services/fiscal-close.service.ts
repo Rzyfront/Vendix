@@ -88,6 +88,16 @@ export interface AnnualCloseSimulation {
   closing_entries: never[];
 }
 
+/** A check result after keeping its audited manual override. */
+type CheckWithOverride<R extends { status: string; metadata?: unknown }> = Omit<
+  R,
+  'status' | 'metadata'
+> & {
+  status: R['status'] | 'manually_overridden';
+  metadata: R['metadata'] | Record<string, unknown>;
+  preserveOverride: boolean;
+};
+
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 @Injectable()
@@ -574,7 +584,7 @@ export class FiscalCloseService {
       status: string;
       metadata: unknown;
     }>,
-  ) {
+  ): Array<CheckWithOverride<R>> {
     const existingByKey = new Map(
       existingChecks.map((check) => [check.check_key, check]),
     );
@@ -586,7 +596,10 @@ export class FiscalCloseService {
         result.status === 'failed';
 
       if (!preserveOverride) {
-        return { ...result, preserveOverride: false };
+        return {
+          ...result,
+          preserveOverride: false,
+        } as unknown as CheckWithOverride<R>;
       }
 
       return {
@@ -602,7 +615,7 @@ export class FiscalCloseService {
             checked_at: new Date().toISOString(),
           },
         },
-      };
+      } as CheckWithOverride<R>;
     });
   }
 
