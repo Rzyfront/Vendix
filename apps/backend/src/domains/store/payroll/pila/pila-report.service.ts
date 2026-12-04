@@ -4,6 +4,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { normalizeNit } from '@common/utils/nit.util';
 import { PayrollRulesService } from '../calculation/payroll-rules.service';
+import { INTEGRAL_IBC_FACTOR } from '../calculation/colombian-rules';
 import {
   PilaCsvExport,
   PilaEmployeeContribution,
@@ -122,6 +123,9 @@ export class PilaReportService {
     // SMMLV vigente del período: base para topes de IBC y umbral de exoneración.
     const minimum_wage = await this.resolveMinimumWage(year, store_id);
 
+    // Ubicación laboral por defecto: el establecimiento (la tienda) del run.
+    const default_location = await this.resolveEstablishmentLocation(store_id);
+
     const [items, novelties, prev_salaries] = await Promise.all([
       this.prisma.payroll_items.findMany({
         where: { payroll_run_id: { in: run_ids } },
@@ -137,6 +141,11 @@ export class PilaReportService {
               salary_type: true,
               hire_date: true,
               termination_date: true,
+              department_code: true,
+              city_code: true,
+              health_provider: true,
+              pension_fund: true,
+              compensation_fund: true,
             },
           },
         },
@@ -173,7 +182,11 @@ export class PilaReportService {
       const deductions = this.asRecord(item.deductions);
       const employer_costs = this.asRecord(item.employer_costs);
 
-      const ibc = this.calculateIbc(earnings, Number(item.base_salary));
+      const ibc = this.calculateIbc(
+        earnings,
+        Number(item.base_salary),
+        employee.salary_type,
+      );
 
       const meta = meta_by_employee.get(employee.id);
       const contribution: PilaEmployeeContribution = by_employee.get(
@@ -199,6 +212,12 @@ export class PilaReportService {
         sena: 0,
         icbf: 0,
         compensation_fund: 0,
+        fsp_solidarity: 0,
+        fsp_subsistence: 0,
+        ...this.resolveWorkLocation(employee, default_location),
+        pension_admin_code: this.adminCode(employee.pension_fund),
+        health_admin_code: this.adminCode(employee.health_provider),
+        ccf_code: this.adminCode(employee.compensation_fund),
         exonerated: false,
         irl_days: meta?.irl_days ?? 0,
         novelty_flags: meta?.flags ?? this.emptyFlags(),
@@ -243,6 +262,13 @@ export class PilaReportService {
         contribution.compensation_fund +
           this.num(employer_costs.compensation_fund),
       );
+      const fsp = this.splitFsp(deductions);
+      contribution.fsp_solidarity = this.round(
+        contribution.fsp_solidarity + fsp.solidarity,
+      );
+      contribution.fsp_subsistence = this.round(
+        contribution.fsp_subsistence + fsp.subsistence,
+      );
       contribution.total = this.round(
         contribution.health_employee +
           contribution.health_employer +
@@ -251,7 +277,9 @@ export class PilaReportService {
           contribution.arl +
           contribution.sena +
           contribution.icbf +
-          contribution.compensation_fund,
+          contribution.compensation_fund +
+          contribution.fsp_solidarity +
+          contribution.fsp_subsistence,
       );
 
       by_employee.set(employee.id, contribution);
@@ -568,6 +596,7 @@ export class PilaReportService {
   private calculateIbc(
     earnings: Record<string, unknown>,
     base_salary_fallback: number,
+    salary_type?: string | null,
   ): number {
     let ibc = this.num(earnings.base_salary) || base_salary_fallback || 0;
 
@@ -589,7 +618,94 @@ export class PilaReportService {
       }
     }
 
+    // Salario integral: se cotiza sobre el 70 % (factor prestacional fuera,
+    // art. 132 CST / Ley 797/2003). El tope de 25 SMMLV se aplica después.
+    if (salary_type === 'integral') {
+      ibc *= INTEGRAL_IBC_FACTOR;
+    }
+
     return this.round(ibc);
+  }
+
+  /**
+   * FSP del item: subcuentas de solidaridad y subsistencia que guarda el
+   * motor. Items sin desglose pero con `fsp` se reportan en solidaridad.
+   */
+  private splitFsp(deductions: Record<string, unknown>): {
+    solidarity: number;
+    subsistence: number;
+  } {
+    const solidarity = this.num(deductions.solidarity_fund_amount);
+    const subsistence = this.num(deductions.subsistence_fund_amount);
+    if (solidarity === 0 && subsistence === 0) {
+      return { solidarity: this.num(deductions.fsp), subsistence: 0 };
+    }
+    return { solidarity, subsistence };
+  }
+
+  /** Código de administradora PILA (≤ 6 alfanuméricos) o '' si el dato es un nombre. */
+  private adminCode(value: string | null | undefined): string {
+    const code = (value || '').trim().toUpperCase();
+    return /^[A-Z0-9]{1,6}$/.test(code) ? code : '';
+  }
+
+  /**
+   * Departamento (2) y municipio (3) DANE de la ubicación laboral: los del
+   * empleado y, si faltan, los del establecimiento (la tienda).
+   */
+  private resolveWorkLocation(
+    employee: { department_code?: string | null; city_code?: string | null },
+    fallback: { department: string; municipality: string },
+  ): { work_department_code: string; work_municipality_code: string } {
+    const own = this.splitDane(employee.department_code, employee.city_code);
+    return {
+      work_department_code: own.department || fallback.department,
+      work_municipality_code: own.municipality || fallback.municipality,
+    };
+  }
+
+  /** DANE de 5 dígitos (depto 2 + municipio 3) o depto/municipio por separado. */
+  private splitDane(
+    department: string | null | undefined,
+    city: string | null | undefined,
+  ): { department: string; municipality: string } {
+    const dept = (department || '').replace(/\D/g, '');
+    const muni = (city || '').replace(/\D/g, '');
+    if (muni.length === 5) {
+      return { department: muni.slice(0, 2), municipality: muni.slice(2) };
+    }
+    if (dept.length >= 2 && muni.length >= 1) {
+      return {
+        department: dept.slice(0, 2),
+        municipality: muni.slice(-3).padStart(3, '0'),
+      };
+    }
+    return { department: '', municipality: '' };
+  }
+
+  /** Ubicación (DANE) del establecimiento: dirección principal de la tienda. */
+  private async resolveEstablishmentLocation(
+    store_id: number | null,
+  ): Promise<{ department: string; municipality: string }> {
+    const empty = { department: '', municipality: '' };
+    const effective_store_id = store_id ?? RequestContextService.getContext()?.store_id ?? null;
+    if (!effective_store_id) return empty;
+    try {
+      const address = await this.prisma.addresses.findFirst({
+        where: {
+          store_id: effective_store_id,
+          municipality_code: { not: null },
+        },
+        orderBy: { is_primary: 'desc' },
+        select: { municipality_code: true },
+      });
+      return this.splitDane(null, address?.municipality_code ?? null);
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo resolver la ubicación del establecimiento: ${(error as Error).message}`,
+      );
+      return empty;
+    }
   }
 
   private buildTotals(employees: PilaEmployeeContribution[]): PilaPeriodTotals {
@@ -614,6 +730,12 @@ export class PilaReportService {
       totals.compensation_fund = this.round(
         totals.compensation_fund + emp.compensation_fund,
       );
+      totals.fsp_solidarity = this.round(
+        totals.fsp_solidarity + emp.fsp_solidarity,
+      );
+      totals.fsp_subsistence = this.round(
+        totals.fsp_subsistence + emp.fsp_subsistence,
+      );
       totals.total = this.round(totals.total + emp.total);
     }
     return totals;
@@ -630,6 +752,8 @@ export class PilaReportService {
       sena: 0,
       icbf: 0,
       compensation_fund: 0,
+      fsp_solidarity: 0,
+      fsp_subsistence: 0,
       total: 0,
     };
   }
@@ -913,7 +1037,37 @@ export class PilaReportService {
       report,
     });
 
-    return { filename, content, cotizantes: report.employees.length };
+    const warnings = this.collectMissingDataWarnings(report.employees);
+    if (warnings.length > 0) {
+      this.logger.warn(`PILA ${filename}: ${warnings.join(' | ')}`);
+    }
+
+    return {
+      filename,
+      content,
+      cotizantes: report.employees.length,
+      warnings,
+    };
+  }
+
+  /** Datos obligatorios del tipo 2 que el sistema no pudo completar. */
+  private collectMissingDataWarnings(
+    employees: PilaEmployeeContribution[],
+  ): string[] {
+    const warnings: string[] = [];
+    for (const emp of employees) {
+      const missing: string[] = [];
+      if (!emp.pension_admin_code) missing.push('fondo de pensiones');
+      if (!emp.health_admin_code) missing.push('EPS');
+      if (!emp.ccf_code) missing.push('caja de compensación');
+      if (!emp.work_department_code || !emp.work_municipality_code) {
+        missing.push('ubicación laboral');
+      }
+      if (missing.length > 0) {
+        warnings.push(`${emp.full_name}: falta ${missing.join(', ')}`);
+      }
+    }
+    return warnings;
   }
 
   /**
@@ -1011,8 +1165,8 @@ export class PilaReportService {
       6: 0, // Subtipo de cotizante: 00 = ninguno
       7: '', // Extranjero no obligado a pensión
       8: '', // Colombiano en el exterior
-      9: '', // Depto ubicación laboral
-      10: '', // Municipio ubicación laboral
+      9: emp.work_department_code, // Depto ubicación laboral (DANE)
+      10: emp.work_municipality_code, // Municipio ubicación laboral (DANE)
       11: last.primer,
       12: last.segundo,
       13: first.primer,
@@ -1033,11 +1187,11 @@ export class PilaReportService {
       28: '', // AVP
       29: '', // VCT
       30: Math.min(emp.irl_days, PILA_DAYS_PER_MONTH), // IRL (días)
-      31: '', // Código admin pensiones (pertenece)
+      31: emp.pension_admin_code, // Código admin pensiones (pertenece)
       32: '', // Código admin pensiones (traslado)
-      33: '', // Código EPS (pertenece)
+      33: emp.health_admin_code, // Código EPS (pertenece)
       34: '', // Código EPS (traslado)
-      35: '', // Código CCF (pertenece)
+      35: emp.ccf_code, // Código CCF (pertenece)
       36: days, // Días cotizados pensión
       37: days, // Días cotizados salud
       38: days, // Días cotizados riesgos laborales
@@ -1053,8 +1207,8 @@ export class PilaReportService {
       48: 0, // Aporte voluntario afiliado
       49: 0, // Aporte voluntario aportante
       50: pension_total, // Total cotización pensiones (47+48+49)
-      51: 0, // FSP - subcuenta solidaridad
-      52: 0, // FSP - subcuenta subsistencia
+      51: Math.round(emp.fsp_solidarity), // FSP - subcuenta solidaridad
+      52: Math.round(emp.fsp_subsistence), // FSP - subcuenta subsistencia
       53: 0, // Valor no retenido aportes voluntarios
       54: this.computeTarifa(health_total, ibc), // Tarifa salud
       55: health_total, // Cotización obligatoria salud
