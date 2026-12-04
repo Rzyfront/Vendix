@@ -26,6 +26,14 @@ export interface OrganizationStoreRow {
   dian: OrganizationStoreDian[];
 }
 
+export interface OrganizationStoreFiscalEntry {
+  organization: { id: number; name: string; account_type: string | null; is_api_partner: boolean };
+  store: { id: number; name: string; is_active: boolean };
+  fiscal_scope: 'STORE' | 'ORGANIZATION';
+  /** Tenant-console target (`superadmin/tenants/:scope/:tenantId`) holding the fiscal configuration. */
+  target: { scope: 'stores' | 'organizations'; tenant_id: number };
+}
+
 /**
  * «Tiendas» tab of the organization profile in the Super Admin console (S19,
  * C5): every store of the organization with its NIT, subscription state and
@@ -99,6 +107,64 @@ export class OrganizationStoresService {
           : null,
         dian: this.onePerType(s.dian_configurations ?? []),
       })),
+    };
+  }
+
+  /**
+   * «Configuración fiscal» of one store of the organization (Super Admin).
+   *
+   * The store is looked up INSIDE the organization (`id` + `organization_id`
+   * in the same where): a store id of another organization is a 404, exactly
+   * like an unknown one, so the route never confirms that a foreign store
+   * exists. The platform organization is not administered from the tenant
+   * console, so it is a 404 too.
+   *
+   * Returns where the fiscal configuration lives: the store itself, or the
+   * organization when it owns a single fiscal identity (`fiscal_scope =
+   * ORGANIZATION`). Same fallback ladder as `FiscalScopeService`.
+   */
+  async fiscalEntry(organizationId: number, storeId: number): Promise<OrganizationStoreFiscalEntry> {
+    const organization = await this.prisma.organizations.findUnique({
+      where: { id: organizationId },
+      select: {
+        id: true,
+        name: true,
+        account_type: true,
+        is_platform: true,
+        fiscal_scope: true,
+        operating_scope: true,
+      },
+    });
+    if (!organization || organization.is_platform) {
+      throw new NotFoundException('Organization not found');
+    }
+
+    const store = await this.prisma.stores.findFirst({
+      where: { id: storeId, organization_id: organizationId },
+      select: { id: true, name: true, is_active: true },
+    });
+    if (!store) {
+      throw new NotFoundException('Store not found in this organization');
+    }
+
+    const accountType = (organization.account_type as string | null) ?? null;
+    const fiscalScope = (organization.fiscal_scope ??
+      organization.operating_scope ??
+      (accountType === 'MULTI_STORE_ORG' ? 'ORGANIZATION' : 'STORE')) as 'STORE' | 'ORGANIZATION';
+
+    return {
+      organization: {
+        id: organization.id,
+        name: organization.name,
+        account_type: accountType,
+        is_api_partner: accountType === API_PARTNER,
+      },
+      store: { id: store.id, name: store.name, is_active: store.is_active },
+      fiscal_scope: fiscalScope,
+      target:
+        fiscalScope === 'ORGANIZATION'
+          ? { scope: 'organizations', tenant_id: organization.id }
+          : { scope: 'stores', tenant_id: store.id },
     };
   }
 

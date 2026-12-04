@@ -2,12 +2,16 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Router, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { TenantStoresComponent, dianSummary } from './tenant-stores.component';
 import { SuperadminTenantApiService } from '../../services/superadmin-tenant-api.service';
 import { TenantContextStore } from '../../state/tenant-context.store';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
-import type { OrganizationStores } from '../../interfaces/tenant-profile.interface';
+import { ToastService } from '../../../../../../shared/components';
+import type {
+  OrganizationStoreFiscalEntry,
+  OrganizationStores,
+} from '../../interfaces/tenant-profile.interface';
 
 const currencyStub = {
   format: (n: number) => String(n),
@@ -49,9 +53,14 @@ const DATA: OrganizationStores = {
 /** S19 — «Tiendas» of the organization profile in the Super Admin console. */
 describe('TenantStoresComponent', () => {
   let api: jasmine.SpyObj<SuperadminTenantApiService>;
+  let toast: jasmine.SpyObj<ToastService>;
 
   function render(data: OrganizationStores) {
-    api = jasmine.createSpyObj('SuperadminTenantApiService', ['getOrganizationStores']);
+    api = jasmine.createSpyObj('SuperadminTenantApiService', [
+      'getOrganizationStores',
+      'getOrganizationStoreFiscalEntry',
+    ]);
+    toast = jasmine.createSpyObj('ToastService', ['error']);
     api.getOrganizationStores.and.returnValue(of({ success: true, message: '', data }));
     TestBed.configureTestingModule({
       imports: [TenantStoresComponent],
@@ -62,6 +71,7 @@ describe('TenantStoresComponent', () => {
         { provide: CurrencyFormatService, useValue: currencyStub },
         { provide: SuperadminTenantApiService, useValue: api },
         { provide: TenantContextStore, useValue: { tenantId: () => 10 } },
+        { provide: ToastService, useValue: toast },
       ],
     });
     const fixture = TestBed.createComponent(TenantStoresComponent);
@@ -94,6 +104,70 @@ describe('TenantStoresComponent', () => {
     spyOn(router, 'navigate').and.resolveTo(true);
     fixture.componentInstance.open(DATA.stores[0]);
     expect(router.navigate).toHaveBeenCalledWith(['/super-admin/stores', 5]);
+  });
+
+  /**
+   * Como Super Admin en el perfil de una organización aliada, quiero una
+   * entrada «Configuración fiscal» en cada tienda para abrir la pantalla fiscal
+   * existente de esa tienda.
+   */
+  describe('«Configuración fiscal» of each store', () => {
+    const entry = (
+      target: OrganizationStoreFiscalEntry['target'],
+    ): OrganizationStoreFiscalEntry => ({
+      organization: DATA.organization,
+      store: { id: 5, name: 'Panadería Sol', is_active: true },
+      fiscal_scope: target.scope === 'stores' ? 'STORE' : 'ORGANIZATION',
+      target,
+    });
+
+    it('is offered as a row action with a system icon', () => {
+      const fixture = render(DATA);
+      const action = fixture.componentInstance.actions.find((a) => a.label === 'Configuración fiscal');
+      expect(action).toBeDefined();
+      expect(action?.icon).toBe('file-check');
+    });
+
+    it('resolves the store inside THIS organization and opens its fiscal identity screen', () => {
+      const fixture = render(DATA);
+      api.getOrganizationStoreFiscalEntry.and.returnValue(
+        of({ success: true, message: '', data: entry({ scope: 'stores', tenant_id: 5 }) }),
+      );
+      const router = TestBed.inject(Router);
+      spyOn(router, 'navigate').and.resolveTo(true);
+
+      fixture.componentInstance.openFiscal(DATA.stores[0]);
+
+      expect(api.getOrganizationStoreFiscalEntry).toHaveBeenCalledWith(10, 5);
+      expect(router.navigate).toHaveBeenCalledWith(['/super-admin', 'stores', 5, 'configuration', 'fiscal']);
+    });
+
+    it('opens the organization screen when the organization owns the fiscal identity', () => {
+      const fixture = render(DATA);
+      api.getOrganizationStoreFiscalEntry.and.returnValue(
+        of({ success: true, message: '', data: entry({ scope: 'organizations', tenant_id: 10 }) }),
+      );
+      const router = TestBed.inject(Router);
+      spyOn(router, 'navigate').and.resolveTo(true);
+
+      fixture.componentInstance.openFiscal(DATA.stores[0]);
+
+      expect(router.navigate).toHaveBeenCalledWith(['/super-admin', 'organizations', 10, 'configuration', 'fiscal']);
+    });
+
+    it('a store that is not of this organization (404) is not opened and says why', () => {
+      const fixture = render(DATA);
+      api.getOrganizationStoreFiscalEntry.and.returnValue(
+        throwError(() => ({ status: 404, error: { message: 'Store not found in this organization' } })),
+      );
+      const router = TestBed.inject(Router);
+      spyOn(router, 'navigate').and.resolveTo(true);
+
+      fixture.componentInstance.openFiscal(DATA.stores[0]);
+
+      expect(router.navigate).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith('Esta tienda no pertenece a la organización.');
+    });
   });
 
   it('dianSummary without configurations', () => {
