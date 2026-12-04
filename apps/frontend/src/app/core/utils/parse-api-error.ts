@@ -28,6 +28,60 @@ export interface ParsedApiError {
    * longitud primero.
    */
   stockShortages?: InsufficientStockItem[];
+  /**
+   * FQ2 (RQ2.1) · Acción sugerida del backend (`details.suggested_action`):
+   * etiqueta del botón y ruta del frontend donde se arregla. `undefined` si no
+   * viene o viene incompleta.
+   */
+  suggestedAction?: ApiSuggestedAction;
+  /** FQ2 · Campo legible al que apunta el error (`details.field`). */
+  field?: string;
+  /**
+   * FQ2 (RQ2.5) · «Qué falta y cómo completarlo» de `FISCAL_PROCESS_NOT_READY`
+   * (`details.missing`). `undefined` cuando el error no trae la lista.
+   */
+  missing?: ApiMissingItem[];
+}
+
+/** Acción sugerida por el backend: etiqueta y ruta del frontend. */
+export interface ApiSuggestedAction {
+  label: string;
+  route: string;
+}
+
+/** Un pendiente de `FISCAL_PROCESS_NOT_READY`: qué falta y a dónde ir. */
+export interface ApiMissingItem {
+  code: string | null;
+  message: string;
+  actionRoute: string | null;
+}
+
+/** Lector tolerante de `details.suggested_action` (nunca lanza). */
+export function readApiSuggestedAction(details: unknown): ApiSuggestedAction | null {
+  const row = asRecord(asRecord(details)?.['suggested_action']);
+  const label = readNonEmptyString(row?.['label']);
+  const route = readNonEmptyString(row?.['route']);
+  return label && route ? { label, route } : null;
+}
+
+/**
+ * Lector tolerante de `details.missing[]`: descarta entradas sin `message`
+ * (no hay nada legible que contarle al usuario) y no lanza con formas raras.
+ */
+export function readApiMissing(details: unknown): ApiMissingItem[] {
+  const raw = asRecord(details)?.['missing'];
+  if (!Array.isArray(raw)) return [];
+  return raw.reduce<ApiMissingItem[]>((acc, entry) => {
+    const row = asRecord(entry);
+    const message = readNonEmptyString(row?.['message']);
+    if (!row || !message) return acc;
+    acc.push({
+      code: readNonEmptyString(row['code']),
+      message,
+      actionRoute: readNonEmptyString(row['action_route']),
+    });
+    return acc;
+  }, []);
 }
 
 /**
@@ -278,6 +332,10 @@ export function parseApiError(error: any): ParsedApiError {
     (code) => code === 'INV_STOCK_INSUFFICIENT_LINES' || code === 'INV_STOCK_002',
   );
 
+  const suggestedAction = readApiSuggestedAction(details);
+  const field = readNonEmptyString(asRecord(details)?.['field']);
+  const missing = readApiMissing(details);
+
   return {
     errorCode,
     userMessage: isStockError && stockShortages.length
@@ -287,7 +345,31 @@ export function parseApiError(error: any): ParsedApiError {
     details,
     request_id: readNonEmptyString(body?.request_id) ?? undefined,
     stockShortages: stockShortages.length ? stockShortages : undefined,
+    ...(suggestedAction ? { suggestedAction } : {}),
+    ...(field ? { field } : {}),
+    ...(missing.length ? { missing } : {}),
   };
+}
+
+/**
+ * Como {@link parseApiError}, pero entiende respuestas `Blob`.
+ *
+ * Una descarga (`responseType: 'blob'`) que falla trae el JSON del error dentro
+ * de un `Blob`; `parseApiError` lo veía como un objeto sin código y mostraba el
+ * genérico. Aquí se lee el Blob, se parsea el JSON y se delega. Si el Blob no
+ * es JSON (HTML de un proxy, vacío) se cae al genérico, nunca lanza.
+ */
+export async function parseApiErrorAsync(error: any): Promise<ParsedApiError> {
+  const body = error?.error;
+  if (typeof Blob !== 'undefined' && body instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await body.text());
+      return parseApiError({ ...(error ?? {}), error: parsed });
+    } catch {
+      return parseApiError({ ...(error ?? {}), error: null });
+    }
+  }
+  return parseApiError(error);
 }
 
 /**
