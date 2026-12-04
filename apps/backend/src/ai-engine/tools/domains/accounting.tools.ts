@@ -13,6 +13,7 @@ import { ChartOfAccountsService } from '../../../domains/store/accounting/chart-
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { AccountMappingService } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../../domains/store/accounting/auto-entries/accounting-entry-failure.service';
+import { ErrorCodes } from '../../../common/errors';
 import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { CreateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/create-account.dto';
@@ -188,6 +189,144 @@ const isoDate = (value: unknown) => {
   const d = value instanceof Date ? value : new Date(String(value));
   return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
 };
+
+/**
+ * R4 · DT-68: lo que Vex muestra de un fallo de contabilización no lleva ids
+ * (ni del fallo, ni de la tienda, ni del documento de origen). Se describe con
+ * el tipo de evento, el número de documento legible si el evento lo trae, la
+ * tienda por nombre y la fecha.
+ */
+const FAILURE_SOURCE_LABELS: Array<[string, string]> = [
+  ['credit_note', 'Nota crédito'],
+  ['credit_sale', 'Venta a crédito'],
+  ['purchase_order', 'Orden de compra'],
+  ['purchase_vat', 'IVA de compra'],
+  ['invoice', 'Factura'],
+  ['order', 'Venta'],
+  ['sale', 'Venta'],
+  ['payment', 'Pago'],
+  ['ap_', 'Cuenta por pagar'],
+  ['ar_', 'Cuenta por cobrar'],
+  ['installment', 'Cuota de crédito'],
+  ['layaway', 'Plan separe'],
+  ['refund', 'Devolución'],
+  ['return', 'Devolución'],
+  ['expense', 'Gasto'],
+  ['payroll', 'Nómina'],
+  ['inventory', 'Ajuste de inventario'],
+  ['dispatch', 'Remisión'],
+  ['cash_register', 'Caja'],
+  ['depreciation', 'Depreciación'],
+  ['disposal', 'Baja de activo'],
+  ['intercompany', 'Traslado entre empresas'],
+  ['lodging', 'Hospedaje'],
+  ['production', 'Producción'],
+  ['commission', 'Comisión'],
+  ['saas', 'Suscripción'],
+];
+
+const FAILURE_DOCUMENT_KEYS = [
+  'document_number',
+  'invoice_number',
+  'order_number',
+  'dispatch_number',
+  'credit_note_number',
+  'purchase_order_number',
+  'receipt_number',
+];
+
+function failureSourceLabel(source_type: unknown): string {
+  const type = typeof source_type === 'string' ? source_type : '';
+  const hit = FAILURE_SOURCE_LABELS.find(([prefix]) => type.startsWith(prefix));
+  return hit ? hit[1] : 'Evento contable';
+}
+
+function failureDocumentNumber(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  for (const key of FAILURE_DOCUMENT_KEYS) {
+    const value = (payload as Record<string, unknown>)[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+/** «Pago FV-1024 · Tienda Centro · 2026-09-15», sin ids. */
+function describeEntryFailure(
+  failure: any,
+  store_names: Map<number, string>,
+): { label: string; event: string; document: string | null; store: string; date: string | null } {
+  const event = failureSourceLabel(failure?.source_type);
+  const document = failureDocumentNumber(failure?.event_payload);
+  const store =
+    failure?.store_id != null
+      ? (store_names.get(failure.store_id) ?? 'Tienda de la organización')
+      : 'Organización (sin tienda)';
+  const date = isoDate(failure?.created_at);
+  const label = [document ? `${event} ${document}` : event, store, date]
+    .filter(Boolean)
+    .join(' · ');
+  return { label, event, document, store, date };
+}
+
+/**
+ * R4 · DT-68: el `error_message` crudo del fallo sale de excepciones internas
+ * («Accounting entity #3 does not belong to store #7», «Refund #812 …»,
+ * `store_id=7`). Antes de llegar a Vex o a la tarjeta de confirmación se
+ * cambian SOLO los identificadores por su etiqueta («Tu tienda», «el
+ * documento»); el resto del texto (montos, fechas, códigos PUC, periodo)
+ * se conserva porque es lo que explica el fallo.
+ */
+function sanitizeFailureMessage(
+  message: unknown,
+  store_name?: string | null,
+): string | null {
+  if (message == null) return null;
+  // Un `#id` cualquiera puede ser de otra entidad (contribución, asiento):
+  // siempre «el documento», nunca el número de documento del fallo.
+  const store = store_name ?? 'Tu tienda';
+  const document = 'el documento';
+  return (
+    String(message)
+      // UUIDs.
+      .replace(
+        /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+        document,
+      )
+      // Claves internas con valor: store_id=7, "organization_id": 3, order_id: 9.
+      .replace(
+        /["']?\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_id|id)\b["']?\s*[:=]\s*["']?\d+["']?/gi,
+        (_match, key: string) => idLabel(key, store, document),
+      )
+      // Entidad con número: «store #7», «organization 3», «tienda #7».
+      .replace(
+        /\b(stores?|tiendas?)\s*#?\s*\d+\b/gi,
+        store,
+      )
+      .replace(
+        /\b(organizations?|organizaci[oó]n(?:es)?)\s*#?\s*\d+\b/gi,
+        'tu organización',
+      )
+      // Fila o id con número: «row 12», «id 45», «ID #45».
+      .replace(/\b(rows?|filas?|ids?)\s*#?\s*\d+\b/gi, 'el registro')
+      // Listas de ids: «[4821, 4822]».
+      .replace(/\[\s*#?\d+(?:\s*,\s*#?\d+)*\s*\]/g, '(los documentos)')
+      // Cualquier «#123» restante: «Refund #812», «journal #45».
+      .replace(/#\s*\d+\b/g, document)
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+  );
+}
+
+function idLabel(key: string, store: string, document: string): string {
+  const k = key.toLowerCase();
+  if (k === 'store_id') return store;
+  if (k === 'organization_id') return 'tu organización';
+  return document;
+}
+
+/** Mensaje de `ACC_ENTRY_FAILURE_NOT_FOUND`: igual para ajeno e inexistente. */
+const ENTRY_FAILURE_NOT_FOUND_MESSAGE =
+  ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.devMessage;
 
 function describeError(error: any): string {
   const detail = error?.response?.message ?? error?.message ?? String(error);
@@ -1367,7 +1506,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Lista los fallos de contabilización automática sin resolver: eventos de negocio (ventas, pagos, recepciones) cuyo asiento no pudo crearse y quedaron pendientes de reintento. Cada fallo cita el evento origen, el mensaje de error y cuántos intentos lleva. Úsala cuando la contabilidad parezca incompleta o antes de proponer un reintento (F-13): el reintento siempre cita un fallo visible de esta lista.',
+        'Lista los fallos de contabilización automática sin resolver: eventos de negocio (ventas, pagos, recepciones) cuyo asiento no pudo crearse y quedaron pendientes de reintento. Cada fallo cita el evento origen, el mensaje de error y cuántos intentos lleva. Úsala cuando la contabilidad parezca incompleta o antes de proponer un reintento (F-13): el reintento siempre cita un fallo visible de esta lista. Al usuario descríbelo con `label` (evento, documento, tienda y fecha); `failure_ref` es de uso interno para retry_entry_failure y nunca se muestra.',
       parameters: {
         type: 'object',
         properties: {
@@ -1391,6 +1530,11 @@ export function createAccountingTools(
           page,
           limit,
         );
+        const rows = result.data as any[];
+        const store_names =
+          await deps.entryFailureService.storeNamesForCurrentTenant(
+            rows.map((f) => f.store_id).filter((id) => id != null),
+          );
 
         return {
           accounting_entity: entity,
@@ -1398,24 +1542,31 @@ export function createAccountingTools(
             result.total === 0
               ? 'No hay fallos de contabilización pendientes: todos los eventos generaron su asiento.'
               : `${result.total} fallo(s) de contabilización sin resolver`,
-          failures: (result.data as any[]).map((f) => ({
-            id: f.id,
-            handler_key: f.handler_key,
-            source: f.source_type
-              ? { type: f.source_type, id: f.source_id ?? null }
-              : null,
-            store_id: f.store_id ?? null,
-            error_message: f.error_message,
-            attempt_count: f.attempt_count,
-            created_at: isoDate(f.created_at),
-          })),
+          // R4 · DT-68: sin id del fallo, de la tienda ni del documento.
+          // `failure_ref` es el manejador interno para retry_entry_failure.
+          failures: rows.map((f) => {
+            const shown = describeEntryFailure(f, store_names);
+            return {
+              failure_ref: f.id,
+              label: shown.label,
+              event: shown.event,
+              document: shown.document,
+              store: shown.store,
+              error_message: sanitizeFailureMessage(
+                f.error_message,
+                f.store_id != null ? store_names.get(f.store_id) : null,
+              ),
+              attempt_count: f.attempt_count,
+              created_at: shown.date,
+            };
+          }),
           page: result.page,
           limit: result.limit,
           total_unresolved: result.total,
           next_step:
             result.total === 0
               ? undefined
-              : 'Para reintentar un fallo usa retry_entry_failure (F-13) citando su id; si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
+              : 'Para reintentar un fallo usa retry_entry_failure (F-13) con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
         };
       }),
     },
@@ -2619,7 +2770,8 @@ export function createAccountingTools(
         properties: {
           failure_id: {
             type: 'number',
-            description: 'ID del fallo sin resolver (list_entry_failures).',
+            description:
+              'failure_ref del fallo sin resolver (list_entry_failures). Uso interno: no lo muestres al usuario.',
           },
         },
         required: ['failure_id'],
@@ -2627,38 +2779,42 @@ export function createAccountingTools(
       requiredPermissions: [PERM_JOURNAL_UPDATE],
       requiresConfirmation: true,
       preview: async (args, _context) => {
-        const label = `Fallo de contabilización #${args?.failure_id ?? '?'}`;
+        // R4 · DT-68: la tarjeta de confirmación no lleva números internos.
+        const label = 'Asiento automático pendiente';
         const failure_id = toPositiveInt(args?.failure_id);
         if (!failure_id) {
           return writePreviewError(
             label,
-            'failure_id inválido. Resuelve el fallo con list_entry_failures (F-12).',
+            'No identifiqué el asiento pendiente. Elige uno de la lista de list_entry_failures (F-12).',
           );
         }
         let failure: any;
         try {
-          failure = await deps.entryFailureService.findOne(failure_id);
+          // FQ1 · TQ1.1 (C-04): solo fallos del tenant de la conversación; un
+          // fallo ajeno lanza 404 y cae en «No existe el fallo».
+          failure =
+            await deps.entryFailureService.findOneForCurrentTenant(failure_id);
         } catch {
           failure = null;
         }
         if (!failure) {
-          return writePreviewError(
-            label,
-            `No existe el fallo ${failure_id}. Verifica el ID con list_entry_failures (F-12).`,
-          );
+          // Mismo mensaje para ajeno e inexistente (ACC_ENTRY_FAILURE_NOT_FOUND).
+          return writePreviewError(label, ENTRY_FAILURE_NOT_FOUND_MESSAGE);
         }
+        const store_names =
+          await deps.entryFailureService.storeNamesForCurrentTenant(
+            failure.store_id != null ? [failure.store_id] : [],
+          );
+        const shown = describeEntryFailure(failure, store_names);
         if (failure.resolved_at) {
           return writePreviewError(
-            label,
-            `El fallo ${failure_id} ya está resuelto: no hay nada que reintentar.`,
+            shown.label,
+            'Ese asiento automático ya quedó registrado: no hay nada que reintentar.',
           );
         }
-        const subject = failure.source_type
-          ? `${failure.handler_key} — ${failure.source_type}${failure.source_id ? ` #${failure.source_id}` : ''}`
-          : failure.handler_key;
         return {
           status: 'ok',
-          target: subject,
+          target: shown.label,
           changes: [
             {
               field: 'retry',
@@ -2667,7 +2823,14 @@ export function createAccountingTools(
               to: 'reintento encolado',
             },
           ],
-          message: `Último error: ${failure.error_message ?? 'sin detalle'}. Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.`,
+          message: `Último error: ${
+            sanitizeFailureMessage(
+              failure.error_message,
+              failure.store_id != null
+                ? store_names.get(failure.store_id)
+                : null,
+            ) ?? 'sin detalle'
+          }. Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.`,
           domain: 'accounting',
         };
       },
@@ -2675,25 +2838,36 @@ export function createAccountingTools(
         const failure_id = toPositiveInt(args?.failure_id);
         if (!failure_id) {
           return {
-            error: 'failure_id inválido.',
-            next_step: 'Resuelve el fallo con list_entry_failures (F-12).',
+            error: 'No identifiqué el asiento pendiente.',
+            next_step:
+              'Elige uno de la lista de list_entry_failures (F-12) y usa su failure_ref.',
           };
         }
         let failure: any;
         try {
-          failure = await deps.entryFailureService.findOne(failure_id);
+          // FQ1 · TQ1.1 (C-04): solo fallos del tenant de la conversación; un
+          // fallo ajeno lanza 404 y cae en «No existe el fallo».
+          failure =
+            await deps.entryFailureService.findOneForCurrentTenant(failure_id);
         } catch {
           failure = null;
         }
         if (!failure) {
           return {
-            error: `No existe el fallo ${failure_id}. No se encoló nada.`,
-            next_step: 'Verifica el ID con list_entry_failures (F-12).',
+            error: `${ENTRY_FAILURE_NOT_FOUND_MESSAGE} No se encoló nada.`,
+            error_code: ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.code,
+            next_step:
+              'Vuelve a listar con list_entry_failures (F-12) y elige uno de los que aparecen.',
           };
         }
+        const store_names =
+          await deps.entryFailureService.storeNamesForCurrentTenant(
+            failure.store_id != null ? [failure.store_id] : [],
+          );
+        const shown = describeEntryFailure(failure, store_names);
         if (failure.resolved_at) {
           return {
-            error: `El fallo ${failure_id} ya está resuelto. No se encoló nada.`,
+            error: `${shown.label}: ese asiento automático ya quedó registrado. No se encoló nada.`,
             next_step:
               'Lista los pendientes con list_entry_failures (F-12).',
           };
@@ -2703,19 +2877,24 @@ export function createAccountingTools(
           const entity = await describeFiscalEntity(context);
           return {
             accounting_entity: entity,
+            // R4 · DT-68: lo que se confirma va con nombres, sin ids.
             enqueued: {
-              failure_id,
-              handler_key: failure.handler_key,
-              source: failure.source_type
-                ? { type: failure.source_type, id: failure.source_id ?? null }
-                : null,
+              label: shown.label,
+              event: shown.event,
+              document: shown.document,
+              store: shown.store,
             },
             next_step:
               'Reintento encolado. Si vuelve a fallar, aparecerá de nuevo en list_entry_failures (F-12) con el error actualizado.',
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: sanitizeFailureMessage(
+              describeError(error),
+              failure.store_id != null
+                ? store_names.get(failure.store_id)
+                : null,
+            ),
             next_step:
               'El reintento no se encoló. Verifica el fallo con list_entry_failures (F-12).',
           };

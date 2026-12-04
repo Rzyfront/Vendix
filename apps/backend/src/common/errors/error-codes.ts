@@ -4574,6 +4574,12 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Fiscal period not found',
   },
+  ACC_ENTRY_FAILURE_NOT_FOUND: {
+    code: 'ACC_ENTRY_FAILURE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'No encontramos ese asiento automático pendiente en esta tienda. Vuelve a la lista de asientos pendientes y elige uno de los que aparecen.',
+  },
   ACC_VALIDATE_001: {
     code: 'ACC_VALIDATE_001',
     httpStatus: 400,

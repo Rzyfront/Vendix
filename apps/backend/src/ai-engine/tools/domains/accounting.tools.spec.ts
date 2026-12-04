@@ -73,7 +73,11 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       entryFailureService: {
         listUnresolved: jest.fn(),
         findOne: jest.fn(),
+        findOneForCurrentTenant: jest.fn(),
         enqueueRetry: jest.fn(),
+        storeNamesForCurrentTenant: jest
+          .fn()
+          .mockResolvedValue(new Map([[7, 'Tienda Centro']])),
       },
       ...overrides,
     } as any;
@@ -495,6 +499,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         source_type: 'payment.received',
         source_id: 4821,
         store_id: 7,
+        event_payload: { source_type: 'payment.received', document_number: 'FV-1024' },
         // Caso QUI-576: rama sin factura debita bruto + DR 1355 → desbalance
         // igual a la retención. La tool lo expone tal cual; el reintento (F-13)
         // lo cita, no lo recalcula.
@@ -535,20 +540,22 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         summary: '2 fallo(s) de contabilización sin resolver',
         failures: [
           {
-            id: 77,
-            handler_key: 'payment.received',
-            source: { type: 'payment.received', id: 4821 },
-            store_id: 7,
+            failure_ref: 77,
+            label: 'Pago FV-1024 · Tienda Centro · 2026-09-15',
+            event: 'Pago',
+            document: 'FV-1024',
+            store: 'Tienda Centro',
             error_message:
               'Unbalanced entry: debit=33000, credit=30000, difference=3000',
             attempt_count: 3,
             created_at: '2026-09-15',
           },
           {
-            id: 78,
-            handler_key: 'purchase_order.received',
-            source: { type: 'purchase_order.received', id: 55 },
-            store_id: null,
+            failure_ref: 78,
+            label: 'Orden de compra · Organización (sin tienda) · 2026-09-16',
+            event: 'Orden de compra',
+            document: null,
+            store: 'Organización (sin tienda)',
             error_message:
               'No open fiscal period covers entry_date 2026-09-15',
             attempt_count: 1,
@@ -559,8 +566,70 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         limit: 20,
         total_unresolved: 2,
         next_step:
-          'Para reintentar un fallo usa retry_entry_failure (F-13) citando su id; si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
+          'Para reintentar un fallo usa retry_entry_failure (F-13) con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
       });
+      expect(
+        deps.entryFailureService.storeNamesForCurrentTenant,
+      ).toHaveBeenCalledWith([7]);
+    });
+
+    it('R4 · DT-68: lo visible del fallo no trae id del fallo, de la tienda ni del documento', async () => {
+      const { deps, tools } = buildTools();
+      deps.entryFailureService.listUnresolved.mockResolvedValue({
+        data: FAILURES,
+        total: 2,
+        page: 1,
+        limit: 20,
+      });
+
+      const answer = await run(tools, 'list_entry_failures', {});
+
+      for (const f of answer.failures) {
+        expect(f).not.toHaveProperty('id');
+        expect(f).not.toHaveProperty('store_id');
+        expect(f).not.toHaveProperty('source');
+        expect(f.label).not.toMatch(/#|\b(77|78|4821|55|7)\b/);
+      }
+      expect(answer.next_step).not.toContain('citando su id');
+    });
+
+    it('FQ1 fix3 · DT-68: error_message con ids sale sin ellos y conserva la descripción', async () => {
+      const { deps, tools } = buildTools();
+      const RAW = [
+        'Accounting entity #3 does not belong to store #7',
+        'Unable to resolve accounting entity for organization #12',
+        'Refund #812 has unexplained fiscal residual',
+        'Missing mapping (store_id=7, order_id: 4821) for debit=33000',
+        'Retained account requires recovery of events [4821, 4822]',
+        'Invalid amount in row 15 of 9f1c2d3e-1a2b-4c3d-8e9f-0a1b2c3d4e5f',
+        "Account code '130505' not found in chart of accounts",
+      ];
+      deps.entryFailureService.listUnresolved.mockResolvedValue({
+        data: RAW.map((error_message, i) => ({
+          ...FAILURES[0],
+          id: 90 + i,
+          error_message,
+        })),
+        total: RAW.length,
+        page: 1,
+        limit: 20,
+      });
+
+      const answer = await run(tools, 'list_entry_failures', {});
+      const shown = answer.failures.map((f: any) => f.error_message);
+
+      expect(shown).toEqual([
+        'Accounting entity el documento does not belong to Tienda Centro',
+        'Unable to resolve accounting entity for tu organización',
+        'Refund el documento has unexplained fiscal residual',
+        'Missing mapping (Tienda Centro, el documento) for debit=33000',
+        'Retained account requires recovery of events (los documentos)',
+        'Invalid amount in el registro of el documento',
+        "Account code '130505' not found in chart of accounts",
+      ]);
+      for (const message of shown) {
+        expect(message).not.toMatch(/#|\b(3|7|12|812|4821|4822|15)\b|_id|9f1c2d3e/);
+      }
     });
 
     it('sin fallos → summary en cero y sin next_step', async () => {
@@ -1409,6 +1478,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       handler_key: 'payment.received',
       source_type: 'payment.received',
       source_id: 4821,
+      store_id: 7,
+      event_payload: { document_number: 'FV-1024' },
+      created_at: new Date('2026-09-15T10:00:00.000Z'),
       error_message: 'Unbalanced entry: debit=33000, credit=30000',
       attempt_count: 3,
       resolved_at: null,
@@ -1416,7 +1488,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
 
     it('(b) preview + handler happy citan el fallo F-12', async () => {
       const { deps, tools } = buildTools();
-      deps.entryFailureService.findOne.mockResolvedValue(FAILURE);
+      deps.entryFailureService.findOneForCurrentTenant.mockResolvedValue(FAILURE);
       deps.entryFailureService.enqueueRetry.mockResolvedValue(undefined);
 
       const previewResult = await preview(tools, 'retry_entry_failure', {
@@ -1424,7 +1496,7 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
       expect(previewResult).toEqual({
         status: 'ok',
-        target: 'payment.received — payment.received #4821',
+        target: 'Pago FV-1024 · Tienda Centro · 2026-09-15',
         changes: [
           {
             field: 'retry',
@@ -1442,16 +1514,47 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
       expect(deps.entryFailureService.enqueueRetry).toHaveBeenCalledWith(77);
       expect(answer.enqueued).toEqual({
-        failure_id: 77,
-        handler_key: 'payment.received',
-        source: { type: 'payment.received', id: 4821 },
+        label: 'Pago FV-1024 · Tienda Centro · 2026-09-15',
+        event: 'Pago',
+        document: 'FV-1024',
+        store: 'Tienda Centro',
       });
+      expect(JSON.stringify(answer)).not.toMatch(/\b(77|4821)\b/);
       expect(answer.next_step).toContain('F-12');
+    });
+
+    it('FQ1 fix3 · DT-68: la tarjeta de confirmación y el error de encolado no llevan ids', async () => {
+      const { deps, tools } = buildTools();
+      deps.entryFailureService.findOneForCurrentTenant.mockResolvedValue({
+        ...FAILURE,
+        error_message:
+          'Accounting entity #3 does not belong to store #7 (order_id=4821)',
+      });
+      deps.entryFailureService.enqueueRetry.mockRejectedValue(
+        new Error('Queue rejected job for store_id=7 failure #77'),
+      );
+
+      const previewResult = await preview(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      expect(previewResult.message).toBe(
+        'Último error: Accounting entity el documento does not belong to Tienda Centro (el documento). Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.',
+      );
+
+      const answer = await run(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      expect(answer.error).toBe(
+        'Queue rejected job for Tienda Centro failure el documento',
+      );
+      // El «3» de «fallido (3 intento(s))» es el conteo, no un id: se mira el mensaje.
+      expect(previewResult.message).not.toMatch(/#|\b(3|7|77|4821)\b|_id/);
+      expect(JSON.stringify(answer)).not.toMatch(/#|\b(3|7|77|4821)\b/);
     });
 
     it('fallo ya resuelto → preview error, enqueue intacto', async () => {
       const { deps, tools } = buildTools();
-      deps.entryFailureService.findOne.mockResolvedValue({
+      deps.entryFailureService.findOneForCurrentTenant.mockResolvedValue({
         ...FAILURE,
         resolved_at: new Date('2026-09-16'),
       });
@@ -1461,7 +1564,33 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
 
       expect(result.status).toBe('error');
-      expect(result.message).toContain('ya está resuelto');
+      expect(result.message).toContain('ya quedó registrado');
+      expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
+    });
+
+    it('FQ1 TQ1.1: fallo de otra tienda u organización → no existe, nada encolado', async () => {
+      const { deps, tools } = buildTools();
+      deps.entryFailureService.findOneForCurrentTenant.mockRejectedValue(
+        new Error('ACC_ENTRY_FAILURE_NOT_FOUND'),
+      );
+
+      const previewResult = await preview(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      const NOT_FOUND =
+        'No encontramos ese asiento automático pendiente en esta tienda. Vuelve a la lista de asientos pendientes y elige uno de los que aparecen.';
+      expect(previewResult.status).toBe('error');
+      expect(previewResult.message).toBe(NOT_FOUND);
+      expect(previewResult.target).toBe('Asiento automático pendiente');
+      expect(JSON.stringify(previewResult)).not.toContain('77');
+
+      const answer = await run(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      expect(answer.error).toBe(`${NOT_FOUND} No se encoló nada.`);
+      expect(answer.error_code).toBe('ACC_ENTRY_FAILURE_NOT_FOUND');
+      expect(JSON.stringify(answer)).not.toContain('77');
+      expect(deps.entryFailureService.findOne).not.toHaveBeenCalled();
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });
 
@@ -1472,9 +1601,9 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         failure_id: -2,
       });
 
-      expect(answer.error).toContain('failure_id inválido');
+      expect(answer.error).toBe('No identifiqué el asiento pendiente.');
       expect(answer.next_step).toContain('F-12');
-      expect(deps.entryFailureService.findOne).not.toHaveBeenCalled();
+      expect(deps.entryFailureService.findOneForCurrentTenant).not.toHaveBeenCalled();
       expect(deps.entryFailureService.enqueueRetry).not.toHaveBeenCalled();
     });
   });

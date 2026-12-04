@@ -242,9 +242,14 @@ jobs:
           for spec in "${changed[@]}"; do
             specs+=("${spec#apps/backend/}")
           done
+          # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
+          # pasos de Jest): cualquier spec que importe un servicio Prisma carga
+          # los tipos del cliente generado (~100 MB de .d.ts) y pide ~5,7 GB de
+          # heap, al borde de los 6 GB del job. Los tipos de los specs siguen
+          # cubiertos por buildcheck:types en "Backend Build".
           # F1: rutas exactas, no regex OR; además exigir que Jest descubra
           # TODAS antes de ejecutar (una ruta ignorada no puede quedar verde).
-          npx jest --listTests --json --maxWorkers=2 --runTestsByPath "${specs[@]}" > "$RUNNER_TEMP/backend-pr-discovered.json"
+          npx jest --config jest.isolated.config.js --listTests --json --maxWorkers=2 --runTestsByPath "${specs[@]}" > "$RUNNER_TEMP/backend-pr-discovered.json"
           node - "$RUNNER_TEMP/backend-pr-discovered.json" "${specs[@]}" <<'JS'
           const fs = require('node:fs');
           const path = require('node:path');
@@ -255,7 +260,7 @@ jobs:
             process.exit(1);
           }
           JS
-          npx jest --ci --maxWorkers=2 --runTestsByPath "${specs[@]}"
+          npx jest --ci --config jest.isolated.config.js --maxWorkers=2 --runTestsByPath "${specs[@]}"
 
   # Specs de guardia: lista FIJA que corre en todo PR que toque backend,
   # frontend o libs (shared), sin depender de que el PR cambie specs ni del
