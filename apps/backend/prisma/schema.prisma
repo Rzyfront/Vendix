@@ -9138,6 +9138,9 @@ model accounting_entry_lines {
   third_party_type   String?   @db.VarChar(40)
   third_party_name   String?   @db.VarChar(255)
   third_party_tax_id String?   @db.VarChar(50)
+  /// FT1 · M5: dígito de verificación y tipo de documento del tercero.
+  third_party_dv            String? @db.VarChar(1)
+  third_party_document_type String? @db.VarChar(10)
   /// F9 · M5a: store of the line; null on old lines (read via COALESCE with the header).
   store_id           Int?
   created_at         DateTime? @default(now()) @db.Timestamp(6)
@@ -9150,6 +9153,7 @@ model accounting_entry_lines {
   @@index([account_id])
   @@index([third_party_tax_id], map: "accounting_entry_lines_third_party_tax_id_idx")
   @@index([third_party_type, third_party_id], map: "accounting_entry_lines_third_party_lookup_idx")
+  @@index([store_id])
 }
 
 // ===== PAYROLL DOMAIN =====
