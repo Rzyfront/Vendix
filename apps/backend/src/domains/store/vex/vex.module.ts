@@ -32,6 +32,9 @@ import { createWriteBatchTools } from '../../../ai-engine/tools/domains/write-ba
 import { WriteBatchService } from './services/write-batch.service';
 import { WriteBatchExecutorService } from './services/write-batch-executor.service';
 import { WriteBatchCompensationService } from './services/write-batch-compensation.service';
+import { VexFiscalAuditService } from './services/vex-fiscal-audit.service';
+import { VexFiscalLogService } from './services/vex-fiscal-log.service';
+import { VexFiscalLogController } from './vex-fiscal-log.controller';
 import { VexiVoiceConfirmationService } from '../vexi/vexi-voice-confirmation.service';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
@@ -60,7 +63,7 @@ import { randomUUID } from 'node:crypto';
     // `VexiActivityService` pushes applied actions over the notifications SSE.
     NotificationsModule,
   ],
-  controllers: [VexController, AgentHistoryController],
+  controllers: [VexController, AgentHistoryController, VexFiscalLogController],
   providers: [
     PlanApprovalService,
     VexBlockService,
@@ -70,6 +73,8 @@ import { randomUUID } from 'node:crypto';
     WriteBatchService,
     WriteBatchExecutorService,
     WriteBatchCompensationService,
+    VexFiscalAuditService,
+    VexFiscalLogService,
     VexEnabledGuard,
     VexiActivityService,
   ],

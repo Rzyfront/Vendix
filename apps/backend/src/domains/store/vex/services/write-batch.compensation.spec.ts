@@ -147,6 +147,34 @@ describe('WriteBatchCompensationService (T36 · Deshacer)', () => {
     });
   });
 
+  it('FV0 · TV0.3: deshacer deja fila con antes y después de un paso contable', async () => {
+    const fiscalStep = makeStep({
+      tool: 'update_puc_account',
+      preview: {
+        status: 'ok',
+        target: 'Cuenta 130505 Clientes nacionales',
+        changes: [{ field: 'name', label: 'Nombre', from: 'Clientes', to: 'Clientes nacionales' }],
+        domain: 'accounting',
+        fiscalResponsibility: 'standard',
+      },
+    });
+    const { service, audit } = build({ row: makeRow({}, [fiscalStep]) });
+    await run(() => service.undoStep(input));
+
+    const entry = audit.log.mock.calls[0][0];
+    expect(entry.action).toBe(AI_WRITE_BATCH_STEP_UNDONE);
+    // Antes del deshacer = lo que dejó el paso; después = lo restaurado.
+    expect(entry.oldValues).toEqual({ name: 'Clientes nacionales' });
+    expect(entry.newValues).toEqual({ name: 'Clientes', outcome: 'compensated' });
+    expect(entry.metadata).toMatchObject({
+      subject: 'Cuenta 130505 Clientes nacionales',
+      field_labels: { name: 'Nombre' },
+      fiscal_responsibility: 'standard',
+      module_label: 'Contabilidad',
+      action_label: 'Editar cuenta del PUC',
+    });
+  });
+
   it('double undo: the loser of the claim runs nothing and returns the view', async () => {
     const first = build();
     await run(() => first.service.undoStep(input));

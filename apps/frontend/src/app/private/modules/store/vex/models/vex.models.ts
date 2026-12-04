@@ -235,6 +235,22 @@ export interface VexPlanStepChange {
   to: unknown;
 }
 
+/**
+ * FV0 · TV0.2 — who answers for a fiscal or accounting write: `standard`
+ * (accounting) or `strict` (fiscal, reinforced notice). Absent on everything
+ * else, so queries and exports never show the notice.
+ */
+export type VexFiscalResponsibility = 'standard' | 'strict';
+
+/** Strongest responsibility among several previews (`strict` wins). */
+export function strongestFiscalResponsibility(
+  levels: ReadonlyArray<VexFiscalResponsibility | undefined>,
+): VexFiscalResponsibility | null {
+  if (levels.includes('strict')) return 'strict';
+  if (levels.includes('standard')) return 'standard';
+  return null;
+}
+
 /** One write inside a proposed plan, with its previewed diff. */
 export interface VexPlanStep {
   step_id: string;
@@ -247,6 +263,8 @@ export interface VexPlanStep {
     target: string;
     changes: VexPlanStepChange[];
     message?: string;
+    /** FV0: stamped by the server registry on fiscal/accounting writes. */
+    fiscalResponsibility?: VexFiscalResponsibility;
   };
   /** Irreversible steps always ask their own confirmation. */
   irreversible: boolean;
@@ -433,6 +451,8 @@ export interface VexWriteBatchStep {
     changes: Array<{ field: string; label: string; from: unknown; to: unknown }>;
     message?: string;
     domain?: string;
+    /** FV0: stamped by the server registry on fiscal/accounting writes. */
+    fiscalResponsibility?: VexFiscalResponsibility;
   };
   compensable: boolean;
   can_undo: boolean;

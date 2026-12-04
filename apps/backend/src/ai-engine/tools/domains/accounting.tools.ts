@@ -1616,6 +1616,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_JOURNAL_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const resolved = await resolveJournalDraft(args ?? {});
         if (!resolved.ok) {
@@ -1707,6 +1708,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_JOURNAL_POST],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const resolved = await resolveEntryForFlow(args ?? {}, 'postea');
         if (!resolved.ok) {
@@ -1802,6 +1804,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_JOURNAL_VOID],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args, _context) => {
         const resolved = await resolveEntryForFlow(args ?? {}, 'anula');
@@ -1908,6 +1911,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_PERIODS_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const name = cleanString(args?.name) ?? '(sin nombre)';
         const validated = toValidatedDto(CreateFiscalPeriodDto, {
@@ -2013,6 +2017,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_PERIODS_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args, _context) => {
         const label = `Periodo fiscal #${args?.fiscal_period_id ?? '?'}`;
@@ -2157,6 +2162,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_CHART_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const code = cleanString(args?.code) ?? '(sin código)';
         const validated = toValidatedDto(CreateAccountDto, {
@@ -2308,6 +2314,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_CHART_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const label = `Cuenta PUC #${args?.account_id ?? '?'}`;
         const account_id = toPositiveInt(args?.account_id);
@@ -2515,6 +2522,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_MAPPINGS_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, context) => {
         const key = cleanString(args?.mapping_key) ?? '(sin clave)';
         const code = cleanString(args?.account_code) ?? '(sin cuenta)';
@@ -2670,6 +2678,8 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_MAPPINGS_RESET],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
+      irreversible: true,
       preview: async (args, context) => {
         if (!context.organization_id) {
           return writePreviewError(
@@ -2778,6 +2788,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_JOURNAL_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         // R4 · DT-68: la tarjeta de confirmación no lleva números internos.
         const label = 'Asiento automático pendiente';

@@ -238,6 +238,7 @@ export function createReceivablesPayablesTools(
       },
       requiredPermissions: [PERM_AR_PAYMENT],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args) => {
         const id = toPositiveInt(args?.receivable_id);
@@ -491,6 +492,7 @@ export function createReceivablesPayablesTools(
       },
       requiredPermissions: [PERM_AP_PAYMENT],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args) => {
         const id = toPositiveInt(args?.payable_id);

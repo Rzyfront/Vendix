@@ -14,6 +14,8 @@ import { ManualCertificateIssuerAdapter } from '../../../domains/store/invoicing
 import { CertificateValidationResult } from '../../../domains/store/invoicing/dian-config/certificates/certificate-issuer.interface';
 import { buildDianCertificateS3Key } from '../../../domains/store/invoicing/dian-config/certificates/certificate-s3-key.util';
 import { S3Service } from '../../../common/services/s3.service';
+import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
+import { emissionDocumentFor } from '../../../domains/store/invoicing/services/invoice-emission-gate.service';
 import { resolveDianPartyTaxScheme } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-codes';
 import { toDianTaxLevelCode } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-level-codes';
 
@@ -25,6 +27,12 @@ export interface InvoicingToolDeps {
   dianConfigService: DianConfigService;
   certificateAdapter: ManualCertificateIssuerAdapter;
   s3Service: S3Service;
+  /**
+   * FV0 · TV0.5: plan lock run first in every N3 preview (send to the DIAN,
+   * accept or reject). Optional so specs and contexts without it keep working;
+   * the services still enforce it at apply time.
+   */
+  planEmissionGate?: EmissionPlanGate;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -237,6 +245,7 @@ export function createInvoicingTools(
     dianConfigService,
     certificateAdapter,
     s3Service,
+    planEmissionGate,
   } = deps;
 
   /**
@@ -703,6 +712,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const invoiceId = toPositiveInt(args.invoice_id);
         if (!invoiceId) {
@@ -861,8 +871,9 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
-      preview: async (args, _context): Promise<ToolPreview> => {
+      preview: async (args, context): Promise<ToolPreview> => {
         const invoiceId = toPositiveInt(args.invoice_id);
         if (!invoiceId) {
           return {
@@ -872,6 +883,24 @@ export function createInvoicingTools(
             message:
               'invoice_id inválido: debe ser un entero positivo. Revisa el id con get_invoice_status (F-28).',
           };
+        }
+        // FV0 · TV0.5: el plan primero (mismo orden y texto que F2), con el
+        // documento real (factura, nota, documento soporte) para el mensaje.
+        if (planEmissionGate) {
+          let document: any = null;
+          try {
+            document = await invoicingService.findOne(invoiceId);
+          } catch {
+            document = null;
+          }
+          const locked = await emissionLockPreview(planEmissionGate, {
+            family: 'invoicing',
+            document: emissionDocumentFor(document?.invoice_type),
+            document_number: document?.invoice_number ?? null,
+            context,
+            target: 'Emitir factura ante la DIAN',
+          });
+          if (locked) return locked;
         }
         const gate = await resolveEmissionGate(invoiceId);
         if (!gate.ok) {
@@ -993,8 +1022,9 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
-      preview: async (args, _context): Promise<ToolPreview> => {
+      preview: async (args, context): Promise<ToolPreview> => {
         const invoiceId = toPositiveInt(args.invoice_id);
         if (!invoiceId) {
           return {
@@ -1015,6 +1045,7 @@ export function createInvoicingTools(
               'action inválida: usa accept, reject, cancel o void según el estado que muestra get_invoice_status (F-28).',
           };
         }
+
         const note =
           typeof args.note === 'string' && args.note.trim()
             ? args.note.trim()
@@ -1037,6 +1068,17 @@ export function createInvoicingTools(
             changes: [],
             message: `No se pudo leer la factura ${invoiceId}: ${describeReadError(error)}. Verifica el id con get_invoice_status (F-28).`,
           };
+        }
+        // FV0 · TV0.5 (DT-72): aceptar o rechazar ante la DIAN pide el plan.
+        if (action === 'accept' || action === 'reject') {
+          const locked = await emissionLockPreview(planEmissionGate, {
+            family: 'invoicing',
+            document: 'document_event',
+            document_number: invoice?.invoice_number ?? null,
+            context,
+            target: `${ACCEPT_INVOICE_LABELS[action]} ${invoiceSubject(invoice)}`,
+          });
+          if (locked) return locked;
         }
         const target = ACCEPT_INVOICE_TARGETS[action];
         const exits = invoiceFlowService.getValidTransitions(
@@ -1192,6 +1234,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const orderId = toPositiveInt(args.order_id);
         if (!orderId) {
@@ -1355,6 +1398,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const configId = toPositiveInt(args.config_id);
         if (!configId) {
@@ -1479,6 +1523,7 @@ export function createInvoicingTools(
       },
       requiredPermissions: ['invoicing:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const configId = toPositiveInt(args.config_id);
         if (!configId) {

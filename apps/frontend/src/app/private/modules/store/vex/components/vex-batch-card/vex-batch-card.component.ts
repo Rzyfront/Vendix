@@ -22,8 +22,10 @@ import {
   VexWriteBatchStatus,
   VexWriteBatchStep,
   VexWriteBatchStepStatus,
+  strongestFiscalResponsibility,
 } from '../../models/vex.models';
 import { VexApiService } from '../../services/vex-api.service';
+import { VexResponsibilityNoticeComponent } from '../vex-responsibility-notice/vex-responsibility-notice.component';
 import { VEX_COPY } from '../../vex-copy';
 
 const POLL_MS = 1000;
@@ -66,7 +68,7 @@ interface StepGroup {
 @Component({
   selector: 'vendix-vex-batch-card',
   standalone: true,
-  imports: [ButtonComponent, IconComponent],
+  imports: [ButtonComponent, IconComponent, VexResponsibilityNoticeComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section
@@ -235,6 +237,11 @@ interface StepGroup {
           }
         </div>
 
+        @if (is_proposed()) {
+          <vendix-vex-responsibility-notice
+            [level]="batch_responsibility()"
+          ></vendix-vex-responsibility-notice>
+        }
         @if (is_proposed() || (busy() && b.status === 'executing')) {
           <footer class="flex flex-col gap-2 sm:flex-row">
             <app-button
@@ -321,6 +328,13 @@ export class VexBatchCardComponent {
   });
 
   protected readonly selected_count = computed(() => this.selected().size);
+
+  /** FV0 · TV0.2: strongest notice among the batch's steps (`strict` wins). */
+  protected readonly batch_responsibility = computed(() =>
+    strongestFiscalResponsibility(
+      (this.batch()?.steps ?? []).map((s) => s.preview.fiscalResponsibility),
+    ),
+  );
 
   protected readonly approve_label = computed(() => {
     const total = this.batch()?.steps.length ?? 0;

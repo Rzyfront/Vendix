@@ -2,6 +2,7 @@ import { RegisteredTool } from '../interfaces/tool.interface';
 import { BulkImportService } from '../../../domains/store/bulk-import/services/bulk-import.service';
 import {
   BULK_IMPORT_ENTITIES,
+  BULK_IMPORT_MAX_RECORDS,
   BULK_IMPORT_MODES,
   ORPHAN_VARIANT_POLICIES,
   SERVICE_IMPORT_KINDS,
@@ -70,6 +71,12 @@ function buildEntityTool(
     requiredPermissions: string[];
     description: string;
     extraProperties?: Record<string, any>;
+    /**
+     * FV0 · TV0.8 (R6 · RV0.8): fiscal and accounting imports from the chat
+     * take the whole file or nothing — above this many rows the dry run
+     * refuses («desde Vex puedes importar hasta 500») instead of windowing.
+     */
+    maxTotalRows?: number;
   },
 ): RegisteredTool {
   return {
@@ -136,7 +143,11 @@ function buildEntityTool(
             typeof args.row_limit === 'number' ? args.row_limit : undefined,
         };
 
-        const session = await deps.bulkImport.dryRun(config.entity, dto);
+        const session = config.maxTotalRows
+          ? await deps.bulkImport.dryRun(config.entity, dto, {
+              maxTotalRows: config.maxTotalRows,
+            })
+          : await deps.bulkImport.dryRun(config.entity, dto);
         const formatted = deps.bulkImport.formatSessionForAgent(session);
 
         const applyBody = formatted.initial_load_requires_ack
@@ -385,7 +396,8 @@ export function createBulkImportTools(
       domain: 'payroll',
       requiredPermissions: ['store:payroll:employees:bulk:upload'],
       description:
-        'Valida y prepara una carga masiva de empleados de nómina (hasta 500 por operación) SIN escribir nada. Normaliza contratos, frecuencias de pago, salarios y datos de seguridad social. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/employees/apply.',
+        'Valida y prepara una carga masiva de empleados de nómina SIN escribir nada. Desde Vex el archivo completo puede tener hasta 500 filas: si trae más, no se procesa por tandas y la persona debe usar la pantalla de importación. Normaliza contratos, frecuencias de pago, salarios y datos de seguridad social. Tras aprobación humana, se aplica con write_endpoint sobre store/bulk-import/employees/apply.',
+      maxTotalRows: BULK_IMPORT_MAX_RECORDS,
     }),
     buildEntityTool(deps, {
       name: 'bulk_memberships',
