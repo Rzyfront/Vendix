@@ -1,4 +1,4 @@
-import { Component, inject, signal, computed } from '@angular/core';
+import { Component, TemplateRef, inject, signal, computed, viewChild } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 
@@ -7,10 +7,13 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
+  InputComponent,
+  ResponsiveDataViewComponent,
 } from '../../../../../../../shared/components/index';
+import type { ItemListCardConfig, TableColumn } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
-import { AuxiliaryLedgerReport } from '../../../interfaces/accounting.interface';
+import { AuxiliaryLedgerLine, AuxiliaryLedgerReport } from '../../../interfaces/accounting.interface';
 import { EntrySourceLinkComponent } from '../../journal-entries/entry-source-link/entry-source-link.component';
 import { ThirdPartyPickerComponent } from '../../shared/third-party-picker/third-party-picker.component';
 import {
@@ -33,7 +36,15 @@ interface ApiResponse<T> {
 @Component({
   selector: 'vendix-subsidiary-ledger',
   standalone: true,
-  imports: [ButtonComponent, CardComponent, IconComponent, EntrySourceLinkComponent, ThirdPartyPickerComponent],
+  imports: [
+    ButtonComponent,
+    CardComponent,
+    IconComponent,
+    InputComponent,
+    ResponsiveDataViewComponent,
+    EntrySourceLinkComponent,
+    ThirdPartyPickerComponent,
+  ],
   template: `
     <div class="w-full">
       <app-card [responsive]="true" [padding]="false" customClasses="md:min-h-[400px]">
@@ -53,18 +64,13 @@ interface ApiResponse<T> {
             <p class="text-xs text-text-secondary">{{ labels.hint }}</p>
 
             <div class="grid grid-cols-1 gap-2 md:grid-cols-5 md:items-end">
-              <label class="flex flex-col text-xs text-text-secondary">
-                {{ filterLabels.account }}
-                <input
-                  type="text"
-                  inputmode="numeric"
-                  class="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm"
-                  data-testid="ledger-account"
-                  [placeholder]="filterLabels.account_placeholder"
-                  [value]="accountCode()"
-                  (input)="accountCode.set($any($event.target).value)"
-                />
-              </label>
+              <app-input
+                data-testid="ledger-account"
+                [label]="filterLabels.account"
+                [placeholder]="filterLabels.account_placeholder"
+                [maxlength]="20"
+                (inputChange)="accountCode.set($event)"
+              ></app-input>
               <div class="md:col-span-2">
                 <vendix-third-party-picker
                   scope="store"
@@ -73,24 +79,16 @@ interface ApiResponse<T> {
                   (picked)="thirdPartyLabel.set($event?.display ?? null)"
                 ></vendix-third-party-picker>
               </div>
-              <label class="flex flex-col text-xs text-text-secondary">
-                {{ filterLabels.date_from }}
-                <input
-                  type="date"
-                  class="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm"
-                  [value]="dateFrom() ?? ''"
-                  (input)="dateFrom.set($any($event.target).value || null)"
-                />
-              </label>
-              <label class="flex flex-col text-xs text-text-secondary">
-                {{ filterLabels.date_to }}
-                <input
-                  type="date"
-                  class="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm"
-                  [value]="dateTo() ?? ''"
-                  (input)="dateTo.set($any($event.target).value || null)"
-                />
-              </label>
+              <app-input
+                type="date"
+                [label]="filterLabels.date_from"
+                (inputChange)="dateFrom.set($event || null)"
+              ></app-input>
+              <app-input
+                type="date"
+                [label]="filterLabels.date_to"
+                (inputChange)="dateTo.set($event || null)"
+              ></app-input>
             </div>
             <div class="flex justify-end">
               <app-button
@@ -121,7 +119,7 @@ interface ApiResponse<T> {
           } @else if (report(); as r) {
             <div class="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600" data-testid="ledger-heading">
               @if (r.account) {
-                <span>Cuenta: <span class="font-mono font-bold">{{ r.account.code }}</span> — {{ r.account.name }}</span>
+                <span>{{ labels.account_heading }}: <span class="font-mono font-bold">{{ r.account.code }}</span> — {{ r.account.name }}</span>
               }
               @if (r.third_party) {
                 <span>{{ filterLabels.third_party }}: <span class="font-bold">{{ thirdPartyLabel() ?? r.third_party.display }}</span></span>
@@ -161,49 +159,22 @@ interface ApiResponse<T> {
                     </span>
                   </div>
 
-                  <div class="overflow-x-auto">
-                    <table class="w-full text-xs md:text-sm">
-                      <thead class="text-left text-text-secondary">
-                        <tr>
-                          <th class="px-3 py-2">{{ labels.columns.date }}</th>
-                          <th class="px-3 py-2">{{ labels.columns.entry }}</th>
-                          <th class="px-3 py-2">{{ labels.columns.source }}</th>
-                          <th class="px-3 py-2">{{ labels.columns.third_party }}</th>
-                          <th class="px-3 py-2">{{ labels.columns.store }}</th>
-                          <th class="px-3 py-2">{{ labels.columns.description }}</th>
-                          <th class="px-3 py-2 text-right">{{ labels.columns.debit }}</th>
-                          <th class="px-3 py-2 text-right">{{ labels.columns.credit }}</th>
-                          <th class="px-3 py-2 text-right">{{ labels.columns.balance }}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        @for (line of section.lines; track $index) {
-                          <tr class="border-t border-border">
-                            <td class="px-3 py-2 whitespace-nowrap">{{ date(line.entry_date) }}</td>
-                            <td class="px-3 py-2 font-mono">{{ line.entry_number }}</td>
-                            <td class="px-3 py-2"><vendix-entry-source-link [source]="line.source" /></td>
-                            <td class="px-3 py-2">{{ line.third_party_display || '—' }}</td>
-                            <td class="px-3 py-2">{{ line.store_name || '—' }}</td>
-                            <td class="px-3 py-2">{{ line.line_description || line.entry_description || '—' }}</td>
-                            <td class="px-3 py-2 text-right font-mono">{{ line.debit_amount > 0 ? money(line.debit_amount) : '—' }}</td>
-                            <td class="px-3 py-2 text-right font-mono">{{ line.credit_amount > 0 ? money(line.credit_amount) : '—' }}</td>
-                            <td class="px-3 py-2 text-right font-mono">{{ money(line.running_balance) }}</td>
-                          </tr>
-                        } @empty {
-                          <tr class="border-t border-border">
-                            <td colspan="9" class="px-3 py-3 text-center text-text-secondary">{{ labels.empty }}</td>
-                          </tr>
-                        }
-                      </tbody>
-                      <tfoot class="border-t border-border font-semibold">
-                        <tr>
-                          <td colspan="6" class="px-3 py-2 text-right">{{ labels.closing_balance }}</td>
-                          <td class="px-3 py-2 text-right font-mono">{{ money(section.total_debit) }}</td>
-                          <td class="px-3 py-2 text-right font-mono">{{ money(section.total_credit) }}</td>
-                          <td class="px-3 py-2 text-right font-mono" data-testid="ledger-closing">{{ money(section.closing_balance) }}</td>
-                        </tr>
-                      </tfoot>
-                    </table>
+                  <app-responsive-data-view
+                    [data]="section.lines"
+                    [columns]="lineColumns()"
+                    [cardConfig]="lineCardConfig"
+                    [loading]="false"
+                    [emptyMessage]="labels.empty"
+                    emptyIcon="book-open"
+                  ></app-responsive-data-view>
+
+                  <div class="flex flex-wrap justify-end gap-4 border-t border-border px-4 py-2 font-mono text-sm font-semibold">
+                    <span>{{ labels.total_debit }}: {{ money(section.total_debit) }}</span>
+                    <span>{{ labels.total_credit }}: {{ money(section.total_credit) }}</span>
+                    <span>
+                      {{ labels.closing_balance }}:
+                      <span data-testid="ledger-closing">{{ money(section.closing_balance) }}</span>
+                    </span>
                   </div>
                 </div>
               }
@@ -225,6 +196,10 @@ interface ApiResponse<T> {
           }
         </div>
       </app-card>
+
+      <ng-template #sourceCell let-row>
+        <vendix-entry-source-link [source]="row.source" />
+      </ng-template>
     </div>
   `,
 })
@@ -246,6 +221,40 @@ export class SubsidiaryLedgerComponent {
   readonly errorMessage = signal<string | null>(null);
   readonly report = signal<AuxiliaryLedgerReport | null>(null);
 
+  private readonly sourceCell = viewChild<TemplateRef<unknown>>('sourceCell');
+
+  /** Columnas de los movimientos (tabla en escritorio, tarjetas en móvil). */
+  readonly lineColumns = computed<TableColumn[]>(() => [
+    { key: 'entry_date', label: this.labels.columns.date, transform: (v) => this.date(v) },
+    { key: 'entry_number', label: this.labels.columns.entry },
+    { key: 'source', label: this.labels.columns.source, template: this.sourceCell() },
+    { key: 'third_party_display', label: this.labels.columns.third_party, defaultValue: '—' },
+    { key: 'store_name', label: this.labels.columns.store, defaultValue: '—' },
+    {
+      key: 'line_description',
+      label: this.labels.columns.description,
+      transform: (_v, row?: AuxiliaryLedgerLine) => this.description(row),
+    },
+    { key: 'debit_amount', label: this.labels.columns.debit, align: 'right', transform: (v) => this.amount(v) },
+    { key: 'credit_amount', label: this.labels.columns.credit, align: 'right', transform: (v) => this.amount(v) },
+    { key: 'running_balance', label: this.labels.columns.balance, align: 'right', transform: (v) => this.money(v) },
+  ]);
+
+  readonly lineCardConfig: ItemListCardConfig = {
+    titleKey: 'entry_number',
+    subtitleTransform: (row: AuxiliaryLedgerLine) =>
+      [this.date(row.entry_date), row.source?.display].filter(Boolean).join(' · '),
+    noteTransform: (row: AuxiliaryLedgerLine) =>
+      [row.third_party_display, row.store_name, this.description(row)].filter((v) => v && v !== '—').join(' · '),
+    detailKeys: [
+      { key: 'debit_amount', label: this.labels.columns.debit, icon: 'arrow-down-circle', transform: (v) => this.amount(v) },
+      { key: 'credit_amount', label: this.labels.columns.credit, icon: 'arrow-up-circle', transform: (v) => this.amount(v) },
+    ],
+    footerKey: 'running_balance',
+    footerLabel: this.labels.columns.balance,
+    footerTransform: (v) => this.money(v),
+  };
+
   readonly canQuery = computed(() => this.accountCode().trim().length > 0 || !!this.thirdParty());
   readonly truncatedMessage = computed(() =>
     this.labels.truncated(String(this.report()?.line_limit ?? '').replace(/\B(?=(\d{3})+(?!\d))/g, '.')),
@@ -257,6 +266,14 @@ export class SubsidiaryLedgerComponent {
 
   date(value: string | null): string {
     return value ? formatDateOnlyUTC(value) : '—';
+  }
+
+  private amount(value: number): string {
+    return Number(value) > 0 ? this.money(value) : '—';
+  }
+
+  private description(row: AuxiliaryLedgerLine | undefined): string {
+    return row?.line_description || row?.entry_description || '—';
   }
 
   async loadReport(): Promise<void> {

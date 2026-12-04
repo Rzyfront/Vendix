@@ -54,6 +54,12 @@ export interface ReportDefinition {
   columns: ReportColumn[];
   exportFilename: string;
   dataEndpoint: string;
+  /**
+   * FT2: la ruta carga una pantalla propia que pide sus propios filtros (p. ej.
+   * el libro auxiliar exige cuenta o tercero). El flujo genérico nunca pide
+   * `dataEndpoint` para este reporte.
+   */
+  ownScreen?: boolean;
   exportEndpoint?: string;
   /** Endpoint del PDF del reporte (mismas filas y totales que la pantalla y el XLSX). */
   pdfEndpoint?: string;

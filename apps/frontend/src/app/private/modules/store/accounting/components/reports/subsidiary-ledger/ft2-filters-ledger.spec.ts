@@ -221,6 +221,12 @@ describe('FT2 · libro auxiliar (RT4.1)', () => {
     expect(text).toContain('Centro');
     expect(text).toContain('Naturaleza: Débito');
     expect(el.querySelector('[data-testid="ledger-truncated"]')!.textContent).toContain('10.000');
+    expect(el.querySelector('[data-testid="ledger-heading"]')!.textContent).toContain('Cuenta: 1305');
+    // Componentes de la casa: campos `app-input` y movimientos en tabla/tarjetas.
+    expect(el.querySelectorAll('app-input').length).toBe(3);
+    expect(el.querySelectorAll('app-responsive-data-view').length).toBe(1);
+    expect(text).toContain('AS-0012');
+    expect(text).toContain('Pago cliente');
     // Ningún id interno en pantalla (DT-68).
     expect(text).not.toContain('502');
     http.verify();

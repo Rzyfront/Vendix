@@ -41,6 +41,7 @@ export const ENTRY_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }>
 
 export const AUXILIARY_LEDGER_LABELS = {
   title: 'Libro auxiliar',
+  account_heading: 'Cuenta',
   hint: 'Elige una cuenta, un tercero o los dos.',
   query: 'Consultar',
   opening_balance: 'Saldo inicial',
