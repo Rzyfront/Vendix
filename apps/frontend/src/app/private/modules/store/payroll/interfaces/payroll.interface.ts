@@ -259,7 +259,10 @@ export interface PayrollStats {
   total_net_pay: number;
   active_employees: number;
   total_employer_cost: number;
+  /** Average net pay per employee of the latest period (not accumulated). */
   avg_salary: number;
+  avg_salary_period_start?: string | null;
+  avg_salary_period_end?: string | null;
 }
 
 export interface EmployeeStats {

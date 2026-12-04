@@ -1,5 +1,6 @@
 import { Component, inject, DestroyRef } from '@angular/core';
 import { toSignal , takeUntilDestroyed} from '@angular/core/rxjs-interop';
+import { ActivatedRoute } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { Actions, ofType } from '@ngrx/effects';
 import { Observable } from 'rxjs';
@@ -62,6 +63,9 @@ export class PayrollRunsPageComponent {
   private actions$ = inject(Actions);
   private currencyService = inject(CurrencyFormatService);
   private destroyRef = inject(DestroyRef);
+  private route = inject(ActivatedRoute);
+  /** Run requested through `?run=<id>` (reports «Ver nómina»), until it loads. */
+  private pendingRunId: number | null = null;
 readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
     initialValue: [] as PayrollRun[] });
   readonly payrollRunsLoading = toSignal(
@@ -87,9 +91,23 @@ readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
       .subscribe((run) => {
         if (
           this.isPayrollRunDetailModalOpen &&
-          this.selectedPayrollRun?.id === run.id
+          (this.selectedPayrollRun?.id === run.id ||
+            this.pendingRunId === run.id)
         ) {
           this.selectedPayrollRun = run;
+          this.pendingRunId = null;
+        }
+      });
+
+    // Deep link from the reports: `/admin/payroll/runs?run=<id>` opens that run.
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const id = Number(params.get('run'));
+        if (Number.isInteger(id) && id > 0) {
+          this.pendingRunId = id;
+          this.isPayrollRunDetailModalOpen = true;
+          this.store.dispatch(loadPayrollRun({ id }));
         }
       });
 
