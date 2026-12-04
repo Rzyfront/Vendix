@@ -1,5 +1,5 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { switchMap } from 'rxjs/operators';
 import { map } from 'rxjs';
@@ -10,14 +10,22 @@ import {
   CardComponent,
   ItemListCardConfig,
   ResponsiveDataViewComponent,
+  TableAction,
   StatsComponent,
   TableColumn,
 } from '../../../../../../shared/components/index';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { extractApiError } from '../../../../../../shared/utils/http-error.util';
+import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 import {
+  EXOGENOUS_BLOCKED_NOTICE,
+  EXOGENOUS_DRAFT_NOTICE_FALLBACK,
+  ExogenousDraftNotice,
   ExogenousReport,
   ExogenousStats,
+  ExogenousSuggestedAction,
+  isExogenousFormatBlocked,
 } from '../../../../store/exogenous/interfaces/exogenous.interface';
 import { OrgExogenousService } from './services/org-exogenous.service';
 
@@ -84,6 +92,21 @@ interface ExogenousFormat {
         />
       </div>
 
+      <app-alert-banner variant="warning" [heading]="draftNotice().label">
+        {{ draftNotice().reason }}
+      </app-alert-banner>
+
+      @if (actionError(); as msg) {
+        <app-alert-banner variant="danger" heading="No se pudo completar la acción">
+          {{ msg }}
+          @if (suggestedAction(); as action) {
+            <app-button bannerActions variant="secondary" size="sm" (clicked)="goToSuggested(action)">
+              {{ action.label }}
+            </app-button>
+          }
+        </app-alert-banner>
+      }
+
       @if (errorMessage(); as msg) {
         <app-alert-banner variant="danger" heading="No se pudo cargar la información exógena">
           {{ msg }}
@@ -116,17 +139,25 @@ interface ExogenousFormat {
               class="block w-64 rounded-md border border-border bg-background px-3 py-2 text-sm text-text-primary focus:border-primary focus:ring-primary"
             >
               @for (format of formats; track format.code) {
-                <option [value]="format.code">{{ format.code }} - {{ format.label }}</option>
+                <option [value]="format.code" [disabled]="isBlocked(format.code)">
+                  {{ format.code }} - {{ format.label }}{{ isBlocked(format.code) ? ' (bloqueado)' : '' }}
+                </option>
               }
             </select>
           </div>
-          <app-button variant="primary" [loading]="generating()" (clicked)="generate()">
+          <app-button variant="primary" [loading]="generating()" [disabled]="isBlocked(selectedFormat())" (clicked)="generate()">
             Generar
           </app-button>
           <app-button variant="secondary" [loading]="validating()" (clicked)="validate()">
             Validar Datos
           </app-button>
+          <app-button variant="secondary" [loading]="downloadingAux()" (clicked)="downloadAuxiliary()">
+            Descargar auxiliar por tercero (Excel)
+          </app-button>
         </div>
+        @if (isBlocked(selectedFormat())) {
+          <p class="mt-3 text-sm text-text-secondary">{{ blockedNotice }}</p>
+        }
       </app-card>
 
       <app-card [responsive]="true" [padding]="false" class="mt-3 block">
@@ -150,6 +181,7 @@ interface ExogenousFormat {
             [data]="reports()"
             [columns]="tableColumns"
             [cardConfig]="cardConfig"
+            [actions]="actions"
             [loading]="loading()"
             [sortable]="true"
             emptyTitle="Sin reportes"
@@ -168,6 +200,7 @@ export class OrgExogenousComponent {
   private readonly errors = inject(ApiErrorService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   private readonly storeId = toSignal(
@@ -181,6 +214,11 @@ export class OrgExogenousComponent {
   readonly reports = signal<ExogenousReport[]>([]);
   readonly stats = signal<ExogenousStats | null>(null);
   readonly errorMessage = signal<string | null>(null);
+  readonly actionError = signal<string | null>(null);
+  readonly suggestedAction = signal<ExogenousSuggestedAction | null>(null);
+  readonly downloadingAux = signal(false);
+  readonly draftNotice = signal<ExogenousDraftNotice>(EXOGENOUS_DRAFT_NOTICE_FALLBACK);
+  readonly blockedNotice = EXOGENOUS_BLOCKED_NOTICE;
   readonly feedback = signal<string | null>(null);
   readonly feedbackVariant = signal<'success' | 'warning'>('success');
 
@@ -203,6 +241,27 @@ export class OrgExogenousComponent {
     submitted: 'Enviado',
     rejected: 'Rechazado',
   };
+
+  readonly actions: TableAction[] = [
+    {
+      label: 'Descargar TXT',
+      icon: 'download',
+      variant: 'primary',
+      action: (report: ExogenousReport) => this.download(report),
+      show: (report: ExogenousReport) =>
+        ['generated', 'validated', 'submitted'].includes(report.status) &&
+        !isExogenousFormatBlocked(report.format_code),
+    },
+    {
+      label: 'Marcar enviado',
+      icon: 'send',
+      variant: 'success',
+      action: (report: ExogenousReport) => this.submit(report),
+      show: (report: ExogenousReport) =>
+        ['generated', 'validated'].includes(report.status) &&
+        !isExogenousFormatBlocked(report.format_code),
+    },
+  ];
 
   readonly tableColumns: TableColumn[] = [
     {
@@ -336,7 +395,80 @@ export class OrgExogenousComponent {
     this.selectedFormat.set((event.target as HTMLSelectElement).value);
   }
 
+  isBlocked(code: string): boolean {
+    return isExogenousFormatBlocked(code);
+  }
+
+  private fail(err: unknown, fallback: string): void {
+    const info = extractApiError(err);
+    this.actionError.set(info.message || fallback);
+    const action = (err as any)?.error?.details?.suggested_action;
+    this.suggestedAction.set(
+      info.status === 409 && action?.route && action?.label ? action : null,
+    );
+  }
+
+  private clearError(): void {
+    this.actionError.set(null);
+    this.suggestedAction.set(null);
+  }
+
+  goToSuggested(action: ExogenousSuggestedAction): void {
+    this.router.navigateByUrl(action.route);
+  }
+
+  download(report: ExogenousReport): void {
+    this.clearError();
+    this.service
+      .downloadReport(report.id, this.scopeQuery())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          const url = res?.data?.download_url;
+          if (url) {
+            window.open(url, '_blank');
+          } else {
+            this.actionError.set('No se pudo obtener el enlace de descarga.');
+          }
+        },
+        error: (err) => this.fail(err, 'No se pudo descargar el archivo.'),
+      });
+  }
+
+  submit(report: ExogenousReport): void {
+    this.clearError();
+    this.service
+      .submitReport(report.id, this.scopeQuery())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.loadStats();
+          this.reloadReports();
+        },
+        error: (err) => this.fail(err, 'No se pudo marcar el reporte como enviado.'),
+      });
+  }
+
+  downloadAuxiliary(): void {
+    this.clearError();
+    this.downloadingAux.set(true);
+    this.service
+      .downloadAuxiliary(this.selectedYear(), this.scopeQuery())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (blob) => {
+          this.downloadingAux.set(false);
+          downloadBlob(blob, `auxiliar-por-tercero-${this.selectedYear()}.xlsx`);
+        },
+        error: (err) => {
+          this.downloadingAux.set(false);
+          this.fail(err, 'No se pudo descargar el auxiliar por tercero.');
+        },
+      });
+  }
+
   generate(): void {
+    this.clearError();
     this.generating.set(true);
     this.feedback.set(null);
     this.service
@@ -346,14 +478,16 @@ export class OrgExogenousComponent {
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.generating.set(false);
+          const notice = (res?.data as any)?.draft_notice;
+          if (notice) this.draftNotice.set(notice);
           this.loadStats();
           this.reloadReports();
         },
         error: (err) => {
           this.generating.set(false);
-          this.errorMessage.set(this.errors.humanize(err, 'No se pudo generar el reporte.'));
+          this.fail(err, 'No se pudo generar el reporte.');
         },
       });
   }

@@ -1,15 +1,22 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import { ExogenousService } from './services/exogenous.service';
 import {
+  EXOGENOUS_BLOCKED_NOTICE,
+  EXOGENOUS_DRAFT_NOTICE_FALLBACK,
   ExogenousDownloadResult,
+  ExogenousDraftNotice,
   ExogenousReport,
+  ExogenousSuggestedAction,
+  isExogenousFormatBlocked,
   ExogenousStats,
   ExogenousValidationResult,
 } from './interfaces/exogenous.interface';
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
 import {
+  AlertBannerComponent,
   ResponsiveDataViewComponent,
   ToastService,
   TableColumn,
@@ -17,6 +24,8 @@ import {
   ItemListCardConfig,
 } from '../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
+import { extractApiError } from '../../../../shared/utils/http-error.util';
+import { downloadBlob } from '../../../../shared/utils/download-blob.util';
 import { ExogenousValidationPanelComponent } from './components/exogenous-validation-panel.component';
 
 @Component({
@@ -24,12 +33,29 @@ import { ExogenousValidationPanelComponent } from './components/exogenous-valida
   standalone: true,
   imports: [
     FormsModule,
+    AlertBannerComponent,
     StatsComponent,
     ResponsiveDataViewComponent,
     ExogenousValidationPanelComponent,
   ],
   template: `
     <div class="w-full">
+      <app-alert-banner variant="warning" [heading]="draftNotice().label">
+        {{ draftNotice().reason }}
+      </app-alert-banner>
+
+      @if (errorMessage(); as msg) {
+        <app-alert-banner variant="danger" heading="No se pudo completar la acción">
+          {{ msg }}
+          @if (suggestedAction(); as action) {
+            <button bannerActions type="button" (click)="goToSuggested(action)"
+              class="px-3 py-1.5 bg-[var(--color-surface-secondary)] text-text-primary rounded-md text-sm font-medium">
+              {{ action.label }}
+            </button>
+          }
+        </app-alert-banner>
+      }
+
       <!-- Stats -->
       <div class="sticky top-0 z-20 bg-background pb-2 md:static md:z-auto">
         <div class="flex gap-3 overflow-x-auto pb-2 md:grid md:grid-cols-4 md:overflow-visible">
@@ -52,14 +78,14 @@ import { ExogenousValidationPanelComponent } from './components/exogenous-valida
             <label class="block text-sm font-medium text-text-primary mb-1">Formato</label>
             <select [(ngModel)]="selectedFormat" class="block w-64 rounded-md border border-border bg-[var(--color-surface)] text-text-primary shadow-sm focus:border-[var(--color-primary)] focus:ring-[var(--color-primary)] sm:text-sm px-3 py-2">
               <option value="1001">1001 - Retenciones practicadas</option>
-              <option value="1005">1005 - IVA descontable y generado</option>
+              <option value="1005" disabled>1005 - IVA descontable y generado (bloqueado)</option>
               <option value="1007">1007 - Ingresos recibidos</option>
-              <option value="1008">1008 - Saldos cuentas por cobrar</option>
-              <option value="1009">1009 - Saldos cuentas por pagar</option>
+              <option value="1008" disabled>1008 - Saldos cuentas por cobrar (bloqueado)</option>
+              <option value="1009" disabled>1009 - Saldos cuentas por pagar (bloqueado)</option>
               <option value="2276">Formato 2276 — Rentas de trabajo (nómina)</option>
             </select>
           </div>
-          <button (click)="generate()" [disabled]="generating()"
+          <button (click)="generate()" [disabled]="generating() || isBlocked(selectedFormat)"
             class="px-4 py-2 bg-[var(--color-primary)] text-[var(--color-text-on-primary)] rounded-md hover:opacity-90 disabled:opacity-50 text-sm font-medium">
             {{ generating() ? 'Generando...' : 'Generar' }}
           </button>
@@ -67,7 +93,14 @@ import { ExogenousValidationPanelComponent } from './components/exogenous-valida
             class="px-4 py-2 bg-[var(--color-surface-secondary)] text-text-primary rounded-md hover:opacity-90 text-sm font-medium disabled:opacity-50">
             {{ validating() ? 'Validando...' : 'Validar Datos' }}
           </button>
+          <button (click)="downloadAuxiliary()" [disabled]="downloadingAux()"
+            class="px-4 py-2 bg-[var(--color-surface-secondary)] text-text-primary rounded-md hover:opacity-90 text-sm font-medium disabled:opacity-50">
+            {{ downloadingAux() ? 'Descargando...' : 'Descargar auxiliar por tercero (Excel)' }}
+          </button>
         </div>
+        @if (isBlocked(selectedFormat)) {
+          <p class="mt-3 text-sm text-text-secondary">{{ blockedNotice }}</p>
+        }
       </div>
 
       <!-- Validation Panel -->
@@ -96,6 +129,7 @@ export class ExogenousComponent {
   private currencyService = inject(CurrencyFormatService);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
+  private router = inject(Router);
 
   // Pagination exception: bounded reference data — one report per formato DIAN
   // (1001-1009, 2276) por año fiscal; the backend list stays in the tens of rows.
@@ -103,6 +137,11 @@ export class ExogenousComponent {
   stats = signal<ExogenousStats | null>(null);
   generating = signal(false);
   validating = signal(false);
+  downloadingAux = signal(false);
+  errorMessage = signal<string | null>(null);
+  suggestedAction = signal<ExogenousSuggestedAction | null>(null);
+  draftNotice = signal<ExogenousDraftNotice>(EXOGENOUS_DRAFT_NOTICE_FALLBACK);
+  readonly blockedNotice = EXOGENOUS_BLOCKED_NOTICE;
   validation = signal<ExogenousValidationResult | null>(null);
   selectedYear = new Date().getFullYear();
   selectedFormat = '1007';
@@ -200,14 +239,16 @@ export class ExogenousComponent {
       icon: 'download',
       variant: 'primary',
       action: (report: ExogenousReport) => this.download(report),
-      show: (report: ExogenousReport) => this.downloadableStatuses.includes(report.status),
+      show: (report: ExogenousReport) =>
+        this.downloadableStatuses.includes(report.status) && !isExogenousFormatBlocked(report.format_code),
     },
     {
       label: 'Marcar enviado',
       icon: 'send',
       variant: 'success',
       action: (report: ExogenousReport) => this.submit(report),
-      show: (report: ExogenousReport) => ['generated', 'validated'].includes(report.status),
+      show: (report: ExogenousReport) =>
+        ['generated', 'validated'].includes(report.status) && !isExogenousFormatBlocked(report.format_code),
     },
   ];
 
@@ -228,15 +269,59 @@ export class ExogenousComponent {
       });
   }
 
+  isBlocked(code: string): boolean {
+    return isExogenousFormatBlocked(code);
+  }
+
+  private fail(err: unknown, fallback: string): void {
+    const info = extractApiError(err);
+    this.errorMessage.set(info.message || fallback);
+    const action = (err as any)?.error?.details?.suggested_action;
+    this.suggestedAction.set(
+      info.status === 409 && action?.route && action?.label ? action : null,
+    );
+  }
+
+  private clearError(): void {
+    this.errorMessage.set(null);
+    this.suggestedAction.set(null);
+  }
+
+  goToSuggested(action: ExogenousSuggestedAction): void {
+    this.router.navigateByUrl(action.route);
+  }
+
+  downloadAuxiliary() {
+    this.clearError();
+    this.downloadingAux.set(true);
+    this.service.downloadAuxiliary(this.selectedYear)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (blob) => {
+          this.downloadingAux.set(false);
+          downloadBlob(blob, `auxiliar-por-tercero-${this.selectedYear}.xlsx`);
+        },
+        error: (err) => {
+          this.downloadingAux.set(false);
+          this.fail(err, 'No se pudo descargar el auxiliar por tercero');
+        },
+      });
+  }
+
   generate() {
+    this.clearError();
     this.generating.set(true);
     this.service.generateReport({ fiscal_year: this.selectedYear, format_code: this.selectedFormat })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => { this.generating.set(false); this.loadData(); },
-        error: () => {
+        next: (res: any) => {
           this.generating.set(false);
-          this.toastService.show({ variant: 'error', description: 'Error generando el reporte' });
+          if (res?.data?.draft_notice) this.draftNotice.set(res.data.draft_notice);
+          this.loadData();
+        },
+        error: (err) => {
+          this.generating.set(false);
+          this.fail(err, 'Error generando el reporte');
         },
       });
   }

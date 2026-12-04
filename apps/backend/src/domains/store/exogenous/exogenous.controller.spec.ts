@@ -25,6 +25,7 @@ const EXPECTED: Record<string, string[]> = {
   'GET reports/:id/lines': ['exogenous:read'],
   'GET reports/:id/download': ['exogenous:read'],
   'POST reports/:id/submit': ['exogenous:write'],
+  'GET auxiliary/:year/download': ['exogenous:read'],
   'GET validate/:year': ['exogenous:read'],
   'GET stats/:year': ['exogenous:read'],
 };

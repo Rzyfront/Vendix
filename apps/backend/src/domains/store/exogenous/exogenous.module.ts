@@ -6,6 +6,7 @@ import { ExogenousController } from './exogenous.controller';
 import { ExogenousService } from './exogenous.service';
 import { ExogenousGeneratorService } from './exogenous-generator.service';
 import { ExogenousValidatorService } from './exogenous-validator.service';
+import { ExogenousAuxiliaryService } from './exogenous-auxiliary.service';
 import { ExogenousFileBuilderService } from './exogenous-file-builder.service';
 
 @Module({
@@ -16,6 +17,7 @@ import { ExogenousFileBuilderService } from './exogenous-file-builder.service';
     ExogenousGeneratorService,
     ExogenousValidatorService,
     ExogenousFileBuilderService,
+    ExogenousAuxiliaryService,
   ],
   exports: [ExogenousService, ExogenousGeneratorService],
 })
