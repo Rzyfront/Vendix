@@ -9730,6 +9730,17 @@ export const FiscalScopeBlockerCodes = {
 export type FiscalScopeBlockerCode =
   (typeof FiscalScopeBlockerCodes)[keyof typeof FiscalScopeBlockerCodes];
 
+/**
+ * F8 · DT-79: bloqueos que `force` nunca salta. Cambiar de modo a mitad de
+ * periodo o con resoluciones asignadas con numeración usada deja la numeración
+ * DIAN partida entre dos emisores; ni el dueño puede forzarlo.
+ */
+export const NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS: readonly FiscalScopeBlockerCode[] = [
+  FiscalScopeBlockerCodes.INVALID_COMBINATION,
+  FiscalScopeBlockerCodes.NOT_PERIOD_START,
+  FiscalScopeBlockerCodes.ASSIGNED_RESOLUTIONS_IN_USE,
+];
+
 export type ErrorCodeKey = keyof typeof ErrorCodes;
 
 /**

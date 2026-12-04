@@ -215,6 +215,111 @@ describe('FiscalScopeMigrationService', () => {
       expect(preview.can_apply).toBe(true);
     });
 
+    describe('applyChange con force=true (P1-1)', () => {
+      const applyTx = (opts: {
+        resolutions?: any[];
+        documentsThisMonth?: number;
+        pendingInvoices?: number;
+        noActiveStores?: boolean;
+      }) => {
+        const invoicesCount = jest.fn(async ({ where }: any) =>
+          where.issue_date
+            ? opts.documentsThisMonth ?? 0
+            : where.send_status?.in
+              ? opts.pendingInvoices ?? 0
+              : 0,
+        );
+        const tx: any = {
+          ...downClient(opts.resolutions ?? []),
+          invoices: { count: invoicesCount },
+          $queryRawUnsafe: jest.fn(async (sql: string) =>
+            sql.includes('FOR UPDATE')
+              ? [
+                  {
+                    id: 1,
+                    fiscal_scope: 'ORGANIZATION',
+                    operating_scope: 'ORGANIZATION',
+                    account_type: 'MULTI_STORE_ORG',
+                    is_platform: false,
+                  },
+                ]
+              : [{ count: 0 }],
+          ),
+          organizations: { update: jest.fn() },
+          fiscal_scope_audit_log: {
+            create: jest
+              .fn()
+              .mockResolvedValue({ id: 99, changed_at: new Date() }),
+          },
+        };
+        // Sin tiendas activas `applyDownMutations` no muta nada más.
+        if (opts.noActiveStores) tx.stores.findMany = jest.fn().mockResolvedValue([]);
+        const service = new FiscalScopeMigrationService(
+          { $transaction: (cb: any) => cb(tx) } as any,
+          { invalidateFiscalScopeCache: jest.fn() } as any,
+          { log: jest.fn() } as any,
+        );
+        return { tx, service };
+      };
+      const REASON = 'Cambio solicitado por contabilidad';
+
+      it('con resoluciones asignadas con numeración usada, forzar no pasa y no cambia el modo', async () => {
+        const { tx, service } = applyTx({
+          resolutions: [{ prefix: 'FE', current_number: 37, range_from: 1 }],
+        });
+
+        await expect(
+          service.applyChange(1, 'STORE', 10, REASON, true),
+        ).rejects.toMatchObject({
+          response: {
+            code: 'FISCAL_SCOPE_CHANGE_BLOCKED',
+            blockers: [
+              expect.objectContaining({
+                code: 'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE',
+              }),
+            ],
+          },
+        });
+        expect(tx.organizations.update).not.toHaveBeenCalled();
+        expect(tx.fiscal_scope_audit_log.create).not.toHaveBeenCalled();
+      });
+
+      it('a mitad de periodo (ya hay documentos este mes), forzar no pasa', async () => {
+        const { tx, service } = applyTx({ documentsThisMonth: 5 });
+
+        await expect(
+          service.applyChange(1, 'STORE', 10, REASON, true),
+        ).rejects.toMatchObject({
+          response: {
+            code: 'FISCAL_SCOPE_CHANGE_BLOCKED',
+            blockers: [
+              expect.objectContaining({ code: 'FISCAL_SCOPE_NOT_PERIOD_START' }),
+            ],
+          },
+        });
+        expect(tx.organizations.update).not.toHaveBeenCalled();
+      });
+
+      it('un bloqueo que no es de DT-79 se sigue pudiendo forzar y queda auditado', async () => {
+        const { tx, service } = applyTx({ pendingInvoices: 2, noActiveStores: true });
+
+        const result = await service.applyChange(1, 'STORE', 10, REASON, true);
+
+        expect(result.forced).toBe(true);
+        const snapshot =
+          tx.fiscal_scope_audit_log.create.mock.calls[0][0].data.blocker_snapshot;
+        expect(snapshot.map((b: any) => b.code)).toEqual([
+          'FISCAL_SCOPE_PENDING_INVOICES',
+          'FISCAL_SCOPE_NO_ACTIVE_STORES',
+        ]);
+        expect(tx.organizations.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ fiscal_scope: 'STORE' }),
+          }),
+        );
+      });
+    });
+
     it('el mes se cuenta en hora de Colombia', () => {
       // 31-dic 22:00 en Bogotá sigue siendo diciembre.
       expect(

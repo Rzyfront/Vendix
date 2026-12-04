@@ -14,6 +14,7 @@ import {
   ErrorCodes,
   FiscalScopeBlockerCode,
   FiscalScopeBlockerCodes,
+  NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS,
   VendixHttpException,
 } from '../errors';
 import {
@@ -228,7 +229,13 @@ export class FiscalScopeMigrationService {
       }
 
       const hadBlockers = inTxPreview.blockers.length > 0;
-      const canForce = inTxPreview.direction === 'DOWN' && force === true;
+      // F8 · DT-79: el inicio de periodo y las resoluciones asignadas con
+      // numeración usada no se pueden forzar.
+      const hasNonForceable = inTxPreview.blockers.some((b) =>
+        NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS.includes(b.code),
+      );
+      const canForce =
+        inTxPreview.direction === 'DOWN' && force === true && !hasNonForceable;
 
       if (hadBlockers && !canForce) {
         throw new ConflictException({
@@ -469,7 +476,6 @@ export class FiscalScopeMigrationService {
     client: any,
     preview: FiscalScopeMigrationPreview,
   ) {
-
     const pendingInvoices = await client.invoices.count({
       where: {
         organization_id,

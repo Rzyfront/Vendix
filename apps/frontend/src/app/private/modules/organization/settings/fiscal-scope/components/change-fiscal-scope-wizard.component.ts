@@ -32,6 +32,17 @@ import {
 type WizardStep = 1 | 2 | 3 | 4;
 const FORCE_REASON_MIN_LENGTH = 10;
 
+/**
+ * Bloqueos que no se pueden forzar (espejo de
+ * `NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS` del backend): combinación inválida y
+ * DT-79 (inicio de periodo, resoluciones asignadas con numeración usada).
+ */
+const NON_FORCEABLE_BLOCKER_CODES: ReadonlySet<string> = new Set([
+  'FISCAL_SCOPE_INVALID_COMBINATION',
+  'FISCAL_SCOPE_NOT_PERIOD_START',
+  'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE',
+]);
+
 @Component({
   selector: 'app-change-fiscal-scope-wizard',
   standalone: true,
@@ -76,12 +87,15 @@ export class ChangeFiscalScopeWizardComponent {
     const p = this.preview();
     return !!p && p.can_apply && p.blockers.length === 0;
   });
+  /** F8 · DT-79: hay un bloqueo que el backend nunca deja forzar. */
+  readonly hasNonForceableBlocker = computed(() => {
+    const p = this.preview();
+    return !!p && p.blockers.some((b) => NON_FORCEABLE_BLOCKER_CODES.has(b.code));
+  });
   readonly canShowForceOption = computed(() => {
     const p = this.preview();
     if (!p || p.direction !== 'DOWN' || p.blockers.length === 0) return false;
-    return !p.blockers.some(
-      (b) => b.code === 'FISCAL_SCOPE_INVALID_COMBINATION',
-    );
+    return !this.hasNonForceableBlocker();
   });
   readonly canForceApply = computed(
     () =>
