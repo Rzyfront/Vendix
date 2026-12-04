@@ -27,6 +27,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     health_deduction: 40,
     pension_deduction: 40,
     approved_by_user_id: 9,
+    // QUI-1125: approved after the default sealed cutoff (see createService).
+    approved_at: new Date('2026-05-02T00:00:00Z'),
     payroll_items: [
       {
         id: 500,
@@ -63,8 +65,17 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     const dianConfigurations = {
       findFirst: jest.fn().mockResolvedValue(payrollEnablement),
     };
+    // QUI-1125: the withholding tracking cutoff is sealed (normal deploy).
+    const platformSettings = {
+      findUnique: jest
+        .fn()
+        .mockResolvedValue({ value: { sealed_at: '2026-01-01T00:00:00.000Z' } }),
+    };
     const prisma: any = {
-      withoutScope: () => ({ dian_configurations: dianConfigurations }),
+      withoutScope: () => ({
+        dian_configurations: dianConfigurations,
+        platform_settings: platformSettings,
+      }),
       // Flujos P1.1: approve/pay write the state and the event in a transaction.
       $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(prisma)),
       // FQ3 r2: advisory locks (period+employee on approve, run on revert).
@@ -1368,6 +1379,422 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         'payroll.dian_accepted',
         expect.objectContaining({ payroll_run_id: 50 }),
       );
+    });
+  });
+
+  describe('QUI-1125 · DT-88: runs approved before withholding tracking', () => {
+    const ctx = {
+      user_id: 9,
+      organization_id: 1,
+      store_id: 2,
+      is_owner: false,
+      is_super_admin: false,
+    };
+    const CUTOFF = '2026-12-04T15:00:00.000Z';
+    const BEFORE = new Date('2026-11-20T10:00:00.000Z');
+    const AFTER = new Date('2026-12-05T10:00:00.000Z');
+
+    const oldRun = (overrides: any = {}) => {
+      const base = runFixture({ status: 'approved', approved_at: BEFORE, ...overrides });
+      base.payroll_items = [
+        {
+          ...base.payroll_items[0],
+          earnings: { total: 1000, base_salary: 1000 },
+          deductions: { total: 100, retention: 25 },
+        },
+      ];
+      return base;
+    };
+
+    /**
+     * Service whose run is a mutable row (updates persist, so a later call sees
+     * the marker) and whose `platform_settings` holds the sealed cutoff.
+     */
+    const setup = (run: any, cutoff: string | null = CUTOFF) => {
+      const created = createService(run);
+      const { prisma } = created;
+      const state = { row: { ...run } };
+      prisma.payroll_runs.findFirst = jest.fn(async () => ({ ...state.row }));
+      prisma.payroll_runs.update = jest.fn(async ({ data }: any) => {
+        state.row = { ...state.row, ...data };
+        return { ...state.row };
+      });
+      const platformSettings = {
+        findUnique: jest.fn().mockResolvedValue(
+          cutoff ? { value: { sealed_at: cutoff } } : null,
+        ),
+      };
+      prisma.withoutScope = () => ({
+        dian_configurations: created.dianConfigurations,
+        platform_settings: platformSettings,
+      });
+      return { ...created, state, platformSettings };
+    };
+
+    const errorOf = async (fn: () => Promise<unknown>) => {
+      try {
+        await fn();
+      } catch (error) {
+        return error as VendixHttpException;
+      }
+      throw new Error('expected an error');
+    };
+
+    it('a run approved before the cutoff without its withholding cannot be marked as paid, with a clear Spanish message', async () => {
+      const { service, prisma, eventEmitter } = setup(oldRun());
+
+      const error = await errorOf(() =>
+        RequestContextService.run(ctx, () => service.pay(50)),
+      );
+
+      expect(error.errorCode).toBe('PAYROLL_WHT_REG_001');
+      expect(error.getStatus()).toBe(409);
+      const message = (error.getResponse() as any).message as string;
+      expect(message).toContain('antes de que Vendix registrara la retención');
+      expect(message).toContain('«Regularizar retención»');
+      expect(message).not.toMatch(/#\d|\bid\b|RTE_SALARIOS/);
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('a run approved after the cutoff is paid without a block', async () => {
+      const { service, eventEmitter } = setup(oldRun({ approved_at: AFTER }));
+
+      const paid = await RequestContextService.run(ctx, () => service.pay(50));
+
+      expect(paid.status).toBe('paid');
+      expect(eventEmitter.emit).toHaveBeenCalledWith('payroll.paid', expect.anything());
+    });
+
+    it('old runs that need nothing are not blocked: no retention, already booked, or DIAN accepted', async () => {
+      const noRetention = runFixture({ status: 'approved', approved_at: BEFORE });
+      const booked = oldRun({ applied_rules: { withholdings_booked: true } });
+      const accepted = oldRun({ status: 'accepted', dian_status: 'accepted' });
+
+      for (const run of [noRetention, booked, accepted]) {
+        const { service } = setup(run);
+        const paid = await RequestContextService.run(ctx, () => service.pay(50));
+        expect(paid.status).toBe('paid');
+      }
+    });
+
+    const expectCutoffBlock = (error: VendixHttpException) => {
+      expect(error.errorCode).toBe('PAYROLL_WHT_REG_003');
+      expect(error.getStatus()).toBe(409);
+      const message = (error.getResponse() as any).message as string;
+      expect(message).toContain('No se puede verificar el corte de retención; contacta a soporte');
+      expect(message).not.toMatch(/#\d|\bid\b|platform_settings|payroll_withholdings_tracking_from/);
+    };
+
+    it('P1 · without the cutoff row the run is not paid (fail closed) and says to contact support', async () => {
+      const { service, prisma, eventEmitter } = setup(oldRun(), null);
+
+      expectCutoffBlock(
+        await errorOf(() => RequestContextService.run(ctx, () => service.pay(50))),
+      );
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('P1 · an unreadable cutoff blocks payment and regularization, and the detail says so', async () => {
+      const { service, prisma, platformSettings } = setup(oldRun({ approved_at: AFTER }));
+      platformSettings.findUnique.mockRejectedValue(new Error('connection reset'));
+
+      expectCutoffBlock(
+        await errorOf(() => RequestContextService.run(ctx, () => service.pay(50))),
+      );
+      expectCutoffBlock(
+        await errorOf(() =>
+          RequestContextService.run(ctx, () => service.regularizeWithholdings(50)),
+        ),
+      );
+      const detail = await service.withTransmission(oldRun({ approved_at: AFTER }));
+      expect(detail.withholdings_cutoff_unverifiable).toBe(true);
+      expect(detail.withholdings_regularization_required).toBe(false);
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('P1 · an invalid sealed value counts as a missing cutoff', async () => {
+      const { service, platformSettings } = setup(oldRun());
+      platformSettings.findUnique.mockResolvedValue({ value: { sealed_at: 'not-a-date' } });
+
+      expectCutoffBlock(
+        await errorOf(() => RequestContextService.run(ctx, () => service.pay(50))),
+      );
+    });
+
+    it('P1 · without a cutoff, runs that cannot need it (no retention, booked, DIAN accepted) are still paid', async () => {
+      const noRetention = runFixture({ status: 'approved', approved_at: BEFORE });
+      const booked = oldRun({ applied_rules: { withholdings_booked: true } });
+      const accepted = oldRun({ status: 'accepted', dian_status: 'accepted' });
+
+      for (const run of [noRetention, booked, accepted]) {
+        const { service } = setup(run, null);
+        const paid = await RequestContextService.run(ctx, () => service.pay(50));
+        expect(paid.status).toBe('paid');
+      }
+    });
+
+    it('P1 · with the cutoff present the detail does not flag it', async () => {
+      const { service } = setup(oldRun({ approved_at: AFTER }));
+
+      const detail = await service.withTransmission(oldRun({ approved_at: AFTER }));
+
+      expect(detail.withholdings_cutoff_unverifiable).toBe(false);
+    });
+
+    it('P2-1 · regularization and DIAN acceptance at the same time book the withholding once, under the same lock', async () => {
+      const { service, prisma, state } = setup(oldRun({ status: 'sent', dian_status: 'sent' }));
+      // Same advisory lock → the two transactions run one after the other.
+      let chain: Promise<unknown> = Promise.resolve();
+      prisma.$transaction = jest.fn((cb: (tx: unknown) => unknown) => {
+        const next = chain.then(() => cb(prisma));
+        chain = next.catch(() => undefined);
+        return next;
+      });
+      // The regularization holds the lock while the DIAN acceptance arrives.
+      let inLock!: () => void;
+      const regularizationInLock = new Promise<void>((resolve) => (inLock = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      prisma.$executeRaw = jest.fn(async () => {
+        if (prisma.$executeRaw.mock.calls.length === 1) {
+          inLock();
+          await released;
+        }
+        return 1;
+      });
+      // DIAN acceptance carries the run as read before the regularization.
+      const stale = { ...state.row };
+
+      const regularizing = RequestContextService.run(ctx, () =>
+        service.regularizeWithholdings(50),
+      );
+      await regularizationInLock;
+      const accepting = RequestContextService.run(ctx, () =>
+        (service as any).persistAcceptedRunWithholdings(stale, 'sent'),
+      );
+      release();
+      const [regularized, accepted] = await Promise.all([regularizing, accepting]);
+
+      expect(regularized.withholdings_regularized_now).toBe(true);
+      expect(accepted).toBe(true);
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(state.row.applied_rules).toEqual(
+        expect.objectContaining({
+          withholdings_booked: true,
+          withholdings_booked_ids: [900],
+          withholdings_regularized: expect.objectContaining({ by_user_id: 9 }),
+        }),
+      );
+      const lockCalls = prisma.$executeRaw.mock.calls.filter(
+        ([, key, runId]: any[]) => key === 471209 && runId === 50,
+      );
+      expect(lockCalls).toHaveLength(2);
+    });
+
+    it('P2-1 · DIAN acceptance first: a later regularization is refused and books nothing more', async () => {
+      const { service, prisma, auditService, state } = setup(
+        oldRun({ status: 'sent', dian_status: 'sent' }),
+      );
+      const stale = { ...state.row };
+
+      await RequestContextService.run(ctx, () =>
+        (service as any).persistAcceptedRunWithholdings(stale, 'sent'),
+      );
+      const error = await errorOf(() =>
+        RequestContextService.run(ctx, () => service.regularizeWithholdings(50)),
+      );
+
+      expect(error.errorCode).toBe('PAYROLL_WHT_REG_002');
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(state.row.applied_rules).toEqual(
+        expect.objectContaining({ withholdings_booked: true, withholdings_booked_ids: [900] }),
+      );
+      expect(auditService.logCustom).not.toHaveBeenCalled();
+    });
+
+    it('P2-1 · a DIAN acceptance whose run was booked meanwhile (stale copy) books nothing under the lock', async () => {
+      const { service, prisma, state } = setup(oldRun({ status: 'sent', dian_status: 'sent' }));
+      const stale = { ...state.row };
+      state.row = {
+        ...state.row,
+        applied_rules: { withholdings_booked: true, withholdings_booked_ids: [800] },
+      };
+
+      const accepted = await RequestContextService.run(ctx, () =>
+        (service as any).persistAcceptedRunWithholdings(stale, 'sent'),
+      );
+
+      expect(accepted).toBe(true);
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.$executeRaw).toHaveBeenCalled();
+    });
+
+    it('P2-2 · a run paid before the cutoff can be regularized retroactively, once, without changing its status', async () => {
+      const paidRun = oldRun({ status: 'paid', payment_date: BEFORE });
+      const { service, prisma, auditService, state } = setup(paidRun);
+
+      expect(
+        (await service.withTransmission(paidRun)).withholdings_regularization_required,
+      ).toBe(true);
+
+      const result = await RequestContextService.run(ctx, () =>
+        service.regularizeWithholdings(50, 'Regularización retroactiva'),
+      );
+      const again = await RequestContextService.run(ctx, () =>
+        service.regularizeWithholdings(50),
+      );
+
+      expect(result.withholdings_regularized_now).toBe(true);
+      expect(result.status).toBe('paid');
+      expect(again.withholdings_regularized_now).toBe(false);
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(prisma.accounting_entries.create).not.toHaveBeenCalled();
+      expect(state.row.status).toBe('paid');
+      expect(state.row.applied_rules).toEqual(
+        expect.objectContaining({
+          withholdings_booked: true,
+          withholdings_regularized: expect.objectContaining({ note: 'Regularización retroactiva' }),
+        }),
+      );
+      expect(auditService.logCustom).toHaveBeenCalledTimes(1);
+    });
+
+    it('the run detail says whether it needs regularizing', async () => {
+      const old = setup(oldRun());
+      const recent = setup(oldRun({ approved_at: AFTER }));
+
+      expect(
+        (await old.service.withTransmission(oldRun())).withholdings_regularization_required,
+      ).toBe(true);
+      expect(
+        (await recent.service.withTransmission(oldRun({ approved_at: AFTER })))
+          .withholdings_regularization_required,
+      ).toBe(false);
+    });
+
+    it('«Regularizar retención» books the withholding once with a trail, and then the run can be paid without booking it again', async () => {
+      const { service, prisma, auditService, state } = setup(oldRun());
+
+      const result = await RequestContextService.run(ctx, () =>
+        service.regularizeWithholdings(50, '  Revisado con el contador  '),
+      );
+
+      expect(result.withholdings_regularized_now).toBe(true);
+      expect(result.withholdings_regularization_required).toBe(false);
+      expect(result.status).toBe('approved');
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          concept_id: 33,
+          role: 'practiced',
+          counterparty_type: 'employee',
+          withholding_type: 'retefuente',
+          year: 2026,
+        }),
+      });
+      expect(prisma.$executeRaw).toHaveBeenCalled();
+      expect(state.row.applied_rules).toEqual(
+        expect.objectContaining({
+          withholdings_booked: true,
+          withholdings_booked_ids: [900],
+          withholdings_regularized: expect.objectContaining({
+            by_user_id: 9,
+            tracking_from: CUTOFF,
+            note: 'Revisado con el contador',
+          }),
+        }),
+      );
+      expect(auditService.logCustom).toHaveBeenCalledWith(
+        9,
+        'payroll_run.withholdings_regularized',
+        expect.anything(),
+        expect.objectContaining({
+          payroll_run_id: 50,
+          withholding_calculation_ids: [900],
+          total_retention: 25,
+          note: 'Revisado con el contador',
+        }),
+        50,
+      );
+
+      const paid = await RequestContextService.run(ctx, () => service.pay(50));
+      expect(paid.status).toBe('paid');
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('regularizing twice is idempotent: the second call books nothing and leaves no second trail', async () => {
+      const { service, prisma, auditService } = setup(oldRun());
+
+      await RequestContextService.run(ctx, () => service.regularizeWithholdings(50));
+      const again = await RequestContextService.run(ctx, () =>
+        service.regularizeWithholdings(50),
+      );
+
+      expect(again.withholdings_regularized_now).toBe(false);
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      expect(auditService.logCustom).toHaveBeenCalledTimes(1);
+    });
+
+    it('two regularizations at once: the one that finds the marker under the lock books nothing', async () => {
+      const { service, prisma, auditService, state } = setup(oldRun());
+      // The first read (outside the lock) sees no marker; the read inside the
+      // transaction sees the marker another request just wrote.
+      prisma.payroll_runs.findFirst = jest
+        .fn()
+        .mockResolvedValueOnce({ ...state.row })
+        .mockResolvedValueOnce({
+          ...state.row,
+          applied_rules: { withholdings_booked: true, withholdings_booked_ids: [800] },
+        })
+        .mockResolvedValue({ ...state.row });
+
+      const result = await RequestContextService.run(ctx, () =>
+        service.regularizeWithholdings(50),
+      );
+
+      expect(result.withholdings_regularized_now).toBe(false);
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(auditService.logCustom).not.toHaveBeenCalled();
+    });
+
+    it('a run that does not need it is refused with a clear message', async () => {
+      const { service, prisma } = setup(oldRun({ approved_at: AFTER }));
+
+      const error = await errorOf(() =>
+        RequestContextService.run(ctx, () => service.regularizeWithholdings(50)),
+      );
+
+      expect(error.errorCode).toBe('PAYROLL_WHT_REG_002');
+      const message = (error.getResponse() as any).message as string;
+      expect(message).toContain('no necesita regularizar su retención');
+      // P2-2: it does not claim a withholding is booked when it may not be.
+      expect(message).not.toContain('ya está registrada');
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('without the labor withholding concept nothing is marked and the message says what to create', async () => {
+      const { service, prisma, state } = setup(oldRun());
+      prisma.withholding_concepts.findFirst = jest.fn().mockResolvedValue(null);
+
+      const error = await errorOf(() =>
+        RequestContextService.run(ctx, () => service.regularizeWithholdings(50)),
+      );
+
+      expect(error.errorCode).toBe('WHT_CONCEPT_NOT_FOUND');
+      const message = (error.getResponse() as any).message as string;
+      expect(message).toContain('«Salarios y pagos laborales»');
+      expect(message).not.toMatch(/#\d|RTE_SALARIOS/);
+      expect(state.row.applied_rules).toBeUndefined();
+      await expect(
+        RequestContextService.run(ctx, () => service.pay(50)),
+      ).rejects.toMatchObject({ errorCode: 'PAYROLL_WHT_REG_001' });
     });
   });
 });

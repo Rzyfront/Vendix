@@ -243,6 +243,13 @@ export class PayrollService {
       .pipe(map((res) => ({ ...res, data: this.mapPayrollRun(res.data) })));
   }
 
+  /** QUI-1125 · DT-88: «Regularizar retención» of a run approved before tracking. */
+  regularizePayrollRunWithholdings(id: number, note?: string): Observable<ApiResponse<PayrollRun>> {
+    return this.http
+      .patch<ApiResponse<PayrollRun>>(this.getApiUrl(`runs/${id}/regularize-withholdings`), note ? { note } : {})
+      .pipe(map((res) => ({ ...res, data: this.mapPayrollRun(res.data) })));
+  }
+
   getPayrollRunStats(): Observable<ApiResponse<PayrollStats>> {
     return this.http.get<ApiResponse<PayrollStats>>(this.getApiUrl('runs/stats'));
   }

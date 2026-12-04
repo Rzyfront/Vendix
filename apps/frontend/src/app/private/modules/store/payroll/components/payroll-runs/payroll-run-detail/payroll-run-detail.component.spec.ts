@@ -16,6 +16,7 @@ import { PayrollRun } from '../../../interfaces/payroll.interface';
 import * as selectors from '../../../state/selectors/payroll.selectors';
 import {
   payPayrollRun,
+  regularizePayrollRunWithholdings,
   revertPayrollRunApproval,
   sendPayrollRun,
 } from '../../../state/actions/payroll.actions';
@@ -219,6 +220,60 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       await setup('approved', true, true);
       await setRun({ ...run('approved'), can_transmit: true, cune: 'cune-1', dian_status: 'accepted' });
       expect(text()).not.toContain('Revertir aprobación');
+    });
+  });
+
+  describe('QUI-1125 · DT-88: «Regularizar retención»', () => {
+    const el = () => fixture.nativeElement as HTMLElement;
+    const setRun = async (value: PayrollRun) => {
+      fixture.componentRef.setInput('payrollRun', value);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('a run that needs it explains why and confirming sends the note', async () => {
+      await setup('approved', false, false);
+      await setRun({ ...run('approved'), can_transmit: false, withholdings_regularization_required: true });
+      expect(text()).toContain('Esta nómina necesita regularizar su retención antes de pagarse');
+
+      expect(el().querySelector('[data-testid="regularize-withholdings-open"]')).not.toBeNull();
+      fixture.componentInstance.regularizeConfirm.set(true);
+      fixture.detectChanges();
+      const input = el().querySelector('[data-testid="regularize-withholdings-note"]') as HTMLInputElement;
+      input.value = 'Revisado con el contador';
+      input.dispatchEvent(new Event('input'));
+      fixture.componentInstance.onRegularizeWithholdings();
+
+      expect(store.dispatch).toHaveBeenCalledWith(
+        regularizePayrollRunWithholdings({ id: 77, note: 'Revisado con el contador' }),
+      );
+    });
+
+    it('a paid run without its withholding gets a truthful notice and the retroactive regularization', async () => {
+      await setup('paid', false, false);
+      await setRun({ ...run('paid'), can_transmit: false, withholdings_regularization_required: true });
+
+      expect(text()).toContain('La retención de esta nómina pagada no está registrada');
+      expect(text()).toContain('no cambia el pago ni los asientos contables');
+      expect(text()).not.toContain('ya está registrada');
+      expect(el().querySelector('[data-testid="regularize-withholdings-open"]')).not.toBeNull();
+    });
+
+    it('an unverifiable cutoff tells the user to contact support', async () => {
+      await setup('approved', false, false);
+      await setRun({ ...run('approved'), can_transmit: false, withholdings_cutoff_unverifiable: true });
+
+      expect(el().querySelector('[data-testid="withholdings-cutoff-unverifiable"]')).not.toBeNull();
+      expect(text()).toContain('No se puede verificar el corte de retención');
+      expect(text()).toContain('Contacta a soporte');
+    });
+
+    it('is not shown for a run that does not need it', async () => {
+      await setup('approved', false, false);
+      expect(text()).not.toContain('Regularizar retención');
+      await setRun({ ...run('approved'), can_transmit: false, withholdings_regularization_required: false });
+      expect(text()).not.toContain('Regularizar retención');
     });
   });
 });

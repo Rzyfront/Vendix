@@ -21,6 +21,7 @@ import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { UpdatePayrollRunDto } from './dto/update-payroll-run.dto';
 import { QueryPayrollRunDto } from './dto/query-payroll-run.dto';
 import { RevertPayrollApprovalDto } from './dto/revert-payroll-approval.dto';
+import { RegularizePayrollWithholdingsDto } from './dto/regularize-payroll-withholdings.dto';
 import { ExportAchDto } from '../bank-export/dto/export-ach.dto';
 
 /**
@@ -155,6 +156,26 @@ export class PayrollRunsController {
     return this.response_service.success(
       result,
       'Payroll approval reverted successfully',
+    );
+  }
+
+  /**
+   * QUI-1125 · DT-88: the accountant books, once, the withholding of a run
+   * approved before withholding tracking, so it can be paid.
+   */
+  @Patch(':id/regularize-withholdings')
+  @Permissions('store:payroll:runs:manage')
+  async regularizeWithholdings(
+    @Param('id') id: string,
+    @Body() dto: RegularizePayrollWithholdingsDto,
+  ) {
+    const result = await this.payroll_flow_service.regularizeWithholdings(
+      +id,
+      dto?.note,
+    );
+    return this.response_service.success(
+      result,
+      'Payroll withholdings regularized successfully',
     );
   }
 

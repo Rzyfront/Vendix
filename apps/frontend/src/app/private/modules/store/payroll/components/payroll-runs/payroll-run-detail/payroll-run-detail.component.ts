@@ -25,6 +25,7 @@ import {
   payPayrollRunSuccess,
   cancelPayrollRun,
   revertPayrollRunApproval,
+  regularizePayrollRunWithholdings,
   calculatePayrollRunFailure,
   approvePayrollRunFailure,
   sendPayrollRunFailure,
@@ -390,6 +391,62 @@ export const PAYROLL_PLAN_NOTICE =
             </div>
           }
 
+          <!-- 7a. REGULARIZAR RETENCION (QUI-1125 · DT-88): aprobada antes de que se registrara la retención -->
+          @if (needsWithholdingsRegularization) {
+            <div class="mt-4 p-3 bg-warning-light rounded-xl border border-warning" data-testid="regularize-withholdings">
+              @if (payrollRun()?.status === 'paid') {
+                <p class="text-sm font-semibold text-text-primary">La retención de esta nómina pagada no está registrada</p>
+                <p class="text-xs text-text-secondary mt-1" data-testid="regularize-withholdings-paid-note">
+                  Se aprobó antes de que Vendix registrara la retención en la fuente de la nómina, así que su retención
+                  no está en la declaración de retenciones. Tu contador puede registrarla una sola vez con «Regularizar retención»:
+                  no cambia el pago ni los asientos contables. Quedará en la declaración del mes en que se regularice;
+                  revisa con tu contador si debes corregir una declaración ya presentada. Queda registro de quién lo hizo.
+                </p>
+              } @else {
+                <p class="text-sm font-semibold text-text-primary">Esta nómina necesita regularizar su retención antes de pagarse</p>
+                <p class="text-xs text-text-secondary mt-1">
+                  Se aprobó antes de que Vendix registrara la retención en la fuente de la nómina, así que su retención
+                  no está en la declaración de retenciones. Tu contador la registra una sola vez con «Regularizar retención»;
+                  después puedes marcarla como pagada. Queda registro de quién lo hizo.
+                </p>
+              }
+              @if (!regularizeConfirm()) {
+                <div class="mt-3">
+                  <app-button variant="primary" size="sm" (clicked)="regularizeConfirm.set(true)"
+                              data-testid="regularize-withholdings-open">
+                    Regularizar retención
+                  </app-button>
+                </div>
+              } @else {
+                <input type="text" maxlength="500"
+                       data-testid="regularize-withholdings-note"
+                       class="mt-2 w-full rounded-lg border border-[var(--color-border)] bg-surface px-3 py-2 text-sm"
+                       placeholder="Nota (opcional), p. ej. revisado con el contador"
+                       [value]="regularizeNote()"
+                       (input)="regularizeNote.set($any($event.target).value)" />
+                <div class="flex items-center gap-2 mt-3">
+                  <app-button variant="primary" size="sm" (clicked)="onRegularizeWithholdings()" [loading]="loading()"
+                              data-testid="regularize-withholdings-confirm">
+                    Sí, registrar la retención
+                  </app-button>
+                  <app-button variant="ghost" size="sm" (clicked)="regularizeConfirm.set(false)">
+                    No, volver
+                  </app-button>
+                </div>
+              }
+            </div>
+          }
+
+          <!-- 7a'. CORTE DE RETENCION ILEGIBLE (QUI-1125): no se paga sin verificarlo -->
+          @if (withholdingsCutoffUnverifiable) {
+            <div class="mt-4 p-3 bg-warning-light rounded-xl border border-warning" data-testid="withholdings-cutoff-unverifiable">
+              <p class="text-sm font-semibold text-text-primary">No se puede verificar el corte de retención</p>
+              <p class="text-xs text-text-secondary mt-1">
+                Contacta a soporte. Mientras tanto esta nómina no se puede marcar como pagada ni regularizar su retención.
+              </p>
+            </div>
+          }
+
           <!-- 7b. REVERTIR APROBACION (FQ3 r2 · P2-2): aprobada por error, sin pagar ni transmitir -->
           @if (canRevertApproval) {
             <div class="mt-4 pt-4 border-t border-[var(--color-border)]" data-testid="revert-approval">
@@ -638,6 +695,10 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   readonly revertConfirm = signal(false);
   readonly revertReason = signal('');
 
+  // ── Regularize withholdings (QUI-1125 · DT-88) ──
+  readonly regularizeConfirm = signal(false);
+  readonly regularizeNote = signal('');
+
   // ── Employee detail sub-modal ─────────────────────────
   readonly employeeDetailOpen = signal(false);
   selectedItem: PayrollItem | null = null;
@@ -788,6 +849,16 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     );
   }
 
+  /** QUI-1125 · DT-88: backend rule, sent with the run detail. */
+  get needsWithholdingsRegularization(): boolean {
+    return !!this.payrollRun()?.withholdings_regularization_required;
+  }
+
+  /** QUI-1125: the cutoff cannot be read; payment is refused by the backend. */
+  get withholdingsCutoffUnverifiable(): boolean {
+    return !!this.payrollRun()?.withholdings_cutoff_unverifiable;
+  }
+
   get canProcess(): boolean {
     const run = this.payrollRun();
     return !!run && !['paid', 'cancelled'].includes(run.status);
@@ -881,6 +952,18 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     }
     this.revertConfirm.set(false);
     this.revertReason.set('');
+  }
+
+  onRegularizeWithholdings(): void {
+    const run = this.payrollRun();
+    if (run) {
+      const note = this.regularizeNote().trim();
+      this.store.dispatch(
+        regularizePayrollRunWithholdings({ id: run.id, ...(note && { note }) }),
+      );
+    }
+    this.regularizeConfirm.set(false);
+    this.regularizeNote.set('');
   }
 
   onCancelPayroll(): void {
