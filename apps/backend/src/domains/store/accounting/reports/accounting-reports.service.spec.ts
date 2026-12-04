@@ -312,6 +312,22 @@ describe('AccountingReportsService.getAuxiliaryLedger (FT2 · RT4.1)', () => {
     expect(payment.source.display).toBe('Manual');
   });
 
+  it('FV2 · TV2 (aditivo): cada movimiento trae tipo y estado legibles y el documento y DV del tercero', async () => {
+    const { service } = build();
+    const result: any = await run(() =>
+      service.getAuxiliaryLedger({ account_code: '130505', date_from: '2026-01-01', date_to: '2026-06-30' }),
+    );
+    const [sale, payment] = result.accounts[0].lines;
+    expect(sale).toMatchObject({
+      entry_type_label: 'Venta',
+      status_label: 'Contabilizado',
+      source_reference: 'FE-1045',
+      third_party_document_type: null,
+      third_party_dv: null,
+    });
+    expect(payment).toMatchObject({ entry_type_label: 'Manual', source_reference: null });
+  });
+
   it('por tercero (NIT): todas sus cuentas; cuenta crédito con inicial + créditos − débitos', async () => {
     const { service } = build();
     const result: any = await run(() =>
