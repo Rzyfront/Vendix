@@ -9,6 +9,11 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import {
+  mergeVisibility,
+  projectCloseSessionForStore,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
+import {
   buildDateRangeFilter,
   resolveFiscalPeriodRange,
   type FiscalCloseType,
@@ -45,7 +50,7 @@ export class FiscalCloseService {
   ) {}
 
   async list(contexts: FiscalOperationsContext[], query: FiscalCloseQueryDto) {
-    return this.prisma.fiscal_close_sessions.findMany({
+    const sessions = await this.prisma.fiscal_close_sessions.findMany({
       where: {
         ...this.whereForContexts(contexts),
         ...(query.status ? { status: query.status } : {}),
@@ -59,9 +64,20 @@ export class FiscalCloseService {
         checks: { orderBy: { id: 'asc' } },
       },
     });
+    return sessions.map((session) =>
+      projectCloseSessionForStore(session, contexts),
+    );
   }
 
   async findOne(contexts: FiscalOperationsContext[], id: number) {
+    return projectCloseSessionForStore(
+      await this.loadOne(contexts, id),
+      contexts,
+    );
+  }
+
+  /** Lectura sin proyección: la usan las acciones que necesitan la fila entera. */
+  private async loadOne(contexts: FiscalOperationsContext[], id: number) {
     const session = await this.prisma.fiscal_close_sessions.findFirst({
       where: { ...this.whereForContexts(contexts), id },
       include: {
@@ -146,8 +162,11 @@ export class FiscalCloseService {
   }
 
   async runChecks(contexts: FiscalOperationsContext[], sessionId: number) {
-    const session = await this.findOne(contexts, sessionId);
-    if (session.status === 'closed' || session.status === 'cancelled') throw new BadRequestException('Closed or cancelled fiscal close sessions cannot be rechecked');
+    const session = await this.loadOne(contexts, sessionId);
+    if (session.status === 'closed' || session.status === 'cancelled')
+      throw new BadRequestException(
+        'Closed or cancelled fiscal close sessions cannot be rechecked',
+      );
     const results = await this.evaluateChecks(session);
     const existingChecks = await this.prisma.fiscal_close_checks.findMany({
       where: { close_session_id: session.id },
@@ -249,7 +268,7 @@ export class FiscalCloseService {
       });
     });
 
-    const updated = await this.findOne(contexts, session.id);
+    const updated = await this.loadOne(contexts, session.id);
     await this.audit.logForResource(updated, {
       event_type: 'fiscal.close.checks_run',
       resource_type: 'fiscal_close_session',
@@ -340,7 +359,7 @@ export class FiscalCloseService {
     checkId: number,
     dto: OverrideFiscalCloseCheckDto,
   ) {
-    const session = await this.findOne(contexts, sessionId);
+    const session = await this.loadOne(contexts, sessionId);
     const check = await this.prisma.fiscal_close_checks.findFirst({
       where: { id: checkId, close_session_id: sessionId },
     });
@@ -376,8 +395,11 @@ export class FiscalCloseService {
   }
 
   async approveClose(contexts: FiscalOperationsContext[], sessionId: number) {
-    const session = await this.findOne(contexts, sessionId);
-    if (session.status === 'closed' || session.status === 'cancelled') throw new BadRequestException('Closed or cancelled fiscal close sessions cannot be approved');
+    const session = await this.loadOne(contexts, sessionId);
+    if (session.status === 'closed' || session.status === 'cancelled')
+      throw new BadRequestException(
+        'Closed or cancelled fiscal close sessions cannot be approved',
+      );
     const blockingFailures = session.checks.filter(
       (check) => check.blocking && check.status === 'failed',
     );
@@ -406,7 +428,7 @@ export class FiscalCloseService {
   }
 
   async close(contexts: FiscalOperationsContext[], sessionId: number) {
-    const session = await this.findOne(contexts, sessionId);
+    const session = await this.loadOne(contexts, sessionId);
     if (session.status !== 'approved' && session.status !== 'ready') {
       throw new BadRequestException('Fiscal close must be approved or ready');
     }
@@ -476,7 +498,7 @@ export class FiscalCloseService {
     sessionId: number,
     dto: ReopenFiscalCloseDto,
   ) {
-    const session = await this.findOne(contexts, sessionId);
+    const session = await this.loadOne(contexts, sessionId);
     if (session.status !== 'closed') {
       throw new BadRequestException('Only closed sessions can be reopened');
     }
@@ -721,18 +743,25 @@ export class FiscalCloseService {
   private whereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.fiscal_close_sessionsWhereInput {
+    const fragment = visibilityFragment('fiscal_close_sessions', contexts);
     if (contexts.length === 1) {
-      return {
-        organization_id: contexts[0].organization_id,
-        accounting_entity_id: contexts[0].accounting_entity_id,
-      };
+      return mergeVisibility(
+        {
+          organization_id: contexts[0].organization_id,
+          accounting_entity_id: contexts[0].accounting_entity_id,
+        },
+        fragment,
+      );
     }
 
-    return {
-      organization_id: contexts[0].organization_id,
-      accounting_entity_id: {
-        in: contexts.map((context) => context.accounting_entity_id),
+    return mergeVisibility(
+      {
+        organization_id: contexts[0].organization_id,
+        accounting_entity_id: {
+          in: contexts.map((context) => context.accounting_entity_id),
+        },
       },
-    };
+      fragment,
+    );
   }
 }

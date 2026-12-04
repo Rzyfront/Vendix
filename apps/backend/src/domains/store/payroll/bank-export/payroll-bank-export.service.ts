@@ -1,4 +1,7 @@
-import { Injectable, Inject, Logger } from '@nestjs/common';
+import { Injectable, Inject, Logger, Optional } from '@nestjs/common';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -19,6 +22,8 @@ export class PayrollBankExportService {
     private readonly s3_service: S3Service,
     @Inject(BANK_BATCH_BUILDER_REGISTRY)
     private readonly builders: BankBatchBuilder[],
+    // F1 · T1.3 (R7): fiscal_scope para el filtro por tienda.
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
   ) {}
 
   /**
@@ -81,7 +86,11 @@ export class PayrollBankExportService {
   }> {
     // 1. Load and validate payroll run
     const payroll_run = await this.prisma.payroll_runs.findFirst({
-      where: { id: payroll_run_id },
+      where: withStoreVisibility(
+        { id: payroll_run_id },
+        'payroll_runs',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
     });
 
     if (!payroll_run) {
@@ -156,10 +165,8 @@ export class PayrollBankExportService {
       );
     }
 
-    const fiscalData = (
-      (organization.organization_settings?.settings as any)?.fiscal_data ??
-        null
-    ) as Record<string, unknown> | null;
+    const fiscalData = ((organization.organization_settings?.settings as any)
+      ?.fiscal_data ?? null) as Record<string, unknown> | null;
 
     // El NIT sale de `fiscal_data` (fuente única). NO se pasa
     // `organization.tax_id` como respaldo: la columna es una proyección y puede

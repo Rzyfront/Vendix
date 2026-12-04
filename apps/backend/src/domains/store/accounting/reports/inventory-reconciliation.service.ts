@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import {
+  type StoreVisibilityContext,
+  withStoreVisibility,
+} from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-query.dto';
@@ -19,7 +25,10 @@ import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-
  */
 @Injectable()
 export class InventoryReconciliationService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly fiscalScope: FiscalScopeService,
+  ) {}
 
   async getInventoryReconciliation(query: InventoryReconciliationQueryDto) {
     const fiscal_period = await this.prisma.fiscal_periods.findFirst({
@@ -35,7 +44,9 @@ export class InventoryReconciliationService {
     // faltante real (fiscal_scope sin migrar) y se reporta como tal, no se
     // adivina agrupando por tienda.
     const accounting_entity_id =
-      query.accounting_entity_id ?? fiscal_period.accounting_entity_id ?? undefined;
+      query.accounting_entity_id ??
+      fiscal_period.accounting_entity_id ??
+      undefined;
 
     if (!accounting_entity_id) {
       throw new VendixHttpException(
@@ -53,12 +64,10 @@ export class InventoryReconciliationService {
     // StorePrismaService): si no pertenece a la organización, la query no
     // devuelve nada y cae en el 404 de abajo. No se re-implementa lógica de
     // scoping aquí, solo se apoya en la ya existente.
-    const accounting_entity = await this.prisma.accounting_entities.findFirst(
-      {
-        where: { id: accounting_entity_id },
-        select: { id: true },
-      },
-    );
+    const accounting_entity = await this.prisma.accounting_entities.findFirst({
+      where: { id: accounting_entity_id },
+      select: { id: true },
+    });
 
     if (!accounting_entity) {
       throw new VendixHttpException(
@@ -72,12 +81,22 @@ export class InventoryReconciliationService {
       ? new Date(query.period_end)
       : new Date(fiscal_period.end_date);
 
+    // F1 · T1.3 (R7): desde una tienda bajo fiscal_scope ORGANIZATION los dos
+    // lados se parten por la tienda (sus bodegas y sus asientos); el
+    // consolidado del NIT se ve solo desde la organización.
+    const visibility = await resolveStoreVisibilityContext(this.fiscalScope);
+    const store_only =
+      visibility.fiscal_scope === 'ORGANIZATION' && visibility.store_id != null
+        ? visibility.store_id
+        : null;
+
     const [inventory_side, accounting_side] = await Promise.all([
-      this.getInventorySideTotal(accounting_entity_id, period_end),
-      this.getAccountingSideTotal(accounting_entity_id, period_end),
+      this.getInventorySideTotal(accounting_entity_id, period_end, store_only),
+      this.getAccountingSideTotal(accounting_entity_id, period_end, visibility),
     ]);
 
-    const difference = inventory_side.total_value - accounting_side.total_balance;
+    const difference =
+      inventory_side.total_value - accounting_side.total_balance;
 
     return {
       fiscal_period: {
@@ -142,12 +161,17 @@ export class InventoryReconciliationService {
   private async getInventorySideTotal(
     accounting_entity_id: number,
     period_end: Date,
+    store_only: number | null = null,
   ) {
-    const snapshots =
-      await this.prisma.withoutScope().inventory_valuation_snapshots.findMany({
+    const snapshots = await this.prisma
+      .withoutScope()
+      .inventory_valuation_snapshots.findMany({
         where: {
           accounting_entity_id,
           snapshot_at: { lte: period_end },
+          ...(store_only != null && {
+            inventory_location: { store_id: store_only },
+          }),
         },
         include: {
           inventory_location: { select: { id: true, name: true } },
@@ -193,7 +217,9 @@ export class InventoryReconciliationService {
           costing_method: s.costing_method,
         }))
         .sort((a, b) => {
-          const loc = (a.location_name ?? '').localeCompare(b.location_name ?? '');
+          const loc = (a.location_name ?? '').localeCompare(
+            b.location_name ?? '',
+          );
           if (loc !== 0) return loc;
           return (a.product_name ?? '').localeCompare(b.product_name ?? '');
         }),
@@ -209,6 +235,7 @@ export class InventoryReconciliationService {
   private async getAccountingSideTotal(
     accounting_entity_id: number,
     period_end: Date,
+    visibility: StoreVisibilityContext = { fiscal_scope: null, store_id: null },
   ) {
     const accounts = await this.prisma.chart_of_accounts.findMany({
       where: {
@@ -232,7 +259,7 @@ export class InventoryReconciliationService {
     };
 
     const entries = await this.prisma.accounting_entries.findMany({
-      where: entry_where,
+      where: withStoreVisibility(entry_where, 'accounting_entries', visibility),
       select: { id: true },
     });
     const entry_ids = entries.map((e) => e.id);

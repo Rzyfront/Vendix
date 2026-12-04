@@ -1,5 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { QuerySettlementDto } from './dto/query-settlement.dto';
@@ -32,7 +35,11 @@ const SETTLEMENT_DETAIL_INCLUDE = {
 
 @Injectable()
 export class SettlementsService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    // F1 · T1.3 (R7): fiscal_scope para el filtro por tienda.
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
+  ) {}
 
   async findAll(query: QuerySettlementDto) {
     const {
@@ -78,18 +85,26 @@ export class SettlementsService {
       ...(status && { status: status as any }),
       ...(employee_id && { employee_id }),
       ...(date_from && { created_at: { gte: new Date(date_from) } }),
-      ...(date_to && { created_at: { lte: new Date(date_to + 'T23:59:59.999Z') } }),
+      ...(date_to && {
+        created_at: { lte: new Date(date_to + 'T23:59:59.999Z') },
+      }),
     };
+
+    const scoped_where = withStoreVisibility(
+      where,
+      'payroll_settlements',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
 
     const [data, total] = await Promise.all([
       this.prisma.payroll_settlements.findMany({
-        where,
+        where: scoped_where,
         skip,
         take: limit,
         orderBy: { [sort_by]: sort_order },
         include: SETTLEMENT_INCLUDE,
       }),
-      this.prisma.payroll_settlements.count({ where }),
+      this.prisma.payroll_settlements.count({ where: scoped_where }),
     ]);
 
     return {
@@ -105,7 +120,11 @@ export class SettlementsService {
 
   async findOne(id: number) {
     const settlement = await this.prisma.payroll_settlements.findFirst({
-      where: { id },
+      where: withStoreVisibility(
+        { id },
+        'payroll_settlements',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       include: SETTLEMENT_DETAIL_INCLUDE,
     });
 
@@ -117,14 +136,23 @@ export class SettlementsService {
   }
 
   async getStats() {
+    const visible = withStoreVisibility(
+      {},
+      'payroll_settlements',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
     const [by_status_raw, totals] = await Promise.all([
       this.prisma.payroll_settlements.groupBy({
         by: ['status'],
+        where: visible,
         _count: { id: true },
         _sum: { net_settlement: true },
       }),
       this.prisma.payroll_settlements.aggregate({
-        where: { status: { in: ['calculated', 'approved', 'paid'] } },
+        where: {
+          ...visible,
+          status: { in: ['calculated', 'approved', 'paid'] },
+        },
         _sum: {
           gross_settlement: true,
           net_settlement: true,

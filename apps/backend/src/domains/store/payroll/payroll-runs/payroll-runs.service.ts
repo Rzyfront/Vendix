@@ -4,6 +4,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { UpdatePayrollRunDto } from './dto/update-payroll-run.dto';
 import { QueryPayrollRunDto } from './dto/query-payroll-run.dto';
@@ -46,6 +48,17 @@ export class PayrollRunsService {
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
   ) {}
+
+  /** F1 · T1.3 (R7): bajo ORGANIZATION la tienda solo ve sus corridas. */
+  private async visible(
+    where: Prisma.payroll_runsWhereInput,
+  ): Promise<Prisma.payroll_runsWhereInput> {
+    return withStoreVisibility(
+      where,
+      'payroll_runs',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
+  }
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -99,7 +112,7 @@ export class PayrollRunsService {
 
     const skip = (page - 1) * limit;
 
-    const where: Prisma.payroll_runsWhereInput = {
+    const where = await this.visible({
       ...(search && {
         payroll_number: { contains: search, mode: 'insensitive' as const },
       }),
@@ -111,7 +124,7 @@ export class PayrollRunsService {
           ...(date_to && { lte: new Date(date_to) }),
         },
       }),
-    };
+    });
 
     const [data, total] = await Promise.all([
       this.prisma.payroll_runs.findMany({
@@ -137,7 +150,7 @@ export class PayrollRunsService {
 
   async findOne(id: number) {
     const run = await this.prisma.payroll_runs.findFirst({
-      where: { id },
+      where: await this.visible({ id }),
       include: PAYROLL_RUN_DETAIL_INCLUDE,
     });
 
@@ -272,9 +285,13 @@ export class PayrollRunsService {
   }
 
   async getStats() {
+    const visible_runs = await this.visible({});
     const [totals, by_status_raw, employee_count] = await Promise.all([
       this.prisma.payroll_runs.aggregate({
-        where: { status: { in: ['approved', 'paid', 'sent', 'accepted'] } },
+        where: {
+          ...visible_runs,
+          status: { in: ['approved', 'paid', 'sent', 'accepted'] },
+        },
         _sum: {
           total_earnings: true,
           total_deductions: true,
@@ -285,6 +302,7 @@ export class PayrollRunsService {
       }),
       this.prisma.payroll_runs.groupBy({
         by: ['status'],
+        where: visible_runs,
         _count: { id: true },
         _sum: { total_net_pay: true },
       }),

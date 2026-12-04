@@ -1,4 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -93,6 +95,15 @@ export class PilaReportService {
     private readonly payrollRules: PayrollRulesService,
   ) {}
 
+  /** F1 · T1.3 (R7): bajo ORGANIZATION, la tienda solo suma sus corridas. */
+  private async visibleRuns(where: Record<string, any>) {
+    return withStoreVisibility(
+      where,
+      'payroll_runs',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
+  }
+
   private getContext() {
     const context = RequestContextService.getContext();
     if (!context) {
@@ -110,11 +121,11 @@ export class PilaReportService {
     const period_end = new Date(Date.UTC(year, month, 1));
 
     const runs = await this.prisma.payroll_runs.findMany({
-      where: {
+      where: await this.visibleRuns({
         period_start: { gte: period_start, lt: period_end },
         status: { notIn: ['draft', 'cancelled'] },
         ...(store_id ? { store_id } : {}),
-      },
+      }),
       select: { id: true },
     });
     const run_ids = runs.map((run: { id: number }) => run.id);
@@ -208,7 +219,8 @@ export class PilaReportService {
           `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim(),
         first_name: employee.first_name ?? '',
         last_name: employee.last_name ?? '',
-        salary_type: employee.salary_type === 'integral' ? 'integral' : 'ordinary',
+        salary_type:
+          employee.salary_type === 'integral' ? 'integral' : 'ordinary',
         base_salary: Number(item.base_salary) || 0,
         ibc: 0,
         worked_days: 0,
@@ -479,7 +491,11 @@ export class PilaReportService {
     const [rows, total] = await Promise.all([
       client.pila_submissions.findMany({
         where,
-        orderBy: [{ period_year: 'desc' }, { period_month: 'desc' }, { id: 'desc' }],
+        orderBy: [
+          { period_year: 'desc' },
+          { period_month: 'desc' },
+          { id: 'desc' },
+        ],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -516,12 +532,11 @@ export class PilaReportService {
       return;
     }
 
-    const accounting_entity = await this.fiscalScope.resolveAccountingEntityForFiscal(
-      {
+    const accounting_entity =
+      await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id,
         store_id: params.store_id ?? context.store_id,
-      },
-    );
+      });
 
     const client = this.prisma.withoutScope();
     const now = new Date();
@@ -569,7 +584,7 @@ export class PilaReportService {
           },
           exported_at: params.status === 'exported' ? now : null,
           exported_by_user_id:
-            params.status === 'exported' ? context.user_id ?? null : null,
+            params.status === 'exported' ? (context.user_id ?? null) : null,
           created_by_user_id: context.user_id ?? null,
           created_at: now,
           updated_at: now,
@@ -587,9 +602,11 @@ export class PilaReportService {
       period_month: row.period_month,
       status: row.status,
       employees_count: row.employees_count,
-      total_earnings: row.total_earnings?.toString?.() ?? String(row.total_earnings),
+      total_earnings:
+        row.total_earnings?.toString?.() ?? String(row.total_earnings),
       total_contributions:
-        row.total_contributions?.toString?.() ?? String(row.total_contributions),
+        row.total_contributions?.toString?.() ??
+        String(row.total_contributions),
       metadata: row.metadata ?? null,
       exported_at: row.exported_at ? row.exported_at.toISOString() : null,
       exported_by_user_id: row.exported_by_user_id ?? null,
@@ -893,11 +910,11 @@ export class PilaReportService {
 
     const map = new Map<number, number>();
     const runs = await this.prisma.payroll_runs.findMany({
-      where: {
+      where: await this.visibleRuns({
         period_start: { gte: start, lt: end },
         status: { notIn: ['draft', 'cancelled'] },
         ...(store_id ? { store_id } : {}),
-      },
+      }),
       select: { id: true },
     });
     const run_ids = runs.map((run: { id: number }) => run.id);
@@ -991,11 +1008,7 @@ export class PilaReportService {
     period_end: Date,
     prev_salaries: Map<number, number>,
   ): void {
-    if (
-      hire_date &&
-      hire_date >= period_start &&
-      hire_date < period_end
-    ) {
+    if (hire_date && hire_date >= period_start && hire_date < period_end) {
       contribution.novelty_flags.ingreso = true;
       contribution.novelty_dates.ingreso = this.formatDateYmd(hire_date);
     }

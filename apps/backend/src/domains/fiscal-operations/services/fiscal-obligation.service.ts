@@ -15,6 +15,12 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import {
+  isStoreViewOfEntity,
+  mergeVisibility,
+  projectObligationForStore,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
+import {
   buildDateRangeFilter,
   resolveFiscalPeriodRange,
 } from './fiscal-period.util';
@@ -98,7 +104,25 @@ export class FiscalObligationService {
   ) {}
 
   async getOverview(contexts: FiscalOperationsContext[]) {
-    const where = this.scopeWhereForContexts(contexts);
+    const entityScope = this.scopeWhereForContexts(contexts);
+    const where = mergeVisibility(
+      entityScope,
+      visibilityFragment('fiscal_obligations', contexts),
+    );
+    const declarationsWhere = mergeVisibility(
+      entityScope,
+      visibilityFragment('tax_declaration_drafts', contexts),
+    );
+    const transmissionsWhere = mergeVisibility(
+      entityScope,
+      visibilityFragment('fiscal_transmissions', contexts),
+    );
+    const closeSessionsWhere = mergeVisibility(
+      entityScope,
+      visibilityFragment('fiscal_close_sessions', contexts),
+    );
+    // F1-R5: una tienda bajo ORGANIZATION no suma los montos del NIT.
+    const withAmounts = !isStoreViewOfEntity(contexts);
     const [
       upcoming,
       overdue,
@@ -127,7 +151,7 @@ export class FiscalObligationService {
       }),
       this.prisma.tax_declaration_drafts.count({
         where: {
-          ...where,
+          ...declarationsWhere,
           status: 'ready',
         } as Prisma.tax_declaration_draftsWhereInput,
       }),
@@ -139,30 +163,34 @@ export class FiscalObligationService {
       }),
       this.prisma.fiscal_transmissions.count({
         where: {
-          ...where,
+          ...transmissionsWhere,
           dian_status: { in: ['rejected', 'error'] },
         } as any,
       }),
       this.prisma.fiscal_close_sessions.count({
         where: {
-          ...where,
+          ...closeSessionsWhere,
           status: { in: ['draft', 'checking', 'blocked', 'ready'] },
         } as Prisma.fiscal_close_sessionsWhereInput,
       }),
-      this.prisma.fiscal_obligations.aggregate({
-        where: {
-          ...where,
-          status: { notIn: ['cancelled', 'not_applicable'] },
-        } as Prisma.fiscal_obligationsWhereInput,
-        _sum: { estimated_amount: true },
-      }),
-      this.prisma.fiscal_obligations.aggregate({
-        where: {
-          ...where,
-          status: { in: ['approved', 'submitted', 'accepted', 'paid'] },
-        } as Prisma.fiscal_obligationsWhereInput,
-        _sum: { final_amount: true },
-      }),
+      withAmounts
+        ? this.prisma.fiscal_obligations.aggregate({
+            where: {
+              ...where,
+              status: { notIn: ['cancelled', 'not_applicable'] },
+            } as Prisma.fiscal_obligationsWhereInput,
+            _sum: { estimated_amount: true },
+          })
+        : Promise.resolve(null),
+      withAmounts
+        ? this.prisma.fiscal_obligations.aggregate({
+            where: {
+              ...where,
+              status: { in: ['approved', 'submitted', 'accepted', 'paid'] },
+            } as Prisma.fiscal_obligationsWhereInput,
+            _sum: { final_amount: true },
+          })
+        : Promise.resolve(null),
     ]);
 
     const nextObligations = await this.prisma.fiscal_obligations.findMany({
@@ -180,10 +208,16 @@ export class FiscalObligationService {
         blocked,
         rejected_documents: rejectedDocuments,
         open_close_sessions: openCloseSessions,
-        estimated_amount: Number(estimated._sum.estimated_amount || 0),
-        final_amount: Number(finalAmounts._sum.final_amount || 0),
+        ...(estimated && finalAmounts
+          ? {
+              estimated_amount: Number(estimated._sum.estimated_amount || 0),
+              final_amount: Number(finalAmounts._sum.final_amount || 0),
+            }
+          : {}),
       },
-      next_obligations: nextObligations,
+      next_obligations: nextObligations.map((obligation) =>
+        projectObligationForStore(obligation, contexts),
+      ),
     };
   }
 
@@ -223,10 +257,23 @@ export class FiscalObligationService {
       this.prisma.fiscal_obligations.count({ where }),
     ]);
 
-    return { data, total, page, limit };
+    return {
+      data: data.map((row) => projectObligationForStore(row, contexts)),
+      total,
+      page,
+      limit,
+    };
   }
 
   async findOne(contexts: FiscalOperationsContext[], id: number) {
+    return projectObligationForStore(
+      await this.loadOne(contexts, id),
+      contexts,
+    );
+  }
+
+  /** Lectura sin proyección: la usan las acciones que necesitan la fila entera. */
+  private async loadOne(contexts: FiscalOperationsContext[], id: number) {
     const obligation = await this.prisma.fiscal_obligations.findFirst({
       where: { ...this.whereForContexts(contexts), id },
       include: {
@@ -266,7 +313,12 @@ export class FiscalObligationService {
     const created_or_updated: any[] = [];
 
     for (const type of types) {
-      const calendar = await this.resolveDeadline(context, type, period, dto.periodicity ?? null);
+      const calendar = await this.resolveDeadline(
+        context,
+        type,
+        period,
+        dto.periodicity ?? null,
+      );
       const blockingReason = calendar.due_date_verified
         ? null
         : `${CALENDAR_BLOCK_PREFIX} ${calendar.warning ?? 'A verified fiscal deadline is not configured.'}`;
@@ -298,7 +350,9 @@ export class FiscalObligationService {
               existing.blocking_reason?.startsWith(CALENDAR_BLOCK_PREFIX)
                 ? { status: 'pending', blocking_reason: null }
                 : !calendar.due_date_verified &&
-                    ['pending', 'in_progress', 'ready'].includes(existing.status)
+                    ['pending', 'in_progress', 'ready'].includes(
+                      existing.status,
+                    )
                   ? { status: 'blocked', blocking_reason: blockingReason }
                   : {}),
               source: 'generated',
@@ -378,7 +432,7 @@ export class FiscalObligationService {
     id: number,
     dto: ChangeFiscalObligationStatusDto,
   ) {
-    const obligation = await this.findOne(contexts, id);
+    const obligation = await this.loadOne(contexts, id);
     this.assertStatusTransition(obligation.status, dto.status);
     await this.assertEvidenceForStatus(obligation, dto);
     const now = new Date();
@@ -477,7 +531,10 @@ export class FiscalObligationService {
   async previewDeadline(
     context: FiscalOperationsContext,
     type: fiscal_obligation_type_enum,
-    dto: Pick<GenerateFiscalObligationsDto, 'period_year' | 'period_month' | 'periodicity'>,
+    dto: Pick<
+      GenerateFiscalObligationsDto,
+      'period_year' | 'period_month' | 'periodicity'
+    >,
   ) {
     const period = resolveFiscalPeriodRange(dto);
     return this.resolveDeadline(context, type, period, dto.periodicity ?? null);
@@ -490,7 +547,10 @@ export class FiscalObligationService {
    */
   async detectDefaultTypes(
     context: FiscalOperationsContext,
-    dto: Pick<GenerateFiscalObligationsDto, 'period_year' | 'period_month' | 'periodicity'>,
+    dto: Pick<
+      GenerateFiscalObligationsDto,
+      'period_year' | 'period_month' | 'periodicity'
+    >,
   ): Promise<fiscal_obligation_type_enum[]> {
     return this.defaultTypesForContext(context, resolveFiscalPeriodRange(dto));
   }
@@ -703,14 +763,15 @@ export class FiscalObligationService {
       : [];
     const taxpayer_regime = responsibilities.includes('O-47')
       ? 'SIMPLE'
-      : identity.tax_regime ?? null;
+      : (identity.tax_regime ?? null);
 
     if (!identity.nit) {
       return {
         due_date: null,
         due_date_verified: false,
         due_date_source: null,
-        warning: 'Tenant NIT is missing from fiscal_data and accounting_entity.tax_id.',
+        warning:
+          'Tenant NIT is missing from fiscal_data and accounting_entity.tax_id.',
       };
     }
 
@@ -728,8 +789,9 @@ export class FiscalObligationService {
   private whereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.fiscal_obligationsWhereInput {
-    return this.scopeWhereForContexts(
-      contexts,
+    return mergeVisibility(
+      this.scopeWhereForContexts(contexts),
+      visibilityFragment('fiscal_obligations', contexts),
     ) as Prisma.fiscal_obligationsWhereInput;
   }
 

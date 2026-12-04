@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
@@ -83,7 +85,12 @@ export class PayrollReportsService {
     const scope = await this.resolveScope();
 
     const runs = await this.prisma.payroll_runs.findMany({
-      where: this.buildRunWhere(scope, dateFrom, dateTo),
+      // F1 · T1.3 (R7): bajo ORGANIZATION, la tienda solo ve sus corridas.
+      where: withStoreVisibility(
+        this.buildRunWhere(scope, dateFrom, dateTo),
+        'payroll_runs',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       orderBy: { period_end: 'desc' },
       include: {
         _count: { select: { payroll_items: true } },
