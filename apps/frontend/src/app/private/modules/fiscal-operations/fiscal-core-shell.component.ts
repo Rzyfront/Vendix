@@ -131,14 +131,16 @@ function basePrefixForScope(scope: FiscalApiScope): string {
              panel de manejo fiscal sigue siendo el estado vacío guiado. -->
         <app-fiscal-management-panel />
       } @else {
-        @if (showActivation()) {
-          <!-- F3-R4: banda leve arriba de las pestañas; sin ventana emergente
-               y sin opción de ocultarla (DT-66). F4 la lleva al componente
-               común sin cambiar su texto. -->
+        @if (scope() !== 'platform') {
+          <!-- F3-R4, F5-R15 · DT-66: light band above the tabs, no modal, no
+               way to dismiss it. Not activated: the F3 text word for word (F4
+               moved it into the shared component); active with pending items:
+               «Así no va a funcionar la emisión». -->
           <app-fiscal-module-notice
             class="fiscal-shell__setup-band"
             kind="setup"
             area="fiscal"
+            [scope]="scope() === 'organization' ? 'organization' : 'store'"
           />
         }
         <!-- Capa OPERACIÓN: el shell es dueño del sticky-header con tabs. -->

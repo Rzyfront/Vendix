@@ -1,3 +1,5 @@
+import type { PendingItem } from './fiscal-pending.model';
+
 export type FiscalArea = 'invoicing' | 'accounting' | 'payroll';
 export type FiscalStatusState = 'INACTIVE' | 'WIP' | 'ACTIVE' | 'LOCKED';
 
@@ -56,6 +58,8 @@ export interface FiscalStatusReadResult {
     store_name: string;
     fiscal_status: FiscalStatusBlock;
   }>;
+  /** F5: `finalize` ya no falla por pasos faltantes: responde lo que queda pendiente. */
+  pending?: PendingItem[];
 }
 
 export const FISCAL_AREAS: FiscalArea[] = [

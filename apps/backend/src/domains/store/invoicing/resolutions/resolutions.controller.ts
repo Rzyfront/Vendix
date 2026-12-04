@@ -19,6 +19,8 @@ import { AiScanJobService } from '@common/ai-scan-jobs/ai-scan-job.service';
 import { memoryStorage } from 'multer';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ResolutionsService } from './resolutions.service';
+import { FiscalEmissionPendingService } from '@common/services/fiscal-emission-pending.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ResolutionScannerService } from './resolution-scanner.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -54,7 +56,16 @@ export class ResolutionsController {
     private readonly response_service: ResponseService,
     private readonly resolution_scanner_service: ResolutionScannerService,
     private readonly ai_scan_job_service: AiScanJobService,
+    private readonly emission_pending: FiscalEmissionPendingService,
   ) {}
+
+  /** F5-R1: a saved, archived or removed resolution changes the pending list. */
+  private async invalidatePending(): Promise<void> {
+    const organization_id = RequestContextService.getContext()?.organization_id;
+    if (typeof organization_id === 'number') {
+      await this.emission_pending.invalidate(organization_id);
+    }
+  }
 
   @Get()
   @Permissions('invoicing:read')
@@ -119,6 +130,7 @@ export class ResolutionsController {
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() create_dto: CreateResolutionDto) {
     const result = await this.resolutions_service.create(create_dto);
+    await this.invalidatePending();
     return this.response_service.success(
       result,
       'Resolution created successfully',
@@ -132,6 +144,7 @@ export class ResolutionsController {
     @Body() update_dto: UpdateResolutionDto,
   ) {
     const result = await this.resolutions_service.update(id, update_dto);
+    await this.invalidatePending();
     return this.response_service.success(
       result,
       'Resolution updated successfully',
@@ -146,6 +159,7 @@ export class ResolutionsController {
     @Body() dto: ArchiveResolutionDto,
   ) {
     const result = await this.resolutions_service.archive(id, dto);
+    await this.invalidatePending();
     return this.response_service.success(result, 'Resolution archived');
   }
 
@@ -153,6 +167,7 @@ export class ResolutionsController {
   @Permissions('invoicing:delete')
   async remove(@Param('id', ParseIntPipe) id: number) {
     const result = await this.resolutions_service.remove(id);
+    await this.invalidatePending();
     return this.response_service.success(result, 'Resolution archived');
   }
 }

@@ -4,6 +4,7 @@ import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { BehaviorSubject, Subject } from 'rxjs';
 
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
 import { AccessGateService } from '../../../../core/services/access-gate.service';
 import { PlanPaywallService } from '../../../../core/services/plan-paywall.service';
 import { OrgStorePlanService, OrgStorePlan } from '../shared/services/org-store-plan.service';
@@ -29,6 +30,7 @@ describe('OrgInvoicingComponent shell (F6-R4, F6-R6, F6-R11)', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: AuthFacade, useValue: { fiscalScope: () => scope } },
+        { provide: FiscalPendingService, useValue: { emissionPending: signal({}), ensureFresh: () => Promise.resolve() } },
         { provide: Router, useValue: { events, url, navigate } },
         { provide: ActivatedRoute, useValue: { queryParamMap: params } },
         { provide: OrgStorePlanService, useValue: { stores, ensureLoaded: () => {}, switchFor: (id: number) => stores().find((s) => s.store_id === id)?.switches?.electronic_emission_enabled ?? null } },

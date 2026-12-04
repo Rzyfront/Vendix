@@ -21,7 +21,17 @@ import type { FiscalStatusBlock } from '../../../../../core/models/fiscal-status
   standalone: true,
   imports: [FiscalModuleNoticeComponent],
   host: { style: 'display: contents' },
-  template: `<app-fiscal-module-notice kind="setup" [area]="area()" [status]="status()" />`,
+  // F5-R15: once the area is active the same band lists what is still
+  // pending, read from the organization checklist of the chosen store.
+  template: `
+    <app-fiscal-module-notice
+      kind="setup"
+      [area]="area()"
+      [status]="status()"
+      scope="organization"
+      [storeId]="storeId()"
+    />
+  `,
 })
 export class OrgFiscalSetupNoticeComponent {
   private readonly auth = inject(AuthFacade);

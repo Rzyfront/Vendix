@@ -25,8 +25,9 @@
     <!-- F4-R9: setup band with the entity or the chosen store status. -->
     <app-org-fiscal-setup-notice area="taxes" [storeId]="selectedStoreId()" />
   } @else {
-    <!-- F4-R7 (DT-66): light band while the default taxes step is not done. -->
-    <app-fiscal-module-notice kind="setup" area="taxes" />
+    <!-- F4-R7 (DT-66): light band while the default taxes step is not done;
+         F5-R15: then what accounting still lacks. -->
+    <app-fiscal-module-notice kind="setup" area="taxes" scope="store" />
   }
 
   <!-- Stats Grid -->

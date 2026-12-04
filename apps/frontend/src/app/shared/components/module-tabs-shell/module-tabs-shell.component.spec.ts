@@ -7,6 +7,8 @@ import { ModuleTabsShellComponent } from './module-tabs-shell.component';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AccessGateService } from '../../../core/services/access-gate.service';
 import { PlanPaywallService } from '../../../core/services/plan-paywall.service';
+import { FiscalPendingService } from '../../../core/services/fiscal-pending.service';
+import type { EmissionPending } from '../../../core/models/fiscal-pending.model';
 import {
   FISCAL_NOTICE_COPY,
   FISCAL_NOTICE_DIAN_EVENTS_LINE,
@@ -26,6 +28,8 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
   const emission = signal<boolean | null>(false);
   const owner = signal(true);
   const status = signal<FiscalStatusBlock | null>(null);
+  const emissionPending = signal<EmissionPending>({});
+  const ensureFresh = jasmine.createSpy('ensureFresh').and.resolveTo();
 
   function block(state: string): FiscalStatusBlock {
     const value = { state, wizard: { completed_steps: [] } };
@@ -64,6 +68,7 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
           useValue: { planSwitch: (key: string) => (key === 'electronic_emission_enabled' ? emission() : null) },
         },
         { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
+        { provide: FiscalPendingService, useValue: { emissionPending, ensureFresh } },
       ],
     });
     // The header and the routed page are out of this test: stub them away.
@@ -86,6 +91,8 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
     emission.set(false);
     owner.set(true);
     status.set(block('INACTIVE'));
+    emissionPending.set({});
+    ensureFresh.calls.reset();
   });
 
   it('Facturación sin emisión: aviso R3 con línea neutra y de la DIAN, y la banda debajo', async () => {
@@ -148,6 +155,28 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
       expect(host.querySelector('router-outlet')).withContext(url).not.toBeNull();
       expect(host.querySelector('app-sticky-header')).withContext(url).not.toBeNull();
     }
+  });
+
+  it('F5-R15: área activa con pendientes: una sola banda con lo que falta, bajo el aviso de plan', async () => {
+    status.set(block('ACTIVE'));
+    emissionPending.set({
+      invoicing: [
+        { key: 'certificate', label: 'Certificado digital', family: 'invoicing', blocks_emission: true, action_route: '/admin/invoicing/activation' },
+        { key: 'software', label: 'Software ID', family: 'invoicing', blocks_emission: true, action_route: '/admin/invoicing/activation' },
+      ],
+      payroll: [
+        { key: 'payroll', label: 'Proveedor de nómina', family: 'payroll', blocks_emission: true, action_route: '/admin/invoicing/activation' },
+      ],
+    });
+    const host = await render(invoicingRoutes, '/admin/invoicing/invoices');
+    expect(ensureFresh).toHaveBeenCalledWith('store', null);
+    expect(setup(host)).toBeNull();
+    const pending = host.querySelector('[data-testid="fiscal-setup-notice"]') as HTMLElement;
+    expect(pending.textContent).toContain('Así no va a funcionar la emisión');
+    // Facturación only looks at its own families, never at payroll.
+    expect(pending.textContent).toContain('Falta: Certificado digital, y 1 más.');
+    expect(plan(host)!.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(host.querySelectorAll('[data-testid="fiscal-setup-band"], [data-testid="fiscal-setup-notice"]').length).toBe(1);
   });
 
   it('un módulo sin `moduleFiscalNotice` no monta avisos', async () => {

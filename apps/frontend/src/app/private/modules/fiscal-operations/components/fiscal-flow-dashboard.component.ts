@@ -38,6 +38,9 @@ import {
 } from '../interfaces/fiscal-operations.interface';
 import { FiscalOperationsService } from '../services/fiscal-operations.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
+import { pendingHeading } from '../../../../core/models/fiscal-pending.model';
+import { FiscalPendingListComponent } from '../../../../shared/components/fiscal-pending-list/fiscal-pending-list.component';
 
 type FlowLaneKey = 'sales' | 'purchases' | 'payroll' | 'convergence';
 
@@ -164,6 +167,7 @@ const STATUS_LABELS: Record<FiscalFlowStageStatus, string> = {
     AlertBannerComponent,
     ButtonComponent,
     CardComponent,
+    FiscalPendingListComponent,
     FormsModule,
     IconComponent,
     ResponsiveDataViewComponent,
@@ -558,6 +562,17 @@ const STATUS_LABELS: Record<FiscalFlowStageStatus, string> = {
               </div>
             }
           </div>
+
+          @if (pendingItems().length) {
+            <!-- F5-R16: la misma lista de pendientes del asistente (una sola
+                 fuente: FiscalPendingService, lo que manda el backend). -->
+            <div class="mt-5 flex flex-col gap-2" data-testid="fiscal-ops-pending">
+              <h3 class="text-sm font-semibold text-text-primary">
+                {{ pendingTitle() }}
+              </h3>
+              <app-fiscal-pending-list [items]="pendingItems()" />
+            </div>
+          }
         }
       </app-card>
 
@@ -630,6 +645,12 @@ export class FiscalFlowDashboardComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly destroyRef = inject(DestroyRef);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly pending = inject(FiscalPendingService);
+
+  /** F5-R16: pendientes de emisión del backend (tienda u organización). */
+  readonly pendingItems = this.pending.items;
+  /** Fix P3-1: el encabezado alarmante solo cuando algo bloquea la emisión. */
+  readonly pendingTitle = computed(() => pendingHeading(this.pendingItems()));
 
   readonly scope = input.required<FiscalApiScope>();
   /** El padre lo incrementa cuando el usuario pide "refrescar" desde el header. */
@@ -822,6 +843,9 @@ export class FiscalFlowDashboardComponent {
       .subscribe({
         next: (response) => {
           this.checklist.set(response.data);
+          if (this.scope() !== 'platform') {
+            this.pending.setFromChecklist(response.data?.emission_pending);
+          }
           this.checklistLoading.set(false);
         },
         error: () => {

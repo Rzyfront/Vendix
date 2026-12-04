@@ -14,6 +14,8 @@ import {
   fiscalAreaHasPendingSignal,
   fiscalStatusScopeFor,
 } from '../models/fiscal-status.model';
+import { FiscalPendingService } from './fiscal-pending.service';
+import { PendingItem } from '../models/fiscal-pending.model';
 import { WizardPrefill } from '../models/wizard-prefill.model';
 import { DEFAULT_ERROR_MESSAGE } from '../utils/error-messages';
 import { NETWORK_ERROR_MESSAGE } from '../utils/api-error-handler';
@@ -44,6 +46,7 @@ export const FISCAL_AREAS_REQUIRED_MESSAGE =
 export class FiscalActivationWizardService {
   private readonly http = inject(HttpClient);
   private readonly authFacade = inject(AuthFacade);
+  private readonly pendingService = inject(FiscalPendingService);
 
   readonly selectedAreas = signal<FiscalArea[]>([]);
   readonly currentStepIndex = signal(0);
@@ -81,6 +84,16 @@ export class FiscalActivationWizardService {
    * attempt so stale highlights never linger.
    */
   readonly finalizeMissingSteps = signal<FinalizeMissingSteps>({});
+
+  /**
+   * F5-R12: avisos («Así no va a funcionar la emisión») que cada paso dejó al
+   * guardarse con datos incompletos o inválidos. El stepper marca el paso
+   * «Con pendientes» mientras haya avisos; nunca «Hecho».
+   */
+  readonly stepWarnings = signal<Partial<Record<FiscalWizardStepId, string[]>>>({});
+
+  /** Pendientes que respondió el último `finalize` (F5-R3, R13). */
+  readonly finalizePending = signal<PendingItem[]>([]);
 
   /**
    * Scope of the **logged-in user**, used to decide which API surface to hit
@@ -218,6 +231,23 @@ export class FiscalActivationWizardService {
       'initial_inventory',
       'payroll_config',
     ]);
+
+  /** Registra (o limpia, con `[]`) los avisos con que quedó un paso. */
+  setStepWarnings(step: FiscalWizardStepId, warnings: readonly string[]): void {
+    this.stepWarnings.update((current) => {
+      const next = { ...current };
+      if (warnings.length) next[step] = [...warnings];
+      else delete next[step];
+      return next;
+    });
+  }
+
+  /** Avanza un paso sin guardar (el paso quedó incompleto: sigue «Con pendientes»). */
+  skipStep(): void {
+    this.currentStepIndex.update((index) =>
+      Math.min(index + 1, this.stepSequence().length - 1),
+    );
+  }
 
   /** True when the step is backed by a concrete datum (see {@link dataSteps}). */
   isDataStep(step: FiscalWizardStepId): boolean {
@@ -463,6 +493,10 @@ export class FiscalActivationWizardService {
       const data = this.unwrap<FiscalStatusReadResult>(result);
       this.lastStatus.set(data);
       this.authFacade.patchFiscalStatus(data.fiscal_status);
+      // F5: terminar ya no falla por pasos faltantes; la respuesta trae lo
+      // que queda pendiente y es la misma lista que verá Operación fiscal.
+      this.finalizePending.set(data.pending ?? []);
+      this.pendingService.setFromFinalize(data.pending);
       // Activation succeeded: the legal-data draft is now committed server-side,
       // so the local UX draft is stale and must be dropped for this context.
       this.clearWizardDraft();

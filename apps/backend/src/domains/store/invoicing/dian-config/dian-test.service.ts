@@ -11,6 +11,8 @@ import { EncryptionService } from '../../../../common/services/encryption.servic
 import { S3Service } from '../../../../common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import type { PendingItem } from '../../../../common/services/fiscal-emission-pending.service';
+import { isDianUuid } from '../providers/fiscal-production-readiness.service';
 import {
   DianSoapClient,
   WsSecurityCredentials,
@@ -135,6 +137,76 @@ export interface TestSetPollAttempt {
 // `TestSetZipVerdict` y `TestSetZipCounts` viven en `test-set-zip-aggregate.util`
 // junto a la regla que los combina, por la misma razón que `analyzeTestSetWait`:
 // el endpoint HTTP y el cron de re-sondeo deben coincidir en el veredicto.
+
+/**
+ * F5-R7 (R3): what the DIAN needs before a test set can be sent, as pending
+ * items. Pure — it reads only the configuration row — so the guard runs
+ * BEFORE reserving numbering or touching the DIAN client.
+ */
+export function testSetPending(
+  config: {
+    certificate_s3_key?: string | null;
+    certificate_password_encrypted?: string | null;
+    certificate_kms_key_id?: string | null;
+    software_id?: string | null;
+    software_pin_encrypted?: string | null;
+    test_set_id?: string | null;
+  },
+  options: { validate_only?: boolean; smoke?: boolean } = {},
+): PendingItem[] {
+  const route = '/admin/invoicing/activation';
+  const item = (key: string, label: string, detail?: string): PendingItem => ({
+    key,
+    label,
+    family: 'invoicing',
+    blocks_emission: true,
+    action_route: route,
+    ...(detail && { detail }),
+  });
+  const pending: PendingItem[] = [];
+  const has_certificate =
+    !!config.certificate_s3_key &&
+    (!!config.certificate_password_encrypted || !!config.certificate_kms_key_id);
+  if (!has_certificate) pending.push(item('dian.certificate', 'Certificado digital'));
+  const software_id = (config.software_id ?? '').trim();
+  if (!software_id) {
+    pending.push(item('dian.software_id', 'Software ID', 'Falta el Software ID'));
+  } else if (!isDianUuid(software_id)) {
+    pending.push(item('dian.software_id', 'Software ID', 'no tiene formato válido'));
+  }
+  if (!config.software_pin_encrypted) {
+    pending.push(item('dian.pin', 'PIN del software', 'Falta el PIN'));
+  }
+  // Diagnostic paths (`validate_only`, `smoke`) go through SendBillSync
+  // without the TestSetId, so they do not need it.
+  if (!options.validate_only && !options.smoke) {
+    const test_set_id = (config.test_set_id ?? '').trim();
+    if (!test_set_id) {
+      pending.push(item('dian.test_set_id', 'Test Set ID', 'Falta el Test Set ID'));
+    } else if (!isDianUuid(test_set_id)) {
+      pending.push(item('dian.test_set_id', 'Test Set ID', 'no tiene formato válido'));
+    }
+  }
+  return pending;
+}
+
+/** F5-R7: throws the list instead of calling the DIAN. */
+function assertTestSetRequirements(
+  config: Parameters<typeof testSetPending>[0],
+  options: { validate_only?: boolean; smoke?: boolean } = {},
+): void {
+  const pending = testSetPending(config, options);
+  if (pending.length === 0) return;
+  throw new VendixHttpException(
+    ErrorCodes.DIAN_TEST_SET_010,
+    `Todavía no se puede correr el set de pruebas. Falta: ${pending
+      .map((p) =>
+        p.detail === 'no tiene formato válido' ? `${p.label}: ${p.detail}` : p.label,
+      )
+      .join(', ')}.`,
+    { pending },
+  );
+}
 
 @Injectable()
 export class DianTestService {
@@ -469,6 +541,8 @@ export class DianTestService {
     options: { smoke?: boolean; validate_only?: boolean } = {},
   ): Promise<{ job_id: string }> {
     const config = await this.getConfigById(config_id);
+    // F5-R7: missing requirements answer the list; nothing is queued.
+    assertTestSetRequirements(config, options);
 
     // La vía de validación no envía al set, así que no necesita su identificador:
     // un tenant que aún no tiene set asignado igual puede comprobar que su
@@ -736,6 +810,9 @@ export class DianTestService {
     const diagnostic = options.smoke === true || options.validate_only === true;
     const started_at = Date.now();
     const config = await this.getConfigById(config_id);
+    // F5-R7: the queue can be fed without `enqueueTestSet`, so the worker
+    // repeats the guard BEFORE reserving numbering or calling the DIAN.
+    assertTestSetRequirements(config, options);
 
     // La vía de validación no envía al set, así que no necesita su identificador.
     // Misma exención que en `enqueueTestSet`.

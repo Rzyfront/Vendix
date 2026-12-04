@@ -1,3 +1,4 @@
+import type { EmissionPending } from '../../../../core/models/fiscal-pending.model';
 export type FiscalApiScope = 'store' | 'organization' | 'platform';
 
 export interface ApiResponse<T> {
@@ -269,6 +270,8 @@ export interface FiscalConfigChecklistItem {
 export interface FiscalConfigChecklist {
   completion_pct: number;
   items: FiscalConfigChecklistItem[];
+  /** F5: lo que falta para emitir, por familia (una sola lista, la del backend). */
+  emission_pending?: EmissionPending;
 }
 
 // ─── Identidad fiscal (tab "Identidad") ─────────────────────────────────────

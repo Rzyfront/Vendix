@@ -9,6 +9,7 @@ import { OrgStorePlan, OrgStorePlanService } from '../shared/services/org-store-
 import { AccessGateService } from '../../../../core/services/access-gate.service';
 import { PlanPaywallService } from '../../../../core/services/plan-paywall.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
 
 /**
  * F6-R6 / F6-R5 — shell de Contabilidad de la organización: aviso de plan con
@@ -45,6 +46,7 @@ describe('OrgAccountingComponent — aviso de plan y alcance (F6)', () => {
         { provide: AccessGateService, useValue: { planSwitch: () => null } },
         { provide: PlanPaywallService, useValue: { goToPlans: () => undefined } },
         { provide: AuthFacade, useValue: { fiscalScope: () => fiscalScope } },
+        { provide: FiscalPendingService, useValue: { emissionPending: signal({}), ensureFresh: () => Promise.resolve() } },
         {
           provide: ActivatedRoute,
           useValue: { queryParamMap: of(convertToParamMap({})) },

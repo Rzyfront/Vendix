@@ -55,8 +55,8 @@ import { AccessGateService } from '../../../../core/services/access-gate.service
           <app-fiscal-module-notice kind="plan" family="auto_accounting" />
         </div>
       }
-      <!-- F4-R7: light setup band under the plan notice (F4-R13). -->
-      <app-fiscal-module-notice kind="setup" area="accounting" />
+      <!-- F4-R7, F5-R15: light setup band under the plan notice (F4-R13). -->
+      <app-fiscal-module-notice kind="setup" area="accounting" scope="store" />
 
       <div class="accounting-shell__body">
         <router-outlet></router-outlet>

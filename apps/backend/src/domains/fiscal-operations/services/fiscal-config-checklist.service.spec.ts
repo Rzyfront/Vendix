@@ -60,11 +60,20 @@ describe('FiscalConfigChecklistService', () => {
       read: jest.fn().mockResolvedValue(overrides.status ?? activeStatus),
     };
 
+    const pending = {
+      all: jest.fn().mockResolvedValue(
+        overrides.emission_pending ?? { invoicing: [], accounting: [], payroll: [] },
+      ),
+      emissionPending: jest.fn().mockResolvedValue([]),
+    };
+
     return {
       service: new FiscalConfigChecklistService(
         prisma as any,
         fiscalStatus as any,
+        pending as any,
       ),
+      pending,
       prisma,
       unscoped,
       fiscalStatus,
@@ -203,5 +212,26 @@ describe('FiscalConfigChecklistService', () => {
     const dian = done.items.find((i) => i.key === 'dian_config');
     expect(dian?.complete).toBe(true);
     expect(dian?.detail).toContain('Factura electrónica en producción');
+  });
+
+  // F5-R2 (DT-5): the checklist carries the single pending list, unchanged.
+  it('adds emission_pending from the single pending source', async () => {
+    const emission_pending = {
+      invoicing: [
+        {
+          key: 'dian.certificate',
+          label: 'Certificado digital',
+          family: 'invoicing',
+          blocks_emission: true,
+          action_route: '/admin/invoicing/activation',
+        },
+      ],
+    };
+    const { service, pending } = createService({ emission_pending });
+
+    const result = await service.build(context as any);
+
+    expect(pending.all).toHaveBeenCalledWith({ organization_id: 1, store_id: 10 });
+    expect(result.emission_pending).toEqual(emission_pending);
   });
 });

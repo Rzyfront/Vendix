@@ -805,6 +805,10 @@ export class FiscalProductionReadinessService {
       {
         key: 'software_id',
         label: 'Software ID registrado',
+        // F5-R5: kept as presence on purpose. Live rows with hand-typed
+        // values exist; demanding the UUID here would stop their emission.
+        // The shape is judged by the test set (DIAN_TEST_SET_010), which a
+        // new enablement must pass before promoting.
         satisfied: !!config.software_id,
         action: 'Copia el Software ID del portal DIAN en el paso 2 · Software.',
         owner: 'tenant',
@@ -1501,4 +1505,11 @@ export class FiscalProductionReadinessService {
   private onlyDigits(value?: string | null): string {
     return String(value ?? '').replace(/\D/g, '');
   }
+}
+
+/** F5-R5: the UUID shape the DIAN portal issues for Software ID and TestSetId. */
+export function isDianUuid(value: string | null | undefined): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    (value ?? '').trim(),
+  );
 }

@@ -16,6 +16,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { FiscalActivationWizardService } from '../../../../../../core/services/fiscal-activation-wizard.service';
+import { FiscalPendingService } from '../../../../../../core/services/fiscal-pending.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { OrganizationStoresService } from '../../../../organization/stores/services/organization-stores.service';
 
@@ -96,6 +97,11 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
             loading: signal(false),
             loadStatus: () => Promise.resolve(),
           },
+        },
+        // F5-R15: an active area asks for its pending items; same reason.
+        {
+          provide: FiscalPendingService,
+          useValue: { emissionPending: signal({}), ensureFresh: () => Promise.resolve() },
         },
         {
           provide: OrganizationStoresService,

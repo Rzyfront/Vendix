@@ -8,6 +8,8 @@ import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { AccessGateService } from '../../../../core/services/access-gate.service';
 import { PlanPaywallService } from '../../../../core/services/plan-paywall.service';
 import { VexiUiHostRegistry } from '../../../../core/services/vexi-ui-host.registry';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
+import type { EmissionPending } from '../../../../core/models/fiscal-pending.model';
 import {
   FISCAL_NOTICE_COPY,
   FiscalModuleNoticeComponent,
@@ -25,6 +27,8 @@ class BlankPage {}
 describe('AccountingComponent — aviso de contabilidad automática y banda (F4)', () => {
   const autoAccounting = signal<boolean | null>(false);
   const state = signal('INACTIVE');
+  const emissionPending = signal<EmissionPending>({});
+  const ensureFresh = jasmine.createSpy('ensureFresh').and.resolveTo();
 
   async function render(url: string): Promise<HTMLElement> {
     TestBed.configureTestingModule({
@@ -39,6 +43,7 @@ describe('AccountingComponent — aviso de contabilidad automática y banda (F4)
           useValue: { planSwitch: (key: string) => (key === 'auto_accounting_enabled' ? autoAccounting() : null) },
         },
         { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
+        { provide: FiscalPendingService, useValue: { emissionPending, ensureFresh } },
         {
           provide: AuthFacade,
           useValue: {
@@ -68,6 +73,8 @@ describe('AccountingComponent — aviso de contabilidad automática y banda (F4)
     TestBed.resetTestingModule();
     autoAccounting.set(false);
     state.set('INACTIVE');
+    emissionPending.set({});
+    ensureFresh.calls.reset();
   });
 
   it('sin el interruptor: aviso R4 en todas las pestañas, con el alias del data-testid', async () => {
@@ -105,5 +112,29 @@ describe('AccountingComponent — aviso de contabilidad automática y banda (F4)
       expect(host.querySelector('app-fiscal-module-notice *')).withContext(String(value)).toBeNull();
       expect(host.querySelector('router-outlet')).withContext(String(value)).not.toBeNull();
     }
+  });
+
+  it('F5-R15: contabilidad activa con pendientes: una sola banda con lo que falta, bajo el aviso', async () => {
+    state.set('ACTIVE');
+    emissionPending.set({
+      accounting: [
+        {
+          key: 'chart',
+          label: 'Plan de cuentas',
+          family: 'accounting',
+          blocks_emission: false,
+          action_route: '/admin/accounting/chart-of-accounts',
+        },
+      ],
+    });
+    const host = await render('/admin/accounting/journal-entries');
+    expect(ensureFresh).toHaveBeenCalledWith('store', null);
+    expect(host.querySelector('[data-testid="fiscal-setup-band"]')).toBeNull();
+    const pending = host.querySelector('[data-testid="fiscal-setup-notice"]') as HTMLElement;
+    expect(pending.textContent).toContain('Falta: Plan de cuentas.');
+    // P3-1: nothing here blocks emission, so it does not say emission fails.
+    expect(pending.textContent).toContain('Te falta completar la configuración fiscal');
+    const notice = host.querySelector('[data-testid="fiscal-module-notice"]')!;
+    expect(notice.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

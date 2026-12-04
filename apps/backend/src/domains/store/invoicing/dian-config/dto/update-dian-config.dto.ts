@@ -2,7 +2,6 @@ import {
   IsString,
   IsOptional,
   IsBoolean,
-  IsUUID,
   MaxLength,
   MinLength,
   Matches,
@@ -94,15 +93,20 @@ export class UpdateDianConfigDto {
   //
   // Vacío significa "sigo sin tenerlo", NUNCA "bórralo": el servicio ignora el
   // valor al construir el update, de modo que un PATCH del formulario no puede
-  // desconfigurar un Software ID ya registrado. Con contenido, se valida como
-  // UUID exactamente igual que antes.
+  // desconfigurar un Software ID ya registrado.
+  //
+  // F5-R5 + fix P1-1: with content, the shape depends on the environment the
+  // row ends up in (`dto.environment ?? stored environment`), which only the
+  // service knows. In `test` any text is saved and reported as pending
+  // («Software ID: no tiene formato válido»), judged by the test set
+  // (DIAN_TEST_SET_010). In `production` it must be a UUID:
+  // `assertProductionDianUuids` answers 400 (DIAN_CONFIG_005) before writing.
+  // Production readiness itself only checks presence (live rows with older
+  // values must keep emitting until someone edits them).
   @IsOptional()
-  @ValidateIf((o: UpdateDianConfigDto) => o.software_id !== '')
   @TrimString()
   @IsString()
-  @IsUUID(undefined, {
-    message: 'software_id must be the UUID issued by the DIAN portal',
-  })
+  @MaxLength(100)
   software_id?: string;
 
   // Mismo criterio que `software_id`. Ojo con los dos valores que NO son un PIN:
@@ -121,11 +125,10 @@ export class UpdateDianConfigDto {
   @IsIn(['test', 'production'])
   environment?: 'test' | 'production';
 
+  // F5-R5: same as `software_id` — saved as typed, judged when it is used.
   @IsOptional()
   @TrimString()
   @IsString()
-  @IsUUID(undefined, {
-    message: 'test_set_id must be the TestSetId UUID issued by the DIAN portal',
-  })
+  @MaxLength(100)
   test_set_id?: string;
 }
