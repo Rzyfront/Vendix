@@ -44,7 +44,9 @@ function dottedNit(digits: string): string {
 }
 
 /**
- * FT2 · RT2.1: línea del asiento de un tercero buscado por NIT o nombre
+ * FT2 · RT2.2: líneas que encuentra el buscador de terceros (texto libre, por
+ * parte del NIT o del nombre). La lista de asientos filtra exacto con
+ * `thirdPartyExactLineWhere`. Tercero buscado por NIT o nombre
  * (nunca por id, DT-68). El NIT se compara sin puntos ni DV.
  */
 export function thirdPartyLineWhere(value: string): Prisma.accounting_entry_linesWhereInput {

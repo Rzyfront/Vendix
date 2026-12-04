@@ -26,7 +26,7 @@ import {
   getSourceTypeEntry,
 } from '../source-documents/source-document-registry';
 import { entryLineStoreId } from '../shared/entry-line-store';
-import { searchThirdParties, thirdPartyLineWhere } from '../third-parties/third-party-search';
+import { searchThirdParties, thirdPartyExactLineWhere } from '../third-parties/third-party-search';
 import { lineStoreOf, storeLineWhere } from '../reports/accounting-reports.service';
 
 const ENTRY_INCLUDE = {
@@ -88,12 +88,16 @@ export function sourceFilterConditions(
  * FT2 · RT2.1: todos los filtros de la lista de asientos que comparten tienda y
  * organización (origen, número de documento, cuenta con subcuentas, tercero,
  * fechas y montos). Condiciones para combinar con AND.
+ *
+ * Cuenta, tercero y `line_scope` (la tienda de la línea, en organización) se
+ * cruzan en UNA misma línea del asiento, igual que el libro auxiliar.
  */
 export async function entryFilterConditions(
   resolver: SourceDocumentResolverService,
   db: RawQueryClient,
   scope: DocumentScope,
   query: Omit<QueryJournalEntryDto, 'store_id'>,
+  line_scope?: Prisma.accounting_entry_linesWhereInput,
 ): Promise<Prisma.accounting_entriesWhereInput[]> {
   const conditions = sourceFilterConditions(resolver, query);
   const number = query.source_document_number?.trim();
@@ -107,15 +111,22 @@ export async function entryFilterConditions(
       ),
     );
   }
+  const line_conditions: Prisma.accounting_entry_linesWhereInput[] = [];
   const account_code = query.account_code?.trim();
   if (account_code) {
-    conditions.push({
-      accounting_entry_lines: { some: { account: { code: { startsWith: account_code } } } },
-    });
+    line_conditions.push({ account: { code: { startsWith: account_code } } });
   }
+  // El valor viene del buscador (NIT sin puntos ni DV, o el nombre exacto):
+  // se compara exacto, aceptando el NIT guardado con puntos o con DV.
   const third_party = query.third_party?.trim();
-  if (third_party) {
-    conditions.push({ accounting_entry_lines: { some: thirdPartyLineWhere(third_party) } });
+  if (third_party) line_conditions.push(thirdPartyExactLineWhere(third_party));
+  if (line_scope) line_conditions.push(line_scope);
+  if (line_conditions.length > 0) {
+    conditions.push({
+      accounting_entry_lines: {
+        some: line_conditions.length === 1 ? line_conditions[0] : { AND: line_conditions },
+      },
+    });
   }
   if (query.date_from || query.date_to) {
     conditions.push({

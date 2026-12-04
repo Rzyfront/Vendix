@@ -15,6 +15,15 @@ import { OrgJournalEntriesService } from '../../../organization/accounting/journ
 
 const ACME = { third_party_name: 'ACME S.A.S.', third_party_tax_id: '900123456' };
 const BETA = { third_party_name: 'Beta Ltda', third_party_tax_id: '800555111' };
+// El mismo ACME, con el NIT guardado como se escribió a mano (P1 de la revisión).
+const ACME_DV_DOTS = { third_party_name: 'ACME S.A.S.', third_party_tax_id: '900.123.456-7' };
+const ACME_DOTS = { third_party_name: 'Acme SAS', third_party_tax_id: '900.123.456' };
+const ACME_DV = { third_party_name: 'ACME', third_party_tax_id: '900123456-7' };
+// NIT que contiene el de ACME como subcadena: nunca debe salir al elegir ACME.
+const GAMMA = { third_party_name: 'Gamma SA', third_party_tax_id: '19001234560' };
+// Terceros sin NIT: se eligen por su nombre exacto.
+const ANA = { third_party_name: 'Ana' };
+const ANA_TORRES = { third_party_name: 'Ana Torres' };
 const account = (code: string) => ({ code });
 const ln = (code: string, store_id: number | null, tp: Record<string, string> = {}) => ({
   account: account(code),
@@ -57,7 +66,7 @@ const ENTRIES = [
   entry({
     id: 3, entry_number: 'AS-3', entry_date: new Date('2026-04-01'), total_debit: 5000,
     source_type: 'invoice.validated', source_id: 600,
-    accounting_entry_lines: [ln('13050501', 70, ACME), ln('4135', 70, ACME)],
+    accounting_entry_lines: [ln('13050501', 70, ACME_DV_DOTS), ln('4135', 70, ACME_DV_DOTS)],
   }),
   // Sin documento origen (no manual, sin tipo de origen).
   entry({
@@ -70,7 +79,35 @@ const ENTRIES = [
     id: 5, entry_number: 'AS-5', entry_date: new Date('2026-02-20'), total_debit: 800,
     store_id: 71,
     source_document_type: 'invoice', source_document_id: 700, source_reference: 'FE-1045',
-    accounting_entry_lines: [ln('130505', 71, ACME), ln('4135', 71, ACME)],
+    accounting_entry_lines: [ln('130505', 71, ACME_DOTS), ln('4135', 71, ACME_DOTS)],
+  }),
+  // Tienda 72 (FT2 fix1): NIT supercadena, nombres parecidos y cruces por línea.
+  entry({
+    id: 6, entry_number: 'AS-6', entry_date: new Date('2026-06-01'), total_debit: 60,
+    store_id: 72, source_document_type: 'invoice', source_document_id: 906, source_reference: 'FE-9006',
+    accounting_entry_lines: [ln('130505', 72, GAMMA), ln('4135', 72, GAMMA)],
+  }),
+  // La línea 1305 es de BETA; ACME está en 4135 (P2: cuenta + tercero cruzados).
+  entry({
+    id: 7, entry_number: 'AS-7', entry_date: new Date('2026-06-02'), total_debit: 70,
+    store_id: 72, source_document_type: 'invoice', source_document_id: 907, source_reference: 'FE-9007',
+    accounting_entry_lines: [ln('130505', 72, BETA), ln('4135', 72, ACME_DV)],
+  }),
+  entry({
+    id: 8, entry_number: 'AS-8', entry_date: new Date('2026-06-03'), total_debit: 80,
+    store_id: 72, source_document_type: 'invoice', source_document_id: 908, source_reference: 'FE-9008',
+    accounting_entry_lines: [ln('1105', 72, ANA), ln('4135', 72)],
+  }),
+  entry({
+    id: 9, entry_number: 'AS-9', entry_date: new Date('2026-06-04'), total_debit: 90,
+    store_id: 72, source_document_type: 'invoice', source_document_id: 909, source_reference: 'FE-9009',
+    accounting_entry_lines: [ln('1105', 72, ANA_TORRES), ln('4135', 72)],
+  }),
+  // Asiento de la tienda 72 cuya línea de BETA es de la tienda 73 (P2: tienda + tercero).
+  entry({
+    id: 10, entry_number: 'AS-10', entry_date: new Date('2026-06-05'), total_debit: 100,
+    store_id: 72, source_document_type: 'invoice', source_document_id: 910, source_reference: 'FE-9010',
+    accounting_entry_lines: [ln('1105', 72), ln('2205', 73, BETA)],
   }),
 ];
 
@@ -150,12 +187,12 @@ const STORE_CTX = { organization_id: 1, store_id: 70, app_type: 'STORE_ADMIN', u
 const ORG_CTX = { organization_id: 1, app_type: 'ORG_ADMIN', user_id: 9 } as any;
 const fiscalScope = { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any;
 
-async function storeList(query: Record<string, unknown>): Promise<string[]> {
-  const prisma = prismaMock(70);
+async function storeList(query: Record<string, unknown>, store_id = 70): Promise<string[]> {
+  const prisma = prismaMock(store_id);
   const service = new JournalEntriesService(prisma, fiscalScope);
   // Sin decoración: este spec mira qué asientos salen.
   (service as any).decorate = async (rows: any[]) => rows;
-  const result = await RequestContextService.run(STORE_CTX, () =>
+  const result = await RequestContextService.run({ ...STORE_CTX, store_id }, () =>
     service.findAll({ page: 1, limit: 50, ...query } as any),
   );
   return result.data.map((e: any) => e.entry_number).sort();
@@ -187,9 +224,22 @@ describe('Filtros de asientos (FT2 · TT2.2, RT2.1)', () => {
       expect(await storeList({ third_party: '800555111' })).toEqual(['AS-2']);
     });
 
-    it('tercero por nombre (sin distinguir mayúsculas)', async () => {
-      expect(await storeList({ third_party: 'beta' })).toEqual(['AS-2']);
-      expect(await storeList({ third_party: 'Acme' })).toEqual(['AS-1', 'AS-3']);
+    it('tercero por NIT elegido: incluye el NIT guardado con puntos o DV y nunca un NIT que lo contiene', async () => {
+      expect(await storeList({ third_party: '900123456' })).toEqual(['AS-1', 'AS-3']);
+      expect(await storeList({ third_party: '900123456' }, 72)).toEqual(['AS-7']);
+      expect(await storeList({ third_party: '19001234560' }, 72)).toEqual(['AS-6']);
+    });
+
+    it('tercero sin NIT: por su nombre exacto (sin distinguir mayúsculas), no por parte del nombre', async () => {
+      expect(await storeList({ third_party: 'Ana' }, 72)).toEqual(['AS-8']);
+      expect(await storeList({ third_party: 'ana torres' }, 72)).toEqual(['AS-9']);
+    });
+
+    it('cuenta + tercero se cruzan en la misma línea, como el libro auxiliar', async () => {
+      // AS-7: la línea 1305 es de BETA y la de ACME está en 4135.
+      expect(await storeList({ account_code: '1305', third_party: '900123456' }, 72)).toEqual([]);
+      expect(await storeList({ account_code: '4135', third_party: '900123456' }, 72)).toEqual(['AS-7']);
+      expect(await storeList({ account_code: '1305', third_party: '800555111' }, 72)).toEqual(['AS-7']);
     });
 
     it('cuenta con subcuentas: 1305 trae 130505 y 13050501', async () => {
@@ -233,29 +283,37 @@ describe('Filtros de asientos (FT2 · TT2.2, RT2.1)', () => {
     it('combinados: tercero + cuenta + fechas + tipo de documento', async () => {
       expect(
         await storeList({
-          third_party: 'ACME',
+          third_party: '900123456',
           account_code: '1305',
           source_document_type: 'invoice',
           date_from: '2026-03-01',
         }),
       ).toEqual(['AS-3']);
-      expect(await storeList({ third_party: 'Beta', source_status: 'without_source' })).toEqual([]);
+      expect(await storeList({ third_party: '800555111', source_status: 'without_source' })).toEqual([]);
     });
   });
 
   describe('desde la organización', () => {
     it('los mismos filtros, sobre todas las tiendas', async () => {
-      expect(await orgList({ third_party: '900123456' })).toEqual(['AS-1', 'AS-3', 'AS-5']);
+      expect(await orgList({ third_party: '900123456' })).toEqual(['AS-1', 'AS-3', 'AS-5', 'AS-7']);
       expect(await orgList({ account_code: '1305', date_to: '2026-02-28' })).toEqual(['AS-1', 'AS-5']);
       expect(await orgList({ source_status: 'without_source' })).toEqual(['AS-4']);
       expect(await orgList({ source_document_type: 'invoice', source_document_number: 'FE-1045' })).toEqual(['AS-1', 'AS-5']);
     });
 
     it('tienda + tercero + número: solo los de esa tienda', async () => {
-      expect(await orgList({ store_id: 71, third_party: 'acme' })).toEqual(['AS-5']);
+      expect(await orgList({ store_id: 71, third_party: '900123456' })).toEqual(['AS-5']);
       expect(
         await orgList({ store_id: 70, source_document_type: 'invoice', source_document_number: 'FE-1045' }),
       ).toEqual(['AS-1']);
+    });
+
+    it('tienda + tercero + cuenta se cruzan en la misma línea', async () => {
+      // AS-10 es de la tienda 72, pero su línea de BETA es de la tienda 73.
+      expect(await orgList({ store_id: 72, third_party: '800555111' })).toEqual(['AS-7']);
+      expect(await orgList({ store_id: 73, third_party: '800555111' })).toEqual(['AS-10']);
+      expect(await orgList({ store_id: 72, account_code: '1305', third_party: '900123456' })).toEqual([]);
+      expect(await orgList({ account_code: '4135', third_party: '900123456' })).toEqual(['AS-1', 'AS-3', 'AS-5', 'AS-7']);
     });
   });
 });

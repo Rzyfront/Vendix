@@ -163,8 +163,9 @@ describe('OrgJournalEntriesService.findAll · libro diario by establishment (F9-
     const { service, orgPrisma } = build();
     const result = await asOrg(() => service.findAll({ store_id: 'none' } as any));
     const where = firstFindManyWhere(orgPrisma.accounting_entries.findMany);
-    expect(where.accounting_entry_lines).toEqual({
-      some: { store_id: null, entry: { store_id: null } },
+    // FT2: la tienda de la línea va en el mismo `some` que cuenta y tercero.
+    expect(where.AND).toContainEqual({
+      accounting_entry_lines: { some: { store_id: null, entry: { store_id: null } } },
     });
     expect(result.meta).toMatchObject({
       establishment: 'none',
@@ -177,8 +178,8 @@ describe('OrgJournalEntriesService.findAll · libro diario by establishment (F9-
     const { service, orgPrisma } = build();
     const result = await asOrg(() => service.findAll({ store_id: 11 } as any));
     const where = firstFindManyWhere(orgPrisma.accounting_entries.findMany);
-    expect(where.accounting_entry_lines).toEqual({
-      some: { OR: [{ store_id: 11 }, { store_id: null, entry: { store_id: 11 } }] },
+    expect(where.AND).toContainEqual({
+      accounting_entry_lines: { some: { OR: [{ store_id: 11 }, { store_id: null, entry: { store_id: 11 } }] } },
     });
     expect(result.meta).toMatchObject({ establishment: 'store', scope_label: 'Tienda Norte' });
   });

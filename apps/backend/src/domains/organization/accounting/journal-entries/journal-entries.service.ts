@@ -120,14 +120,15 @@ export class OrgJournalEntriesService {
       store_name = store.name;
     }
 
-    const line_where = establishmentLineWhere(store_id ?? null);
     // FT2 · RT2.1: mismos filtros que la tienda; el número de documento se
-    // busca en toda la organización (o en la tienda elegida).
+    // busca en toda la organización (o en la tienda elegida). La tienda de la
+    // línea se cruza con cuenta y tercero en la misma línea.
     const filter_conditions = await entryFilterConditions(
       this.source_documents,
       this.raw(),
       { organization_id: orgId, store_id: typeof store_id === 'number' ? store_id : null },
       query,
+      store_id != null ? establishmentLineWhere(store_id) : undefined,
     );
     const where: Prisma.accounting_entriesWhereInput = {
       ...(filter_conditions.length > 0 && { AND: filter_conditions }),
@@ -140,9 +141,6 @@ export class OrgJournalEntriesService {
       ...(fiscal_period_id && { fiscal_period_id }),
       ...(entry_type && { entry_type: entry_type as any }),
       ...(status && { status: status as any }),
-      ...(store_id != null && {
-        accounting_entry_lines: { some: line_where },
-      }),
     };
 
     // OrganizationPrismaService auto-scopes by organization_id.
