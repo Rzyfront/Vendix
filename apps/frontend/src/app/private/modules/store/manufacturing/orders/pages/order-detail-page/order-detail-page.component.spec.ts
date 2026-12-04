@@ -1,8 +1,16 @@
-import { TestBed } from '@angular/core/testing';
+import { NO_ERRORS_SCHEMA } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By, type DebugElement } from '@angular/platform-browser';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { BehaviorSubject, Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { DialogService, ToastService } from '../../../../../../../shared/components/index';
+import {
+  DialogService,
+  StickyHeaderComponent,
+  ToastService,
+  TooltipComponent,
+} from '../../../../../../../shared/components/index';
+import { CompleteOrderModalComponent } from '../../components/complete-order-modal/complete-order-modal.component';
 import { ManufacturingOrder } from '../../../interfaces';
 import { ManufacturingOrdersService, ManufacturingSettingsService } from '../../../services';
 import { ProductionOrdersService } from '../../../../restaurant-ops/production/services/production-orders.service';
@@ -226,7 +234,7 @@ describe('OrderDetailPageComponent (Planta) — S27 / S23', () => {
     const tooltipOf = (pill: Element | null | undefined): string =>
       fixture.debugElement
         .queryAll(By.directive(TooltipComponent))
-        .find((d) => !!pill && (d.nativeElement as HTMLElement).contains(pill))
+        .find((d: DebugElement) => !!pill && (d.nativeElement as HTMLElement).contains(pill))
         ?.componentInstance.content() ?? '';
 
     it('con faltantes muestra la píldora «Faltan insumos» y el motivo en el tooltip', () => {
