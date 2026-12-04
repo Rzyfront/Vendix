@@ -61,6 +61,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
   // FV5 · TV5: formatos y exógena.
   'ai-engine/tools/domains/exogenous-vex.tools.ts': 'fiscal',
+  // FV7 · TV7: Vex en el cierre de año.
+  'ai-engine/tools/domains/year-end-close-vex.tools.ts': 'fiscal',
   // FV8 · TV8: importación general fiscal (asientos y saldos iniciales).
   'ai-engine/tools/domains/fiscal-import-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
@@ -148,6 +150,9 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   update_customer_collection_profile: 'standard',
   create_payment_agreement: 'standard',
   write_off_receivable: 'standard',
+  // FV7 · TV7: cerrar y reabrir el ejercicio (irreversibles, de a uno)
+  execute_year_end_close: 'strict',
+  reopen_fiscal_period: 'strict',
   // Nómina
   calculate_payroll: 'standard',
   approve_payroll: 'standard',
@@ -666,5 +671,28 @@ describe('fiscal-responsibility-coverage · FV8 (TV8) en el catálogo real', () 
     expect(typeof tool?.preview).toBe('function');
     expect(tool?.compensate).toBeUndefined();
     expect(tool?.requiredPermissions).toEqual(['store:accounting:journal_entries:create']);
+  });
+});
+
+describe('fiscal-responsibility-coverage · FV7 (TV7) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('simular el cierre de año es una consulta: sin tarjeta ni aviso (R8)', () => {
+    const tool = registry.get('simulate_year_end_close');
+    expect(tool?.readOnly).toBe(true);
+    expect(tool?.requiresConfirmation).toBeUndefined();
+    expect(tool?.fiscalResponsibility).toBeUndefined();
+  });
+
+  it('cerrar y reabrir: fiscales, irreversibles (nunca en lote) y con aviso reforzado', () => {
+    for (const name of ['execute_year_end_close', 'reopen_fiscal_period']) {
+      const tool = registry.get(name);
+      expect(tool?.requiresConfirmation).toBe(true);
+      expect(tool?.fiscalResponsibility).toBe('strict');
+      expect(tool?.irreversible).toBe(true);
+      expect(tool?.compensate).toBeUndefined();
+      expect(tool?.domain).toBe('fiscal');
+    }
+    expect(registry.get('reopen_fiscal_period')?.parameters.required).toContain('reason');
   });
 });

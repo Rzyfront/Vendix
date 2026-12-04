@@ -1,0 +1,670 @@
+import { createHash } from 'node:crypto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { AuditService } from '../../../common/audit/audit.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { FiscalCloseService } from '../../../domains/fiscal-operations/services/fiscal-close.service';
+import { WriteBatchService } from '../../../domains/store/vex/services/write-batch.service';
+import { VexFiscalAuditService } from '../../../domains/store/vex/services/vex-fiscal-audit.service';
+import { AIToolRegistry } from '../ai-tool-registry';
+import { FISCAL_WRITE_APPLIED_EVENT } from '../fiscal-write-applied.event';
+import {
+  NO_CLOSING_ENTRY_NOTE,
+  createYearEndCloseVexTools,
+} from './year-end-close-vex.tools';
+
+/**
+ * FV7 · TV7 (R1, R3, R13 · RV1.1) — Vex en el cierre de año. Specs con efectos
+ * reales: el `FiscalCloseService` de verdad sobre una base en memoria, el
+ * registro real (propuesta → token → aplicar) y el auditor real de FV0.
+ *  - simular no escribe (hash de las tablas igual antes y después);
+ *  - cerrar dos veces el mismo año se rechaza;
+ *  - reabrir sin motivo se rechaza;
+ *  - ni cerrar ni reabrir entran en un lote;
+ *  - lo que se muestra va sin ids internos (DT-68) y no inventa asientos.
+ */
+
+const PERMISSIONS = ['store:fiscal:close:read', 'store:fiscal:close:write'];
+const ctx = {
+  user_id: 3,
+  store_id: 7,
+  organization_id: 2,
+  permissions: PERMISSIONS,
+  roles: ['owner'],
+  is_owner: true,
+  is_super_admin: false,
+};
+const scope = <T>(work: () => Promise<T>) =>
+  RequestContextService.runIsolated(ctx, work) as Promise<T>;
+
+const FISCAL_CTX = {
+  organization_id: 2,
+  store_id: 7,
+  request_store_id: 7,
+  fiscal_scope: 'STORE',
+  operating_scope: 'STORE',
+  accounting_entity_id: 55,
+  accounting_entity: {
+    id: 55,
+    legal_name: 'Tienda Centro SAS',
+    tax_id: '900123456',
+  },
+};
+
+// ─── Base en memoria ────────────────────────────────────────────────────
+
+type Row = Record<string, any>;
+
+function matches(row: Row, where: Row = {}): boolean {
+  return Object.entries(where).every(([key, value]) => {
+    if (key === 'AND' || key === 'OR' || key === 'NOT') return true;
+    if (value === null) return row[key] == null;
+    if (value instanceof Date) return row[key]?.getTime?.() === value.getTime();
+    if (typeof value === 'object') {
+      if (Array.isArray(value.in)) return value.in.includes(row[key]);
+      return true;
+    }
+    return row[key] === value;
+  });
+}
+
+function seed(over: { blocking?: number } = {}) {
+  const db: Record<string, Row[]> = {
+    fiscal_close_sessions: [],
+    fiscal_close_checks: [],
+    fiscal_periods: [
+      {
+        id: 33,
+        organization_id: 2,
+        accounting_entity_id: 55,
+        name: 'Ejercicio 2026',
+        start_date: new Date('2026-01-01T00:00:00Z'),
+        end_date: new Date('2026-12-31T00:00:00Z'),
+        status: 'open',
+        closed_by_user_id: null,
+        closed_at: null,
+      },
+    ],
+    audit_logs: [],
+    fiscal_audit: [],
+  };
+  // Movimientos del año ya agrupados por cuenta (lo que lee el estado de resultados).
+  const grouped = [
+    { account_id: 1, _sum: { debit_amount: 0, credit_amount: 10_000_000 } },
+    { account_id: 2, _sum: { debit_amount: 6_000_000, credit_amount: 0 } },
+    { account_id: 3, _sum: { debit_amount: 1_500_000, credit_amount: 0 } },
+    { account_id: 4, _sum: { debit_amount: 500_000, credit_amount: 0 } },
+    { account_id: 5, _sum: { debit_amount: 2_000_000, credit_amount: 0 } },
+  ];
+  const accounts = [
+    {
+      id: 1,
+      code: '413501',
+      name: 'Comercio al por menor',
+      account_type: 'revenue',
+    },
+    { id: 2, code: '613501', name: 'Costo de ventas', account_type: 'expense' },
+    { id: 3, code: '510506', name: 'Sueldos', account_type: 'expense' },
+    { id: 4, code: '710501', name: 'Materia prima', account_type: 'expense' },
+    { id: 5, code: '110505', name: 'Caja general', account_type: 'asset' },
+  ];
+  let nextId = 900;
+
+  const table = (name: string) => ({
+    findFirst: jest.fn(async (args: Row = {}) => {
+      const found = db[name]
+        .filter((r) => matches(r, args.where))
+        .sort((a, b) =>
+          args.orderBy?.id === 'desc' ? b.id - a.id : a.id - b.id,
+        )[0];
+      if (!found) return null;
+      return name === 'fiscal_close_sessions' && args.include?.checks
+        ? {
+            ...found,
+            checks: db.fiscal_close_checks.filter(
+              (c) => c.close_session_id === found.id,
+            ),
+          }
+        : { ...found };
+    }),
+    findMany: jest.fn(async (args: Row = {}) =>
+      db[name]
+        .filter((r) => matches(r, args.where))
+        .map((r) =>
+          name === 'fiscal_close_sessions' && args.include?.checks
+            ? {
+                ...r,
+                checks: db.fiscal_close_checks.filter(
+                  (c) => c.close_session_id === r.id,
+                ),
+              }
+            : { ...r },
+        ),
+    ),
+    create: jest.fn(async ({ data }: Row) => {
+      const row = { id: ++nextId, status: 'draft', ...data };
+      db[name].push(row);
+      return { ...row };
+    }),
+    update: jest.fn(async ({ where, data }: Row) => {
+      const row = db[name].find((r) => r.id === where.id)!;
+      Object.assign(row, data);
+      return { ...row };
+    }),
+    upsert: jest.fn(async ({ where, create, update }: Row) => {
+      const key = where.close_session_id_check_key;
+      const row = db[name].find(
+        (r) =>
+          r.close_session_id === key.close_session_id &&
+          r.check_key === key.check_key,
+      );
+      if (row) Object.assign(row, update);
+      else db[name].push({ id: ++nextId, ...create });
+      return row;
+    }),
+    count: jest.fn(async () => 0),
+  });
+
+  const prisma: any = {
+    fiscal_close_sessions: table('fiscal_close_sessions'),
+    fiscal_close_checks: table('fiscal_close_checks'),
+    fiscal_periods: table('fiscal_periods'),
+    accounting_entry_lines: {
+      groupBy: jest.fn(async () => grouped),
+      findMany: jest.fn(async () => []),
+    },
+    chart_of_accounts: {
+      findMany: jest.fn(async ({ where }: Row) =>
+        accounts.filter((a) => where.id.in.includes(a.id)),
+      ),
+    },
+    // Facturas DIAN pendientes del año: la revisión que bloquea el cierre.
+    fiscal_transmissions: {
+      count: jest.fn(async ({ where }: Row) =>
+        where.document_type === 'sales_invoice' ? (over.blocking ?? 0) : 0,
+      ),
+    },
+    $transaction: jest.fn((work: (tx: any) => Promise<unknown>) =>
+      work(prisma),
+    ),
+  };
+  // Cualquier otra tabla que lean las revisiones: vacía.
+  for (const model of [
+    'payroll_runs',
+    'bank_reconciliations',
+    'inventory_valuation_snapshots',
+    'fiscal_obligations',
+    'accounting_entries',
+    'accounts_receivable',
+    'accounts_payable',
+    'products',
+  ]) {
+    prisma[model] = {
+      count: jest.fn(async () => 0),
+      findMany: jest.fn(async () => []),
+    };
+  }
+
+  const fiscalAudit = {
+    logForResource: jest.fn(async (_resource: unknown, event: Row) => {
+      db.fiscal_audit.push(event);
+    }),
+  };
+  const closeService = new FiscalCloseService(
+    prisma,
+    { emit: jest.fn() } as any,
+    fiscalAudit as any,
+  );
+  const hash = () =>
+    createHash('sha256').update(JSON.stringify(db)).digest('hex');
+  return { db, prisma, closeService, hash };
+}
+
+function build(over: { blocking?: number; fiscal_scope?: string } = {}) {
+  const store = seed(over);
+  const deps = {
+    contextResolver: {
+      resolveForStore: jest.fn().mockResolvedValue({
+        ...FISCAL_CTX,
+        fiscal_scope: over.fiscal_scope ?? 'STORE',
+      }),
+    },
+    fiscalScopeService: {
+      findFiscalAccountingEntityId: jest.fn().mockResolvedValue(55),
+    },
+    closeService: store.closeService,
+  };
+
+  const auditPrisma = {
+    audit_logs: {
+      create: jest.fn(async ({ data }: any) => {
+        store.db.audit_logs.push(data);
+        return data;
+      }),
+    },
+    organizations: {
+      findUnique: jest.fn(async () => ({
+        name: 'Tech Solutions',
+        fiscal_scope: 'STORE',
+      })),
+    },
+    stores: { findUnique: jest.fn(async () => ({ name: 'Tienda Centro' })) },
+  };
+  const auditor = new VexFiscalAuditService(
+    new AuditService(auditPrisma as any),
+    auditPrisma as any,
+  );
+  const events = new EventEmitter2();
+  events.on(FISCAL_WRITE_APPLIED_EVENT, (e) => auditor.onFiscalWriteApplied(e));
+  const confirmations = {
+    issue: jest.fn().mockResolvedValue('tok'),
+    redeem: jest.fn().mockResolvedValue('ok'),
+  };
+  const registry = new AIToolRegistry(confirmations as any, events);
+  registry.registerMany(createYearEndCloseVexTools(deps as any));
+  return { ...store, deps, registry, confirmations };
+}
+
+async function proposal(
+  registry: AIToolRegistry,
+  tool: string,
+  args: Record<string, unknown>,
+) {
+  const error: any = await registry.executeTool(tool, args).catch((e) => e);
+  return { error, preview: error?.getResponse?.()?.details?.preview };
+}
+
+async function apply(
+  registry: AIToolRegistry,
+  tool: string,
+  args: Record<string, unknown>,
+) {
+  return JSON.parse(
+    await registry.executeTool(tool, args, { confirmationToken: 'tok' }),
+  );
+}
+
+async function read(
+  registry: AIToolRegistry,
+  tool: string,
+  args: Record<string, unknown>,
+) {
+  return JSON.parse(await registry.executeTool(tool, args));
+}
+
+const REASON = 'Ajustes de diciembre que pidió el contador antes de la renta';
+
+// ─── simulate_year_end_close ────────────────────────────────────────────
+
+describe('simulate_year_end_close · simula y no escribe', () => {
+  it('no cambia ninguna tabla (hash igual), no pide confirmación y no audita', () =>
+    scope(async () => {
+      const { registry, confirmations, hash, db } = build();
+      const before = hash();
+      const answer = await read(registry, 'simulate_year_end_close', {
+        period_year: 2026,
+      });
+      expect(hash()).toBe(before);
+      expect(answer.simulation).toBe(true);
+      expect(confirmations.issue).not.toHaveBeenCalled();
+      expect(db.audit_logs).toHaveLength(0);
+      expect(db.fiscal_close_sessions).toHaveLength(0);
+    }));
+
+  it('muestra el estado, las revisiones, el período que se cerraría y los saldos reales del año', () =>
+    scope(async () => {
+      const { registry } = build();
+      const answer = await read(registry, 'simulate_year_end_close', {
+        period_year: 2026,
+      });
+      expect(answer.year).toBe(2026);
+      expect(answer.period).toBe(
+        'Del 1 de enero de 2026 al 31 de diciembre de 2026',
+      );
+      expect(answer.close_status_today).toBe('Sin iniciar');
+      expect(answer.can_close).toBe(true);
+      expect(answer.summary).toBe('El año 2026 se puede cerrar.');
+      expect(answer.checks.map((c: any) => c.revision)).toContain(
+        'Facturación DIAN aceptada',
+      );
+      expect(answer.what_the_close_does[1]).toContain('«Ejercicio 2026»');
+      // Saldos de resultados leídos de los libros (clases 4-7); la caja (1) no entra.
+      expect(
+        answer.results_of_the_year.cuentas.map((c: any) => c.cuenta),
+      ).toEqual([
+        '413501 Comercio al por menor',
+        '510506 Sueldos',
+        '613501 Costo de ventas',
+        '710501 Materia prima',
+      ]);
+      expect(answer.results_of_the_year.resultado_del_ejercicio).toMatch(
+        /2\.000\.000/,
+      );
+      expect(answer.results_of_the_year.costos_de_produccion).toMatch(
+        /500\.000/,
+      );
+    }));
+
+  it('no inventa asientos: el cierre de hoy no registra ninguno y lo dice', () =>
+    scope(async () => {
+      const { registry } = build();
+      const answer = await read(registry, 'simulate_year_end_close', {
+        period_year: 2026,
+      });
+      expect(answer.closing_entries).toEqual([]);
+      expect(answer.closing_entries_note).toBe(NO_CLOSING_ENTRY_NOTE);
+      expect(answer.balances_after_close).toBe(
+        'Iguales a los de hoy: el cierre no mueve saldos.',
+      );
+    }));
+
+  it('con una revisión que bloquea, dice que no se puede cerrar y que no lo propongas', () =>
+    scope(async () => {
+      const { registry, hash } = build({ blocking: 2 });
+      const before = hash();
+      const answer = await read(registry, 'simulate_year_end_close', {
+        period_year: 2026,
+      });
+      expect(hash()).toBe(before);
+      expect(answer.can_close).toBe(false);
+      expect(answer.summary).toBe(
+        'Hoy no se puede cerrar el año 2026: 1 revisión(es) lo bloquean.',
+      );
+      expect(answer.next_step).toBe(
+        'Resuelve primero lo que bloquea; no propongas cerrar.',
+      );
+    }));
+
+  it('sin ids internos en lo que ve la persona (DT-68)', () =>
+    scope(async () => {
+      const { registry } = build();
+      const text = JSON.stringify(
+        await read(registry, 'simulate_year_end_close', { period_year: 2026 }),
+      );
+      expect(text).not.toMatch(/"id"|_id|session|check_key|Vexi/);
+    }));
+
+  it('en una tienda bajo el NIT de la organización: sin cifras y sin poder cerrar (P2 = A)', () =>
+    scope(async () => {
+      const { registry } = build({ fiscal_scope: 'ORGANIZATION' });
+      const answer = await read(registry, 'simulate_year_end_close', {
+        period_year: 2026,
+      });
+      expect(answer.can_close).toBe(false);
+      expect(answer.results_of_the_year).toBeUndefined();
+      expect(answer.summary).toMatch(/lo hace la organización/);
+    }));
+});
+
+// ─── execute_year_end_close ─────────────────────────────────────────────
+
+describe('execute_year_end_close · irreversible, de a uno y una sola vez por año', () => {
+  it('la tarjeta es fiscal reforzada, con vista previa antes/después y sin escribir', () =>
+    scope(async () => {
+      const { registry, hash } = build();
+      const before = hash();
+      const { preview } = await proposal(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(hash()).toBe(before);
+      expect(preview.status).toBe('warning');
+      expect(preview.fiscalResponsibility).toBe('strict');
+      expect(preview.target).toBe('Cierre del año 2026');
+      expect(preview.changes).toEqual([
+        {
+          field: 'annual_close',
+          label: 'Cierre del año',
+          from: 'Sin iniciar',
+          to: 'Cerrado',
+        },
+        {
+          field: 'accounting_period',
+          label: 'Período contable del año',
+          from: 'Ejercicio 2026: Abierto',
+          to: 'Ejercicio 2026: Cerrado',
+        },
+        expect.objectContaining({ field: 'net_income' }),
+      ]);
+      expect(preview.message).toContain(NO_CLOSING_ENTRY_NOTE);
+    }));
+
+  it('al confirmar cierra el año y su período, y deja auditoría con antes y después', () =>
+    scope(async () => {
+      const { registry, db } = build();
+      const result = await apply(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(result).toMatchObject({
+        applied: true,
+        action: 'Año 2026 cerrado',
+        close_status: 'Cerrado',
+      });
+      expect(db.fiscal_close_sessions).toHaveLength(1);
+      expect(db.fiscal_close_sessions[0]).toMatchObject({
+        close_type: 'annual',
+        period_year: 2026,
+        status: 'closed',
+        closed_by_user_id: 3,
+      });
+      expect(db.fiscal_periods[0]).toMatchObject({
+        status: 'closed',
+        closed_by_user_id: 3,
+      });
+      expect(db.fiscal_audit.map((e) => e.event_type)).toContain(
+        'fiscal.close.closed',
+      );
+      expect(db.audit_logs).toHaveLength(1);
+      const row = db.audit_logs[0];
+      expect(JSON.stringify(row.old_values)).toContain('Sin iniciar');
+      expect(JSON.stringify(row.new_values)).toContain('Año 2026 cerrado');
+    }));
+
+  it('cerrar dos veces el mismo año se rechaza: la segunda tarjeta y el segundo intento no escriben', () =>
+    scope(async () => {
+      const { registry, db, hash } = build();
+      await apply(registry, 'execute_year_end_close', { period_year: 2026 });
+      const before = hash();
+
+      const { preview } = await proposal(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(preview.status).toBe('error');
+      expect(preview.message).toMatch(
+        /^El año 2026 ya se cerró el .* No se cierra dos veces/,
+      );
+
+      const second = await apply(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(second.error).toMatch(/ya se cerró/);
+      expect(hash()).toBe(before);
+      expect(db.fiscal_close_sessions).toHaveLength(1);
+      expect(db.audit_logs).toHaveLength(1);
+    }));
+
+  it('con una revisión que bloquea: la tarjeta no deja confirmar y el intento no crea nada', () =>
+    scope(async () => {
+      const { registry, db, hash } = build({ blocking: 3 });
+      const before = hash();
+      const { preview } = await proposal(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(preview.status).toBe('error');
+      expect(preview.message).toContain('«Facturación DIAN aceptada»');
+      const result = await apply(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(result.error).toMatch(/No se puede cerrar el año 2026/);
+      expect(hash()).toBe(before);
+      expect(db.fiscal_close_sessions).toHaveLength(0);
+    }));
+});
+
+// ─── reopen_fiscal_period ───────────────────────────────────────────────
+
+describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno', () => {
+  it('sin motivo se rechaza y no escribe', () =>
+    scope(async () => {
+      const { registry, db, hash } = build();
+      await apply(registry, 'execute_year_end_close', { period_year: 2026 });
+      const before = hash();
+
+      const missing = await read(registry, 'reopen_fiscal_period', {
+        period_year: 2026,
+      });
+      expect(missing.error).toBeDefined();
+
+      const { preview } = await proposal(registry, 'reopen_fiscal_period', {
+        period_year: 2026,
+        reason: 'ajuste',
+      });
+      expect(preview.status).toBe('error');
+      expect(preview.message).toBe(
+        'El motivo es obligatorio para reabrir: escribe por qué lo reabres (mínimo 20 caracteres). No se reabrió nada.',
+      );
+      const result = await apply(registry, 'reopen_fiscal_period', {
+        period_year: 2026,
+        reason: '   ',
+      });
+      expect(result.error).toMatch(/El motivo es obligatorio/);
+      expect(hash()).toBe(before);
+      expect(db.fiscal_close_sessions[0].status).toBe('closed');
+    }));
+
+  it('con motivo: tarjeta reforzada, reabre el año y su período, y audita el motivo', () =>
+    scope(async () => {
+      const { registry, db } = build();
+      await apply(registry, 'execute_year_end_close', { period_year: 2026 });
+
+      const { preview } = await proposal(registry, 'reopen_fiscal_period', {
+        period_year: 2026,
+        reason: REASON,
+      });
+      expect(preview.fiscalResponsibility).toBe('strict');
+      expect(preview.target).toBe('Cierre del año 2026');
+      expect(preview.changes).toEqual([
+        {
+          field: 'close_status',
+          label: 'Cierre del año 2026',
+          from: 'Cerrado',
+          to: 'Reabierto',
+        },
+        {
+          field: 'accounting_period',
+          label: 'Período contable vinculado',
+          from: 'Cerrado',
+          to: 'Abierto (vuelve a aceptar asientos)',
+        },
+        { field: 'reason', label: 'Motivo', from: null, to: REASON },
+      ]);
+
+      const result = await apply(registry, 'reopen_fiscal_period', {
+        period_year: 2026,
+        reason: REASON,
+      });
+      expect(result).toMatchObject({
+        applied: true,
+        close_status: 'Reabierto',
+        reason: REASON,
+      });
+      expect(db.fiscal_close_sessions[0]).toMatchObject({
+        status: 'reopened',
+        reopen_reason: REASON,
+      });
+      expect(db.fiscal_periods[0]).toMatchObject({
+        status: 'open',
+        closed_at: null,
+      });
+      expect(db.audit_logs).toHaveLength(2);
+      expect(JSON.stringify(db.audit_logs[1].new_values)).toContain(REASON);
+    }));
+
+  it('reabierto, el año se puede volver a cerrar (ajustes de diciembre a marzo)', () =>
+    scope(async () => {
+      const { registry, db } = build();
+      await apply(registry, 'execute_year_end_close', { period_year: 2026 });
+      await apply(registry, 'reopen_fiscal_period', {
+        period_year: 2026,
+        reason: REASON,
+      });
+      const again = await apply(registry, 'execute_year_end_close', {
+        period_year: 2026,
+      });
+      expect(again).toMatchObject({ applied: true });
+      expect(db.fiscal_close_sessions).toHaveLength(1);
+      expect(db.fiscal_close_sessions[0].status).toBe('closed');
+    }));
+
+  it('sin un cierre cerrado de ese período, no hay nada que reabrir', () =>
+    scope(async () => {
+      const { registry, hash } = build();
+      const before = hash();
+      const { preview } = await proposal(registry, 'reopen_fiscal_period', {
+        period_year: 2026,
+        period_month: 11,
+        reason: REASON,
+      });
+      expect(preview.status).toBe('error');
+      expect(preview.message).toBe(
+        'No hay un cierre del mes de noviembre de 2026 cerrado en Operación fiscal; no hay nada que reabrir.',
+      );
+      expect(hash()).toBe(before);
+    }));
+});
+
+// ─── Nunca en un lote ───────────────────────────────────────────────────
+
+describe('cerrar y reabrir nunca entran en un lote (R3 · DT-54)', () => {
+  function batchService(registry: AIToolRegistry) {
+    const prisma = {
+      ai_agent_write_batches: {
+        createMany: jest.fn(),
+        findFirst: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      ai_conversations: {
+        findFirst: jest.fn(async (a: any) => ({ id: a.where.id })),
+      },
+    } as any;
+    const batchRegistry = {
+      canonicalName: (n: string) => n,
+      get: (n: string) => registry.get(n),
+      isIrreversible: (n: string) => registry.isIrreversible(n),
+      previewForConsent: jest.fn(),
+      getToolVersion: () => '1',
+    } as any;
+    const planApproval = {
+      classifySteps: jest.fn().mockReturnValue({ reconfirm: [] }),
+    } as any;
+    const blocks = { create: jest.fn(), toUiBlock: jest.fn() } as any;
+    return {
+      service: new WriteBatchService(
+        prisma,
+        batchRegistry,
+        planApproval,
+        blocks,
+      ),
+      prisma,
+    };
+  }
+
+  it.each([
+    ['execute_year_end_close', { period_year: 2026 }],
+    ['reopen_fiscal_period', { period_year: 2026, reason: REASON }],
+  ])('%s se rechaza en un lote y va sola con su tarjeta', (tool, args) =>
+    scope(async () => {
+      const { registry } = build();
+      const { service, prisma } = batchService(registry);
+      const res: any = await service.propose({
+        conversationId: 1,
+        goal: 'Cierre',
+        steps: [{ tool, arguments: args, label: 'Paso de cierre' }],
+      });
+      expect(res).toMatchObject({
+        refused: true,
+        reason: 'irreversible',
+        step_order: 1,
+      });
+      expect(prisma.ai_agent_write_batches.createMany).not.toHaveBeenCalled();
+    }),
+  );
+});

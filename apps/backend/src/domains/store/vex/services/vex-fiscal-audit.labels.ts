@@ -62,6 +62,8 @@ export const FISCAL_TOOL_LABELS: Readonly<Record<string, string>> = {
   mark_declaration_submitted: 'Marcar declaración como presentada',
   run_close_checks: 'Revisar cierre fiscal',
   close_fiscal_session: 'Cerrar sesión fiscal',
+  execute_year_end_close: 'Cerrar el año',
+  reopen_fiscal_period: 'Reabrir un cierre',
   validate_invoice: 'Validar factura',
   send_invoice_dian: 'Enviar factura a la DIAN',
   accept_invoice: 'Aceptar o rechazar factura ante la DIAN',

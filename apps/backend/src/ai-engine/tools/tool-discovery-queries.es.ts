@@ -1036,6 +1036,29 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'desactiva esa retención',
     'ajusta la base mínima de la retención en UVT',
   ],
+  // FV7 · TV7 — Vex en el cierre de año.
+  simulate_year_end_close: [
+    'simula el cierre del año sin guardar nada',
+    'qué pasaría si cierro el 2026',
+    'puedo cerrar el año ya o qué me falta',
+    'muéstrame cómo quedaría el cierre anual',
+    'revisa si el año está listo para cerrar',
+    'cuánto me dio el resultado del ejercicio antes de cerrar',
+  ],
+  execute_year_end_close: [
+    'cierra el año 2026',
+    'haz el cierre anual',
+    'ya revisé todo, cierra el ejercicio',
+    'cierra la contabilidad del año',
+    'dale al cierre de fin de año',
+  ],
+  reopen_fiscal_period: [
+    'reabre el cierre del año para un ajuste de diciembre',
+    'necesito reabrir el mes de noviembre que ya cerré',
+    'abre otra vez el periodo cerrado, me faltó una factura',
+    'reabre el año 2026, el contador tiene ajustes',
+    'deshaz el cierre del mes para corregir un asiento',
+  ],
   // FV3 · TV3 — Vex en nómina.
   create_employee: [
     'crea un empleado nuevo en la nómina',
