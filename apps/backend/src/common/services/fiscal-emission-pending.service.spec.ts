@@ -37,7 +37,7 @@ describe('FiscalEmissionPendingService', () => {
       fiscal_regime: 'ordinario',
     },
     legal_data_missing: [],
-    legal_data_withholding_agent: false,
+    legal_data_withholding_agent: false as boolean | null,
     dian_config: {
       software_id: '0f8fad5b-d9cb-469f-a165-70867728950e',
       has_software_pin: true,

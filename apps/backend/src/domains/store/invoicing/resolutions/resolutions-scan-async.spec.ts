@@ -9,10 +9,12 @@ describe('ResolutionsController scan/async', () => {
   const file = (mimetype: string) =>
     ({ buffer: Buffer.from('x'), mimetype, originalname: 'a', size: 1 }) as Express.Multer.File;
 
+  const pending = { invalidate: jest.fn() };
+
   beforeEach(() => {
     scanner = { assertReady: jest.fn().mockResolvedValue(undefined) };
     jobs = { enqueue: jest.fn().mockResolvedValue({ job_id: '9' }) };
-    controller = new ResolutionsController({} as any, response as any, scanner as any, jobs as any);
+    controller = new ResolutionsController({} as any, response as any, scanner as any, jobs as any, pending as any);
   });
 
   it('rejects invalid mime without enqueuing', async () => {
