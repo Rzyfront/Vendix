@@ -34,7 +34,12 @@ import {
 } from '../dto/fiscal-operations.dto';
 import { FiscalAuditService } from './fiscal-audit.service';
 import { FiscalRulesService } from './fiscal-rules.service';
-import { ExogenousGeneratorService } from '../../store/exogenous/exogenous-generator.service';
+import {
+  BLOCKED_FORMAT_NOTICE,
+  EXOGENOUS_DRAFT_NOTICE,
+  ExogenousGeneratorService,
+  isBlockedLegacyFormat,
+} from '../../store/exogenous/exogenous-generator.service';
 import { ExogenousLineData } from '../../store/exogenous/interfaces/exogenous.interface';
 
 interface DeclarationCalculation {
@@ -2287,8 +2292,14 @@ export class TaxDeclarationDraftService {
 
     const lines: Prisma.tax_declaration_linesCreateManyInput[] = [];
     const lineCountByFormat: Record<string, number> = {};
+    // FQ5 (RQ5.6): 1005, 1006, 1008 y 1009 del generador actual tienen errores
+    // conocidos; no se generan aquí tampoco. Quedan como aviso en el borrador.
+    const blockedFormats = formats
+      .map((format) => format.code)
+      .filter(isBlockedLegacyFormat);
 
     for (const format of formats) {
+      if (isBlockedLegacyFormat(format.code)) continue;
       const generated = await format.generate();
       lineCountByFormat[format.code] = generated.length;
 
@@ -2344,17 +2355,28 @@ export class TaxDeclarationDraftService {
       source_snapshot: {
         generator: 'ExogenousGeneratorService',
         fiscal_year: period.period_year,
-        formats: formats.map((format) => format.code),
+        formats: formats
+          .map((format) => format.code)
+          .filter((code) => !isBlockedLegacyFormat(code)),
+        blocked_formats: blockedFormats,
+        draft_notice: EXOGENOUS_DRAFT_NOTICE,
         line_count_by_format: lineCountByFormat,
       },
       validation_summary: {
-        warnings: lines
-          .filter((line) => !line.third_party_tax_id)
-          .map((line) => ({
-            code: 'THIRD_PARTY_WITHOUT_TAX_ID',
-            concept_code: line.concept_code,
-            format_code: (line.metadata as any)?.format_code,
+        warnings: [
+          ...blockedFormats.map((format_code) => ({
+            code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
+            format_code,
+            message: BLOCKED_FORMAT_NOTICE,
           })),
+          ...lines
+            .filter((line) => !line.third_party_tax_id)
+            .map((line) => ({
+              code: 'THIRD_PARTY_WITHOUT_TAX_ID',
+              concept_code: line.concept_code,
+              format_code: (line.metadata as any)?.format_code,
+            })),
+        ],
       },
     };
   }

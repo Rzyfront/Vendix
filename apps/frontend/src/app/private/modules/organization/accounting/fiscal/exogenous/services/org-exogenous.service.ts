@@ -4,6 +4,7 @@ import { Observable } from 'rxjs';
 import { environment } from '../../../../../../../../environments/environment';
 import { ApiResponse } from '../../../services/org-accounting.service';
 import {
+  ExogenousDownloadResult,
   ExogenousReport,
   ExogenousReportLine,
   ExogenousStats,
@@ -62,6 +63,25 @@ export class OrgExogenousService {
       `${this.apiUrl}/organization/exogenous/reports/${id}/submit`,
       {},
       { params: this.toParams(query) },
+    );
+  }
+
+  /** TXT de un reporte: el backend responde con una URL firmada de descarga. */
+  downloadReport(
+    id: number,
+    query?: Record<string, any>,
+  ): Observable<ApiResponse<ExogenousDownloadResult>> {
+    return this.http.get<ApiResponse<ExogenousDownloadResult>>(
+      `${this.apiUrl}/organization/exogenous/reports/${id}/download`,
+      { params: this.toParams(query) },
+    );
+  }
+
+  /** RQ5.7: auxiliar por tercero del año gravable (XLSX). */
+  downloadAuxiliary(year: number, query?: Record<string, any>): Observable<Blob> {
+    return this.http.get(
+      `${this.apiUrl}/organization/exogenous/auxiliary/${year}/download`,
+      { params: this.toParams(query), responseType: 'blob' },
     );
   }
 

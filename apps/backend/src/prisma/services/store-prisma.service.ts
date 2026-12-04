@@ -412,6 +412,9 @@ export class StorePrismaService extends BasePrismaService {
     payroll_novelties: [],
     fixed_assets: [],
     budgets: [],
+    // R9 · DT-76 — la retención tardía es de la compra de UNA tienda: otra
+    // tienda de la organización no la ve ni la decide.
+    late_withholdings: [],
   };
 
   private readonly fiscal_entity_models_with_store_id = [
@@ -612,6 +615,7 @@ export class StorePrismaService extends BasePrismaService {
       'agreement_installments', // Relational
       'wallet_transactions', // Relational
       'accounts_payable', // Org scoped
+      'late_withholdings', // Org scoped (R9 · DT-76)
       'ap_payments', // Relational
       'ap_payment_schedules', // Relational
       'data_collection_sections', // Relational
@@ -910,6 +914,7 @@ export class StorePrismaService extends BasePrismaService {
       'withholding_calculations',
       'uvt_values',
       'accounts_payable',
+      'late_withholdings',
       'accounting_entities',
     ];
 
@@ -2096,6 +2101,11 @@ export class StorePrismaService extends BasePrismaService {
   }
 
   // Accounts Payable models
+  /** R9 · DT-76 — retenciones tardías de compras (org scoped). */
+  get late_withholdings() {
+    return this.scoped_client.late_withholdings;
+  }
+
   get accounts_payable() {
     return this.scoped_client.accounts_payable;
   }

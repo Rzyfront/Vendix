@@ -6,8 +6,11 @@ import {
   Param,
   ParseIntPipe,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { sendXlsxReport } from '@common/reports/report-response.util';
 import { ExogenousService } from './exogenous.service';
 import { ResponseService } from '@common/responses/response.service';
 import { GenerateReportDto, QueryReportsDto } from './dto';
@@ -90,6 +93,17 @@ export class ExogenousController {
   async markAsSubmitted(@Param('id', ParseIntPipe) id: number) {
     const result = await this.exogenous_service.markAsSubmitted(id);
     return this.response_service.success(result, 'Report marked as submitted');
+  }
+
+  @Get('auxiliary/:year/download')
+  @Permissions('exogenous:read')
+  async downloadAuxiliary(
+    @Param('year', ParseIntPipe) year: number,
+    @Res() res: Response,
+  ): Promise<void> {
+    const { buffer, filename } =
+      await this.exogenous_service.downloadAuxiliary(year);
+    sendXlsxReport(res, buffer, filename);
   }
 
   @Get('validate/:year')

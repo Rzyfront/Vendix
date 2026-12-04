@@ -64,6 +64,7 @@ import {
   WithholdingFlowService,
   WithholdingResolution,
 } from '../../withholding-tax/withholding-flow.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import {
   WithholdingLine,
   WithholdingRoleValue,
@@ -425,6 +426,12 @@ type DianProviderInvoiceData = ProviderInvoiceData &
 interface WithholdingBatch {
   role: WithholdingRoleValue;
   resolution: WithholdingResolution;
+  /**
+   * R9 · DT-76 — la retención practicada no se pudo calcular porque falta la
+   * UVT del año. Al persistir, la compra del documento soporte queda con una
+   * retención tardía pendiente.
+   */
+  uvt_missing?: boolean;
 }
 
 /**
@@ -790,6 +797,10 @@ export class InvoiceFlowService {
     // `SubscriptionsModule`; sin él no se consulta el plan.
     @Optional()
     private readonly planEmissionGate?: PlanEmissionGateService,
+    // R9 · DT-76 — retención tardía. Opcional por los specs que construyen
+    // con `new`; sin él la falta de UVT solo se registra en el log, como antes.
+    @Optional()
+    private readonly lateWithholding?: LateWithholdingService,
   ) {}
 
   /**
@@ -961,6 +972,18 @@ export class InvoiceFlowService {
         { role: 'self', resolution: self },
       ];
     } catch (error) {
+      if (is_support_document && LateWithholdingService.isUvtMissing(error)) {
+        this.logger.warn(
+          `UVT missing for support document #${invoice.id}; its practiced withholding stays pending (R9).`,
+        );
+        return [
+          {
+            role: 'practiced',
+            resolution: { lines: [], uvt_value_used: 0, counterparty_type: null },
+            uvt_missing: true,
+          },
+        ];
+      }
       this.logger.error(
         `Withholding resolution failed for invoice #${invoice.id}; degrading to empty breakdown: ${
           error instanceof Error ? error.message : String(error)
@@ -1001,6 +1024,10 @@ export class InvoiceFlowService {
     const persisted: WithholdingLine[] = [];
 
     for (const batch of batches) {
+      if (batch.uvt_missing) {
+        await this.registerLateWithholding(invoice);
+        continue;
+      }
       if (batch.resolution.lines.length === 0) continue;
 
       try {
@@ -1667,6 +1694,44 @@ export class InvoiceFlowService {
         orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
       });
     return config?.id ?? null;
+  }
+
+  /**
+   * R9 · DT-76 — la compra del documento soporte queda con su retención
+   * practicada pendiente: el próximo pago la descuenta si aún hay saldo; si ya
+   * se pagó, decide el contador. Sin compra (o sin proveedor) no hay a qué
+   * pago engancharla: queda solo el aviso en el log. Nunca rompe la aceptación.
+   */
+  private async registerLateWithholding(invoice: any): Promise<void> {
+    if (!this.lateWithholding) return;
+    if (invoice.purchase_order_id == null || invoice.supplier_id == null) {
+      this.logger.warn(
+        `Support document #${invoice.id} has no purchase order; its pending withholding cannot be tracked.`,
+      );
+      return;
+    }
+    try {
+      await this.lateWithholding.registerPending({
+        organization_id: Number(invoice.organization_id),
+        store_id: invoice.store_id != null ? Number(invoice.store_id) : null,
+        accounting_entity_id:
+          invoice.accounting_entity_id != null
+            ? Number(invoice.accounting_entity_id)
+            : null,
+        purchase_order_id: Number(invoice.purchase_order_id),
+        supplier_id: Number(invoice.supplier_id),
+        invoice_id: Number(invoice.id),
+        year: new Date().getFullYear(),
+        base_amount: Number(invoice.subtotal_amount),
+        iva_amount: Number(invoice.tax_amount),
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to register late withholding for support document #${invoice.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   private async ensureSupportDocumentAccountsPayable(invoice: any) {

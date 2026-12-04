@@ -1,9 +1,20 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterOutlet } from '@angular/router';
 import { WithholdingTaxService } from './services/withholding-tax.service';
-import { WithholdingStats } from './interfaces/withholding.interface';
-import { StatsComponent } from '../../../../shared/components/stats/stats.component';
+import {
+  CreateUvtValueDto,
+  UvtValue,
+  WithholdingStats,
+} from './interfaces/withholding.interface';
+import {
+  AlertBannerComponent,
+  ButtonComponent,
+  StatsComponent,
+  ToastService,
+} from '../../../../shared/components';
+import { ApiErrorService } from '../../../../core/services/api-error.service';
+import { UvtValuesModalComponent } from './components/uvt-values-modal.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
 
 /** Routed views that change the stats expose a `changed` output (Conceptos). */
@@ -26,23 +37,78 @@ function changesStats(view: unknown): view is StatsChangingView {
 @Component({
   selector: 'app-withholding-tax',
   standalone: true,
-  imports: [StatsComponent, RouterOutlet],
+  imports: [
+    StatsComponent,
+    RouterOutlet,
+    AlertBannerComponent,
+    ButtonComponent,
+    UvtValuesModalComponent,
+  ],
   template: `
     <div class="w-full">
-      <!-- Stats -->
-      <div class="sticky top-0 z-20 bg-background pb-2 md:static md:z-auto">
-        <div class="flex gap-3 overflow-x-auto pb-2 md:grid md:grid-cols-4 md:overflow-visible">
-          <app-stats title="Conceptos Activos" [value]="stats()?.active_concepts || 0" icon="file-text" color="blue"></app-stats>
-          <app-stats title="UVT Vigente" [value]="formatCurrency(stats()?.current_uvt || 0)" icon="calculator" color="green"></app-stats>
-          <app-stats title="Ret. del Mes" [value]="formatCurrency(stats()?.month_withholdings || 0)" icon="trending-down" color="orange"></app-stats>
-          <app-stats title="Ret. del Año" [value]="formatCurrency(stats()?.year_withholdings || 0)" icon="calendar" color="purple"></app-stats>
-        </div>
+      <!-- Stats (practiced withholdings only) -->
+      <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
+        <app-stats
+          title="Conceptos Activos"
+          [value]="stats()?.active_concepts || 0"
+          smallText="Conceptos de retención"
+          iconName="file-text"
+          iconBgColor="bg-blue-100"
+          iconColor="text-blue-500"
+        />
+        <app-stats
+          title="UVT Vigente"
+          [value]="uvtLabel()"
+          smallText="Valor unidad tributaria"
+          iconName="calculator"
+          iconBgColor="bg-emerald-100"
+          iconColor="text-emerald-500"
+          [clickable]="true"
+          (click)="openUvtModal()"
+        />
+        <app-stats
+          title="Ret. del Mes"
+          [value]="formatCurrency(stats()?.month_withholdings || 0)"
+          smallText="Practicadas este mes"
+          iconName="trending-down"
+          iconBgColor="bg-amber-100"
+          iconColor="text-amber-500"
+        />
+        <app-stats
+          title="Ret. del Año"
+          [value]="formatCurrency(stats()?.year_withholdings || 0)"
+          smallText="Practicadas en el año"
+          iconName="calendar"
+          iconBgColor="bg-purple-100"
+          iconColor="text-purple-500"
+        />
       </div>
+
+      @if (loadError(); as msg) {
+        <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudieron cargar las cifras de retenciones">
+          {{ msg }}
+          <app-button variant="outline" size="sm" (clicked)="loadStats()">Reintentar</app-button>
+        </app-alert-banner>
+      } @else if (missingUvt()) {
+        <app-alert-banner variant="warning" icon="alert-triangle" heading="Falta la UVT del año">
+          Aún no está disponible el valor de la UVT {{ currentYear }} en Vendix. Tus retenciones de
+          este periodo quedan pendientes y se calculan solas cuando se publique.
+          <app-button variant="outline" size="sm" (clicked)="openUvtModal()">Registrar UVT</app-button>
+        </app-alert-banner>
+      }
 
       <!-- Routed view -->
       <div class="mt-2">
         <router-outlet (activate)="onActivate($event)" />
       </div>
+
+      <app-uvt-values-modal
+        [(isOpen)]="isUvtModalOpen"
+        [values]="uvtValues()"
+        [saving]="savingUvt()"
+        [suggestedYear]="currentYear"
+        (save)="onSaveUvt($event)"
+      />
     </div>
   `,
 })
@@ -50,8 +116,25 @@ export class WithholdingTaxComponent {
   private service = inject(WithholdingTaxService);
   private currencyService = inject(CurrencyFormatService);
   private destroyRef = inject(DestroyRef);
+  private toast = inject(ToastService);
+  private errors = inject(ApiErrorService);
 
+  readonly currentYear = new Date().getFullYear();
   readonly stats = signal<WithholdingStats | null>(null);
+  readonly loadError = signal<string | null>(null);
+  readonly uvtValues = signal<UvtValue[]>([]);
+  readonly isUvtModalOpen = signal(false);
+  readonly savingUvt = signal(false);
+
+  /** True once stats loaded and the current year has no UVT registered. */
+  readonly missingUvt = computed(() => {
+    const s = this.stats();
+    return s !== null && !s.current_uvt;
+  });
+  readonly uvtLabel = computed(() => {
+    const uvt = this.stats()?.current_uvt;
+    return uvt ? this.formatCurrency(uvt) : 'Sin registrar';
+  });
 
   constructor() {
     this.loadStats();
@@ -71,28 +154,70 @@ export class WithholdingTaxComponent {
   }
 
   loadStats(): void {
+    this.loadError.set(null);
     this.service.getStats()
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((res: any) => {
-        const data = res?.data;
-        if (!data) {
+      .subscribe({
+        next: (res: any) => {
+          const data = res?.data;
+          if (!data) {
+            this.stats.set(null);
+            return;
+          }
+          // Map the backend stats shape (current_uvt_value + monthly/yearly
+          // aggregates, practiced only) onto the flat card model.
+          this.stats.set({
+            active_concepts: Number(data.active_concepts) || 0,
+            current_uvt:
+              Number(data.current_uvt_value ?? data.current_uvt) || null,
+            current_uvt_year: data.current_uvt_year ?? null,
+            month_withholdings:
+              Number(
+                data.monthly?.total_withheld ?? data.month_withholdings,
+              ) || 0,
+            year_withholdings:
+              Number(data.yearly?.total_withheld ?? data.year_withholdings) ||
+              0,
+          });
+        },
+        error: (err) => {
           this.stats.set(null);
-          return;
-        }
-        // Map the backend stats shape (current_uvt_value + monthly/yearly
-        // aggregates) onto the flat card model used by the template.
-        this.stats.set({
-          active_concepts: Number(data.active_concepts) || 0,
-          current_uvt:
-            Number(data.current_uvt_value ?? data.current_uvt) || 0,
-          month_withholdings:
-            Number(
-              data.monthly?.total_withheld ?? data.month_withholdings,
-            ) || 0,
-          year_withholdings:
-            Number(data.yearly?.total_withheld ?? data.year_withholdings) ||
-            0,
-        });
+          this.loadError.set(
+            this.errors.humanize(err, 'No se pudieron cargar las cifras de retenciones.'),
+          );
+        },
+      });
+  }
+
+  openUvtModal(): void {
+    this.service
+      .getUvtValues()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res: any) => this.uvtValues.set(res?.data ?? []),
+        error: () => this.uvtValues.set([]),
+      });
+    this.isUvtModalOpen.set(true);
+  }
+
+  onSaveUvt(dto: CreateUvtValueDto): void {
+    this.savingUvt.set(true);
+    this.service
+      .createUvtValue(dto)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.savingUvt.set(false);
+          this.isUvtModalOpen.set(false);
+          this.toast.success(`UVT ${dto.year} guardada`);
+          this.loadStats();
+        },
+        error: (err) => {
+          this.savingUvt.set(false);
+          this.toast.error(
+            this.errors.humanize(err, 'No se pudo guardar el valor de la UVT.'),
+          );
+        },
       });
   }
 

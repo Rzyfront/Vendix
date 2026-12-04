@@ -6,8 +6,11 @@ import {
   ParseIntPipe,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { sendXlsxReport } from '../../../common/reports/report-response.util';
 
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -98,6 +101,32 @@ export class OrgExogenousController {
       result.meta.page,
       result.meta.limit,
     );
+  }
+
+  @Get('reports/:id/download')
+  @Permissions('organization:exogenous:read')
+  async downloadReport(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.exogenousService.downloadReport(id, store_id);
+    return this.responseService.success(result, 'Download URL generated');
+  }
+
+  @Get('auxiliary/:year/download')
+  @Permissions('organization:exogenous:read')
+  async downloadAuxiliary(
+    @Param('year', ParseIntPipe) year: number,
+    @Res() res: Response,
+    @Query('store_id') storeIdRaw?: string,
+  ): Promise<void> {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const { buffer, filename } = await this.exogenousService.downloadAuxiliary(
+      year,
+      store_id,
+    );
+    sendXlsxReport(res, buffer, filename);
   }
 
   @Post('reports/:id/submit')

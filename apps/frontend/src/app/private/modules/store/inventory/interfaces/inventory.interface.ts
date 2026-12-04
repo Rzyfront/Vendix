@@ -748,6 +748,8 @@ export interface PurchaseOrderPayment {
   created_at: string;
   /** QUI-714 — cuotas del plan a las que se aplicó el pago, y cuánto a cada una. */
   schedule_allocations?: { payment_schedule_id: number; amount: number | string }[];
+  /** R9 · DT-76 — retención tardía descontada de este pago (de caja salió `amount − withholding_amount`). */
+  withholding_amount?: number | string;
 }
 
 export interface PurchaseOrderTimelineEntry {

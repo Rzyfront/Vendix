@@ -39,6 +39,15 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Retención tardía en compras (20270204090000, FQ5 R9 · DT-76) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, pagar
+  // una orden de compra y listar retenciones dan 500.
+  'purchase_order_payments.withholding_amount',
+  'withholding_calculations.purchase_order_id',
+  // --- Archivar categorías de impuesto (20270127090000, FQ5 RQ5.8) ---
+  // Prisma nombra todas las columnas de tax_categories en cada SELECT: sin la
+  // migración, listar impuestos, el POS y los productos dan 500.
+  'tax_categories.archived_at',
   // --- Baja de comercio del aliado (20270125100000, Factura API C6) ---
   // Crear cualquier API key consulta esta tabla: sin la migración, crear
   // llaves (panel de tienda o de aliado) da 500.
@@ -402,6 +411,8 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
+  'late_withholdings',
   'fiscal_scope_audit_log',
   // F8 (migración 20270204100000): sin la tabla, toda emisión de factura,
   // documento soporte o POS en modo ORGANIZATION revienta con 500.
@@ -443,6 +454,7 @@ const REQUIRED_TABLES = [
 
 /** Tipos enum que el schema referencia y la base debe conocer. */
 const REQUIRED_ENUM_TYPES = [
+  'late_withholding_status_enum',
   'aiu_component_enum',
   'order_item_fulfillment_destination_enum',
   // Transferencias: modo, transporte y documento soporte (20261215090000).

@@ -5454,7 +5454,8 @@ export const ErrorCodes = {
   ICA_INVALID_PERIOD: {
     code: 'ICA_INVALID_PERIOD',
     httpStatus: 422,
-    devMessage: 'Invalid period format. Use YYYY-QN or YYYY-MM',
+    devMessage:
+      'El periodo del ICA debe ser bimestral (AAAA-B1 a AAAA-B6) o anual (AAAA).',
   },
 
   // Withholding Tax (Retención en la Fuente)
@@ -5466,12 +5467,53 @@ export const ErrorCodes = {
   WHT_UVT_NOT_FOUND: {
     code: 'WHT_UVT_NOT_FOUND',
     httpStatus: 404,
-    devMessage: 'UVT value not found for the specified year',
+    devMessage:
+      'Aún no está disponible el valor de la UVT en Vendix. Tus retenciones de este periodo quedan pendientes y se calculan solas cuando se publique.',
+  },
+  // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
+  EXOGENOUS_FORMAT_UNAVAILABLE: {
+    code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
+    httpStatus: 422,
+    devMessage:
+      'Este formato tiene errores conocidos; usa el auxiliar por tercero como soporte.',
+  },
+  EXOGENOUS_REPORT_EXISTS: {
+    code: 'EXOGENOUS_REPORT_EXISTS',
+    httpStatus: 409,
+    devMessage:
+      'Otra tienda de tu organización ya generó este formato para el mismo año. Revisa el reporte existente en esa tienda.',
   },
   WHT_CONCEPT_DUPLICATE: {
     code: 'WHT_CONCEPT_DUPLICATE',
     httpStatus: 409,
     devMessage: 'Withholding concept code already exists',
+  },
+  WHT_LATE_NOT_FOUND: {
+    code: 'WHT_LATE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa retención pendiente.',
+  },
+  WHT_LATE_ALREADY_RESOLVED: {
+    code: 'WHT_LATE_ALREADY_RESOLVED',
+    httpStatus: 409,
+    devMessage: 'Esta retención pendiente ya se resolvió.',
+  },
+  WHT_LATE_PURCHASE_HAS_BALANCE: {
+    code: 'WHT_LATE_PURCHASE_HAS_BALANCE',
+    httpStatus: 409,
+    devMessage:
+      'La compra todavía tiene saldo por pagar: la retención se descontará sola en el próximo pago.',
+  },
+  WHT_LATE_NOTE_REQUIRED: {
+    code: 'WHT_LATE_NOTE_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Escribe por qué la retención no aplica.',
+  },
+  WHT_LATE_NOTHING_TO_WITHHOLD: {
+    code: 'WHT_LATE_NOTHING_TO_WITHHOLD',
+    httpStatus: 409,
+    devMessage:
+      'Con la UVT del año esta compra no genera retención. Márcala como «no aplica».',
   },
   WHT_CALCULATION_ERROR: {
     code: 'WHT_CALCULATION_ERROR',

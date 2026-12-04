@@ -19,7 +19,10 @@ import {
   CreateUvtValueDto,
   PreviewWithholdingDto,
   CalculationsQueryDto,
+  LateWithholdingsQueryDto,
+  ResolveLateWithholdingDto,
 } from './dto';
+import { LateWithholdingService } from './late-withholding.service';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import {
@@ -67,7 +70,31 @@ export class WithholdingTaxController {
   constructor(
     private readonly withholding_tax_service: WithholdingTaxService,
     private readonly response_service: ResponseService,
+    private readonly late_withholding_service: LateWithholdingService,
   ) {}
+
+  // ===== Retención tardía (R9 · DT-76) =====
+
+  @Get('late')
+  @Permissions('withholding:read')
+  async listLateWithholdings(@Query() query: LateWithholdingsQueryDto) {
+    const result = await this.late_withholding_service.list(query);
+    return this.response_service.success(result);
+  }
+
+  @Post('late/:id/resolve')
+  @Permissions('withholding:write')
+  async resolveLateWithholding(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: ResolveLateWithholdingDto,
+  ) {
+    const result = await this.late_withholding_service.resolve(
+      id,
+      body.action,
+      body.note,
+    );
+    return this.response_service.success(result);
+  }
 
   // ===== Concepts =====
 

@@ -76,6 +76,12 @@ export interface PersistWithholdingContext {
    * esas filas (les pone `invoice_id`) en vez de insertar otras.
    */
   order_id?: number | null;
+  /**
+   * R9 · DT-76 — compra sobre la que se practicó una retención tardía. La
+   * pareja (compra, concepto) es única: con este campo la escritura omite los
+   * conceptos que esa compra ya tiene (`skipDuplicates`) en vez de duplicarlos.
+   */
+  purchase_order_id?: number | null;
   supplier_id?: number | null;
   customer_id?: number | null;
   role: WithholdingRoleValue;
@@ -615,6 +621,9 @@ export class WithholdingFlowService {
         accounting_entity_id: ctx.accounting_entity_id ?? null,
         invoice_id: ctx.invoice_id ?? null,
         order_id: ctx.order_id ?? null,
+        ...(ctx.purchase_order_id != null
+          ? { purchase_order_id: ctx.purchase_order_id }
+          : {}),
         supplier_id: ctx.role === 'practiced' ? (ctx.supplier_id ?? null) : null,
         customer_id: ctx.role === 'suffered' ? (ctx.customer_id ?? null) : null,
         concept_id: line.concept_id,
@@ -637,6 +646,7 @@ export class WithholdingFlowService {
     // sin la venta que las originó.
     await (ctx.client ?? this.prisma).withholding_calculations.createMany({
       data: rows,
+      ...(ctx.purchase_order_id != null ? { skipDuplicates: true } : {}),
     });
   }
 }

@@ -14,6 +14,7 @@ import * as request from 'supertest';
 import { PurchaseOrdersController } from './purchase-orders.controller';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 
 import { InvoiceScannerService } from './invoice-scanner.service';
 import { ResponseService } from '@common/responses/response.service';
@@ -71,6 +72,18 @@ const purchaseVatContributionProvider = () => ({
   useValue: { reserve: jest.fn().mockResolvedValue({ id: 1 }) },
 });
 
+/** R9 · DT-76 — sin retención tardía: el pago no descuenta nada. */
+const lateWithholdingProvider = () => ({
+  provide: LateWithholdingService,
+  useValue: {
+    applyOnPaymentInTx: jest.fn().mockResolvedValue({
+      withholding_amount: 0,
+      lines: [],
+      late_withholding_ids: [],
+    }),
+  },
+});
+
 describe('purchase-orders — contrato HTTP (pipe + filtro globales reales)', () => {
   let app: INestApplication;
   let prisma: any;
@@ -91,6 +104,7 @@ describe('purchase-orders — contrato HTTP (pipe + filtro globales reales)', ()
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         ResponseService,
         VatResponsibilityService,
         { provide: InvoiceScannerService, useValue: {} },

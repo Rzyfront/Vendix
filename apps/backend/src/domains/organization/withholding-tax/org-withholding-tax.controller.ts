@@ -1,3 +1,4 @@
+import { IsOptional, IsString } from 'class-validator';
 import {
   Body,
   Controller,
@@ -21,6 +22,7 @@ import {
   CreateUvtValueDto,
   UpdateWithholdingConceptDto,
   CalculateWithholdingDto,
+  CalculationsQueryDto,
 } from '../../store/withholding-tax/dto';
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../common/errors/error-codes';
@@ -46,6 +48,13 @@ function resolveOptionalStoreId(raw?: string): number | undefined {
     );
   }
   return parsed;
+}
+
+/** Calculations audit query plus the optional per-store breakdown filter. */
+class OrgCalculationsQueryDto extends CalculationsQueryDto {
+  @IsOptional()
+  @IsString()
+  store_id?: string;
 }
 
 /**
@@ -149,6 +158,50 @@ export class OrgWithholdingTaxController {
     const store_id = resolveOptionalStoreId(storeIdRaw);
     const result = await this.withholdingTax.calculateWithholding(
       dto,
+      store_id,
+    );
+    return this.responseService.success(result);
+  }
+
+  // ===== Calculations audit =====
+
+  @Get('calculations')
+  @Permissions('organization:withholding:read')
+  async findAllCalculations(@Query() query: OrgCalculationsQueryDto) {
+    const { store_id: storeIdRaw, ...filters } = query;
+    const store_id = resolveOptionalStoreId(storeIdRaw);
+    const result = await this.withholdingTax.findAllCalculations(
+      filters,
+      store_id,
+    );
+    return this.responseService.paginated(
+      result.data,
+      result.total,
+      result.page,
+      result.limit,
+    );
+  }
+
+  // ===== Certificates (art. 381 ET — practiced withholdings only) =====
+
+  @Get('certificates/:supplierId')
+  @Permissions('organization:withholding:read')
+  async generateCertificate(
+    @Param('supplierId', ParseIntPipe) supplier_id: number,
+    @Query('year') yearRaw?: string,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = resolveOptionalStoreId(storeIdRaw);
+    const year = yearRaw ? Number(yearRaw) : new Date().getFullYear();
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      throw new VendixHttpException(
+        ErrorCodes.WHT_CALCULATION_ERROR,
+        'year debe ser un año gravable de 4 dígitos entre 2000 y 2100.',
+      );
+    }
+    const result = await this.withholdingTax.generateCertificate(
+      supplier_id,
+      year,
       store_id,
     );
     return this.responseService.success(result);

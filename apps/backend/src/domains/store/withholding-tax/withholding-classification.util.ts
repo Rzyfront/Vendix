@@ -24,8 +24,10 @@ const GRAN_CONTRIBUYENTE_REGIMES = new Set([
   'GRAN CONTRIBUYENTE',
 ]);
 
+// NOTE: 'SIMPLIFICADO' is deliberately NOT here. In Vendix it means "not VAT
+// responsible" (ordinary in income tax), so income withholding still applies
+// (art. 437 par. 3 ET). Only the SIMPLE regime is exempt (art. 911 ET).
 const SIMPLE_REGIMES = new Set([
-  'SIMPLIFICADO',
   'SIMPLE',
   'RST',
   'REGIMEN SIMPLE',

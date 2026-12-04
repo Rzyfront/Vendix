@@ -2,17 +2,24 @@ import {
   Component,
   computed,
   DestroyRef,
+  effect,
   inject,
+  input,
   signal,
+  untracked,
 } from '@angular/core';
+import { Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { WithholdingTaxService } from '../services/withholding-tax.service';
 import {
   WithholdingCalculation,
   WithholdingCalculationsQuery,
   WithholdingRole,
+  PaginatedApiResponse,
 } from '../interfaces/withholding.interface';
 import {
+  AlertBannerComponent,
+  ButtonComponent,
   FilterConfig,
   FilterValues,
   ItemListCardConfig,
@@ -21,7 +28,14 @@ import {
   ResponsiveDataViewComponent,
   TableColumn,
 } from '../../../../../shared/components';
+import { ApiErrorService } from '../../../../../core/services/api-error.service';
+import { formatRatePercent } from '../utils/withholding-rate.util';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
+
+/** Data source override so the organization screen reuses this list. */
+export type CalculationsLoader = (
+  query: WithholdingCalculationsQuery,
+) => Observable<PaginatedApiResponse<WithholdingCalculation>>;
 
 const MONTH_LABELS = [
   'Enero',
@@ -48,6 +62,8 @@ const MONTH_LABELS = [
   selector: 'app-withholding-calculations-list',
   standalone: true,
   imports: [
+    AlertBannerComponent,
+    ButtonComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     OptionsDropdownComponent,
@@ -73,6 +89,12 @@ const MONTH_LABELS = [
 
       <!-- Data -->
       <div class="p-2 md:p-4">
+        @if (loadError(); as msg) {
+          <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudieron cargar los cálculos">
+            {{ msg }}
+            <app-button variant="outline" size="sm" (clicked)="loadCalculations()">Reintentar</app-button>
+          </app-alert-banner>
+        }
         <app-responsive-data-view
           [data]="calculations()"
           [columns]="columns"
@@ -98,9 +120,14 @@ export class WithholdingCalculationsListComponent {
   private readonly service = inject(WithholdingTaxService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly errors = inject(ApiErrorService);
+
+  /** Optional loader (organization). Defaults to the store endpoint. */
+  readonly loader = input<CalculationsLoader | null>(null);
 
   readonly calculations = signal<WithholdingCalculation[]>([]);
   readonly loading = signal(false);
+  readonly loadError = signal<string | null>(null);
   readonly totalItems = signal(0);
   readonly filters = signal({ page: 1, limit: 10 });
 
@@ -187,7 +214,7 @@ export class WithholdingCalculationsListComponent {
       align: 'right',
       priority: 3,
       transform: (value: string | number) =>
-        `${((Number(value) || 0) * 100).toFixed(2)}%`,
+        formatRatePercent(value),
     },
     {
       key: 'withholding_amount',
@@ -252,7 +279,7 @@ export class WithholdingCalculationsListComponent {
         label: 'Tarifa',
         icon: 'percent',
         transform: (value: string | number) =>
-          `${((Number(value) || 0) * 100).toFixed(2)}%`,
+          formatRatePercent(value),
       },
     ],
     footerKey: 'withholding_amount',
@@ -262,11 +289,16 @@ export class WithholdingCalculationsListComponent {
   };
 
   constructor() {
-    this.loadCalculations();
+    // Re-runs when the loader input changes (e.g. the organization store filter).
+    effect(() => {
+      this.loader();
+      untracked(() => this.resetAndReload());
+    });
   }
 
   loadCalculations(): void {
     this.loading.set(true);
+    this.loadError.set(null);
 
     const query: WithholdingCalculationsQuery = {
       page: this.filters().page,
@@ -277,8 +309,7 @@ export class WithholdingCalculationsListComponent {
     if (typeof month === 'string' && month !== '') query.month = Number(month);
     if (role === 'practiced' || role === 'suffered') query.role = role;
 
-    this.service
-      .getCalculations(query)
+    (this.loader() ?? ((q) => this.service.getCalculations(q)))(query)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
@@ -286,9 +317,12 @@ export class WithholdingCalculationsListComponent {
           this.totalItems.set(response.meta?.total ?? 0);
           this.loading.set(false);
         },
-        error: () => {
+        error: (err) => {
           this.calculations.set([]);
           this.totalItems.set(0);
+          this.loadError.set(
+            this.errors.humanize(err, 'No se pudieron cargar los cálculos de retención.'),
+          );
           this.loading.set(false);
         },
       });

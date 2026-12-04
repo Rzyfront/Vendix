@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
+import { formatRatePercent } from '../utils/withholding-rate.util';
 import { DocumentPrintService } from '../../../../../shared/services/print';
 import {
   WithholdingCertificateData,
@@ -186,7 +187,7 @@ export class WithholdingCertificatePrintService {
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151;">${MONTH_LABELS[row.month - 1] || row.month}</td>
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151;">${row.concept}</td>
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right; font-family: 'Courier New', monospace;">${this.currencyService.format(Number(row.base) || 0)}</td>
-        <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right;">${((Number(row.rate) || 0) * 100).toFixed(2)}%</td>
+        <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right;">${formatRatePercent(row.rate)}</td>
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right; font-family: 'Courier New', monospace; font-weight: 600;">${this.currencyService.format(Number(row.amount) || 0)}</td>
       </tr>`,
       )
@@ -288,7 +289,7 @@ export class WithholdingCertificatePrintService {
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151;">${row.concept}</td>
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-transform: uppercase;">${row.withholding_type}</td>
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right; font-family: 'Courier New', monospace;">${this.currencyService.format(Number(row.base) || 0)}</td>
-        <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right;">${((Number(row.rate) || 0) * 100).toFixed(2)}%</td>
+        <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right;">${formatRatePercent(row.rate)}</td>
         <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; color: #374151; text-align: right; font-family: 'Courier New', monospace; font-weight: 600;">${this.currencyService.format(Number(row.amount) || 0)}</td>
       </tr>`,
       )

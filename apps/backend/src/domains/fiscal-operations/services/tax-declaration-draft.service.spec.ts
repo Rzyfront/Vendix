@@ -1783,8 +1783,29 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
     expect(draft.source_snapshot).toMatchObject({
       generator: 'ExogenousGeneratorService',
       fiscal_year: 2026,
-      line_count_by_format: { '1001': 1, '1003': 1, '1005': 0, '1007': 1 },
+      line_count_by_format: { '1001': 1, '1003': 1, '1007': 1 },
+      blocked_formats: ['1005', '1006', '1008', '1009'],
     });
+    expect(draft.source_snapshot.line_count_by_format).not.toHaveProperty('1005');
+  });
+
+  it('FQ5 (RQ5.6): no genera 1005/1006/1008/1009 y los deja como aviso del borrador', async () => {
+    const { service, exogenousGenerator, getDraftData } = createService();
+    await RequestContextService.run(requestContext, () =>
+      service.createDraft(context, {
+        declaration_type: 'exogenous',
+        period_year: 2026,
+      }),
+    );
+    expect(getDraftData().validation_summary.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'EXOGENOUS_FORMAT_UNAVAILABLE', format_code: '1008' }),
+      ]),
+    );
+    for (const blocked of ['1005', '1006', '1008', '1009']) {
+      expect((exogenousGenerator as any)[`generateFormat${blocked}`]).not.toHaveBeenCalled();
+    }
+    expect(exogenousGenerator.generateFormat1001).toHaveBeenCalled();
   });
 });
 
