@@ -52,7 +52,7 @@ import {
         (storeChange)="onFiscalStoreChange($event)"
       />
 
-      @if (!(auth.fiscalScope() === 'STORE' && selectedStoreId() === null)) {
+      @if (!awaitingStore()) {
         <app-org-fiscal-plan-notice family="payroll" [storeId]="selectedStoreId()" />
       }
 
@@ -301,6 +301,10 @@ export class OrgPayrollComponent {
   readonly loading = signal(false);
   readonly errorMessage = signal<string | null>(null);
   readonly selectedStoreId = signal<number | null>(null);
+  /** F6: under fiscal_scope STORE the plan notice waits for a store. */
+  readonly awaitingStore = computed(
+    () => this.auth.fiscalScope() === 'STORE' && this.selectedStoreId() === null,
+  );
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
   readonly runs = signal<OrgPayrollSummaryRow[]>([]);
