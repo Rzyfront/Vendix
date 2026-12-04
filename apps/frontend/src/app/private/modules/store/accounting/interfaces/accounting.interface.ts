@@ -107,68 +107,177 @@ export interface CreateFiscalPeriodDto {
 // ── Reports ────────────────────────────────────────────────────────
 export interface ReportQueryDto {
   fiscal_period_id?: number;
+  account_id?: number;
   start_date?: string;
   end_date?: string;
 }
 
-export interface TrialBalanceRow {
-  account_id: number;
+export type ReportAccountSection =
+  | 'asset'
+  | 'liability'
+  | 'equity'
+  | 'revenue'
+  | 'operating_expense'
+  | 'cost_of_sales'
+  | 'production_cost'
+  | 'memorandum';
+
+/** Account row shared by every accounting report. Synthetic rows have no account_id. */
+export interface ReportAccountRow {
+  account_id: number | null;
   account_code: string;
   account_name: string;
   account_type: string;
-  debit_total: number;
-  credit_total: number;
-  balance: number;
-}
-
-export interface TrialBalanceReport {
-  rows: TrialBalanceRow[];
+  nature: 'debit' | 'credit' | string;
+  section: ReportAccountSection;
   total_debit: number;
   total_credit: number;
+  /** Raw debit - credit. */
+  balance: number;
+  /** Sign already correct for display; show as is. */
+  signed_balance: number;
+  is_synthetic?: boolean;
 }
 
-export interface BalanceSheetGroup {
-  account_type: string;
-  accounts: TrialBalanceRow[];
+export interface ReportBasis {
+  accounting_entity_id: number | null;
+  fiscal_period_id: number;
+  fiscal_period_name: string;
+  mode: 'period' | 'cumulative';
+  from_date: string | null;
+  cut_off_date: string;
+  included_statuses: string[];
+}
+
+export interface UnpostedDocumentsNotice {
+  auto_accounting_enabled: boolean;
+  sales: number;
+  purchases: number;
+  payments: number;
+  total: number;
+  message: string | null;
+}
+
+export interface ReportEnvelope {
+  fiscal_period: FiscalPeriod | null;
+  basis: ReportBasis | null;
+  unposted_documents: UnpostedDocumentsNotice | null;
+}
+
+export interface TrialBalanceReport extends ReportEnvelope {
+  accounts: ReportAccountRow[];
+  totals: {
+    total_debit: number;
+    total_credit: number;
+    difference: number;
+    is_balanced: boolean;
+  };
+}
+
+export interface ReportAccountGroup {
+  accounts: ReportAccountRow[];
   total: number;
 }
 
-export interface BalanceSheetReport {
-  assets: BalanceSheetGroup;
-  liabilities: BalanceSheetGroup;
-  equity: BalanceSheetGroup;
-  total_assets: number;
-  total_liabilities_equity: number;
+export interface BalanceSheetReport extends ReportEnvelope {
+  assets: ReportAccountGroup;
+  liabilities: ReportAccountGroup;
+  equity: ReportAccountGroup & { accounts_total?: number };
+  result_of_the_year: {
+    year: number;
+    current: number;
+    prior_unclosed: number;
+  } | null;
+  memorandum_accounts: {
+    note: string;
+    accounts: ReportAccountRow[];
+    total_debit: number;
+    total_credit: number;
+  } | null;
+  balance_check: {
+    total_assets: number;
+    total_liabilities_and_equity: number;
+    difference: number;
+    is_balanced: boolean;
+  };
 }
 
-export interface IncomeStatementReport {
-  revenue: BalanceSheetGroup;
-  expenses: BalanceSheetGroup;
-  total_revenue: number;
-  total_expenses: number;
+export interface IncomeStatementReport extends ReportEnvelope {
+  revenue: ReportAccountGroup;
+  cost_of_sales: ReportAccountGroup;
+  production_costs: ReportAccountGroup;
+  gross_profit: number;
+  operating_expenses: ReportAccountGroup;
+  /** Legacy: classes 5 + 6 + 7. */
+  expenses: ReportAccountGroup;
   net_income: number;
 }
 
-export interface GeneralLedgerEntry {
-  entry_date: string;
+export interface GeneralLedgerLine {
+  line_id: number;
+  entry_id: number;
   entry_number: string;
-  description: string;
+  entry_date: string;
+  entry_description: string | null;
+  entry_type: string | null;
+  entry_status: string | null;
+  store: { id: number; name: string } | null;
+  line_description: string | null;
+  third_party_name: string | null;
   debit_amount: number;
   credit_amount: number;
   running_balance: number;
 }
 
-export interface GeneralLedgerAccount {
-  account_id: number;
-  account_code: string;
-  account_name: string;
-  entries: GeneralLedgerEntry[];
+export interface GeneralLedgerReport extends ReportEnvelope {
+  account: {
+    id: number;
+    code: string;
+    name: string;
+    account_type: string;
+    nature: string;
+  };
   opening_balance: number;
+  lines: GeneralLedgerLine[];
+  totals: {
+    total_debit: number;
+    total_credit: number;
+    final_balance: number;
+  };
   closing_balance: number;
 }
 
-export interface GeneralLedgerReport {
-  accounts: GeneralLedgerAccount[];
+export interface UnpostedDocumentRow {
+  type: 'sales' | 'purchases' | 'payments';
+  document_label: string;
+  number: string;
+  date: string;
+  amount: number;
+}
+
+export interface UnpostedDocumentsList {
+  fiscal_period: FiscalPeriod | null;
+  summary: UnpostedDocumentsNotice | Record<string, unknown> | null;
+  data: UnpostedDocumentRow[];
+  meta: { total: number; page: number; limit: number };
+}
+
+export type ClosePreflightCode =
+  | 'draft_entries'
+  | 'unposted_documents'
+  | 'unfinished_reconciliations'
+  | 'vat_draft_pending';
+
+export interface ClosePreflightCheck {
+  code: ClosePreflightCode;
+  severity: 'blocking' | 'warning';
+  count: number;
+  message: string;
+}
+
+export interface ClosePreflightResult {
+  can_proceed: boolean;
+  checks: ClosePreflightCheck[];
 }
 
 // ── Account Mappings ──────────────────────────────────────────────

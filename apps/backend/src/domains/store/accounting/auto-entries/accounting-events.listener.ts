@@ -2006,6 +2006,7 @@ export class AccountingEventsListener {
   async handleDepreciationPosted(event: {
     asset_id: number;
     asset_number: string;
+    depreciation_entry_id?: number;
     organization_id: number;
     store_id?: number;
     amount: number;
@@ -2024,6 +2025,7 @@ export class AccountingEventsListener {
       await this.auto_entry_service.onDepreciationPosted({
         asset_id: event.asset_id,
         asset_number: event.asset_number,
+        depreciation_entry_id: event.depreciation_entry_id,
         organization_id: event.organization_id,
         store_id: event.store_id,
         amount: Number(event.amount),
@@ -2052,6 +2054,7 @@ export class AccountingEventsListener {
     disposal_amount: number;
     book_value: number;
     gain_loss: number;
+    disposal_date?: Date | string | null;
     user_id?: number;
   }) {
     try {
@@ -2073,6 +2076,9 @@ export class AccountingEventsListener {
         disposal_amount: Number(event.disposal_amount),
         book_value: Number(event.book_value),
         gain_loss: Number(event.gain_loss),
+        disposal_date: event.disposal_date
+          ? new Date(event.disposal_date)
+          : undefined,
         user_id: event.user_id,
       });
       this.logger.log(

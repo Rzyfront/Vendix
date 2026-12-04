@@ -33,6 +33,13 @@ export class FiscalPeriodsController {
     return this.response_service.success(result);
   }
 
+  @Get(':id/close-preflight')
+  @Permissions('store:accounting:fiscal_periods:read')
+  async closePreflight(@Param('id') id: string) {
+    const result = await this.fiscal_periods_service.closePreflight(+id);
+    return this.response_service.success(result);
+  }
+
   @Get(':id')
   @Permissions('store:accounting:fiscal_periods:read')
   async findOne(@Param('id') id: string) {

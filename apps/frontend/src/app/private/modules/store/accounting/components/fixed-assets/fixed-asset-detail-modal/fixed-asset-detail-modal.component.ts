@@ -1,4 +1,4 @@
-import {Component, input, output, inject, effect, DestroyRef} from '@angular/core';
+import {Component, input, output, inject, effect, DestroyRef, signal, computed, untracked} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
@@ -69,19 +69,19 @@ import {
           <div class="grid grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-[var(--color-surface-secondary)] rounded-lg">
             <div>
               <p class="text-xs text-text-secondary">Costo Adquisicion</p>
-              <p class="text-sm font-semibold font-mono">{{ asset()?.acquisition_cost | currency:0 }}</p>
+              <p class="text-sm font-semibold font-mono">{{ num(asset()?.acquisition_cost) | currency }}</p>
             </div>
             <div>
               <p class="text-xs text-text-secondary">Deprec. Acumulada</p>
-              <p class="text-sm font-semibold font-mono text-error">{{ asset()?.accumulated_depreciation | currency:0 }}</p>
+              <p class="text-sm font-semibold font-mono text-error">{{ num(asset()?.accumulated_depreciation) | currency }}</p>
             </div>
             <div>
               <p class="text-xs text-text-secondary">Valor en Libros</p>
-              <p class="text-sm font-bold font-mono text-[var(--color-primary)]">{{ (asset()?.book_value ?? 0) | currency:0 }}</p>
+              <p class="text-sm font-bold font-mono text-[var(--color-primary)]">{{ bookValue() | currency }}</p>
             </div>
             <div>
               <p class="text-xs text-text-secondary">Valor Residual</p>
-              <p class="text-sm font-semibold font-mono">{{ asset()?.salvage_value | currency:0 }}</p>
+              <p class="text-sm font-semibold font-mono">{{ num(asset()?.salvage_value) | currency }}</p>
             </div>
           </div>
 
@@ -119,15 +119,15 @@ import {
             <div class="flex gap-4">
               <button
                 class="py-2 px-1 text-sm font-medium border-b-2 transition-colors"
-                [class]="active_tab === 'schedule' ? 'border-[var(--color-primary)] text-[var(--color-primary)]' : 'border-transparent text-text-secondary hover:text-text-primary'"
-                (click)="active_tab = 'schedule'"
+                [class]="active_tab() === 'schedule' ? 'border-[var(--color-primary)] text-[var(--color-primary)]' : 'border-transparent text-text-secondary hover:text-text-primary'"
+                (click)="active_tab.set('schedule')"
               >
                 Depreciacion Proyectada
               </button>
               <button
                 class="py-2 px-1 text-sm font-medium border-b-2 transition-colors"
-                [class]="active_tab === 'history' ? 'border-[var(--color-primary)] text-[var(--color-primary)]' : 'border-transparent text-text-secondary hover:text-text-primary'"
-                (click)="active_tab = 'history'"
+                [class]="active_tab() === 'history' ? 'border-[var(--color-primary)] text-[var(--color-primary)]' : 'border-transparent text-text-secondary hover:text-text-primary'"
+                (click)="active_tab.set('history')"
               >
                 Historial Ejecutado
               </button>
@@ -135,12 +135,12 @@ import {
           </div>
 
           <!-- Schedule Table -->
-          @if (active_tab === 'schedule') {
-            @if (is_loading_schedule) {
+          @if (active_tab() === 'schedule') {
+            @if (is_loading_schedule()) {
               <div class="flex justify-center py-8">
                 <div class="animate-spin rounded-full h-6 w-6 border-b-2 border-[var(--color-primary)]"></div>
               </div>
-            } @else if (schedule.length === 0) {
+            } @else if (schedule().length === 0) {
               <p class="text-sm text-text-secondary text-center py-6">No hay cronograma disponible.</p>
             } @else {
               <div class="overflow-x-auto">
@@ -155,13 +155,13 @@ import {
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-border">
-                    @for (entry of schedule; track entry.month) {
+                    @for (entry of schedule(); track entry.month) {
                       <tr class="hover:bg-[var(--color-surface-secondary)]">
                         <td class="px-3 py-2">{{ entry.month }}</td>
                         <td class="px-3 py-2">{{ entry.period_date | date:'MM/yyyy':'UTC' }}</td>
-                        <td class="px-3 py-2 text-right font-mono">{{ entry.depreciation_amount | currency:0 }}</td>
-                        <td class="px-3 py-2 text-right font-mono text-error">{{ entry.accumulated_total | currency:0 }}</td>
-                        <td class="px-3 py-2 text-right font-mono font-semibold">{{ entry.book_value | currency:0 }}</td>
+                        <td class="px-3 py-2 text-right font-mono">{{ entry.depreciation_amount | currency }}</td>
+                        <td class="px-3 py-2 text-right font-mono text-error">{{ entry.accumulated_total | currency }}</td>
+                        <td class="px-3 py-2 text-right font-mono font-semibold">{{ entry.book_value | currency }}</td>
                       </tr>
                     }
                   </tbody>
@@ -171,12 +171,12 @@ import {
           }
 
           <!-- History Table -->
-          @if (active_tab === 'history') {
-            @if (is_loading_history) {
+          @if (active_tab() === 'history') {
+            @if (is_loading_history()) {
               <div class="flex justify-center py-8">
                 <div class="animate-spin rounded-full h-6 w-6 border-b-2 border-[var(--color-primary)]"></div>
               </div>
-            } @else if (history.length === 0) {
+            } @else if (history().length === 0) {
               <p class="text-sm text-text-secondary text-center py-6">No se han ejecutado depreciaciones aun.</p>
             } @else {
               <div class="overflow-x-auto">
@@ -191,12 +191,12 @@ import {
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-border">
-                    @for (entry of history; track entry.id) {
+                    @for (entry of history(); track entry.id) {
                       <tr class="hover:bg-[var(--color-surface-secondary)]">
                         <td class="px-3 py-2">{{ entry.period_date | date:'MM/yyyy':'UTC' }}</td>
-                        <td class="px-3 py-2 text-right font-mono">{{ entry.depreciation_amount | currency:0 }}</td>
-                        <td class="px-3 py-2 text-right font-mono text-error">{{ entry.accumulated_total | currency:0 }}</td>
-                        <td class="px-3 py-2 text-right font-mono font-semibold">{{ entry.book_value | currency:0 }}</td>
+                        <td class="px-3 py-2 text-right font-mono">{{ entry.depreciation_amount | currency }}</td>
+                        <td class="px-3 py-2 text-right font-mono text-error">{{ entry.accumulated_total | currency }}</td>
+                        <td class="px-3 py-2 text-right font-mono font-semibold">{{ entry.book_value | currency }}</td>
                         <td class="px-3 py-2 text-center">
                           <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
                                 [class]="entry.status === 'posted' ? 'bg-success-light text-success' : 'bg-warning-light text-warning'">
@@ -216,13 +216,13 @@ import {
             <div class="border-t border-border pt-4">
               <h4 class="text-sm font-semibold text-text-primary mb-3">Acciones</h4>
 
-              @if (!show_dispose_form) {
+              @if (!show_dispose_form()) {
                 <div class="flex gap-3">
                   <app-button variant="outline" size="sm" (clicked)="onRetire()">
                     <app-icon name="power" [size]="14" slot="icon" ></app-icon>
                     Retirar Activo
                   </app-button>
-                  <app-button variant="outline" size="sm" (clicked)="show_dispose_form = true">
+                  <app-button variant="outline" size="sm" (clicked)="show_dispose_form.set(true)">
                     <app-icon name="trash-2" [size]="14" slot="icon" ></app-icon>
                     Dar de Baja
                   </app-button>
@@ -249,10 +249,10 @@ import {
                     ></app-input>
                   </div>
                   <div class="flex gap-2 justify-end">
-                    <app-button variant="outline" size="sm" (clicked)="show_dispose_form = false">Cancelar</app-button>
+                    <app-button variant="outline" size="sm" (clicked)="show_dispose_form.set(false)">Cancelar</app-button>
                     <app-button variant="primary" size="sm" (clicked)="onDispose()"
-                                [disabled]="dispose_form.invalid || is_disposing"
-                                [loading]="is_disposing">
+                                [disabled]="dispose_form.invalid || is_disposing()"
+                                [loading]="is_disposing()">
                       Confirmar Baja
                     </app-button>
                   </div>
@@ -282,15 +282,22 @@ export class FixedAssetDetailModalComponent {
   private toast_service = inject(ToastService);
   private fb = inject(FormBuilder);
 
-  active_tab: 'schedule' | 'history' = 'schedule';
-  schedule: DepreciationScheduleEntry[] = [];
-  history: DepreciationEntry[] = [];
-  is_loading_schedule = false;
-  is_loading_history = false;
+  // Template-read state is signal-based (zoneless): plain fields never repaint.
+  readonly active_tab = signal<'schedule' | 'history'>('schedule');
+  readonly schedule = signal<DepreciationScheduleEntry[]>([]);
+  readonly history = signal<DepreciationEntry[]>([]);
+  readonly is_loading_schedule = signal(false);
+  readonly is_loading_history = signal(false);
 
   // Dispose
-  show_dispose_form = false;
-  is_disposing = false;
+  readonly show_dispose_form = signal(false);
+  readonly is_disposing = signal(false);
+
+  /** acquisition_cost - accumulated_depreciation (backend `book_value` is optional). */
+  readonly bookValue = computed(() => {
+    const a = this.asset();
+    return a ? this.num(a.acquisition_cost) - this.num(a.accumulated_depreciation) : 0;
+  });
   dispose_form = this.fb.group({
     disposal_date: ['', [Validators.required]],
     disposal_amount: [0, [Validators.required, Validators.min(0)]],
@@ -299,35 +306,39 @@ export class FixedAssetDetailModalComponent {
   constructor() {
     effect(() => {
       if (this.isOpen() && this.asset()) {
-        this.active_tab = 'schedule';
-        this.show_dispose_form = false;
-        this.loadSchedule();
-        this.loadHistory();
+        untracked(() => {
+          this.active_tab.set('schedule');
+          this.show_dispose_form.set(false);
+          void this.loadSchedule();
+          void this.loadHistory();
+        });
       }
     });
   }
 
   private async loadSchedule(): Promise<void> {
     if (!this.asset()) return;
-    this.is_loading_schedule = true;
+    this.is_loading_schedule.set(true);
     try {
       const res = await firstValueFrom(this.accounting_service.getDepreciationSchedule(this.asset()!.id));
-      this.schedule = res.data;
-      this.is_loading_schedule = false;
+      this.schedule.set(res.data);
     } catch {
-      this.is_loading_schedule = false;
+      this.schedule.set([]);
+    } finally {
+      this.is_loading_schedule.set(false);
     }
   }
 
   private async loadHistory(): Promise<void> {
     if (!this.asset()) return;
-    this.is_loading_history = true;
+    this.is_loading_history.set(true);
     try {
       const res = await firstValueFrom(this.accounting_service.getDepreciationHistory(this.asset()!.id));
-      this.history = res.data;
-      this.is_loading_history = false;
+      this.history.set(res.data);
     } catch {
-      this.is_loading_history = false;
+      this.history.set([]);
+    } finally {
+      this.is_loading_history.set(false);
     }
   }
 
@@ -347,7 +358,7 @@ export class FixedAssetDetailModalComponent {
 
   async onDispose(): Promise<void> {
     if (!this.asset() || this.dispose_form.invalid) return;
-    this.is_disposing = true;
+    this.is_disposing.set(true);
 
     const values = this.dispose_form.getRawValue();
     try {
@@ -358,21 +369,25 @@ export class FixedAssetDetailModalComponent {
         }),
       );
       this.toast_service.show({ variant: 'success', description: 'Activo dado de baja correctamente' });
-      this.is_disposing = false;
+      this.is_disposing.set(false);
       this.assetUpdated.emit();
       this.onClose();
     } catch {
       this.toast_service.show({ variant: 'error', description: 'Error al dar de baja el activo' });
-      this.is_disposing = false;
+      this.is_disposing.set(false);
     }
   }
 
   onClose(): void {
     this.isOpenChange.emit(false);
-    this.show_dispose_form = false;
-    this.schedule = [];
-    this.history = [];
+    this.show_dispose_form.set(false);
+    this.schedule.set([]);
+    this.history.set([]);
     this.dispose_form.reset({ disposal_date: '', disposal_amount: 0 });
+  }
+
+  num(value: number | string | null | undefined): number {
+    return Number(value) || 0;
   }
 
   getStatusLabel(status: string): string {

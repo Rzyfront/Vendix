@@ -169,7 +169,7 @@ describe('Contabilidad de tienda: asientos por tienda (F1 T1.3)', () => {
       const where = prisma.accounting_entries.findMany.mock.calls[0][0].where;
       expect(where.AND[0]).toMatchObject({
         fiscal_period_id: 3,
-        status: 'posted',
+        status: { in: ['posted', 'voided'] },
       });
       expect(where.AND[1]).toEqual({ store_id: 70 });
     });
@@ -189,7 +189,7 @@ describe('Contabilidad de tienda: asientos por tienda (F1 T1.3)', () => {
       expect(prisma.accounting_entries.findMany.mock.calls[0][0].where).toEqual(
         {
           fiscal_period_id: 3,
-          status: 'posted',
+          status: { in: ['posted', 'voided'] },
         },
       );
     });

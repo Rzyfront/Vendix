@@ -87,7 +87,7 @@ export class DepreciationMonthlyJob {
           // F1 r4 P1-1: the asset advances only while it is still `active`. A
           // retirement or disposal that lands after the snapshot above stops
           // the depreciation (no entry, no event) instead of being overwritten.
-          const posted = await this.prisma.$transaction(async (tx: any) => {
+          const depreciation_entry = await this.prisma.$transaction(async (tx: any) => {
             const update_data: any = {
               accumulated_depreciation: new Prisma.Decimal(new_accumulated),
               updated_at: new Date(),
@@ -101,9 +101,9 @@ export class DepreciationMonthlyJob {
               where: { id: asset.id, status: 'active' },
               data: update_data,
             });
-            if (moved.count === 0) return false;
+            if (moved.count === 0) return null;
 
-            await tx.depreciation_entries.create({
+            return tx.depreciation_entries.create({
               data: {
                 fixed_asset_id: asset.id,
                 period_date,
@@ -113,10 +113,9 @@ export class DepreciationMonthlyJob {
                 status: 'posted',
               },
             });
-            return true;
           });
 
-          if (!posted) {
+          if (!depreciation_entry) {
             skipped++;
             continue;
           }
@@ -125,6 +124,7 @@ export class DepreciationMonthlyJob {
           this.event_emitter.emit('depreciation.posted', {
             asset_id: asset.id,
             asset_number: asset.asset_number,
+            depreciation_entry_id: depreciation_entry.id,
             organization_id: asset.organization_id,
             store_id: asset.store_id,
             amount: monthly_amount,

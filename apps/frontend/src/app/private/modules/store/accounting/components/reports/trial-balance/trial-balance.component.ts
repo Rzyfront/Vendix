@@ -1,8 +1,6 @@
-import { Component, inject, computed, effect, signal } from '@angular/core';
-import { DecimalPipe } from '@angular/common';
+import { Component, inject, computed, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
-import { Observable } from 'rxjs';
 
 import {
   FiscalPeriod,
@@ -20,12 +18,17 @@ import {
   IconComponent,
   SelectorComponent,
 } from '../../../../../../../shared/components/index';
+import { CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { UnpostedDocumentsNoticeComponent } from '../shared/unposted-documents-notice.component';
+import { accountRowKey, accountTypeLabel } from '../shared/report-labels';
+import { ReportAccountRow } from '../../../interfaces/accounting.interface';
 
 @Component({
   selector: 'vendix-trial-balance',
   standalone: true,
   imports: [
-    DecimalPipe,
+    CurrencyPipe,
+    UnpostedDocumentsNoticeComponent,
     ButtonComponent,
     CardComponent,
     IconComponent,
@@ -57,7 +60,7 @@ import {
               <app-selector
                 [options]="periodOptions()"
                 placeholder="Seleccionar periodo..."
-                (selectionChange)="onPeriodChange($event)"
+                (valueChange)="onPeriodChange($event)"
                 class="flex-1 md:w-48"
               ></app-selector>
               <app-button variant="outline" size="sm" (clicked)="loadReport()">
@@ -69,6 +72,13 @@ import {
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">
+          @if (report(); as r) {
+            <vendix-unposted-documents-notice
+              [notice]="r.unposted_documents"
+              [fiscalPeriodId]="selectedPeriodId()"
+            ></vendix-unposted-documents-notice>
+          }
+
           @if (loading()) {
             <div
               class="absolute inset-0 bg-[color-mix(in_srgb,var(--color-surface)_50%,transparent)] z-10 flex items-center justify-center"
@@ -93,7 +103,7 @@ import {
               <div class="col-span-1 text-right">Saldo</div>
             </div>
 
-            @if (report.rows.length === 0) {
+            @if (report.accounts.length === 0) {
               <div
                 class="flex flex-col items-center justify-center py-16 text-text-secondary"
               >
@@ -102,7 +112,7 @@ import {
               </div>
             } @else {
               <div class="divide-y divide-border">
-                @for (row of report.rows; track row.account_id) {
+                @for (row of report.accounts; track trackKey(row)) {
                   <!-- Mobile -->
                   <div
                     class="md:hidden p-3 mx-0.5 my-1 bg-[var(--color-surface)] rounded-2xl shadow-[0_2px_8px_rgba(0,0,0,0.07)]"
@@ -120,20 +130,20 @@ import {
                         <p
                           class="text-[10px] font-bold uppercase text-text-secondary"
                         >
-                          D: {{ row.debit_total | number: '1.2-2' }}
+                          D: {{ row.total_debit | currency }}
                         </p>
                         <p
                           class="text-[10px] font-bold uppercase text-text-secondary"
                         >
-                          C: {{ row.credit_total | number: '1.2-2' }}
+                          C: {{ row.total_credit | currency }}
                         </p>
                         <p
                           class="text-sm font-bold font-mono"
                           [class]="
-                            row.balance >= 0 ? 'text-[var(--color-info)]' : 'text-error'
+                            row.signed_balance >= 0 ? 'text-[var(--color-info)]' : 'text-error'
                           "
                         >
-                          {{ row.balance | number: '1.2-2' }}
+                          {{ row.signed_balance | currency }}
                         </p>
                       </div>
                     </div>
@@ -146,22 +156,22 @@ import {
                       {{ row.account_code }}
                     </div>
                     <div class="col-span-4 text-sm">{{ row.account_name }}</div>
-                    <div class="col-span-1 text-xs text-text-secondary capitalize">
-                      {{ row.account_type }}
+                    <div class="col-span-1 text-xs text-text-secondary">
+                      {{ typeLabel(row) }}
                     </div>
                     <div class="col-span-2 text-right text-sm font-mono">
-                      {{ row.debit_total | number: '1.2-2' }}
+                      {{ row.total_debit | currency }}
                     </div>
                     <div class="col-span-2 text-right text-sm font-mono">
-                      {{ row.credit_total | number: '1.2-2' }}
+                      {{ row.total_credit | currency }}
                     </div>
                     <div
                       class="col-span-1 text-right text-sm font-mono font-bold"
                       [class]="
-                        row.balance >= 0 ? 'text-[var(--color-info)]' : 'text-error'
+                        row.signed_balance >= 0 ? 'text-[var(--color-info)]' : 'text-error'
                       "
                     >
-                      {{ row.balance | number: '1.2-2' }}
+                      {{ row.signed_balance | currency }}
                     </div>
                   </div>
                 }
@@ -175,13 +185,23 @@ import {
                   TOTALES
                 </div>
                 <div class="col-span-2 text-right text-sm font-mono font-bold">
-                  {{ report.total_debit | number: '1.2-2' }}
+                  {{ report.totals.total_debit | currency }}
                 </div>
                 <div class="col-span-2 text-right text-sm font-mono font-bold">
-                  {{ report.total_credit | number: '1.2-2' }}
+                  {{ report.totals.total_credit | currency }}
                 </div>
                 <div class="col-span-1"></div>
               </div>
+              <p
+                class="mt-2 px-4 text-sm font-medium"
+                [class]="report.totals.is_balanced ? 'text-success' : 'text-error'"
+              >
+                {{
+                  report.totals.is_balanced
+                    ? 'Balanceado'
+                    : 'No cuadra por ' + (report.totals.difference | currency)
+                }}
+              </p>
             }
           } @else {
             <div
@@ -219,13 +239,17 @@ export class TrialBalanceComponent {
   );
   readonly selectedPeriodId = signal<number | null>(null);
 
-  constructor() {
-    // ✅ Removed unused effect — computed handles reactivity automatically
+  onPeriodChange(value: string | number | null): void {
+    this.selectedPeriodId.set(value === null || value === '' ? null : Number(value));
+    this.loadReport();
   }
 
-  onPeriodChange(value: any): void {
-    this.selectedPeriodId.set(value);
-    this.loadReport();
+  trackKey(row: ReportAccountRow): string {
+    return accountRowKey(row);
+  }
+
+  typeLabel(row: ReportAccountRow): string {
+    return accountTypeLabel(row);
   }
 
   loadReport(): void {

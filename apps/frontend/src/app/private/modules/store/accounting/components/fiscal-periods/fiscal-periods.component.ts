@@ -1,16 +1,22 @@
-import { Component, inject, computed, signal } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { Component, DestroyRef, inject, computed, signal } from '@angular/core';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
-import { Observable, map } from 'rxjs';
 
-import { FiscalPeriod } from '../../interfaces/accounting.interface';
+import { AccountingService } from '../../services/accounting.service';
+import {
+  ClosePreflightResult,
+  FiscalPeriod,
+} from '../../interfaces/accounting.interface';
 import {
   selectFiscalPeriods,
   selectFiscalPeriodsLoading,
 } from '../../state/selectors/accounting.selectors';
 import { closeFiscalPeriod } from '../../state/actions/accounting.actions';
 import { FiscalPeriodCreateComponent } from './fiscal-period-create/fiscal-period-create.component';
+import { ClosePreflightModalComponent } from './close-preflight-modal.component';
+import { CloseYearGuideModalComponent } from './close-year-guide-modal.component';
 import {
+  ButtonComponent,
   CardComponent,
   StatsComponent,
   ResponsiveDataViewComponent,
@@ -38,6 +44,9 @@ interface PeriodStats {
     ResponsiveDataViewComponent,
     OptionsDropdownComponent,
     FiscalPeriodCreateComponent,
+    ClosePreflightModalComponent,
+    CloseYearGuideModalComponent,
+    ButtonComponent,
   ],
   template: `
     <div class="w-full">
@@ -98,6 +107,9 @@ interface PeriodStats {
               Periodos Fiscales ({{ periods().length }})
             </h2>
             <div class="flex items-center gap-2 w-full md:w-auto">
+              <app-button variant="outline" size="sm" (clicked)="is_guide_open.set(true)">
+                Cómo cerrar el año 2026
+              </app-button>
               <app-options-dropdown
                 class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
                 [actions]="dropdown_actions"
@@ -121,6 +133,21 @@ interface PeriodStats {
         </div>
       </app-card>
 
+      <!-- Close pre-check -->
+      <vendix-close-preflight-modal
+        [(isOpen)]="is_preflight_open"
+        [period]="closing_period()"
+        [result]="preflight_result()"
+        [loading]="preflight_loading()"
+        [errorMessage]="preflight_error()"
+        (confirmed)="confirmClose()"
+        (openGuide)="is_guide_open.set(true)"
+      ></vendix-close-preflight-modal>
+
+      <vendix-close-year-guide-modal
+        [(isOpen)]="is_guide_open"
+      ></vendix-close-year-guide-modal>
+
       <!-- Create Modal -->
       <vendix-fiscal-period-create
         [(isOpen)]="is_create_modal_open"
@@ -130,6 +157,8 @@ interface PeriodStats {
 })
 export class FiscalPeriodsComponent {
   private store = inject(Store);
+  private accounting = inject(AccountingService);
+  private destroyRef = inject(DestroyRef);
 
   // State via toSignal
   readonly periods = toSignal(this.store.select(selectFiscalPeriods), {
@@ -151,6 +180,12 @@ export class FiscalPeriodsComponent {
   });
 
   readonly is_create_modal_open = signal(false);
+  readonly is_preflight_open = signal(false);
+  readonly is_guide_open = signal(false);
+  readonly closing_period = signal<FiscalPeriod | null>(null);
+  readonly preflight_result = signal<ClosePreflightResult | null>(null);
+  readonly preflight_loading = signal(false);
+  readonly preflight_error = signal<string | null>(null);
 
   dropdown_actions: DropdownAction[] = [
     {
@@ -194,7 +229,7 @@ export class FiscalPeriodsComponent {
 
   table_actions: TableAction[] = [
     {
-      label: 'Cerrar',
+      label: 'Cerrar periodo',
       icon: 'lock',
       variant: 'secondary',
       action: (row: FiscalPeriod) => this.onClose(row),
@@ -236,14 +271,35 @@ export class FiscalPeriodsComponent {
     }
   }
 
+  /** «Cerrar periodo»: run the pre-check first, then let the person confirm. */
   onClose(period: FiscalPeriod): void {
-    if (
-      confirm(
-        `¿Estás seguro de que deseas cerrar "${period.name}"? Esta acción no se puede deshacer.`,
-      )
-    ) {
-      this.store.dispatch(closeFiscalPeriod({ id: period.id }));
-    }
+    this.closing_period.set(period);
+    this.preflight_result.set(null);
+    this.preflight_error.set(null);
+    this.preflight_loading.set(true);
+    this.is_preflight_open.set(true);
+    this.accounting
+      .getClosePreflight(period.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.preflight_result.set(res.data);
+          this.preflight_loading.set(false);
+        },
+        error: (err) => {
+          this.preflight_error.set(
+            err?.error?.message ?? 'No se pudo revisar el periodo antes de cerrarlo.',
+          );
+          this.preflight_loading.set(false);
+        },
+      });
+  }
+
+  confirmClose(): void {
+    const period = this.closing_period();
+    if (!period) return;
+    this.store.dispatch(closeFiscalPeriod({ id: period.id }));
+    this.is_preflight_open.set(false);
   }
 
   getStatusLabel(status: string): string {

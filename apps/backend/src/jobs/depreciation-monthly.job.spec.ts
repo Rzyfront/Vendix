@@ -20,7 +20,7 @@ describe('DepreciationMonthlyJob — activos sin tienda', () => {
       depreciation_method: 'straight_line',
     };
     const tx = {
-      depreciation_entries: { create: jest.fn() },
+      depreciation_entries: { create: jest.fn().mockResolvedValue({ id: 77 }) },
       fixed_assets: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     const prisma: any = {
@@ -40,7 +40,13 @@ describe('DepreciationMonthlyJob — activos sin tienda', () => {
     );
     expect(emitter.emit).toHaveBeenCalledWith(
       'depreciation.posted',
-      expect.objectContaining({ asset_id: 21, store_id: null, amount: 100 }),
+      // FQ6 · C-09: the depreciation row is the per-asset-and-month key.
+      expect.objectContaining({
+        asset_id: 21,
+        store_id: null,
+        amount: 100,
+        depreciation_entry_id: 77,
+      }),
     );
   });
 
