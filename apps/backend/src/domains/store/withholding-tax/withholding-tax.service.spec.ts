@@ -269,6 +269,8 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
   };
   const fiscalScope = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
+    // develop: getStats filtra por visibilidad de tienda según el fiscal_scope.
+    getFiscalScope: jest.fn().mockResolvedValue('STORE'),
   };
   const service = new WithholdingTaxService(
     mock_prisma as any,

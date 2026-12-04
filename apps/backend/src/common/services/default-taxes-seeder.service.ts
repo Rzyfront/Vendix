@@ -76,8 +76,10 @@ export class DefaultTaxesSeederService {
   /**
    * IVA requires VAT responsibility (O-48) and INC requires INC responsibility
    * (O-33), both read from RUT box 53. ICA is built per municipality in
-   * `resolveIcaTemplate`. Withholdings are NOT product taxes: they live in the
-   * withholding module and are never seeded here.
+   * `resolveIcaTemplate`. Withholdings are NOT product taxes: their concepts
+   * live in the withholding module. The only exception is the legacy
+   * «Retención en la Fuente 2.5%» category below (tax_type `withholding`),
+   * kept as-is so existing stores keep seeing it.
    */
   private readonly defaultTaxes: DefaultTaxTemplate[] = [
     {
