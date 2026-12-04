@@ -5,15 +5,17 @@ export const API_V1_FISCAL_PATH_PREFIXES = [
   '/v1/invoices',
   '/v1/credit-notes',
   '/v1/debit-notes',
+  '/v1/payroll-documents',
 ] as const;
 
 export const API_V1_FISCAL_TAGS = [
   'Facturas',
   'Notas crédito',
   'Notas débito',
+  'Nómina electrónica',
 ] as const;
 
-/** Keeps only the invoicing routes and their tags. */
+/** Keeps only the fiscal document routes and their tags. */
 export function filterFiscalDocument(doc: OpenAPIObject): OpenAPIObject {
   const paths = Object.fromEntries(
     Object.entries(doc.paths ?? {}).filter(([path]) =>

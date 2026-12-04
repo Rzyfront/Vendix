@@ -37,6 +37,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.api_v1_idempotency_keys;
   }
 
+  // `/api/v1/payroll-documents` rows: same rule, always queried with the
+  // store (and environment) of the API key.
+  get api_v1_payroll_documents() {
+    return this.baseClient.api_v1_payroll_documents;
+  }
+
   get suppliers() {
     return this.baseClient.suppliers;
   }

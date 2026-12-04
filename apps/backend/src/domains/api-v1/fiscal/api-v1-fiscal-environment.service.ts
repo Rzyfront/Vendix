@@ -46,6 +46,8 @@ export class ApiV1FiscalEnvironmentService {
 
   async assertCanEmit(
     principal: Pick<ApiKeyPrincipal, 'environment' | 'store_id' | 'organization_id'>,
+    /** `payroll`: the electronic payroll configuration `DianPayrollProvider` sends with. */
+    configuration_type: 'invoicing' | 'payroll' = 'invoicing',
   ): Promise<void> {
     if (principal.environment !== 'live') {
       throw new Error('Test keys are simulated (P26): they never reach the real emission.');
@@ -59,7 +61,7 @@ export class ApiV1FiscalEnvironmentService {
         where: {
           organization_id: principal.organization_id,
           accounting_entity_id: entity.id,
-          configuration_type: 'invoicing',
+          configuration_type,
           operation_mode: 'own_software',
           enablement_status: { in: [...USABLE_STATUSES] },
         },

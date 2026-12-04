@@ -9,7 +9,11 @@ export const IDEMPOTENCY_KEY_MAX = 80;
 /** A pending row older than this is a crashed request: it can be taken over. */
 export const IDEMPOTENCY_PENDING_TTL_MS = 5 * 60_000;
 
-export type ApiV1Resource = 'invoices' | 'credit-notes' | 'debit-notes';
+export type ApiV1Resource =
+  | 'invoices'
+  | 'credit-notes'
+  | 'debit-notes'
+  | 'payroll-documents';
 
 export interface IdempotencyScope {
   store_id: number;

@@ -259,3 +259,104 @@ export const ERROR_EXAMPLES = {
     message: 'Demasiadas solicitudes con esta API key. Intenta de nuevo en un minuto.',
   },
 };
+
+/**
+ * Electronic payroll (`POST /v1/payroll-documents`): one employee's document
+ * for November, already liquidated by the partner's software. Totals add up:
+ * earnings 1.423.500 + 200.000 = 1.623.500; deductions 56.940 × 2 = 113.880;
+ * net 1.509.620.
+ */
+export const PAYROLL_REQUEST_EXAMPLE = {
+  period: {
+    start: '2026-11-01',
+    end: '2026-11-30',
+    payment_date: '2026-11-30',
+    frequency: 'monthly',
+  },
+  employee: {
+    document_type: 'CC',
+    document_number: '1020304050',
+    first_name: 'Laura',
+    last_name: 'Gómez',
+    second_last_name: 'Pérez',
+    code: 'EMP-001',
+    contract_type: 'indefinite',
+    salary: 1423500,
+    hire_date: '2025-02-01',
+    work_location: { department: '11', city: '11001', address: 'Calle 10 # 5-20' },
+  },
+  payment: { method: 'bank_transfer' },
+  earnings: {
+    worked_days: 30,
+    base_salary: 1423500,
+    transport_subsidy: 200000,
+  },
+  deductions: {
+    health_pct: 4,
+    health_amount: 56940,
+    pension_pct: 4,
+    pension_amount: 56940,
+  },
+  totals: { earnings: 1623500, deductions: 113880, net: 1509620 },
+};
+
+const PAYROLL_DOCUMENT_COMMON = {
+  kind: 'payroll',
+  currency: 'COP',
+  period: { start: '2026-11-01', end: '2026-11-30', payment_date: '2026-11-30' },
+  employee: { document_type: 'CC', document_number: '1020304050', name: 'Laura Gómez Pérez' },
+  totals: { earnings: 1623500, deductions: 113880, net: 1509620 },
+};
+
+export const PAYROLL_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Nómina electrónica creada y enviada a la DIAN.',
+  data: {
+    id: 42,
+    environment: 'live',
+    test: false,
+    number: 'NEA42',
+    status: 'accepted',
+    dian_status: 'accepted',
+    cune: '<cune-sha384>',
+    ...PAYROLL_DOCUMENT_COMMON,
+    sent_at: '2026-12-01T15:04:05.000Z',
+    created_at: '2026-12-01T15:04:03.000Z',
+    emission: { attempted: true, success: true, phase: null, error_code: null, message: null },
+  },
+};
+
+export const PAYROLL_TEST_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Nómina de prueba simulada: sin validez fiscal, no se envió a la DIAN.',
+  data: {
+    id: 'test_nomina_<id-simulado>',
+    environment: 'test',
+    test: true,
+    number: 'PRUEBA-NE-00012345',
+    status: 'accepted',
+    dian_status: 'accepted',
+    cune: 'TEST<cune-simulado>',
+    ...PAYROLL_DOCUMENT_COMMON,
+    sent_at: null,
+    created_at: null,
+    emission: {
+      attempted: true,
+      success: true,
+      phase: null,
+      error_code: null,
+      message: 'Simulación de prueba: no se envió a la DIAN.',
+    },
+  },
+};
+
+/** 400 of a document whose totals do not add up. */
+export const PAYROLL_INCONSISTENT_EXAMPLE = {
+  error_code: 'API_V1_PAYROLL_INCONSISTENT',
+  message: 'El documento de nómina no cuadra: revisa details.fields (totales, periodo y fechas).',
+  details: {
+    fields: {
+      'totals.net': ['No cuadra: devengos menos deducciones es 1509620.00 y totals.net es 1500000.00.'],
+    },
+  },
+};

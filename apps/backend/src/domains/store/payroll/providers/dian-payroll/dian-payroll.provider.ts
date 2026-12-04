@@ -32,6 +32,7 @@ import {
   NominaDeduccionesData,
   NominaPagoData,
 } from './interfaces/nomina-data.interface';
+import { sumNominaDeductions, sumNominaEarnings } from './nomina-totals';
 import { resolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
 import {
   CONTRACT_TYPE_MAP,
@@ -369,6 +370,75 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     };
   }
 
+  /**
+   * Emits one NominaIndividual that arrives already liquidated (public API,
+   * `/api/v1/payroll-documents`): no calculation here, the partner's
+   * earnings and deductions go into the XML as they are. Same engine as the
+   * ERP run: payroll DIAN configuration of the fiscal entity, employer from
+   * that entity, `signAndSend` (build, sign, SendNominaSync, audit log).
+   *
+   * A DIAN rejection resolves with `success: false`; a missing
+   * configuration, certificate or connection error throws.
+   */
+  async sendLiquidatedDocument(input: {
+    prefix: string;
+    consecutive: string;
+    period_start: Date;
+    period_end: Date;
+    /** DIAN PeriodoNomina code (1..6). */
+    payroll_period: string;
+    worker: NominaTrabajadorData;
+    payment: NominaPagoData;
+    earnings: NominaDevengadosData;
+    deductions: NominaDeduccionesData;
+  }): Promise<{
+    success: boolean;
+    tracking_id: string;
+    cune?: string;
+    xml?: string;
+    message?: string;
+  }> {
+    const config = await this.loadPayrollConfig();
+    const employer = await this.loadEmployerData(config);
+    const cert_buffer = config.certificate_s3_key
+      ? await this.s3_service.downloadImage(config.certificate_s3_key)
+      : null;
+
+    const total_earnings = this.sumEarnings(input.earnings);
+    const total_deductions = this.sumDeductions(input.deductions);
+
+    const nomina_data: NominaDocumentData = {
+      prefix: input.prefix,
+      consecutive: input.consecutive,
+      period: {
+        hire_date: input.worker.hire_date,
+        settlement_start: this.formatDate(input.period_start),
+        settlement_end: this.formatDate(input.period_end),
+        worked_time: this.calculateWorkedTime(
+          input.period_start,
+          input.period_end,
+        ),
+        generation_date: this.formatDate(new Date()),
+      },
+      location: {
+        country: DEFAULT_COUNTRY_CODE,
+        department: employer.department,
+        city: employer.city,
+        language: DEFAULT_LANGUAGE,
+      },
+      employer,
+      worker: input.worker,
+      payment: input.payment,
+      earnings: input.earnings,
+      deductions: input.deductions,
+      total_earnings,
+      total_deductions,
+      net_amount: total_earnings - total_deductions,
+      payroll_period: input.payroll_period,
+    };
+    return this.signAndSend(nomina_data, config, cert_buffer);
+  }
+
   // ─── Private Helpers ───────────────────────────────────────
 
   /**
@@ -451,6 +521,26 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
       payroll_period: '5', // Default: Mensual
     };
 
+    return this.signAndSend(nomina_data, config, cert_buffer);
+  }
+
+  /**
+   * Builds, signs and sends one NominaIndividual (tipo 102), and writes its
+   * audit log. Shared by the ERP run (`processEmployeePayroll`) and the
+   * public API (`sendLiquidatedDocument`): the same engine for both.
+   */
+  private async signAndSend(
+    nomina_data: NominaDocumentData,
+    config: DianConfigDecrypted,
+    cert_buffer: Buffer | null,
+  ): Promise<{
+    success: boolean;
+    tracking_id: string;
+    cune?: string;
+    xml?: string;
+    message?: string;
+  }> {
+    const document_number = `${nomina_data.prefix}${nomina_data.consecutive}`;
     const environment_code = config.environment === 'production' ? '1' : '2';
 
     // Build XML
@@ -481,7 +571,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     }
 
     // ZIP + base64
-    const filename = `NE${item_number}.xml`;
+    const filename = `${document_number}.xml`;
     const zip_base64 = this.compressToZipBase64(signed_xml, filename);
 
     // Load WS-Security credentials
@@ -491,7 +581,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     // SendNominaSync uses the same SOAP structure as SendBillSync
     const dian_response = await this.soap_client.sendBillSync(
       zip_base64,
-      `NE${item_number}.zip`,
+      `${document_number}.zip`,
       config.environment,
       ws_credentials,
     );
@@ -503,7 +593,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     await this.createAuditLog(config.id, {
       action: 'send_payroll',
       document_type: 'nomina_individual',
-      document_number: `NE${item_number}`,
+      document_number,
       request_xml: signed_xml,
       response_xml: dian_response.raw_response,
       status: is_valid ? 'success' : 'error',
@@ -522,6 +612,7 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
         : `Documento rechazado: ${dian_response.status_message}`,
     };
   }
+
 
   /**
    * Loads and decrypts the DIAN configuration for payroll.
@@ -931,76 +1022,14 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
     };
   }
 
-  /**
-   * Sums all earnings values to compute DevengadosTotal.
-   */
+  /** DevengadosTotal: same sum the API validates (`nomina-totals.ts`). */
   private sumEarnings(earnings: NominaDevengadosData): number {
-    let total = earnings.base_salary;
-
-    if (earnings.transport_subsidy) total += earnings.transport_subsidy;
-    if (earnings.travel_allowance_taxable)
-      total += earnings.travel_allowance_taxable;
-    if (earnings.travel_allowance_non_taxable)
-      total += earnings.travel_allowance_non_taxable;
-    if (earnings.commissions) total += earnings.commissions;
-
-    if (earnings.overtime) {
-      for (const ot of earnings.overtime) {
-        total += ot.amount;
-      }
-    }
-    if (earnings.bonuses) {
-      for (const b of earnings.bonuses) {
-        total += b.taxable + b.non_taxable;
-      }
-    }
-    if (earnings.primas) {
-      total += earnings.primas.payment;
-      if (earnings.primas.non_taxable_payment)
-        total += earnings.primas.non_taxable_payment;
-    }
-    if (earnings.cesantias) {
-      total += earnings.cesantias.payment;
-      total += earnings.cesantias.interest_payment;
-    }
-    if (earnings.vacations) {
-      for (const v of earnings.vacations) {
-        total += v.payment;
-      }
-    }
-    if (earnings.disabilities) {
-      for (const d of earnings.disabilities) {
-        total += d.payment;
-      }
-    }
-    if (earnings.licenses) {
-      for (const l of earnings.licenses) {
-        total += l.payment;
-      }
-    }
-
-    return total;
+    return sumNominaEarnings(earnings);
   }
 
-  /**
-   * Sums all deduction values to compute DeduccionesTotal.
-   */
+  /** DeduccionesTotal: same sum the API validates (`nomina-totals.ts`). */
   private sumDeductions(deductions: NominaDeduccionesData): number {
-    let total = deductions.health_amount + deductions.pension_amount;
-
-    if (deductions.solidarity_fund_amount)
-      total += deductions.solidarity_fund_amount;
-    if (deductions.subsistence_fund_amount)
-      total += deductions.subsistence_fund_amount;
-    if (deductions.retention) total += deductions.retention;
-
-    if (deductions.other_deductions) {
-      for (const d of deductions.other_deductions) {
-        total += d.amount;
-      }
-    }
-
-    return total;
+    return sumNominaDeductions(deductions);
   }
 
   /**

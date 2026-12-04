@@ -1012,6 +1012,7 @@ model stores {
   store_api_keys             store_api_keys[]
   api_partner_offboarding    api_partner_store_offboardings?
   api_v1_idempotency_keys    api_v1_idempotency_keys[]
+  api_v1_payroll_documents   api_v1_payroll_documents[]
   workflow_webhook_endpoints workflow_webhook_endpoints[]
   workflow_webhook_deliveries workflow_webhook_deliveries[]
   workflow_inbound_hooks     workflow_inbound_hooks[]
@@ -17608,7 +17609,7 @@ model api_v1_idempotency_keys {
   id              Int                      @id @default(autoincrement())
   store_id        Int
   environment     api_key_environment_enum
-  /// invoices | credit-notes | debit-notes
+  /// invoices | credit-notes | debit-notes | payroll-documents
   resource        String                   @db.VarChar(32)
   idempotency_key String                   @db.VarChar(80)
   /// sha256 hex of the canonical request body.
@@ -17623,6 +17624,51 @@ model api_v1_idempotency_keys {
   store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([store_id, environment, resource, idempotency_key], map: "api_v1_idempotency_keys_scope_key")
+}
+
+/// Nómina electrónica individual (DSPNE) emitida por `/api/v1/payroll-documents`.
+/// Llega liquidada desde el software del aliado: Vendix no calcula, solo valida
+/// que cuadre, numera (`NEA` + id), firma y envía con el motor del ERP. No crea
+/// empleados ni corridas de nómina. Solo llaves de producción: las de prueba
+/// se simulan y no se guardan.
+model api_v1_payroll_documents {
+  id                       Int                      @id @default(autoincrement())
+  store_id                 Int
+  organization_id          Int
+  environment              api_key_environment_enum
+  /// Idempotency-Key de la petición que lo creó (segunda barrera).
+  idempotency_key          String                   @db.VarChar(80)
+  api_key_id               Int?
+  prefix                   String                   @db.VarChar(10)
+  /// prefix + consecutive; null hasta numerarlo (mismo request).
+  number                   String?                  @db.VarChar(40)
+  /// pending | accepted | rejected | error
+  status                   String                   @default("pending") @db.VarChar(16)
+  /// accepted | rejected (null mientras no responde la DIAN)
+  dian_status              String?                  @db.VarChar(16)
+  cune                     String?                  @db.VarChar(96)
+  period_start             DateTime                 @db.Date
+  period_end               DateTime                 @db.Date
+  payment_date             DateTime                 @db.Date
+  employee_document_type   String                   @db.VarChar(16)
+  employee_document_number String                   @db.VarChar(30)
+  employee_name            String                   @db.VarChar(255)
+  total_earnings           Decimal                  @db.Decimal(14, 2)
+  total_deductions         Decimal                  @db.Decimal(14, 2)
+  net_amount               Decimal                  @db.Decimal(14, 2)
+  /// Cuerpo recibido (ya validado).
+  payload                  Json
+  xml_document             String?                  @db.Text
+  dian_message             String?                  @db.Text
+  emission_error_code      String?                  @db.VarChar(64)
+  sent_at                  DateTime?                @db.Timestamp(6)
+  created_at               DateTime                 @default(now()) @db.Timestamp(6)
+  updated_at               DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, environment, idempotency_key], map: "api_v1_payroll_documents_request_key")
+  @@index([store_id, environment, created_at], map: "api_v1_payroll_documents_store_created_idx")
 }
 
 /// Webhooks salientes de Flujos (bloque 13). El secreto de firma se guarda
