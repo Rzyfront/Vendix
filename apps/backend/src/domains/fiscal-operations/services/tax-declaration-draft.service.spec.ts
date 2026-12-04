@@ -56,6 +56,9 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       received_tax_qualifications: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      received_tax_effects: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       orders: { findMany: jest.fn().mockResolvedValue([]) },
       refunds: { findMany: jest.fn().mockResolvedValue([]) },
       withholding_calculations: { findMany: jest.fn().mockResolvedValue([]) },
@@ -817,6 +820,39 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
 
     await RequestContextService.run(requestContext, () => service.createDraft(context, dto));
     expect(getDraftData().status).toBe('ready');
+  });
+
+  it('adds the signed IVA effects of qualified received invoices to the deductible VAT (DT-42)', async () => {
+    const { service, prisma } = createService();
+    prisma.received_tax_effects.findMany.mockResolvedValueOnce([
+      {
+        id: 91, qualification_id: 7, effect_kind: 'recognition',
+        effective_date: new Date('2026-03-07T00:00:00.000Z'),
+        signed_base_amount: '100.00', signed_tax_amount: '19.00',
+        qualification: { document: { invoice_number: 'FE-300', issuer_name: 'Proveedor Calificado', issuer_tax_id: '900333333', supplier: null } },
+      },
+      {
+        id: 92, qualification_id: 7, effect_kind: 'adjustment',
+        effective_date: new Date('2026-03-20T00:00:00.000Z'),
+        signed_base_amount: '-50.00', signed_tax_amount: '-9.50',
+        qualification: { document: { invoice_number: 'FE-300', issuer_name: null, issuer_tax_id: null, supplier: { name: 'Proveedor Calificado', tax_id: '900333333' } } },
+      },
+    ] as any);
+    const dto = { declaration_type: 'vat' as const, period_year: 2026, period_month: 3 };
+
+    const preview = await service.preview(context, dto);
+    const where = prisma.received_tax_effects.findMany.mock.calls[0][0].where;
+    expect(where).toMatchObject({ organization_id: context.organization_id, accounting_entity_id: context.accounting_entity_id, tax_type: 'iva' });
+    // Same invoices as the DT-42 case above (deductible 95) plus 19 − 9.50.
+    expect(preview.totals).toMatchObject({ generated_tax_amount: 190, deductible_tax_amount: 104.5 });
+    expect(preview.lines).toContainEqual(expect.objectContaining({
+      line_type: 'vat_deductible', source_type: 'received_tax_effect', source_id: 91,
+      third_party_name: 'Proveedor Calificado', third_party_tax_id: '900333333',
+      description: 'Factura recibida FE-300', base_amount: 100, tax_amount: 19,
+    }));
+    expect(preview.lines).toContainEqual(expect.objectContaining({
+      source_type: 'received_tax_effect', source_id: 92, base_amount: -50, tax_amount: -9.5,
+    }));
   });
 
   it('puts a sale without an electronic document into the bimester of its own date, not the entry date (art. 429 ET)', async () => {

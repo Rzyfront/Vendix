@@ -998,8 +998,8 @@ export class TaxDeclarationDraftService {
       supplier_nit: string | null;
     }> = [];
     for (const document of receivedDocuments) {
-      // Qualified documents are accounted through their qualification effects,
-      // never through this raw-row scan.
+      // Qualified documents are accounted through their signed IVA effects
+      // (`received_tax_effects`, read below), never through this raw-row scan.
       if (isQualified(document.id)) continue;
       const positiveUnqualifiedTaxes = document.taxes.filter((tax) => {
         const amount = this.parseFiniteMoney(tax.amount);
@@ -1219,6 +1219,72 @@ export class TaxDeclarationDraftService {
         metadata: {
           dian_status: invoice.dian_status,
           issue_date: invoice.issue_date,
+        },
+      });
+    }
+
+    // FQ4 (DT-42): a qualified received document counts through its signed
+    // IVA effects (recognition, adjustment, reversal) dated in the period, never
+    // through the raw-row scan above. FQ11 produces the effects; this draft only
+    // consumes them, so the deductible VAT does not vanish once it qualifies.
+    const qualifiedReceivedEffects =
+      await this.prisma.received_tax_effects.findMany({
+        where: {
+          organization_id: context.organization_id,
+          accounting_entity_id: context.accounting_entity_id,
+          tax_type: 'iva',
+          effective_date: buildDateRangeFilter(
+            period.period_start,
+            period.period_end,
+          ),
+        },
+        select: {
+          id: true,
+          qualification_id: true,
+          effect_kind: true,
+          effective_date: true,
+          signed_base_amount: true,
+          signed_tax_amount: true,
+          qualification: {
+            select: {
+              document: {
+                select: {
+                  invoice_number: true,
+                  issuer_name: true,
+                  issuer_tax_id: true,
+                  supplier: { select: { name: true, tax_id: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ effective_date: 'asc' }, { id: 'asc' }],
+      });
+    for (const effect of qualifiedReceivedEffects) {
+      const signedTax = this.parseFiniteMoney(effect.signed_tax_amount);
+      if (!signedTax || signedTax.isZero()) continue;
+      const signedBase =
+        this.parseFiniteMoney(effect.signed_base_amount) ??
+        new Prisma.Decimal(0);
+      const document = effect.qualification?.document;
+      deductible = deductible.plus(signedTax);
+      taxableBase = taxableBase.plus(signedBase);
+      lines.push({
+        declaration_id: 0,
+        line_type: 'vat_deductible',
+        source_type: 'received_tax_effect',
+        source_id: effect.id,
+        third_party_name:
+          document?.issuer_name ?? document?.supplier?.name ?? undefined,
+        third_party_tax_id:
+          document?.issuer_tax_id ?? document?.supplier?.tax_id ?? undefined,
+        description: `Factura recibida ${document?.invoice_number ?? ''}`.trim(),
+        base_amount: this.moneyNumber(signedBase),
+        tax_amount: this.moneyNumber(signedTax),
+        metadata: {
+          effect_kind: effect.effect_kind,
+          qualification_id: effect.qualification_id,
+          effective_date: effect.effective_date,
         },
       });
     }
