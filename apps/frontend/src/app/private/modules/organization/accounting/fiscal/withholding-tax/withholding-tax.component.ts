@@ -24,6 +24,17 @@ import {
   OrgWithholdingConcept,
   WithholdingStats,
 } from './interfaces/org-withholding.interface';
+import {
+  CreateUvtValueDto,
+  UvtValue,
+} from '../../../../store/withholding-tax/interfaces/withholding.interface';
+import { UvtValuesModalComponent } from '../../../../store/withholding-tax/components/uvt-values-modal.component';
+import {
+  CalculationsLoader,
+  WithholdingCalculationsListComponent,
+} from '../../../../store/withholding-tax/components/withholding-calculations-list.component';
+import { formatRatePercent } from '../../../../store/withholding-tax/utils/withholding-rate.util';
+import { OrgWithholdingCertificatesComponent } from './components/org-withholding-certificates.component';
 import { OrgWithholdingTaxService } from './services/org-withholding-tax.service';
 import { OrgWithholdingConceptFormModalComponent } from './components/org-withholding-concept-form-modal.component';
 
@@ -51,6 +62,9 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
     ResponsiveDataViewComponent,
     StatsComponent,
     OrgWithholdingConceptFormModalComponent,
+    UvtValuesModalComponent,
+    WithholdingCalculationsListComponent,
+    OrgWithholdingCertificatesComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -66,12 +80,14 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         />
         <app-stats
           title="UVT Vigente"
-          [value]="formatCurrency(stats()?.current_uvt || 0)"
+          [value]="stats()?.current_uvt ? formatCurrency(stats()!.current_uvt!) : 'Sin registrar'"
           smallText="Valor unidad tributaria"
           iconName="calculator"
           iconBgColor="bg-emerald-100"
           iconColor="text-emerald-500"
+          [clickable]="true"
           [loading]="loading()"
+          (click)="openUvtModal()"
         />
         <app-stats
           title="Ret. del Mes"
@@ -99,6 +115,33 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         </app-alert-banner>
       }
 
+      @if (statsError(); as msg) {
+        <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudieron cargar las cifras de retenciones">
+          {{ msg }}
+        </app-alert-banner>
+      } @else if (missingUvt()) {
+        <app-alert-banner variant="warning" icon="alert-triangle" heading="Falta la UVT del año">
+          Aún no está disponible el valor de la UVT {{ currentYear }} en Vendix. Tus retenciones de
+          este periodo quedan pendientes y se calculan solas cuando se publique.
+          <app-button variant="outline" size="sm" (clicked)="openUvtModal()">Registrar UVT</app-button>
+        </app-alert-banner>
+      }
+
+      <div class="flex gap-2 my-3" role="tablist" aria-label="Retenciones">
+        @for (tab of tabs; track tab.id) {
+          <app-button
+            [variant]="activeTab() === tab.id ? 'primary' : 'outline'"
+            size="sm"
+            (clicked)="activeTab.set(tab.id)"
+          >{{ tab.label }}</app-button>
+        }
+      </div>
+
+      @if (activeTab() === 'calculations') {
+        <app-withholding-calculations-list [loader]="calculationsLoader()" />
+      } @else if (activeTab() === 'certificates') {
+        <app-org-withholding-certificates [storeId]="storeId()" />
+      } @else {
       <app-card [responsive]="true" [padding]="false" overflow="visible">
         <div
           class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
@@ -145,6 +188,15 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
           />
         </div>
       </app-card>
+      }
+
+      <app-uvt-values-modal
+        [(isOpen)]="isUvtModalOpen"
+        [values]="uvtValues()"
+        [saving]="savingUvt()"
+        [suggestedYear]="currentYear"
+        (save)="onSaveUvt($event)"
+      />
 
       <app-org-withholding-concept-form-modal
         [isOpen]="isModalOpen()"
@@ -165,7 +217,7 @@ export class OrgWithholdingTaxComponent {
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
 
-  private readonly storeId = toSignal(
+  readonly storeId = toSignal(
     this.route.queryParamMap.pipe(map((params) => params.get('store_id'))),
     { initialValue: this.route.snapshot.queryParamMap.get('store_id') },
   );
@@ -175,6 +227,26 @@ export class OrgWithholdingTaxComponent {
   readonly stats = signal<WithholdingStats | null>(null);
   readonly errorMessage = signal<string | null>(null);
   readonly searchTerm = signal('');
+
+  readonly currentYear = new Date().getFullYear();
+  readonly tabs = [
+    { id: 'concepts', label: 'Conceptos' },
+    { id: 'calculations', label: 'Cálculos' },
+    { id: 'certificates', label: 'Certificados' },
+  ] as const;
+  readonly activeTab = signal<'concepts' | 'calculations' | 'certificates'>('concepts');
+  readonly statsError = signal<string | null>(null);
+  readonly uvtValues = signal<UvtValue[]>([]);
+  readonly isUvtModalOpen = signal(false);
+  readonly savingUvt = signal(false);
+  readonly missingUvt = computed(() => {
+    const s = this.stats();
+    return s !== null && !s.current_uvt;
+  });
+  readonly calculationsLoader = computed<CalculationsLoader>(() => {
+    const scope = this.currentQuery();
+    return (query) => this.service.getCalculations(query, scope);
+  });
 
   readonly isModalOpen = signal(false);
   readonly selectedConcept = signal<OrgWithholdingConcept | null>(null);
@@ -203,7 +275,7 @@ export class OrgWithholdingTaxComponent {
       align: 'right',
       sortable: true,
       priority: 1,
-      transform: (value) => `${(Number(value) * 100).toFixed(1)}%`,
+      transform: (value) => formatRatePercent(value as number),
     },
     {
       key: 'withholding_type',
@@ -265,7 +337,7 @@ export class OrgWithholdingTaxComponent {
     },
     badgeTransform: (value) => (value ? 'Activo' : 'Inactivo'),
     detailKeys: [
-      { key: 'rate', label: 'Tasa', icon: 'percent', transform: (value) => `${(Number(value) * 100).toFixed(1)}%` },
+      { key: 'rate', label: 'Tasa', icon: 'percent', transform: (value) => formatRatePercent(value as number) },
       { key: 'withholding_type', label: 'Tipo', icon: 'tag', transform: (value) => this.withholdingTypeLabel(value) },
       { key: 'min_uvt_threshold', label: 'Umbral UVT', icon: 'calculator', transform: (value) => String(value ?? 0) },
       { key: 'applies_to', label: 'Aplica a', icon: 'tag', transform: (value) => String(value || '—') },
@@ -312,12 +384,67 @@ export class OrgWithholdingTaxComponent {
   }
 
   private loadStats(): void {
+    this.statsError.set(null);
     this.service
       .getStats(this.currentQuery())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => this.stats.set(res?.data ?? null),
-        error: () => this.stats.set(null),
+        next: (res) => this.stats.set(this.mapStats(res?.data)),
+        error: (err) => {
+          this.stats.set(null);
+          this.statsError.set(
+            this.errors.humanize(err, 'No se pudieron cargar las cifras de retenciones.'),
+          );
+        },
+      });
+  }
+
+  /**
+   * Maps the real backend contract (`current_uvt_value`, `monthly.total_withheld`,
+   * `yearly.total_withheld`; practiced withholdings only) onto the card model.
+   */
+  private mapStats(data: any): WithholdingStats | null {
+    if (!data) return null;
+    return {
+      active_concepts: Number(data.active_concepts) || 0,
+      current_uvt: Number(data.current_uvt_value ?? data.current_uvt) || null,
+      current_uvt_year: data.current_uvt_year ?? null,
+      month_withholdings:
+        Number(data.monthly?.total_withheld ?? data.month_withholdings) || 0,
+      year_withholdings:
+        Number(data.yearly?.total_withheld ?? data.year_withholdings) || 0,
+    };
+  }
+
+  openUvtModal(): void {
+    this.service
+      .getUvtValues(this.currentQuery())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.uvtValues.set(res?.data ?? []),
+        error: () => this.uvtValues.set([]),
+      });
+    this.isUvtModalOpen.set(true);
+  }
+
+  onSaveUvt(dto: CreateUvtValueDto): void {
+    this.savingUvt.set(true);
+    this.service
+      .createUvtValue(dto, this.currentQuery())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.savingUvt.set(false);
+          this.isUvtModalOpen.set(false);
+          this.toast.success(`UVT ${dto.year} guardada`);
+          this.loadStats();
+        },
+        error: (err) => {
+          this.savingUvt.set(false);
+          this.toast.error(
+            this.errors.humanize(err, 'No se pudo guardar el valor de la UVT.'),
+          );
+        },
       });
   }
 

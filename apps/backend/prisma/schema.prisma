@@ -11459,7 +11459,7 @@ model withholding_concepts {
   accounting_entity_id Int?
   code                 String                         @db.VarChar(30)
   name                 String                         @db.VarChar(150)
-  rate                 Decimal                        @db.Decimal(7, 4)
+  rate                 Decimal                        @db.Decimal(9, 6)
   min_uvt_threshold    Decimal                        @default(0) @db.Decimal(10, 2)
   applies_to           withholding_applies_to_enum
   supplier_type_filter withholding_supplier_type_enum @default(any)
@@ -11492,7 +11492,7 @@ model withholding_calculations {
   counterparty_type    String?                @db.VarChar(20)
   withholding_type     withholding_type_enum?
   base_amount          Decimal                @db.Decimal(12, 2)
-  withholding_rate     Decimal                @db.Decimal(7, 4)
+  withholding_rate     Decimal                @db.Decimal(9, 6)
   withholding_amount   Decimal                @db.Decimal(12, 2)
   uvt_value_used       Decimal                @db.Decimal(12, 2)
   year                 Int

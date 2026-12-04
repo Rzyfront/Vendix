@@ -248,3 +248,81 @@ describe('PreviewWithholdingItemDto — @Min(0)', () => {
     expect(await errorsOf({ base: 0, ivaAmount: 0 })).toEqual([]);
   });
 });
+
+describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
+  const aggregate = jest.fn();
+  const calcFindMany = jest.fn();
+  const update = jest.fn();
+  const conceptFindFirst = jest.fn();
+
+  const mock_prisma = {
+    withholding_concepts: {
+      count: jest.fn().mockResolvedValue(3),
+      findFirst: conceptFindFirst,
+      update,
+    },
+    uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
+    withholding_calculations: { aggregate, findMany: calcFindMany },
+    suppliers: {
+      findFirst: jest.fn().mockResolvedValue({ name: 'Proveedor', tax_id: '9' }),
+    },
+  };
+  const fiscalScope = {
+    resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
+  };
+  const service = new WithholdingTaxService(
+    mock_prisma as any,
+    undefined as any,
+    undefined as any,
+    fiscalScope as any,
+    undefined as any,
+    undefined as any,
+  );
+
+  let RequestContextService: any;
+  beforeAll(async () => {
+    ({ RequestContextService } = await import(
+      '@common/context/request-context.service'
+    ));
+  });
+
+  const inContext = <T>(fn: () => Promise<T>) =>
+    RequestContextService.run(
+      { organization_id: 1, store_id: 2, is_super_admin: false },
+      fn,
+    );
+
+  beforeEach(() => {
+    aggregate
+      .mockReset()
+      .mockResolvedValue({ _sum: {}, _count: 0 });
+    calcFindMany.mockReset().mockResolvedValue([]);
+    update.mockReset().mockResolvedValue({ id: 9 });
+    conceptFindFirst.mockReset().mockResolvedValue({ id: 9 });
+  });
+
+  it('getStats totals only practiced withholdings (monthly and yearly)', async () => {
+    await inContext(() => service.getStats());
+    expect(aggregate).toHaveBeenCalledTimes(2);
+    for (const [args] of aggregate.mock.calls) {
+      expect(args.where.role).toBe('practiced');
+    }
+  });
+
+  it('art. 381 certificate only sums practiced withholdings', async () => {
+    await inContext(() => service.generateCertificate(7, 2026));
+    expect(calcFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ role: 'practiced', supplier_id: 7 }),
+      }),
+    );
+  });
+
+  it('updateConcept persists is_active so the "Activo" switch saves', async () => {
+    await inContext(() => service.updateConcept(9, { is_active: false } as any));
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 9 },
+      data: { is_active: false },
+    });
+  });
+});

@@ -18,9 +18,17 @@ export interface UvtValue {
   value_cop: number;
 }
 
+/** Body of `POST .../uvt-values` (upsert by year). */
+export interface CreateUvtValueDto {
+  year: number;
+  value_cop: number;
+}
+
 export interface WithholdingStats {
   active_concepts: number;
-  current_uvt: number;
+  /** Null when the UVT of the current year is not registered. */
+  current_uvt: number | null;
+  current_uvt_year?: number | null;
   month_withholdings: number;
   year_withholdings: number;
 }
@@ -36,7 +44,10 @@ export interface CreateConceptDto {
   account_code?: string;
 }
 
-export type UpdateConceptDto = Partial<CreateConceptDto>;
+export type UpdateConceptDto = Partial<CreateConceptDto> & {
+  /** "Activo" switch of the edit form. */
+  is_active?: boolean;
+};
 
 /**
  * Legal role of the operation feeding the withholding preview:

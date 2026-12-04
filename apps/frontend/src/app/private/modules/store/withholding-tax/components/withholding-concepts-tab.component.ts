@@ -3,12 +3,15 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { WithholdingTaxService } from '../services/withholding-tax.service';
 import { WithholdingConcept } from '../interfaces/withholding.interface';
 import {
+  AlertBannerComponent,
   ButtonComponent,
   IconComponent,
   ConfirmationModalComponent,
   ToastService,
 } from '../../../../../shared/components';
 import { WithholdingConceptFormModalComponent } from './withholding-concept-form-modal.component';
+import { ApiErrorService } from '../../../../../core/services/api-error.service';
+import { formatRatePercent } from '../utils/withholding-rate.util';
 
 /**
  * "Conceptos" tab — CRUD of withholding concepts. Extracted as-is from the
@@ -20,6 +23,7 @@ import { WithholdingConceptFormModalComponent } from './withholding-concept-form
   selector: 'app-withholding-concepts-tab',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     ButtonComponent,
     IconComponent,
     ConfirmationModalComponent,
@@ -35,6 +39,14 @@ import { WithholdingConceptFormModalComponent } from './withholding-concept-form
           Nuevo Concepto
         </app-button>
       </div>
+      @if (loadError(); as msg) {
+        <div class="p-4">
+          <app-alert-banner variant="danger" icon="alert-triangle" heading="No se pudieron cargar los conceptos">
+            {{ msg }}
+            <app-button variant="outline" size="sm" (clicked)="loadConcepts()">Reintentar</app-button>
+          </app-alert-banner>
+        </div>
+      } @else {
       <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-[var(--color-border)]">
           <thead class="bg-[var(--color-surface-secondary)]">
@@ -56,7 +68,7 @@ import { WithholdingConceptFormModalComponent } from './withholding-concept-form
                 <td class="px-4 py-3 text-sm font-mono">{{ concept.code }}</td>
                 <td class="px-4 py-3 text-sm">{{ concept.name }}</td>
                 <td class="px-4 py-3 text-sm hidden md:table-cell">{{ withholdingTypeLabel(concept.withholding_type) }}</td>
-                <td class="px-4 py-3 text-sm text-right">{{ (concept.rate * 100).toFixed(1) }}%</td>
+                <td class="px-4 py-3 text-sm text-right">{{ formatRate(concept.rate) }}</td>
                 <td class="px-4 py-3 text-sm text-right hidden md:table-cell">{{ concept.min_uvt_threshold }}</td>
                 <td class="px-4 py-3 text-sm hidden md:table-cell capitalize">{{ concept.applies_to }}</td>
                 <td class="px-4 py-3 text-sm font-mono hidden lg:table-cell">{{ concept.account_code || '—' }}</td>
@@ -86,6 +98,7 @@ import { WithholdingConceptFormModalComponent } from './withholding-concept-form
           </tbody>
         </table>
       </div>
+      }
     </div>
 
     <!-- Create / Edit Modal -->
@@ -117,11 +130,13 @@ export class WithholdingConceptsTabComponent {
   private service = inject(WithholdingTaxService);
   private toast = inject(ToastService);
   private destroyRef = inject(DestroyRef);
+  private errors = inject(ApiErrorService);
 
   /** Emitted after create/update/delete so the container refreshes stats. */
   readonly changed = output<void>();
 
   readonly concepts = signal<WithholdingConcept[]>([]);
+  readonly loadError = signal<string | null>(null);
 
   readonly isFormModalOpen = signal(false);
   readonly editingConcept = signal<WithholdingConcept | null>(null);
@@ -134,10 +149,17 @@ export class WithholdingConceptsTabComponent {
   }
 
   loadConcepts(): void {
+    this.loadError.set(null);
     this.service.getConcepts()
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((res: any) => {
-        this.concepts.set(res.data || []);
+      .subscribe({
+        next: (res: any) => this.concepts.set(res.data || []),
+        error: (err) => {
+          this.concepts.set([]);
+          this.loadError.set(
+            this.errors.humanize(err, 'No se pudieron cargar los conceptos de retención.'),
+          );
+        },
       });
   }
 
@@ -187,6 +209,10 @@ export class WithholdingConceptsTabComponent {
           this.closeDeleteModal();
         },
       });
+  }
+
+  formatRate(rate: number): string {
+    return formatRatePercent(rate);
   }
 
   withholdingTypeLabel(type?: string): string {

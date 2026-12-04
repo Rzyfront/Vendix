@@ -93,7 +93,7 @@ export class WithholdingTaxService {
         supplier_type_filter: (dto.supplier_type_filter || 'any') as any,
         withholding_type: (dto.withholding_type || 'retefuente') as any,
         account_code: dto.account_code ?? null,
-        is_active: true,
+        is_active: dto.is_active ?? true,
       },
     });
   }
@@ -114,6 +114,7 @@ export class WithholdingTaxService {
       data.withholding_type = dto.withholding_type;
     if (dto.account_code !== undefined)
       data.account_code = dto.account_code ?? null;
+    if (dto.is_active !== undefined) data.is_active = dto.is_active;
 
     return this.prisma.withholding_concepts.update({
       where: { id },
@@ -543,6 +544,9 @@ export class WithholdingTaxService {
         accounting_entity_id: accounting_entity.id,
         supplier_id,
         year,
+        // Art. 381 certificate = withholdings the tenant PRACTICED; suffered
+        // ones (a customer withheld the tenant) are never certified here.
+        role: 'practiced',
       },
       include: {
         concept: { select: { code: true, name: true } },
@@ -891,6 +895,7 @@ export class WithholdingTaxService {
         where: {
           ...visible,
           year: current_year,
+          role: 'practiced',
           created_at: { gte: start_of_month },
         },
         _sum: { withholding_amount: true, base_amount: true },
@@ -900,6 +905,7 @@ export class WithholdingTaxService {
         where: {
           ...visible,
           year: current_year,
+          role: 'practiced',
         },
         _sum: { withholding_amount: true, base_amount: true },
         _count: true,

@@ -14,6 +14,7 @@ import {
   SufferedWithholdingCertificateData,
   EmployeeIncomeCertificateData,
   PaginatedApiResponse,
+  CreateUvtValueDto,
 } from '../interfaces/withholding.interface';
 
 @Injectable({ providedIn: 'root' })
@@ -51,31 +52,41 @@ export class WithholdingTaxService {
   }
 
   getConcepts(params?: any): Observable<any> {
-    return this.http.get('/store/withholding-tax/concepts', { params });
+    return this.http.get(`${this.apiUrl}/store/withholding-tax/concepts`, {
+      params,
+    });
   }
 
   createConcept(dto: CreateConceptDto): Observable<any> {
-    return this.http.post('/store/withholding-tax/concepts', dto);
+    return this.http.post(`${this.apiUrl}/store/withholding-tax/concepts`, dto);
   }
 
   updateConcept(id: number, dto: UpdateConceptDto): Observable<any> {
-    return this.http.put(`/store/withholding-tax/concepts/${id}`, dto);
+    return this.http.put(
+      `${this.apiUrl}/store/withholding-tax/concepts/${id}`,
+      dto,
+    );
   }
 
   deleteConcept(id: number): Observable<any> {
-    return this.http.delete(`/store/withholding-tax/concepts/${id}`);
+    return this.http.delete(
+      `${this.apiUrl}/store/withholding-tax/concepts/${id}`,
+    );
   }
 
   getUvtValues(): Observable<any> {
-    return this.http.get('/store/withholding-tax/uvt-values');
+    return this.http.get(`${this.apiUrl}/store/withholding-tax/uvt-values`);
   }
 
-  createUvtValue(dto: any): Observable<any> {
-    return this.http.post('/store/withholding-tax/uvt-values', dto);
+  createUvtValue(dto: CreateUvtValueDto): Observable<any> {
+    return this.http.post(
+      `${this.apiUrl}/store/withholding-tax/uvt-values`,
+      dto,
+    );
   }
 
   calculateWithholding(dto: any): Observable<any> {
-    return this.http.post('/store/withholding-tax/calculate', dto);
+    return this.http.post(`${this.apiUrl}/store/withholding-tax/calculate`, dto);
   }
 
   /**
@@ -92,7 +103,7 @@ export class WithholdingTaxService {
       }
     });
     return this.http.get<PaginatedApiResponse<WithholdingCalculation>>(
-      '/store/withholding-tax/calculations',
+      `${this.apiUrl}/store/withholding-tax/calculations`,
       { params },
     );
   }
@@ -102,7 +113,7 @@ export class WithholdingTaxService {
     year: number,
   ): Observable<{ data: WithholdingCertificateData }> {
     return this.http.get<{ data: WithholdingCertificateData }>(
-      `/store/withholding-tax/certificates/${supplierId}`,
+      `${this.apiUrl}/store/withholding-tax/certificates/${supplierId}`,
       { params: { year } },
     );
   }
@@ -113,7 +124,7 @@ export class WithholdingTaxService {
     year: number,
   ): Observable<{ data: EmployeeIncomeCertificateData }> {
     return this.http.get<{ data: EmployeeIncomeCertificateData }>(
-      `/store/withholding-tax/certificates/employee/${employeeId}`,
+      `${this.apiUrl}/store/withholding-tax/certificates/employee/${employeeId}`,
       { params: { year } },
     );
   }
@@ -125,12 +136,12 @@ export class WithholdingTaxService {
     year: number,
   ): Observable<{ data: SufferedWithholdingCertificateData }> {
     return this.http.get<{ data: SufferedWithholdingCertificateData }>(
-      `/store/withholding-tax/certificates/suffered/${counterpartyType}/${counterpartyId}`,
+      `${this.apiUrl}/store/withholding-tax/certificates/suffered/${counterpartyType}/${counterpartyId}`,
       { params: { year } },
     );
   }
 
   getStats(): Observable<any> {
-    return this.http.get('/store/withholding-tax/stats');
+    return this.http.get(`${this.apiUrl}/store/withholding-tax/stats`);
   }
 }

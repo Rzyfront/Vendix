@@ -5466,7 +5466,21 @@ export const ErrorCodes = {
   WHT_UVT_NOT_FOUND: {
     code: 'WHT_UVT_NOT_FOUND',
     httpStatus: 404,
-    devMessage: 'UVT value not found for the specified year',
+    devMessage:
+      'Aún no está disponible el valor de la UVT en Vendix. Tus retenciones de este periodo quedan pendientes y se calculan solas cuando se publique.',
+  },
+  // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
+  EXOGENOUS_FORMAT_UNAVAILABLE: {
+    code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
+    httpStatus: 422,
+    devMessage:
+      'Este formato tiene errores conocidos; usa el auxiliar por tercero como soporte.',
+  },
+  EXOGENOUS_REPORT_EXISTS: {
+    code: 'EXOGENOUS_REPORT_EXISTS',
+    httpStatus: 409,
+    devMessage:
+      'Otra tienda de tu organización ya generó este formato para el mismo año. Revisa el reporte existente en esa tienda.',
   },
   WHT_CONCEPT_DUPLICATE: {
     code: 'WHT_CONCEPT_DUPLICATE',
