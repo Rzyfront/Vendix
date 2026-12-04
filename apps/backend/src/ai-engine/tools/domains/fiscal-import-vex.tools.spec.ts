@@ -682,7 +682,10 @@ describe('apply_fiscal_import · solo tras vista previa y confirmación', () => 
 
       const out = await confirm(ctx.registry, { import_reference: prep.import_reference });
 
-      expect(out.error).toBe('No se importó nada: fallo simulado de la base');
+      expect(out.error).toBe(
+        'No se importó nada: la base de datos no aceptó la escritura y no se guardó ningún asiento',
+      );
+      expect(out.error).not.toContain('fallo simulado');
       expect(ctx.db.tables.accounting_entries).toEqual([]);
       expect(ctx.db.tables.accounting_entry_lines).toEqual([]);
       expect(ctx.audit).toEqual([]);

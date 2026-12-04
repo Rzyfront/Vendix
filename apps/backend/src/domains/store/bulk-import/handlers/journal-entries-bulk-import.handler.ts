@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { VendixHttpException } from '@common/errors';
 import {
   ImportedJournalEntry,
   JournalEntriesService,
@@ -362,7 +363,17 @@ export class JournalEntriesBulkImportHandler implements BulkImportEntityHandler 
     );
 
     // All or nothing: a failure throws before or inside one transaction.
-    const created = await this.journalEntries.importEntries(entries);
+    // Rule failures carry their own Spanish message; anything else (database)
+    // is reported without its raw, internal text.
+    let created: Awaited<ReturnType<JournalEntriesService['importEntries']>>;
+    try {
+      created = await this.journalEntries.importEntries(entries);
+    } catch (error) {
+      if (error instanceof VendixHttpException) throw error;
+      throw new Error(
+        'la base de datos no aceptó la escritura y no se guardó ningún asiento',
+      );
+    }
     const numberByReference = new Map(created.map((c) => [c.reference, c.entry_number]));
     return rows.map((row) => ({
       row: row.row_number,

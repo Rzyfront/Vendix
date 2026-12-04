@@ -832,7 +832,10 @@ export class JournalEntriesService {
       ...new Set(entries.flatMap((e) => e.lines.map((l) => l.account_id))),
     ];
     const accounts = await this.prisma.chart_of_accounts.findMany({
-      where: { id: { in: account_ids } },
+      where: {
+        id: { in: account_ids },
+        accounting_entity_id: accounting_entity.id,
+      },
     });
     const account_by_id = new Map(accounts.map((a: any) => [a.id, a]));
 
