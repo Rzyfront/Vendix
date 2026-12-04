@@ -113,27 +113,55 @@ export class ResolutionsService {
     return context;
   }
 
+  /**
+   * F8 · Tienda bajo modo ORGANIZATION: de las resoluciones con numeración
+   * DIAN ve solo las asignadas a ella (las series de notas siguen siendo de
+   * la entidad y las ve todas). `{}` en modo STORE.
+   */
+  private async organizationModeVisibility(): Promise<Record<string, unknown>> {
+    const context = this.getContext();
+    if (context.store_id == null) return {};
+    if (!(await this.isOrganizationMode())) return {};
+    return {
+      OR: [
+        { document_type: { notIn: [...ESTABLISHMENT_DOCUMENT_TYPES] } },
+        { establishments: { some: { store_id: context.store_id } } },
+      ],
+    };
+  }
+
+  /** ¿La entidad que numera para el contexto es la de la organización? */
+  private async isOrganizationMode(): Promise<boolean> {
+    const context = this.getContext();
+    const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({
+      organization_id: context.organization_id!,
+      store_id: context.store_id ?? null,
+    });
+    return isOrganizationFiscalEntity(this.prisma.withoutScope(), entity.id);
+  }
+
+  /**
+   * F8 · En modo organización las tiendas se asignan desde el panel de la
+   * organización; una tienda no reparte resoluciones (ni puede quitarle la
+   * suya a otra).
+   */
+  private async assertNoAssignmentFromStore(
+    establishment_store_ids: number[] | undefined,
+  ): Promise<void> {
+    if (establishment_store_ids === undefined) return;
+    if (!(await this.isOrganizationMode())) return;
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+      'Las resoluciones se asignan a las tiendas desde el panel de la organización (Facturación → Resoluciones).',
+    );
+  }
+
   async findAll(include_archived = false) {
     const where: Record<string, unknown> = include_archived
       ? {}
       : { archived_at: null };
 
-    // F8 · Tienda bajo modo ORGANIZATION: de las resoluciones con numeración
-    // DIAN ve solo las asignadas a ella (las series de notas siguen siendo de
-    // la entidad y las ve todas).
-    const context = this.getContext();
-    if (context.store_id != null) {
-      const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({
-        organization_id: context.organization_id!,
-        store_id: context.store_id,
-      });
-      if (await isOrganizationFiscalEntity(this.prisma.withoutScope(), entity.id)) {
-        where.OR = [
-          { document_type: { notIn: [...ESTABLISHMENT_DOCUMENT_TYPES] } },
-          { establishments: { some: { store_id: context.store_id } } },
-        ];
-      }
-    }
+    Object.assign(where, await this.organizationModeVisibility());
 
     const rows = await this.prisma.invoice_resolutions.findMany({
       where,
@@ -170,7 +198,7 @@ export class ResolutionsService {
    */
   private async findOneInternal(id: number) {
     const resolution = await this.prisma.invoice_resolutions.findFirst({
-      where: { id },
+      where: { id, ...(await this.organizationModeVisibility()) },
       include: ESTABLISHMENTS_INCLUDE,
     });
 
@@ -263,7 +291,9 @@ export class ResolutionsService {
 
     // El cliente scopeado no expone `$transaction`: el alta y la cascada van por
     // `withoutScope()` con la entidad contable ya resuelta del contexto.
-    // F8 · asignación a establecimientos (modo ORGANIZATION).
+    // F8 · asignación a establecimientos: en modo ORGANIZATION solo desde la
+    // organización; en modo STORE solo la propia tienda (o nada).
+    await this.assertNoAssignmentFromStore(dto.establishment_store_ids);
     const establishment_store_ids = await validateEstablishmentAssignment(
       this.prisma.withoutScope(),
       {
@@ -556,6 +586,7 @@ export class ResolutionsService {
     }
 
     // F8 · solo si el PATCH trae la lista; `undefined` deja la asignación igual.
+    await this.assertNoAssignmentFromStore(dto.establishment_store_ids);
     const next_establishment_ids =
       dto.establishment_store_ids !== undefined
         ? await validateEstablishmentAssignment(this.prisma.withoutScope(), {

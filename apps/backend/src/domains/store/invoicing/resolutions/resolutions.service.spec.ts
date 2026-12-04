@@ -827,6 +827,42 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       expect(rows[0].establishments).toEqual([{ store_name: 'Tienda Sur' }]);
     });
 
+    it('la tienda no asigna ni quita tiendas: eso se hace desde la organización', async () => {
+      const { service, prisma } = createService({ entity: ORG_ENTITY });
+
+      const error = await capturarError(() =>
+        service.create({
+          ...facturaVentaValida(),
+          establishment_store_ids: [],
+        } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect((error.getResponse() as any).message).toContain(
+        'desde el panel de la organización',
+      );
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('por id solo encuentra sus resoluciones (no las de otra tienda)', async () => {
+      const { service, prisma } = createService({ entity: ORG_ENTITY });
+
+      const error = await capturarError(() => service.findOne(1));
+
+      expect(error.errorCode).toBe('INVOICING_FIND_002');
+      expect(prisma.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual({
+        id: 1,
+        OR: [
+          {
+            document_type: {
+              notIn: ['sales_invoice', 'support_document', 'pos_equivalent_document'],
+            },
+          },
+          { establishments: { some: { store_id: STORE_ID } } },
+        ],
+      });
+    });
+
     it('en modo STORE el listado no cambia', async () => {
       const { service, prisma } = createService();
 
