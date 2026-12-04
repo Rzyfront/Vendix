@@ -25,6 +25,11 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { AuditService, AuditResource } from '@common/audit/audit.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { buildTenantFiscalColumns, mergeFiscalData } from '@common/helpers/organization-fiscal-columns.helper';
+import {
+  API_PARTNER_ACCOUNT_TYPE,
+  assertApiPartnerNitAvailable,
+  lockApiPartnerNit,
+} from '@common/helpers/api-partner-nit.helper';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
@@ -530,18 +535,6 @@ export class SettingsService {
         fiscal_data: nextFiscalData,
       };
 
-      await this.prisma.withoutScope().store_settings.upsert({
-        where: { store_id: target.store_id },
-        create: {
-          store_id: target.store_id,
-          settings: nextSettings as any,
-        },
-        update: {
-          settings: nextSettings as any,
-          updated_at: new Date(),
-        },
-      });
-
       // Proyección única de columnas del alcance tienda vía
       // `buildTenantFiscalColumns`. Antes este bloque inlineaba la lectura de
       // cada campo del DTO y la escritura de cada columna, así que el mismo
@@ -552,11 +545,50 @@ export class SettingsService {
         cleanDto,
         nextFiscalData as Record<string, unknown>,
       );
-      if (Object.keys(storeColumns).length > 0) {
-        await this.prisma.withoutScope().stores.update({
-          where: { id: target.store_id },
-          data: { ...storeColumns, updated_at: new Date() },
+
+      const writeStoreFiscal = async (db: any) => {
+        await db.store_settings.upsert({
+          where: { store_id: target.store_id },
+          create: {
+            store_id: target.store_id,
+            settings: nextSettings as any,
+          },
+          update: {
+            settings: nextSettings as any,
+            updated_at: new Date(),
+          },
         });
+        if (Object.keys(storeColumns).length > 0) {
+          await db.stores.update({
+            where: { id: target.store_id },
+            data: { ...storeColumns, updated_at: new Date() },
+          });
+        }
+      };
+
+      // Un NIT, un comercio por aliado: la edición aplica la misma regla y el
+      // mismo bloqueo que el alta (`ApiPartnerMerchantsService.create`).
+      const organizationId = context.organization_id;
+      const partnerNit = await this.apiPartnerNitChange(
+        organizationId,
+        target.store_id,
+        storeColumns.tax_id,
+      );
+      if (partnerNit) {
+        const check = {
+          organizationId,
+          nit: partnerNit,
+          excludeStoreId: target.store_id,
+        };
+        // Verificación previa: 409 rápido sin abrir transacción.
+        await assertApiPartnerNitAvailable(this.prisma.withoutScope(), check);
+        await this.prisma.$transaction(async (tx: any) => {
+          await lockApiPartnerNit(tx, organizationId, partnerNit);
+          await assertApiPartnerNitAvailable(tx, check);
+          await writeStoreFiscal(tx);
+        });
+      } else {
+        await writeStoreFiscal(this.prisma.withoutScope());
       }
 
       if (context.user_id) {
@@ -675,6 +707,32 @@ export class SettingsService {
     }
 
     return { target, previous: previousFiscalData, next: nextFiscalData };
+  }
+
+  /**
+   * NIT normalizado que la edición va a escribir en una tienda de un aliado,
+   * solo si cambia respecto al actual; `null` si la regla de NIT único no
+   * aplica (sin NIT, mismo NIT, u organización que no es aliado).
+   */
+  private async apiPartnerNitChange(
+    organization_id: number,
+    store_id: number,
+    nextTaxId: string | null | undefined,
+  ): Promise<string | null> {
+    if (!nextTaxId) return null;
+    const db = this.prisma.withoutScope() as any;
+    const current = await db.stores.findFirst({
+      where: { id: store_id, organization_id },
+      select: { tax_id: true },
+    });
+    if (current?.tax_id === nextTaxId) return null;
+    const org = await db.organizations.findUnique({
+      where: { id: organization_id },
+      select: { account_type: true },
+    });
+    return (org?.account_type as string | undefined) === API_PARTNER_ACCOUNT_TYPE
+      ? nextTaxId
+      : null;
   }
 
   private async resolveFiscalDataTarget(

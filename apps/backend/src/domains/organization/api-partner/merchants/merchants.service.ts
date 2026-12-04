@@ -6,12 +6,14 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
 import { buildTenantFiscalColumns } from '@common/helpers/organization-fiscal-columns.helper';
 import { normalizeNit, onlyDigits } from '@common/utils/nit.util';
+import {
+  API_PARTNER_ACCOUNT_TYPE,
+  assertApiPartnerNitAvailable,
+  lockApiPartnerNit,
+} from '@common/helpers/api-partner-nit.helper';
 import { SettingsService } from '../../settings/settings.service';
 import { CreateMerchantDto, ListMerchantsQueryDto } from './dto/merchants.dto';
 
-// `API_PARTNER` entra al enum en la migración de A1 y el cliente Prisma
-// compartido aún no lo trae generado: se usa el literal de string.
-const API_PARTNER = 'API_PARTNER';
 const NO_PLAN_LABEL = 'sin plan';
 
 /**
@@ -98,26 +100,8 @@ export class ApiPartnerMerchantsService {
     const db = this.prisma.withoutScope() as any;
 
     // I1/I2: un NIT en un solo aliado. Soporte de Vendix hace el traslado.
-    const withOtherPartner = await db.stores.findFirst({
-      where: {
-        tax_id: nit,
-        organization_id: { not: organizationId },
-        organizations: { account_type: API_PARTNER },
-      },
-      select: { id: true },
-    });
-    if (withOtherPartner) {
-      throw new VendixHttpException(
-        ErrorCodes.API_PARTNER_MERCHANT_OTHER_PARTNER,
-      );
-    }
-    const alreadyOwn = await db.stores.findFirst({
-      where: { tax_id: nit, organization_id: organizationId },
-      select: { id: true },
-    });
-    if (alreadyOwn) {
-      throw new VendixHttpException(ErrorCodes.API_PARTNER_MERCHANT_DUPLICATE);
-    }
+    // Misma regla que la edición fiscal (`SettingsService`).
+    await assertApiPartnerNitAvailable(db, { organizationId, nit });
 
     const fiscalData: Record<string, unknown> = {
       nit: dto.nit,
@@ -150,10 +134,7 @@ export class ApiPartnerMerchantsService {
         // la verificación previa. El bloqueo por organización + NIT las
         // serializa y la segunda vuelve a mirar ya con la primera creada. No
         // hay índice único: otra organización puede tener el mismo NIT.
-        await tx.$executeRawUnsafe(
-          'SELECT pg_advisory_xact_lock(hashtext($1))',
-          `api_partner_merchant_nit:${organizationId}:${nit}`,
-        );
+        await lockApiPartnerNit(tx, organizationId, nit);
         const createdMeanwhile = await tx.stores.findFirst({
           where: { tax_id: nit, organization_id: organizationId },
           select: { id: true },
@@ -282,7 +263,9 @@ export class ApiPartnerMerchantsService {
       where: { id: organizationId },
       select: { account_type: true },
     });
-    if ((org?.account_type as string | undefined) !== API_PARTNER) {
+    if (
+      (org?.account_type as string | undefined) !== API_PARTNER_ACCOUNT_TYPE
+    ) {
       throw new VendixHttpException(ErrorCodes.API_PARTNER_REQUIRED);
     }
     return organizationId;
