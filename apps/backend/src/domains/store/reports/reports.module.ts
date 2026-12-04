@@ -10,6 +10,7 @@ import { PayrollReportsService } from './payroll/payroll-reports.service';
   controllers: [ReportsController],
   providers: [PayrollReportsService, PayrollReportsExportService],
   // FV3 · TV3: Vex exports the same payroll reports (PayrollModule).
-  exports: [PayrollReportsExportService],
+  // FV6 · TV6: Vex reads the payroll by cost center (PayrollModule).
+  exports: [PayrollReportsExportService, PayrollReportsService],
 })
 export class ReportsModule {}

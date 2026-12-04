@@ -204,3 +204,107 @@ export function payrollTotals(
   });
   return totals;
 }
+
+// ─── FV6 · TV6: centro de costo ─────────────────────────────────────────
+
+/**
+ * Centros de costo que existen hoy: el campo fijo `employees.cost_center`
+ * (enum de tres valores). No hay tabla de centros de costo; la causación de
+ * la nómina ya usa este campo para elegir la cuenta de gasto
+ * (`AutoEntryService.resolvePayrollCostCenterLine`).
+ */
+export const COST_CENTER_KEYS = ['administrative', 'sales', 'operational'] as const;
+export type CostCenterKey = (typeof COST_CENTER_KEYS)[number];
+
+export const COST_CENTER_LABELS: Record<CostCenterKey, string> = {
+  administrative: 'Administrativo',
+  sales: 'Ventas',
+  operational: 'Operativo',
+};
+
+/** Grupo PUC de gasto o costo al que va la nómina de cada centro por defecto. */
+export const COST_CENTER_PUC_GROUPS: Record<CostCenterKey, string> = {
+  administrative: '51 · Gastos operacionales de administración',
+  sales: '52 · Gastos operacionales de ventas',
+  operational: '72 · Mano de obra directa (costo de producción)',
+};
+
+/** Igual que la causación: un empleado sin centro de costo cuenta como administrativo. */
+export function costCenterOf(value: unknown): CostCenterKey {
+  return (COST_CENTER_KEYS as readonly string[]).includes(String(value))
+    ? (value as CostCenterKey)
+    : 'administrative';
+}
+
+export const PAYROLL_COST_CENTER_REPORT: PayrollReportDefinition = {
+  title: 'Nómina por centro de costo',
+  filename: 'nomina-por-centro-de-costo',
+  columns: [
+    { key: 'cost_center', header: 'Centro de costo', type: 'text', width: 20 },
+    { key: 'puc_group', header: 'Grupo PUC por defecto', type: 'text', width: 44 },
+    { key: 'employees', header: 'Empleados', type: 'number' },
+    { key: 'earnings', header: 'Devengado', type: 'currency' },
+    { key: 'deductions', header: 'Deducciones', type: 'currency' },
+    { key: 'net_pay', header: 'Neto', type: 'currency' },
+    { key: 'employer_costs', header: 'Costos Patronales', type: 'currency' },
+    { key: 'total_cost', header: 'Costo total', type: 'currency' },
+  ],
+  totalKeys: ['employees', 'earnings', 'deductions', 'net_pay', 'employer_costs', 'total_cost'],
+};
+
+export interface CostCenterReportItem {
+  employee_id: number;
+  cost_center: unknown;
+  total_earnings: unknown;
+  total_deductions: unknown;
+  total_employer_costs: unknown;
+  net_pay: unknown;
+}
+
+/**
+ * Filas del reporte por centro de costo: los MISMOS ítems liquidados de
+ * «Nómina por empleado» agrupados por el centro del empleado. Devengado,
+ * deducciones y neto suman lo mismo que esa pantalla; los costos patronales,
+ * lo mismo que el «Resumen de nómina». Siempre las tres filas, en orden fijo.
+ */
+export function buildCostCenterRows(items: CostCenterReportItem[]) {
+  const acc = new Map<
+    CostCenterKey,
+    { employees: Set<number>; earnings: number; deductions: number; net_pay: number; employer_costs: number }
+  >(
+    COST_CENTER_KEYS.map((key) => [
+      key,
+      { employees: new Set<number>(), earnings: 0, deductions: 0, net_pay: 0, employer_costs: 0 },
+    ]),
+  );
+  for (const item of items) {
+    const row = acc.get(costCenterOf(item.cost_center))!;
+    row.employees.add(item.employee_id);
+    row.earnings += Number(item.total_earnings) || 0;
+    row.deductions += Number(item.total_deductions) || 0;
+    row.net_pay += Number(item.net_pay) || 0;
+    row.employer_costs += Number(item.total_employer_costs) || 0;
+  }
+  return COST_CENTER_KEYS.map((key) => {
+    const row = acc.get(key)!;
+    return {
+      cost_center: COST_CENTER_LABELS[key],
+      puc_group: COST_CENTER_PUC_GROUPS[key],
+      employees: row.employees.size,
+      earnings: row.earnings,
+      deductions: row.deductions,
+      net_pay: row.net_pay,
+      employer_costs: row.employer_costs,
+      total_cost: row.earnings + row.employer_costs,
+    };
+  });
+}
+
+/** Fila de totales del reporte por centro de costo (suma de `totalKeys`). */
+export function costCenterTotals(rows: Record<string, unknown>[]): Record<string, unknown> {
+  const totals: Record<string, unknown> = { cost_center: 'Total' };
+  for (const key of PAYROLL_COST_CENTER_REPORT.totalKeys) {
+    totals[key] = rows.reduce((s, r) => s + (Number(r[key]) || 0), 0);
+  }
+  return totals;
+}

@@ -6,7 +6,11 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
+  COST_CENTER_KEYS,
+  CostCenterKey,
   PAYROLL_REPORT_RUN_STATUSES,
+  buildCostCenterRows,
+  costCenterOf,
   PayrollProvisionAmounts,
   addProvisions,
   buildProvisionRow,
@@ -213,5 +217,71 @@ export class PayrollReportsService {
     return employees.map((emp) =>
       buildProvisionRow(emp, provisionsByEmployee.get(emp.id)),
     );
+  }
+  /**
+   * FV6 · TV6: Nómina por centro de costo. Los MISMOS ítems de
+   * {@link getPayrollByEmployee} (mismo alcance, mismas corridas, mismo
+   * rango por `period_end`) agrupados por el centro de costo del empleado
+   * (`employees.cost_center`, el campo que usa la causación).
+   */
+  async getPayrollByCostCenter(dateFrom?: string, dateTo?: string) {
+    const scope = await this.resolveScope();
+
+    const items = await this.prisma.payroll_items.findMany({
+      where: {
+        payroll_run: this.buildRunWhere(scope, dateFrom, dateTo),
+      },
+      select: {
+        employee_id: true,
+        total_earnings: true,
+        total_deductions: true,
+        total_employer_costs: true,
+        net_pay: true,
+        employee: { select: { cost_center: true } },
+      },
+    });
+
+    return buildCostCenterRows(
+      items.map((item) => ({
+        employee_id: item.employee_id,
+        cost_center: item.employee?.cost_center,
+        total_earnings: item.total_earnings,
+        total_deductions: item.total_deductions,
+        total_employer_costs: item.total_employer_costs,
+        net_pay: item.net_pay,
+      })),
+    );
+  }
+
+  /**
+   * FV6 · TV6: empleados activos por centro de costo, con el mismo alcance
+   * de los reportes (con fiscal STORE, solo los asignados a la tienda).
+   */
+  async getCostCenterHeadcount(): Promise<
+    Array<{ cost_center: CostCenterKey; active_employees: number }>
+  > {
+    const scope = await this.resolveScope();
+    const storeFilter = scope.store_id
+      ? { employee_stores: { some: { store_id: scope.store_id } } }
+      : {};
+    const employees = await this.prisma.employees.findMany({
+      where: {
+        organization_id: scope.organization_id,
+        ...storeFilter,
+        status: 'active',
+      },
+      select: { cost_center: true },
+    });
+    const counts = new Map<CostCenterKey, number>(
+      COST_CENTER_KEYS.map((key) => [key, 0]),
+    );
+    for (const emp of employees) {
+      const key = costCenterOf(emp.cost_center);
+      counts.set(key, counts.get(key)! + 1);
+    }
+    return COST_CENTER_KEYS.map((key) => ({
+      cost_center: key,
+      active_employees: counts.get(key)!,
+    }));
   }
 }
