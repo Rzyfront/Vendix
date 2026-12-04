@@ -333,9 +333,10 @@ export const ErrorCodes = {
       'Elige la tienda a la que pertenece el impuesto e inténtalo de nuevo.',
   },
   /** FQ2 (RQ2.3) — la tienda indicada no es de esta organización. */
+  // F7-R1: a store of another organization is a 404 that does not reveal it exists.
   TAX_STORE_NOT_IN_ORGANIZATION_001: {
     code: 'TAX_STORE_NOT_IN_ORGANIZATION_001',
-    httpStatus: 400,
+    httpStatus: 404,
     devMessage:
       'La tienda elegida no pertenece a esta organización. Elige una de tus tiendas.',
   },
@@ -4633,6 +4634,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Uno o más empleados de esta nómina ya están en otra nómina del mismo periodo (aprobada, enviada o pagada). Quítalos de esta nómina o revierte la aprobación de la otra.',
+  },
+  // F7b · T7.3 (F7-R12): una sola nómina de la organización por periodo.
+  PAYROLL_ORG_PERIOD_DUP_001: {
+    code: 'PAYROLL_ORG_PERIOD_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ya existe la nómina de ese periodo de la organización.',
   },
   PAYROLL_REVERT_001: {
     code: 'PAYROLL_REVERT_001',

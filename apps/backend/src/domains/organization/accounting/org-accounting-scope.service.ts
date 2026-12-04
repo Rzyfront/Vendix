@@ -91,18 +91,35 @@ export class OrgAccountingScopeService {
     callback: () => Promise<T>,
   ): Promise<T> {
     await this.assertStoreInOrg(storeId);
-    const ctx = RequestContextService.getContext();
+    return OrgAccountingScopeService.runInChildStoreContext(storeId, callback);
+  }
+
+  /**
+   * F7 · T7.0 (item 4): runs `callback` inside a CLONED request context pinned
+   * to `storeId`. The request's own context is never mutated nor restored, so
+   * two callbacks running concurrently for different stores (for example a
+   * `Promise.all` over the org's stores) each see their own store, and the
+   * organization's consolidated context stays exactly as it was.
+   *
+   * `runIsolated` (not `run`) so the static debug fallback never adopts the
+   * child store. The caller MUST have validated that `storeId` belongs to the
+   * current organization before calling this.
+   */
+  static runInChildStoreContext<T>(
+    storeId: number,
+    callback: () => Promise<T>,
+  ): Promise<T> {
+    const ctx = RequestContextService.asyncLocalStorage.getStore();
     if (!ctx) {
       throw new ForbiddenException('Request context not available');
     }
-    const previousStoreId = ctx.store_id;
-    try {
-      RequestContextService.setDomainContext(storeId, ctx.organization_id);
-      return await callback();
-    } finally {
-      // Restore previous store_id (typically undefined for ORG_ADMIN).
-      ctx.store_id = previousStoreId;
-    }
+    const child = {
+      ...ctx,
+      roles: ctx.roles ? [...ctx.roles] : ctx.roles,
+      permissions: ctx.permissions ? [...ctx.permissions] : ctx.permissions,
+      store_id: storeId,
+    };
+    return RequestContextService.runIsolated(child, callback);
   }
 
   /**

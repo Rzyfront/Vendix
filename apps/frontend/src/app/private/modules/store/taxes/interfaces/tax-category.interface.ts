@@ -82,6 +82,8 @@ export interface CreateTaxCategoryDto {
   is_inclusive?: boolean;
   is_compound?: boolean;
   sort_order?: number;
+  /** Organization panel under fiscal_scope STORE: the store that owns the category. */
+  store_id?: number;
 }
 
 /**

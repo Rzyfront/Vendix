@@ -18,6 +18,9 @@ import { ApiErrorService } from '../../../../../../core/services/api-error.servi
 import {
   IcaRate,
   IcaResolveResponse,
+  IcaReportMunicipality,
+  IcaReportPending,
+  IcaReportResponse,
   IcaResolvedRate,
   IcaStoreResolution,
   IcaStoreStatus,
@@ -25,6 +28,29 @@ import {
 } from './services/org-ica.service';
 
 const PAGE_SIZE = 20;
+
+function buildPeriodOptions(year: number): Array<{ value: string; label: string }> {
+  const months = ['ene-feb', 'mar-abr', 'may-jun', 'jul-ago', 'sep-oct', 'nov-dic'];
+  return [
+    { value: String(year), label: `Año ${year}` },
+    ...months.map((label, index) => ({ value: `${year}-B${index + 1}`, label: `${label} ${year}` })),
+  ];
+}
+
+const csvCell = (value: string | number): string => `"${String(value).replace(/"/g, '""')}"`;
+
+/** One line per store inside each municipality; names only, never ids. */
+export function buildReportCsv(rows: IcaReportMunicipality[]): string {
+  const header = ['Municipio', 'Código municipio', 'Tienda', 'Base', 'ICA', 'Tarifa ‰', 'Documentos'];
+  const lines = rows.flatMap((row) =>
+    row.stores.map((store) =>
+      [row.municipality, row.municipality_code, store.store_name, store.base, store.ica_amount, store.rate_per_mil, store.invoice_count]
+        .map(csvCell)
+        .join(','),
+    ),
+  );
+  return [header.map(csvCell).join(','), ...lines].join('\n');
+}
 
 const STATUS_LABELS: Record<IcaStoreStatus, string> = {
   RESOLVED: 'Tarifa resuelta',
@@ -121,6 +147,86 @@ const STATUS_LABELS: Record<IcaStoreStatus, string> = {
         }
       }
 
+      <app-card [responsive]="true" [padding]="false" class="mt-3 block">
+        <div class="flex flex-col gap-2 px-2 py-3 md:flex-row md:items-center md:justify-between md:px-6 md:py-4 md:border-b md:border-border">
+          <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
+            Declaración ICA por municipio ({{ reportRows().length }})
+          </h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <select
+              class="rounded-lg border border-border bg-surface px-2 py-1.5 text-sm"
+              aria-label="Periodo"
+              data-testid="ica-report-period"
+              [value]="period()"
+              (change)="onPeriodChange($any($event.target).value)"
+            >
+              @for (option of periodOptions; track option.value) {
+                <option [value]="option.value">{{ option.label }}</option>
+              }
+            </select>
+            <select
+              class="rounded-lg border border-border bg-surface px-2 py-1.5 text-sm"
+              aria-label="Municipio"
+              data-testid="ica-report-municipality"
+              [value]="municipalityFilter()"
+              (change)="onMunicipalityChange($any($event.target).value)"
+            >
+              <option value="">Todos los municipios</option>
+              @for (option of municipalityOptions(); track option.code) {
+                <option [value]="option.code">{{ option.name }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              class="rounded-lg border border-border px-3 py-1.5 text-sm hover:bg-surface-hover disabled:opacity-50"
+              data-testid="ica-report-export"
+              [disabled]="reportRows().length === 0"
+              (click)="exportReport()"
+            >
+              Exportar CSV
+            </button>
+          </div>
+        </div>
+        <div class="px-2 pb-3 pt-3 md:p-4">
+          @if (reportError(); as msg) {
+            <app-alert-banner variant="danger" heading="No se pudo generar el reporte ICA" class="mb-3 block">
+              {{ msg }}
+            </app-alert-banner>
+          }
+          @if (report()?.ica_not_applicable) {
+            <app-alert-banner variant="info" heading="ICA en el Régimen Simple" class="mb-3 block">
+              {{ report()?.note }}
+            </app-alert-banner>
+          }
+          @for (item of reportPending(); track item.store_name) {
+            <app-alert-banner variant="warning" heading="Tienda pendiente" class="mb-3 block">
+              {{ item.message }}
+            </app-alert-banner>
+          }
+          @for (row of reportRows(); track row.municipality_code) {
+            <div class="mb-3 rounded-lg border border-border p-3" data-testid="ica-report-row">
+              <div class="flex flex-wrap items-baseline justify-between gap-2">
+                <strong>{{ row.municipality }} ({{ row.municipality_code }})</strong>
+                <span class="text-sm text-text-secondary">
+                  Base {{ row.base }} · ICA {{ row.ica_amount }} · {{ row.invoice_count }} documentos
+                </span>
+              </div>
+              <ul class="mt-2 space-y-1 text-sm text-text-secondary">
+                @for (store of row.stores; track store.store_name) {
+                  <li data-testid="ica-report-store">
+                    {{ store.store_name }}: base {{ store.base }} · ICA {{ store.ica_amount }}
+                  </li>
+                }
+              </ul>
+            </div>
+          } @empty {
+            @if (!reportLoading() && !reportError()) {
+              <p class="text-sm text-text-secondary">Sin ICA causado en el periodo elegido.</p>
+            }
+          }
+        </div>
+      </app-card>
+
       @if (storeRows().length > 0) {
         <app-card [responsive]="true" [padding]="false" class="mt-3 block">
           <div class="px-2 py-3 md:px-6 md:py-4 md:border-b md:border-border">
@@ -205,6 +311,18 @@ export class OrgIcaComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly pageSize = PAGE_SIZE;
+
+  /** F7-R19: ICA declaration by municipality with per-store detail. */
+  readonly periodOptions = buildPeriodOptions(new Date().getUTCFullYear());
+  readonly period = signal<string>(String(new Date().getUTCFullYear()));
+  readonly municipalityFilter = signal('');
+  readonly report = signal<IcaReportResponse | null>(null);
+  readonly reportLoading = signal(false);
+  readonly reportError = signal<string | null>(null);
+  /** Options come from the unfiltered report so the filter never empties itself. */
+  readonly municipalityOptions = signal<Array<{ code: string; name: string }>>([]);
+  readonly reportRows = computed<IcaReportMunicipality[]>(() => this.report()?.municipalities ?? []);
+  readonly reportPending = computed<IcaReportPending[]>(() => this.report()?.pending ?? []);
 
   readonly loading = signal(true);
   readonly resolving = signal(true);
@@ -347,12 +465,73 @@ export class OrgIcaComponent {
     this.route.queryParamMap
       .pipe(
         switchMap((params) => {
-          this.resolveRate(params.get('store_id'));
+          this.storeFilter = params.get('store_id');
+          this.resolveRate(this.storeFilter);
+          this.loadReport();
           return this.loadRatesFor();
         }),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe(() => undefined);
+  }
+
+  private storeFilter: string | null = null;
+
+  loadReport(): void {
+    this.reportLoading.set(true);
+    this.reportError.set(null);
+    const municipality = this.municipalityFilter();
+    this.service
+      .getReport(this.period(), {
+        store_id: this.storeFilter,
+        municipality_code: municipality || undefined,
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          const data = res?.data ?? null;
+          this.report.set(data);
+          if (!municipality) {
+            this.municipalityOptions.set(
+              (data?.municipalities ?? []).map((row) => ({
+                code: row.municipality_code,
+                name: row.municipality,
+              })),
+            );
+          }
+          this.reportLoading.set(false);
+        },
+        error: (err) => {
+          this.report.set(null);
+          this.reportError.set(this.errors.humanize(err, 'No se pudo generar el reporte ICA.'));
+          this.reportLoading.set(false);
+        },
+      });
+  }
+
+  onPeriodChange(period: string): void {
+    this.period.set(period);
+    this.municipalityFilter.set('');
+    this.loadReport();
+  }
+
+  onMunicipalityChange(code: string): void {
+    this.municipalityFilter.set(code);
+    this.loadReport();
+  }
+
+  /** CSV of the rows on screen, so it honors the active period and municipality. */
+  exportReport(): void {
+    const rows = this.reportRows();
+    if (rows.length === 0) return;
+    const csv = buildReportCsv(rows);
+    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ica-${this.period()}${this.municipalityFilter() ? '-' + this.municipalityFilter() : ''}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
   private loadRatesFor() {

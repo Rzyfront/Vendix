@@ -130,6 +130,41 @@ export interface OrgDianConfigRow {
   certificate_expiry?: string | null;
 }
 
+/** F7a · line of a document issued from the organization. */
+export interface OrgInvoiceLinePayload {
+  description: string;
+  quantity: number;
+  unit_price: number;
+}
+
+/**
+ * F7a · `POST organization/invoicing/invoices` and `/support-documents`: the
+ * store's create payload plus the issuing establishment (always one store).
+ */
+export interface OrgCreateInvoicePayload {
+  store_id: number;
+  invoice_type:
+    | 'sales_invoice'
+    | 'export_invoice'
+    | 'support_document'
+    | 'support_adjustment_note';
+  issue_date: string;
+  items: OrgInvoiceLinePayload[];
+  customer_name?: string;
+  customer_tax_id?: string;
+  customer_email?: string;
+  customer_document_type?: string;
+  supplier_id?: number;
+  notes?: string;
+  emit_immediately?: boolean;
+  client_request_id?: string;
+}
+
+/** F7a · body of a note created from an invoice (its store issues it). */
+export interface OrgNotePayload {
+  reason?: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class OrgInvoicingService {
   private readonly http = inject(HttpClient);
@@ -231,5 +266,50 @@ export class OrgInvoicingService {
       }
     }
     return params;
+  }
+  // ── F7a · operating from the organization ────────────────────────────
+
+  createInvoice(payload: OrgCreateInvoicePayload): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices`,
+      payload,
+    );
+  }
+
+  createSupportDocument(
+    payload: OrgCreateInvoicePayload,
+  ): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/support-documents`,
+      payload,
+    );
+  }
+
+  sendInvoice(id: number): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/send`,
+      {},
+    );
+  }
+
+  createNote(
+    id: number,
+    kind: 'credit' | 'debit',
+    payload: OrgNotePayload,
+  ): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/${kind}-notes`,
+      payload,
+    );
+  }
+
+  respondInvoice(
+    id: number,
+    response: 'accept' | 'reject',
+  ): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.patch<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/${response}`,
+      {},
+    );
   }
 }

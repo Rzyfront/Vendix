@@ -20,6 +20,7 @@ import { OrgInventoryModule } from './inventory/inventory.module';
 import { OrgReportsModule } from './reports/reports.module';
 import { OrgPurchaseOrdersModule } from './purchase-orders/purchase-orders.module';
 import { OrgPayrollSettingsModule } from './payroll/payroll-settings.module';
+import { OrgPayrollModule } from './payroll/org-payroll.module';
 import { OrgInvoicingModule } from './invoicing/invoicing.module';
 import { OrgTaxesModule } from './taxes/taxes.module';
 // Fiscal CRUD parity twins (org-owns-fiscal) — delegate to store services
@@ -57,6 +58,7 @@ import { ApiPartnerOffboardingModule } from './api-partner/offboarding/offboardi
     OrgReportsModule,
     OrgPurchaseOrdersModule,
     OrgPayrollSettingsModule,
+    OrgPayrollModule,
     OrgInvoicingModule,
     OrgTaxesModule,
     OrgWithholdingTaxModule,

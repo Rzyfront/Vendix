@@ -48,6 +48,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
   }
 
   const fiscalScope = signal<'STORE' | 'ORGANIZATION'>('ORGANIZATION');
+  const permissions = signal<string[]>([]);
 
   function setup(list: unknown, config?: { basePath: string; readOnly: boolean; scope: 'store' | 'organization' }) {
     service = jasmine.createSpyObj<TaxesService>('TaxesService', [
@@ -69,7 +70,12 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
         provideHttpClientTesting(),
         { provide: TaxesService, useValue: service },
         ...(config ? [{ provide: TAXES_API_CONFIG, useValue: config }] : []),
-        { provide: AuthFacade, useValue: { fiscalScope, userOrganization: signal({ id: 1 }) } },
+        { provide: AuthFacade, useValue: {
+            fiscalScope,
+            userOrganization: signal({ id: 1 }),
+            hasPermission: (p: string) => permissions().includes(p),
+          },
+        },
         {
           provide: OrganizationStoresService,
           useValue: { getStores: () => of({ data: [{ id: 11, name: 'Norte' }, { id: 12, name: 'Sur' }] }) },
@@ -167,8 +173,11 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
     expect(toast.toasts().some((t) => t.variant === 'success')).toBeTrue();
   });
 
-  describe('F6-R4 · organización en lectura (I-04)', () => {
-    const ORG = { basePath: '/organization/taxes', readOnly: true, scope: 'organization' as const };
+  describe('F6-R4 · organización (I-04) con escritura por permiso (F7-R18)', () => {
+    const ORG = { basePath: '/organization/taxes', readOnly: false, scope: 'organization' as const };
+    const ALL = ['organization:taxes:create', 'organization:taxes:update', 'organization:taxes:delete'];
+
+    beforeEach(() => permissions.set([]));
 
     it('fiscal_scope ORGANIZATION: lee las del NIT, sin selector y sin store_id', async () => {
       fiscalScope.set('ORGANIZATION');
@@ -196,7 +205,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(service.getStats).toHaveBeenCalledWith(12);
     });
 
-    it('ORGANIZATION: lista las categorías sin crear, cargar base, editar ni archivar', async () => {
+    it('ORGANIZATION sin permisos de escritura: lista las categorías sin crear, cargar base, editar ni archivar', async () => {
       fiscalScope.set('ORGANIZATION');
       setup(page, ORG);
       await fixture.whenStable();
@@ -204,7 +213,7 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       const component = fixture.componentInstance;
       expect(component.taxes().length).toBe(1);
       expect(component.headerActions()).toEqual([]);
-      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh']);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived']);
       expect(component.tableActions()).toEqual([]);
       component.onActionClick('create');
       component.onActionClick('seed');
@@ -212,6 +221,51 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(component.modalOpen()).toBeFalse();
       expect(service.seedDefault).not.toHaveBeenCalled();
       expect(text()).toContain('del establecimiento o de la organización');
+    });
+
+    it('F7-R18 · ORGANIZATION con create/update/delete: ve «Nuevo Impuesto», Editar y Archivar y crea con el contexto del establecimiento', async () => {
+      permissions.set(ALL);
+      fiscalScope.set('STORE');
+      setup(page, ORG);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const component = fixture.componentInstance;
+      expect(component.headerActions().map((a) => a.id)).toEqual(['create']);
+      expect(component.dropdownActions().map((a) => a.action)).toEqual(['refresh', 'toggle-archived', 'seed', 'create']);
+      expect(component.tableActions().map((a) => a.label)).toEqual(['Editar', 'Archivar']);
+      component.onActionClick('create');
+      expect(component.modalOpen()).toBeTrue();
+      service.seedDefault.and.returnValue(of({ categories_processed: 1 }));
+      component.seedDefaults();
+      expect(service.seedDefault).toHaveBeenCalledWith(false, 11);
+    });
+
+    it('F7-R18 · solo update: puede editar pero no crear ni archivar; solo create: lo contrario', async () => {
+      permissions.set(['organization:taxes:update']);
+      setup(page, ORG);
+      await fixture.whenStable();
+      const component = fixture.componentInstance;
+      expect(component.headerActions()).toEqual([]);
+      expect(component.tableActions().map((a) => a.label)).toEqual(['Editar']);
+      component.onActionClick('create');
+      expect(component.modalOpen()).toBeFalse();
+      component.onRowClick(tax);
+      expect(component.modalOpen()).toBeTrue();
+      component.modalOpen.set(false);
+
+      permissions.set(['organization:taxes:create']);
+      expect(component.headerActions().map((a) => a.id)).toEqual(['create']);
+      expect(component.tableActions()).toEqual([]);
+      component.onRowClick(tax);
+      expect(component.modalOpen()).toBeFalse();
+    });
+
+    it('F7-R18 · sin permiso de update no restaura categorías archivadas', async () => {
+      permissions.set(['organization:taxes:delete']);
+      setup(page, ORG);
+      await fixture.whenStable();
+      fixture.componentInstance.restoreTax(tax);
+      expect(service.restore).not.toHaveBeenCalled();
     });
 
     it('ORGANIZATION sin categorías: estado vacío guiado sin «Cargar Impuestos Base»', async () => {

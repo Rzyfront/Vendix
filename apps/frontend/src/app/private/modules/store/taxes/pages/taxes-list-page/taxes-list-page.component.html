@@ -117,7 +117,7 @@
         [requestId]="loadError()?.requestId ?? null"
         [errorStatus]="loadError()?.status ?? null"
         actionButtonText="Cargar Impuestos Base"
-        [showActionButton]="!readOnly"
+        [showActionButton]="canCreate()"
         [showRefreshButton]="true"
         (actionClick)="seedDefaults()"
         (refreshClick)="loadTaxes()"
@@ -157,6 +157,7 @@
   <app-tax-form-modal
     [(isOpen)]="modalOpen"
     [tax]="editingTax()"
+    [storeId]="isOrganization ? selectedStoreId() : null"
     (saved)="onSaved()"
   />
 </div>

@@ -27,6 +27,7 @@ import {
 } from '../../../../store/invoicing/components/invoice-detail/invoice-fiscal-status.util';
 import type { Invoice } from '../../../../store/invoicing/interfaces/invoice.interface';
 import { OrgFiscalScopeSelectorComponent } from '../../../shared/components/org-fiscal-scope-selector.component';
+import { OrgInvoiceCreateModalComponent } from '../../components/org-invoice-create-modal.component';
 import {
   OrgInvoiceDetail,
   OrgInvoiceRow,
@@ -53,6 +54,7 @@ interface PageMeta {
     ResponsiveDataViewComponent,
     StatsComponent,
     OrgFiscalScopeSelectorComponent,
+    OrgInvoiceCreateModalComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -103,6 +105,10 @@ interface PageMeta {
         }
       </div>
 
+      @if (actionNotice(); as notice) {
+        <p class="my-2 text-sm text-success" role="status" data-testid="org-invoice-notice">{{ notice }}</p>
+      }
+
       @if (errorMessage(); as msg) {
         <app-alert-banner variant="danger" heading="No se pudo cargar facturación">
           {{ msg }}
@@ -132,7 +138,7 @@ interface PageMeta {
                 class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
                 [filters]="filterConfigs"
                 [filterValues]="filterValues()"
-                [actions]="dropdownActions"
+                [actions]="dropdownActions()"
                 [isLoading]="loading()"
                 triggerLabel="Filtros"
                 triggerIcon="filter"
@@ -232,6 +238,37 @@ interface PageMeta {
             </div>
           </dl>
 
+          @if (detailActions().length) {
+            <div class="mt-4 flex flex-col gap-2" data-testid="org-invoice-detail-actions">
+              @if (hasNoteActions()) {
+                <label class="text-sm text-text-secondary">
+                  Motivo de la nota (opcional)
+                  <input
+                    class="mt-1 min-h-11 w-full rounded-md border border-border px-3 text-sm"
+                    [value]="noteReason()"
+                    (input)="noteReason.set($any($event.target).value)"
+                  />
+                </label>
+              }
+              <div class="flex flex-wrap gap-2">
+                @for (a of detailActions(); track a.id) {
+                  <button
+                    type="button"
+                    class="min-h-11 rounded-md border border-border px-3 text-sm font-medium text-text-primary disabled:opacity-60"
+                    [disabled]="!!actionBusy()"
+                    (click)="runDetailAction(a.id)"
+                    [attr.data-testid]="'org-invoice-action-' + a.id"
+                  >
+                    {{ actionBusy() === a.id ? 'Procesando…' : a.label }}
+                  </button>
+                }
+              </div>
+            </div>
+          }
+          @if (actionError(); as msg) {
+            <p class="mt-2 text-sm text-error" role="alert" data-testid="org-invoice-action-error">{{ msg }}</p>
+          }
+
           @if (detailLoading()) {
             <p class="mt-4 text-sm text-text-secondary" data-testid="org-invoice-detail-loading">
               Cargando el detalle fiscal...
@@ -310,6 +347,13 @@ interface PageMeta {
           }
         </app-card>
       }
+
+      <app-org-invoice-create-modal
+        [isOpen]="createOpen()"
+        (isOpenChange)="createOpen.set($event)"
+        [mode]="createMode()"
+        (created)="onCreated()"
+      />
     </div>
   `,
 })
@@ -342,7 +386,7 @@ export class OrgInvoiceListComponent {
 
   /**
    * `notes` on the Notas tab (credit/debit notes), `support` on Documentos
-   * soporte (D-04, read-only), `invoices` otherwise.
+   * soporte (D-04; operated from the organization since F7), `invoices` otherwise.
    */
   readonly kind: 'invoices' | 'notes' | 'support' =
     this.route.snapshot.data?.['documentKind'] === 'notes'
@@ -377,9 +421,9 @@ export class OrgInvoiceListComponent {
     this.needsStore()
       ? 'Elige un establecimiento para ver sus documentos fiscales.'
       : this.kind === 'notes'
-        ? 'No hay notas para el alcance fiscal seleccionado. Se emiten desde cada tienda por ahora.'
+        ? 'No hay notas para el alcance fiscal seleccionado.'
         : this.kind === 'support'
-          ? 'No hay documentos soporte para el alcance fiscal seleccionado. Se emiten desde cada tienda por ahora.'
+          ? 'No hay documentos soporte para el alcance fiscal seleccionado.'
           : 'No hay facturas para el alcance fiscal seleccionado.',
   );
   readonly fiscalCells = computed(() => {
@@ -432,10 +476,54 @@ export class OrgInvoiceListComponent {
     },
   ];
 
-  readonly dropdownActions = [
+  /** F7a (F7-R9): `organization:invoicing:write` operates; reading never does. */
+  readonly canWrite = computed(() => this.auth.hasPermission('organization:invoicing:write'));
+  /** F7a: the create modal is open (`invoice` or `support` per tab). */
+  readonly createOpen = signal(false);
+  readonly createMode = computed<'invoice' | 'support'>(() =>
+    this.kind === 'support' ? 'support' : 'invoice',
+  );
+  readonly actionBusy = signal<string | null>(null);
+  readonly actionError = signal<string | null>(null);
+  readonly actionNotice = signal<string | null>(null);
+  readonly noteReason = signal('');
+
+  readonly dropdownActions = computed(() => [
+    ...(this.canWrite() && this.kind !== 'notes'
+      ? [
+          {
+            label: this.kind === 'support' ? 'Nuevo documento soporte' : 'Nueva factura',
+            icon: 'plus',
+            action: 'create',
+            variant: 'primary' as const,
+          },
+        ]
+      : []),
     { label: 'Resoluciones', icon: 'hash', action: 'resolutions', variant: 'outline' as const },
     { label: 'Configurar DIAN', icon: 'settings', action: 'dian-config', variant: 'outline' as const },
-  ];
+  ]);
+
+  /** Operations on the open document, by its status (store state machine). */
+  readonly detailActions = computed(() => {
+    const doc = this.detail() ?? this.selectedInvoice();
+    if (!doc || !this.canWrite()) return [] as Array<{ id: string; label: string }>;
+    const actions: Array<{ id: string; label: string }> = [];
+    if (doc.status === 'draft' || doc.status === 'validated') {
+      actions.push({ id: 'send', label: 'Enviar a la DIAN' });
+    }
+    if (doc.status === 'sent') {
+      actions.push({ id: 'accept', label: 'Aceptar' }, { id: 'reject', label: 'Rechazar' });
+    }
+    const invoiceLike = ['sales_invoice', 'export_invoice'].includes(String(doc.invoice_type));
+    if (invoiceLike && (doc.status === 'sent' || doc.status === 'accepted')) {
+      actions.push(
+        { id: 'credit', label: 'Nota crédito' },
+        { id: 'debit', label: 'Nota débito' },
+      );
+    }
+    return actions;
+  });
+  readonly hasNoteActions = computed(() => this.detailActions().some((a) => a.id === 'credit'));
 
   readonly tableActions: TableAction[] = [
     {
@@ -591,6 +679,10 @@ export class OrgInvoiceListComponent {
   }
 
   onActionClick(action: string): void {
+    if (action === 'create') {
+      this.createOpen.set(true);
+      return;
+    }
     this.router.navigate([`../${action}`], {
       relativeTo: this.route,
       queryParamsHandling: 'preserve',
@@ -659,6 +751,57 @@ export class OrgInvoiceListComponent {
           this.pdfError.set(this.errors.humanize(err, 'No se pudo abrir el PDF de la factura.'));
         },
       });
+  }
+
+  /** F7a: a document created from the organization opens in the list. */
+  onCreated(): void {
+    this.actionNotice.set(
+      this.kind === 'support' ? 'Documento soporte creado.' : 'Factura creada.',
+    );
+    this.loadData();
+  }
+
+  /**
+   * F7a: runs an operation on the open document. The API resolves the
+   * document's store and judges the plan of THAT store (R5, R9); a refusal
+   * keeps the document as it was and shows the reason in Spanish.
+   */
+  runDetailAction(action: string): void {
+    const doc = this.detail() ?? this.selectedInvoice();
+    if (!doc || this.actionBusy()) return;
+    const reason = this.noteReason().trim();
+    const request =
+      action === 'send'
+        ? this.service.sendInvoice(doc.id)
+        : action === 'accept' || action === 'reject'
+          ? this.service.respondInvoice(doc.id, action)
+          : this.service.createNote(doc.id, action === 'credit' ? 'credit' : 'debit', {
+              ...(reason ? { reason } : {}),
+            });
+    const done: Record<string, string> = {
+      send: 'Documento enviado a la DIAN.',
+      accept: 'Factura aceptada.',
+      reject: 'Factura rechazada.',
+      credit: 'Nota crédito creada; la encuentras en «Notas».',
+      debit: 'Nota débito creada; la encuentras en «Notas».',
+    };
+    this.actionBusy.set(action);
+    this.actionError.set(null);
+    this.actionNotice.set(null);
+    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: () => {
+        this.actionBusy.set(null);
+        this.actionNotice.set(done[action] ?? 'Listo.');
+        this.noteReason.set('');
+        const row = this.selectedInvoice();
+        if (row) this.selectInvoice(row);
+        this.loadData();
+      },
+      error: (err) => {
+        this.actionBusy.set(null);
+        this.actionError.set(this.errors.humanize(err, 'No se pudo completar la operación.'));
+      },
+    });
   }
 
   closeDetail(): void {

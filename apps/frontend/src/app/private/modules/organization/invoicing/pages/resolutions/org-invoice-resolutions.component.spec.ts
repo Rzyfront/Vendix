@@ -229,6 +229,27 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       );
     });
 
+    it('F-03 · ofrece documento soporte, notas de ajuste y POS, y el acceso rápido respeta el tipo', () => {
+      const { cmp } = setup();
+      const values = cmp.documentTypeOptions().map((o) => o.value);
+      expect(values).toEqual(
+        jasmine.arrayContaining([
+          'sales_invoice',
+          'credit_note',
+          'debit_note',
+          'support_document',
+          'support_adjustment_note',
+          'pos_equivalent_document',
+          'equivalent_adjustment_note',
+        ]),
+      );
+      expect(values).not.toContain('payroll' as any);
+      cmp.openCreateModalForType('support_document');
+      expect(cmp.resolutionForm.controls.document_type.value).toBe('support_document');
+      cmp.openCreateModalForType('pos_equivalent_document');
+      expect(cmp.selectedType()).toBe('pos_equivalent_document');
+    });
+
     it('las series de notas no piden establecimiento', () => {
       const { cmp } = setup();
       cmp.openCreateModalForType('credit_note');

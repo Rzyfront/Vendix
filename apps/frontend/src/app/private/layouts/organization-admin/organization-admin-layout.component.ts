@@ -130,6 +130,9 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
       'organization:payroll:read',
       'organization:payroll:settings:read',
       'organization:payroll:reports:read',
+      // F7b: operating payroll from the organization (employees, runs).
+      'organization:payroll:employees:read',
+      'organization:payroll:runs:read',
     ],
   },
   {

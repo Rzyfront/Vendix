@@ -1210,7 +1210,14 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
             earnings: { total: 1000 },
             deductions: { health: 40, pension: 40 },
             employer_costs: { health: 85, pension: 120 },
-            employee: { id: 700, cost_center: 'administrative', first_name: 'Ada', last_name: 'L', document_number: '1' },
+            employee: {
+              id: 700,
+              cost_center: 'administrative',
+              first_name: 'Ada',
+              last_name: 'L',
+              document_number: '1',
+              employee_stores: [{ store_id: 3 }],
+            },
           },
         ]),
       },
@@ -1351,6 +1358,28 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
     expect(
       db.entries.filter((e) => e.source_type === 'payroll.approved' && e.status !== 'voided'),
     ).toHaveLength(1);
+  });
+
+  it('F7 · P2-2: an organization run books each employee line in their primary store (F9 line dimension)', async () => {
+    const { service, post } = build();
+    await service.onPayrollApproved({ ...event, store_id: undefined } as any);
+    const posted = post.mock.calls[0][0] as any;
+    expect(posted.store_id).toBeUndefined();
+    expect(posted.lines.map((l: any) => l.store_id)).toEqual([3, 3]);
+    // accounts are still resolved with the header store (no store)
+    expect((service as any).buildPayrollAccrualLinesForItem).toHaveBeenCalledWith(
+      1,
+      undefined,
+      expect.objectContaining({ employee_id: 700, primary_store_id: 3 }),
+    );
+  });
+
+  it('F7 · P2-2: a run of a store leaves its lines on the header store (unchanged)', async () => {
+    const { service, post } = build();
+    await service.onPayrollApproved(event);
+    const posted = post.mock.calls[0][0] as any;
+    expect(posted.store_id).toBe(2);
+    expect(posted.lines.every((l: any) => l.store_id === undefined)).toBe(true);
   });
 
   it('FQ3 r2 · P2-2: a live (posted) accrual found by origin still blocks a second one', async () => {

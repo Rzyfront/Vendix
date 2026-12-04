@@ -478,8 +478,9 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
     const config = (taxes?.providers ?? []).find(
       (provider) => (provider as { useValue?: { basePath?: string } }).useValue?.basePath,
     ) as { useValue: { basePath: string; readOnly: boolean } } | undefined;
+    // F7-R18: since F7 the organization writes tax categories.
     expect(config?.useValue).toEqual(
-      jasmine.objectContaining({ basePath: '/organization/taxes', readOnly: true }),
+      jasmine.objectContaining({ basePath: '/organization/taxes', readOnly: false }),
     );
   });
 });

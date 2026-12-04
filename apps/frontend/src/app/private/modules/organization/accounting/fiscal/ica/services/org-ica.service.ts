@@ -54,6 +54,45 @@ export interface IcaResolveResponse {
   stores?: IcaStoreResolution[];
 }
 
+/** One store inside a municipality row (name only, never an id). */
+export interface IcaReportStoreDetail {
+  store_name: string;
+  base: number;
+  ica_amount: number;
+  rate_per_mil: number;
+  invoice_count: number;
+}
+
+/** One declaration row: a municipality with the detail of its stores (F7-R19). */
+export interface IcaReportMunicipality {
+  municipality_code: string;
+  municipality: string;
+  rate_per_mil: number;
+  base: number;
+  ica_amount: number;
+  invoice_count: number;
+  stores: IcaReportStoreDetail[];
+}
+
+export interface IcaReportPending {
+  code: string;
+  store_name: string;
+  message: string;
+}
+
+/** Response of `GET /organization/taxes/ica/report` (consolidated shape). */
+export interface IcaReportResponse {
+  scope: 'STORE' | 'ORGANIZATION';
+  period: string;
+  total_base: number;
+  total_ica: number;
+  invoice_count: number;
+  municipalities?: IcaReportMunicipality[];
+  pending?: IcaReportPending[];
+  ica_not_applicable?: boolean;
+  note?: string | null;
+}
+
 export interface IcaCalculationResult {
   amount: number;
   municipality_code: string;
@@ -100,8 +139,11 @@ export class OrgIcaService {
     );
   }
 
-  getReport(period: string, query?: Record<string, any>): Observable<ApiResponse<any>> {
-    return this.http.get<ApiResponse<any>>(
+  getReport(
+    period: string,
+    query?: Record<string, any>,
+  ): Observable<ApiResponse<IcaReportResponse>> {
+    return this.http.get<ApiResponse<IcaReportResponse>>(
       `${this.apiUrl}/organization/taxes/ica/report`,
       { params: this.toParams({ period, ...query }) },
     );

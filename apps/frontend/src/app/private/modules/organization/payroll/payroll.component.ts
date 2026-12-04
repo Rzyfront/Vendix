@@ -23,6 +23,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../shared/utils/date.util';
 import { OrgFiscalPlanNoticeComponent } from '../shared/components/org-fiscal-plan-notice.component';
 import { OrgFiscalScopeSelectorComponent } from '../shared/components/org-fiscal-scope-selector.component';
+import { OrgPayrollNavComponent } from './components/org-payroll-nav.component';
 import {
   OrgPayrollEmployeeRow,
   OrgPayrollProvisionRow,
@@ -44,9 +45,12 @@ import {
     StatsComponent,
     OrgFiscalScopeSelectorComponent,
     OrgFiscalPlanNoticeComponent,
+    OrgPayrollNavComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
+      <app-org-payroll-nav />
+
       <app-org-fiscal-scope-selector
         [selectedStoreId]="selectedStoreId()"
         (storeChange)="onFiscalStoreChange($event)"
