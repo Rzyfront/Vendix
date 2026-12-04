@@ -1,10 +1,10 @@
 # Vendix Factura API — guía del aliado
 
-API REST para que el software de un aliado emita, ante la DIAN, la factura electrónica y las notas crédito y débito de cada uno de sus comercios.
+API REST para que el software de un aliado emita, ante la DIAN, la factura electrónica, las notas crédito y débito y la nómina electrónica de cada uno de sus comercios.
 
 - **Referencia interactiva (OpenAPI):** `https://<host-de-vendix>/api-docs/factura-api`. Se genera del código, así que es la fuente de verdad de campos y ejemplos.
 - **URL base:** `https://<host-de-vendix>/api/v1`.
-- **Alcance de v1:** factura de venta, nota crédito y nota débito. El documento soporte y la nómina electrónica aún no están en esta API: hoy se configuran en el panel (ver «Configurar DIAN»), pero no se emiten por `/v1`.
+- **Alcance de v1:** factura de venta, nota crédito, nota débito y nómina electrónica individual (ya liquidada por el aliado). El documento soporte y las notas de ajuste de nómina aún no están en esta API.
 
 ## 1. Flujo del aliado en el panel
 
@@ -62,6 +62,9 @@ También se acepta el header `X-Api-Key: <llave>`. La llave identifica al comerc
 | `POST invoices/:id/email` | write | Envía la factura por correo al adquirente. |
 | `POST credit-notes`, `GET credit-notes`, `GET credit-notes/:id`, `/pdf`, `/xml` | write / read | Nota crédito sobre una factura (`related_invoice_id`). |
 | `POST debit-notes`, `GET debit-notes`, `GET debit-notes/:id`, `/pdf`, `/xml` | write / read | Nota débito sobre una factura. |
+| `POST payroll-documents` | write | Emite la nómina electrónica de un empleado, ya liquidada (ver «Nómina electrónica»). Exige `Idempotency-Key`. |
+| `GET payroll-documents` | read | Lista paginada (`page`, `limit` ≤ 100, `status`, `period_from`, `period_to`, `employee_document`). |
+| `GET payroll-documents/:id`, `/xml` | read | Detalle y XML firmado de la nómina. |
 
 Para conocer el estado DIAN de una nota, consulta `GET credit-notes/:id` o `GET debit-notes/:id`: no tienen un `dian-status` propio. No hay webhooks: el estado se consulta.
 
@@ -144,6 +147,67 @@ Si la DIAN rechaza el documento o la emisión falla, el documento queda creado. 
 }
 ```
 
+### Nómina electrónica
+
+`POST /api/v1/payroll-documents` emite el documento soporte de pago de nómina electrónica (DSPNE) de **un empleado**, tal como lo liquidó tu software. Vendix **no liquida**: no calcula salario, seguridad social, PILA, prestaciones ni retenciones. Recibe los valores, valida que el documento cuadre, lo numera (`NEA` + consecutivo) y lo envía a la DIAN con el mismo motor de nómina electrónica del ERP de Vendix. Se envía con la configuración DIAN de **nómina** del comercio (no la de facturación) y exige un plan con nómina electrónica.
+
+```json
+{
+  "period": { "start": "2026-11-01", "end": "2026-11-30", "payment_date": "2026-11-30", "frequency": "monthly" },
+  "employee": {
+    "document_type": "CC",
+    "document_number": "1020304050",
+    "first_name": "Laura",
+    "last_name": "Gómez",
+    "second_last_name": "Pérez",
+    "code": "EMP-001",
+    "contract_type": "indefinite",
+    "salary": 1423500,
+    "hire_date": "2025-02-01",
+    "work_location": { "department": "11", "city": "11001", "address": "Calle 10 # 5-20" }
+  },
+  "payment": { "method": "bank_transfer" },
+  "earnings": { "worked_days": 30, "base_salary": 1423500, "transport_subsidy": 200000 },
+  "deductions": { "health_pct": 4, "health_amount": 56940, "pension_pct": 4, "pension_amount": 56940 },
+  "totals": { "earnings": 1623500, "deductions": 113880, "net": 1509620 }
+}
+```
+
+Campos (montos en COP con hasta 2 decimales; fechas `YYYY-MM-DD`):
+
+- `period.frequency`: `weekly`, `ten_days`, `biweekly`, `semimonthly`, `monthly` u `other`.
+- `employee.document_type`: `CC`, `CE`, `NIT`, `TI`, `PP`, `NIT_EXTRANJERIA`. `contract_type`: `indefinite`, `fixed_term`, `service`, `apprentice`. Opcionales: `other_names`, `second_last_name`, `code` (por defecto el documento), `worker_type` (`employee`, `domestic`, `apprentice`), `worker_subtype` (`00`/`01`), `high_risk_pension`, `integral_salary`, `termination_date`. `work_location` usa códigos DIVIPOLA.
+- `payment.method`: `cash`, `bank_transfer` o `check`.
+- `earnings` (devengos): `worked_days`, `base_salary` (sueldo de los días trabajados) y, si aplican, `transport_subsidy`, `travel_allowance_taxable`, `travel_allowance_non_taxable`, `commissions`, `overtime[]` (`hours`, `percentage`, `amount`), `bonuses[]` (`taxable`, `non_taxable`), `primas` (`quantity`, `payment`, `non_taxable_payment`), `cesantias` (`payment`, `percentage`, `interest_payment`), `vacations[]`, `disabilities[]` (`type` 1, 2 o 3) y `licenses[]` (`start_date`, `end_date`, `quantity`, `payment`).
+- `deductions`: `health_pct`, `health_amount`, `pension_pct`, `pension_amount` y, si aplican, `solidarity_fund_pct`/`_amount`, `subsistence_fund_pct`/`_amount`, `retention` y `other_deductions[]` (`description`, `amount`).
+
+**El documento debe cuadrar.** `totals.earnings` es la suma de todos los devengos, `totals.deductions` la suma de todas las deducciones y `totals.net` = `earnings − deductions`. El periodo no puede terminar antes de empezar, el ingreso no puede ser posterior al fin del periodo y cada rango (vacaciones, incapacidades, licencias) va en orden. Si algo no cuadra, la API responde 400 con el valor esperado y el recibido:
+
+```json
+{ "statusCode": 400, "error_code": "API_V1_PAYROLL_INCONSISTENT", "message": "El documento de nómina no cuadra: revisa details.fields (totales, periodo y fechas).", "details": { "fields": { "totals.net": ["No cuadra: devengos menos deducciones es 1509620.00 y totals.net es 1500000.00."] } } }
+```
+
+Respuesta (201):
+
+```json
+{
+  "success": true,
+  "message": "Nómina electrónica creada y enviada a la DIAN.",
+  "data": {
+    "id": 42, "kind": "payroll", "environment": "live", "test": false,
+    "number": "NEA42", "status": "accepted", "dian_status": "accepted", "cune": "<cune>",
+    "currency": "COP",
+    "period": { "start": "2026-11-01", "end": "2026-11-30", "payment_date": "2026-11-30" },
+    "employee": { "document_type": "CC", "document_number": "1020304050", "name": "Laura Gómez Pérez" },
+    "totals": { "earnings": 1623500, "deductions": 113880, "net": 1509620 },
+    "sent_at": "2026-12-01T15:04:05.000Z", "created_at": "2026-12-01T15:04:03.000Z",
+    "emission": { "attempted": true, "success": true, "phase": null, "error_code": null, "message": null }
+  }
+}
+```
+
+`status` es `accepted` (la DIAN lo aceptó), `rejected` (la DIAN lo rechazó: el motivo va en `emission.message`) o `error` (no se pudo enviar, por ejemplo sin certificado). En los dos últimos casos el documento queda numerado; la misma `Idempotency-Key` devuelve ese mismo documento. Para corregirlo, envía uno nuevo con otra llave.
+
 ## 5. Llave de prueba (simulación)
 
 Con una llave `vdx_test_…`, la API responde con la misma forma que en producción y valida igual (400/422). El documento es ficticio y viene marcado:
@@ -159,6 +223,7 @@ Además:
 - `GET` sobre un id `test_…` (y `/pdf`, `/xml`, `/dian-status`) regenera el mismo documento.
 - Las notas de prueba se emiten sobre una factura simulada (`related_invoice_id: "test_…"`).
 - Las listas con llave de prueba vienen vacías. Una llave de prueba no ve documentos de producción (404), y una de producción nunca recibe una simulación.
+- Nómina electrónica: la respuesta trae número `PRUEBA-NE-…` y CUNE `TEST…`, y valida igual (422 y 400 si no cuadra). La simulación de nómina no se guarda: el `POST` devuelve el documento completo y `GET` sobre su id responde 404.
 
 **Importante:** la simulación no consulta la DIAN ni numera, pero en `POST` sí valida la suscripción del comercio (ver §6). Fuera de eso no consulta sus datos: lo que depende de ellos solo se valida con la llave de producción: el cliente por `customer_id`, `resolution_id`, `profile_id`, la configuración DIAN de producción y el plan con emisión. Por eso, un cuerpo aceptado en prueba aún puede fallar en producción.
 
@@ -174,6 +239,7 @@ Cuerpo de error:
 | --- | --- | --- |
 | 400 | `INVOICING_ACQUIRER_EMAIL_REQUIRED` | Factura sin `customer_id` cuyo comprador identificado no trae correo. También con llave de prueba. |
 | 400 | `INVOICING_ACQUIRER_EMAIL_INVALID` | El correo del comprador no es válido. También con llave de prueba. |
+| 400 | `API_V1_PAYROLL_INCONSISTENT` | La nómina no cuadra: totales distintos a la suma de sus líneas o fechas fuera de orden. `details.fields` trae el esperado y el recibido. También con llave de prueba. |
 | 400 | (validación de `:id`) | Con llave de producción, el `:id` de la ruta no es un entero. Con llave de prueba, un id que no es `test_…` responde 404. |
 | 401 | `API_KEY_INVALID` | Llave inválida, revocada, vencida o con un prefijo que no corresponde a su ambiente. |
 | 403 | `AUTH_PERM_001` | La llave no tiene el scope de la operación. El mensaje es el genérico «Access denied». |

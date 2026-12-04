@@ -13,6 +13,7 @@ import { ApiV1DocumentsService } from '../../domains/api-v1/fiscal/api-v1-docume
 import { ApiV1FiscalEnvironmentService } from '../../domains/api-v1/fiscal/api-v1-fiscal-environment.service';
 import { ApiV1IdempotencyService } from '../../domains/api-v1/fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService } from '../../domains/api-v1/fiscal/api-v1-notes.service';
+import { ApiV1PayrollService } from '../../domains/api-v1/fiscal/api-v1-payroll.service';
 import { ApiV1TestModeService } from '../../domains/api-v1/fiscal/api-v1-test-mode.service';
 import { assertManualAcquirerEmail } from '../../domains/store/invoicing/utils/acquirer-email.util';
 
@@ -42,6 +43,8 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
   const db = {
     invoices: [] as any[],
     idem: [] as any[],
+    /** `api_v1_payroll_documents` rows. */
+    payroll: [] as any[],
     /**
      * DIAN own-software configurations per store, oldest first (the later the
      * newer). The fake picks like the core: default first, then newest.
@@ -125,7 +128,51 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
       return { count: before - db.idem.length };
     }),
   };
+  const matches = (r: any, where: any) =>
+    Object.entries(where ?? {}).every(([k, v]) =>
+      v && typeof v === 'object' && !(v instanceof Date)
+        ? true // range filters are not exercised by the kit
+        : r[k] === v,
+    );
+  const payrollTable = {
+    create: jest.fn(async ({ data }: any) => {
+      const dup = db.payroll.find(
+        (r) =>
+          r.store_id === data.store_id &&
+          r.environment === data.environment &&
+          r.idempotency_key === data.idempotency_key,
+      );
+      if (dup) throw Object.assign(new Error('unique'), { code: 'P2002' });
+      const row = {
+        id: ++seq,
+        number: null,
+        dian_status: null,
+        cune: null,
+        xml_document: null,
+        sent_at: null,
+        created_at: new Date(),
+        updated_at: new Date(),
+        ...data,
+      };
+      db.payroll.push(row);
+      return { ...row };
+    }),
+    update: jest.fn(async ({ where, data }: any) => {
+      const r = db.payroll.find((x) => x.id === where.id);
+      Object.assign(r, data);
+      return { ...r };
+    }),
+    findFirst: jest.fn(async ({ where }: any) => {
+      const r = db.payroll.find((x) => matches(x, where));
+      return r ? { ...r } : null;
+    }),
+    findMany: jest.fn(async ({ where }: any) =>
+      db.payroll.filter((x) => matches(x, where)).map((x) => ({ ...x })),
+    ),
+    count: jest.fn(async ({ where }: any) => db.payroll.filter((x) => matches(x, where)).length),
+  };
   const globalPrisma: any = {
+    api_v1_payroll_documents: payrollTable,
     api_v1_idempotency_keys: idemTable,
     dian_configurations: {
       // Same order the query asks (is_default desc, created_at desc).
@@ -259,6 +306,21 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     paginated: (data: any, total: number) => ({ data, total }),
   };
 
+  /**
+   * Fake of the ERP DSPNE engine (`DianPayrollProvider`): accepts every
+   * document and returns a CUNE derived from its number.
+   */
+  const payrollProvider: any = {
+    sendLiquidatedDocument: jest.fn(async (input: any) => ({
+      success: true,
+      tracking_id: `CUNE-${input.prefix}${input.consecutive}`,
+      cune: `CUNE-${input.prefix}${input.consecutive}`,
+      xml: `<NominaIndividual><Numero>${input.prefix}${input.consecutive}</Numero></NominaIndividual>`,
+      message: 'Documento de nomina aceptado por la DIAN',
+    })),
+  };
+  const planGate: any = { assertIncludes: jest.fn(async () => undefined) };
+
   const documents = new ApiV1DocumentsService(storePrisma);
   const environment = new ApiV1FiscalEnvironmentService(globalPrisma, fiscalScope);
   const idempotency = new ApiV1IdempotencyService(globalPrisma);
@@ -267,6 +329,14 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     creditNotes,
     invoicing,
     documents,
+    environment,
+    idempotency,
+    testMode,
+  );
+  const payroll = new ApiV1PayrollService(
+    globalPrisma,
+    payrollProvider,
+    planGate,
     environment,
     idempotency,
     testMode,
@@ -293,6 +363,11 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     'pdf.getPdf': pdf.getPdf,
     'delivery.deliver': delivery.deliver,
     'flow.getDianStatus': flow.getDianStatus,
+    'payroll.create': payrollTable.create,
+    'payroll.update': payrollTable.update,
+    'payroll.findFirst': payrollTable.findFirst,
+    'payrollProvider.send': payrollProvider.sendLiquidatedDocument,
+    'planGate.assertIncludes': planGate.assertIncludes,
   });
   /** Names of the core fakes that were called (empty = nothing touched). */
   const touchedCore = () =>
@@ -382,6 +457,10 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     environment,
     idempotency,
     notes,
+    payroll,
+    payrollProvider,
+    payrollTable,
+    planGate,
     testMode,
     touchedCore,
     principal,

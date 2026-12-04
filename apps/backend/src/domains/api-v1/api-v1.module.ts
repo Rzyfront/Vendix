@@ -5,17 +5,20 @@ import { PrismaModule } from '../../prisma/prisma.module';
 import { ApiKeysModule } from '../store/integrations/api-keys/api-keys.module';
 import { InvoiceDeliveryModule } from '../store/invoicing/delivery/invoice-delivery.module';
 import { InvoicingModule } from '../store/invoicing/invoicing.module';
+import { DianPayrollModule } from '../store/payroll/providers/dian-payroll/dian-payroll.module';
 import { WorkflowsModule } from '../store/workflows/workflows.module';
 import { ApiV1InvoicesController } from './api-v1-invoices.controller';
 import {
   ApiV1CreditNotesController,
   ApiV1DebitNotesController,
 } from './api-v1-notes.controller';
+import { ApiV1PayrollController } from './api-v1-payroll.controller';
 import { ApiV1WorkflowsController } from './api-v1-workflows.controller';
 import { ApiV1DocumentsService } from './fiscal/api-v1-documents.service';
 import { ApiV1FiscalEnvironmentService } from './fiscal/api-v1-fiscal-environment.service';
 import { ApiV1IdempotencyService } from './fiscal/api-v1-idempotency.service';
 import { ApiV1NotesService } from './fiscal/api-v1-notes.service';
+import { ApiV1PayrollService } from './fiscal/api-v1-payroll.service';
 import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
 
 /**
@@ -24,6 +27,9 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
  *  - `v1/invoices`, `v1/credit-notes`, `v1/debit-notes`: electronic invoicing
  *    (Vendix Factura API pilot, S8), thin over the existing invoicing services;
  *    test keys only get stateless simulations (P26).
+ *  - `v1/payroll-documents`: individual electronic payroll that arrives
+ *    already liquidated, emitted with the ERP DSPNE engine (post-pilot F2).
+ *    `PlanEmissionGateService` comes from the global SubscriptionsModule.
  */
 @Module({
   imports: [
@@ -31,6 +37,7 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
     WorkflowsModule,
     InvoicingModule,
     InvoiceDeliveryModule,
+    DianPayrollModule,
     PrismaModule,
     ResponseModule,
   ],
@@ -39,6 +46,7 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
     ApiV1InvoicesController,
     ApiV1CreditNotesController,
     ApiV1DebitNotesController,
+    ApiV1PayrollController,
   ],
   providers: [
     FiscalScopeService,
@@ -46,6 +54,7 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
     ApiV1FiscalEnvironmentService,
     ApiV1IdempotencyService,
     ApiV1NotesService,
+    ApiV1PayrollService,
     ApiV1TestModeService,
   ],
 })

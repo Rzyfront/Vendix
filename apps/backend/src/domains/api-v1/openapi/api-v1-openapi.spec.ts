@@ -10,7 +10,9 @@ import {
   ApiV1CreditNotesController,
   ApiV1DebitNotesController,
 } from '../api-v1-notes.controller';
+import { ApiV1PayrollController } from '../api-v1-payroll.controller';
 import { ApiV1WorkflowsController } from '../api-v1-workflows.controller';
+import { V1CreatePayrollDocumentDto } from '../dto/api-v1-payroll.dto';
 import { validateV1Body } from '../fiscal/api-v1-validation';
 import { ApiV1TestModeService } from '../fiscal/api-v1-test-mode.service';
 import { filterFiscalDocument } from './api-v1-openapi.filter';
@@ -85,6 +87,29 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
     expect(tags(ApiV1CreditNotesController)).toEqual(['Notas crédito']);
     expect(tags(ApiV1DebitNotesController)).toEqual(['Notas débito']);
     expect(tags(ApiV1WorkflowsController)).toBeUndefined();
+  });
+
+  it('documents electronic payroll: its path and tag survive the filter, and its example is a valid body', async () => {
+    const doc: any = {
+      openapi: '3.0.0',
+      info: { title: 't', version: '1' },
+      paths: { '/v1/payroll-documents': {}, '/v1/payroll-documents/{id}/xml': {}, '/store/payroll': {} },
+      tags: [{ name: 'Nómina electrónica' }],
+    };
+    const out = filterFiscalDocument(doc);
+    expect(Object.keys(out.paths).sort()).toEqual(['/v1/payroll-documents', '/v1/payroll-documents/{id}/xml']);
+    expect(out.tags!.map((t) => t.name)).toEqual(['Nómina electrónica']);
+    expect(Reflect.getMetadata(DECORATORS.API_TAGS, ApiV1PayrollController)).toEqual(['Nómina electrónica']);
+    const bodyExamples = Reflect.getMetadata(DECORATORS.API_PARAMETERS, ApiV1PayrollController.prototype.create).find(
+      (p: any) => p.in === 'body',
+    ).examples;
+    expect(Object.values(bodyExamples)[0]).toMatchObject({ value: examples.PAYROLL_REQUEST_EXAMPLE });
+    await expect(validateV1Body(V1CreatePayrollDocumentDto, examples.PAYROLL_REQUEST_EXAMPLE)).resolves.toBeDefined();
+    expect(examples.PAYROLL_TEST_RESPONSE_EXAMPLE.data).toMatchObject({ test: true, environment: 'test' });
+    expect(examples.PAYROLL_TEST_RESPONSE_EXAMPLE.data.number).toMatch(/^PRUEBA-NE-/);
+    expect(Object.keys(examples.PAYROLL_TEST_RESPONSE_EXAMPLE.data).sort()).toEqual(
+      Object.keys(examples.PAYROLL_RESPONSE_EXAMPLE.data).sort(),
+    );
   });
 
   it('no example carries a credential (only placeholders)', () => {

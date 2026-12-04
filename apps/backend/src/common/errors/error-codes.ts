@@ -72,6 +72,7 @@ export const ErrorCodes = {
   API_V1_XML_NOT_AVAILABLE: { code: 'API_V1_XML_NOT_AVAILABLE', httpStatus: 409, devMessage: 'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.' },
   API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG: { code: 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y este comercio no tiene configuración DIAN de producción. Una llave de producción nunca emite contra habilitación.' },
   API_V1_LIVE_KEY_TEST_CONFIG_IN_USE: { code: 'API_V1_LIVE_KEY_TEST_CONFIG_IN_USE', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y la configuración DIAN que usaría la emisión de este comercio es la de habilitación. Marca como predeterminada la configuración de producción: una llave de producción nunca emite contra habilitación.' },
+  API_V1_PAYROLL_INCONSISTENT: { code: 'API_V1_PAYROLL_INCONSISTENT', httpStatus: 400, devMessage: 'El documento de nómina no cuadra: revisa details.fields (totales, periodo y fechas).' },
   // Webhooks salientes de Flujos
   WEBHOOK_NOT_FOUND: { code: 'WEBHOOK_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el webhook.' },
   WEBHOOK_URL_INVALID: { code: 'WEBHOOK_URL_INVALID', httpStatus: 400, devMessage: 'La URL del webhook no es válida o no está permitida (solo https público).' },

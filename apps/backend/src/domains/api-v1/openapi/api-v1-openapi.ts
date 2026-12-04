@@ -13,7 +13,7 @@ export {
 export const API_V1_FISCAL_DOCS_PATH = 'api-docs/factura-api';
 
 const DESCRIPTION = [
-  'API REST de Vendix Factura API: factura electrónica y notas crédito y débito de cada comercio, emitidas ante la DIAN desde el software del aliado.',
+  'API REST de Vendix Factura API: factura electrónica, notas crédito y débito y nómina electrónica de cada comercio, emitidas ante la DIAN desde el software del aliado.',
   '',
   '**Autenticación:** `Authorization: Bearer <llave del comercio>` (o `X-Api-Key`). Cada llave pertenece a un comercio: el comercio sale de la llave, nunca del cuerpo. Llaves de producción `vdx_live_…` y de prueba `vdx_test_…`.',
   '',
@@ -29,7 +29,9 @@ const DESCRIPTION = [
   '',
   '**Llaves de prueba (`vdx_test_…`): solo simulaciones.** Sirven para probar la integración sin tocar la DIAN. Facturas y notas responden con la misma forma y la misma validación (400/422) que en producción, pero el documento es ficticio y viene marcado: `test: true`, `environment: "test"`, id `test_…`, número `PRUEBA-…` (`PRUEBA-NC-…`, `PRUEBA-ND-…`), CUFE `TEST…`, XML con un comentario de simulación y PDF (URL `data:`) con la marca de agua «PRUEBA · SIN VALIDEZ FISCAL». No consume numeración ni resoluciones, no se guarda, no se envía a la DIAN ni por correo (el envío por correo responde `simulated: true`). La misma `Idempotency-Key` con el mismo cuerpo da el mismo documento, y `GET` sobre su id `test_…` (y `/pdf`, `/xml`, `/dian-status`) lo regenera igual. Las notas de prueba se emiten sobre una factura simulada (`related_invoice_id: "test_…"`). Las listas con llave de prueba vienen vacías, y una llave de prueba no ve documentos de producción (404). Una llave de producción nunca recibe una simulación. La simulación no consulta la DIAN ni numera, pero en `POST` sí valida la suscripción del comercio. Fuera de eso no consulta sus datos: lo que depende de ellos (cliente por `customer_id`, `resolution_id`, `profile_id`, configuración DIAN de producción, plan con emisión) solo se valida con la llave de producción, así que un cuerpo aceptado en prueba aún puede fallar en producción.',
   '',
-  '**Alcance de v1:** factura de venta y notas crédito y débito. El documento soporte y la nómina electrónica aún no están en esta API.',
+  '**Nómina electrónica (`/v1/payroll-documents`):** llega liquidada desde el software del aliado; Vendix no calcula nómina (ni seguridad social, PILA o prestaciones). Valida que cuadre (400 `API_V1_PAYROLL_INCONSISTENT` si los totales o las fechas no coinciden), la numera (`NEA…`) y la envía a la DIAN con el motor de nómina electrónica del ERP. Usa los mismos scopes, idempotencia y simulación de prueba que la factura; las simulaciones de nómina no se guardan (`GET` de su id responde 404).',
+  '',
+  '**Alcance de v1:** factura de venta, notas crédito y débito y nómina electrónica individual. El documento soporte y las notas de ajuste de nómina aún no están en esta API.',
 ].join('\n');
 
 export function buildApiV1FiscalDocument(app: INestApplication): OpenAPIObject {
