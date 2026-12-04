@@ -41,6 +41,7 @@ import { taxErrorView } from '../../services/tax-request-error';
 import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
 import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
 
 type TaxesStats = TaxCategoryStats;
@@ -76,9 +77,30 @@ export class TaxesListPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
-  /** F6-R4: the organization panel mounts this screen read-only. */
+  private readonly auth = inject(AuthFacade);
+  /** `true` when the screen is mounted without any write API (config flag). */
   readonly readOnly = inject(TAXES_API_CONFIG).readOnly;
   readonly isOrganization = inject(TAXES_API_CONFIG).scope === 'organization';
+
+  /**
+   * F7-R18: from the organization every write action depends on the exact
+   * seed permission; the store panel keeps its previous behavior (no check).
+   */
+  readonly canCreate = computed(
+    () =>
+      !this.readOnly &&
+      (!this.isOrganization || this.auth.hasPermission('organization:taxes:create')),
+  );
+  readonly canUpdate = computed(
+    () =>
+      !this.readOnly &&
+      (!this.isOrganization || this.auth.hasPermission('organization:taxes:update')),
+  );
+  readonly canDelete = computed(
+    () =>
+      !this.readOnly &&
+      (!this.isOrganization || this.auth.hasPermission('organization:taxes:delete')),
+  );
 
   readonly taxes = signal<TaxCategory[]>([]);
   readonly stats = signal<TaxesStats>({
@@ -113,24 +135,30 @@ export class TaxesListPageComponent implements OnInit {
     return `${s.inc} INC · ${s.exempt} exentos`;
   });
 
-  readonly dropdownActions = computed<DropdownAction[]>(() =>
-    this.readOnly
-      ? [{ label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' }]
-      : [
-          { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
-          this.showArchived()
-            ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
-            : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
-          { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
-          { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
-        ],
-  );
+  readonly dropdownActions = computed<DropdownAction[]>(() => {
+    const actions: DropdownAction[] = [
+      { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
+    ];
+    if (this.readOnly) return actions;
+    actions.push(
+      this.showArchived()
+        ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
+        : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
+    );
+    if (this.canCreate()) {
+      actions.push(
+        { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
+        { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
+      );
+    }
+    return actions;
+  });
 
-  /** Header actions: none when the screen only reads. */
+  /** Header actions: none when the user cannot create. */
   readonly headerActions = computed(() =>
-    this.readOnly
-      ? []
-      : [{ id: 'create', label: 'Nuevo Impuesto', icon: 'plus', variant: 'primary' as const }],
+    this.canCreate()
+      ? [{ id: 'create', label: 'Nuevo Impuesto', icon: 'plus', variant: 'primary' as const }]
+      : [],
   );
 
   readonly tableColumns: TableColumn[] = [
@@ -171,33 +199,38 @@ export class TaxesListPageComponent implements OnInit {
     },
   ];
 
-  readonly tableActions = computed<TableAction[]>(() =>
-    this.readOnly
-      ? []
-      : this.showArchived()
-      ? [
-          {
-            label: 'Restaurar',
-            icon: 'rotate-ccw',
-            variant: 'info',
-            action: (item: TaxCategory) => this.restoreTax(item),
-          },
-        ]
-      : [
-    {
-      label: 'Editar',
-      icon: 'edit',
-      variant: 'info',
-      action: (item: TaxCategory) => this.editTax(item),
-    },
-    {
-      label: 'Archivar',
-      icon: 'archive',
-      variant: 'danger',
-      action: (item: TaxCategory) => this.confirmDelete(item),
-    },
-        ],
-  );
+  readonly tableActions = computed<TableAction[]>(() => {
+    const actions: TableAction[] = [];
+    if (this.readOnly) return actions;
+    if (this.showArchived()) {
+      if (this.canUpdate()) {
+        actions.push({
+          label: 'Restaurar',
+          icon: 'rotate-ccw',
+          variant: 'info',
+          action: (item: TaxCategory) => this.restoreTax(item),
+        });
+      }
+      return actions;
+    }
+    if (this.canUpdate()) {
+      actions.push({
+        label: 'Editar',
+        icon: 'edit',
+        variant: 'info',
+        action: (item: TaxCategory) => this.editTax(item),
+      });
+    }
+    if (this.canDelete()) {
+      actions.push({
+        label: 'Archivar',
+        icon: 'archive',
+        variant: 'danger',
+        action: (item: TaxCategory) => this.confirmDelete(item),
+      });
+    }
+    return actions;
+  });
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'name',
@@ -319,15 +352,15 @@ export class TaxesListPageComponent implements OnInit {
   }
 
   onActionClick(action: string): void {
-    if (this.readOnly && action !== 'refresh') return;
     switch (action) {
       case 'create':
-        this.createTax();
+        if (this.canCreate()) this.createTax();
         break;
       case 'seed':
-        this.seedDefaults();
+        if (this.canCreate()) this.seedDefaults();
         break;
       case 'toggle-archived':
+        if (this.readOnly) break;
         this.showArchived.update((value) => !value);
         this.filters.update((f) => ({ ...f, page: 1 }));
         this.loadTaxes();
@@ -349,7 +382,7 @@ export class TaxesListPageComponent implements OnInit {
   }
 
   onRowClick(tax: TaxCategory): void {
-    if (this.readOnly) return;
+    if (!this.canUpdate() || this.showArchived()) return;
     this.editTax(tax);
   }
 
@@ -361,7 +394,7 @@ export class TaxesListPageComponent implements OnInit {
   seedDefaults(): void {
     this.isLoading.set(true);
     this.taxesService
-      .seedDefault()
+      .seedDefault(false, this.isOrganization ? this.selectedStoreId() : null)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -418,7 +451,7 @@ export class TaxesListPageComponent implements OnInit {
   }
 
   restoreTax(tax: TaxCategory): void {
-    if (this.readOnly) return;
+    if (!this.canUpdate()) return;
     this.taxesService
       .restore(tax.id)
       .pipe(takeUntilDestroyed(this.destroyRef))

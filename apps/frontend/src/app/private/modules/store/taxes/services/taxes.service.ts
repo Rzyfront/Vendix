@@ -147,10 +147,11 @@ export class TaxesService {
    * Crea de una vez los impuestos estándar colombianos de la tienda
    * (`POST /store/taxes/seed-default`, permiso `store:taxes:create`).
    */
-  seedDefault(force = false): Observable<unknown> {
+  seedDefault(force = false, storeId?: number | null): Observable<unknown> {
     return this.http
       .post<ApiResponse<unknown>>(`${this.apiUrl}${this.basePath}/seed-default`, {
         force,
+        ...(storeId != null ? { store_id: storeId } : {}),
       })
       .pipe(
         map((res) => res.data),

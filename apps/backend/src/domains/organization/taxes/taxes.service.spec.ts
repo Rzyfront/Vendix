@@ -47,4 +47,40 @@ describe('OrgTaxesService (FQ5) — tipo fiscal e Incluido', () => {
       data: { rate: 0.08, is_inclusive: true },
     });
   });
+
+  describe('F7-R1 aislamiento: categoría de otra organización', () => {
+    beforeEach(() => {
+      base.tax_categories.findFirst.mockResolvedValue(null);
+    });
+
+    it.each([
+      ['findOne', (svc: OrgTaxesService) => svc.findOne(99, {})],
+      ['update', (svc: OrgTaxesService) => svc.update(99, { name: 'x' } as any, {})],
+      ['remove', (svc: OrgTaxesService) => svc.remove(99, {})],
+      ['restore', (svc: OrgTaxesService) => svc.restore(99, {})],
+    ])('%s → 404 sin tocar datos', async (_name, run) => {
+      const error: any = await run(service).catch((e) => e);
+      expect(error.errorCode).toBe('CAT_FIND_001');
+      expect(error.getStatus()).toBe(404);
+      expect(base.tax_categories.update).not.toHaveBeenCalled();
+      expect(base.tax_rates.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('la búsqueda se limita a la organización del token y a sus tiendas', async () => {
+      await service.findOne(99, {}).catch(() => undefined);
+      const { where } = base.tax_categories.findFirst.mock.calls[0][0];
+      expect(where.OR).toEqual([
+        { organization_id: 10, store_id: null },
+        { store_id: { in: [1] } },
+      ]);
+    });
+  });
+
+  it('crear desde la organización (alcance ORGANIZATION) guarda la categoría de la entidad: store_id null', async () => {
+    await service.create({ name: 'IVA 5%', rate: 5 } as any, {});
+    const { data } = base.tax_categories.create.mock.calls[0][0];
+    expect(data.store_id).toBeNull();
+    expect(data.organization_id).toBe(10);
+    expect(data.tax_rates.create.store_id).toBeNull();
+  });
 });

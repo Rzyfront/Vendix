@@ -182,6 +182,8 @@ export class TaxFormModalComponent {
   readonly isOpen = model<boolean>(false);
   /** Impuesto en edición; `null` = modo creación. */
   readonly tax = input<TaxCategory | null>(null);
+  /** Organization panel under fiscal_scope STORE: store that owns a new category. */
+  readonly storeId = input<number | null>(null);
   /** Se emite tras crear/actualizar para que el padre refresque. */
   readonly saved = output<void>();
 
@@ -307,6 +309,8 @@ export class TaxFormModalComponent {
     };
     const description = raw.description.trim();
     if (description) dto.description = description;
+    const storeId = this.storeId();
+    if (storeId != null) dto.store_id = storeId;
     this.service
       .create(dto)
       .pipe(takeUntilDestroyed(this.destroyRef))

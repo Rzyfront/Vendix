@@ -45,4 +45,9 @@ export class IcaCalculateDto {
 export class IcaReportQueryDto {
   @IsString()
   period: string;
+
+  /** F7-R19: keep only one municipality in the organization report. */
+  @IsOptional()
+  @IsString()
+  municipality_code?: string;
 }
