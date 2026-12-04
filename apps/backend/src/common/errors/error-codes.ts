@@ -5454,7 +5454,8 @@ export const ErrorCodes = {
   ICA_INVALID_PERIOD: {
     code: 'ICA_INVALID_PERIOD',
     httpStatus: 422,
-    devMessage: 'Invalid period format. Use YYYY-QN or YYYY-MM',
+    devMessage:
+      'El periodo del ICA debe ser bimestral (AAAA-B1 a AAAA-B6) o anual (AAAA).',
   },
 
   // Withholding Tax (Retención en la Fuente)

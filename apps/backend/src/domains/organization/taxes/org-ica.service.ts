@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 
-import { IcaService as StoreIcaService } from '../../store/taxes/ica.service';
+import {
+  IcaService as StoreIcaService,
+  IcaReportWarning,
+} from '../../store/taxes/ica.service';
 import {
   IcaRatesQueryDto,
   IcaCalculateDto,
@@ -60,10 +63,11 @@ export class OrgIcaService {
    * Resolve the effective ICA rate.
    *
    * - STORE fiscal scope (or an explicit `store_id`) → resolve that store's
-   *   rate from its primary address + CIIU.
+   *   rate (same single source as the report and the declaration).
    * - ORGANIZATION fiscal scope with no `store_id` → resolve per active store
-   *   and return the breakdown (each store may sit in a different
-   *   municipality / CIIU, so there is no single org-wide rate).
+   *   and return `stores[]`. A store that cannot be resolved (no municipality,
+   *   no rate, SIMPLE regime) is marked with a readable `status`/`note` and
+   *   never empties the rest.
    */
   async resolveStoreIcaRate(store_id_filter?: number) {
     const scope = await this.orgScope.resolveEffectiveFiscalScope({
@@ -82,16 +86,32 @@ export class OrgIcaService {
       };
     }
 
-    // Consolidated ORGANIZATION read with no specific store: resolve every
-    // active store's effective rate and return the per-store breakdown.
     const store_ids = await this.orgScope.getStoreIdsForOrg();
     const stores = await Promise.all(
-      store_ids.map(async (id) => ({
-        store_id: id,
-        rate: await this.orgScope.runWithStoreContext(id, () =>
-          this.storeIca.resolveStoreIcaRate(),
-        ),
-      })),
+      store_ids.map(async (id) => {
+        try {
+          const ica = await this.storeIca.resolveStoreIcaContext(id);
+          return {
+            store_id: id,
+            store_name: ica.store_name,
+            status: ica.status,
+            municipality_code: ica.municipality_code,
+            ciiu_code: ica.ciiu_code,
+            rate: ica.rate,
+            note: ica.note,
+          };
+        } catch {
+          return {
+            store_id: id,
+            store_name: null,
+            status: 'UNAVAILABLE' as const,
+            municipality_code: null,
+            ciiu_code: null,
+            rate: null,
+            note: 'No se pudo resolver la tarifa ICA de esta tienda.',
+          };
+        }
+      }),
     );
 
     return {
@@ -105,10 +125,11 @@ export class OrgIcaService {
    * ICA report by period.
    *
    * - STORE fiscal scope (or an explicit `store_id`) → delegate the per-store
-   *   `getIcaReport` (reads store-scoped `invoice_taxes`).
+   *   `getIcaReport`.
    * - ORGANIZATION fiscal scope with no `store_id` → run the per-store report
-   *   for every active store and aggregate: sum `total_base` / `total_ica` /
-   *   `invoice_count` and concat the municipality `breakdown`.
+   *   for every active store, SEQUENTIALLY (the store context is a shared
+   *   mutable per request), and aggregate. A store that fails or is pending
+   *   adds a warning with its readable name and never empties the rest.
    */
   async getIcaReport(query: IcaReportQueryDto, store_id_filter?: number) {
     const scope = await this.orgScope.resolveEffectiveFiscalScope({
@@ -127,30 +148,30 @@ export class OrgIcaService {
       };
     }
 
-    // Consolidated ORGANIZATION report: aggregate every active store.
     const store_ids = await this.orgScope.getStoreIdsForOrg();
-    const per_store = await Promise.all(
-      store_ids.map(async (id) => ({
-        store_id: id,
-        report: await this.orgScope.runWithStoreContext(id, () =>
-          this.storeIca.getIcaReport(query.period),
-        ),
-      })),
-    );
 
     let total_base = 0;
     let total_ica = 0;
     let invoice_count = 0;
     const breakdown: Array<Record<string, unknown>> = [];
+    const warnings: IcaReportWarning[] = [];
     let date_range: { start: string; end: string } | undefined;
 
-    for (const { store_id, report } of per_store) {
-      total_base += report.total_base;
-      total_ica += report.total_ica;
-      invoice_count += report.invoice_count;
-      date_range = report.date_range;
-      for (const entry of report.breakdown) {
-        breakdown.push({ ...entry, store_id });
+    for (const id of store_ids) {
+      try {
+        const report = await this.orgScope.runWithStoreContext(id, () =>
+          this.storeIca.getIcaReport(query.period),
+        );
+        total_base += report.total_base;
+        total_ica += report.total_ica;
+        invoice_count += report.invoice_count;
+        date_range = report.date_range;
+        for (const entry of report.breakdown) {
+          breakdown.push({ ...entry, store_id: id });
+        }
+        warnings.push(...report.warnings);
+      } catch {
+        warnings.push({ code: 'ICA_STORE_UNAVAILABLE', store_id: id });
       }
     }
 
@@ -163,6 +184,7 @@ export class OrgIcaService {
       total_ica: Math.round(total_ica * 100) / 100,
       invoice_count,
       breakdown,
+      warnings,
       stores: store_ids,
     };
   }
