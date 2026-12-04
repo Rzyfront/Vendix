@@ -7,6 +7,10 @@ import { FormsModule } from '@angular/forms';
 import { AccountingService } from '../../services/accounting.service';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
+  isOrganizationOwned,
+  organizationOwnedLabel,
+} from '../../../../../../shared/utils/organization-owned.util';
+import {
   FixedAsset,
   FixedAssetCategory,
   ApiResponse} from '../../interfaces/accounting.interface';
@@ -218,6 +222,12 @@ interface AssetStats {
                             >{{ asset.category.name }}</span
                           >
                         }
+                        @if (orgOwnedLabel(asset); as owner) {
+                          <span
+                            class="text-[10px] font-bold uppercase text-text-secondary px-1.5 py-0.5 rounded bg-[var(--color-surface-secondary)]"
+                            >{{ owner }}</span
+                          >
+                        }
                         <span
                           class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded"
                           [class]="getStatusClass(asset.status)"
@@ -258,6 +268,9 @@ interface AssetStats {
                     class="col-span-2 text-sm text-text-primary font-medium truncate"
                   >
                     {{ asset.name }}
+                    @if (orgOwnedLabel(asset); as owner) {
+                      <span class="block text-[10px] font-bold uppercase text-text-secondary">{{ owner }}</span>
+                    }
                   </div>
                   <div class="col-span-2 text-xs text-text-secondary">
                     {{ asset.category?.name || '—' }}
@@ -284,7 +297,7 @@ interface AssetStats {
                     </span>
                   </div>
                   <div class="col-span-1 flex items-center justify-end gap-1">
-                    @if (asset.status === 'active') {
+                    @if (asset.status === 'active' && !isOrgOwned(asset)) {
                       <button
                         (click)="openEditModal(asset); $event.stopPropagation()"
                         class="p-1.5 hover:bg-[var(--color-surface-secondary)] rounded text-text-secondary hover:text-[var(--color-primary)]"
@@ -390,6 +403,10 @@ export class FixedAssetsComponent {
   private destroyRef = inject(DestroyRef);
 private accounting_service = inject(AccountingService);
   private currencyService = inject(CurrencyFormatService);
+
+  // R4: the organization's assets are labelled and read-only in the store.
+  readonly isOrgOwned = isOrganizationOwned;
+  readonly orgOwnedLabel = organizationOwnedLabel;
 
   // Data
   readonly assets = signal<FixedAsset[]>([]);

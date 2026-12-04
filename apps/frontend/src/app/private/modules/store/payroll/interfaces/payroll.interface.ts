@@ -1,3 +1,4 @@
+import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 export interface Employee {
   id: number;
   organization_id: number;
@@ -622,7 +623,7 @@ export type NoveltyType =
 
 export type NoveltyStatus = 'pending' | 'applied' | 'cancelled';
 
-export interface PayrollNovelty {
+export interface PayrollNovelty extends OrganizationOwnership {
   id: number;
   organization_id?: number;
   employee_id: number;

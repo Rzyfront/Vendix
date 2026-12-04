@@ -20,6 +20,11 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 
 import { PayrollNovelty } from '../../interfaces/payroll.interface';
 import {
+  isOrganizationOwned,
+  organizationOwnedLabel,
+  withOrganizationOwnedLabel,
+} from '../../../../../../shared/utils/organization-owned.util';
+import {
   NOVELTY_TYPE_CONFIG,
   NOVELTY_TYPE_COLOR_MAP,
   NOVELTY_STATUS_COLOR_MAP,
@@ -96,8 +101,11 @@ export class NoveltiesListComponent {
     {
       key: 'employee',
       label: 'Empleado',
-      transform: (val: any) =>
-        val ? `${val.first_name} ${val.last_name}` : '-',
+      transform: (val: any, row?: PayrollNovelty) =>
+        withOrganizationOwnedLabel(
+          val ? `${val.first_name} ${val.last_name}` : '-',
+          row,
+        ),
     },
     {
       key: 'novelty_type',
@@ -147,6 +155,7 @@ export class NoveltiesListComponent {
         : 'Empleado sin nombre',
     subtitleKey: 'novelty_type',
     subtitleTransform: (item: any) => getNoveltyTypeLabel(item?.novelty_type),
+    noteTransform: (item: PayrollNovelty) => organizationOwnedLabel(item),
     avatarFallbackIcon: 'calendar-days',
     avatarShape: 'circle',
     badgeKey: 'status',
@@ -176,14 +185,17 @@ export class NoveltiesListComponent {
       label: 'Editar',
       icon: 'pencil',
       variant: 'primary',
-      show: (item: PayrollNovelty) => item.status === 'pending',
+      // R4: the organization's novelties are read-only in the store.
+      show: (item: PayrollNovelty) =>
+        item.status === 'pending' && !isOrganizationOwned(item),
       action: (item: PayrollNovelty) => this.edit.emit(item),
     },
     {
       label: 'Eliminar',
       icon: 'trash-2',
       variant: 'danger',
-      show: (item: PayrollNovelty) => item.status === 'pending',
+      show: (item: PayrollNovelty) =>
+        item.status === 'pending' && !isOrganizationOwned(item),
       action: (item: PayrollNovelty) => this.remove.emit(item),
     },
   ];
