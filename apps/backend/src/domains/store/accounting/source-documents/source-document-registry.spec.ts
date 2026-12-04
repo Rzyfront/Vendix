@@ -77,6 +77,17 @@ describe('SourceDocumentRegistry · FT1 RT1.1', () => {
     expect(SOURCE_DOCUMENT_TYPES.order.route(3)).toEqual({ path: '/admin/orders/3' });
   });
 
+  it('gasto, liquidación, activo fijo y ajuste llevan al documento, no a la lista (FT1 fix P2-3)', () => {
+    expect(SOURCE_DOCUMENT_TYPES.expense.route(11)).toEqual({ path: '/admin/expenses', query_params: { expenseId: '11' } });
+    expect(SOURCE_DOCUMENT_TYPES.payroll_settlement.route(12)).toEqual({ path: '/admin/payroll/settlements', query_params: { settlementId: '12' } });
+    expect(SOURCE_DOCUMENT_TYPES.fixed_asset.route(13)).toEqual({ path: '/admin/accounting/fixed-assets', query_params: { assetId: '13' } });
+    expect(SOURCE_DOCUMENT_TYPES.inventory_adjustment.route(14)).toEqual({ path: '/admin/inventory/adjustments', query_params: { adjustmentId: '14' } });
+    for (const def of Object.values(SOURCE_DOCUMENT_TYPES)) {
+      const route = def.route(99)!;
+      expect(`${route.path}?${new URLSearchParams(route.query_params ?? {}).toString()}`).toContain('99');
+    }
+  });
+
   it('cada valor del enum de tipo de asiento tiene etiqueta en español', () => {
     for (const value of ['manual', 'auto_invoice', 'auto_payment', 'auto_expense', 'auto_payroll', 'auto_inventory', 'auto_purchase', 'auto_return', 'adjustment', 'auto_installment_payment', 'auto_depreciation']) {
       expect(ENTRY_TYPE_LABELS[value]).toBeDefined();
@@ -336,8 +347,47 @@ describe('SourceDocumentResolverService · FT1 RT1.2/RT1.4', () => {
     const where = service.withoutSourceWhere() as any;
     expect(where.entry_type).toEqual({ not: 'manual' });
     expect(where.source_document_type).toBeNull();
-    const not_in = where.OR[1].source_type.notIn as string[];
+    const not_in = where.OR[0].OR[1].source_type.notIn as string[];
     expect(not_in).toEqual(expect.arrayContaining(['invoice.validated', 'reversal', 'cash_register_closed']));
+  });
+
+  it('el conteo «Sin documento origen» coincide con lo que se muestra (FT1 fix P3-1)', async () => {
+    // Evalúa el where de Prisma en memoria (igualdad, not, in, notIn, OR, relación is).
+    const matches = (row: any, where: any): boolean =>
+      Object.entries(where).every(([key, cond]: [string, any]) => {
+        if (key === 'OR') return (cond as any[]).some((w) => matches(row, w));
+        if (key === 'AND') return (cond as any[]).every((w) => matches(row, w));
+        const value = row[key] ?? null;
+        if (cond === null) return value === null;
+        if (typeof cond !== 'object') return value === cond;
+        if ('is' in cond) return value !== null && matches(value, cond.is);
+        if ('not' in cond) return value !== cond.not;
+        if ('in' in cond) return cond.in.includes(value);
+        if ('notIn' in cond) return value !== null && !cond.notIn.includes(value);
+        throw new Error(`operador no soportado: ${key}`);
+      });
+    const original_sin_origen = { id: 50, entry_number: 'AE-50', entry_type: 'adjustment', source_type: null, source_id: null };
+    const original_factura = { id: 51, entry_number: 'AE-51', entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 10 };
+    const entries: any[] = [
+      { id: 1, entry_type: 'auto_invoice', source_type: null, source_id: null },
+      { id: 2, entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: null },
+      { id: 3, entry_type: 'adjustment', source_type: 'algo_viejo', source_id: 4 },
+      { id: 4, entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 10 },
+      { id: 5, entry_type: 'adjustment', source_type: 'cash_register_closed', source_id: 8 },
+      { id: 6, entry_type: 'manual', source_type: null, source_id: null },
+      { id: 7, entry_type: 'adjustment', source_type: null, source_id: null, reversal_of_entry_id: 50, reversal_of_entry: original_sin_origen },
+      { id: 8, entry_type: 'adjustment', source_type: null, source_id: null, reversal_of_entry_id: 51, reversal_of_entry: original_factura },
+      { id: 9, entry_type: 'manual', source_type: 'invoice.validated', source_id: null },
+    ];
+    const db = fakeDb({ invoices: [invoiceRow(10)], accounting_entries: [original_sin_origen, original_factura] });
+    const described = await service.describeEntries(db, 1, entries);
+    const shown_without = entries.filter((e) => described.get(e.id)!.status === 'without_source').map((e) => e.id);
+    const counted_without = entries.filter((e) => matches(e, service.withoutSourceWhere())).map((e) => e.id);
+    expect(counted_without).toEqual(shown_without);
+    expect(shown_without).toEqual([1, 2, 3, 7]);
+    const shown_manual = entries.filter((e) => described.get(e.id)!.status === 'manual').map((e) => e.id);
+    const counted_manual = entries.filter((e) => matches(e, service.manualWhere())).map((e) => e.id);
+    expect(counted_manual).toEqual(shown_manual);
   });
   it('el buscador del origen encuentra por fecha escrita (2026-03-10 o 10/03/2026)', async () => {
     const queries: Prisma.Sql[] = [];

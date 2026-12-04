@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
+  CATALOG_DOCUMENT_SOURCE_TYPES,
   CATALOG_SOURCE_TYPES,
   ENTRY_STATUS_LABELS,
   ENTRY_TYPE_LABELS,
@@ -716,14 +717,31 @@ export class SourceDocumentResolverService {
     return { OR: or };
   }
 
-  /** Asientos «Sin documento origen» (RT1.4), para filtrar y contar. */
+  /**
+   * Asientos «Sin documento origen» (RT1.4), para filtrar y contar. Sigue la
+   * misma regla que describeEntries (FT1 fix P3-1): sin columnas M4, no manual
+   * y con un origen que no se puede resolver (sin tipo, tipo fuera del
+   * catálogo o tipo de documento sin `source_id`); una reversión con
+   * `reversal_of_entry_id` hereda el origen de su asiento original.
+   */
   withoutSourceWhere(): Prisma.accounting_entriesWhereInput {
+    const not_manual = { source_document_type: null, entry_type: { not: 'manual' as const } };
     return {
-      source_document_type: null,
-      entry_type: { not: 'manual' },
+      ...not_manual,
+      OR: [
+        { reversal_of_entry_id: null, ...this.unresolvedSourceWhere() },
+        { reversal_of_entry: { is: { ...not_manual, ...this.unresolvedSourceWhere() } } },
+      ],
+    };
+  }
+
+  /** `source_type`/`source_id` que no llevan a ningún documento ni operación tipada. */
+  private unresolvedSourceWhere(): Prisma.accounting_entriesWhereInput {
+    return {
       OR: [
         { source_type: null },
         { source_type: { notIn: [...CATALOG_SOURCE_TYPES, REVERSAL_SOURCE_TYPE] } },
+        { source_type: { in: CATALOG_DOCUMENT_SOURCE_TYPES }, source_id: null },
       ],
     };
   }
@@ -745,10 +763,7 @@ export class SourceDocumentResolverService {
     return {
       entry_type: 'manual',
       source_document_type: null,
-      OR: [
-        { source_type: null },
-        { source_type: { notIn: [...CATALOG_SOURCE_TYPES, REVERSAL_SOURCE_TYPE] } },
-      ],
+      ...this.unresolvedSourceWhere(),
     };
   }
 

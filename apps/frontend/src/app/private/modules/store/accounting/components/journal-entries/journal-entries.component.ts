@@ -135,7 +135,7 @@ interface EntryStats {
               ></app-inputsearch>
               <app-options-dropdown
                 class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-                [filters]="filter_configs"
+                [filters]="filter_configs()"
                 [actions]="dropdown_actions"
                 (filterChange)="onFilterChange($event)"
                 (actionClick)="onActionClick($event)"
@@ -228,7 +228,10 @@ export class JournalEntriesComponent {
   readonly selected_entry = signal<JournalEntry | null>(null);
   readonly filter_values = signal<FilterValues>({});
 
-  filter_configs: FilterConfig[] = [
+  /** FT1 · RT1.4: tipos de documento origen (del backend, sin duplicar etiquetas). */
+  private readonly source_document_type_options = signal<Array<{ value: string; label: string }>>([]);
+
+  readonly filter_configs = computed<FilterConfig[]>(() => [
     {
       key: 'source_status',
       label: 'Origen',
@@ -238,6 +241,12 @@ export class JournalEntriesComponent {
         { value: 'without_source', label: 'Sin documento origen' },
         { value: 'manual', label: 'Manual' },
       ],
+    },
+    {
+      key: 'source_document_type',
+      label: 'Tipo de documento',
+      type: 'select',
+      options: [{ value: '', label: 'Todos los documentos' }, ...this.source_document_type_options()],
     },
     {
       key: 'status',
@@ -250,7 +259,7 @@ export class JournalEntriesComponent {
         { value: 'voided', label: 'Anulado' },
       ],
     },
-  ];
+  ]);
 
   dropdown_actions: DropdownAction[] = [
     {
@@ -378,6 +387,13 @@ export class JournalEntriesComponent {
         next: (response) => this.without_source_count.set(response.data?.without_source ?? 0),
         error: () => this.without_source_count.set(0),
       });
+    this.accountingService
+      .getSourceDocumentTypes()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => this.source_document_type_options.set(response.data ?? []),
+        error: () => this.source_document_type_options.set([]),
+      });
   }
 
   filterWithoutSource(): void {
@@ -401,6 +417,8 @@ export class JournalEntriesComponent {
       | 'without_source'
       | 'manual';
     this.store.dispatch(AccountingActions.setSourceStatusFilter({ source_status_filter }));
+    const source_document_type_filter = (values['source_document_type'] as string) || '';
+    this.store.dispatch(AccountingActions.setSourceDocumentTypeFilter({ source_document_type_filter }));
   }
 
   onActionClick(action: string): void {

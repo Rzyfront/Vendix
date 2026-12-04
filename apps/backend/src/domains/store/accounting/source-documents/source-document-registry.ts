@@ -91,7 +91,7 @@ export const SOURCE_DOCUMENT_TYPES: Record<
   expense: {
     label: 'Gasto',
     selectable: true,
-    route: () => ({ path: '/admin/expenses' }),
+    route: (id) => ({ path: '/admin/expenses', query_params: { expenseId: String(id) } }),
   },
   purchase_order: {
     label: 'Compra',
@@ -109,7 +109,10 @@ export const SOURCE_DOCUMENT_TYPES: Record<
   payroll_settlement: {
     label: 'Liquidación',
     selectable: true,
-    route: () => ({ path: '/admin/payroll/settlements' }),
+    route: (id) => ({
+      path: '/admin/payroll/settlements',
+      query_params: { settlementId: String(id) },
+    }),
   },
   refund: {
     label: 'Devolución',
@@ -124,12 +127,18 @@ export const SOURCE_DOCUMENT_TYPES: Record<
   fixed_asset: {
     label: 'Activo fijo',
     selectable: true,
-    route: () => ({ path: '/admin/accounting/fixed-assets' }),
+    route: (id) => ({
+      path: '/admin/accounting/fixed-assets',
+      query_params: { assetId: String(id) },
+    }),
   },
   inventory_adjustment: {
     label: 'Ajuste de inventario',
     selectable: true,
-    route: () => ({ path: '/admin/inventory/adjustments' }),
+    route: (id) => ({
+      path: '/admin/inventory/adjustments',
+      query_params: { adjustmentId: String(id) },
+    }),
   },
 };
 
@@ -306,3 +315,8 @@ export function isSourceDocumentType(value: unknown): value is SourceDocumentTyp
 
 /** Tipos del catálogo con documento (para el filtro «Sin documento origen»). */
 export const CATALOG_SOURCE_TYPES = Object.keys(SOURCE_TYPE_CATALOG);
+
+/** Tipos del catálogo que apuntan a un documento (sin `source_id` no se resuelven). */
+export const CATALOG_DOCUMENT_SOURCE_TYPES = Object.entries(SOURCE_TYPE_CATALOG)
+  .filter(([, entry]) => entry.document_type)
+  .map(([source_type]) => source_type);

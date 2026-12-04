@@ -49,7 +49,7 @@ import { EntrySourceLinkComponent } from '../entry-source-link/entry-source-link
             <div>
               <p class="text-xs text-text-secondary">Tipo</p>
               <p class="text-sm font-medium">
-                {{ entry()?.entry_type_label || entryTypeLabel(entry()?.entry_type ?? '') }}
+                {{ entry()?.entry_type_label || 'Otro' }}
               </p>
             </div>
             <div>
@@ -277,23 +277,6 @@ export class JournalEntryDetailComponent {
       voided: 'Anulado',
     };
     return labels[status] || status;
-  }
-
-  entryTypeLabel(type: string): string {
-    const labels: Record<string, string> = {
-      manual: 'Manual',
-      auto_invoice: 'Venta',
-      auto_payment: 'Pago',
-      auto_expense: 'Gasto',
-      auto_payroll: 'Nómina',
-      auto_inventory: 'Inventario',
-      auto_purchase: 'Compra',
-      auto_return: 'Devolución',
-      adjustment: 'Ajuste',
-      auto_installment_payment: 'Abono a cuota',
-      auto_depreciation: 'Depreciación',
-    };
-    return labels[type] || 'Otro';
   }
 
   getStatusClasses(status: string): string {
