@@ -66,6 +66,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // FV3 · TV3: Vex en nómina.
   'ai-engine/tools/domains/payroll-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/receivables-payables.tools.ts': 'fiscal',
+  // FV4 · TV4: cartera (edades, estado de cuenta, acuerdo y castigo).
+  'ai-engine/tools/domains/receivables-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/withholding.tools.ts': 'fiscal',
   // Datos fiscales de la tienda junto a roles y permisos
   'ai-engine/tools/domains/settings-admin.tools.ts': 'mixed',
@@ -138,6 +140,10 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   // Cartera y cuentas por pagar
   collect_receivable: 'standard',
   pay_payable: 'standard',
+  // FV4 · TV4: cartera
+  update_customer_collection_profile: 'standard',
+  create_payment_agreement: 'standard',
+  write_off_receivable: 'standard',
   // Nómina
   calculate_payroll: 'standard',
   approve_payroll: 'standard',
@@ -599,7 +605,7 @@ describe('fiscal-responsibility-coverage · FV5 (TV5) en el catálogo real', () 
     expect(tool?.fiscalResponsibility).toBe('strict');
     expect(tool?.irreversible).toBeUndefined();
     expect(tool?.requiredPermissions).toEqual(['store:exogenous:config:write']);
-  });
+  })
 });
 
 describe('fiscal-responsibility-coverage · FV4 (TV4) en el catálogo real', () => {
