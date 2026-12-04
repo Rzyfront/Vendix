@@ -137,6 +137,10 @@ export const invoicingRoutes: Routes = [
                     // en factura a nombre del cliente. Sin ella, una conversión
                     // fallida es invisible: el listener la deja en `failed` y su
                     // propio log remite a un endpoint que no tenía cliente.
+                    // Sin `permission` (S8.3): su backend
+                    // (`invoice-data-requests.controller.ts`) no exige ningún
+                    // permiso, así que la pestaña no se cierra a quien hoy la
+                    // usa, como `fiscal_supervisor` (F3-R6 · DT-33).
                     id: 'invoice-data-requests',
                     label: 'Solicitudes de factura',
                     shortLabel: 'Solicitudes',
@@ -144,7 +148,6 @@ export const invoicingRoutes: Routes = [
                         'Ventas a consumidor final que el cliente pidió convertir en factura a su nombre.',
                     icon: 'user-plus',
                     route: '/admin/invoicing/invoice-data-requests',
-                    permission: 'invoicing:read',
                 },
                 {
                     id: 'resolutions',

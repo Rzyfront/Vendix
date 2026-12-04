@@ -24,6 +24,7 @@ import {
 } from '../../../shared/components/module-tabs-shell/module-tab.model';
 import { invoicingRoutes } from '../../modules/store/invoicing/invoicing.routes';
 import { MenuItem } from '../../../shared/components/sidebar/sidebar.component';
+import { STORE_MODULE_BY_KEY } from '../../../shared/constants/store-module-catalog.constant';
 import {
   resolveFiscalScope,
   type FiscalArea,
@@ -516,15 +517,27 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         setUserKeys(['invoicing']);
       });
 
-      it('ve Facturación en cualquier estado, con solo la pestaña de documentos recibidos', async () => {
+      it('ve Facturación en cualquier estado, con el buzón y las solicitudes de factura', async () => {
         for (const state of FISCAL_STATES) {
           setFiscal(state.block());
           expect(await childLabels()).withContext(state.name).toEqual(['Facturación']);
         }
         const auth = TestBed.inject(AuthFacade);
+        // «Solicitudes de factura» declares no permission: its backend
+        // (invoice-data-requests.controller.ts) requires none (P2-1, DT-33).
         expect(tabs.filter((tab) => canOpenModuleTab(tab, auth)).map((tab) => tab.id)).toEqual([
           'received-documents',
+          'invoice-data-requests',
         ]);
+      });
+
+      it('«Solicitudes de factura» no exige permiso: abre sin invoicing:read, por clic y por URL', () => {
+        permissions$.next([]);
+        const auth = TestBed.inject(AuthFacade);
+        const requests = tabs.find((tab) => tab.id === 'invoice-data-requests')!;
+        expect(requests.permission).toBeUndefined();
+        expect(canOpenModuleTab(requests, auth)).toBe(true);
+        expect(runTabGuard('/admin/invoicing/invoice-data-requests')).toBe(true);
       });
 
       it('una pestaña sin su permiso lleva a la que sí puede abrir; la suya abre', () => {
@@ -534,9 +547,25 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         expect(runTabGuard('/admin/invoicing/received-documents')).toBe(true);
       });
 
+      it('sin permisos de Facturación, una pestaña cerrada lleva a «Solicitudes de factura»', () => {
+        permissions$.next([]);
+        expect(runTabGuard('/admin/invoicing/invoices')).toBe('/admin/invoicing/invoice-data-requests' as never);
+        expect(navigateByUrl).not.toHaveBeenCalled();
+      });
+
       it('sin ninguna pestaña posible llega a «No tienes acceso a esta sección»', () => {
         permissions$.next([]);
-        expect(runTabGuard('/admin/invoicing/invoices')).toBe(false);
+        const closedShell = {
+          moduleTitle: 'Facturación',
+          moduleTabs: tabs.filter((tab) => tab.permission),
+        };
+        const result = TestBed.runInInjectionContext(() =>
+          moduleTabPermissionGuard(
+            { parent: { data: closedShell } } as never,
+            { url: '/admin/invoicing/invoices' } as never,
+          ),
+        );
+        expect(result).toBe(false);
         expect(navigateByUrl).toHaveBeenCalledWith('/admin/no-access', { state: { section: 'Facturación' } });
       });
 
@@ -626,6 +655,40 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       }
     });
 
+    // Vexi (vexi-ui-command / vexi-ui-context) asks by catalog key, without the
+    // menu tree: `diagnoseModule(key)` builds the item from the catalog, and
+    // navigation goes through `applyRouteGate(route, true, 'vexi')`.
+    const VEXI_FISCAL_KEYS = ['taxes', 'fiscal_operations', 'invoicing', 'accounting', 'payroll'];
+
+    it('Vexi: diagnoseModule(key) y applyRouteGate abren los módulos fiscales en cualquier estado', () => {
+      for (const key of VEXI_FISCAL_KEYS) {
+        expect(STORE_MODULE_BY_KEY[key]).withContext(key).toBeDefined();
+      }
+      for (const state of FISCAL_STATES) {
+        setFiscal(state.block());
+        for (const key of VEXI_FISCAL_KEYS) {
+          const verdict = service.diagnoseModule(key);
+          expect(verdict.visible).withContext(`${state.name} ${key}`).toBe(true);
+          expect(verdict.detail).withContext(`${state.name} ${key}`).not.toContain('aparece cuando');
+          const route = STORE_MODULE_BY_KEY[key].route!;
+          expect(service.applyRouteGate(route, true, 'vexi')).withContext(`${state.name} ${route}`).toBe(true);
+        }
+      }
+    });
+
+    it('Vexi: un rol sin la key recibe la causa real de su panel, no la etapa fiscal', () => {
+      owner = false;
+      roles = [];
+      setUserKeys(['pos']);
+      setFiscal(fiscalStatus({}));
+      for (const key of VEXI_FISCAL_KEYS) {
+        const verdict = service.diagnoseModule(key);
+        expect(verdict.visible).withContext(key).toBe(false);
+        expect(verdict.blockedBy).withContext(key).toBe('user_panel_ui');
+        expect(verdict.detail).withContext(key).not.toMatch(/\b(fiscal_area|fiscal_scope|panel_ui|STORE_ADMIN)\b/);
+      }
+    });
+
     it('un rol sin la key ve la causa real (su panel), sin ids internos en el texto', () => {
       owner = false;
       roles = [];
@@ -674,11 +737,60 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
   /**
    * F3-R6 (DT-33): no seed role loses a Finanzas entry it sees today. `BEFORE`
    * is what each role saw before F3 in each fiscal state (develop at #1616,
-   * same seed presets: users.seed.ts panel_ui, permissions-roles.seed.ts);
+   * same seed presets: users.seed.ts panel_ui, role-panel-defaults.util.ts for
+   * fiscal_supervisor, which has no seed user, and permissions-roles.seed.ts);
    * after F3 its list must contain it. The read-only inbox, labelled
    * «Documentos recibidos» before, is the Facturación entry now (step 7).
+   *
+   * Permissions are the seed role filters evaluated over the seed catalog,
+   * narrowed to what the menu and the Facturación tabs read. manager gets
+   * `invoicing:*` (except received connections/events/match) through the
+   * catch-all branch of `managerPermissions`, admin through `adminPermissions`.
+   *
+   * Tabs: before F3 the shell showed every tab, but a tab only worked when its
+   * backend accepted the role. `beforeTabs` lists the tabs that worked; after
+   * F3 the role must still see them wherever it sees Facturación.
    */
   describe('diferencial por rol del seed (antes ⊆ después)', () => {
+    const SEED_INVOICING_PERMISSIONS = [
+      'store:settings:fiscal_status:read', 'store:settings:fiscal_status:write',
+      'organization:settings:fiscal_status:read', 'organization:settings:fiscal_status:write',
+      'invoicing:read', 'invoicing:write', 'invoicing:delete',
+      'invoicing:received:read', 'invoicing:received:import', 'invoicing:received:review',
+      'invoicing:profiles:read', 'invoicing:profiles:write', 'invoicing:profiles:delete',
+      'invoicing:profiles:set_default',
+    ];
+    /** permissions-roles.seed.ts `fiscalSupervisorPermissions`, complete (23). */
+    const FISCAL_SUPERVISOR_PERMISSIONS = [
+      'invoicing:received:read',
+      'organization:invoicing:read', 'organization:invoicing:resolutions:read',
+      'organization:invoicing:received:read', 'organization:fiscal:supervise',
+      'organization:withholding:read',
+      'organization:payroll:read', 'organization:payroll:settings:read', 'organization:payroll:reports:read',
+      'store:fiscal:dashboard:read', 'store:fiscal:obligations:read', 'store:fiscal:declarations:read',
+      'store:fiscal:close:read', 'store:fiscal:evidence:read', 'store:fiscal:history:read',
+      'store:fiscal:rules:read',
+      'organization:fiscal:dashboard:read', 'organization:fiscal:obligations:read',
+      'organization:fiscal:declarations:read', 'organization:fiscal:close:read',
+      'organization:fiscal:evidence:read', 'organization:fiscal:history:read',
+      'organization:fiscal:rules:read',
+    ];
+    /** role-panel-defaults.util.ts `STORE_ADMIN.fiscal_supervisor`. */
+    const FISCAL_SUPERVISOR_KEYS = [
+      'invoicing', 'invoicing_invoices', 'invoicing_resolutions', 'invoicing_dian_config',
+      'accounting', 'accounting_journal_entries', 'accounting_fiscal_periods', 'accounting_chart_of_accounts',
+      'accounting_account_mappings', 'accounting_flows_dashboard', 'accounting_withholding_tax',
+      'accounting_exogenous', 'cartera_dashboard', 'cartera_receivables', 'cartera_payables', 'cartera_aging',
+      'payroll', 'payroll_employees', 'payroll_runs', 'payroll_settlements', 'payroll_novelties',
+      'payroll_pila', 'payroll_advances', 'payroll_settings', 'taxes', 'taxes_ica',
+      'fiscal_operations', 'fiscal_dashboard', 'fiscal_obligations', 'fiscal_declarations', 'fiscal_close',
+      'fiscal_audit', 'fiscal_evidence', 'fiscal_history', 'fiscal_rules', 'reports',
+      'help', 'help_support', 'help_center', 'help_videos',
+    ];
+    const ALL_TABS = [
+      'invoices', 'received-documents', 'support-documents', 'invoice-data-requests',
+      'resolutions', 'profiles', 'dian-config',
+    ];
     const SEED_STORE_KEYS = [
       'dashboard', 'pos', 'products', 'ecommerce', 'orders', 'orders_sales', 'orders_purchase_orders',
       'inventory', 'customers', 'marketing', 'analytics', 'settings', 'settings_general',
@@ -689,6 +801,12 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       keys: string[];
       permissions: string[];
       before: Record<'null' | 'inactive' | 'invoicing' | 'active', string[]>;
+      /** Facturación tabs that worked before F3 (its backend accepted the role). */
+      beforeTabs?: string[];
+      /** Exact Finanzas list after F3, in every state (only where asserted). */
+      after?: string[];
+      /** Exact Facturación tabs after F3 (only where asserted). */
+      afterTabs?: string[];
     };
     const SETUP = ['Asistente fiscal', 'Activar facturación electrónica'];
     const ROLES: RoleFixture[] = [
@@ -708,15 +826,36 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         role: 'admin',
         owner: false,
         keys: SEED_STORE_KEYS,
-        permissions: ['store:settings:fiscal_status:write', 'invoicing:read', 'invoicing:write', 'invoicing:received:read'],
+        permissions: SEED_INVOICING_PERMISSIONS,
         before: { null: ['Asistente fiscal'], inactive: ['Asistente fiscal'], invoicing: [], active: [] },
+        beforeTabs: ALL_TABS,
       },
       {
         role: 'manager',
         owner: false,
         keys: SEED_STORE_KEYS,
-        permissions: ['store:settings:fiscal_status:write', 'invoicing:read', 'invoicing:write', 'invoicing:received:read'],
+        permissions: SEED_INVOICING_PERMISSIONS,
         before: { null: ['Asistente fiscal'], inactive: ['Asistente fiscal'], invoicing: [], active: [] },
+        beforeTabs: ALL_TABS,
+      },
+      {
+        // The seed role F3 changes the most: every fiscal key in its panel
+        // and no `invoicing:read`. Before, the inactive-area filter left it the
+        // read-only inbox only; now it sees its modules in every state.
+        role: 'fiscal_supervisor',
+        owner: false,
+        keys: FISCAL_SUPERVISOR_KEYS,
+        permissions: FISCAL_SUPERVISOR_PERMISSIONS,
+        before: {
+          null: ['Documentos recibidos'],
+          inactive: ['Documentos recibidos'],
+          invoicing: ['Impuestos', 'Operación fiscal', 'Facturación'],
+          active: ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
+        },
+        beforeTabs: ['received-documents', 'invoice-data-requests'],
+        after: ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
+        // The tabs whose backend asks for `invoicing:read` would answer 403.
+        afterTabs: ['received-documents', 'invoice-data-requests'],
       },
       {
         role: 'supervisor',
@@ -743,8 +882,11 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
           invoicing: ['Facturación'],
           active: ['Facturación'],
         },
+        beforeTabs: ['received-documents', 'invoice-data-requests'],
       },
     ];
+    const invoicingShell = invoicingRoutes.find((route) => route.path === '' && route.data?.['moduleTabs']);
+    const invoicingTabs = (invoicingShell?.data?.['moduleTabs'] ?? []) as ModuleTab[];
     const STATES: Array<[keyof RoleFixture['before'], () => FiscalStatusBlock | null]> = [
       ['null', () => null],
       ['inactive', () => fiscalStatus({})],
@@ -771,6 +913,21 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
           const expected = fixture.before[name].map((label) => renamed[label] ?? label);
           for (const label of expected) {
             expect(after).withContext(`${fixture.role} · ${name}`).toContain(label);
+          }
+          if (fixture.after) {
+            expect(after).withContext(`${fixture.role} · ${name}`).toEqual(fixture.after);
+          }
+          // Facturación tabs: wherever the role sees Facturación, every tab
+          // that worked before is still there, by click and by URL.
+          if (after.includes('Facturación') && fixture.beforeTabs) {
+            const auth = TestBed.inject(AuthFacade);
+            const visibleTabs = invoicingTabs.filter((tab) => canOpenModuleTab(tab, auth)).map((tab) => tab.id);
+            for (const tab of fixture.beforeTabs) {
+              expect(visibleTabs).withContext(`${fixture.role} · ${name} · pestaña ${tab}`).toContain(tab);
+            }
+            if (fixture.afterTabs) {
+              expect(visibleTabs).withContext(`${fixture.role} · ${name} · pestañas`).toEqual(fixture.afterTabs);
+            }
           }
         }
       });
