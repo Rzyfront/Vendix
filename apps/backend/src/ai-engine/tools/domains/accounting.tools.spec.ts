@@ -593,6 +593,45 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(answer.next_step).not.toContain('citando su id');
     });
 
+    it('FQ1 fix3 · DT-68: error_message con ids sale sin ellos y conserva la descripción', async () => {
+      const { deps, tools } = buildTools();
+      const RAW = [
+        'Accounting entity #3 does not belong to store #7',
+        'Unable to resolve accounting entity for organization #12',
+        'Refund #812 has unexplained fiscal residual',
+        'Missing mapping (store_id=7, order_id: 4821) for debit=33000',
+        'Retained account requires recovery of events [4821, 4822]',
+        'Invalid amount in row 15 of 9f1c2d3e-1a2b-4c3d-8e9f-0a1b2c3d4e5f',
+        "Account code '130505' not found in chart of accounts",
+      ];
+      deps.entryFailureService.listUnresolved.mockResolvedValue({
+        data: RAW.map((error_message, i) => ({
+          ...FAILURES[0],
+          id: 90 + i,
+          error_message,
+        })),
+        total: RAW.length,
+        page: 1,
+        limit: 20,
+      });
+
+      const answer = await run(tools, 'list_entry_failures', {});
+      const shown = answer.failures.map((f: any) => f.error_message);
+
+      expect(shown).toEqual([
+        'Accounting entity el documento does not belong to Tienda Centro',
+        'Unable to resolve accounting entity for tu organización',
+        'Refund el documento has unexplained fiscal residual',
+        'Missing mapping (Tienda Centro, el documento) for debit=33000',
+        'Retained account requires recovery of events (los documentos)',
+        'Invalid amount in el registro of el documento',
+        "Account code '130505' not found in chart of accounts",
+      ]);
+      for (const message of shown) {
+        expect(message).not.toMatch(/#|\b(3|7|12|812|4821|4822|15)\b|_id|9f1c2d3e/);
+      }
+    });
+
     it('sin fallos → summary en cero y sin next_step', async () => {
       const { deps, tools } = buildTools();
       deps.entryFailureService.listUnresolved.mockResolvedValue({
@@ -1482,6 +1521,35 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       });
       expect(JSON.stringify(answer)).not.toMatch(/\b(77|4821)\b/);
       expect(answer.next_step).toContain('F-12');
+    });
+
+    it('FQ1 fix3 · DT-68: la tarjeta de confirmación y el error de encolado no llevan ids', async () => {
+      const { deps, tools } = buildTools();
+      deps.entryFailureService.findOneForCurrentTenant.mockResolvedValue({
+        ...FAILURE,
+        error_message:
+          'Accounting entity #3 does not belong to store #7 (order_id=4821)',
+      });
+      deps.entryFailureService.enqueueRetry.mockRejectedValue(
+        new Error('Queue rejected job for store_id=7 failure #77'),
+      );
+
+      const previewResult = await preview(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      expect(previewResult.message).toBe(
+        'Último error: Accounting entity el documento does not belong to Tienda Centro (el documento). Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.',
+      );
+
+      const answer = await run(tools, 'retry_entry_failure', {
+        failure_id: 77,
+      });
+      expect(answer.error).toBe(
+        'Queue rejected job for Tienda Centro failure el documento',
+      );
+      // El «3» de «fallido (3 intento(s))» es el conteo, no un id: se mira el mensaje.
+      expect(previewResult.message).not.toMatch(/#|\b(3|7|77|4821)\b|_id/);
+      expect(JSON.stringify(answer)).not.toMatch(/#|\b(3|7|77|4821)\b/);
     });
 
     it('fallo ya resuelto → preview error, enqueue intacto', async () => {

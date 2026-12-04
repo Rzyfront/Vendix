@@ -268,6 +268,62 @@ function describeEntryFailure(
   return { label, event, document, store, date };
 }
 
+/**
+ * R4 · DT-68: el `error_message` crudo del fallo sale de excepciones internas
+ * («Accounting entity #3 does not belong to store #7», «Refund #812 …»,
+ * `store_id=7`). Antes de llegar a Vex o a la tarjeta de confirmación se
+ * cambian SOLO los identificadores por su etiqueta («Tu tienda», «el
+ * documento»); el resto del texto (montos, fechas, códigos PUC, periodo)
+ * se conserva porque es lo que explica el fallo.
+ */
+function sanitizeFailureMessage(
+  message: unknown,
+  store_name?: string | null,
+): string | null {
+  if (message == null) return null;
+  // Un `#id` cualquiera puede ser de otra entidad (contribución, asiento):
+  // siempre «el documento», nunca el número de documento del fallo.
+  const store = store_name ?? 'Tu tienda';
+  const document = 'el documento';
+  return (
+    String(message)
+      // UUIDs.
+      .replace(
+        /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+        document,
+      )
+      // Claves internas con valor: store_id=7, "organization_id": 3, order_id: 9.
+      .replace(
+        /["']?\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_id|id)\b["']?\s*[:=]\s*["']?\d+["']?/gi,
+        (_match, key: string) => idLabel(key, store, document),
+      )
+      // Entidad con número: «store #7», «organization 3», «tienda #7».
+      .replace(
+        /\b(stores?|tiendas?)\s*#?\s*\d+\b/gi,
+        store,
+      )
+      .replace(
+        /\b(organizations?|organizaci[oó]n(?:es)?)\s*#?\s*\d+\b/gi,
+        'tu organización',
+      )
+      // Fila o id con número: «row 12», «id 45», «ID #45».
+      .replace(/\b(rows?|filas?|ids?)\s*#?\s*\d+\b/gi, 'el registro')
+      // Listas de ids: «[4821, 4822]».
+      .replace(/\[\s*#?\d+(?:\s*,\s*#?\d+)*\s*\]/g, '(los documentos)')
+      // Cualquier «#123» restante: «Refund #812», «journal #45».
+      .replace(/#\s*\d+\b/g, document)
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+  );
+}
+
+function idLabel(key: string, store: string, document: string): string {
+  const k = key.toLowerCase();
+  if (k === 'store_id') return store;
+  if (k === 'organization_id') return 'tu organización';
+  return document;
+}
+
 /** Mensaje de `ACC_ENTRY_FAILURE_NOT_FOUND`: igual para ajeno e inexistente. */
 const ENTRY_FAILURE_NOT_FOUND_MESSAGE =
   ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.devMessage;
@@ -1496,7 +1552,10 @@ export function createAccountingTools(
               event: shown.event,
               document: shown.document,
               store: shown.store,
-              error_message: f.error_message,
+              error_message: sanitizeFailureMessage(
+                f.error_message,
+                f.store_id != null ? store_names.get(f.store_id) : null,
+              ),
               attempt_count: f.attempt_count,
               created_at: shown.date,
             };
@@ -2764,7 +2823,14 @@ export function createAccountingTools(
               to: 'reintento encolado',
             },
           ],
-          message: `Último error: ${failure.error_message ?? 'sin detalle'}. Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.`,
+          message: `Último error: ${
+            sanitizeFailureMessage(
+              failure.error_message,
+              failure.store_id != null
+                ? store_names.get(failure.store_id)
+                : null,
+            ) ?? 'sin detalle'
+          }. Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.`,
           domain: 'accounting',
         };
       },
@@ -2823,7 +2889,12 @@ export function createAccountingTools(
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: sanitizeFailureMessage(
+              describeError(error),
+              failure.store_id != null
+                ? store_names.get(failure.store_id)
+                : null,
+            ),
             next_step:
               'El reintento no se encoló. Verifica el fallo con list_entry_failures (F-12).',
           };
