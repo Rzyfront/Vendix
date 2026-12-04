@@ -8,7 +8,22 @@ import { withStoreVisibility } from '../../../../common/helpers/store-visibility
 import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
 import { UpdateJournalEntryDto } from './dto/update-journal-entry.dto';
-import { QueryJournalEntryDto } from './dto/query-journal-entry.dto';
+import {
+  QueryEntriesBySourceDto,
+  QueryJournalEntryDto,
+  QuerySourceDocumentsDto,
+} from './dto/query-journal-entry.dto';
+import {
+  DocumentRef,
+  DocumentScope,
+  RawQueryClient,
+  SourceDocumentResolverService,
+} from '../source-documents/source-document-resolver.service';
+import {
+  SOURCE_DOCUMENT_TYPES,
+  SourceDocumentType,
+  getSourceTypeEntry,
+} from '../source-documents/source-document-registry';
 import { entryLineStoreId } from '../shared/entry-line-store';
 
 const ENTRY_INCLUDE = {
@@ -46,8 +61,31 @@ const ENTRY_INCLUDE = {
   },
 };
 
+/**
+ * FT1 · RT1.4/RT2.1: filtros de origen compartidos por tienda y organización.
+ * Devuelve condiciones para combinar con AND (nunca pisa el OR de `search`).
+ */
+export function sourceFilterConditions(
+  resolver: SourceDocumentResolverService,
+  query: Pick<QueryJournalEntryDto, 'source_status' | 'source_document_type'>,
+): Prisma.accounting_entriesWhereInput[] {
+  const conditions: Prisma.accounting_entriesWhereInput[] = [];
+  if (query.source_status === 'without_source') {
+    conditions.push(resolver.withoutSourceWhere());
+  } else if (query.source_status === 'manual') {
+    conditions.push(resolver.manualWhere());
+  }
+  if (query.source_document_type) {
+    conditions.push(resolver.documentTypeWhere(query.source_document_type as SourceDocumentType));
+  }
+  return conditions;
+}
+
 @Injectable()
 export class JournalEntriesService {
+  /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
+  private readonly source_documents = new SourceDocumentResolverService();
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
@@ -77,7 +115,9 @@ export class JournalEntriesService {
 
     const skip = (page - 1) * limit;
 
+    const source_conditions = sourceFilterConditions(this.source_documents, query);
     const base_where: Prisma.accounting_entriesWhereInput = {
+      ...(source_conditions.length > 0 && { AND: source_conditions }),
       ...(search && {
         OR: [
           { entry_number: { contains: search, mode: 'insensitive' as const } },
@@ -116,7 +156,7 @@ export class JournalEntriesService {
     ]);
 
     return {
-      data,
+      data: await this.decorate(data),
       meta: {
         total,
         page,
@@ -140,7 +180,189 @@ export class JournalEntriesService {
       throw new VendixHttpException(ErrorCodes.ACC_FIND_002);
     }
 
-    return entry;
+    const [decorated] = await this.decorate([entry]);
+    return decorated;
+  }
+
+  /**
+   * FT1 · RT1.3: asientos de un documento (venta, costo, pagos, devoluciones y
+   * reversiones). Documento de otra tienda u organización → 404.
+   */
+  async findBySource(query: QueryEntriesBySourceDto) {
+    const context = this.getContext();
+    const ref: DocumentRef = {
+      type: query.document_type as SourceDocumentType,
+      id: Number(query.document_id),
+    };
+    const document = await this.source_documents.findDocument(
+      this.raw(),
+      ref,
+      this.documentScope(context),
+    );
+    if (!document) {
+      throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_002);
+    }
+    const refs = await this.source_documents.relatedDocuments(this.raw(), ref);
+    const visibility = await resolveStoreVisibilityContext(this.fiscalScope);
+    const documents_where = await this.source_documents.entriesWhereForDocuments(this.raw(), refs);
+    const entries = await this.prisma.accounting_entries.findMany({
+      where: withStoreVisibility(documents_where, 'accounting_entries', visibility),
+      include: ENTRY_INCLUDE,
+      orderBy: [{ entry_date: 'asc' }, { id: 'asc' }],
+    });
+    const ids = entries.map((e: any) => e.id);
+    const reversals = ids.length
+      ? await this.prisma.accounting_entries.findMany({
+          where: withStoreVisibility(
+            {
+              id: { notIn: ids },
+              OR: [
+                { reversal_of_entry_id: { in: ids } },
+                { source_type: 'reversal', source_id: { in: ids } },
+              ],
+            },
+            'accounting_entries',
+            visibility,
+          ),
+          include: ENTRY_INCLUDE,
+          orderBy: [{ entry_date: 'asc' }, { id: 'asc' }],
+        })
+      : [];
+    const all = [...entries, ...reversals];
+    return {
+      document: {
+        label: document.label,
+        reference: document.reference,
+        display: document.reference ? `${document.label} ${document.reference}` : document.label,
+      },
+      entries: await this.decorate(all),
+      totals: {
+        count: all.length,
+        total_debit: all.reduce((sum: number, e: any) => sum + Number(e.total_debit), 0),
+        total_credit: all.reduce((sum: number, e: any) => sum + Number(e.total_credit), 0),
+      },
+    };
+  }
+
+  /** FT1 · RT1.5: documentos existentes para el origen del asiento manual. */
+  async searchSourceDocuments(query: QuerySourceDocumentsDto) {
+    const context = this.getContext();
+    const type = query.document_type as SourceDocumentType;
+    const rows = await this.source_documents.searchDocuments(
+      this.raw(),
+      type,
+      this.documentScope(context),
+      query,
+    );
+    return rows.map((d) => ({
+      document_type: d.type,
+      document_id: d.id,
+      label: d.label,
+      reference: d.reference,
+      display: d.reference ? `${d.label} ${d.reference}` : d.label,
+      third_party_name: d.third_party_name,
+      third_party_tax_id: d.third_party_tax_id,
+      document_date: d.document_date,
+    }));
+  }
+
+  /** FT1 · RT1.4: cuántos asientos quedan «Sin documento origen» (calidad de datos). */
+  async sourceSummary() {
+    const visibility = await resolveStoreVisibilityContext(this.fiscalScope);
+    const [total, without_source, manual] = await Promise.all([
+      this.prisma.accounting_entries.count({
+        where: withStoreVisibility({}, 'accounting_entries', visibility),
+      }),
+      this.prisma.accounting_entries.count({
+        where: withStoreVisibility(
+          this.source_documents.withoutSourceWhere(),
+          'accounting_entries',
+          visibility,
+        ),
+      }),
+      this.prisma.accounting_entries.count({
+        where: withStoreVisibility(this.source_documents.manualWhere(), 'accounting_entries', visibility),
+      }),
+    ]);
+    return { total, without_source, manual };
+  }
+
+  /** Tipos de documento que se pueden elegir como origen (RT1.5). */
+  sourceDocumentTypes() {
+    return Object.entries(SOURCE_DOCUMENT_TYPES)
+      .filter(([, def]) => def.selectable)
+      .map(([value, def]) => ({ value, label: def.label }));
+  }
+
+  private async decorate<T extends Record<string, any>>(entries: T[]) {
+    const context = this.getContext();
+    return this.source_documents.decorateEntries(
+      this.raw(),
+      context.organization_id!,
+      entries as any[],
+    );
+  }
+
+  private raw(): RawQueryClient {
+    return this.prisma as unknown as RawQueryClient;
+  }
+
+  private documentScope(context: { app_type?: string; organization_id?: number; store_id?: number }): DocumentScope {
+    return {
+      organization_id: context.organization_id!,
+      store_id: context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null),
+    };
+  }
+
+  /**
+   * FT1 · RT1.5 (DT-46): origen del asiento manual solo de la lista de
+   * documentos existentes; si no existe o es ajeno → 400 en español, sin id.
+   */
+  private async resolveManualSource(
+    dto: CreateJournalEntryDto,
+    context: { app_type?: string; organization_id?: number; store_id?: number },
+  ) {
+    const none = {
+      source_type: null as string | null,
+      source_id: null as number | null,
+      source_document_type: null as string | null,
+      source_document_id: null as number | null,
+      source_reference: null as string | null,
+    };
+    let ref: DocumentRef | null = null;
+    if (dto.source_document_type != null || dto.source_document_id != null) {
+      if (!dto.source_document_type || dto.source_document_id == null) {
+        throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
+      }
+      ref = { type: dto.source_document_type as SourceDocumentType, id: Number(dto.source_document_id) };
+    } else if (dto.source_type || dto.source_id != null) {
+      // Contrato viejo (source_type/source_id): solo si apunta a un documento del catálogo.
+      const entry = getSourceTypeEntry(dto.source_type);
+      if (!entry?.document_type || dto.source_id == null) {
+        throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
+      }
+      const refs = await this.source_documents.toDocumentRefs(this.raw(), [
+        { source_type: dto.source_type!, source_id: Number(dto.source_id) },
+      ]);
+      ref = refs.get(`${dto.source_type}:${Number(dto.source_id)}`) ?? null;
+      if (!ref) throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
+    }
+    if (!ref) return none;
+    const document = await this.source_documents.findDocument(
+      this.raw(),
+      ref,
+      this.documentScope(context),
+    );
+    if (!document) {
+      throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
+    }
+    return {
+      source_type: dto.source_type || null,
+      source_id: dto.source_type ? Number(dto.source_id) : null,
+      source_document_type: ref.type,
+      source_document_id: ref.id,
+      source_reference: document.reference?.slice(0, 80) ?? null,
+    };
   }
 
   async create(create_dto: CreateJournalEntryDto) {
@@ -246,6 +468,9 @@ export class JournalEntriesService {
       );
     }
 
+    // FT1 · RT1.5: origen elegido de la lista (validado antes de escribir).
+    const source = await this.resolveManualSource(create_dto, context);
+
     // Generate entry number
     const entry_number = await this.generateEntryNumber(
       context.organization_id!,
@@ -265,8 +490,7 @@ export class JournalEntriesService {
           fiscal_period_id: create_dto.fiscal_period_id,
           entry_date: new Date(create_dto.entry_date),
           description: create_dto.description || null,
-          source_type: create_dto.source_type || null,
-          source_id: create_dto.source_id || null,
+          ...source,
           total_debit: new Prisma.Decimal(total_debit),
           total_credit: new Prisma.Decimal(total_credit),
           created_by_user_id: context.user_id,

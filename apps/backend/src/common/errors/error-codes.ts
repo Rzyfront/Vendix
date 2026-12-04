@@ -4811,6 +4811,18 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Accounting validation failed',
   },
+  ACC_SOURCE_DOC_001: {
+    code: 'ACC_SOURCE_DOC_001',
+    httpStatus: 400,
+    devMessage:
+      'El documento origen elegido no existe o no pertenece a esta tienda. Elige un documento de la lista.',
+  },
+  ACC_SOURCE_DOC_002: {
+    code: 'ACC_SOURCE_DOC_002',
+    httpStatus: 404,
+    devMessage:
+      'No encontramos ese documento en esta tienda. Vuelve a la lista y ábrelo de nuevo.',
+  },
   ACC_VALIDATE_002: {
     code: 'ACC_VALIDATE_002',
     httpStatus: 400,

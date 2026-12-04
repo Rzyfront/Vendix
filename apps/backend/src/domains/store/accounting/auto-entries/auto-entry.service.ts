@@ -11,6 +11,10 @@ import { AccountingEntryFailureService } from './accounting-entry-failure.servic
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
+import {
+  DocumentRef,
+  SourceDocumentResolverService,
+} from '../source-documents/source-document-resolver.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import {
   PlanFeatureGateService,
@@ -50,6 +54,11 @@ export interface AutoEntryEventData {
   financial_customer?: AutoEntryThirdParty;
   source_type: string;
   source_id: number;
+  /**
+   * FT1 · RT1.6: documento de negocio del asiento cuando el emisor lo conoce
+   * mejor que el catálogo (si no, se deriva de source_type/source_id).
+   */
+  source_document?: DocumentRef | null;
   organization_id: number;
   store_id?: number;
   accounting_entity_id?: number;
@@ -87,6 +96,9 @@ export interface AutoEntryThirdParty {
   type: 'customer' | 'supplier' | 'employee' | string;
   name?: string;
   tax_id?: string;
+  /** FT1 · M5: si no viene, se toma del tercero al contabilizar. */
+  dv?: string | null;
+  document_type?: string | null;
 }
 
 export interface AutoEntryLine {
@@ -159,6 +171,9 @@ export class AutoEntryService {
    * asiento. `null` = tienda sin timezone configurada (usa el fallback).
    */
   private readonly store_tz_cache = new Map<number, string | null>();
+
+  /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
+  private readonly source_documents = new SourceDocumentResolverService();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -1436,6 +1451,23 @@ export class AutoEntryService {
       return existing_entry;
     }
 
+    // FT1 · RT1.6: documento origen y tercero completo (DV, tipo de documento)
+    // del asiento nuevo. Resolver nunca bloquea el asiento: si falla, quedan
+    // NULL y se resuelven al leer como los viejos.
+    const source_document = await this.source_documents.describeForWrite(
+      db as any,
+      source_type,
+      source_id,
+      event_data.source_document ?? null,
+    );
+    const third_party_identities =
+      await this.source_documents.thirdPartyIdentities(
+        db as any,
+        valid_lines
+          .filter((line) => !line.third_party?.dv || !line.third_party?.document_type)
+          .map((line) => line.third_party),
+      );
+
     // Create the entry and lines in a transaction, auto-posted
     const writeEntry = async (tx: any) => {
       const created_entry = await tx.accounting_entries.create({
@@ -1451,6 +1483,7 @@ export class AutoEntryService {
           description,
           source_type,
           source_id,
+          ...source_document,
           total_debit: new Prisma.Decimal(total_debit),
           total_credit: new Prisma.Decimal(total_credit),
           created_by_user_id: user_id || null,
@@ -1462,6 +1495,9 @@ export class AutoEntryService {
       await tx.accounting_entry_lines.createMany({
         data: valid_lines.map((line) => {
           const account: any = account_map.get(line.account_code);
+          const identity = line.third_party
+            ? third_party_identities.get(`${line.third_party.type}:${line.third_party.id}`)
+            : undefined;
           return {
             entry_id: created_entry.id,
             account_id: account.id,
@@ -1474,6 +1510,9 @@ export class AutoEntryService {
             third_party_type: line.third_party?.type ?? null,
             third_party_name: line.third_party?.name ?? null,
             third_party_tax_id: line.third_party?.tax_id ?? null,
+            third_party_dv: line.third_party?.dv ?? identity?.dv ?? null,
+            third_party_document_type:
+              line.third_party?.document_type ?? identity?.document_type ?? null,
             // F9 · M5a: its own store when it brings one, else the header's.
             store_id: entryLineStoreId(line.store_id, created_entry.store_id),
           };

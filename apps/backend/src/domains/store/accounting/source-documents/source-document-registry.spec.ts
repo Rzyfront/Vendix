@@ -1,0 +1,240 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { Prisma } from '@prisma/client';
+import {
+  ENTRY_TYPE_LABELS,
+  SOURCE_DOCUMENT_TYPES,
+  SOURCE_TYPE_CATALOG,
+  sourceTypesForDocument,
+} from './source-document-registry';
+import {
+  RawQueryClient,
+  SourceDocumentResolverService,
+} from './source-document-resolver.service';
+
+/**
+ * FT1 · RT1.1: todo `source_type` que el código escribe en
+ * `accounting_entries` tiene entrada en el catálogo.
+ */
+const WRITERS = [
+  '../auto-entries/auto-entry.service.ts',
+  '../auto-entries/accounting-events.listener.ts',
+  '../journal-entries/journal-entry-flow.service.ts',
+];
+
+function emittedSourceTypes(): Set<string> {
+  const found = new Set<string>();
+  for (const file of WRITERS) {
+    const src = readFileSync(join(__dirname, file), 'utf8');
+    for (const m of src.matchAll(/source_type:\s*'([^']+)'/g)) found.add(m[1]);
+    // `source_type: cond ? 'a' : 'b'`
+    for (const m of src.matchAll(/source_type:\s*[\w.]+\s*\?\s*'([^']+)'\s*:\s*'([^']+)'/g)) {
+      found.add(m[1]);
+      found.add(m[2]);
+    }
+    // Constantes con nombre: `const directSource = '…'`, `RETURN_ORDER_REFUND_SOURCE = '…'`
+    for (const m of src.matchAll(/(?:[sS]ource|SOURCE)\w*\s*=\s*'([a-z_]+\.[a-z_]+)'/g)) found.add(m[1]);
+    // `const reversal_source = from_return_order ? 'a' : 'b'`
+    for (const m of src.matchAll(/_source\s*=\s*[\w.]+\s*\?\s*'([^']+)'\s*:\s*'([^']+)'/g)) {
+      found.add(m[1]);
+      found.add(m[2]);
+    }
+    const map = src.match(/const entry_type_map[^{]*\{([\s\S]*?)\n {4}\};/);
+    if (map) {
+      for (const m of map[1].matchAll(/^\s+'?([a-z_.]+)'?:/gm)) found.add(m[1]);
+    }
+  }
+  found.delete('reversal'); // reversión genérica: documento del asiento original
+  return found;
+}
+
+describe('SourceDocumentRegistry · FT1 RT1.1', () => {
+  it('cubre cada source_type emitido (un tipo nuevo sin entrada hace fallar esta prueba)', () => {
+    const emitted = emittedSourceTypes();
+    expect(emitted.size).toBeGreaterThan(60);
+    const missing = [...emitted].filter((t) => !(t in SOURCE_TYPE_CATALOG));
+    expect(missing).toEqual([]);
+  });
+
+  it('cada entrada tiene etiqueta legible en español y un tipo de documento válido', () => {
+    for (const [type, entry] of Object.entries(SOURCE_TYPE_CATALOG)) {
+      expect(entry.label.trim().length).toBeGreaterThan(0);
+      expect(entry.label).not.toContain(type);
+      if (entry.document_type) expect(SOURCE_DOCUMENT_TYPES[entry.document_type]).toBeDefined();
+    }
+  });
+
+  it('los tipos de documento pedidos tienen etiqueta y ruta (sin ids en el texto)', () => {
+    const labels = Object.values(SOURCE_DOCUMENT_TYPES).map((d) => d.label);
+    for (const label of ['Factura', 'Orden', 'Pago', 'Gasto', 'Compra', 'Nómina', 'Liquidación', 'Devolución', 'Ajuste de inventario']) {
+      expect(labels).toContain(label);
+    }
+    expect(SOURCE_DOCUMENT_TYPES.invoice.route(7)).toEqual({
+      path: '/admin/invoicing/invoices',
+      query_params: { invoiceId: '7' },
+    });
+    expect(SOURCE_DOCUMENT_TYPES.order.route(3)).toEqual({ path: '/admin/orders/3' });
+  });
+
+  it('cada valor del enum de tipo de asiento tiene etiqueta en español', () => {
+    for (const value of ['manual', 'auto_invoice', 'auto_payment', 'auto_expense', 'auto_payroll', 'auto_inventory', 'auto_purchase', 'auto_return', 'adjustment', 'auto_installment_payment', 'auto_depreciation']) {
+      expect(ENTRY_TYPE_LABELS[value]).toBeDefined();
+      expect(ENTRY_TYPE_LABELS[value]).not.toContain('_');
+    }
+  });
+
+  it('agrupa los source_type de un documento, con los indirectos aparte', () => {
+    const po = sourceTypesForDocument('purchase_order');
+    expect(po.via.purchase_order_reception).toEqual(
+      expect.arrayContaining(['purchase_order.received', 'purchase_order.advance_reclass']),
+    );
+    expect(po.direct).toEqual(expect.arrayContaining(['purchase_order.payment']));
+    expect(sourceTypesForDocument('invoice').direct).toEqual(
+      expect.arrayContaining(['invoice.validated', 'credit_note.accepted', 'withholding.applied']),
+    );
+  });
+});
+
+/** Base falsa: responde por tabla y cuenta las consultas. */
+function fakeDb(tables: Record<string, any[]>) {
+  const calls: string[] = [];
+  const db: RawQueryClient & { calls: string[] } = {
+    calls,
+    async $queryRaw<T>(query: Prisma.Sql): Promise<T> {
+      const text = query.sql;
+      const ids = (query.values.find((v) => Array.isArray(v)) as number[] | undefined) ?? [];
+      const pick = (table: string) => (tables[table] ?? []).filter((r) => ids.includes(r.id));
+      let rows: any[] = [];
+      if (text.includes('FROM accounting_entries')) rows = pick('accounting_entries');
+      else if (text.includes('FROM invoices i')) rows = pick('invoices');
+      else if (text.includes('FROM orders o') && !text.includes('FROM payments')) rows = pick('orders');
+      else if (text.includes('FROM payments p')) rows = pick('payments');
+      else if (text.includes('FROM purchase_order_receptions')) {
+        rows = (tables.purchase_order_receptions ?? []).filter((r) => ids.includes(r.source_id));
+      } else if (text.includes('FROM purchase_orders po')) rows = pick('purchase_orders');
+      else if (text.includes('FROM stores')) rows = pick('stores');
+      calls.push(text.replace(/\s+/g, ' ').slice(0, 60));
+      return rows as T;
+    },
+  };
+  return db;
+}
+
+const invoiceRow = (id: number, extra: Record<string, unknown> = {}) => ({
+  id,
+  reference: 'FE-1045',
+  variant: 'sales_invoice',
+  third_party_name: 'ACME S.A.S.',
+  third_party_tax_id: '900123456',
+  document_date: new Date('2026-03-01'),
+  organization_id: 1,
+  store_id: 5,
+  link_id: id,
+  ...extra,
+});
+
+describe('SourceDocumentResolverService · FT1 RT1.2/RT1.4', () => {
+  const service = new SourceDocumentResolverService();
+
+  it('resuelve en lote: una consulta por tipo de documento, sin N+1', async () => {
+    const db = fakeDb({
+      invoices: [invoiceRow(10), invoiceRow(11, { reference: 'FE-1046' })],
+      orders: [{ id: 20, reference: 'ORD-0001', variant: null, third_party_name: null, third_party_tax_id: null, document_date: null, organization_id: 1, store_id: 5, link_id: 20 }],
+    });
+    const result = await service.describeEntries(db, 1, [
+      { id: 1, entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 10 },
+      { id: 2, entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 11 },
+      { id: 3, entry_type: 'auto_inventory', source_type: 'order.completed', source_id: 20 },
+    ]);
+    expect(db.calls).toHaveLength(2);
+    expect(result.get(1)!.display).toBe('Factura FE-1045');
+    expect(result.get(2)!.display).toBe('Factura FE-1046');
+    expect(result.get(3)).toEqual(expect.objectContaining({ status: 'linked', display: 'Orden ORD-0001', operation: 'Costo de venta' }));
+    expect(result.get(1)!.third_party).toEqual({ name: 'ACME S.A.S.', tax_id: '900123456' });
+    expect(result.get(1)!.route).toEqual({ path: '/admin/invoicing/invoices', query_params: { invoiceId: '10' } });
+  });
+
+  it('marca «Manual», «Sin documento origen» y «Documento no disponible»', async () => {
+    const db = fakeDb({ invoices: [] });
+    const result = await service.describeEntries(db, 1, [
+      { id: 1, entry_type: 'manual', source_type: null, source_id: null },
+      { id: 2, entry_type: 'auto_invoice', source_type: null, source_id: null },
+      { id: 3, entry_type: 'adjustment', source_type: 'algo_viejo', source_id: 4 },
+      { id: 4, entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 99 },
+      { id: 5, entry_type: 'adjustment', source_type: 'cash_register_closed', source_id: 8 },
+    ]);
+    expect(result.get(1)).toEqual(expect.objectContaining({ status: 'manual', display: 'Manual' }));
+    expect(result.get(2)).toEqual(expect.objectContaining({ status: 'without_source', display: 'Sin documento origen' }));
+    expect(result.get(3)).toEqual(expect.objectContaining({ status: 'without_source', display: 'Sin documento origen' }));
+    expect(result.get(4)).toEqual(expect.objectContaining({ status: 'unavailable', display: 'Documento no disponible', route: null }));
+    expect(result.get(5)).toEqual(expect.objectContaining({ status: 'typed', display: 'Cierre de caja' }));
+    for (const source of result.values()) expect(source.display).not.toMatch(/\d/);
+  });
+
+  it('usa las columnas M4 de los asientos nuevos y el documento del original en las reversiones', async () => {
+    const db = fakeDb({
+      invoices: [invoiceRow(10)],
+      accounting_entries: [{ id: 7, entry_number: 'AE-2026-000007', entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 10 }],
+    });
+    const result = await service.describeEntries(db, 1, [
+      { id: 1, entry_type: 'manual', source_type: null, source_id: null, source_document_type: 'invoice', source_document_id: 10 },
+      { id: 8, entry_type: 'auto_invoice', source_type: 'reversal', source_id: 7 },
+    ]);
+    expect(result.get(1)!.display).toBe('Factura FE-1045');
+    expect(result.get(8)).toEqual(expect.objectContaining({ display: 'Factura FE-1045', reversal_of_entry_number: 'AE-2026-000007' }));
+  });
+
+  it('llega a la orden de compra desde la recepción (vía)', async () => {
+    const db = fakeDb({
+      purchase_order_receptions: [{ source_id: 30, document_id: 40 }],
+      purchase_orders: [{ id: 40, reference: 'OC-0040', variant: null, third_party_name: 'Proveedor SA', third_party_tax_id: '800', document_date: null, organization_id: 1, store_id: null, link_id: 40 }],
+    });
+    const result = await service.describeEntries(db, 1, [
+      { id: 1, entry_type: 'auto_purchase', source_type: 'purchase_order.received', source_id: 30 },
+    ]);
+    expect(result.get(1)).toEqual(expect.objectContaining({ display: 'Compra OC-0040', document_type: 'purchase_order', document_id: 40 }));
+  });
+
+  it('findDocument respeta organización y tienda', async () => {
+    const db = fakeDb({ invoices: [invoiceRow(10)] });
+    const ref = { type: 'invoice' as const, id: 10 };
+    expect(await service.findDocument(db, ref, { organization_id: 1, store_id: 5 })).not.toBeNull();
+    expect(await service.findDocument(db, ref, { organization_id: 1, store_id: null })).not.toBeNull();
+    expect(await service.findDocument(db, ref, { organization_id: 2, store_id: null })).toBeNull();
+    expect(await service.findDocument(db, ref, { organization_id: 1, store_id: 6 })).toBeNull();
+  });
+
+  it('describeForWrite guarda tipo, id y número; nunca lanza', async () => {
+    const db = fakeDb({ invoices: [invoiceRow(10)] });
+    await expect(service.describeForWrite(db, 'invoice.validated', 10)).resolves.toEqual({
+      source_document_type: 'invoice',
+      source_document_id: 10,
+      source_reference: 'FE-1045',
+    });
+    const broken = { $queryRaw: () => Promise.reject(new Error('boom')) } as RawQueryClient;
+    await expect(service.describeForWrite(broken, 'invoice.validated', 10)).resolves.toEqual({
+      source_document_type: null,
+      source_document_id: null,
+      source_reference: null,
+    });
+    await expect(service.describeForWrite(db, 'cash_register_closed', 3)).resolves.toEqual(
+      expect.objectContaining({ source_document_type: null }),
+    );
+  });
+
+  it('muestra el tercero con NIT-DV y nunca su id', () => {
+    expect(service.thirdPartyDisplay({ third_party_id: 77, third_party_name: 'ACME', third_party_tax_id: '900123456', third_party_dv: '7', third_party_document_type: 'NIT' }))
+      .toBe('ACME · NIT 900123456-7');
+    expect(service.thirdPartyDisplay({ third_party_name: 'Ana', third_party_tax_id: '1010', third_party_document_type: 'cc' }))
+      .toBe('Ana · CC 1010');
+    expect(service.thirdPartyDisplay({ third_party_id: 77 })).toBeNull();
+  });
+
+  it('«Sin documento origen» excluye manuales, reversiones y tipos del catálogo', () => {
+    const where = service.withoutSourceWhere() as any;
+    expect(where.entry_type).toEqual({ not: 'manual' });
+    expect(where.source_document_type).toBeNull();
+    const not_in = where.OR[1].source_type.notIn as string[];
+    expect(not_in).toEqual(expect.arrayContaining(['invoice.validated', 'reversal', 'cash_register_closed']));
+  });
+});
