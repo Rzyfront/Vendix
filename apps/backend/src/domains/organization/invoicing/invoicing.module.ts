@@ -7,6 +7,7 @@ import { S3Module } from '../../../common/services/s3.module';
 import { OrgInvoicingController } from './invoicing.controller';
 import { OrgInvoicingService } from './invoicing.service';
 import { OrgInvoicingOperationsService } from './org-invoicing-operations.service';
+import { OrgStoreOperationsGate } from '../accounting/org-store-operations.gate';
 import { InvoicingModule as StoreInvoicingModule } from '../../store/invoicing/invoicing.module';
 import { ReceivedDocumentsModule as SharedReceivedDocumentsModule } from '../../received-documents/received-documents.module';
 import { OrganizationReceivedDocumentsController } from '../../received-documents/organization-received-documents.controller';
@@ -28,7 +29,7 @@ import { OrganizationDocumentReceptionConnectionsController } from '../../receiv
     OrganizationReceivedDocumentsController,
     OrgInvoicingController,
   ],
-  providers: [OrgInvoicingService, OrgInvoicingOperationsService],
+  providers: [OrgInvoicingService, OrgInvoicingOperationsService, OrgStoreOperationsGate],
   exports: [
     OrgDianConfigModule,
     OrgInvoiceResolutionsModule,

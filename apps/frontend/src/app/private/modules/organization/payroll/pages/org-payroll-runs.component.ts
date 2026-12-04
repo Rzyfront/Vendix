@@ -173,21 +173,6 @@ type RunAction = 'calculate' | 'approve' | 'mark-paid' | 'cancel' | 'send';
             </p>
           </div>
 
-          @if (lastSend(); as result) {
-            @if (result.skipped_employees?.length) {
-              <app-alert-banner variant="warning" heading="Algunos empleados no se transmitieron" class="block mt-3">
-                <ul class="list-disc pl-5">
-                  @for (item of result.skipped_employees; track item.employee_name) {
-                    <li>{{ item.employee_name }}: {{ item.reason }}</li>
-                  }
-                </ul>
-                <p class="mt-1">
-                  Para transmitirlos, mejora el plan de su tienda o ponte al día con tu proveedor actual.
-                </p>
-              </app-alert-banner>
-            }
-          }
-
           @if (run.store_breakdown; as breakdown) {
             @if (breakdown.pending.length) {
               <app-alert-banner variant="warning" heading="Pendientes" class="block mt-3">

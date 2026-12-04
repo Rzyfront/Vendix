@@ -5,6 +5,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { OrgAccountingScopeService } from '../accounting/org-accounting-scope.service';
+import { OrgStoreOperationsGate } from '../accounting/org-store-operations.gate';
+import { PlanEmissionGateService } from '../../store/subscriptions/services/plan-emission-gate.service';
 import { InvoicingService } from '../../store/invoicing/invoicing.service';
 import { InvoiceFlowService } from '../../store/invoicing/invoice-flow/invoice-flow.service';
 import { CreditNotesService } from '../../store/invoicing/credit-notes/credit-notes.service';
@@ -47,6 +49,8 @@ export class OrgInvoicingOperationsService {
     private readonly invoiceFlow: InvoiceFlowService,
     private readonly creditNotes: CreditNotesService,
     private readonly manualEmission: ManualInvoiceEmissionService,
+    private readonly storeGate: OrgStoreOperationsGate,
+    private readonly planGate: PlanEmissionGateService,
   ) {}
 
   /** `POST organization/invoicing/invoices` — sales/export/POS documents. */
@@ -110,10 +114,18 @@ export class OrgInvoicingOperationsService {
     });
   }
 
-  /** `PATCH …/invoices/:id/reject` — DIAN event: asks the store's plan (R9). */
+  /**
+   * `PATCH …/invoices/:id/reject` — DIAN event: asks the store's plan (R9,
+   * F7-R4). The store's `reject` does not ask it, so the organization rail
+   * checks the issuing store's plan explicitly before rejecting.
+   */
   async reject(invoiceId: number) {
     return this.inInvoiceStore(invoiceId, async (invoice, store) => {
       await this.assertInvoicingArea(store);
+      await this.planGate.assertIncludes('invoicing', {
+        organization_id: this.requireOrgId(),
+        store_id: store.id,
+      });
       return this.invoiceFlow.reject(invoice.id);
     });
   }
@@ -124,6 +136,7 @@ export class OrgInvoicingOperationsService {
     const { store_id, ...rest } = dto;
     const storeDto = rest as CreateInvoiceDto;
     const store = await this.findOwnStore(store_id);
+    await this.storeGate.assertStoreOperable(store.id);
     return OrgAccountingScopeService.runInChildStoreContext(store.id, async () => {
       const options = { require_acquirer_email: storeDto.emit_immediately === true };
       const { invoice, replayed } = storeDto.client_request_id
@@ -163,6 +176,8 @@ export class OrgInvoicingOperationsService {
       throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
     }
     const store: OrgStore = { id: invoice.store.id, name: invoice.store.name };
+    // Same subscription gate the store panel applies to every write (B2).
+    await this.storeGate.assertStoreOperable(store.id);
     return OrgAccountingScopeService.runInChildStoreContext(store.id, () =>
       fn({ id: invoice.id, status: String(invoice.status) }, store),
     );

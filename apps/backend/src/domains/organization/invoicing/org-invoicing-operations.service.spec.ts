@@ -37,6 +37,8 @@ describe('OrgInvoicingOperationsService (F7a)', () => {
   let invoiceFlow: any;
   let creditNotes: any;
   let manualEmission: any;
+  let storeGate: { assertStoreOperable: jest.Mock };
+  let planGate: { assertIncludes: jest.Mock };
   let service: OrgInvoicingOperationsService;
   /** store_id seen by each store-side call, in call order. */
   let seen: Array<[string, number | undefined]>;
@@ -86,6 +88,8 @@ describe('OrgInvoicingOperationsService (F7a)', () => {
       createDebitNote: record('debitNote'),
     };
     manualEmission = { emitCreated: record('emitCreated') };
+    storeGate = { assertStoreOperable: jest.fn(async () => undefined) };
+    planGate = { assertIncludes: jest.fn(async () => undefined) };
     service = new OrgInvoicingOperationsService(
       orgPrisma,
       fiscalGate as never,
@@ -93,6 +97,8 @@ describe('OrgInvoicingOperationsService (F7a)', () => {
       invoiceFlow,
       creditNotes,
       manualEmission,
+      storeGate as never,
+      planGate as never,
     );
   });
 
@@ -245,5 +251,31 @@ describe('OrgInvoicingOperationsService (F7a)', () => {
     );
     expect((a.invoice as any).seen).toEqual([1, 1]);
     expect((b.invoice as any).seen).toEqual([2, 2]);
+  });
+
+  it('B2: a store with a blocked subscription cannot create, send or answer from the organization', async () => {
+    storeGate.assertStoreOperable.mockImplementation(async (id: number) => {
+      if (id === 2) throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_004);
+    });
+    await asOrg(async () => {
+      await expect(
+        service.createInvoice({ store_id: 2, invoice_type: 'sales_invoice' } as any),
+      ).rejects.toMatchObject({ errorCode: 'SUBSCRIPTION_004' });
+      await expect(service.send(501)).rejects.toMatchObject({ errorCode: 'SUBSCRIPTION_004' });
+      await expect(service.reject(501)).rejects.toMatchObject({ errorCode: 'SUBSCRIPTION_004' });
+      await service.createInvoice({ store_id: 1, invoice_type: 'sales_invoice' } as any);
+    });
+    expect(seen).toEqual([['create', 1]]);
+  });
+
+  it('B3 · F7-R4: «Rechazar» asks the plan of the issuing store and stops when it lacks emission', async () => {
+    await asOrg(() => service.reject(500));
+    expect(planGate.assertIncludes).toHaveBeenCalledWith('invoicing', { organization_id: ORG, store_id: 1 });
+
+    planGate.assertIncludes.mockRejectedValueOnce(
+      new VendixHttpException(ErrorCodes.PLAN_MODULE_NOT_INCLUDED, 'Tu plan Básico no incluye…'),
+    );
+    await asOrg(() => expectCode(service.reject(501), 'PLAN_MODULE_NOT_INCLUDED', 403));
+    expect(invoiceFlow.reject).toHaveBeenCalledTimes(1);
   });
 });

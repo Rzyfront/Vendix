@@ -43,6 +43,7 @@ describe('OrgPayrollService (F7b)', () => {
       run?: Record<string, unknown> | null;
       items?: Array<Record<string, unknown>>;
       blockedStores?: number[];
+      suspendedStores?: number[];
       existingOrgRun?: boolean;
       ready?: boolean;
     } = {},
@@ -126,6 +127,13 @@ describe('OrgPayrollService (F7b)', () => {
         if ((opts.blockedStores ?? []).includes(ctx.store_id)) throw denial();
       }),
     };
+    const storeGate = {
+      assertStoreOperable: jest.fn(async (id: number) => {
+        if ((opts.suspendedStores ?? []).includes(id)) {
+          throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_004);
+        }
+      }),
+    };
     const readiness = {
       isProcessReady: jest.fn(async () => ({
         ready: opts.ready ?? true,
@@ -145,8 +153,9 @@ describe('OrgPayrollService (F7b)', () => {
       {} as never,
       planGate as never,
       readiness as never,
+      storeGate as never,
     );
-    return { service, orgPrisma, globalPrisma, employees, runs, flow, planGate, readiness, seen };
+    return { service, orgPrisma, globalPrisma, employees, runs, flow, planGate, readiness, storeGate, seen };
   };
 
   const expectHttp = async (promise: Promise<unknown>, status: number, code?: string, message?: string) => {
@@ -335,40 +344,49 @@ describe('OrgPayrollService (F7b)', () => {
       },
     });
 
-    it('sends only the employees whose primary store plan includes payroll and names the rest', async () => {
+    it('judges each employee with the plan of their primary store and sends nothing if one store lacks it', async () => {
       const { service, flow, planGate } = build({
         blockedStores: [2],
-        items: [item(1, 'Ana', stores[0]), item(2, 'Beto', stores[1]), item(3, 'Caro', null)],
+        items: [item(1, 'Ana', stores[0]), item(2, 'Beto', stores[1])],
       });
-      const result = (await inOrg(() => service.sendToDian(50))) as {
-        skipped_employees: Array<{ employee_name: string; reason: string }>;
-      };
-      const options = (flow.sendToDian.mock.calls[0] as unknown[])[1] as { skip_employee_ids: Set<number> };
-      expect([...options.skip_employee_ids].sort()).toEqual([2, 3]);
-      expect(result.skipped_employees).toEqual([
-        { employee_name: 'Beto X', store_name: 'Sur', reason: 'Sin transmitir por el plan de Sur' },
-        { employee_name: 'Caro X', store_name: null, reason: 'Asigna la tienda de Caro X' },
-      ]);
+      const error = await inOrg(() => service.sendToDian(50)).then(
+        () => null,
+        (e) => e,
+      );
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.getStatus()).toBe(403);
+      expect(error.errorCode).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(JSON.stringify(error.getResponse())).toContain('el plan de Sur no incluye la nómina electrónica');
+      expect(flow.sendToDian).not.toHaveBeenCalled();
       // one verdict per store, never the «any store has emission» rule of the organization
       expect(planGate.assertIncludes).toHaveBeenCalledWith('payroll', { organization_id: ORG, store_id: 1 });
       expect(planGate.assertIncludes).toHaveBeenCalledWith('payroll', { organization_id: ORG, store_id: 2 });
       expect(planGate.assertIncludes).not.toHaveBeenCalledWith('payroll', { organization_id: ORG, store_id: null });
     });
 
-    it('answers the 403 of the plan when no employee can be transmitted', async () => {
+    it('transmits the whole run when every primary store includes payroll', async () => {
       const { service, flow } = build({
-        blockedStores: [1, 2],
         items: [item(1, 'Ana', stores[0]), item(2, 'Beto', stores[1])],
       });
-      await inOrg(() => expectHttp(service.sendToDian(50), 403, 'PLAN_MODULE_NOT_INCLUDED'));
+      await inOrg(() => service.sendToDian(50));
+      expect(flow.sendToDian).toHaveBeenCalledWith(50);
+    });
+
+    it('an employee without primary store blocks the transmission with a readable task', async () => {
+      const { service, flow } = build({ items: [item(1, 'Ana', stores[0]), item(3, 'Caro', null)] });
+      await inOrg(() =>
+        expectHttp(service.sendToDian(50), 409, 'PAYROLL_STATUS_001'),
+      );
       expect(flow.sendToDian).not.toHaveBeenCalled();
     });
 
-    it('does not resend an employee already accepted by the DIAN', async () => {
-      const { service, flow } = build({ items: [item(1, 'Ana', stores[0], 'accepted'), item(2, 'Beto', stores[1])] });
-      await inOrg(() => service.sendToDian(50));
-      const options = (flow.sendToDian.mock.calls[0] as unknown[])[1] as { skip_employee_ids: Set<number> };
-      expect([...options.skip_employee_ids]).toEqual([1]);
+    it('B2: a primary store with a blocked subscription stops the transmission', async () => {
+      const { service, flow } = build({
+        suspendedStores: [2],
+        items: [item(1, 'Ana', stores[0]), item(2, 'Beto', stores[1])],
+      });
+      await inOrg(() => expectHttp(service.sendToDian(50), 403, 'SUBSCRIPTION_004'));
+      expect(flow.sendToDian).not.toHaveBeenCalled();
     });
 
     it('a run of a store is judged by that store only: no per-employee skipping', async () => {

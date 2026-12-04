@@ -14,6 +14,7 @@ import { SettlementsService } from '../../store/payroll/settlements/settlements.
 import { SettlementFlowService } from '../../store/payroll/settlements/settlement-flow.service';
 import { PlanEmissionGateService } from '../../store/subscriptions/services/plan-emission-gate.service';
 import { OrgAccountingScopeService } from '../accounting/org-accounting-scope.service';
+import { OrgStoreOperationsGate } from '../accounting/org-store-operations.gate';
 import { CreatePayrollRunDto } from '../../store/payroll/payroll-runs/dto/create-payroll-run.dto';
 import { CreateNoveltyDto } from '../../store/payroll/novelties/dto/create-novelty.dto';
 import { UpdateNoveltyDto } from '../../store/payroll/novelties/dto/update-novelty.dto';
@@ -141,6 +142,7 @@ export class OrgPayrollService {
     private readonly settlementFlow: SettlementFlowService,
     private readonly planGate: PlanEmissionGateService,
     private readonly readiness: FiscalProcessReadinessService,
+    private readonly storeGate: OrgStoreOperationsGate,
   ) {}
 
   // ─── tenant helpers ──────────────────────────────────────────────
@@ -493,9 +495,20 @@ export class OrgPayrollService {
    * plan de {tienda}». No employee transmittable by plan -> the 403 of F2.
    * A run of one store is judged by that store alone (the flow does it).
    */
+  /**
+   * F7-R15 · P-F7.1: each employee's document is judged with the plan (and the
+   * subscription) of their PRIMARY store, never with the organization's «any
+   * store has emission» rule. Transmission is all-or-nothing: if any employee
+   * cannot be transmitted (store without electronic payroll, or no primary
+   * store), nothing is sent and the answer names the stores to fix. A partial
+   * send would leave the run without its accrual and withholdings (the run is
+   * booked once, on full DIAN acceptance), so it is not offered until that
+   * accounting rule is decided.
+   */
   async sendToDian(id: number) {
     const run = await this.assertRun(id);
     if (run.store_id != null) {
+      await this.storeGate.assertStoreOperable(run.store_id);
       return this.inStoreContext(run.store_id, () => this.flow.sendToDian(id));
     }
     const organization_id = this.requireOrgId();
@@ -514,31 +527,18 @@ export class OrgPayrollService {
 
     const verdict_by_store = new Map<number, VendixHttpException | null>();
     let first_denial: VendixHttpException | null = null;
-    const skip_ids = new Set<number>();
-    const skipped_employees: Array<{
-      employee_name: string;
-      store_name: string | null;
-      reason: string;
-    }> = [];
-    let sendable = 0;
+    const blocked_stores = new Set<string>();
+    const unassigned: string[] = [];
 
     for (const item of items) {
-      if (item.dian_status === 'accepted') {
-        skip_ids.add(item.employee_id);
-        continue;
-      }
       const name = fullName(item.employee);
       const primary = primaryStoreOf(item.employee);
       if (!primary) {
-        skip_ids.add(item.employee_id);
-        skipped_employees.push({
-          employee_name: name,
-          store_name: null,
-          reason: `Asigna la tienda de ${name}`,
-        });
+        unassigned.push(name);
         continue;
       }
       if (!verdict_by_store.has(primary.store_id)) {
+        await this.storeGate.assertStoreOperable(primary.store_id);
         try {
           await this.planGate.assertIncludes('payroll', {
             organization_id,
@@ -558,24 +558,27 @@ export class OrgPayrollService {
         }
       }
       if (verdict_by_store.get(primary.store_id)) {
-        const store_name = primary.store?.name ?? null;
-        skip_ids.add(item.employee_id);
-        skipped_employees.push({
-          employee_name: name,
-          store_name,
-          reason: `Sin transmitir por el plan de ${store_name}`,
-        });
-      } else {
-        sendable += 1;
+        blocked_stores.add(primary.store?.name ?? 'sin nombre');
       }
     }
 
-    if (sendable === 0 && first_denial) throw first_denial;
+    if (first_denial) {
+      const names = [...blocked_stores].join(', ');
+      const response = first_denial.getResponse() as { details?: Record<string, unknown> };
+      throw new VendixHttpException(
+        ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+        `No se transmitió la nómina: el plan de ${names} no incluye la nómina electrónica. Mejora el plan de esas tiendas o cambia la tienda principal de sus empleados para transmitir.`,
+        { ...(response?.details ?? {}), blocked_stores: [...blocked_stores] },
+      );
+    }
+    if (unassigned.length) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        `No se transmitió la nómina: ${unassigned.map((n) => `asigna la tienda de ${n}`).join('; ')}.`,
+      );
+    }
 
-    const result = await this.inOrganizationContext(() =>
-      this.flow.sendToDian(id, { skip_employee_ids: skip_ids }),
-    );
-    return { ...(result as object), skipped_employees };
+    return this.inOrganizationContext(() => this.flow.sendToDian(id));
   }
 
   /**

@@ -89,12 +89,7 @@ export interface OrgPayrollRunCreate {
 }
 
 export interface OrgDianSendResult {
-  dian_summary?: { sent: number; failed: number; skipped?: number; message?: string };
-  skipped_employees?: Array<{
-    employee_name: string;
-    store_name: string | null;
-    reason: string;
-  }>;
+  dian_summary?: { sent: number; failed: number; message?: string };
 }
 
 /** F7b · F7-R14: operational payroll API of the organization panel. */
