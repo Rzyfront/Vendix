@@ -162,6 +162,17 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
       Object.assign(r, data);
       return { ...r };
     }),
+    /** The retry claim: `id`, `status` and an optional `updated_at: { lt }`. */
+    updateMany: jest.fn(async ({ where, data }: any) => {
+      const rows = db.payroll.filter(
+        (x) =>
+          x.id === where.id &&
+          x.status === where.status &&
+          (!where.updated_at?.lt || x.updated_at < where.updated_at.lt),
+      );
+      rows.forEach((r) => Object.assign(r, data));
+      return { count: rows.length };
+    }),
     findFirst: jest.fn(async ({ where }: any) => {
       const r = db.payroll.find((x) => matches(x, where));
       return r ? { ...r } : null;

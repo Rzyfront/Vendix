@@ -360,6 +360,143 @@ describe('/api/v1/payroll-documents (nómina electrónica ya liquidada)', () => 
       expect(kit.payrollProvider.sendLiquidatedDocument).toHaveBeenCalledTimes(1);
     });
 
+    describe('reintento con la misma llave completa lo que quedó a medias', () => {
+      /** Moves the row and the idempotency row past the takeover TTL. */
+      const age = () => {
+        const old = new Date(Date.now() - 10 * 60_000);
+        kit.db.payroll.forEach((r) => (r.updated_at = old));
+        kit.db.idem.forEach((r) => (r.updated_at = old));
+      };
+
+      it('caída entre crear la fila y numerarla: el reintento numera y envía la misma fila', async () => {
+        // The first request died right after creating the row: no number,
+        // pending, and its idempotency row still pending.
+        kit.payrollTable.update.mockImplementationOnce(async () => {
+          throw new Error('process killed');
+        });
+        await failure(create(body()));
+        expect(kit.db.payroll).toHaveLength(1);
+        expect(kit.db.payroll[0]).toMatchObject({ number: null, status: 'pending' });
+        expect(kit.payrollProvider.sendLiquidatedDocument).not.toHaveBeenCalled();
+        expect(kit.db.idem[0]).toMatchObject({ status: 'pending' });
+        age();
+        kit.globalPrisma.api_v1_idempotency_keys.updateMany.mockResolvedValueOnce({ count: 1 });
+
+        const again = await create(body());
+
+        const id = kit.db.payroll[0].id;
+        expect(again).toMatchObject({
+          id,
+          number: `NEA${id}`,
+          status: 'accepted',
+          idempotency_replayed: true,
+          emission: { attempted: true, success: true },
+        });
+        expect(kit.db.payroll).toHaveLength(1);
+        expect(kit.db.payroll[0]).toMatchObject({ number: `NEA${id}`, status: 'accepted' });
+        expect(kit.payrollProvider.sendLiquidatedDocument).toHaveBeenCalledTimes(1);
+        expect(kit.payrollProvider.sendLiquidatedDocument.mock.calls[0][0].consecutive).toBe(String(id));
+      });
+
+      it('caída tras numerar y antes de enviar: el reintento envía con el mismo número', async () => {
+        const send = kit.payrollProvider.sendLiquidatedDocument;
+        send.mockImplementationOnce(async () => {
+          throw new Error('process killed');
+        });
+        // Simulate the crash: the row is numbered and the key completed, but
+        // the DIAN result was never stored (the row stays pending).
+        const first = await create(body());
+        Object.assign(kit.db.payroll[0], { status: 'pending', dian_message: null, emission_error_code: null });
+        age();
+
+        const again = await create(body());
+        expect(again).toMatchObject({ id: first.id, number: first.number, status: 'accepted', idempotency_replayed: true });
+        expect(kit.db.payroll).toHaveLength(1);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls[1][0].consecutive).toBe(String(first.id));
+      });
+
+      it('un documento pendiente reciente (primer intento en curso) no se reenvía', async () => {
+        await create(body());
+        Object.assign(kit.db.payroll[0], { status: 'pending', sent_at: null });
+        const again = await create(body());
+        expect(again).toMatchObject({ status: 'pending', idempotency_replayed: true });
+        expect(again.emission).toBeUndefined();
+        expect(kit.payrollProvider.sendLiquidatedDocument).toHaveBeenCalledTimes(1);
+      });
+
+      it('envío fallido (status error): la misma llave reintenta sobre la misma fila y actualiza el estado', async () => {
+        kit.payrollProvider.sendLiquidatedDocument.mockRejectedValueOnce(
+          new Error('connect ETIMEDOUT vpfe.dian.gov.co'),
+        );
+        const first = await create(body());
+        expect(first).toMatchObject({ status: 'error' });
+
+        const again = await create(body());
+        expect(again).toMatchObject({
+          id: first.id,
+          number: first.number,
+          status: 'accepted',
+          dian_status: 'accepted',
+          idempotency_replayed: true,
+          emission: { attempted: true, success: true },
+        });
+        expect(kit.db.payroll).toHaveLength(1);
+        expect(kit.db.payroll[0]).toMatchObject({ status: 'accepted', emission_error_code: null });
+        expect(kit.payrollProvider.sendLiquidatedDocument).toHaveBeenCalledTimes(2);
+        expect(kit.payrollProvider.sendLiquidatedDocument.mock.calls[1][0].consecutive).toBe(String(first.id));
+
+        // Once accepted, the key only replays.
+        await create(body());
+        expect(kit.payrollProvider.sendLiquidatedDocument).toHaveBeenCalledTimes(2);
+      });
+
+      it('el reintento que vuelve a fallar deja status error con el nuevo mensaje', async () => {
+        kit.payrollProvider.sendLiquidatedDocument
+          .mockRejectedValueOnce(new Error('primera falla'))
+          .mockRejectedValueOnce(new Error('segunda falla'));
+        await create(body());
+        const again = await create(body());
+        expect(again).toMatchObject({ status: 'error', emission: { message: 'segunda falla' } });
+        expect(kit.db.payroll).toHaveLength(1);
+        expect(kit.db.payroll[0].dian_message).toBe('segunda falla');
+      });
+
+      it('datos inválidos (rechazo de la DIAN): la misma llave devuelve el mismo rechazo sin reenviar', async () => {
+        kit.payrollProvider.sendLiquidatedDocument.mockResolvedValueOnce({
+          success: false,
+          tracking_id: 'CUNE-X',
+          cune: 'CUNE-X',
+          xml: '<x/>',
+          message: 'Documento rechazado: NIE024 regla',
+        });
+        const first = await create(body());
+        const again = await create(body());
+        expect(again).toMatchObject({ id: first.id, status: 'rejected', dian_status: 'rejected', idempotency_replayed: true });
+        expect(kit.db.payroll).toHaveLength(1);
+        expect(kit.db.payroll[0].dian_message).toBe('Documento rechazado: NIE024 regla');
+        expect(kit.payrollProvider.sendLiquidatedDocument).toHaveBeenCalledTimes(1);
+      });
+
+      it('datos inválidos en el cuerpo: la misma llave sigue respondiendo el mismo 400 sin crear ni enviar', async () => {
+        const bad = body((b) => (b.totals.net = 1));
+        const e1 = await failure(create(bad));
+        const e2 = await failure(create(bad));
+        expect(errorCode(e1)).toBe('API_V1_PAYROLL_INCONSISTENT');
+        expect(errorCode(e2)).toBe('API_V1_PAYROLL_INCONSISTENT');
+        expect(kit.db.payroll).toHaveLength(0);
+        expect(kit.payrollProvider.sendLiquidatedDocument).not.toHaveBeenCalled();
+      });
+
+      it('dos reintentos a la vez de un envío fallido: solo uno reenvía', async () => {
+        kit.payrollProvider.sendLiquidatedDocument.mockRejectedValueOnce(new Error('caída'));
+        await create(body());
+        await Promise.all([create(body()), create(body())]);
+        expect(kit.db.payroll).toHaveLength(1);
+        expect(kit.payrollProvider.sendLiquidatedDocument).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it('la idempotencia es por comercio: la misma llave en otra tienda crea su propio documento', async () => {
       await create(body());
       const other = await create(body(), 'nomina-1', kit.principal({ store_id: 2 }));
