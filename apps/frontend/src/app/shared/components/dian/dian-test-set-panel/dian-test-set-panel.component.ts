@@ -29,6 +29,8 @@ import { DIAN_API_CONTEXT, DianConfigApiService } from '../../../services/dian';
 import { formatDateOnlyUTC } from '../../../utils/date.util';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { PendingItem, readPendingFromDetails } from '../../../../core/models/fiscal-pending.model';
+import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
+
 import { FiscalPendingListComponent } from '../../fiscal-pending-list/fiscal-pending-list.component';
 import { requirementsFor } from '../fiscal-document-requirements';
 import {
@@ -81,6 +83,16 @@ interface TestSetDocumentRow {
  * El rail HTTP lo resuelve el mismo token, así que este panel opera sobre el
  * tenant abierto sin saber en qué consola está montado.
  */
+/** F5 fix P2-4: causa raíz cuando la tienda aún no registró su configuración DIAN. */
+export const NO_DIAN_CONFIG_ITEM: PendingItem = {
+  key: 'dian.config',
+  label: 'Configuración DIAN',
+  detail: 'Aún no está registrada (Software ID, PIN, Test Set ID y certificado)',
+  family: 'invoicing',
+  blocks_emission: true,
+  action_route: '/admin/invoicing/activation',
+};
+
 @Component({
   selector: 'app-dian-test-set-panel',
   standalone: true,
@@ -123,6 +135,28 @@ interface TestSetDocumentRow {
             Este eje todavía no tiene configuración DIAN. El set de pruebas se
             envía contra una configuración con certificado y resolución.
           </p>
+          <!-- F5 fix P2-4: el botón no se queda mudo: muestra lo que falta. -->
+          @if (canRun()) {
+            <div class="flex flex-wrap items-center gap-2">
+              <app-button
+                size="sm"
+                variant="primary"
+                [disabled]="busy()"
+                (clicked)="askRunConfirmation()"
+              >
+                <app-icon slot="icon" name="play" [size]="14"></app-icon>
+                Enviar set de pruebas
+              </app-button>
+            </div>
+          }
+          @if (missingRequirements().length) {
+            <div class="flex flex-col gap-2" data-testid="dian-test-set-missing">
+              <p class="text-xs font-semibold text-[var(--color-text-primary)]">
+                Así no va a funcionar el set de pruebas
+              </p>
+              <app-fiscal-pending-list [items]="missingRequirements()" />
+            </div>
+          }
         } @else {
           @if (closedByDian()) {
             <p
@@ -348,6 +382,7 @@ export class DianTestSetPanelComponent {
 
   private readonly api = inject(DianConfigApiService);
   private readonly dianContext = inject(DIAN_API_CONTEXT);
+  private readonly pending = inject(FiscalPendingService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly capabilities = computed(() => this.dianContext.capabilities());
@@ -474,7 +509,42 @@ export class DianTestSetPanelComponent {
     if (!this.canSubmitRun()) return;
     this.errorText.set(null);
     this.noticeText.set(null);
+    // F5 fix P2-4: sin configuración DIAN no hay nada que confirmar ni enviar;
+    // el clic muestra lo que falta en vez de quedarse mudo.
+    if (!this.configId()) {
+      void this.showMissingWithoutConfig();
+      return;
+    }
     this.runConfirmVisible.set(true);
+  }
+
+  /**
+   * Lista de lo que falta cuando la tienda aún no tiene configuración DIAN.
+   * Los ítems salen de la única fuente (`emission_pending` del backend vía
+   * `FiscalPendingService`); el primero explica la causa raíz. Fuera del panel
+   * de tienda u organización (super admin sobre otro tenant) solo queda esa
+   * causa raíz, porque el checklist propio no describe a ese tenant.
+   */
+  private async showMissingWithoutConfig(): Promise<void> {
+    const base = this.dianContext.basePath();
+    const scope = base.startsWith('store/')
+      ? 'store'
+      : base.startsWith('organization/')
+        ? 'organization'
+        : null;
+    let fromBackend: PendingItem[] = [];
+    if (scope) {
+      await this.pending.ensureFresh(scope);
+      fromBackend = this.pending
+        .itemsFor(['invoicing'])
+        .filter(
+          (item) =>
+            (item.key.startsWith('dian.') || item.key.startsWith('resolution.')) &&
+            item.key !== 'dian.test_set' &&
+            item.key !== 'dian.production',
+        );
+    }
+    this.missingRequirements.set([NO_DIAN_CONFIG_ITEM, ...fromBackend]);
   }
 
   askAbandonConfirmation(): void {
@@ -489,7 +559,10 @@ export class DianTestSetPanelComponent {
     const configId = this.configId();
     const resolutionId = this.selectedResolutionId();
     this.missingRequirements.set([]);
-    if (!configId) return;
+    if (!configId) {
+      void this.showMissingWithoutConfig();
+      return;
+    }
     if (resolutionId === null) {
       this.errorText.set('Elige la resolución contra la que se numera el set.');
       return;
