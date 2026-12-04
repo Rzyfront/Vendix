@@ -12,6 +12,7 @@ import { ExogenousModule } from '../../store/exogenous/exogenous.module';
 
 import { OrgExogenousController } from './org-exogenous.controller';
 import { OrgExogenousService } from './org-exogenous.service';
+import { OrgExogenousConfigController } from './org-exogenous-config.controller';
 
 /**
  * Org-native DIAN exogenous module. Exposes `/api/organization/exogenous/*`
@@ -24,7 +25,7 @@ import { OrgExogenousService } from './org-exogenous.service';
  */
 @Module({
   imports: [PrismaModule, ResponseModule, OrgAccountingModule, ExogenousModule],
-  controllers: [OrgExogenousController],
+  controllers: [OrgExogenousController, OrgExogenousConfigController],
   providers: [ModuleFlowGuard, OrgExogenousService],
   exports: [OrgExogenousService],
 })

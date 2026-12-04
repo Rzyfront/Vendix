@@ -697,6 +697,29 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.exogenous_reports;
   }
 
+  // FF1 (RF2.1, RF4.1): configuración de formatos de exógena por año. Las
+  // plantillas son globales; las copias se filtran siempre por organización y
+  // entidad fiscal en `ExogenousConfigService` (RF0.2).
+  get exogenous_format_templates() {
+    return this.baseClient.exogenous_format_templates;
+  }
+
+  get exogenous_concept_templates() {
+    return this.baseClient.exogenous_concept_templates;
+  }
+
+  get exogenous_configs() {
+    return this.baseClient.exogenous_configs;
+  }
+
+  get exogenous_config_rules() {
+    return this.baseClient.exogenous_config_rules;
+  }
+
+  get exogenous_config_audit() {
+    return this.baseClient.exogenous_config_audit;
+  }
+
   // ICA Municipal Rates (global - no scoping)
   get ica_municipal_rates() {
     return this.baseClient.ica_municipal_rates;

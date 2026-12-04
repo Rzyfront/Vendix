@@ -8,17 +8,29 @@ import { ExogenousGeneratorService } from './exogenous-generator.service';
 import { ExogenousValidatorService } from './exogenous-validator.service';
 import { ExogenousAuxiliaryService } from './exogenous-auxiliary.service';
 import { ExogenousFileBuilderService } from './exogenous-file-builder.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { ExogenousConfigController } from './config/exogenous-config.controller';
+import { ExogenousConfigService } from './config/exogenous-config.service';
+import { ExogenousConfigScopeService } from './config/exogenous-config-scope.service';
 
 @Module({
   imports: [PrismaModule, ResponseModule, S3Module],
-  controllers: [ExogenousController],
+  controllers: [ExogenousController, ExogenousConfigController],
   providers: [
     ExogenousService,
     ExogenousGeneratorService,
     ExogenousValidatorService,
     ExogenousFileBuilderService,
     ExogenousAuxiliaryService,
+    FiscalScopeService,
+    ExogenousConfigService,
+    ExogenousConfigScopeService,
   ],
-  exports: [ExogenousService, ExogenousGeneratorService],
+  exports: [
+    ExogenousService,
+    ExogenousGeneratorService,
+    ExogenousConfigService,
+    ExogenousConfigScopeService,
+  ],
 })
 export class ExogenousModule {}

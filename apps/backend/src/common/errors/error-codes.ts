@@ -5487,6 +5487,47 @@ export const ErrorCodes = {
     devMessage:
       'Este formato tiene errores conocidos; usa el auxiliar por tercero como soporte.',
   },
+  // FF1 (RF2.1-RF2.3, RF4.1): configuración de formatos por año gravable.
+  EXOGENOUS_TEMPLATE_NOT_FOUND: {
+    code: 'EXOGENOUS_TEMPLATE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'Vendix aún no publica la plantilla de este formato para ese año gravable.',
+  },
+  EXOGENOUS_CONFIG_EXISTS: {
+    code: 'EXOGENOUS_CONFIG_EXISTS',
+    httpStatus: 409,
+    devMessage:
+      'Ya existe la configuración de este formato para ese año gravable.',
+  },
+  EXOGENOUS_CONFIG_NOT_FOUND: {
+    code: 'EXOGENOUS_CONFIG_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'No hay configuración de este formato para ese año gravable. Créala desde la plantilla de Vendix.',
+  },
+  EXOGENOUS_CONFIG_READ_ONLY: {
+    code: 'EXOGENOUS_CONFIG_READ_ONLY',
+    httpStatus: 403,
+    devMessage:
+      'La exógena la configura la organización; desde la tienda solo puedes consultarla.',
+  },
+  EXOGENOUS_CONCEPT_NOT_IN_TEMPLATE: {
+    code: 'EXOGENOUS_CONCEPT_NOT_IN_TEMPLATE',
+    httpStatus: 422,
+    devMessage: 'Ese concepto no pertenece a la plantilla del formato.',
+  },
+  EXOGENOUS_RULE_INVALID: {
+    code: 'EXOGENOUS_RULE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Una de las reglas del concepto no es válida.',
+  },
+  EXOGENOUS_FISCAL_ENTITY_MISSING: {
+    code: 'EXOGENOUS_FISCAL_ENTITY_MISSING',
+    httpStatus: 409,
+    devMessage:
+      'Tu empresa aún no tiene su entidad fiscal (NIT) configurada; configúrala antes de la exógena.',
+  },
   EXOGENOUS_REPORT_EXISTS: {
     code: 'EXOGENOUS_REPORT_EXISTS',
     httpStatus: 409,
