@@ -76,7 +76,7 @@ import {
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudo cargar el mapeo de cuentas">
+        <app-alert-banner variant="danger" heading="No se pudo cargar el mapeo de cuentas">
           {{ msg }}
         </app-alert-banner>
       }

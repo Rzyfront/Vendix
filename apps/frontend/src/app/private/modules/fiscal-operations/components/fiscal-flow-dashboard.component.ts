@@ -563,7 +563,7 @@ const STATUS_LABELS: Record<FiscalFlowStageStatus, string> = {
 
       <!-- ================= Próximas obligaciones + riesgo ================= -->
       @if (overviewError()) {
-        <app-alert-banner variant="danger" title="Resumen fiscal">
+        <app-alert-banner variant="danger" heading="Resumen fiscal">
           {{ overviewError() }}
         </app-alert-banner>
       }

@@ -125,7 +125,7 @@ import {
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudieron cargar resoluciones">
+        <app-alert-banner variant="danger" heading="No se pudieron cargar resoluciones">
           {{ msg }}
         </app-alert-banner>
       }

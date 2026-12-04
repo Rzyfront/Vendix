@@ -85,13 +85,13 @@ interface ExogenousFormat {
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudo cargar la información exógena">
+        <app-alert-banner variant="danger" heading="No se pudo cargar la información exógena">
           {{ msg }}
         </app-alert-banner>
       }
 
       @if (feedback(); as msg) {
-        <app-alert-banner [variant]="feedbackVariant()" title="Validación de datos">
+        <app-alert-banner [variant]="feedbackVariant()" heading="Validación de datos">
           {{ msg }}
         </app-alert-banner>
       }

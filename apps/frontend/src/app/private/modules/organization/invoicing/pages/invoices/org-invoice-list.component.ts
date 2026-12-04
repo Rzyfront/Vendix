@@ -96,7 +96,7 @@ interface PageMeta {
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudo cargar facturación">
+        <app-alert-banner variant="danger" heading="No se pudo cargar facturación">
           {{ msg }}
         </app-alert-banner>
       }

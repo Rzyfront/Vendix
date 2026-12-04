@@ -94,7 +94,7 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudo cargar la retención en la fuente">
+        <app-alert-banner variant="danger" heading="No se pudo cargar la retención en la fuente">
           {{ msg }}
         </app-alert-banner>
       }

@@ -135,13 +135,13 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
   template: `
     <div class="space-y-4">
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="Reglas fiscales">
+        <app-alert-banner variant="danger" heading="Reglas fiscales">
           {{ msg }}
         </app-alert-banner>
       }
 
       @if (!canManage()) {
-        <app-alert-banner variant="info" title="Reglas fiscales">
+        <app-alert-banner variant="info" heading="Reglas fiscales">
           Las reglas se administran a nivel de organización. Aquí puedes
           consultar las que aplican a tu tienda.
         </app-alert-banner>
@@ -416,7 +416,7 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
     >
       <form [formGroup]="form" class="space-y-4" (ngSubmit)="save()">
         @if (formError(); as msg) {
-          <app-alert-banner variant="danger" title="Revisa el formulario">
+          <app-alert-banner variant="danger" heading="Revisa el formulario">
             {{ msg }}
           </app-alert-banner>
         }

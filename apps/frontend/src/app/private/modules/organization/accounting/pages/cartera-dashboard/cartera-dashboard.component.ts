@@ -43,7 +43,7 @@ interface CarteraDashboardBundle {
     } @else {
       <div class="space-y-6">
         @if (errorMessage(); as msg) {
-          <app-alert-banner variant="danger" title="No se pudo cargar el dashboard de cartera">
+          <app-alert-banner variant="danger" heading="No se pudo cargar el dashboard de cartera">
             {{ msg }}
           </app-alert-banner>
         }
