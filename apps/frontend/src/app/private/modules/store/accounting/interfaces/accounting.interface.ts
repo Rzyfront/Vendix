@@ -363,6 +363,8 @@ export interface QueryJournalEntryDto {
   source_document_number?: string;
   account_code?: string;
   third_party?: string;
+  /** FV6 fix1/fix2: código del centro de costo de la línea (nunca id). */
+  cost_center?: string;
   amount_min?: string;
   amount_max?: string;
 }

@@ -17,18 +17,21 @@ const CENTERS = [
   { id: 14, store_id: 7, code: 'BOD', name: 'Bodega', kind: 'operational', is_active: false },
 ];
 
-function db(over: { active?: number } = {}) {
-  const find = (where: any) =>
-    CENTERS.find(
+function db(over: { active?: number; centers?: any[] } = {}) {
+  const rows = over.centers ?? CENTERS;
+  const find = (where: any = {}) =>
+    rows.find(
       (c) =>
         (where.id === undefined || c.id === where.id) &&
         (where.code === undefined || c.code === where.code) &&
+        (where.kind === undefined || c.kind === where.kind) &&
+        (where.is_active === undefined || c.is_active === where.is_active) &&
         (where.store_id === undefined || c.store_id === where.store_id),
     ) ?? null;
   const prisma: any = {
     cost_centers: {
-      findFirst: jest.fn(async ({ where }: any) => (where.OR ? null : find(where))),
-      findMany: jest.fn(async () => CENTERS),
+      findFirst: jest.fn(async ({ where }: any) => (where?.OR ? null : find(where))),
+      findMany: jest.fn(async () => rows),
       createMany: jest.fn(),
       update: jest.fn(),
     },
@@ -113,5 +116,50 @@ describe('resolveEmployeeCostCenter (alta y edición de empleados)', () => {
 
   it('sin centro ni grupo no cambia nada', async () => {
     expect(await resolveEmployeeCostCenter(db(), scope, {})).toBeNull();
+  });
+
+  it('FV6 fix2 (P2-2): si se renombró ADM a ADMIN, el grupo administrative resuelve al centro activo del mismo grupo', async () => {
+    const renamed = db({
+      centers: [
+        { id: 11, store_id: 7, code: 'ADMIN', name: 'Administración', kind: 'administrative', is_active: true },
+        { id: 13, store_id: 7, code: 'VEN', name: 'Ventas', kind: 'sales', is_active: true },
+      ],
+    });
+    expect(await resolveEmployeeCostCenter(renamed, scope, { cost_center: 'administrative' })).toEqual({
+      cost_center_id: 11,
+      cost_center: 'administrative',
+    });
+  });
+
+  it('FV6 fix2 (P2-2): si viene un código válido resuelve a su id; si el código no existe falla en español (nunca NULL)', async () => {
+    expect(await resolveEmployeeCostCenter(db(), scope, { cost_center: 'ven' })).toEqual({
+      cost_center_id: 13,
+      cost_center: 'sales',
+    });
+    await expect(
+      resolveEmployeeCostCenter(db(), scope, { cost_center: 'NOEXISTE' }),
+    ).rejects.toMatchObject({
+      errorCode: 'PAYROLL_COST_CENTER_FIND_001',
+      response: expect.objectContaining({
+        message: expect.stringContaining('NOEXISTE'),
+      }),
+    });
+  });
+
+  it('FV6 fix2 (P2-2): si un grupo no tiene ningún centro activo en la tienda falla en español (nunca NULL)', async () => {
+    const no_admin = db({
+      centers: [
+        { id: 11, store_id: 7, code: 'ADM', name: 'Administrativo', kind: 'administrative', is_active: false },
+        { id: 13, store_id: 7, code: 'VEN', name: 'Ventas', kind: 'sales', is_active: true },
+      ],
+    });
+    await expect(
+      resolveEmployeeCostCenter(no_admin, scope, { cost_center: 'administrative' }),
+    ).rejects.toMatchObject({
+      errorCode: 'PAYROLL_COST_CENTER_FIND_001',
+      response: expect.objectContaining({
+        message: expect.stringContaining('Administrativo'),
+      }),
+    });
   });
 });

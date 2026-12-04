@@ -73,7 +73,11 @@ export async function ensureDefaultCostCenters(
 /**
  * Centro de costo de un empleado al crearlo o editarlo en una tienda:
  *  - con `cost_center_id`: ese centro (de la tienda y activo) y su grupo;
- *  - con solo el grupo (`cost_center`): el centro sembrado de ese grupo;
+ *  - con el grupo (`administrative` | `sales` | `operational`): el centro
+ *    sembrado activo de ese grupo, o el primero activo del mismo grupo si se
+ *    renombró su código; si no existe ninguno activo → error en español;
+ *  - con un código de centro de costo (p. ej. `VEN`, `BOD`): ese centro activo
+ *    de la tienda; si el código no existe → error en español (nunca NULL);
  *  - sin nada: no cambia (`null`).
  * Devuelve los dos campos que se guardan juntos, para que la causación
  * (que lee `cost_center`) y el reporte (que lee el centro) no diverjan.
@@ -94,12 +98,50 @@ export async function resolveEmployeeCostCenter(
     }
     return { cost_center_id: center.id, cost_center: center.kind };
   }
-  if (!isCostCenterKind(input.cost_center)) return null;
-  if (store_id == null) return { cost_center_id: null, cost_center: input.cost_center };
+
+  const raw = String(input.cost_center ?? '').trim();
+  if (!raw) return null;
+
+  if (isCostCenterKind(raw)) {
+    if (store_id == null) return { cost_center_id: null, cost_center: raw };
+    await ensureDefaultCostCenters(db, scope.organization_id, store_id);
+    const seeded = DEFAULT_COST_CENTERS.find((c) => c.kind === raw)!;
+    const center =
+      (await db.cost_centers.findFirst({
+        where: { store_id, code: seeded.code, is_active: true },
+      })) ??
+      (await db.cost_centers.findFirst({
+        where: { store_id, kind: raw, is_active: true },
+        orderBy: { id: 'asc' },
+      }));
+    if (!center) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_COST_CENTER_FIND_001,
+        `No encontramos un centro de costo activo para «${COST_CENTER_KIND_LABELS[raw]}» en esta tienda. Activa o elige un centro de costo antes de guardar.`,
+      );
+    }
+    return { cost_center_id: center.id, cost_center: center.kind };
+  }
+
+  const code = normalizeCostCenterCode(raw);
+  if (store_id == null) {
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_COST_CENTER_FIND_001,
+      `No encontramos un centro de costo con el código «${code}» en esta tienda.`,
+    );
+  }
   await ensureDefaultCostCenters(db, scope.organization_id, store_id);
-  const seeded = DEFAULT_COST_CENTERS.find((c) => c.kind === input.cost_center)!;
-  const center = await db.cost_centers.findFirst({
-    where: { store_id, code: seeded.code },
+  const by_code = await db.cost_centers.findFirst({
+    where: { store_id, code },
   });
-  return { cost_center_id: center?.id ?? null, cost_center: input.cost_center };
+  if (!by_code) {
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_COST_CENTER_FIND_001,
+      `No encontramos un centro de costo con el código «${code}» en esta tienda.`,
+    );
+  }
+  if (!by_code.is_active) {
+    throw new VendixHttpException(ErrorCodes.PAYROLL_COST_CENTER_INACTIVE_001);
+  }
+  return { cost_center_id: by_code.id, cost_center: by_code.kind };
 }
