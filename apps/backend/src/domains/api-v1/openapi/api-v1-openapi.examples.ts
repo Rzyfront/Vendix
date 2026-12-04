@@ -238,8 +238,11 @@ export const liveAndTest = (live: unknown, test: unknown) => ({
 export const ERROR_EXAMPLES = {
   401: { error_code: 'API_KEY_INVALID', message: 'API key inválida o expirada.' },
   403: {
+    // Real body of a key without the scope (PermissionsGuard). Blocked subscriptions
+    // (SUBSCRIPTION_*) and live emission without a plan (PLAN_MODULE_NOT_INCLUDED)
+    // are also 403 (see DESCRIPTIONS).
     error_code: 'AUTH_PERM_001',
-    message: 'La llave no tiene el scope fiscal:documents:write, o el comercio no tiene su suscripción pagada.',
+    message: 'Access denied',
   },
   404: { error_code: 'API_V1_DOCUMENT_NOT_FOUND', message: 'No se encontró el documento.' },
   409: {
