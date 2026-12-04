@@ -1456,6 +1456,7 @@ export class AutoEntryService {
     // NULL y se resuelven al leer como los viejos.
     const source_document = await this.source_documents.describeForWrite(
       db as any,
+      organization_id,
       source_type,
       source_id,
       event_data.source_document ?? null,

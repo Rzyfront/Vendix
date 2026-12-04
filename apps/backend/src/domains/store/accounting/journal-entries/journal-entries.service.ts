@@ -202,9 +202,14 @@ export class JournalEntriesService {
     if (!document) {
       throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_002);
     }
-    const refs = await this.source_documents.relatedDocuments(this.raw(), ref);
+    const organization_id = context.organization_id!;
+    const refs = await this.source_documents.relatedDocuments(this.raw(), organization_id, ref);
     const visibility = await resolveStoreVisibilityContext(this.fiscalScope);
-    const documents_where = await this.source_documents.entriesWhereForDocuments(this.raw(), refs);
+    const documents_where = await this.source_documents.entriesWhereForDocuments(
+      this.raw(),
+      organization_id,
+      refs,
+    );
     const entries = await this.prisma.accounting_entries.findMany({
       where: withStoreVisibility(documents_where, 'accounting_entries', visibility),
       include: ENTRY_INCLUDE,
@@ -341,7 +346,7 @@ export class JournalEntriesService {
       if (!entry?.document_type || dto.source_id == null) {
         throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
       }
-      const refs = await this.source_documents.toDocumentRefs(this.raw(), [
+      const refs = await this.source_documents.toDocumentRefs(this.raw(), context.organization_id!, [
         { source_type: dto.source_type!, source_id: Number(dto.source_id) },
       ]);
       ref = refs.get(`${dto.source_type}:${Number(dto.source_id)}`) ?? null;

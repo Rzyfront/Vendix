@@ -104,14 +104,22 @@ function fakeDb(tables: Record<string, any[]>) {
     async $queryRaw<T>(query: Prisma.Sql): Promise<T> {
       const text = query.sql;
       const ids = (query.values.find((v) => Array.isArray(v)) as number[] | undefined) ?? [];
-      const pick = (table: string) => (tables[table] ?? []).filter((r) => ids.includes(r.id));
+      // Como Postgres: si la consulta filtra por organización, solo esa organización.
+      const org = text.includes('organization_id =')
+        ? (query.values.filter((v) => typeof v === 'number').pop() as number | undefined)
+        : undefined;
+      const inOrg = (r: any) => org === undefined || r.organization_id === undefined || r.organization_id === org;
+      const pick = (table: string) => (tables[table] ?? []).filter((r) => ids.includes(r.id) && inOrg(r));
       let rows: any[] = [];
       if (text.includes('FROM accounting_entries')) rows = pick('accounting_entries');
+      else if (text.includes('FROM purchase_order_payments')) {
+        rows = (tables.purchase_order_payments ?? []).filter((r) => ids.includes(r.source_id) && inOrg(r));
+      }
       else if (text.includes('FROM invoices i')) rows = pick('invoices');
       else if (text.includes('FROM orders o') && !text.includes('FROM payments')) rows = pick('orders');
       else if (text.includes('FROM payments p')) rows = pick('payments');
       else if (text.includes('FROM purchase_order_receptions')) {
-        rows = (tables.purchase_order_receptions ?? []).filter((r) => ids.includes(r.source_id));
+        rows = (tables.purchase_order_receptions ?? []).filter((r) => ids.includes(r.source_id) && inOrg(r));
       } else if (text.includes('FROM purchase_orders po')) rows = pick('purchase_orders');
       else if (text.includes('FROM stores')) rows = pick('stores');
       calls.push(text.replace(/\s+/g, ' ').slice(0, 60));
@@ -207,20 +215,113 @@ describe('SourceDocumentResolverService · FT1 RT1.2/RT1.4', () => {
 
   it('describeForWrite guarda tipo, id y número; nunca lanza', async () => {
     const db = fakeDb({ invoices: [invoiceRow(10)] });
-    await expect(service.describeForWrite(db, 'invoice.validated', 10)).resolves.toEqual({
+    await expect(service.describeForWrite(db, 1, 'invoice.validated', 10)).resolves.toEqual({
       source_document_type: 'invoice',
       source_document_id: 10,
       source_reference: 'FE-1045',
     });
     const broken = { $queryRaw: () => Promise.reject(new Error('boom')) } as RawQueryClient;
-    await expect(service.describeForWrite(broken, 'invoice.validated', 10)).resolves.toEqual({
+    await expect(service.describeForWrite(broken, 1, 'invoice.validated', 10)).resolves.toEqual({
       source_document_type: null,
       source_document_id: null,
       source_reference: null,
     });
-    await expect(service.describeForWrite(db, 'cash_register_closed', 3)).resolves.toEqual(
+    await expect(service.describeForWrite(db, 1, 'cash_register_closed', 3)).resolves.toEqual(
       expect.objectContaining({ source_document_type: null }),
     );
+  });
+
+  describe('aislamiento entre organizaciones (FT1 fix P1-1)', () => {
+    // Organizaciones A (1) y B (2) con pagos y órdenes de compra con el mismo número (id 57).
+    const po = (id: number, organization_id: number, reference: string, supplier: string, nit: string) => ({
+      id, reference, variant: null, third_party_name: supplier, third_party_tax_id: nit,
+      document_date: null, organization_id, store_id: null, link_id: id,
+    });
+    const tables = () => ({
+      purchase_order_payments: [
+        { source_id: 57, document_id: 90, organization_id: 2 }, // pago 57 de B → OC 90 de B
+        { source_id: 58, document_id: 57, organization_id: 1 }, // pago 58 de A → OC 57 de A
+      ],
+      purchase_orders: [
+        po(57, 1, 'OC-A-0057', 'Proveedor A', '800111111'),
+        po(90, 2, 'OC-B-0090', 'Proveedor B', '900222222'),
+        po(91, 2, 'OC-B-0091', 'Proveedor B', '900222222'),
+      ],
+      invoices: [invoiceRow(70, { organization_id: 2, reference: 'FE-B-70' })],
+    });
+
+    it('A no ve la orden ni el NIT del proveedor de B aunque el pago de B tenga el mismo id', async () => {
+      const db = fakeDb(tables());
+      const result = await service.describeEntries(db, 1, [
+        // Asiento viejo de A: source_id = id de su OC (57), y B tiene un pago con id 57.
+        { id: 1, entry_type: 'auto_purchase', source_type: 'purchase_order.payment', source_id: 57 },
+        // Asiento nuevo de A con columnas M4 que apuntan a una OC de B.
+        { id: 2, entry_type: 'manual', source_type: null, source_id: null, source_document_type: 'purchase_order', source_document_id: 91 },
+        // Asiento viejo de A cuyo source_id solo existe como factura de B.
+        { id: 3, entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 70 },
+      ]);
+      expect(result.get(1)).toEqual(expect.objectContaining({ status: 'linked', display: 'Compra OC-A-0057', document_id: 57 }));
+      expect(result.get(1)!.third_party).toEqual({ name: 'Proveedor A', tax_id: '800111111' });
+      expect(result.get(2)).toEqual(expect.objectContaining({ status: 'unavailable', third_party: null, route: null }));
+      expect(result.get(3)).toEqual(expect.objectContaining({ status: 'unavailable', third_party: null, route: null }));
+      const shown = JSON.stringify([...result.values()]);
+      expect(shown).not.toMatch(/OC-B|Proveedor B|900222222|FE-B/);
+    });
+
+    it('B tampoco ve nada de A con los mismos números', async () => {
+      const db = fakeDb(tables());
+      const result = await service.describeEntries(db, 2, [
+        { id: 9, entry_type: 'auto_purchase', source_type: 'purchase_order.payment', source_id: 58 },
+      ]);
+      // El pago 58 es de A: en B el número se lee como id de OC 58, que no existe en B.
+      expect(result.get(9)!.status).toBe('unavailable');
+      expect(JSON.stringify(result.get(9))).not.toMatch(/OC-A|Proveedor A|800111111/);
+    });
+
+    it('describeForWrite no enlaza un documento de otra organización', async () => {
+      const db = fakeDb(tables());
+      await expect(service.describeForWrite(db, 1, 'invoice.validated', 70)).resolves.toEqual({
+        source_document_type: null, source_document_id: null, source_reference: null,
+      });
+      await expect(service.describeForWrite(db, 1, 'purchase_order.payment', 57)).resolves.toEqual({
+        source_document_type: 'purchase_order', source_document_id: 57, source_reference: 'OC-A-0057',
+      });
+    });
+
+    it('cada consulta de origen (pago, orden, documento) filtra por la organización', async () => {
+      const db = fakeDb(tables());
+      const sqls: Prisma.Sql[] = [];
+      const spy: RawQueryClient = { $queryRaw: (q: Prisma.Sql) => { sqls.push(q); return db.$queryRaw(q); } } as RawQueryClient;
+      await service.describeEntries(spy, 1, [
+        { id: 1, entry_type: 'auto_purchase', source_type: 'purchase_order.payment', source_id: 57 },
+        { id: 2, entry_type: 'auto_purchase', source_type: 'purchase_order.received', source_id: 3 },
+        { id: 3, entry_type: 'auto_invoice', source_type: 'invoice.validated', source_id: 70 },
+      ]);
+      expect(sqls.length).toBeGreaterThan(0);
+      for (const q of sqls) {
+        expect(q.sql).toMatch(/organization_id = (\?|\$\d+)/);
+        expect(q.values).toContain(1);
+      }
+    });
+  });
+
+  describe('panel de una orden de compra (FT1 fix P2-2)', () => {
+    it('no trae el pago de otra orden cuyo id coincide con el de la orden', async () => {
+      // OC 57 y OC 90 de la organización 1; el pago 57 es de la OC 90.
+      const db = fakeDb({ purchase_order_payments: [{ source_id: 57, document_id: 90, organization_id: 1 }] });
+      const where = (await service.entriesWhereForDocuments(db, 1, [{ type: 'purchase_order', id: 57 }])) as any;
+      const fallback = where.OR.filter((c: any) => c.source_id === 57);
+      expect(fallback.flatMap((c: any) => c.source_type.in)).not.toEqual(
+        expect.arrayContaining(['purchase_order.payment']),
+      );
+    });
+
+    it('sin choque, conserva el fallback de los asientos viejos que guardaron el id de la orden', async () => {
+      const db = fakeDb({ purchase_order_payments: [] });
+      const where = (await service.entriesWhereForDocuments(db, 1, [{ type: 'purchase_order', id: 57 }])) as any;
+      const fallback = where.OR.find((c: any) => c.source_id === 57 && c.source_type);
+      expect(fallback.source_type.in).toEqual(expect.arrayContaining(['purchase_order.payment', 'purchase_order.advance_payment']));
+    });
   });
 
   it('muestra el tercero con NIT-DV y nunca su id', () => {

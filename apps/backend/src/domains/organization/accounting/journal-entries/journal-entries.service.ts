@@ -208,8 +208,8 @@ export class OrgJournalEntriesService {
     if (!document) {
       throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_002);
     }
-    const refs = await this.source_documents.relatedDocuments(this.raw(), ref);
-    const where = await this.source_documents.entriesWhereForDocuments(this.raw(), refs);
+    const refs = await this.source_documents.relatedDocuments(this.raw(), orgId, ref);
+    const where = await this.source_documents.entriesWhereForDocuments(this.raw(), orgId, refs);
     const entries = await this.orgPrisma.accounting_entries.findMany({
       where,
       include: ENTRY_INCLUDE,

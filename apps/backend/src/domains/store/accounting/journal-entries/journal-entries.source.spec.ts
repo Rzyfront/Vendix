@@ -39,7 +39,7 @@ function prismaMock(invoices: any[] = []) {
       const ids = (q.values.find((v: unknown) => Array.isArray(v)) as number[]) ?? [];
       if (q.sql.includes('FROM invoices i')) return invoices.filter((r) => ids.includes(r.id));
       if (q.sql.includes('SELECT order_id AS id FROM invoices')) return [{ id: 300 }];
-      if (q.sql.includes('FROM payments WHERE order_id')) return [{ id: 400 }];
+      if (q.sql.includes('WHERE p.order_id = ANY')) return [{ id: 400 }];
       return [];
     }),
     $transaction: jest.fn((cb: any) => cb(tx)),

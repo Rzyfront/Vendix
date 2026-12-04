@@ -170,27 +170,42 @@ const DOCUMENT_SQL: Record<SourceDocumentType, Prisma.Sql> = {
       LEFT JOIN inventory_locations il ON il.id = ia.location_id`,
 };
 
-/** `source_id` → id del documento, para los tipos con `via`. */
-const VIA_SQL: Record<SourceDocumentVia, (ids: number[]) => Prisma.Sql> = {
-  depreciation_entry: (ids) => Prisma.sql`
-    SELECT id AS source_id, fixed_asset_id AS document_id
-      FROM depreciation_entries WHERE id = ANY(${ids}::int[])`,
-  purchase_order_reception: (ids) => Prisma.sql`
-    SELECT id AS source_id, purchase_order_id AS document_id
-      FROM purchase_order_receptions WHERE id = ANY(${ids}::int[])`,
-  purchase_order_payment: (ids) => Prisma.sql`
-    SELECT id AS source_id, purchase_order_id AS document_id
-      FROM purchase_order_payments WHERE id = ANY(${ids}::int[])`,
+/**
+ * `source_id` → id del documento, para los tipos con `via`. Siempre dentro de
+ * la organización (FT1 fix P1-1): los ids de otra organización no se resuelven.
+ */
+const VIA_SQL: Record<SourceDocumentVia, (ids: number[], organization_id: number) => Prisma.Sql> = {
+  depreciation_entry: (ids, org) => Prisma.sql`
+    SELECT de.id AS source_id, de.fixed_asset_id AS document_id
+      FROM depreciation_entries de
+      JOIN fixed_assets fa ON fa.id = de.fixed_asset_id
+     WHERE de.id = ANY(${ids}::int[]) AND fa.organization_id = ${org}`,
+  purchase_order_reception: (ids, org) => Prisma.sql`
+    SELECT por.id AS source_id, por.purchase_order_id AS document_id
+      FROM purchase_order_receptions por
+      JOIN purchase_orders po ON po.id = por.purchase_order_id
+     WHERE por.id = ANY(${ids}::int[]) AND po.organization_id = ${org}`,
+  purchase_order_payment: (ids, org) => Prisma.sql`
+    SELECT pop.id AS source_id, pop.purchase_order_id AS document_id
+      FROM purchase_order_payments pop
+      JOIN purchase_orders po ON po.id = pop.purchase_order_id
+     WHERE pop.id = ANY(${ids}::int[]) AND po.organization_id = ${org}`,
 };
 
-/** Inverso de VIA_SQL: ids de origen que pertenecen a un documento. */
-const VIA_REVERSE_SQL: Record<SourceDocumentVia, (document_id: number) => Prisma.Sql> = {
-  depreciation_entry: (id) => Prisma.sql`
-    SELECT id FROM depreciation_entries WHERE fixed_asset_id = ${id}`,
-  purchase_order_reception: (id) => Prisma.sql`
-    SELECT id FROM purchase_order_receptions WHERE purchase_order_id = ${id}`,
-  purchase_order_payment: (id) => Prisma.sql`
-    SELECT id FROM purchase_order_payments WHERE purchase_order_id = ${id}`,
+/** Inverso de VIA_SQL: ids de origen que pertenecen a un documento de la organización. */
+const VIA_REVERSE_SQL: Record<SourceDocumentVia, (document_id: number, organization_id: number) => Prisma.Sql> = {
+  depreciation_entry: (id, org) => Prisma.sql`
+    SELECT de.id FROM depreciation_entries de
+      JOIN fixed_assets fa ON fa.id = de.fixed_asset_id
+     WHERE de.fixed_asset_id = ${id} AND fa.organization_id = ${org}`,
+  purchase_order_reception: (id, org) => Prisma.sql`
+    SELECT por.id FROM purchase_order_receptions por
+      JOIN purchase_orders po ON po.id = por.purchase_order_id
+     WHERE por.purchase_order_id = ${id} AND po.organization_id = ${org}`,
+  purchase_order_payment: (id, org) => Prisma.sql`
+    SELECT pop.id FROM purchase_order_payments pop
+      JOIN purchase_orders po ON po.id = pop.purchase_order_id
+     WHERE pop.purchase_order_id = ${id} AND po.organization_id = ${org}`,
 };
 
 interface DocumentRow {
@@ -211,9 +226,13 @@ const refKey = (type: string, id: number) => `${type}:${id}`;
 export class SourceDocumentResolverService {
   private readonly logger = new Logger(SourceDocumentResolverService.name);
 
-  /** Lote: una consulta por tipo de documento (sin N+1). */
+  /**
+   * Lote: una consulta por tipo de documento (sin N+1), siempre filtrada por
+   * la organización del contexto (FT1 fix P1-1).
+   */
   async resolveDocuments(
     db: RawQueryClient,
+    organization_id: number,
     refs: DocumentRef[],
   ): Promise<Map<string, ResolvedDocument>> {
     const by_type = new Map<SourceDocumentType, Set<number>>();
@@ -226,18 +245,21 @@ export class SourceDocumentResolverService {
     for (const [type, id_set] of by_type) {
       const ids = [...id_set];
       const rows = await db.$queryRaw<DocumentRow[]>(
-        Prisma.sql`SELECT * FROM (${DOCUMENT_SQL[type]}) d WHERE d.id = ANY(${ids}::int[])`,
+        Prisma.sql`SELECT * FROM (${DOCUMENT_SQL[type]}) d
+                    WHERE d.id = ANY(${ids}::int[]) AND d.organization_id = ${organization_id}`,
       );
       for (const row of rows) {
+        if (Number(row.organization_id) !== organization_id) continue;
         result.set(refKey(type, Number(row.id)), this.toResolved(type, row));
       }
     }
     return result;
   }
 
-  /** Lote: `(source_type, source_id)` → documento (una consulta por `via`). */
+  /** Lote: `(source_type, source_id)` → documento de la organización (una consulta por `via`). */
   async toDocumentRefs(
     db: RawQueryClient,
+    organization_id: number,
     sources: Array<{ source_type: string | null; source_id: number | null }>,
   ): Promise<Map<string, DocumentRef | null>> {
     const result = new Map<string, DocumentRef | null>();
@@ -260,7 +282,7 @@ export class SourceDocumentResolverService {
     for (const [via, id_set] of pending) {
       const ids = [...id_set];
       const rows = await db.$queryRaw<Array<{ source_id: number; document_id: number }>>(
-        VIA_SQL[via](ids),
+        VIA_SQL[via](ids, organization_id),
       );
       const mapped = new Map(rows.map((r) => [Number(r.source_id), Number(r.document_id)]));
       for (const { source_type, source_id } of sources) {
@@ -272,7 +294,8 @@ export class SourceDocumentResolverService {
           document_id != null
             ? { type: entry.document_type!, id: document_id }
             : via === 'purchase_order_payment'
-              ? // Asientos viejos sin payment_id guardaron el id de la orden.
+              ? // Asientos viejos sin payment_id guardaron el id de la orden;
+                // resolveDocuments la valida contra la organización.
                 { type: entry.document_type!, id: source_id }
               : null,
         );
@@ -325,7 +348,7 @@ export class SourceDocumentResolverService {
     const legacy = [...effective.values()].filter(
       (e) => !e.source_document_type && e.source_type && e.source_id != null,
     );
-    const legacy_refs = await this.toDocumentRefs(db, legacy);
+    const legacy_refs = await this.toDocumentRefs(db, organization_id, legacy);
     const ref_of = (e: EntryForSource): DocumentRef | null => {
       if (e.source_document_type && e.source_document_id != null) {
         return isSourceDocumentType(e.source_document_type)
@@ -338,7 +361,7 @@ export class SourceDocumentResolverService {
     const refs = [...effective.values()]
       .map(ref_of)
       .filter((r): r is DocumentRef => r !== null);
-    const documents = await this.resolveDocuments(db, refs);
+    const documents = await this.resolveDocuments(db, organization_id, refs);
 
     for (const e of entries) {
       const source = effective.get(e.id)!;
@@ -397,6 +420,7 @@ export class SourceDocumentResolverService {
   /** Columnas M4 de un asiento nuevo (RT1.6). Nunca bloquea el asiento. */
   async describeForWrite(
     db: RawQueryClient,
+    organization_id: number,
     source_type: string | null | undefined,
     source_id: number | null | undefined,
     hint?: DocumentRef | null,
@@ -409,16 +433,18 @@ export class SourceDocumentResolverService {
     try {
       let ref: DocumentRef | null = hint ?? null;
       if (!ref && source_type && source_id != null) {
-        const refs = await this.toDocumentRefs(db, [{ source_type, source_id }]);
+        const refs = await this.toDocumentRefs(db, organization_id, [{ source_type, source_id }]);
         ref = refs.get(refKey(source_type, source_id)) ?? null;
       }
       if (!ref) return empty;
-      const documents = await this.resolveDocuments(db, [ref]);
+      const documents = await this.resolveDocuments(db, organization_id, [ref]);
       const document = documents.get(refKey(ref.type, ref.id));
+      // Documento de otra organización (o inexistente): no se enlaza.
+      if (!document) return empty;
       return {
         source_document_type: ref.type,
         source_document_id: ref.id,
-        source_reference: document?.reference?.slice(0, 80) ?? null,
+        source_reference: document.reference?.slice(0, 80) ?? null,
       };
     } catch (error) {
       this.logger.warn(
@@ -546,7 +572,9 @@ export class SourceDocumentResolverService {
     scope: DocumentScope,
   ): Promise<ResolvedDocument | null> {
     if (!isSourceDocumentType(ref.type) || !Number.isInteger(ref.id)) return null;
-    const document = (await this.resolveDocuments(db, [ref])).get(refKey(ref.type, ref.id));
+    const document = (await this.resolveDocuments(db, scope.organization_id, [ref])).get(
+      refKey(ref.type, ref.id),
+    );
     if (!document || !this.inScope(document, scope)) return null;
     return document;
   }
@@ -596,7 +624,11 @@ export class SourceDocumentResolverService {
    * propio documento más los que lo completan (la factura trae su orden y los
    * pagos de esa orden; la orden, sus pagos, devoluciones y facturas).
    */
-  async relatedDocuments(db: RawQueryClient, ref: DocumentRef): Promise<DocumentRef[]> {
+  async relatedDocuments(
+    db: RawQueryClient,
+    organization_id: number,
+    ref: DocumentRef,
+  ): Promise<DocumentRef[]> {
     const refs: DocumentRef[] = [ref];
     const push = (type: SourceDocumentType, rows: Array<{ id: number | null }>) => {
       for (const r of rows) if (r.id != null) refs.push({ type, id: Number(r.id) });
@@ -604,25 +636,33 @@ export class SourceDocumentResolverService {
     let order_ids: number[] = [];
     if (ref.type === 'invoice') {
       const rows = await db.$queryRaw<Array<{ id: number | null }>>(
-        Prisma.sql`SELECT order_id AS id FROM invoices WHERE id = ${ref.id} AND order_id IS NOT NULL`,
+        Prisma.sql`SELECT order_id AS id FROM invoices
+                    WHERE id = ${ref.id} AND order_id IS NOT NULL AND organization_id = ${organization_id}`,
       );
       push('order', rows);
       order_ids = rows.map((r) => Number(r.id));
     } else if (ref.type === 'order') {
       order_ids = [ref.id];
       push('invoice', await db.$queryRaw<Array<{ id: number }>>(
-        Prisma.sql`SELECT id FROM invoices WHERE order_id = ${ref.id}`,
+        Prisma.sql`SELECT id FROM invoices WHERE order_id = ${ref.id} AND organization_id = ${organization_id}`,
       ));
       push('refund', await db.$queryRaw<Array<{ id: number }>>(
-        Prisma.sql`SELECT id FROM refunds WHERE order_id = ${ref.id}`,
+        Prisma.sql`SELECT r.id FROM refunds r
+                    JOIN orders o ON o.id = r.order_id
+                    JOIN stores st ON st.id = o.store_id
+                   WHERE r.order_id = ${ref.id} AND st.organization_id = ${organization_id}`,
       ));
       push('return_order', await db.$queryRaw<Array<{ id: number }>>(
-        Prisma.sql`SELECT id FROM return_orders WHERE related_order_id = ${ref.id}`,
+        Prisma.sql`SELECT id FROM return_orders
+                   WHERE related_order_id = ${ref.id} AND organization_id = ${organization_id}`,
       ));
     }
     if (order_ids.length > 0) {
       push('payment', await db.$queryRaw<Array<{ id: number }>>(
-        Prisma.sql`SELECT id FROM payments WHERE order_id = ANY(${order_ids}::int[])`,
+        Prisma.sql`SELECT p.id FROM payments p
+                    JOIN orders o ON o.id = p.order_id
+                    JOIN stores st ON st.id = o.store_id
+                   WHERE p.order_id = ANY(${order_ids}::int[]) AND st.organization_id = ${organization_id}`,
       ));
     }
     return refs;
@@ -634,12 +674,28 @@ export class SourceDocumentResolverService {
    */
   async entriesWhereForDocuments(
     db: RawQueryClient,
+    organization_id: number,
     refs: DocumentRef[],
   ): Promise<Prisma.accounting_entriesWhereInput> {
     const or: Prisma.accounting_entriesWhereInput[] = [];
     for (const ref of refs) {
       or.push({ source_document_type: ref.type, source_document_id: ref.id });
-      const { direct, via } = sourceTypesForDocument(ref.type);
+      const sources = sourceTypesForDocument(ref.type);
+      const { via } = sources;
+      let direct = sources.direct;
+      // FT1 fix P2-2: el fallback «source_id = id de la orden» de los pagos de
+      // compra viejos solo aplica si ese número no es el id de un pago de la
+      // organización; si lo es, el asiento es de ese pago (y de su orden), que
+      // ya se busca por `via` con el id de la orden. Así lo lee describeEntries.
+      if (via.purchase_order_payment?.length) {
+        const clash = await db.$queryRaw<Array<{ id: number }>>(
+          VIA_SQL.purchase_order_payment([ref.id], organization_id),
+        );
+        if (clash.length > 0) {
+          const payment_types = new Set(via.purchase_order_payment);
+          direct = direct.filter((t) => !payment_types.has(t));
+        }
+      }
       if (direct.length > 0) {
         or.push({
           source_document_type: null,
@@ -648,7 +704,9 @@ export class SourceDocumentResolverService {
         });
       }
       for (const [via_key, types] of Object.entries(via) as Array<[SourceDocumentVia, string[]]>) {
-        const rows = await db.$queryRaw<Array<{ id: number }>>(VIA_REVERSE_SQL[via_key](ref.id));
+        const rows = await db.$queryRaw<Array<{ id: number }>>(
+          VIA_REVERSE_SQL[via_key](ref.id, organization_id),
+        );
         const ids = rows.map((r) => Number(r.id));
         if (ids.length > 0) {
           or.push({ source_document_type: null, source_type: { in: types }, source_id: { in: ids } });
