@@ -41,7 +41,7 @@ import {
   template: `
     <div class="w-full space-y-4">
       @if (scope === 'organization') {
-        <app-org-fiscal-scope-selector [selectedStoreId]="storeId() ?? null" [showHeader]="false" (storeChange)="onFiscalStoreChange($event)" />
+        <app-org-fiscal-scope-selector [selectedStoreId]="storeId() ?? null" [showHeader]="false" [entityLevel]="true" (storeChange)="onFiscalStoreChange($event)" />
       }
       <div #statsStrip class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
         <app-stats title="Nuevas" [value]="summaryValue('new')" smallText="Por revisar" iconName="inbox" iconBgColor="bg-primary/10" iconColor="text-primary" />
