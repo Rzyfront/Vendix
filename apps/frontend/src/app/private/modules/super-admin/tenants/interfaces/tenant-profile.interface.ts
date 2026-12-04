@@ -289,6 +289,18 @@ export interface OrganizationStoreRow {
   readonly dian: readonly OrganizationStoreDian[];
 }
 
+/**
+ * «Configuración fiscal» of a store of the organization: where its fiscal
+ * configuration lives in the tenant console (the store itself, or the
+ * organization when it owns a single fiscal identity).
+ */
+export interface OrganizationStoreFiscalEntry {
+  readonly organization: OrganizationStores['organization'];
+  readonly store: { readonly id: number; readonly name: string; readonly is_active: boolean };
+  readonly fiscal_scope: 'STORE' | 'ORGANIZATION';
+  readonly target: { readonly scope: TenantScopeSegment; readonly tenant_id: number };
+}
+
 export interface OrganizationStores {
   readonly organization: {
     readonly id: number;

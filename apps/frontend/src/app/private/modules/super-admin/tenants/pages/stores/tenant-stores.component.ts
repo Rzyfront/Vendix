@@ -9,6 +9,7 @@ import {
   ResponsiveDataViewComponent,
   TableAction,
   TableColumn,
+  ToastService,
 } from '../../../../../../shared/components';
 import type { ItemListCardConfig } from '../../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
@@ -17,6 +18,7 @@ import { TenantContextStore } from '../../state/tenant-context.store';
 import {
   DIAN_ENABLEMENT_LABELS,
   OrganizationStoreDian,
+  OrganizationStoreFiscalEntry,
   OrganizationStoreRow,
   OrganizationStores,
 } from '../../interfaces/tenant-profile.interface';
@@ -82,6 +84,11 @@ type StoreRow = OrganizationStoreRow & {
  * NIT, el estado de su suscripción y la DIAN por tipo de documento. Cada fila
  * abre la ficha de la tienda. Una organización aliada lleva la marca
  * «Aliado API».
+ *
+ * «Configuración fiscal» abre la pantalla fiscal existente de la consola de
+ * tenants. Antes de navegar, el backend resuelve la tienda DENTRO de esta
+ * organización (404 si es de otra) y dice dónde vive su configuración fiscal:
+ * en la tienda o, con NIT único, en la organización.
  */
 @Component({
   selector: 'app-tenant-stores',
@@ -103,6 +110,11 @@ type StoreRow = OrganizationStoreRow & {
           <app-badge variant="primary" size="sm" data-testid="tenant-stores-api-partner">Aliado API</app-badge>
         }
       </div>
+      @if (data()?.organization?.is_api_partner && rows().length > 0) {
+        <p class="px-4 pt-3 text-sm text-text-secondary" data-testid="tenant-stores-fiscal-hint">
+          Cada tienda del aliado tiene su propia configuración fiscal. Ábrela con «Configuración fiscal».
+        </p>
+      }
 
       @if (error(); as message) {
         <div class="p-4">
@@ -137,6 +149,7 @@ export class TenantStoresComponent implements OnInit {
   private readonly context = inject(TenantContextStore);
   private readonly api = inject(SuperadminTenantApiService);
   private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly data = signal<OrganizationStores | null>(null);
@@ -187,6 +200,12 @@ export class TenantStoresComponent implements OnInit {
   };
 
   readonly actions: TableAction[] = [
+    {
+      label: 'Configuración fiscal',
+      icon: 'file-check',
+      variant: 'primary',
+      action: (row: StoreRow) => this.openFiscal(row),
+    },
     { label: 'Abrir ficha', icon: 'eye', variant: 'info', action: (row: StoreRow) => this.open(row) },
   ];
 
@@ -211,5 +230,27 @@ export class TenantStoresComponent implements OnInit {
 
   open(row: OrganizationStoreRow): void {
     void this.router.navigate(['/super-admin/stores', row.id]);
+  }
+
+  openFiscal(row: OrganizationStoreRow): void {
+    const organizationId = this.context.tenantId();
+    if (!organizationId) return;
+    this.api
+      .getOrganizationStoreFiscalEntry(organizationId, row.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          const target: OrganizationStoreFiscalEntry['target'] | undefined = res.data?.target;
+          if (!target) return;
+          void this.router.navigate(['/super-admin', target.scope, target.tenant_id, 'configuration', 'fiscal']);
+        },
+        error: (err) => {
+          this.toast.error(
+            err?.status === 404
+              ? 'Esta tienda no pertenece a la organización.'
+              : err?.error?.message || 'No se pudo abrir la configuración fiscal.',
+          );
+        },
+      });
   }
 }

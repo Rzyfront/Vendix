@@ -20,6 +20,8 @@ import {
   OrganizationDashboardDto,
 } from './dto';
 import { RolesGuard } from '../../auth/guards/roles.guard';
+import { PermissionsGuard } from '../../auth/guards/permissions.guard';
+import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { UserRole } from '../../auth/enums/user-role.enum';
 import { ResponseService } from '@common/responses/response.service';
@@ -160,6 +162,28 @@ export class OrganizationsController {
     return this.responseService.success(
       await this.organizationStores.list(id),
       'Stores retrieved successfully',
+    );
+  }
+
+  /**
+   * «Configuración fiscal» entry of one store of the organization: resolves
+   * the store inside THAT organization (404 for a store of another one) and
+   * says which tenant-console target holds its fiscal configuration. The
+   * configuration itself keeps going through `superadmin/tenants/*`.
+   */
+  @Get(':id/stores/:storeId/fiscal-entry')
+  @UseGuards(PermissionsGuard)
+  @Permissions('superadmin:tenants:read')
+  @ApiOperation({ summary: 'Resolve the fiscal configuration entry of a store of the organization' })
+  @ApiResponse({ status: 200, description: 'Fiscal entry resolved' })
+  @ApiResponse({ status: 404, description: 'Organization not found, or the store is not one of its stores' })
+  async getStoreFiscalEntry(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('storeId', ParseIntPipe) storeId: number,
+  ) {
+    return this.responseService.success(
+      await this.organizationStores.fiscalEntry(id, storeId),
+      'Fiscal entry resolved',
     );
   }
 
