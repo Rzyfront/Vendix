@@ -147,6 +147,38 @@ export async function entryFilterConditions(
   return conditions;
 }
 
+/** FV8 · TV8: one line of an imported entry (already resolved to its account). */
+export interface ImportedJournalLine {
+  account_id: number;
+  description?: string | null;
+  debit_amount: number;
+  credit_amount: number;
+  third_party_document_type?: string | null;
+  third_party_tax_id?: string | null;
+  third_party_dv?: string | null;
+  third_party_name?: string | null;
+}
+
+/** FV8 · TV8: one imported entry, as reviewed in the import preview. */
+export interface ImportedJournalEntry {
+  /** Entry number in the file («A-001», «SALDOS-INICIALES»). */
+  reference: string;
+  fiscal_period_id: number;
+  /** AAAA-MM-DD. */
+  entry_date: string;
+  description?: string | null;
+  lines: ImportedJournalLine[];
+}
+
+export interface ImportedJournalEntryResult {
+  reference: string;
+  entry_number: string;
+  entry_date: string;
+  total_debit: number;
+  total_credit: number;
+  line_count: number;
+}
+
 @Injectable()
 export class JournalEntriesService {
   /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
@@ -757,6 +789,189 @@ export class JournalEntriesService {
     await this.prisma.accounting_entries.delete({
       where: { id },
     });
+  }
+
+  /**
+   * FV8 · TV8 (R6, R11 · RV0.8): imports a set of manual entries ALL OR
+   * NOTHING. Every rule of `create` is checked again for every entry before
+   * the first write (open period of the store's accounting entity, date
+   * inside the period, double entry, one side per line, accounts that exist,
+   * are active and accept entries); then all entries and their lines are
+   * written in ONE transaction. Any failure → nothing is written.
+   *
+   * Entries are born in draft, like the manual screen: they do not touch the
+   * books until someone posts them.
+   */
+  async importEntries(
+    entries: ImportedJournalEntry[],
+  ): Promise<ImportedJournalEntryResult[]> {
+    if (!entries.length) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_VALIDATE_001,
+        'No hay asientos para importar.',
+      );
+    }
+    const context = this.getContext();
+    const store_id =
+      context.app_type !== 'ORG_ADMIN' && context.store_id
+        ? context.store_id
+        : null;
+    const accounting_entity =
+      await this.fiscalScope.resolveAccountingEntityForFiscal({
+        organization_id: context.organization_id!,
+        store_id,
+      });
+
+    const period_ids = [...new Set(entries.map((e) => e.fiscal_period_id))];
+    const periods = await this.prisma.fiscal_periods.findMany({
+      where: { id: { in: period_ids } },
+    });
+    const period_by_id = new Map(periods.map((p: any) => [p.id, p]));
+
+    const account_ids = [
+      ...new Set(entries.flatMap((e) => e.lines.map((l) => l.account_id))),
+    ];
+    const accounts = await this.prisma.chart_of_accounts.findMany({
+      where: { id: { in: account_ids } },
+    });
+    const account_by_id = new Map(accounts.map((a: any) => [a.id, a]));
+
+    const prepared = entries.map((entry) => {
+      const where = `Asiento ${entry.reference}`;
+      const period: any = period_by_id.get(entry.fiscal_period_id);
+      if (!period) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_FIND_003,
+          `${where}: no existe el período contable de su fecha.`,
+        );
+      }
+      if (period.status !== 'open') {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          `${where}: el período ${period.name} no está abierto.`,
+        );
+      }
+      if (
+        period.accounting_entity_id &&
+        period.accounting_entity_id !== accounting_entity.id
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          `${where}: el período ${period.name} no es de la contabilidad de esta tienda.`,
+        );
+      }
+      const day = new Date(`${entry.entry_date}T00:00:00.000Z`);
+      if (
+        Number.isNaN(day.getTime()) ||
+        day < new Date(new Date(period.start_date).toISOString().slice(0, 10)) ||
+        day > new Date(new Date(period.end_date).toISOString().slice(0, 10))
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          `${where}: la fecha ${entry.entry_date} no cae dentro del período ${period.name}.`,
+        );
+      }
+      if (entry.lines.length < 2) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          `${where}: necesita al menos dos líneas.`,
+        );
+      }
+      let total_debit = new Prisma.Decimal(0);
+      let total_credit = new Prisma.Decimal(0);
+      for (const line of entry.lines) {
+        const debit = new Prisma.Decimal(line.debit_amount || 0);
+        const credit = new Prisma.Decimal(line.credit_amount || 0);
+        if (debit.isNegative() || credit.isNegative()) {
+          throw new VendixHttpException(
+            ErrorCodes.ACC_VALIDATE_001,
+            `${where}: los valores van en positivo, en débito o en crédito.`,
+          );
+        }
+        if (debit.gt(0) === credit.gt(0)) {
+          throw new VendixHttpException(
+            ErrorCodes.ACC_VALIDATE_001,
+            `${where}: cada línea lleva valor en débito o en crédito, no en los dos ni en ninguno.`,
+          );
+        }
+        const account: any = account_by_id.get(line.account_id);
+        if (!account) {
+          throw new VendixHttpException(
+            ErrorCodes.ACC_FIND_001,
+            `${where}: una de sus cuentas no existe en el plan de cuentas.`,
+          );
+        }
+        if (!account.accepts_entries || account.is_active === false) {
+          throw new VendixHttpException(
+            ErrorCodes.ACC_VALIDATE_001,
+            `${where}: la cuenta ${account.code} ${account.name} no acepta movimientos.`,
+          );
+        }
+        total_debit = total_debit.plus(debit);
+        total_credit = total_credit.plus(credit);
+      }
+      if (!total_debit.equals(total_credit)) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_VALIDATE_001,
+          `${where}: no cuadra (débitos ${total_debit.toFixed(2)}, créditos ${total_credit.toFixed(2)}).`,
+        );
+      }
+      return { entry, day, total_debit, total_credit };
+    });
+
+    const first_number = await this.generateEntryNumber(
+      context.organization_id!,
+      accounting_entity.id,
+    );
+    const prefix = first_number.slice(0, first_number.lastIndexOf('-') + 1);
+    const first_sequence = parseInt(first_number.slice(prefix.length), 10);
+
+    const created = await this.prisma.$transaction(async (tx: any) => {
+      const out: ImportedJournalEntryResult[] = [];
+      for (const [index, item] of prepared.entries()) {
+        const entry_number = `${prefix}${String(first_sequence + index).padStart(6, '0')}`;
+        const row = await tx.accounting_entries.create({
+          data: {
+            organization_id: context.organization_id,
+            store_id,
+            accounting_entity_id: accounting_entity.id,
+            entry_number,
+            entry_type: 'manual',
+            status: 'draft',
+            fiscal_period_id: item.entry.fiscal_period_id,
+            entry_date: item.day,
+            description: item.entry.description || null,
+            total_debit: item.total_debit,
+            total_credit: item.total_credit,
+            created_by_user_id: context.user_id,
+          },
+        });
+        await tx.accounting_entry_lines.createMany({
+          data: item.entry.lines.map((line) => ({
+            entry_id: row.id,
+            account_id: line.account_id,
+            description: line.description || null,
+            debit_amount: new Prisma.Decimal(line.debit_amount || 0),
+            credit_amount: new Prisma.Decimal(line.credit_amount || 0),
+            store_id: entryLineStoreId(null, row.store_id),
+            third_party_document_type: line.third_party_document_type || null,
+            third_party_tax_id: line.third_party_tax_id || null,
+            third_party_dv: line.third_party_dv || null,
+            third_party_name: line.third_party_name || null,
+          })),
+        });
+        out.push({
+          reference: item.entry.reference,
+          entry_number,
+          entry_date: item.entry.entry_date,
+          total_debit: Number(item.total_debit.toFixed(2)),
+          total_credit: Number(item.total_credit.toFixed(2)),
+          line_count: item.entry.lines.length,
+        });
+      }
+      return out;
+    });
+    return created;
   }
 
   private async generateEntryNumber(

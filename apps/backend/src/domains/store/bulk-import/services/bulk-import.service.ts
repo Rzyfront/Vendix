@@ -288,6 +288,7 @@ export class BulkImportService {
       default_menu_name: dto.default_menu_name,
       default_section_name: dto.default_section_name,
       create_missing_dishes: dto.create_missing_dishes ?? false,
+      opening_balance_date: dto.opening_balance_date,
     };
 
     const handlerResult = await handler.dryRun({
@@ -744,6 +745,15 @@ export class BulkImportService {
       clearInterval(lockHeartbeat);
       await this.sessions.releaseApplyLock(storeId, sessionId, lockToken);
     }
+  }
+
+  /**
+   * FV8 · TV8: the staged session of the caller (same store and user), as
+   * reviewed, so a confirmation preview shows exactly what would be applied.
+   * Reads Redis only.
+   */
+  async getSessionRecord(sessionId: string): Promise<BulkImportSessionRecord> {
+    return this.sessions.getOrThrow(sessionId);
   }
 
   /** Returns compact session progress without leaking raw payloads. */

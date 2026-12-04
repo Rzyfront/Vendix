@@ -22,6 +22,8 @@ export const BULK_UPLOAD_TYPES = [
   'recipes',
   'services',
   'service_stations',
+  // FV8 · TV8: asientos contables importados desde Vex.
+  'journal_entries',
 ] as const;
 
 export type BulkUploadType = (typeof BULK_UPLOAD_TYPES)[number];
@@ -80,6 +82,7 @@ export const BULK_UPLOAD_TYPE_PERMISSIONS: Record<BulkUploadType, string> = {
   recipes: 'store:recipes:create',
   services: 'store:products:create',
   service_stations: 'store:reservations:update',
+  journal_entries: 'store:accounting:journal_entries:create',
 };
 
 export const BULK_UPLOAD_ANY_PERMISSION = Array.from(

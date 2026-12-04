@@ -2,6 +2,9 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createBulkImportTools } from '../../../ai-engine/tools/domains/bulk-import.tools';
+import { createFiscalImportVexTools } from '../../../ai-engine/tools/domains/fiscal-import-vex.tools';
+import { S3Module } from '@common/services/s3.module';
+import { S3Service } from '@common/services/s3.service';
 import { BulkUploadsModule } from '../bulk-uploads/bulk-uploads.module';
 import { ProductsModule } from '../products/products.module';
 import { CustomersModule } from '../customers/customers.module';
@@ -13,6 +16,7 @@ import { RecipesModule } from '../recipes/recipes.module';
 import { ReservationsModule } from '../reservations/reservations.module';
 import { ServiceAllocationModule } from '../reservations/service-allocation.module';
 import { ServiceStationsModule } from '../service-stations/service-stations.module';
+import { AccountingModule } from '../accounting/accounting.module';
 import { BulkImportController } from './bulk-import.controller';
 import { BulkImportService } from './services/bulk-import.service';
 import { BulkImportSessionService } from './services/bulk-import-session.service';
@@ -25,6 +29,7 @@ import { RecipesBulkImportHandler } from './handlers/recipes-bulk-import.handler
 import { ServicesBulkImportHandler } from './handlers/services-bulk-import.handler';
 import { EmployeesBulkImportHandler } from './handlers/employees-bulk-import.handler';
 import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import.handler';
+import { JournalEntriesBulkImportHandler } from './handlers/journal-entries-bulk-import.handler';
 
 /**
  * Generic bulk-import module (F1 + F2 + F4 + F7).
@@ -48,6 +53,10 @@ import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import
     // ServicePlansService (plan configuration of imported services).
     ServiceAllocationModule,
     ServiceStationsModule,
+    // FV8 · TV8: asientos y saldos iniciales (JournalEntriesService).
+    // Safe edge: ProductsModule already imports AccountingModule.
+    AccountingModule,
+    S3Module,
   ],
   controllers: [BulkImportController],
   providers: [
@@ -62,6 +71,7 @@ import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import
     ServicesBulkImportHandler,
     EmployeesBulkImportHandler,
     MembershipsBulkImportHandler,
+    JournalEntriesBulkImportHandler,
   ],
   exports: [BulkImportService, BulkColumnMapperService],
 })
@@ -77,6 +87,8 @@ export class BulkImportModule implements OnModuleInit {
     private readonly servicesHandler: ServicesBulkImportHandler,
     private readonly employeesHandler: EmployeesBulkImportHandler,
     private readonly membershipsHandler: MembershipsBulkImportHandler,
+    private readonly journalEntriesHandler: JournalEntriesBulkImportHandler,
+    private readonly s3: S3Service,
   ) {}
 
   onModuleInit(): void {
@@ -88,8 +100,16 @@ export class BulkImportModule implements OnModuleInit {
     this.bulkImportService.registerHandler(this.servicesHandler);
     this.bulkImportService.registerHandler(this.employeesHandler);
     this.bulkImportService.registerHandler(this.membershipsHandler);
+    this.bulkImportService.registerHandler(this.journalEntriesHandler);
     this.toolRegistry.registerMany(
       createBulkImportTools({ bulkImport: this.bulkImportService }),
+    );
+    // FV8 · TV8: importación general fiscal de Vex.
+    this.toolRegistry.registerMany(
+      createFiscalImportVexTools({
+        bulkImport: this.bulkImportService,
+        s3: this.s3,
+      }),
     );
   }
 }

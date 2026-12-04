@@ -61,6 +61,8 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/fiscal-vex.tools.ts': 'fiscal',
   // FV5 · TV5: formatos y exógena.
   'ai-engine/tools/domains/exogenous-vex.tools.ts': 'fiscal',
+  // FV8 · TV8: importación general fiscal (asientos y saldos iniciales).
+  'ai-engine/tools/domains/fiscal-import-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
   'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
   // FV3 · TV3: Vex en nómina.
@@ -134,6 +136,8 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   update_account_mapping: 'standard',
   reset_account_mappings: 'standard',
   retry_entry_failure: 'standard',
+  // FV8 · TV8: importar asientos o saldos iniciales (quedan en borrador)
+  apply_fiscal_import: 'standard',
   // Operaciones financieras
   run_depreciation: 'standard',
   auto_match_bank: 'standard',
@@ -639,5 +643,28 @@ describe('fiscal-responsibility-coverage · FV4 (TV4) en el catálogo real', () 
     expect(
       registry.getAll().map((tool) => tool.name).filter((name) => /credit_limit|cupo/.test(name)),
     ).toEqual([]);
+  });
+});
+
+describe('fiscal-responsibility-coverage · FV8 (TV8) en el catálogo real', () => {
+  const registry = buildRegistry();
+
+  it('la plantilla y la revisión del archivo son consultas: sin tarjeta ni aviso (R8)', () => {
+    for (const name of ['download_fiscal_import_template', 'prepare_fiscal_import']) {
+      const tool = registry.get(name);
+      expect(tool?.readOnly).toBe(true);
+      expect(tool?.requiresConfirmation).toBeUndefined();
+      expect(tool?.fiscalResponsibility).toBeUndefined();
+      expect(tool?.requiredPermissions).toEqual(['store:accounting:journal_entries:create']);
+    }
+  });
+
+  it('aplicar la importación: contable (standard), con vista previa y confirmación, sin deshacer desde un lote', () => {
+    const tool = registry.get('apply_fiscal_import');
+    expect(tool?.requiresConfirmation).toBe(true);
+    expect(tool?.fiscalResponsibility).toBe('standard');
+    expect(typeof tool?.preview).toBe('function');
+    expect(tool?.compensate).toBeUndefined();
+    expect(tool?.requiredPermissions).toEqual(['store:accounting:journal_entries:create']);
   });
 });

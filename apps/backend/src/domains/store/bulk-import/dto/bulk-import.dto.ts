@@ -12,6 +12,7 @@ import {
   Max,
   MaxLength,
   Min,
+  Matches,
 } from 'class-validator';
 import {
   BULK_IMPORT_ENTITIES,
@@ -141,6 +142,12 @@ export class BulkDryRunDto {
   @Min(1)
   @Max(BULK_IMPORT_MAX_RECORDS)
   row_limit?: number;
+
+  @ApiPropertyOptional({ description: 'Solo asientos: fecha de corte (AAAA-MM-DD) de los saldos iniciales; todas las filas forman un único asiento en esa fecha.' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  opening_balance_date?: string;
 }
 
 export class BulkApplySessionDto {

@@ -55,6 +55,11 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   export_exogenous_report: 'builds an XLSX and uploads the file artifact to S3',
   // FV4 · TV4: the receivables export builds an XLSX and uploads it to S3.
   export_receivables_report: 'builds an XLSX and uploads the file artifact to S3',
+  // FV8 · TV8: plantilla subida a S3; revisión del archivo en una sesión Redis.
+  download_fiscal_import_template:
+    'builds an XLSX template and uploads the file artifact to S3',
+  prepare_fiscal_import:
+    'reads chat attachments and stages an ephemeral Redis bulk-import dry-run session',
   list_entry_failures:
     'listUnresolved filters by organization and store since FQ1 (withoutScope() plus explicit tenant where); reopening in codemode waits for FV0 with its own test',
   get_employee_fiscal_profile:
