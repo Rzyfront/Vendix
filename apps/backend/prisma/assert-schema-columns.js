@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Tienda por línea del asiento (20270205090000, F9 M5a) ---
+  // Prisma nombra todas las columnas de accounting_entry_lines en cada SELECT:
+  // sin la migración, cualquier asiento y todos los reportes contables dan 500.
+  'accounting_entry_lines.store_id',
   // --- Retención tardía en compras (20270204090000, FQ5 R9 · DT-76) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, pagar
   // una orden de compra y listar retenciones dan 500.

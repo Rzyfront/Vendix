@@ -993,6 +993,7 @@ model organization_payment_policies {
 }
 
 model stores {
+  accounting_entry_lines     accounting_entry_lines[]              @relation("accounting_entry_lines_store")
   platform_crm_links         platform_crm_links[]                  @relation("platform_crm_links_store")
   platform_crm_links_linked_store platform_crm_links[]             @relation("platform_crm_links_linked_store")
   workflow_definitions       workflow_definitions[]
@@ -9125,10 +9126,13 @@ model accounting_entry_lines {
   third_party_type   String?   @db.VarChar(40)
   third_party_name   String?   @db.VarChar(255)
   third_party_tax_id String?   @db.VarChar(50)
+  /// F9 · M5a: store of the line; null on old lines (read via COALESCE with the header).
+  store_id           Int?
   created_at         DateTime? @default(now()) @db.Timestamp(6)
 
   entry   accounting_entries @relation(fields: [entry_id], references: [id], onDelete: Cascade)
   account chart_of_accounts  @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store   stores?            @relation("accounting_entry_lines_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([entry_id])
   @@index([account_id])

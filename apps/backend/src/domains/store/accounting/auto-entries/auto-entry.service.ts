@@ -22,6 +22,7 @@ import {
   getCents,
   formatCents,
 } from '../../tables/utils/split-allocation.util';
+import { entryLineStoreId } from '../shared/entry-line-store';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -1467,6 +1468,8 @@ export class AutoEntryService {
             third_party_type: line.third_party?.type ?? null,
             third_party_name: line.third_party?.name ?? null,
             third_party_tax_id: line.third_party?.tax_id ?? null,
+            // F9 · M5a: the line carries the store of the header.
+            store_id: entryLineStoreId(null, created_entry.store_id),
           };
         }),
       });
