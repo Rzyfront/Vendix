@@ -367,6 +367,17 @@ export class WithholdingResolverService {
           client?: ResolverDbClient;
         },
   ): Promise<WithholdingLine[]> {
+    // FQ5 R9 · P2-1: una tienda que no es agente de retención no practica
+    // retenciones. Se corta ANTES de la UVT: sin UVT del año el lookup lanza
+    // WHT_UVT_NOT_FOUND y la compra nacería con una «Retención pendiente» falsa.
+    // `evaluate` aplica la misma regla (gate (a)), así que el resultado no cambia.
+    if (
+      context.role === 'practiced' &&
+      context.tenant.is_withholding_agent !== true
+    ) {
+      return [];
+    }
+
     const year = context.year || new Date().getFullYear();
 
     // Reuse the calculator's UVT lookup (single source of UVT logic).
