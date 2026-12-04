@@ -1166,3 +1166,34 @@ describe('AutoEntryService.onPaymentVoided — reversa del asiento de payment.re
     debug.mockRestore();
   });
 });
+
+describe('P-FQ3.1 payroll accrual idempotency per run', () => {
+  const build = (accounting_entry_id: number | null) => {
+    const prisma: any = {
+      withoutScope: () => ({
+        payroll_runs: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 50,
+            accounting_entry_id,
+            accounting_entity_id: 77,
+          }),
+        },
+        payroll_items: { findMany: jest.fn().mockResolvedValue([]) },
+      }),
+    };
+    const service = new AutoEntryService(prisma, {} as any, {} as any, {} as any, {} as any);
+    const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+    return { service, create };
+  };
+
+  it('does not post a second accrual when the run already has its entry (approval, then DIAN acceptance)', async () => {
+    const { service, create } = build(321);
+    const result = await service.onPayrollApproved({
+      payroll_run_id: 50,
+      organization_id: 1,
+      store_id: 2,
+    });
+    expect(result).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
+});

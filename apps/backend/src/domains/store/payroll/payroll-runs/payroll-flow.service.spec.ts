@@ -182,6 +182,177 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     );
   });
 
+  describe('P-FQ3.1: accrual on approval for stores that do not transmit', () => {
+    const ctx = {
+      user_id: 9,
+      organization_id: 1,
+      store_id: 2,
+      is_owner: false,
+      is_super_admin: false,
+    };
+    const withRetention = (overrides: any = {}) => {
+      const base = runFixture(overrides);
+      base.payroll_items = [
+        {
+          ...base.payroll_items[0],
+          earnings: { total: 1000, base_salary: 1000 },
+          deductions: { total: 100, retention: 25 },
+        },
+      ];
+      return base;
+    };
+    const blockedGate = () => ({
+      assertIncludes: jest.fn().mockRejectedValue(
+        new VendixHttpException(
+          ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+          'Tu plan no incluye la nómina electrónica.',
+          { module: 'payroll', reason: 'emission' },
+        ),
+      ),
+    });
+
+    it('approve books the accrual once (expense + withholding) when the plan cannot transmit', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const { service, eventEmitter, prisma } = createService(
+        run,
+        null,
+        blockedGate(),
+      );
+
+      await RequestContextService.run(ctx, () => service.approve(run.id));
+
+      const accrual = eventEmitter.emit.mock.calls.filter(
+        ([name]: [string]) => name === 'payroll.approved',
+      );
+      expect(accrual).toHaveLength(1);
+      expect(accrual[0][1]).toEqual(
+        expect.objectContaining({
+          payroll_run_id: 50,
+          organization_id: 1,
+          store_id: 2,
+          total_retention: 25,
+          approved_by: 9,
+        }),
+      );
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'payroll.dian_accepted',
+        expect.anything(),
+      );
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a store that transmits keeps today behaviour: approve books nothing', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const gate = { assertIncludes: jest.fn().mockResolvedValue(undefined) };
+      const { service, eventEmitter, prisma } = createService(run, null, gate);
+
+      await RequestContextService.run(ctx, () => service.approve(run.id));
+
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'payroll.approved',
+        expect.anything(),
+      );
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('a gate failure other than the plan denial does not book the accrual', async () => {
+      const run = withRetention({ status: 'calculated' });
+      const gate = { assertIncludes: jest.fn().mockRejectedValue(new Error('boom')) };
+      const { service, eventEmitter } = createService(run, null, gate);
+
+      await RequestContextService.run(ctx, () => service.approve(run.id));
+
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'payroll.approved',
+        expect.anything(),
+      );
+    });
+
+    it('«Marcar pagada» from approved records only the payment event, no second accrual', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: 321 });
+      const { service, eventEmitter } = createService(run, null, blockedGate());
+
+      const paid = await RequestContextService.run(ctx, () => service.pay(run.id));
+
+      expect(paid.status).toBe('paid');
+      const names = eventEmitter.emit.mock.calls.map(([n]: [string]) => n);
+      expect(names).toEqual(['payroll.paid']);
+    });
+
+    it('a later DIAN acceptance of an already accrued run creates no second accrual or withholding', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: 321 });
+      const { service, eventEmitter, prisma } = createService(run);
+
+      await RequestContextService.run(ctx, () => service.send(run.id));
+
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'payroll.dian_accepted',
+        expect.anything(),
+      );
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+    });
+
+    it('a transmitting store without prior accrual still emits dian_accepted once with its withholding', async () => {
+      const run = withRetention({ status: 'approved' });
+      const { service, eventEmitter, prisma } = createService(run);
+
+      await RequestContextService.run(ctx, () => service.send(run.id));
+
+      const accepted = eventEmitter.emit.mock.calls.filter(
+        ([name]: [string]) => name === 'payroll.dian_accepted',
+      );
+      expect(accepted).toHaveLength(1);
+      expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('TQ3.6: user-facing text and KPI', () => {
+    const ctx = { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false };
+
+    it('a forbidden transition explains itself in Spanish, without raw statuses or ids', async () => {
+      const run = runFixture({ status: 'paid' });
+      const { service } = createService(run);
+      await expect(
+        RequestContextService.run(ctx, () => service.approve(run.id)),
+      ).rejects.toMatchObject({
+        errorCode: 'PAYROLL_STATUS_001',
+        response: {
+          message: expect.stringContaining('La nómina está «Pagada» y no puede pasar a «Aprobada»'),
+        },
+      });
+    });
+
+    it('«Salario promedio» is the latest period net pay over the employees paid, not the accumulated net', async () => {
+      const run = runFixture();
+      const { service, prisma } = createService(run);
+      prisma.payroll_runs.findFirst = jest.fn().mockResolvedValue({
+        period_start: new Date('2026-04-01'),
+        period_end: new Date('2026-04-30'),
+      });
+      prisma.payroll_runs.findMany = jest.fn().mockResolvedValue([
+        { total_net_pay: 3000000, _count: { payroll_items: 2 } },
+        { total_net_pay: 1000000, _count: { payroll_items: 1 } },
+      ]);
+      const result = await service.getLatestPeriodAverageSalary();
+      expect(result.avg_salary).toBe(1333333);
+      expect(prisma.payroll_runs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ period_end: new Date('2026-04-30') }),
+        }),
+      );
+    });
+
+    it('without runs the average is 0', async () => {
+      const { service, prisma } = createService(runFixture());
+      prisma.payroll_runs.findFirst = jest.fn().mockResolvedValue(null);
+      expect(await service.getLatestPeriodAverageSalary()).toEqual({
+        avg_salary: 0,
+        period_start: null,
+        period_end: null,
+      });
+    });
+  });
+
   /** The real 403 the plan emission gate throws (QUI-680 review P3-2). */
   const planDenied = () =>
     new VendixHttpException(

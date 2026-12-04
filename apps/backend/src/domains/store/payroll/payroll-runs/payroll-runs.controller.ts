@@ -55,7 +55,15 @@ export class PayrollRunsController {
   @Permissions('store:payroll:runs:read')
   async getStats() {
     const result = await this.payroll_runs_service.getStats();
-    return this.response_service.success(result);
+    // N-18: the average salary is the latest period's, not the accumulated net.
+    const period =
+      await this.payroll_flow_service.getLatestPeriodAverageSalary();
+    return this.response_service.success({
+      ...result,
+      avg_salary: period.avg_salary,
+      avg_salary_period_start: period.period_start,
+      avg_salary_period_end: period.period_end,
+    });
   }
 
   @Get('bank-export/banks')
