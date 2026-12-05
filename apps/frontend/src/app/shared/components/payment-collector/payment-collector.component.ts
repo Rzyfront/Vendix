@@ -780,14 +780,15 @@ export class PaymentCollectorComponent implements OnInit {
 
   /**
    * QUI-1159 — destination accounts per transfer method for the credit initial
-   * payment. Only entries with a real `bank_accounts.id`: the backend requires
-   * it to register the transfer and post it to that bank.
+   * payment. Same list as the regular charge: linked accounts (real
+   * `bank_accounts.id`, posted to that bank) and legacy entries (no id, the
+   * payment lands in «Pagos sin asignar»), so migrated stores keep working.
    */
   readonly creditBankAccountsByMethod = computed<Record<string, BankAccountSelectOption[]>>(() => {
     const byMethod: Record<string, BankAccountSelectOption[]> = {};
     for (const m of this.creditInitialMethods()) {
       if (m.type !== PaymentMethodType.BANK_TRANSFER) continue;
-      byMethod[String(m.id)] = this.bankAccountsFor(m).filter((a) => a.id != null);
+      byMethod[String(m.id)] = this.bankAccountsFor(m);
     }
     return byMethod;
   });

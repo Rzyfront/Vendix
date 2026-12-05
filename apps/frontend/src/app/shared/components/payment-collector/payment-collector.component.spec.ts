@@ -890,9 +890,18 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
         accounts: [
           { bank_account_id: 7, bank_name: 'Bancolombia', account_number: '123456' },
           { bank_account_id: 8, bank_name: 'Davivienda', account_number: '987654' },
-          // Entrada legado sin FK: no sirve para el abono (el backend exige id).
+          // Entrada legado sin FK (la que dejó la migración de QUI-728).
           { bank_name: 'Legado', account_number: '000', legacy: true },
         ],
+      },
+    },
+  };
+  const legacyOnlyTransfer: PaymentMethod = {
+    ...multiTransferMethod,
+    id: '6',
+    original: {
+      custom_config: {
+        accounts: [{ bank_name: 'Banco Legado', account_number: '555', legacy: true }],
       },
     },
   };
@@ -939,11 +948,13 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     fixture.componentRef.setInput('amount', 100000);
   });
 
-  it('ofrece medios directos para el abono (sin Wallet) y solo cuentas con id', () => {
+  it('ofrece medios directos para el abono (sin Wallet) y las mismas cuentas que el cobro normal', () => {
     openFreeCredit([multiCashMethod, multiCardMethod, twoAccountTransfer, multiWalletMethod]);
 
     expect(credit().paymentMethods().map((m) => m.id)).toEqual(['1', '2', '3']);
-    expect(component.creditBankAccountsByMethod()['3'].map((a) => a.id)).toEqual([7, 8]);
+    expect(component.creditBankAccountsByMethod()['3'].map((a) => a.key))
+      .toEqual(['id:7', 'id:8', 'legacy:2']);
+    expect(component.creditBankAccountsByMethod()['3'].map((a) => a.id)).toEqual([7, 8, null]);
   });
 
   it('transferencia con varias cuentas: pide la cuenta y no deja confirmar hasta elegirla', () => {
@@ -958,7 +969,7 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     expect(component.creditTerms()).toBeNull();
     expect(component.canSubmit()).toBeFalse();
 
-    select!.value = '8';
+    select!.value = 'id:8';
     select!.dispatchEvent(new Event('change'));
     fixture.detectChanges();
 
@@ -977,6 +988,67 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     abono(40000, multiTransferMethod);
 
     expect(component.creditTerms()?.initialPaymentBankAccountId).toBe(7);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  // Revisión P1-2: la tienda migrada solo con cuentas legado no queda bloqueada.
+  it('transferencia con cuenta legado: la deja elegir, avisa que queda sin asignar y confirma sin id', () => {
+    openFreeCredit([multiCashMethod, legacyOnlyTransfer]);
+
+    abono(40000, legacyOnlyTransfer);
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('#credit-initial-bank-account')).toBeTruthy();
+    expect(host.textContent).not.toContain('No hay cuentas bancarias configuradas');
+    expect(host.textContent).toContain('Esta cuenta no está vinculada a una cuenta bancaria.');
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free', initialPayment: 40000, initialPaymentMethodId: 6,
+    }));
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBeUndefined();
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('transferencia con cuentas vinculadas y legado: elegir la legado viaja sin id', () => {
+    openFreeCredit([multiCashMethod, twoAccountTransfer]);
+
+    abono(40000, twoAccountTransfer);
+    const select = (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLSelectElement>('#credit-initial-bank-account')!;
+    select.value = 'legacy:2';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(component.creditTerms()).not.toBeNull();
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBeUndefined();
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  // Revisión P3: la pantalla exige el medio del abono antes de confirmar.
+  it('abono sin medio de pago: lo pide y no deja confirmar', () => {
+    openFreeCredit([multiCashMethod, multiCardMethod]);
+
+    credit().initialPaymentControl.setValue(40000);
+    fixture.detectChanges();
+
+    expect(component.creditTerms()).toBeNull();
+    expect(component.canSubmit()).toBeFalse();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Elige el medio de pago del abono.',
+    );
+
+    credit().selectInitialMethod(multiCardMethod);
+    fixture.detectChanges();
+
+    expect(component.creditTerms()?.initialPaymentMethodId).toBe(2);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('sin abono no pide medio de pago (sin regresión)', () => {
+    openFreeCredit([multiCashMethod]);
+
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free', initialPayment: 0,
+    }));
     expect(component.canSubmit()).toBeTrue();
   });
 

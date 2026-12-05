@@ -65,6 +65,11 @@
         <app-icon name="alert-triangle" [size]="14" />
         <span>El pago inicial debe ser menor que el total de la venta.</span>
       </p>
+    } @else if (initialMethodMissing()) {
+      <p class="credit-field-error" role="alert">
+        <app-icon name="alert-triangle" [size]="14" />
+        <span>Elige el medio de pago del abono.</span>
+      </p>
     }
   </div>
 
@@ -78,22 +83,30 @@
           class="credit-input"
           (change)="onInitialBankAccount($any($event.target).value)"
         >
-          <option value="" disabled [selected]="effectiveInitialBankAccountId() == null">
+          <option value="" disabled [selected]="effectiveInitialBankAccount() == null">
             Selecciona la cuenta
           </option>
           @for (account of initialBankAccounts(); track account.key) {
             <option
-              [value]="account.id"
-              [selected]="account.id === effectiveInitialBankAccountId()"
+              [value]="account.key"
+              [selected]="account.key === effectiveInitialBankAccount()?.key"
             >
               {{ bankAccountLabel(account) }}
             </option>
           }
         </select>
-        <span class="credit-field-hint">
-          La cuenta a la que el cliente transfirió el abono. Así el pago queda
-          conciliado y contabilizado en ese banco.
-        </span>
+        @if (initialBankAccountIsLegacy()) {
+          <span class="credit-field-hint">
+            Esta cuenta no está vinculada a una cuenta bancaria. El abono queda en
+            «Pagos sin asignar» hasta que lo asignes; vincúlala en Configuración →
+            Pagos.
+          </span>
+        } @else {
+          <span class="credit-field-hint">
+            La cuenta a la que el cliente transfirió el abono. Así el pago queda
+            conciliado y contabilizado en ese banco.
+          </span>
+        }
       } @else {
         <div class="credit-account-missing" role="alert">
           <app-icon name="alert-triangle" [size]="18" />

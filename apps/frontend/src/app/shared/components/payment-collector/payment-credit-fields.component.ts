@@ -57,7 +57,14 @@ export class PaymentCreditFieldsComponent implements OnInit {
   /** Two-way terms model; `null` until the plan is usable. */
   readonly terms = model<CreditTerms | null>(null);
 
-  /** Amount that will be financed (base before subtracting the initial payment). */
+  /**
+   * Gross total of the credit sale (before subtracting the initial payment).
+   * In the POS it is the cart `summary.total` (+ shipping on delivery), the
+   * same figure sent as `total_amount` and persisted as `grand_total`: there is
+   * no tip nor withholding deduction in credit mode. The server checks the
+   * initial payment against that `grand_total` with the same rule
+   * ({@link initialExceedsTotal}).
+   */
   readonly financeBase = input<number>(0);
   /** Methods offered for the optional initial (down) payment. */
   readonly paymentMethods = input<PaymentMethod[]>([]);
@@ -65,9 +72,10 @@ export class PaymentCreditFieldsComponent implements OnInit {
   readonly initialCreditType = input<'installments' | 'free'>('installments');
   readonly currencyDecimals = input<number>();
   /**
-   * QUI-1159 — destination accounts per `bank_transfer` method id, restricted
-   * by the parent to entries with a real `bank_accounts.id` (the backend
-   * rejects a transferred initial payment without one).
+   * QUI-1159 — destination accounts per `bank_transfer` method id. Includes
+   * legacy entries (`id: null`, never linked to a `bank_accounts` row): picking
+   * one registers the payment without `bank_account_id`, like the regular
+   * charge does, and it lands in «Pagos sin asignar».
    */
   readonly bankAccountsByMethod = input<Record<string, BankAccountSelectOption[]>>({});
 
@@ -84,8 +92,11 @@ export class PaymentCreditFieldsComponent implements OnInit {
   readonly interestRate = signal<number>(0);
   readonly interestType = signal<'simple' | 'compound'>('simple');
   readonly initialPaymentMethodId = signal<number | null>(null);
-  /** Explicit destination account picked for a transferred initial payment. */
-  readonly initialPaymentBankAccountId = signal<number | null>(null);
+  /**
+   * Explicit destination account picked for a transferred initial payment, by
+   * its stable {@link BankAccountSelectOption.key} (legacy entries have no id).
+   */
+  readonly initialPaymentBankAccountKey = signal<string | null>(null);
 
   /** Currency-formatted initial payment via the shared directive (CVA). */
   readonly initialPaymentControl = new FormControl<number>(0, { nonNullable: true });
@@ -125,14 +136,38 @@ export class PaymentCreditFieldsComponent implements OnInit {
    * Account that will travel: the explicit pick, or the only one configured.
    * `null` keeps the plan unusable (the backend would reject it anyway).
    */
-  readonly effectiveInitialBankAccountId = computed<number | null>(() => {
+  readonly effectiveInitialBankAccount = computed<BankAccountSelectOption | null>(() => {
     const accounts = this.initialBankAccounts();
-    const picked = this.initialPaymentBankAccountId();
-    if (picked != null && accounts.some((a) => a.id === picked)) return picked;
-    return accounts.length === 1 ? accounts[0].id : null;
+    const picked = this.initialPaymentBankAccountKey();
+    const match = picked != null ? accounts.find((a) => a.key === picked) : undefined;
+    if (match) return match;
+    return accounts.length === 1 ? accounts[0] : null;
   });
 
-  /** The initial payment must stay below the sale total (backend rule). */
+  /** Picked account is a legacy entry: the payment stays unassigned. */
+  readonly initialBankAccountIsLegacy = computed<boolean>(() => {
+    const account = this.effectiveInitialBankAccount();
+    return account != null && account.id == null;
+  });
+
+  /**
+   * An initial payment needs its method: without it the payment cannot be
+   * classified in the cash register nor posted to the right account (the
+   * backend rejects it with the cash register on). Only enforced when there is
+   * at least one method to pick.
+   */
+  readonly initialMethodMissing = computed<boolean>(
+    () =>
+      (this.initialPayment() || 0) > 0 &&
+      this.paymentMethods().length > 0 &&
+      this.initialMethod() == null,
+  );
+
+  /**
+   * The initial payment must stay below the sale total: same rule as the
+   * server (`resolveCreditInitialPayment`, integer cents, `>=` rejects) over the
+   * same gross total (see {@link financeBase}).
+   */
   readonly initialExceedsTotal = computed<boolean>(() => {
     const initial = this.initialPayment() || 0;
     const base = this.financeBase() || 0;
@@ -191,11 +226,13 @@ export class PaymentCreditFieldsComponent implements OnInit {
     // QUI-1159 — an initial payment the backend would reject keeps the plan
     // unusable (the gate stays closed and the reason is shown inline).
     if (this.initialExceedsTotal()) return null;
+    if (this.initialMethodMissing()) return null;
     let initialPaymentBankAccountId: number | undefined;
     if (this.initialIsTransfer()) {
-      const accountId = this.effectiveInitialBankAccountId();
-      if (accountId == null) return null;
-      initialPaymentBankAccountId = accountId;
+      const account = this.effectiveInitialBankAccount();
+      if (account == null) return null;
+      // A legacy account travels without id (payment left unassigned).
+      initialPaymentBankAccountId = account.id ?? undefined;
     }
 
     // Fiado libre: open debt, no cuota schedule. Emit non-null terms so the
@@ -271,12 +308,12 @@ export class PaymentCreditFieldsComponent implements OnInit {
       this.initialPaymentMethodId() === id ? null : id,
     );
     // Accounts belong to a method: a new method starts without a pick.
-    this.initialPaymentBankAccountId.set(null);
+    this.initialPaymentBankAccountKey.set(null);
   }
 
-  onInitialBankAccount(value: string): void {
-    const id = Number(value);
-    this.initialPaymentBankAccountId.set(Number.isFinite(id) && id > 0 ? id : null);
+  onInitialBankAccount(key: string): void {
+    const match = this.initialBankAccounts().find((a) => a.key === key);
+    this.initialPaymentBankAccountKey.set(match ? match.key : null);
   }
 
   bankAccountLabel(account: BankAccountSelectOption): string {
