@@ -115,6 +115,7 @@ import {
 } from '../../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../../inventory/shared/services/sellable-stock-allocator.service';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
+import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
@@ -5938,7 +5939,7 @@ export class OrderFlowService {
   ): Promise<{ id: number; notes: string | null }> {
     const item = await this.prisma.order_items.findFirst({
       where: { id: orderItemId, order_id: orderId },
-      select: { id: true, cancelled_at: true },
+      select: { id: true, cancelled_at: true, notes: true },
     });
     if (!item) {
       throw new VendixHttpException(
@@ -5952,12 +5953,16 @@ export class OrderFlowService {
       );
     }
 
-    const cleanNotes = notes?.trim() || null;
+    // QUI-1152: the schedule the POS saved in the note (`[BOOKING:{...}]`) is
+    // internal data. The person edits only their text; the schedule stays.
+    const cleanNotes = stripBookingMarker(notes) ?? null;
+    const storedNotes =
+      [cleanNotes, ...bookingMarkersOf(item.notes)].filter(Boolean).join(' ') || null;
 
     const ticketIds = await this.prisma.$transaction(async (tx) => {
       await tx.order_items.updateMany({
         where: { id: orderItemId, order_id: orderId },
-        data: { notes: cleanNotes, updated_at: new Date() },
+        data: { notes: storedNotes, updated_at: new Date() },
       });
       const pending = await tx.kitchen_ticket_items.findMany({
         where: { order_item_id: orderItemId, status: 'pending' },

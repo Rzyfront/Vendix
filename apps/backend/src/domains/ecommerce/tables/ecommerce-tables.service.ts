@@ -33,6 +33,7 @@ import {
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { AddItemsToTableSessionDto } from '../../store/tables/dto';
 import { normalizeKitchenMode } from '../../store/kitchen-fire/kitchen-mode.util';
+import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // C.7 (CP-pos-exclusive-tax-double-charge, ADR-12) — mismo resolvedor que
 // usan los providers del gateway de impresión para las superficies
 // `@OptionalAuth` (sin usuario del que leer el estado fiscal).
@@ -1082,7 +1083,9 @@ export class EcommerceTablesService {
           tax_amount: Math.max(Math.round((lineTotalGross - netTotal) * 100) / 100, 0),
           cancelled_at: it.cancelled_at ?? null,
           image_url: signedImageUrl,
-          notes: it.notes ?? null,
+          // QUI-1152: the diner sees only the text a person wrote, never the
+          // schedule marker (`[BOOKING:{...}]`).
+          notes: stripBookingMarker(it.notes) ?? null,
         };
       }),
     );

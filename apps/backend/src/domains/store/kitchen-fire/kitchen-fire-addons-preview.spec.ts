@@ -132,6 +132,63 @@ describe('KitchenFireService — adiciones del modal de verificación (QUI-1000)
     });
   });
 
+  // QUI-1152: un servicio agendado guarda su reserva en la nota como
+  // `[BOOKING:{...}]`. Los modales de cocina muestran solo el texto de la persona.
+  describe('notas sin la reserva (QUI-1152)', () => {
+    const MARKER = '[BOOKING:{"booking_id":7,"notes":"a}]b","provider_name":"Ana Gómez"}]';
+
+    it('el modal «Confirmar envío a cocina» no muestra el marcador de la reserva', async () => {
+      const { service, prisma } = build([]);
+      prisma.order_items.findMany.mockResolvedValue([
+        { id: 10, notes: `Llevar bloqueador ${MARKER}` },
+        { id: 11, notes: MARKER },
+        { id: 12, notes: '  Sin cebolla  ' },
+      ]);
+      jest.spyOn(service, 'prepareFireContext').mockResolvedValue({
+        preparedItems: [
+          {
+            orderItem: { id: 10, product_id: 1, product_variant_id: null, variant_attributes: null, product_name: 'Tour', quantity: 1 },
+            bomLines: [],
+          },
+        ],
+        recipeLessItems: [
+          { id: 11, product_id: 2, product_variant_id: null, variant_attributes: null, product_name: 'Tour', quantity: 1 },
+          { id: 12, product_id: 3, product_variant_id: null, variant_attributes: null, product_name: 'Copa', quantity: 1 },
+        ],
+        skippedItemIds: [],
+      } as any);
+
+      const preview = await service.previewFire(100, [10, 11, 12]);
+
+      expect(preview.items.map((i) => i.notes)).toEqual(['Llevar bloqueador', null, 'Sin cebolla']);
+    });
+
+    it('el detalle del ticket en pantalla no muestra el marcador de la reserva', async () => {
+      const { service, prisma } = build([]);
+      prisma.order_items.findMany.mockResolvedValue([
+        { id: 10, notes: `Llevar bloqueador ${MARKER}` },
+        { id: 11, notes: MARKER },
+      ]);
+      const line = (order_item_id: number) => ({
+        order_item_id,
+        product_id: 1,
+        product_variant_id: null,
+        quantity: 1,
+        notes: null,
+        exclusions: [],
+        product: { name: 'Tour', recipes: [] },
+      });
+      jest.spyOn(service as any, 'getTicketForStore').mockResolvedValue({
+        ticket: { items: [line(10), line(11)] },
+        store_id: 1,
+      });
+
+      const verification = await service.getTicketVerification(55);
+
+      expect(verification.items.map((i) => i.notes)).toEqual(['Llevar bloqueador', null]);
+    });
+  });
+
   describe('getTicketVerification (modal «Verificar ticket para cocinar»)', () => {
     it('usa la cantidad del renglón del ticket para las adiciones per_unit', async () => {
       const { service } = build(ROWS.filter((r) => r.order_item_id === 10));

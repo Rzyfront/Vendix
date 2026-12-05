@@ -570,7 +570,7 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
     cancelled_at: cancelled ? new Date() : null, products: { product_type: type, preparation_time_minutes: prep, product_images: [] },
     product_variants: variantPrep == null ? null : { preparation_time_minutes: variantPrep }, kitchen_ticket_items: [],
   });
-  const detail = async (items: ReturnType<typeof item>[]) => {
+  const detail = async (items: Array<ReturnType<typeof item> & { notes?: string | null }>) => {
     const raw = { id: 95, state: 'pending_payment', order_items: items, order_promotions: [], coupon_uses: [], bookings: [],
       payments: [{ id: 63, state: 'pending', receipt_s3_key: null, store_payment_method: { system_payment_method: { display_name: 'Mi transferencia', type: 'bank_transfer' } } }],
       stores: { id: 5, name: 'Tienda', logo_url: null, store_settings: { settings: { operations: { default_preparation_time_minutes: 15 } } } },
@@ -590,6 +590,18 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
   it('ignores cancelled physical lines and treats unknown historical product types compatibly', async () => {
     expect((await detail([item('service'), item('prepared', 40, null, true)])).prep_minutes_max).toBeNull();
     expect((await detail([item(null)])).prep_minutes_max).toBe(15);
+  });
+  it('QUI-1152: the customer never receives the schedule marker the POS saves in the note', async () => {
+    const result = await detail([
+      { ...item('service'), notes: 'Llevar bloqueador [BOOKING:{"booking_id":7,"notes":"a}]b"}]' },
+      { ...item('service'), notes: '[BOOKING:{"booking_id":8}]' },
+      { ...item('physical'), notes: '  Sin cebolla  ' },
+    ]);
+    expect(result.items.map((line: { notes: string | null }) => line.notes)).toEqual([
+      'Llevar bloqueador',
+      null,
+      'Sin cebolla',
+    ]);
   });
   it('publishes canonical method_type separately from localized display name', async () => {
     const result = await detail([item('physical')]);

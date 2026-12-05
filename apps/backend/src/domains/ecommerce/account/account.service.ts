@@ -25,6 +25,7 @@ import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { resolvePrintsVatBreakdownForPrint } from '../../store/print-formats/services/print-vat-breakdown.resolver';
 import { lateUnavailableBookingIds } from '../../store/reservations/late-payment-bookings.events';
+import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
 @Injectable()
 export class AccountService {
@@ -522,7 +523,9 @@ export class AccountService {
           product_name: item.product_name,
           variant_sku: item.variant_sku,
           variant_attributes: item.variant_attributes,
-          notes: item.notes ?? null,
+          // QUI-1152: the schedule saved in the note (`[BOOKING:{...}]`) is
+          // internal; the customer sees only the text a person wrote.
+          notes: stripBookingMarker(item.notes) ?? null,
           quantity: item.quantity,
           unit_price: item.unit_price,
           total_price: item.total_price,

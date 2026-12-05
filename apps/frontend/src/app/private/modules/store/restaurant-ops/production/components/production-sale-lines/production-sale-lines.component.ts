@@ -7,6 +7,7 @@ import {
   TooltipComponent,
 } from '../../../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { bookingNoteText } from '../../../../../../../shared/utils/booking-note.util';
 import {
   ProductionOrderComponent,
   ProductionOrderSaleLine,
@@ -71,8 +72,8 @@ import {
             <p class="font-semibold text-text-primary">
               {{ line.quantity }} × {{ productName() }}
             </p>
-            @if (line.notes) {
-              <p class="mt-1 italic text-text-secondary" data-testid="sale-line-note">Nota: {{ line.notes }}</p>
+            @if (lineNote(line); as note) {
+              <p class="mt-1 italic text-text-secondary" data-testid="sale-line-note">Nota: {{ note }}</p>
             }
             @for (addon of line.addons; track $index) {
               <div class="mt-2 flex gap-2 rounded-lg bg-muted p-2">
@@ -137,6 +138,11 @@ export class ProductionSaleLinesComponent {
     const due = this.saleOrder()?.due_at;
     return due ? formatStoreDateTime(due, this.settings.timezone()) : '';
   });
+
+  /** QUI-1152: the note a person wrote, never the `[BOOKING:{...}]` of a scheduled service. */
+  lineNote(line: ProductionOrderSaleLine): string | null {
+    return bookingNoteText(line.notes);
+  }
 
   componentText(c: ProductionOrderComponent): string {
     return `${c.quantity}${c.unit ? ' ' + c.unit : ''} ${c.name}`;

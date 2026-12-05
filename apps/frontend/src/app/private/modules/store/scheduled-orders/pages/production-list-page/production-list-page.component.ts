@@ -23,6 +23,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { storeToday } from '../../../../../../shared/utils/date.util';
+import { bookingNoteText } from '../../../../../../shared/utils/booking-note.util';
 import {
   productionOrderDetailRoute,
   productionScopeFor,
@@ -283,8 +284,8 @@ const PRINT_BODY_CLASS = 'production-list-printing';
                             }
                           </ul>
                         }
-                        @if (item.notes) {
-                          <div class="pl-note">Nota: {{ item.notes }}</div>
+                        @if (noteText(item.notes); as note) {
+                          <div class="pl-note">Nota: {{ note }}</div>
                         }
                         @if (item.production_order; as po) {
                           <button
@@ -414,6 +415,10 @@ export class ProductionListPageComponent {
 
   variant(v: Parameters<typeof describeVariant>[0]): string {
     return describeVariant(v);
+  }
+
+  noteText(value: string | null | undefined): string | null {
+    return bookingNoteText(value);
   }
 
   optionText(o: ProductionOption): string {

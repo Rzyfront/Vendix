@@ -3,6 +3,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { DocumentPrintService } from '../../../../shared/services/print';
 import { sumGrossSubtotal } from '../utils/gross-subtotal.util';
 import { parseVariantAttributes } from '../../../../shared/utils/variant-attributes.util';
+import { bookingNoteText } from '../../../../shared/utils/booking-note.util';
 
 // ============================================================================
 // VOUCHER CONTRACT — structural subset of GuestOrderSummary (guest-order-summary
@@ -322,7 +323,7 @@ export class GuestOrderPrintService {
               const variantLine = variantParts.length
                 ? `<br><span style="font-size: 11px; color: #9ca3af;">${variantParts.join(' · ')}</span>`
                 : '';
-              const note = item.notes?.trim();
+              const note = bookingNoteText(item.notes);
               const noteLine = note
                 ? `<br><span style="font-size: 11px; color: #6b7280; font-style: italic;">Nota: ${this.esc(note)}</span>`
                 : '';

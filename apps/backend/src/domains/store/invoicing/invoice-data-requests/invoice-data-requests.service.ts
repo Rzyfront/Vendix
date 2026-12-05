@@ -29,6 +29,7 @@ import { resolveAcquirerRail } from '../validators/acquirer-rail.resolver';
 import { normalizeAcquirerDocumentType } from '../utils/acquirer-identity.resolver';
 import { normalizeNit } from '@common/utils/nit.util';
 import { normalizeEmail } from '@common/utils/email.util';
+import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 
@@ -461,7 +462,9 @@ export class InvoiceDataRequestsService {
         product_name: item.product_name,
         variant_sku: item.variant_sku,
         variant_attributes: item.variant_attributes,
-        notes: item.notes ?? null,
+        // QUI-1152: the schedule the POS saves in the note (`[BOOKING:{...}]`)
+        // is internal; the customer sees only the text a person wrote.
+        notes: stripBookingMarker(item.notes) ?? null,
         quantity: item.quantity,
         unit_price: item.unit_price,
         total_price: item.total_price,

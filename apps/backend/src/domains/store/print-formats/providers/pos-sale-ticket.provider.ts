@@ -3,6 +3,7 @@ import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { bookingSummaryOf, stripBookingMarker } from '../../../../common/utils/booking-note-marker.util';
 import { IDocumentDataProvider } from '../interfaces/document-data-provider.interface';
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
@@ -1204,7 +1205,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       total_price_formatted: `$${gross_total_price.toLocaleString('es-CO')}`,
       // QUI-994 — nota de la línea (sin el marcador interno de reserva) y
       // cada adición con su nota. Sin adiciones ni nota, la línea sale igual.
-      notes: stripBookingMarker(it.notes),
+      // QUI-1152 — la reserva sale en una línea breve (fecha, hora, profesional).
+      notes:
+        [stripBookingMarker(it.notes), bookingSummaryOf(it.notes)].filter(Boolean).join(' · ') ||
+        undefined,
       addons: formatTicketLineAddOns(it.order_item_options),
       };
     });
@@ -1512,12 +1516,3 @@ export function formatTicketLineAddOns(
   return addons.length > 0 ? addons : undefined;
 }
 
-/**
- * El POS guarda la reserva de un servicio como `[BOOKING:{...}]` dentro de
- * `order_items.notes` (pos-payment.service). Es un dato interno: el recibo
- * imprime solo el texto que escribió la persona.
- */
-export function stripBookingMarker(notes: string | null | undefined): string | undefined {
-  const text = (notes ?? '').replace(/\[BOOKING:\{.*?\}\]/g, '').trim();
-  return text || undefined;
-}
