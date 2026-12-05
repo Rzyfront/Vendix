@@ -9479,6 +9479,42 @@ describe('OrderFlowService.updateItemNotes — nota por ítem en cualquier orden
     expect(kitchenFireService.emitTicketUpdatedEvent).not.toHaveBeenCalled();
   });
 
+  describe('QUI-1152 — the schedule the POS saved in the note survives an edit', () => {
+    const marker = '[BOOKING:{"date":"2026-12-12","start_time":"09:00","provider_name":"Ana","pax_adults":4}]';
+
+    it('editing the text replaces only the person text and keeps the schedule', async () => {
+      const { service, txMock } = build({
+        item: { id: ITEM_ID, cancelled_at: null, notes: `Llevar bloqueador ${marker}` },
+        pendingTickets: [90],
+      });
+
+      const result = await service.updateItemNotes(ORDER_ID, ITEM_ID, '  Llevar gorra  ');
+
+      expect(result).toEqual({ id: ITEM_ID, notes: 'Llevar gorra' });
+      expect(txMock.order_items.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ notes: `Llevar gorra ${marker}` }) }),
+      );
+      // The kitchen only ever receives the person text.
+      expect(txMock.kitchen_ticket_items.updateMany).toHaveBeenCalledWith({
+        where: { order_item_id: ITEM_ID, status: 'pending' },
+        data: { notes: 'Llevar gorra' },
+      });
+    });
+
+    it('clearing the note keeps the schedule alone', async () => {
+      const { service, txMock } = build({
+        item: { id: ITEM_ID, cancelled_at: null, notes: `Llevar bloqueador ${marker}` },
+      });
+
+      const result = await service.updateItemNotes(ORDER_ID, ITEM_ID, '');
+
+      expect(result).toEqual({ id: ITEM_ID, notes: null });
+      expect(txMock.order_items.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ notes: marker }) }),
+      );
+    });
+  });
+
   it('404 ORD_ITEM_NOTES_NOT_FOUND_001 when the item is not on that order, without mutating', async () => {
     const { service, prismaMock } = build({ item: null });
     const err: any = await service

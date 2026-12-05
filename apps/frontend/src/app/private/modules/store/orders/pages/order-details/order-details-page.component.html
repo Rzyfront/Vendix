@@ -1157,7 +1157,7 @@
                         @if (row.canEditNote) {
                           <span aria-hidden="true">·</span>
                           <app-tooltip
-                            [content]="item.notes ? 'Cambia la nota de este ítem' : 'Agrega una indicación para este ítem (p. ej. sin cebolla)'"
+                            [content]="row.note ? 'Cambia la nota de este ítem' : 'Agrega una indicación para este ítem (p. ej. sin cebolla)'"
                             color="default"
                             size="sm"
                           >
@@ -1167,7 +1167,7 @@
                               (click)="openItemNoteEditor(item)"
                               data-testid="order-item-note-shortcut"
                             >
-                              @if (item.notes) {
+                              @if (row.note) {
                                 <app-icon name="pencil" [size]="12" />
                                 Editar
                               } @else {
@@ -1192,13 +1192,31 @@
                               }
                             </div>
                           }
-                          @if (item.notes) {
+                          <!-- QUI-1152: la reserva del ítem en píldoras cortas con
+                               tooltip (fecha, hora, profesional, personas); nunca JSON. -->
+                          @if (row.bookingPills.length) {
+                            <div class="oi-desk-group flex flex-wrap gap-1" data-testid="order-item-booking">
+                              @for (pill of row.bookingPills; track pill.key) {
+                                <app-tooltip [content]="pill.hint" color="default" size="sm">
+                                  <span
+                                    tabindex="0"
+                                    class="oi-focus inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-text-secondary/5 px-2 py-0.5 text-xs text-text-secondary"
+                                    [attr.data-pill]="pill.key"
+                                  >
+                                    <app-icon [name]="pill.icon" [size]="12" class="shrink-0" />
+                                    <span class="truncate">{{ pill.label }}</span>
+                                  </span>
+                                </app-tooltip>
+                              }
+                            </div>
+                          }
+                          @if (row.note) {
                             <p
                               class="oi-desk-group flex items-start gap-1.5 rounded-xl border border-border bg-text-secondary/5 px-2 py-1 text-xs text-text-secondary"
                               data-testid="order-item-note"
                             >
                               <app-icon name="sticky-note" [size]="12" class="mt-0.5 shrink-0" />
-                              <span class="min-w-0 break-words"><span class="sr-only">Nota: </span>{{ item.notes }}</span>
+                              <span class="min-w-0 break-words"><span class="sr-only">Nota: </span>{{ row.note }}</span>
                             </p>
                           }
                           @if (item.promotion_label || item.applied_price_tier_name_snapshot || row.packageStock) {
