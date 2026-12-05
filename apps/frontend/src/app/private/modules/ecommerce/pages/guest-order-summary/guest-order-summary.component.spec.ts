@@ -230,4 +230,15 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
   it('disconnects standalone SSE on fixture destruction', () => {
     create(false); fixture.destroy(); expect(sse.disconnect).toHaveBeenCalled();
   });
+
+  it('QUI-1152: noteText never exposes the internal [BOOKING:{...}] marker', () => {
+    create();
+    expect(
+      component.noteText({
+        notes: 'Llevar bloqueador [BOOKING:{"booking_id":7,"notes":"a}]b"}]',
+      }),
+    ).toBe('Llevar bloqueador');
+    expect(component.noteText({ notes: '[BOOKING:{"booking_id":8}]' })).toBe('');
+    expect(component.noteText({ notes: '  Sin cebolla  ' })).toBe('Sin cebolla');
+  });
 });

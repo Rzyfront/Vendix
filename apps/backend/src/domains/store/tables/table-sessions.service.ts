@@ -47,6 +47,7 @@ import { ReassignTableSessionDto } from './dto/table-session.dto';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import { nextPosOrderNumber } from '../orders/utils/pos-order-number.util';
+import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OpenOrderPromotionService } from '../promotions/open-order-promotion.service';
 
 // `FullTaxRow` y su resolver viven en orders/utils/catalog-line-pricing.util
@@ -2823,13 +2824,18 @@ export class TableSessionsService {
       );
     }
 
-    const cleanNotes = notes?.trim() || null;
+    // QUI-1152: same rule as `OrderFlowService.updateItemNotes`. The schedule
+    // the POS saved in the note (`[BOOKING:{...}]`) is kept; the body cannot
+    // inject one, and the kitchen gets only the text a person wrote.
+    const cleanNotes = stripBookingMarker(notes) ?? null;
+    const storedNotes =
+      [cleanNotes, ...bookingMarkersOf(item.notes)].filter(Boolean).join(' ') || null;
 
     const affectedTicketIds = await this.prisma.$transaction(async (tx) => {
       await tx.order_items.updateMany({
         where: { id: orderItemId, order_id: session.order_id },
         data: {
-          notes: cleanNotes,
+          notes: storedNotes,
           updated_at: new Date(),
         },
       });

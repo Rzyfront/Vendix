@@ -79,4 +79,27 @@ describe('ProductionListPageComponent — notas siempre visibles', () => {
     expect(el.textContent).toContain('ORD-50');
     expect(el.querySelector('[data-testid="pl-order-note"]')).toBeNull();
   });
+
+  it('QUI-1152: limpia el marcador [BOOKING:{...}] de la nota del producto sin ocultar el texto humano', () => {
+    const data = list(null);
+    data.slots[0].orders[0].items = [
+      {
+        product_name: 'Tour en lancha',
+        quantity: 1,
+        notes: 'Llevar bloqueador [BOOKING:{"booking_id":7,"notes":"a}]b"}]',
+        options: [],
+      },
+      {
+        product_name: 'Tour sin nota',
+        quantity: 1,
+        notes: '[BOOKING:{"booking_id":8}]',
+        options: [],
+      },
+    ];
+    const el = render(data);
+    expect(el.textContent).toContain('Nota: Llevar bloqueador');
+    expect(el.textContent).not.toContain('[BOOKING:');
+    expect(el.textContent).not.toContain('booking_id');
+    expect(el.querySelectorAll('.pl-note').length).toBe(1);
+  });
 });

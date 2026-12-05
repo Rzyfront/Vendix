@@ -40,6 +40,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { OrderTrackingProgressComponent } from '../../../../../shared/components/order-tracking-progress/order-tracking-progress.component';
 import { GuestOrderPrintService } from '../../services/guest-order-print.service';
 import { parseVariantAttributes } from '../../../../../shared/utils/variant-attributes.util';
+import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { ItemListComponent } from '../../../../../shared/components/item-list/item-list.component';
 import { ItemListCardConfig } from '../../../../../shared/components/item-list/item-list.interfaces';
 import { OrderReviewsService } from '../../services/order-reviews.service';
@@ -2583,7 +2584,7 @@ export class GuestOrderSummaryComponent implements OnInit {
   }
 
   noteText(item: { notes?: string | null }): string {
-    return typeof item.notes === 'string' ? item.notes.trim() : '';
+    return bookingNoteText(item.notes) ?? '';
   }
 
   readonly itemRowClass = (item: { _cancelled?: boolean }): string =>

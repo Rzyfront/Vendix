@@ -9513,6 +9513,28 @@ describe('OrderFlowService.updateItemNotes — nota por ítem en cualquier orden
         expect.objectContaining({ data: expect.objectContaining({ notes: marker }) }),
       );
     });
+
+    it('a marker sent in the body is dropped: the saved schedule is neither duplicated nor replaced', async () => {
+      const { service, txMock } = build({
+        item: { id: ITEM_ID, cancelled_at: null, notes: `Llevar bloqueador ${marker}` },
+        pendingTickets: [90],
+      });
+
+      const result = await service.updateItemNotes(
+        ORDER_ID,
+        ITEM_ID,
+        'Llevar gorra [BOOKING:{"date":"2027-01-01","provider_name":"Otro"}]',
+      );
+
+      expect(result).toEqual({ id: ITEM_ID, notes: 'Llevar gorra' });
+      expect(txMock.order_items.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ notes: `Llevar gorra ${marker}` }) }),
+      );
+      expect(txMock.kitchen_ticket_items.updateMany).toHaveBeenCalledWith({
+        where: { order_item_id: ITEM_ID, status: 'pending' },
+        data: { notes: 'Llevar gorra' },
+      });
+    });
   });
 
   it('404 ORD_ITEM_NOTES_NOT_FOUND_001 when the item is not on that order, without mutating', async () => {

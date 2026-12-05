@@ -432,6 +432,19 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(item.tax_amount).toBe(57);
     });
 
+    it('QUI-1152: la nota de la línea llega sin el marcador de la reserva', async () => {
+      const item = await runBill({
+        quantity: 1,
+        unit_price: 100,
+        total_price: 100,
+        tax_amount_item: 0,
+        final_unit_price: null,
+        price_unit_quantity: null,
+        notes: 'Sin hielo [BOOKING:{"booking_id":7,"notes":"a}]b"}]',
+      });
+      expect(item.notes).toBe('Sin hielo');
+    });
+
     it('tax_amount_item null (pre-ADR-08) => bruto = neto', async () => {
       const item = await runBill({
         quantity: 3,

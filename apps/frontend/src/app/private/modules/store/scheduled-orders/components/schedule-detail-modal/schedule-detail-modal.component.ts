@@ -15,6 +15,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { bookingNoteText } from '../../../../../../shared/utils/booking-note.util';
 import {
   productionOrderDetailRoute,
   productionScopeFor,
@@ -148,8 +149,8 @@ import {
                       }
                     </div>
                   }
-                  @if (item.notes) {
-                    <div class="muted italic">Nota: {{ item.notes }}</div>
+                  @if (noteText(item.notes); as note) {
+                    <div class="muted italic">Nota: {{ note }}</div>
                   }
                   @if (item.is_producible === false && item.fulfillment_destination !== 'production') {
                     <div class="mt-1">
@@ -317,6 +318,7 @@ export class ScheduleDetailModalComponent {
   }
   variant = describeVariant;
   uom = uomLabel;
+  noteText = bookingNoteText;
   toNumber(v: number | string): number {
     return Number(v);
   }

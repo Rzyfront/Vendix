@@ -8,6 +8,7 @@ import { PrintTemplateCompilerService } from './print-template-compiler.service'
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
 import { FISCAL_FORMATS } from './print-fiscal-validator.service';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
+import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
 /**
  * CP-REFUND-FLOW-REDESIGN paso 9b — espejo estructural de
@@ -985,7 +986,10 @@ export class PrintLayoutComposerService {
                       sublines += `<br><small class="item-sub item-modifier">+ ${this.compiler.escapeHtml(`${addon.name}${addonNote}`)}</small>`;
                     }
                     if (showNotes && item.notes) {
-                      sublines += `<br><small class="item-note">Nota: ${this.compiler.escapeHtml(item.notes)}</small>`;
+                      const cleanNote = stripBookingMarker(item.notes);
+                      if (cleanNote) {
+                        sublines += `<br><small class="item-note">Nota: ${this.compiler.escapeHtml(cleanNote)}</small>`;
+                      }
                     }
                     if (showItemDiscounts && item.discount_amount && Number(item.discount_amount) > 0) {
                       sublines += `<br><small class="item-sub item-discount">Desc: -${item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`}</small>`;

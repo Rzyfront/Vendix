@@ -72,4 +72,53 @@ describe('booking-note.util (QUI-1152)', () => {
     expect(bookingNotePills(parseBookingNote(notes), formatDate)).toEqual([]);
     expect(bookingNoteText(notes)).toBe('Hola');
   });
+
+  it('no corta el marcador si el texto interno trae }] o comillas escapadas ni deja JSON visible', () => {
+    const tricky = {
+      ...tourBooking,
+      notes: 'Grupo "A" }] llega tarde',
+      pax: [{ age: 9 }],
+    };
+    const notes = `Llevar gorra ${marker(tricky)}`;
+    const parsed = parseBookingNote(notes);
+
+    expect(bookingNoteText(notes)).toBe('Llevar gorra');
+    expect(bookingNoteText(notes)).not.toContain('[');
+    expect(bookingNoteText(notes)).not.toContain('}');
+    expect(parsed?.provider_name).toBe('Ana Gómez');
+    expect(parsed?.pax_adults).toBe(3);
+    expect(bookingNotePills(parsed, formatDate).map((p) => p.key)).toEqual([
+      'date',
+      'time',
+      'provider',
+      'people',
+    ]);
+  });
+
+  it('ignora booleanos en personas y fechas inválidas sin emitir "Invalid Date"', () => {
+    const notes = marker({
+      ...tourBooking,
+      date: 'no-es-fecha',
+      pax_adults: true,
+      pax_children: false,
+    });
+    const parsed = parseBookingNote(notes);
+    expect(parsed?.date).toBeNull();
+    expect(parsed?.pax_adults).toBeNull();
+    expect(parsed?.pax_children).toBeNull();
+
+    const pills = bookingNotePills(
+      {
+        date: '2026-02-30',
+        start_time: '09:00',
+        end_time: null,
+        provider_name: null,
+        station_name: null,
+        pax_adults: null,
+        pax_children: null,
+      },
+      formatDate,
+    );
+    expect(pills.map((p) => p.key)).toEqual(['time']);
+  });
 });

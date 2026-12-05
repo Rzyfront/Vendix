@@ -591,6 +591,18 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
     expect((await detail([item('service'), item('prepared', 40, null, true)])).prep_minutes_max).toBeNull();
     expect((await detail([item(null)])).prep_minutes_max).toBe(15);
   });
+  it('QUI-1152: the customer never receives the schedule marker the POS saves in the note', async () => {
+    const result = await detail([
+      { ...item('service'), notes: 'Llevar bloqueador [BOOKING:{"booking_id":7,"notes":"a}]b"}]' },
+      { ...item('service'), notes: '[BOOKING:{"booking_id":8}]' },
+      { ...item('physical'), notes: '  Sin cebolla  ' },
+    ] as ReturnType<typeof item>[]);
+    expect(result.items.map((line: { notes: string | null }) => line.notes)).toEqual([
+      'Llevar bloqueador',
+      null,
+      'Sin cebolla',
+    ]);
+  });
   it('publishes canonical method_type separately from localized display name', async () => {
     const result = await detail([item('physical')]);
     expect(result.payments[0].method).toBe('Mi transferencia');

@@ -3165,6 +3165,31 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       });
     });
 
+    it('QUI-1152: updateItemNotes conserva la reserva guardada y no acepta un marcador desde el body', async () => {
+      const booking = '[BOOKING:{"booking_id":7,"notes":"a}]b"}]';
+      const row = findOneRow({ id: 501, notes: `Nota previa ${booking}` });
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(row);
+      const txMock = {
+        order_items: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        kitchen_ticket_items: {
+          findMany: jest.fn().mockResolvedValue([{ kitchen_ticket_id: 7 }]),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+      };
+      (prismaMock.$transaction as jest.Mock).mockImplementation((cb: any) => cb(txMock));
+
+      await service.updateItemNotes(83, 501, 'Llevar gorra [BOOKING:{"booking_id":99}]');
+
+      expect(txMock.order_items.updateMany).toHaveBeenCalledWith({
+        where: { id: 501, order_id: 9001 },
+        data: expect.objectContaining({ notes: `Llevar gorra ${booking}` }),
+      });
+      expect(txMock.kitchen_ticket_items.updateMany).toHaveBeenCalledWith({
+        where: { order_item_id: 501, status: 'pending' },
+        data: { notes: 'Llevar gorra' },
+      });
+    });
+
     it('updateItemNotes rechaza si el item está cancelado', async () => {
       const row = findOneRow({ id: 501, cancelled_at: new Date() });
       (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(row);
