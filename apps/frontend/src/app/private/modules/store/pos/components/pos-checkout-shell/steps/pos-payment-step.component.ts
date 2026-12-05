@@ -1270,23 +1270,25 @@ export class PosPaymentStepComponent implements OnInit {
 
     this.processing.set(true);
 
-    const request$ =
-      terms.type === 'free'
-        ? this.paymentService.processCreditSale(this.cartState()!, 'current_user')
-        : this.paymentService.processCreditSaleWithTerms(
-            this.cartState()!,
-            {
-              num_installments: terms.numInstallments,
-              frequency: terms.frequency,
-              first_installment_date: terms.firstInstallmentDate,
-              interest_rate: terms.interestRate,
-              interest_type: terms.interestType,
-              initial_payment: terms.initialPayment,
-              initial_payment_method_id: terms.initialPaymentMethodId,
-            },
-            'current_user',
-            'installments',
-          );
+    // QUI-1159 — libre y cuotas viajan por el mismo endpoint con su
+    // `credit_type`: el abono inicial (y la cuenta de destino si fue
+    // transferencia) se registra en ambos. Antes «Libre» iba sin términos y
+    // el abono se perdía.
+    const request$ = this.paymentService.processCreditSaleWithTerms(
+      this.cartState()!,
+      {
+        num_installments: terms.numInstallments,
+        frequency: terms.frequency,
+        first_installment_date: terms.firstInstallmentDate,
+        interest_rate: terms.interestRate,
+        interest_type: terms.interestType,
+        initial_payment: terms.initialPayment,
+        initial_payment_method_id: terms.initialPaymentMethodId,
+        initial_payment_bank_account_id: terms.initialPaymentBankAccountId,
+      },
+      'current_user',
+      terms.type,
+    );
 
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {

@@ -715,6 +715,20 @@ export const ErrorCodes = {
     devMessage: 'Elige el medio de pago de la cuota inicial',
   },
 
+  PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001: {
+    code: 'PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001',
+    httpStatus: 400,
+    devMessage:
+      'Elige la cuenta bancaria a la que el cliente transfirió el abono',
+  },
+
+  PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001: {
+    code: 'PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001',
+    httpStatus: 400,
+    devMessage:
+      'El abono inicial debe ser menor que el total de la venta a crédito',
+  },
+
   PAY_REFUND_USE_ORDER_FLOW: {
     code: 'PAY_REFUND_USE_ORDER_FLOW',
     httpStatus: 409,

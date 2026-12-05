@@ -532,6 +532,63 @@ export class AccountingEventsListener {
     }
   }
 
+  /**
+   * QUI-1159 — abono inicial cobrado al crear una venta a crédito (libre o en
+   * cuotas). `credit_sale.created` debita la CxC por el total; este asiento
+   * baja la CxC por lo abonado (DR caja/banco / CR CxC) y, si fue
+   * transferencia, debita la cuenta PUC del banco elegido. Va bajo el mismo
+   * flujo `credit_sales` que el débito original, para que ambos queden juntos.
+   * Evento propio (no `installment_payment.received`): la CxC ya cuenta este
+   * pago al nacer y aquel evento lo volvería a registrar.
+   */
+  @OnEvent('credit_sale.initial_payment_received')
+  async handleCreditSaleInitialPayment(event: {
+    payment_id: number;
+    order_id: number;
+    order_number: string;
+    store_id: number;
+    organization_id?: number;
+    amount: number;
+    store_payment_method_id: number;
+    bank_account_id?: number | null;
+    customer_id?: number | null;
+    user_id?: number;
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'credit_sales',
+          event.organization_id,
+        ))
+      )
+        return;
+      const organization_id =
+        event.organization_id || (await this.resolveOrgId(event.store_id));
+      await this.auto_entry_service.onInstallmentPaymentReceived({
+        credit_id: event.order_id,
+        installment_id: 0,
+        payment_id: event.payment_id,
+        amount: Number(event.amount),
+        store_id: event.store_id,
+        organization_id,
+        store_payment_method_id: event.store_payment_method_id,
+        bank_account_id: event.bank_account_id ?? null,
+        credit_number: event.order_number,
+        installment_number: 0,
+        customer_id: event.customer_id ?? 0,
+        order_id: event.order_id,
+        user_id: event.user_id,
+        description: `Abono inicial - Venta a crédito ${event.order_number}`,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for credit_sale.initial_payment_received payment #${event.payment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   @OnEvent('expense.approved')
   async handleExpenseApproved(event: {
     expense_id: number;

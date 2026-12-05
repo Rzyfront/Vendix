@@ -956,3 +956,107 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
     expect(result.order?.id).toBe(1124);
   });
 });
+
+// QUI-1159 — el abono inicial de una venta a crédito viaja con su tipo de
+// crédito y, si fue transferencia, con la cuenta de destino. «Libre» antes
+// salía sin términos y el abono se perdía.
+describe('PosPaymentService — QUI-1159 abono inicial a crédito', () => {
+  let service: PosPaymentService;
+  let post: jasmine.Spy;
+
+  const cart = (): CartState => ({
+    items: [],
+    customer: { id: 9, first_name: 'Cliente', last_name: 'POS' },
+    summary: { subtotal: 1500000, taxAmount: 0, total: 1500000 },
+    appliedDiscounts: [],
+    linkedOrderId: null,
+  } as unknown as CartState);
+
+  const terms = {
+    num_installments: 1,
+    frequency: 'monthly' as const,
+    first_installment_date: '2027-01-04',
+    interest_rate: 0,
+    interest_type: 'simple',
+    initial_payment: 500000,
+    initial_payment_method_id: 3,
+    initial_payment_bank_account_id: 12,
+  };
+
+  beforeEach(() => {
+    post = jasmine.createSpy('post').and.returnValue(of({
+      data: { success: true, order: { id: 41 }, message: 'OK' },
+    }));
+    service = new PosPaymentService(
+      { post } as any,
+      { getUserId: () => 1, getStoreIdOrThrow: () => 1 } as any,
+      { isEnabled: false, getRegisterId: () => null } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  });
+
+  it('crédito libre con abono por transferencia: envía credit_type free, el abono y la cuenta', async () => {
+    await firstValueFrom(
+      service.processCreditSaleWithTerms(cart(), terms, 'current_user', 'free'),
+    );
+
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.requires_payment).toBeFalse();
+    expect(payload.credit_type).toBe('free');
+    expect(payload.installment_terms).toEqual(jasmine.objectContaining({
+      initial_payment: 500000,
+      initial_payment_method_id: 3,
+      initial_payment_bank_account_id: 12,
+    }));
+  });
+
+  it('abono en efectivo: sin cuenta de destino (sin regresión)', async () => {
+    await firstValueFrom(service.processCreditSaleWithTerms(
+      cart(),
+      { ...terms, initial_payment_bank_account_id: undefined },
+      'current_user',
+      'installments',
+    ));
+
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.credit_type).toBe('installments');
+    expect(payload.installment_terms.initial_payment).toBe(500000);
+    expect(payload.installment_terms.initial_payment_bank_account_id).toBeUndefined();
+  });
+
+  // Revisión P1-1: el domicilio NO manda `credit_type`. El backend lo guarda
+  // como `installments` (plan de 1 cuota) y la planilla deja entregar con saldo
+  // pendiente; con `free` exigiría el recaudo completo al conductor.
+  it('domicilio a crédito: no manda credit_type (planilla sin regresión) y conserva la cuenta del abono', async () => {
+    const shipping = {
+      shippingMethodId: 3,
+      shippingCost: 0,
+      deliveryType: 'home_delivery',
+      shippingAddress: {
+        address_line1: 'Calle 1', city: 'Bogotá', state_province: 'Bogotá',
+        country_code: 'CO', recipient_name: 'Cliente POS', recipient_phone: '3000000000',
+      },
+    } as unknown as PosShippingSaleData;
+
+    await firstValueFrom(service.processShippingSale(cart(), shipping, null, 'current_user', {
+      num_installments: 1,
+      frequency: 'monthly',
+      first_installment_date: '2027-01-04',
+      interest_rate: 0,
+      initial_payment: 500000,
+      initial_payment_method_id: 3,
+      initial_payment_bank_account_id: 12,
+    }));
+
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.requires_payment).toBeFalse();
+    expect('credit_type' in payload).toBeFalse();
+    expect(payload.installment_terms).toEqual(jasmine.objectContaining({
+      initial_payment: 500000,
+      initial_payment_method_id: 3,
+      initial_payment_bank_account_id: 12,
+    }));
+  });
+});

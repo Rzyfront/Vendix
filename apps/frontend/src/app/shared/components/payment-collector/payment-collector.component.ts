@@ -752,6 +752,47 @@ export class PaymentCollectorComponent implements OnInit {
     });
   });
 
+  /**
+   * QUI-1159 — methods offered for the credit initial payment: direct methods
+   * with a real row id. Wallet and Wompi stay out: this path records the
+   * payment as already received, it neither debits a wallet nor charges a
+   * gateway. Bank transfer stays even without configured accounts so the
+   * credit panel can explain why it cannot be confirmed yet.
+   */
+  readonly creditInitialMethods = computed<PaymentMethod[]>(() => {
+    const cfg = this.config();
+    const base = this.paymentMethods() ?? this.loadedMethods() ?? [];
+    return base.filter((m) => {
+      if (this.methodRowId(m) == null) return false;
+      switch (m.type) {
+        case PaymentMethodType.CASH:
+          return cfg.allowCash;
+        case PaymentMethodType.CARD:
+        case PaymentMethodType.BANK_TRANSFER:
+        case PaymentMethodType.VOUCHER:
+        case PaymentMethodType.PAYPAL:
+          return true;
+        default:
+          return false;
+      }
+    });
+  });
+
+  /**
+   * QUI-1159 — destination accounts per transfer method for the credit initial
+   * payment. Same list as the regular charge: linked accounts (real
+   * `bank_accounts.id`, posted to that bank) and legacy entries (no id, the
+   * payment lands in «Pagos sin asignar»), so migrated stores keep working.
+   */
+  readonly creditBankAccountsByMethod = computed<Record<string, BankAccountSelectOption[]>>(() => {
+    const byMethod: Record<string, BankAccountSelectOption[]> = {};
+    for (const m of this.creditInitialMethods()) {
+      if (m.type !== PaymentMethodType.BANK_TRANSFER) continue;
+      byMethod[String(m.id)] = this.bankAccountsFor(m);
+    }
+    return byMethod;
+  });
+
   // ── The single submit gate ───────────────────────────────────────────────
   /**
    * Gate del COBRO real: única puerta de {@link triggerSubmit}. Exige todo lo de

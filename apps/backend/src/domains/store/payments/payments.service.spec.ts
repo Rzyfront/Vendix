@@ -2443,6 +2443,240 @@ describe('PaymentsService', () => {
       });
     });
 
+    // QUI-1159 — el abono de una venta a crédito LIBRE se descartaba y el de
+    // una transferencia nunca guardaba la cuenta de destino.
+    describe('QUI-1159: abono inicial (libre y cuotas) y cuenta de destino de la transferencia', () => {
+      const TOTAL = 1500000;
+      const ABONO = 500000;
+      const dtoFor = (
+        creditType: 'free' | 'installments',
+        overrides: Record<string, unknown> = {},
+      ) => ({
+        store_id: 1,
+        credit_type: creditType,
+        installment_terms: {
+          num_installments: 2, frequency: 'monthly',
+          first_installment_date: '2026-12-05', interest_rate: 0,
+          initial_payment: ABONO, initial_payment_method_id: 3,
+          ...overrides,
+        },
+      });
+      const buildDb = (type: string, custom_config: unknown = null) => ({
+        orders: { update: jest.fn().mockResolvedValue({}) },
+        order_installments: { create: jest.fn().mockResolvedValue({}) },
+        payments: { create: jest.fn().mockResolvedValue({ id: 901 }) },
+        store_payment_methods: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 3, custom_config,
+            system_payment_method: { type, processing_mode: 'DIRECT' },
+          }),
+        },
+      });
+      const run = (dto: any, db: any) =>
+        (service as any).createOrderInstallments(
+          dto,
+          { id: 42, total_amount: new Prisma.Decimal(TOTAL) },
+          { db, user_id: 77, store_id: 1, cash_register_enabled: true },
+        );
+      let resolveBank: jest.Mock;
+
+      beforeEach(() => {
+        resolveBank = jest.fn().mockResolvedValue({ id: 12 });
+        (paymentGateway as any).resolveAndValidateBankAccount = resolveBank;
+        (sessionsService.getActiveSession as jest.Mock).mockResolvedValue({ id: 5 });
+      });
+
+      it('libre + transferencia con cuenta: registra el pago con la cuenta validada, baja el saldo y lo devuelve para el asiento', async () => {
+        const db = buildDb('bank_transfer');
+
+        const initial = await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12 }),
+          db,
+        );
+
+        expect(resolveBank).toHaveBeenCalledWith(12, 1, db);
+        expect(db.store_payment_methods.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 3, store_id: 1 } }),
+        );
+        expect(db.payments.create).toHaveBeenCalledTimes(1);
+        const row = db.payments.create.mock.calls[0][0].data;
+        expect(row).toMatchObject({
+          order_id: 42, amount: ABONO, state: 'succeeded',
+          store_payment_method_id: 3, bank_account_id: 12,
+        });
+        expect(row.gateway_response.metadata.is_initial_credit_payment).toBe(true);
+        expect(db.order_installments.create).not.toHaveBeenCalled();
+        const write = db.orders.update.mock.calls[0][0].data;
+        expect(write.credit_type).toBe('free');
+        expect(write.total_paid).toBe(ABONO);
+        expect(Number(write.remaining_balance)).toBe(TOTAL - ABONO);
+        // Misma política de caja que cualquier cobro POS: fila no efectivo
+        // etiquetada como transferencia (no suma al efectivo esperado).
+        expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
+          5,
+          expect.objectContaining({ payment_method: 'bank_transfer', payment_id: 901 }),
+          db,
+        );
+        expect(initial).toEqual({
+          payment_id: 901, amount: ABONO,
+          store_payment_method_id: 3, bank_account_id: 12,
+        });
+      });
+
+      it('transferencia sin cuenta: rechaza antes de crear nada (la venta entera hace rollback)', async () => {
+        const db = buildDb('bank_transfer');
+
+        await expect(run(dtoFor('free'), db)).rejects.toMatchObject({
+          errorCode: 'PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001',
+        });
+        expect(resolveBank).not.toHaveBeenCalled();
+        expect(db.payments.create).not.toHaveBeenCalled();
+        expect(db.orders.update).not.toHaveBeenCalled();
+      });
+
+      it('transferencia sin cuenta con solo cuentas vinculadas: rechaza (hay que elegir una)', async () => {
+        const db = buildDb('bank_transfer', {
+          accounts: [{ bank_account_id: 12, bank_name: 'Bancolombia' }],
+        });
+
+        await expect(run(dtoFor('installments'), db)).rejects.toMatchObject({
+          errorCode: 'PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001',
+        });
+        expect(db.payments.create).not.toHaveBeenCalled();
+        expect(db.orders.update).not.toHaveBeenCalled();
+      });
+
+      // Revisión P1-2: la tienda migrada solo con cuentas legado (sin
+      // `bank_accounts.id`) sigue registrando el abono por transferencia, como
+      // en el cobro normal: el pago queda sin cuenta («Pagos sin asignar»).
+      it.each(['installments', 'free'] as const)(
+        '%s + transferencia a cuenta legado: registra el abono sin cuenta y baja el saldo',
+        async (creditType) => {
+          const db = buildDb('bank_transfer', {
+            accounts: [{ bank_name: 'Nequi', account_number: '300', legacy: true }],
+          });
+
+          const initial = await run(dtoFor(creditType), db);
+
+          expect(resolveBank).not.toHaveBeenCalled();
+          expect(db.payments.create.mock.calls[0][0].data).toMatchObject({
+            amount: ABONO, store_payment_method_id: 3, bank_account_id: null,
+          });
+          const write = db.orders.update.mock.calls[0][0].data;
+          expect(write.total_paid).toBe(ABONO);
+          expect(Number(write.remaining_balance)).toBe(TOTAL - ABONO);
+          expect(initial).toEqual({
+            payment_id: 901, amount: ABONO,
+            store_payment_method_id: 3, bank_account_id: null,
+          });
+        },
+      );
+
+      it('cuenta inválida o ajena: el rechazo del gateway sale tipado, sin crear el pago', async () => {
+        const db = buildDb('bank_transfer');
+        resolveBank.mockRejectedValue(
+          new PaymentError(
+            PaymentErrorCodes.VALIDATION_FAILED,
+            'La cuenta bancaria no pertenece a esta tienda',
+          ),
+        );
+
+        await expect(
+          run(dtoFor('installments', { initial_payment_bank_account_id: 99 }), db),
+        ).rejects.toMatchObject({
+          errorCode: 'PAY_VALIDATE_001',
+          message: 'La cuenta bancaria no pertenece a esta tienda',
+        });
+        expect(db.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('libre + efectivo: crea el pago y su sale en caja, sin pedir cuenta', async () => {
+        const db = buildDb('cash');
+
+        const initial = await run(dtoFor('free'), db);
+
+        expect(resolveBank).not.toHaveBeenCalled();
+        expect(db.payments.create.mock.calls[0][0].data).toMatchObject({
+          amount: ABONO, bank_account_id: null, store_payment_method_id: 3,
+        });
+        expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
+          5,
+          expect.objectContaining({
+            amount: ABONO, payment_method: 'cash', order_id: 42, payment_id: 901,
+          }),
+          db,
+        );
+        const write = db.orders.update.mock.calls[0][0].data;
+        expect(write.total_paid).toBe(ABONO);
+        expect(Number(write.remaining_balance)).toBe(TOTAL - ABONO);
+        expect(initial).toEqual(expect.objectContaining({ payment_id: 901, bank_account_id: null }));
+      });
+
+      it('cuotas + tarjeta: ignora una cuenta que llegue con otro medio y financia el resto', async () => {
+        const db = buildDb('card');
+
+        await run(dtoFor('installments', { initial_payment_bank_account_id: 12 }), db);
+
+        expect(resolveBank).not.toHaveBeenCalled();
+        expect(db.payments.create.mock.calls[0][0].data.bank_account_id).toBeNull();
+        expect(db.order_installments.create).toHaveBeenCalledTimes(2);
+        expect(db.order_installments.create.mock.calls[0][0].data.amount).toBe(500000);
+        expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
+          5,
+          expect.objectContaining({ payment_method: 'card', amount: ABONO }),
+          db,
+        );
+      });
+
+      it('cuotas + transferencia con cuenta: el pago inicial guarda la cuenta', async () => {
+        const db = buildDb('bank_transfer');
+
+        await run(dtoFor('installments', { initial_payment_bank_account_id: 12 }), db);
+
+        expect(db.payments.create.mock.calls[0][0].data.bank_account_id).toBe(12);
+        expect(db.orders.update.mock.calls[0][0].data).toMatchObject({
+          credit_type: 'installments', total_paid: ABONO, remaining_balance: 1000000,
+        });
+      });
+
+      it.each(['free', 'installments'] as const)(
+        '%s: un abono igual o mayor al total se rechaza sin crear nada',
+        async (creditType) => {
+          const db = buildDb('cash');
+
+          await expect(
+            run(dtoFor(creditType, { initial_payment: TOTAL }), db),
+          ).rejects.toMatchObject({
+            errorCode: 'PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001',
+          });
+          expect(db.payments.create).not.toHaveBeenCalled();
+          expect(db.orders.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('medio de pago de otra tienda: rechaza en vez de asentar un pago huérfano', async () => {
+        const db = buildDb('cash');
+        db.store_payment_methods.findFirst.mockResolvedValue(null);
+
+        await expect(run(dtoFor('free'), db)).rejects.toMatchObject({
+          errorCode: 'PAY_CREDIT_INITIAL_METHOD_REQUIRED_001',
+        });
+        expect(db.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('sin abono: no crea pago ni devuelve abono (libre sin cambios)', async () => {
+        const db = buildDb('cash');
+
+        const initial = await run(dtoFor('free', { initial_payment: 0 }), db);
+
+        expect(initial).toBeNull();
+        expect(db.payments.create).not.toHaveBeenCalled();
+        expect(db.orders.update.mock.calls[0][0].data).toMatchObject({
+          credit_type: 'free', total_paid: 0,
+        });
+      });
+    });
+
     it('finances installments from projected result.order.total_amount', async () => {
       const update = jest.fn().mockResolvedValue({});
       const create = jest.fn().mockResolvedValue({});

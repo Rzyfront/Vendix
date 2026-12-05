@@ -114,6 +114,13 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAY_DUPLICATE_001: 'Ya se registro un pago para esta orden.',
   PAY_FIND_001: 'Pago no encontrado.',
   PAY_VALIDATE_001: 'La validacion de los datos de pago fallo.',
+  // QUI-1159 — abono inicial de la venta a crédito.
+  PAY_CREDIT_INITIAL_METHOD_REQUIRED_001:
+    'Elige un medio de pago válido para el abono inicial.',
+  PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001:
+    'Elige la cuenta bancaria a la que el cliente transfirió el abono.',
+  PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001:
+    'El abono inicial debe ser menor que el total de la venta a crédito.',
   PAY_MULTI_TENDER_WALLET_INSUFFICIENT:
     'El saldo Wallet no cubre los tramos asignados. No se cobró ningún método.',
   PAY_PERM_001: 'No tiene permisos para acceder a este recurso de pago.',

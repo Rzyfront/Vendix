@@ -816,6 +816,61 @@ describe('AccountingEventsListener installment_payment.received — withholding 
   });
 });
 
+describe('AccountingEventsListener credit_sale.initial_payment_received (QUI-1159)', () => {
+  const build = (flowEnabled = true) => {
+    const auto_entry_service = {
+      onInstallmentPaymentReceived: jest.fn().mockResolvedValue({ id: 1 }),
+      prisma: { stores: { findUnique: jest.fn().mockResolvedValue({ organization_id: 1 }) } },
+    };
+    const fiscal_gate = { isSubflowEnabled: jest.fn().mockResolvedValue(flowEnabled) };
+    const listener = new AccountingEventsListener(
+      auto_entry_service as any,
+      { getMapping: jest.fn() } as any,
+      fiscal_gate as any,
+      {} as any,
+      { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,
+    );
+    return { listener, auto_entry_service, fiscal_gate };
+  };
+  const event = {
+    payment_id: 901, order_id: 42, order_number: 'ORD-42', store_id: 2,
+    organization_id: 1, amount: '500000.00' as unknown as number,
+    store_payment_method_id: 3, bank_account_id: 12, customer_id: 9, user_id: 77,
+  };
+
+  it('asienta el abono contra la cuenta bancaria elegida (DR banco / CR CxC), bajo el flujo de ventas a crédito', async () => {
+    const { listener, auto_entry_service, fiscal_gate } = build();
+
+    await listener.handleCreditSaleInitialPayment(event);
+
+    expect(fiscal_gate.isSubflowEnabled).toHaveBeenCalledWith(1, 2, 'credit_sales');
+    expect(auto_entry_service.onInstallmentPaymentReceived).toHaveBeenCalledWith({
+      credit_id: 42,
+      installment_id: 0,
+      payment_id: 901,
+      amount: 500000,
+      store_id: 2,
+      organization_id: 1,
+      store_payment_method_id: 3,
+      bank_account_id: 12,
+      credit_number: 'ORD-42',
+      installment_number: 0,
+      customer_id: 9,
+      order_id: 42,
+      user_id: 77,
+      description: 'Abono inicial - Venta a crédito ORD-42',
+    });
+  });
+
+  it('con el flujo de ventas a crédito apagado no asienta', async () => {
+    const { listener, auto_entry_service } = build(false);
+
+    await listener.handleCreditSaleInitialPayment(event);
+
+    expect(auto_entry_service.onInstallmentPaymentReceived).not.toHaveBeenCalled();
+  });
+});
+
 describe('AccountingEventsListener station consumable deposit', () => {
   const build = (flowEnabled = true) => {
     const auto_entry_service = {

@@ -547,6 +547,156 @@ describe('PaymentsService credit_sale.created emission (QUI-540)', () => {
     expect(creditSaleCalls()).toHaveLength(0);
   });
 
+  // QUI-1159 — el abono inicial deja su asiento (DR banco/caja / CR CxC) por un
+  // evento propio, emitido después del commit y después de `credit_sale.created`.
+  describe('QUI-1159: credit_sale.initial_payment_received', () => {
+    const initialCalls = () =>
+      emitMock.mock.calls
+        .map((call, i) => ({ call, order: emitMock.mock.invocationCallOrder[i] }))
+        .filter(({ call }) => call[0] === 'credit_sale.initial_payment_received');
+    const freeWithAbono = {
+      credit_type: 'free',
+      installment_terms: {
+        num_installments: 1,
+        frequency: 'monthly',
+        first_installment_date: '2026-12-05',
+        initial_payment: 50000,
+        initial_payment_method_id: 3,
+        initial_payment_bank_account_id: 12,
+      },
+    };
+
+    it('emite el abono con su cuenta bancaria, después del commit y de credit_sale.created', async () => {
+      const transaction = jest.fn(async (cb: any) => cb(makeTx()));
+      arrange(transaction);
+      (service as any).createOrderInstallments.mockResolvedValue({
+        payment_id: 901,
+        amount: 50000,
+        store_payment_method_id: 3,
+        bank_account_id: 12,
+      });
+
+      await service.processPosPayment(buildDto(freeWithAbono), posUser);
+
+      const calls = initialCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].call[1]).toEqual({
+        payment_id: 901,
+        order_id: 10,
+        order_number: 'ORD-10',
+        store_id: 1,
+        organization_id: 55,
+        amount: 50000,
+        store_payment_method_id: 3,
+        bank_account_id: 12,
+        customer_id: null,
+        user_id: 1,
+      });
+      expect(calls[0].order).toBeGreaterThan(creditSaleCalls()[0].order);
+      expect(calls[0].order).toBeGreaterThan(
+        transaction.mock.invocationCallOrder[0],
+      );
+    });
+
+    // Revisión P2 — recorrido completo: `processPosPayment` con crédito
+    // «Libre» y abono por transferencia corre el `createOrderInstallments`
+    // REAL dentro de la tx de la venta (sin stub): crea el pago con su cuenta,
+    // deja la orden con el saldo y emite el asiento con el id del pago creado.
+    it('libre + transferencia de punta a punta: la venta crea el pago del abono con su cuenta y emite su asiento', async () => {
+      const paymentsCreate = jest.fn().mockResolvedValue({ id: 901 });
+      const ordersUpdate = jest.fn().mockResolvedValue({});
+      const methodFind = jest.fn().mockResolvedValue({
+        id: 3,
+        custom_config: null,
+        system_payment_method: { type: 'bank_transfer', processing_mode: 'DIRECT' },
+      });
+      const base = makeTx();
+      const overrides: Record<string, any> = {
+        payments: { create: paymentsCreate },
+        orders: { update: ordersUpdate },
+        store_payment_methods: { findFirst: methodFind },
+      };
+      // Métodos simulados encima del `tx` permisivo; el resto sigue inerte.
+      const tx = new Proxy(
+        {},
+        {
+          get: (_t, model: string) =>
+            new Proxy(
+              {},
+              {
+                get: (_m, method: string) =>
+                  overrides[model]?.[method] ?? base[model][method],
+              },
+            ),
+        },
+      );
+      arrange(jest.fn(async (cb: any) => cb(tx)));
+      (service as any).createOrderInstallments.mockRestore();
+      const resolveBank = jest.fn().mockResolvedValue({ id: 12 });
+      (paymentGateway as any).resolveAndValidateBankAccount = resolveBank;
+
+      await service.processPosPayment(buildDto(freeWithAbono), posUser);
+
+      expect(methodFind).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 3, store_id: 1 } }),
+      );
+      // Cuenta validada contra la tienda de la orden, con el cliente de la tx.
+      expect(resolveBank).toHaveBeenCalledWith(12, 1, expect.anything());
+      expect(paymentsCreate).toHaveBeenCalledTimes(1);
+      expect(paymentsCreate.mock.calls[0][0].data).toMatchObject({
+        order_id: 10,
+        amount: 50000,
+        state: 'succeeded',
+        store_payment_method_id: 3,
+        bank_account_id: 12,
+      });
+      const write = ordersUpdate.mock.calls.find(
+        ([arg]: any[]) => arg?.data?.credit_type,
+      )![0];
+      expect(write.where).toEqual({ id: 10 });
+      expect(write.data).toMatchObject({ credit_type: 'free', total_paid: 50000 });
+      expect(Number(write.data.remaining_balance)).toBe(50000);
+      const calls = initialCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].call[1]).toMatchObject({
+        payment_id: 901,
+        order_id: 10,
+        amount: 50000,
+        bank_account_id: 12,
+      });
+    });
+
+    it('sin abono no emite el evento', async () => {
+      arrange(jest.fn(async (cb: any) => cb(makeTx())));
+
+      await service.processPosPayment(buildDto({ credit_type: 'free' }), posUser);
+
+      expect(creditSaleCalls()).toHaveLength(1);
+      expect(initialCalls()).toHaveLength(0);
+    });
+
+    it('si la venta hace rollback no emite el abono', async () => {
+      const boom = new Error('tx-rolled-back-QUI-1159');
+      arrange(
+        jest.fn(async (cb: any) => {
+          await cb(makeTx());
+          throw boom;
+        }),
+      );
+      (service as any).createOrderInstallments.mockResolvedValue({
+        payment_id: 901,
+        amount: 50000,
+        store_payment_method_id: 3,
+        bank_account_id: 12,
+      });
+
+      await expect(
+        service.processPosPayment(buildDto(freeWithAbono), posUser),
+      ).rejects.toBe(boom);
+      expect(initialCalls()).toHaveLength(0);
+    });
+  });
+
   it.each([
     { label: "credit_type 'free'", dto: { credit_type: 'free' } },
     {

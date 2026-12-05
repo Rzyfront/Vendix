@@ -188,6 +188,30 @@ export function collectBankTransferAccountIds(customConfig: unknown): number[] {
 }
 
 /**
+ * QUI-1159 — `true` si `custom_config.accounts` tiene al menos una entrada
+ * legado (objeto sin `bank_accounts.id`): la tienda recibe transferencias en
+ * una cuenta aún no vinculada y el pago se registra sin `bank_account_id`.
+ */
+export function hasLegacyBankTransferAccount(customConfig: unknown): boolean {
+  if (
+    !customConfig ||
+    typeof customConfig !== 'object' ||
+    Array.isArray(customConfig)
+  ) {
+    return false;
+  }
+  const accounts = (customConfig as Record<string, unknown>)['accounts'];
+  if (!Array.isArray(accounts)) return false;
+  return accounts.some(
+    (entry) =>
+      !!entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      extractBankTransferAccountEntryId(entry) === null,
+  );
+}
+
+/**
  * Filtra las entradas de `custom_config.accounts` con FK numérica contra el
  * conjunto de `bank_accounts.id` activos y disponibles para la tienda.
  * Las entradas legacy sin id se conservan para mantener compatibilidad con
