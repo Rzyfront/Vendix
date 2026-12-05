@@ -603,8 +603,10 @@ export class BookingDetailModalComponent {
     const dateFrom = this.formatDateISO(today);
     const dateTo = this.formatDateISO(endDate);
 
+    // QUI-1100: `b.id` keeps the booking from filling its own day (a 12 h
+    // tour with a single guide), so that day stays selectable.
     this.reservationsService
-      .getProviderDates(providerId, dateFrom, dateTo, b?.product_id)
+      .getProviderDates(providerId, dateFrom, dateTo, b?.product_id, b?.id)
       .pipe(finalize(() => this.loadingDates.set(false)))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -613,8 +615,11 @@ export class BookingDetailModalComponent {
           // `available_slot_count` (sent with product_id) counts real slots
           // for the service duration; older APIs only report has_schedule.
           const knowsSlots = list.some((d) => d.available_slot_count !== undefined);
-          const availableDates = list.filter(
-            (d) => d.has_schedule && (!knowsSlots || (d.available_slot_count ?? 0) > 0),
+          const availableDates = this.withOwnBookingDate(
+            list.filter(
+              (d) => d.has_schedule && (!knowsSlots || (d.available_slot_count ?? 0) > 0),
+            ),
+            dateTo,
           );
           if (!list.some((d) => d.has_schedule)) {
             this.providerIssue.set('no_schedule');
@@ -626,7 +631,7 @@ export class BookingDetailModalComponent {
           this.dates.set(availableDates);
           this.slots.set([]);
           if (availableDates.length > 0) {
-            this.selectDate(availableDates[0].date);
+            this.selectDate(this.initialRescheduleDate(availableDates));
           }
         },
         error: () => this.generateFallbackDates(),
@@ -647,10 +652,57 @@ export class BookingDetailModalComponent {
         bookings: [],
       });
     }
-    this.dates.set(dates);
-    if (dates.length > 0) {
-      this.selectDate(dates[0].date);
+    const withOwn = this.withOwnBookingDate(dates, dates[dates.length - 1].date);
+    this.dates.set(withOwn);
+    if (withOwn.length > 0) {
+      this.selectDate(this.initialRescheduleDate(withOwn));
     }
+  }
+
+  /** QUI-1100: the booking's own day (`YYYY-MM-DD`). */
+  private ownBookingDate(): string {
+    return String(this.booking()?.date ?? '').slice(0, 10);
+  }
+
+  /** QUI-1100: the reschedule keeps the booking's own professional (or has none). */
+  private keepsOwnProvider(): boolean {
+    const b = this.booking();
+    if (!b) return false;
+    return this.isFreeBooking() || this.rescheduleProviderId() === (b.provider_id ?? null);
+  }
+
+  /**
+   * QUI-1100: the booking's own day is always offered with its own
+   * professional, even when it falls after the loaded window (`rangeEnd`).
+   * Days inside the window keep the server's answer.
+   */
+  private withOwnBookingDate(dates: ProviderDateInfo[], rangeEnd: string): ProviderDateInfo[] {
+    const own = this.ownBookingDate();
+    if (!own || own <= rangeEnd || !this.keepsOwnProvider()) return dates;
+    if (dates.some((d) => d.date === own)) return dates;
+    const [y, m, d] = own.split('-').map(Number);
+    return [
+      ...dates,
+      { date: own, day_of_week: new Date(y, m - 1, d).getDay(), has_schedule: true, booking_count: 0, bookings: [] },
+    ];
+  }
+
+  /** QUI-1100: open on the booking's own day when it is offered, so its time shows as «Actual». */
+  private initialRescheduleDate(dates: ProviderDateInfo[]): string {
+    const own = this.ownBookingDate();
+    const offered = this.keepsOwnProvider() && dates.some((d) => d.date === own);
+    return offered ? own : dates[0].date;
+  }
+
+  /** QUI-1100: the slot is the booking's current time with its own professional. */
+  isCurrentSlot(slot: AvailabilitySlot): boolean {
+    const b = this.booking();
+    if (!b || !this.keepsOwnProvider()) return false;
+    return (
+      slot.date === this.ownBookingDate() &&
+      slot.start_time === b.start_time &&
+      slot.end_time === b.end_time
+    );
   }
 
   selectDate(date: string): void {
@@ -700,6 +752,14 @@ export class BookingDetailModalComponent {
     const b = this.booking();
     if (!slot || !b) return;
 
+    // QUI-1100: the same time with the same professional is not a reschedule;
+    // calling the server would notify the customer of a change that never happened.
+    if (this.isCurrentSlot(slot)) {
+      this.toastService.info('La reserva ya está en ese horario. No se hicieron cambios.');
+      this.cancelReschedule();
+      return;
+    }
+
     this.submittingReschedule.set(true);
     const targetProviderId = this.isFreeBooking() ? undefined : (this.rescheduleProviderId() ?? undefined);
     this.reservationsService.rescheduleReservation(b.id, {
@@ -718,8 +778,11 @@ export class BookingDetailModalComponent {
           this.rescheduling.set(false);
           this.rescheduled.emit();
         },
-        error: () => {
-          this.toastService.error('Error al reagendar. El horario no está disponible.');
+        error: (err) => {
+          // QUI-1100: say why the server refused (busy professional, inactive, …).
+          this.toastService.error(
+            extractApiErrorMessage(err) || 'Error al reagendar. El horario no está disponible.',
+          );
         },
       });
   }

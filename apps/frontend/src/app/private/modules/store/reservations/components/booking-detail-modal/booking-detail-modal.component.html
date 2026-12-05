@@ -599,6 +599,9 @@
                 [class.selected]="selectedSlot() === slot"
                 (click)="selectSlot(slot)">
                 {{ formatTime(slot.start_time) }}
+                @if (isCurrentSlot(slot)) {
+                  <span class="slot-chip__current" data-testid="reschedule-current-slot">Actual</span>
+                }
               </button>
             }
           </div>
