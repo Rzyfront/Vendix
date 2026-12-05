@@ -2,6 +2,7 @@ import {
   bookingNotePills,
   bookingNoteText,
   currentBookingNote,
+  isTimelessBooking,
   parseBookingNote,
 } from './booking-note.util';
 
@@ -165,5 +166,30 @@ describe('booking-note.util (QUI-1152)', () => {
       expect(pills.map((p) => p.key)).toEqual(['date', 'provider']);
       expect(pills[0].label).toBe('F(2026-12-19) – F(2026-12-21T00:00:00.000Z)');
     });
+
+    it('tour «solo fecha» sin hora elegida (00:00 a 00:00): sin píldora de hora ni «00:00»', () => {
+      const note = currentBookingNote(
+        { ...live, end_date: '2026-12-21', start_time: '00:00', end_time: '00:00' },
+        null,
+      );
+      const pills = bookingNotePills(note, formatDate);
+      expect(pills.map((p) => p.key)).toEqual(['date', 'provider']);
+      expect(pills.some((p) => p.label.includes('00:00'))).toBeFalse();
+    });
+
+    it('con hora de llegada o una hora real a medianoche, la píldora de hora sigue', () => {
+      const arrival = currentBookingNote({ ...live, start_time: '08:00', end_time: '08:00' }, null);
+      expect(bookingNotePills(arrival, formatDate).find((p) => p.key === 'time')?.label).toBe('08:00 – 08:00');
+      const midnight = currentBookingNote({ ...live, start_time: '00:00', end_time: '02:00' }, null);
+      expect(bookingNotePills(midnight, formatDate).find((p) => p.key === 'time')?.label).toBe('00:00 – 02:00');
+    });
+  });
+
+  it('isTimelessBooking: 00:00 sin fin o con fin 00:00 es «sin hora»; cualquier otra hora no', () => {
+    expect(isTimelessBooking('00:00', '00:00')).toBeTrue();
+    expect(isTimelessBooking('00:00:00', null)).toBeTrue();
+    expect(isTimelessBooking('00:00', '01:00')).toBeFalse();
+    expect(isTimelessBooking('09:00', '09:00')).toBeFalse();
+    expect(isTimelessBooking(null, null)).toBeFalse();
   });
 });

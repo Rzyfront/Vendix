@@ -182,6 +182,15 @@ describe('buildOrderItemFallbackChip', () => {
     expect(chip.hint).toBe('Servicio con cita el D(2026-12-05), de 10:00 a 11:00. Estado: Confirmada');
   });
 
+  it('QUI-1152: un servicio «solo fecha» sin hora elegida muestra solo la fecha, nunca 00:00', () => {
+    const chip = buildOrderItemFallbackChip(
+      { date: '2026-12-12', start_time: '00:00', end_time: '00:00', status: 'confirmed' },
+      fmtDate,
+    );
+    expect(chip.label).toBe('Cita · D(2026-12-12)');
+    expect(chip.hint).toBe('Servicio con cita el D(2026-12-12), sin hora. Estado: Confirmada');
+  });
+
   it('keeps an unknown booking status as is', () => {
     const chip = buildOrderItemFallbackChip(
       { date: '2026-12-05', start_time: '10:00', end_time: '11:00', status: 'rescheduled' },
@@ -279,6 +288,18 @@ describe('buildOrderItemFallbackChip — citas ambiguas', () => {
     expect(chip.hint).toContain('no guarda cuál cita es de cada línea');
     expect(chip.hint).toContain('D(2026-12-05) de 10:00 a 11:00 (Confirmada)');
     expect(chip.hint).toContain('D(2026-12-06) de 15:00 a 16:00 (Pendiente)');
+  });
+
+  it('QUI-1152: una cita «solo fecha» de la lista sale sin «de 00:00 a 00:00»', () => {
+    const chip = buildOrderItemFallbackChip(
+      [
+        { date: '2026-12-12', start_time: '00:00', end_time: '00:00', status: 'cancelled' },
+        { date: '2026-12-14', start_time: '00:00', end_time: '00:00', status: 'confirmed' },
+      ],
+      fmtDate,
+    );
+    expect(chip.hint).toContain('Citas: D(2026-12-12) (Cancelada); D(2026-12-14) (Confirmada)');
+    expect(chip.hint).not.toContain('00:00');
   });
 
   it('falls back to «Sin estado» for an empty list', () => {

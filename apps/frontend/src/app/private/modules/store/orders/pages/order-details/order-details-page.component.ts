@@ -90,6 +90,7 @@ import {
   bookingNotePills,
   bookingNoteText,
   currentBookingNote,
+  isTimelessBooking,
   parseBookingNote,
 } from '../../../../../../shared/utils/booking-note.util';
 import { providerDisplayName } from '../../../../../../shared/utils/provider-display-name';
@@ -1662,6 +1663,8 @@ export class OrderDetailsPageComponent {
   dispatchNotesError = signal(false);
   /** Etiqueta en español del estado de una cita (no el valor crudo). */
   readonly bookingStatusLabel = bookingStatusLabel;
+  /** QUI-1152 — a date-only booking without a chosen time shows no «00:00 – 00:00». */
+  readonly isTimelessBooking = isTimelessBooking;
   private rawTimeline = signal<any[]>([]);
   /**
    * order-truth-and-invoice-tz plan, Step 7 — mirrors
