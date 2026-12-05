@@ -32,13 +32,17 @@ export class RateWindowsController {
   @Get(':id/rental-quote')
   @Permissions('store:reservations:read')
   async quote(@Param('id', ParseIntPipe) id: number, @Query() query: RentalQuoteQueryDto) {
-    return this.response.success(
-      await this.quoteService.quote({
-        productId: query.product_id,
-        variantId: query.variant_id,
-        stationId: id,
-        startAt: new Date(query.start_at),
-      }),
-    );
+    const startAt = query.start_at
+      ? new Date(query.start_at)
+      : await this.quoteService.wallClockStart(query.date as string, query.start_time as string);
+    const quote = await this.quoteService.quote({
+      productId: query.product_id,
+      variantId: query.variant_id,
+      stationId: id,
+      startAt,
+    });
+    // QUI-1166: what reserving asks (minimum deposit up to the whole rental), shown by the agenda before creating.
+    const charge = await this.quoteService.bookingCharge(id, quote.amount);
+    return this.response.success({ ...quote, charge });
   }
 }
