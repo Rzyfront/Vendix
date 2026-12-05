@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { CartItem, CartState } from '../models/cart.model';
+import type { PlanQuote, PlanQuoteBody } from '../../../../../shared/utils/plan-quote.util';
 
 /**
  * QUI-1089 — scheduling in the POS (service, date, time, professional,
@@ -48,6 +49,17 @@ export class PosStationBookingService {
         reschedule,
       )
       .pipe(map((resp: any) => resp?.data ?? resp));
+  }
+
+  /**
+   * QUI-1164 — server quote of a group package (`POST /store/service-plans/:id/quote`,
+   * the same one the scheduler uses). It checks the plan group limits and, with an
+   * event, that its seats fit the group; a rejection carries the server message.
+   */
+  quotePlan(productId: number, body: PlanQuoteBody): Observable<PlanQuote> {
+    return this.http
+      .post<{ data?: PlanQuote }>(`${this.apiUrl}/store/service-plans/${productId}/quote`, body)
+      .pipe(map((resp) => resp?.data ?? (resp as unknown as PlanQuote)));
   }
 }
 

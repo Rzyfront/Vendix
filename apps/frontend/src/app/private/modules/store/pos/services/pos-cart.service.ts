@@ -8,6 +8,7 @@ import {
   tap,
   debounceTime,
   distinctUntilChanged,
+  finalize,
   retry,
   switchMap,
 } from 'rxjs/operators';
@@ -70,7 +71,12 @@ import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.u
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import { planLineName } from '../../../../../shared/utils/plan-quote.util';
+import { planLineName, type PlanQuote } from '../../../../../shared/utils/plan-quote.util';
+import {
+  PLAN_PAX_LOCKED_MESSAGE,
+  PLAN_PAX_MIN_MESSAGE,
+  canStepPlanLinePax,
+} from '../utils/plan-pax.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   catalogInclusiveDefault,
@@ -116,6 +122,14 @@ export class PosCartService {
 
   readonly cartState = signal<CartState>(this.getInitialState());
   readonly loading = signal<boolean>(false);
+  /**
+   * QUI-1164 — per-person package lines being re-quoted after + / −: line id → people
+   * asked for. The cart shows that number and holds the stepper until the answer.
+   */
+  readonly planPaxPending = signal<ReadonlyMap<string, number>>(new Map());
+  /** Latest people request per line: an older answer never overwrites a newer one. */
+  private readonly planPaxRequest = new Map<string, number>();
+  private planPaxSeq = 0;
 
   private destroyRef = inject(DestroyRef);
   private withholdingService = inject(WithholdingTaxService);
@@ -1615,6 +1629,120 @@ export class PosCartService {
       this.cartState.set(next);
       return of(next);
     });
+  }
+
+  /**
+   * QUI-1164 — + / − of a per-person package line. The cart shows the group size as
+   * the line quantity; the change goes to the adults (the main type, never below one)
+   * and children keep their count (they change from the service schedule). The server
+   * quote re-prices the group and checks its limits and the event seats; the line stays
+   * one unit (a plan line is one booking). A price the cashier edited keeps its
+   * per-person value (QUI-1153). A rejected quote leaves the line untouched.
+   */
+  updatePlanLinePax(itemId: string, totalPax: number): Observable<CartState> {
+    return defer(() => {
+      const current = this.cartState();
+      const item = current.items.find((candidate) => candidate.id === itemId);
+      if (!item || !canStepPlanLinePax(item, current.linkedOrderId)) {
+        return throwError(() => new Error(PLAN_PAX_LOCKED_MESSAGE));
+      }
+      const booking = item.booking!;
+      const adults = Number(booking.pax_adults ?? 1);
+      const children = Number(booking.pax_children ?? 0);
+      const nextAdults = adults + (Math.floor(Number(totalPax)) - (adults + children));
+      if (!Number.isFinite(nextAdults) || nextAdults < 1) {
+        return throwError(() => new Error(PLAN_PAX_MIN_MESSAGE));
+      }
+      if (nextAdults === adults) return of(current);
+
+      const seq = ++this.planPaxSeq;
+      this.planPaxRequest.set(itemId, seq);
+      this.setPlanPaxPending(itemId, nextAdults + children);
+      const variantId = Number(item.variant_id ?? 0);
+      return this.stationBookings
+        .quotePlan(Number(item.product.id), {
+          date: String(booking.date).slice(0, 10),
+          ...(booking.departure_id != null ? { departure_id: booking.departure_id } : {}),
+          pax_adults: nextAdults,
+          pax_children: children,
+          ...(variantId > 0 ? { product_variant_id: variantId } : {}),
+        })
+        .pipe(
+          map((quote) => this.applyPlanPaxQuote(itemId, seq, nextAdults, quote)),
+          // A rejection frees the line before the error reaches the cashier (the stepper
+          // goes back to the real people with the message); finalize covers a cancel.
+          catchError((err) => {
+            if (this.planPaxRequest.get(itemId) === seq) this.clearPlanPaxRequest(itemId);
+            return throwError(() => err);
+          }),
+          finalize(() => {
+            if (this.planPaxRequest.get(itemId) === seq) this.clearPlanPaxRequest(itemId);
+          }),
+        );
+    });
+  }
+
+  /** QUI-1164 — the line takes the people and the server quote of its latest request. */
+  private applyPlanPaxQuote(
+    itemId: string,
+    seq: number,
+    adults: number,
+    quote: PlanQuote,
+  ): CartState {
+    const current = this.cartState();
+    const index = current.items.findIndex((candidate) => candidate.id === itemId);
+    if (index === -1 || this.planPaxRequest.get(itemId) !== seq) return current;
+    this.clearPlanPaxRequest(itemId);
+
+    const item = current.items[index];
+    const booking: CartItemBooking = {
+      ...item.booking!,
+      pax_adults: adults,
+      plan_price_mode: quote.price_mode,
+      quoted_price: Number(quote.price),
+      quoted_unit_price: Number(quote.unit_price),
+      quoted_total_pax: Number(quote.total_pax),
+      ...(typeof quote.group_sized === 'boolean' ? { plan_group_sized: quote.group_sized } : {}),
+      return_date: quote.return_date ?? null,
+    };
+    // A cashier edit is a ratio of the quoted price: the per-person price stays the agreed one.
+    const original = Number(item.originalFinalPrice ?? item.finalPrice);
+    const edited = item.isPriceOverridden === true && original > 0;
+    const requoted = this.applyPlanQuote({ ...item, booking });
+    const items = [...current.items];
+    items[index] = edited
+      ? requoted
+      : { ...requoted, isPriceOverridden: false, priceOverrideReason: undefined };
+    const next: CartState = {
+      ...current,
+      items,
+      summary: this.calculateSummary(items, current.appliedDiscounts),
+      updatedAt: new Date(),
+    };
+    this.cartState.set(next);
+    if (!edited) return next;
+
+    const repriced = this.processUpdateCartItemPrice({
+      itemId,
+      finalPrice: this.roundMoney((requoted.finalPrice * Number(item.finalPrice)) / original),
+      reason: item.priceOverrideReason,
+    });
+    this.cartState.set(repriced);
+    return repriced;
+  }
+
+  private setPlanPaxPending(itemId: string, totalPax: number): void {
+    const pending = new Map(this.planPaxPending());
+    pending.set(itemId, totalPax);
+    this.planPaxPending.set(pending);
+  }
+
+  private clearPlanPaxRequest(itemId: string): void {
+    this.planPaxRequest.delete(itemId);
+    if (!this.planPaxPending().has(itemId)) return;
+    const pending = new Map(this.planPaxPending());
+    pending.delete(itemId);
+    this.planPaxPending.set(pending);
   }
 
   private fetchOrderState(orderId: number): Observable<CartState> {
