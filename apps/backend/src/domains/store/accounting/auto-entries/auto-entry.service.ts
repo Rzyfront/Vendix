@@ -3489,6 +3489,38 @@ export class AutoEntryService {
         description: `Financial account payment #${data.payment_id}`, lines: [], user_id: data.user_id,
       });
     }
+    // QUI-1160: el cobro de una venta de $0 (servicio «Sin costo») no mueve
+    // dinero ni reconoce ingreso. Sin esta salida `createAutoEntry` posteaba
+    // un asiento con todas sus líneas en cero (solo filtra líneas null). Un
+    // cupón del 100 % NO entra aquí: trae subtotal y descuento, y su asiento
+    // (DR descuento / CR ingreso) se conserva tal cual.
+    const withheld_total = (data.withholding_breakdown ?? []).reduce(
+      (sum, line) => sum + Math.max(0, Number(line.amount || 0)),
+      0,
+    );
+    const has_value = [
+      data.amount,
+      data.subtotal_amount,
+      data.tax_amount,
+      data.discount_amount,
+      data.shipping_amount,
+      data.tip_amount,
+      withheld_total,
+    ].some((value) => Number(value || 0) > 0);
+    if (!has_value) {
+      await this.entry_failure_service.recordSkip({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source_type: 'payment.received',
+        source_id: data.payment_id,
+        cause: 'SKIPPED_ZERO_AMOUNT',
+        detail:
+          `Cobro de $0 del pago #${data.payment_id}` +
+          `${data.order_number ? ` (orden ${data.order_number})` : ''}: venta sin costo, no hay dinero ni ingreso que asentar.`,
+        event_payload: data,
+      });
+      return null;
+    }
     const customer_third_party: AutoEntryThirdParty | undefined = data.customer
       ? {
           id: data.customer.id,
