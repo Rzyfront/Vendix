@@ -489,6 +489,26 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       await expect(coordinator.allocateBooking(tx, departure)).rejects.toMatchObject({ errorCode: 'STATION_003' });
     });
 
+    // QUI-1155 — a 12 h service enters at any hour of the window and runs 12 h,
+    // past the closing time: 15:00 → 03:00 of the next day.
+    it('QUI-1155: acepta un servicio de 12 h que entra a las 15:00 y termina a las 03:00 del día siguiente', async () => {
+      const { coordinator, tx } = multiDay({ duration: 720 });
+      const nextDay = dayOf(1).toISOString().slice(0, 10);
+      await expect(
+        coordinator.allocateBooking(tx, { ...baseInput, startTime: '15:00', endTime: '03:00', endDate: nextDay }),
+      ).resolves.toMatchObject({ station_id: STATION_ID, provider_id: PROVIDER_ID });
+      const created = tx.service_allocations.create.mock.calls[0][0].data;
+      expect(created.end_at.getTime() - created.start_at.getTime()).toBe(720 * 60_000);
+    });
+
+    it('QUI-1155: rechaza un servicio de 12 h que entra después del cierre de la estación', async () => {
+      const { coordinator, tx } = multiDay({ duration: 720 });
+      const nextDay = dayOf(1).toISOString().slice(0, 10);
+      await expect(
+        coordinator.allocateBooking(tx, { ...baseInput, startTime: '18:30', endTime: '06:30', endDate: nextDay }),
+      ).rejects.toMatchObject({ errorCode: 'STATION_016' });
+    });
+
     it('una reserva legada de varios días iniciada antes bloquea al profesional y se consulta', async () => {
       const { coordinator, tx } = multiDay({
         legacyRows: [{ date: dayOf(-3), end_date: dayOf(1), start_time: '09:00', end_time: '12:00' }],

@@ -17,6 +17,8 @@ import {
   daysReachedBy,
   isMultiDaySpan,
   startsWithin,
+  entrySpans,
+  isLongServiceSpan,
 } from './schedule-window.util';
 
 const week = (entries: Record<number, ClockWindow[]>) =>
@@ -386,6 +388,34 @@ describe('schedule-window.util', () => {
       expect(daysReachedBy(60)).toBe(2);
       expect(daysReachedBy(1440)).toBe(2);
       expect(daysReachedBy(2880)).toBe(3);
+    });
+  });
+
+  describe('QUI-1155 — entry hours of long services', () => {
+    const window = { startMin: 7 * 60, endMin: 19 * 60 };
+
+    it('a 12 h service gets an entry every 30 minutes; each runs 12 h, past the closing time', () => {
+      const spans = entrySpans(window, 720, 0);
+      expect(spans[0]).toEqual({ startMin: 420, endMin: 1140 });
+      expect(spans[1]).toEqual({ startMin: 450, endMin: 1170 });
+      expect(spans).toHaveLength(24); // 07:00 .. 18:30
+      // 15:00 runs until 03:00 of the next day.
+      expect(spans.find((s) => s.startMin === 15 * 60)).toEqual({ startMin: 900, endMin: 1620 });
+      expect(spans[spans.length - 1].startMin).toBe(18 * 60 + 30);
+    });
+
+    it('services of 30 and 60 minutes keep the grid of their own duration (+buffer)', () => {
+      const day = { startMin: 8 * 60, endMin: 10 * 60 };
+      expect(entrySpans(day, 30, 0).map((s) => s.startMin)).toEqual([480, 510, 540, 570]);
+      expect(entrySpans(day, 60, 0).map((s) => s.startMin)).toEqual([480, 540]);
+      expect(entrySpans(day, 45, 15).map((s) => s.startMin)).toEqual([480, 540]);
+      expect(entrySpans(day, 0, 0)).toEqual([]);
+    });
+
+    it('the long threshold is 12 h', () => {
+      expect(isLongServiceSpan(719)).toBe(false);
+      expect(isLongServiceSpan(720)).toBe(true);
+      expect(isLongServiceSpan(2880)).toBe(true);
     });
   });
 });
