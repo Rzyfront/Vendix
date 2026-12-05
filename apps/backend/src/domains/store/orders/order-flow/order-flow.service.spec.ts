@@ -1371,10 +1371,13 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     expect(result).not.toHaveProperty('warnings');
     expect(result).not.toHaveProperty('kept_booking_ids');
 
+    // QUI-1151: the bookings are cancelled with the order's own reason.
     expect(lineBookings.cancelOrderBookings).toHaveBeenCalledWith(prismaMock, {
       storeId: 100,
       orderId: ORDER_ID,
       skipWithDeposit: true,
+      cancelReason: reason,
+      orderNumber: 'POS-1',
     });
     // After the claim, inside the transaction that cancels the order.
     expect(lineBookings.cancelOrderBookings.mock.invocationCallOrder[0]).toBeGreaterThan(

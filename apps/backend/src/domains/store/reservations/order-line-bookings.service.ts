@@ -19,6 +19,7 @@ import { isMultiDayPlan, isPlanSale, planEndTime, type PlanVariantFields } from 
 import { ServicePlansService, type PlanBookingResolution } from './service-plans/service-plans.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
+import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
 
 /**
  * QUI-1089 — schedule of a service line, configured in the POS cart and sent
@@ -71,6 +72,19 @@ const PROVIDER_BUSY_STATES = [
 
 /** States in which a booking of an order still holds its slot and can be cancelled with it. */
 const CANCELLABLE_WITH_ORDER_STATES = ['pending', 'confirmed'] as const;
+
+/** QUI-1151 — the line a booking cancelled with its order keeps in its internal notes. */
+function cancelledWithOrderNote(reason?: string, orderNumber?: string | null): string | null {
+  const trimmed = reason?.trim();
+  if (!trimmed) return null;
+  const order = orderNumber ? ` ${orderNumber}` : '';
+  return `Cancelada con la orden${order}. Motivo: ${trimmed}`;
+}
+
+function appendNoteLine(existing: string | null | undefined, line: string): string {
+  const current = existing?.trimEnd();
+  return current ? `${current}\n${line}` : line;
+}
 
 /** Columns the domain rules read from the scheduled product. */
 const PLAN_VARIANT_SELECT = {
@@ -463,6 +477,9 @@ export class OrderLineBookingsService {
    * is returned in `keptWithDeposit` so the caller warns the operator.
    * `rejectWithDeposit` (r2 P1, `PUT /items`) throws ORDER_BOOKING_HAS_DEPOSIT
    * instead, before anything is cancelled.
+   * `cancelReason` (QUI-1151, order cancellation): the order's reason is
+   * written on each cancelled booking's internal notes, so the booking tells
+   * why it was cancelled (bookings have no reason column of their own).
    */
   async cancelOrderBookings(
     tx: Prisma.TransactionClient,
@@ -473,6 +490,8 @@ export class OrderLineBookingsService {
       unclaimedLines?: ReadonlyArray<{ product_id?: number | null; product_variant_id?: number | null }>;
       skipWithDeposit?: boolean;
       rejectWithDeposit?: boolean;
+      cancelReason?: string;
+      orderNumber?: string | null;
     },
   ): Promise<CancelOrderBookingsResult> {
     const keep = new Set(input.keepBookingIds ?? []);
@@ -487,10 +506,13 @@ export class OrderLineBookingsService {
         booking_number: true,
         product_id: true,
         product_variant_id: true,
+        internal_notes: true,
         product: { select: { requires_station: true } },
       },
       orderBy: { id: 'asc' },
     });
+    const notesById = new Map(active.map((booking) => [booking.id, booking.internal_notes]));
+    const reasonLine = cancelledWithOrderNote(input.cancelReason, input.orderNumber);
     const claims = [...(input.unclaimedLines ?? [])];
     let toCancel = active
       .filter((booking) => {
@@ -539,7 +561,11 @@ export class OrderLineBookingsService {
       // to their departure exactly once (releasePlanSeatsForBookingInTx contract).
       const claim = await tx.bookings.updateMany({
         where: { id: bookingId, store_id: input.storeId, status: { in: [...CANCELLABLE_WITH_ORDER_STATES] } },
-        data: { status: 'cancelled', updated_at: new Date() },
+        data: {
+          status: 'cancelled',
+          updated_at: new Date(),
+          ...(reasonLine ? { internal_notes: appendNoteLine(notesById.get(bookingId), reasonLine) } : {}),
+        },
       });
       if (claim.count !== 1) continue;
       await this.allocationCoordinator.releaseBooking(tx, input.storeId, bookingId, 'cancelled');
@@ -665,6 +691,8 @@ export class OrderLineBookingsService {
         store_id: storeId,
         provider_id: b.provider_id!,
         status: { in: [...PROVIDER_BUSY_STATES] },
+        // QUI-1151: a booking of a cancelled order does not hold the professional.
+        AND: [BOOKING_ORDER_NOT_CANCELLED],
         // Bookings starting from the day before (they may spill past midnight)
         // up to the slot's last day, plus multi-day ones still running.
         ...bookingsOverlappingRangeWhere(addDaysToDateString(day, -1), scanTo),
