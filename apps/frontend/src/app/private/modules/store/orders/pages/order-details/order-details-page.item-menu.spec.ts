@@ -4,6 +4,7 @@ import {
   isOrderSplitLocked,
 } from './order-details-page.component';
 import { OrderItemMenuAction, OrderItemMenuCode } from './order-item-menu.util';
+import { signal } from '@angular/core';
 import { Observable, Subject } from 'rxjs';
 
 /**
@@ -368,6 +369,68 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       expect(row.hasDetails).toBeTrue();
       expect(row.attributes.length).toBeGreaterThan(0);
       expect(rowOf(page({ items: [directItem()] }), directItem()).hasDetails).toBeFalse();
+    });
+
+    describe('QUI-1152 — reserva del ítem en píldoras, nunca JSON', () => {
+      // Lo que el POS guarda en `order_items.notes` (pos-payment.service).
+      const booking = {
+        booking_id: null,
+        product_id: 77,
+        provider_id: 5,
+        provider_name: 'Ana Gómez',
+        date: '2026-12-12',
+        start_time: '09:00',
+        end_time: '17:00',
+        service_location_type: 'shop',
+        notes: '',
+        pax_adults: 3,
+        pax_children: 1,
+      };
+      const marker = `[BOOKING:${JSON.stringify(booking)}]`;
+      const tour = (notes: string) =>
+        directItem({ id: 40, product_name: 'Tour Cabo de la Vela', products: { product_type: 'service' }, notes });
+
+      it('la nota muestra solo el texto de la persona y la reserva sale como fecha, hora, profesional y personas', () => {
+        const item = tour(`Llevar bloqueador ${marker}`);
+        const row = rowOf(page({ items: [item] }), item);
+        expect(row.note).toBe('Llevar bloqueador');
+        expect(row.bookingPills.map((p: any) => p.key)).toEqual(['date', 'time', 'provider', 'people']);
+        expect(row.bookingPills[0].label).toContain('2026');
+        expect(row.bookingPills.slice(1).map((p: any) => p.label)).toEqual(['09:00 – 17:00', 'Ana Gómez', '4 personas']);
+        expect(row.bookingPills[3].hint).toBe('Personas: 3 adultos y 1 niño');
+        expect(row.hasDetails).toBeTrue();
+        const visible = [row.note, ...row.bookingPills.flatMap((p: any) => [p.label, p.hint])].join(' ');
+        expect(visible).not.toContain('{');
+        expect(visible).not.toContain('BOOKING');
+      });
+
+      it('solo con la reserva en la nota: sin nota visible, con píldoras, y el atajo ofrece «Nota»', () => {
+        const item = tour(marker);
+        const row = rowOf(page({ items: [item] }), item);
+        expect(row.note).toBeNull();
+        expect(row.bookingPills.length).toBe(4);
+        expect(row.hasDetails).toBeTrue();
+      });
+
+      it('el editor de la nota abre con el texto de la persona, sin el JSON', () => {
+        const item = tour(`Llevar bloqueador ${marker}`);
+        const self = page({ items: [item] });
+        Object.assign(self, {
+          noteEditorItem: signal<any>(null),
+          noteEditorText: signal(''),
+          noteEditorOpen: signal(false),
+        });
+        self.openItemNoteEditor(item);
+        expect(self.noteEditorText()).toBe('Llevar bloqueador');
+        expect(self.noteEditorOpen()).toBeTrue();
+      });
+
+      it('un ítem sin reserva queda igual: su nota completa y sin píldoras', () => {
+        const item = directItem({ id: 41, notes: 'Sin cebolla' });
+        const row = rowOf(page({ items: [item] }), item);
+        expect(row.note).toBe('Sin cebolla');
+        expect(row.bookingPills).toEqual([]);
+      });
     });
 
     it('P2-2: plato que aún puede enviarse dice «Pendiente de cocina», no «Sin estado»', () => {

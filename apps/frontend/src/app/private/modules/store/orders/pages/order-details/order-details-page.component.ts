@@ -84,6 +84,12 @@ import {
   formatStoreDateTime,
 } from '../../../../../../shared/utils/date.util';
 import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
+import {
+  BookingNotePill,
+  bookingNotePills,
+  bookingNoteText,
+  parseBookingNote,
+} from '../../../../../../shared/utils/booking-note.util';
 import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import {
   InvoiceStatusCardComponent,
@@ -486,6 +492,10 @@ interface OrderItemRowView {
   quantityLabel: string;
   quantityBadge: string;
   attributes: VariantAttribute[];
+  /** QUI-1152: nota que escribió la persona, sin el dato interno de la reserva; null si no hay. */
+  note: string | null;
+  /** QUI-1152: reserva del ítem como píldoras cortas (fecha, hora, profesional, personas). */
+  bookingPills: BookingNotePill[];
   /** «Descontó N unid. de stock (paquete x M)» o null. */
   packageStock: string | null;
   /** Variantes, nota, promoción, tarifa o paquete: la fila crece para mostrarlos. */
@@ -7117,7 +7127,9 @@ export class OrderDetailsPageComponent {
   openItemNoteEditor(item: OrderItem): void {
     if (!this.canEditItemNotes(item)) return;
     this.noteEditorItem.set(item);
-    this.noteEditorText.set(item.notes ?? '');
+    // QUI-1152: se edita el texto de la persona; la reserva guardada en la nota
+    // la conserva el servidor.
+    this.noteEditorText.set(bookingNoteText(item.notes) ?? '');
     this.noteEditorOpen.set(true);
   }
 
@@ -7375,7 +7387,7 @@ export class OrderDetailsPageComponent {
     const virtualKds = !!ks && !this.kitchenTicketPrint.isPhysicalKitchen();
     return buildOrderItemMenu({
       cancelled: !!item.cancelled_at,
-      hasNote: !!item.notes,
+      hasNote: !!bookingNoteText(item.notes),
       canEditNote: this.canEditItemNotes(item),
       canDeliver: !item.delivered_at && this.canDeliver(item),
       delivering: this.deliveringItemId() === item.id,
@@ -7463,6 +7475,12 @@ export class OrderDetailsPageComponent {
     const ks = this.managedByKitchen(item) ? this.kitchenStateFor(item) : null;
     const po = item.production_order;
     const attributes = this.parseVariantAttributes(item.variant_attributes);
+    // QUI-1152: la reserva viaja en la nota como `[BOOKING:{...}]`; nunca se
+    // muestra el JSON: la nota queda con el texto de la persona y la reserva en píldoras.
+    const note = bookingNoteText(item.notes);
+    const bookingPills = bookingNotePills(parseBookingNote(item.notes), (date) =>
+      this.formatBookingDate(date),
+    );
     const multiplier = this.getPackageMultiplier(item);
     const packageStock = this.hasPackageStockConsumption(item)
       ? `Descontó ${item.stock_units_consumed} unid. de stock` +
@@ -7485,10 +7503,13 @@ export class OrderDetailsPageComponent {
       quantityLabel: this.lineQuantityLabel(item),
       quantityBadge: this.itemQuantityBadge(item),
       attributes,
+      note,
+      bookingPills,
       packageStock,
       hasDetails:
         attributes.length > 0 ||
-        !!item.notes ||
+        !!note ||
+        bookingPills.length > 0 ||
         !!item.promotion_label ||
         !!item.applied_price_tier_name_snapshot ||
         !!packageStock,
