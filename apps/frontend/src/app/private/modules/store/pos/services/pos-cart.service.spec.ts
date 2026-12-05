@@ -1660,6 +1660,28 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
     });
   });
 
+  it('QUI-1162: repetir un servicio no agendable con precio editado abre otra línea y conserva lo editado', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItemPrice({ itemId: first.items[0].id, finalPrice: 80000 })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+            expect(state.items.length).toBe(2);
+            const edited = state.items.find((item) => item.isPriceOverridden);
+            expect(edited?.quantity).toBe(1);
+            expect(edited?.finalPrice).toBe(80000);
+            expect(edited?.totalPrice).toBe(80000);
+            const fresh = state.items.find((item) => !item.isPriceOverridden);
+            expect(fresh?.quantity).toBe(1);
+            expect(fresh?.finalPrice).toBe(18500);
+            done();
+          });
+        });
+    });
+  });
+
   it('QUI-1162: un servicio agendable sigue en líneas separadas, una por reserva', (done) => {
     const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: true };
 

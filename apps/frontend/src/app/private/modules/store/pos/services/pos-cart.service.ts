@@ -3061,6 +3061,10 @@ export class PosCartService {
     // service that is not bookable is a normal item: repeating it adds quantity.
     const isServiceOrBooking =
       posProductNeedsSchedule(request.product) || !!request.booking;
+    // QUI-1162: a service line whose price the cashier edited is that job's
+    // price; repeating the service opens a new line instead of overwriting it.
+    const keepsEditedServicePrice = (item: CartItem): boolean =>
+      request.product.product_type === 'service' && item.isPriceOverridden === true;
     const existingItemIndex =
       isWeightProduct || hasSerials || isServiceOrBooking || request.capturedByScale === true
         ? -1 // Don't combine weight items / serialized lines / booked services
@@ -3078,7 +3082,8 @@ export class PosCartService {
               // Otra nota en una adición es otra línea (producción la recibe tal cual).
               this.optionNotesKey(item.option_notes) === this.optionNotesKey(request.option_notes) &&
               !(item.serial_ids?.length || item.serial_numbers?.length) &&
-              !item.booking,
+              !item.booking &&
+              !keepsEditedServicePrice(item),
           );
 
     // Variant-aware pricing (+ adiciones: vista previa del delta por unidad;
