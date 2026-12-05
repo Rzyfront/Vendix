@@ -131,6 +131,7 @@ import {
   resolveTip,
   resolveTipPolicy,
 } from '../../../common/utils/tip.util';
+import { stripBookingMarker } from '../../../common/utils/booking-note-marker.util';
 import { SerialNumberEnforcementService } from '../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../inventory/serial-numbers/inventory-serial-numbers.service';
 import {
@@ -4637,7 +4638,8 @@ export class PaymentsService {
         item,
         productName,
         sku: item.product_sku,
-        description: item.description || item.notes,
+        // QUI-1152 — sin el `[BOOKING:{...}]`: la descripción se muestra tal cual.
+        description: item.description || stripBookingMarker(item.notes),
         itemType: 'custom',
         quantity: item.quantity,
         lineUnits,
@@ -4948,7 +4950,9 @@ export class PaymentsService {
           )
         : item.product_name || product.name,
       sku: item.product_sku || variant?.sku || product.sku,
-      description: item.description || item.notes,
+      // QUI-1152 — la nota de un servicio agendado lleva `[BOOKING:{...}]`; a la
+      // descripción solo pasa el texto de la persona (el carrito la muestra).
+      description: item.description || stripBookingMarker(item.notes),
       itemType: product.product_type === 'service' ? 'service' : 'physical',
       quantity: item.quantity,
       lineUnits: priceUnits,
