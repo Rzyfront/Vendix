@@ -4270,6 +4270,12 @@
             <p class="text-xs text-red-600 mt-0.5">
               La orden quedará cancelada y conservará su historial. Para reactivarla necesitarás permisos.
             </p>
+            @if (cancelHasScheduledBookings()) {
+              <!-- QUI-1151: la cancelación también cancela sus citas. -->
+              <p class="text-xs font-semibold text-red-700 mt-1">
+                También se cancelarán sus citas agendadas.
+              </p>
+            }
           </div>
         </div>
 

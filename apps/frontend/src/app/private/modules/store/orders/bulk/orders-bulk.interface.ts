@@ -55,6 +55,11 @@ export interface BulkOrderResultItem {
   code?: string;
   /** Mensaje humano-legible del fallo o confirmación. */
   message?: string;
+  /**
+   * QUI-1151 — avisos de una fila `ok` (p. ej. una reserva con anticipo que
+   * hay que cancelar desde Reservas). Solo llega cuando hay alguno.
+   */
+  warnings?: string[];
 }
 
 /** Espejo de `BulkOrdersResultDto`. */

@@ -140,6 +140,20 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled');
     expect(component.loadOrders).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(1);
   });
+  it('QUI-1151: a cancellation from the list shows each backend notice, and none when there is nothing to warn', async () => {
+    const notice = 'La reserva BKG-7 tiene un anticipo: cancélala desde Reservas.';
+    service.updateOrderStatus.and.returnValue(of({ success: true, data: { id: 12, state: 'cancelled', warnings: [notice] } }));
+    await component.cancelAction.action(order());
+    expect(toast.success).toHaveBeenCalledOnceWith('Orden cancelada exitosamente');
+    expect(toast.warning).toHaveBeenCalledOnceWith(notice, undefined, 10000);
+    expect(component.loadOrders).toHaveBeenCalledTimes(1);
+
+    toast.warning.calls.reset(); toast.success.calls.reset();
+    service.updateOrderStatus.and.returnValue(of({ success: true, data: { id: 12, state: 'cancelled' } }));
+    await component.cancelAction.action(order());
+    expect(toast.success).toHaveBeenCalledOnceWith('Orden cancelada exitosamente');
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
   it('dismissed confirmation never issues a status update', async () => {
     dialog.confirm.and.resolveTo(false); await component.cancelAction.action(order());
     expect(service.updateOrderStatus).not.toHaveBeenCalled(); expect(component.loadOrders).not.toHaveBeenCalled();

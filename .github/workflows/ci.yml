@@ -852,6 +852,7 @@ jobs:
           --include='**/orders/utils/order-customer-tier-prompt.util.spec.ts'
           --include='**/customer-holder-completion-modal/holder-issue.model.spec.ts'
           --include='**/orders/bulk/orders-bulk-invoice.util.spec.ts'
+          --include='**/orders/bulk/orders-bulk-confirm-modal.component.spec.ts'
           --include='**/credit-invoice-modal/credit-invoice-modal.component.spec.ts'
           --include='**/core/services/fiscal-activation-wizard.service.spec.ts'
           --include='**/integrations/meta-whatsapp/services/meta-whatsapp-config.service.spec.ts'

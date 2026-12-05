@@ -96,6 +96,19 @@ interface PinnedSalesFilters {
   dispatchable?: boolean;
 }
 
+/**
+ * QUI-1151 — notices the backend attaches to a cancellation from the list
+ * (`PATCH /store/orders/:id` → `data.warnings`), e.g. a booking kept by its
+ * deposit that has to be cancelled from Reservas.
+ */
+function cancellationWarnings(res: unknown): string[] {
+  const data = (res as { data?: { warnings?: unknown } } | null | undefined)?.data;
+  const warnings = data?.warnings;
+  return Array.isArray(warnings)
+    ? warnings.filter((w): w is string => typeof w === 'string' && w.length > 0)
+    : [];
+}
+
 @Component({
   selector: 'app-orders-list',
   standalone: true,
@@ -1912,8 +1925,13 @@ export class OrdersListComponent {
         .updateOrderStatus(order.id.toString(), 'cancelled')
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
-          next: () => {
+          next: (res: unknown) => {
             this.toastService.success('Orden cancelada exitosamente');
+            // QUI-1151 — same notices as the detail page (e.g. a booking kept by
+            // its deposit): long enough to read them.
+            for (const warning of cancellationWarnings(res)) {
+              this.toastService.warning(warning, undefined, 10000);
+            }
             this.loadOrders();
             this.refresh.emit();
           },
