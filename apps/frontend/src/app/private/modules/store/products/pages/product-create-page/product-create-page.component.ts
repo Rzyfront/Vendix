@@ -166,6 +166,7 @@ import {
   serviceDurationMinutes,
   serviceHours,
 } from '../../utils/service-config.util';
+import { serviceAgendaVisibility } from '../../utils/service-agenda-visibility.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import {
   PriceTiersService,
@@ -1461,6 +1462,13 @@ export class ProductCreatePageComponent {
     () => this.isEditMode() && isPackageUnsaved(this.serviceCfg().pricingType, this.savedServicePricingType()),
   );
   readonly serviceHasUnsavedChanges = computed(() => this.serviceCfg().dirty);
+  /** QUI-1162: a service that is not bookable hides every agenda option (values are kept). */
+  readonly serviceAgenda = computed(() =>
+    serviceAgendaVisibility({
+      requiresBooking: this.serviceCfg().requiresBooking,
+      pricingType: this.serviceCfg().pricingType,
+    }),
+  );
   readonly pricingEffectText = computed(() => pricingTypeEffect(this.serviceCfg().pricingType));
   readonly basePriceNumber = computed(() => this.numOrNull(this.serviceCfg().basePrice));
 
@@ -5223,7 +5231,8 @@ export class ProductCreatePageComponent {
     });
 
     // (a.1) Plan / paquete: coherencia entre días, noches y personas ------------
-    if (this.isPackageService()) {
+    // QUI-1162: sin reserva previa la sección no se muestra; no se exige lo que no se ve.
+    if (this.isPackageService() && this.serviceAgenda().packagePlan) {
       const planDays = this.packageDays();
       const planNights = this.numOrNull(form.get('plan_duration_nights')?.value);
       const planMin = this.numOrNull(form.get('plan_min_pax')?.value);
