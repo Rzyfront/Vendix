@@ -44,6 +44,7 @@ import {
   describeKitchenHandoffBlocker,
   kitchenHandoffBlocker,
   getUnpaidBalanceForFinish,
+  isZeroTotalOrder,
   OrderActionSnapshot,
 } from './order-action-policy.util';
 import {
@@ -10227,10 +10228,16 @@ export class OrderFlowService {
       stepsExecuted.push('pay');
     }
 
+    // QUI-1160: una orden de total $0 (servicio «Sin costo», cupón 100 %) no
+    // tiene cobro que registrar. Sin esto quedaba varada en `created`: `pay`
+    // la da por pagada (0 ≥ 0) y aquí ningún paso la movía.
+    const zeroTotalWithoutPayment =
+      !requiresPayment && !hasSuccessfulPayment && isZeroTotalOrder(order);
+
     // Recuperacion de ordenes atascadas (mesa con reparto saldado en draft):
     // promover draft->created (idempotente; no re-consume lo consumido al fire)
-    // y avanzar a processing sin tocar pagos.
-    if (splitSettled) {
+    // y avanzar a processing sin tocar pagos. Igual para la orden de $0.
+    if (splitSettled || zeroTotalWithoutPayment) {
       const stuck = await this.getOrder(orderId);
       if (stuck.state === 'draft') {
         await this.promoteDraftToCreated(orderId, stuck.store_id);

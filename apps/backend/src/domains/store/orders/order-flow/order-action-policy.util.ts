@@ -270,6 +270,20 @@ export function canAssignShipping(order: OrderActionSnapshot): OrderActionResult
 }
 
 /**
+ * QUI-1160 — order whose total is exactly $0 (a "Sin costo" service, a 100 %
+ * coupon): there is nothing to collect, so it closes without a payment method
+ * and produces no electronic invoice nor sale entry. An unloaded `grand_total`
+ * is NOT zero: unknown never unlocks the free path.
+ */
+export function isZeroTotalOrder(order: {
+  grand_total?: Prisma.Decimal | number | string | null;
+}): boolean {
+  if (order.grand_total === undefined || order.grand_total === null) return false;
+  const total = Number(order.grand_total);
+  return Number.isFinite(total) && Math.round(total * 100) === 0;
+}
+
+/**
  * Unpaid balance that blocks finishing an order (`ORD_FINISH_UNPAID_BALANCE_001`).
  * Single predicate shared by the write guard (`OrderFlowService.updateOrderState`)
  * and the read path (`canConfirmDelivery` / `getAvailableActions`).
