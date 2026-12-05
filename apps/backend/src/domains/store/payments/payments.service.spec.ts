@@ -3428,7 +3428,7 @@ describe('PaymentsService', () => {
       jest.restoreAllMocks();
     });
 
-    it('modo Plan: el servidor fija precio y nombre de la línea con la cotización del plan e ignora el precio del cliente', async () => {
+    it('modo Plan: sin edición de precio, el servidor fija precio y nombre de la línea con la cotización del plan e ignora unit_price del cliente', async () => {
       const planProduct = { ...product, id: 77, name: 'Expedición Cabo de la Vela', product_type: 'service', service_pricing_type: 'package', requires_booking: true, base_price: 850000, allow_pos_price_override: false };
       const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
       const quotePlanLine = jest.fn().mockResolvedValue({
@@ -3526,6 +3526,258 @@ describe('PaymentsService', () => {
 
         expect(result.total_price).toBe(3000000);
         expect(result.product_name).toBe('Tour Cabo de la Vela (paquete para 4 personas)');
+      });
+    });
+
+    describe('QUI-1158: precio editado autorizado en servicios (paquete, por persona y simple)', () => {
+      const taxesAt = (price: number, opts?: { rate?: number; inclusive?: boolean }) => {
+        const rate = opts?.rate ?? 0;
+        if (rate <= 0) {
+          return {
+            total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+            unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+          };
+        }
+        const inclusive = opts?.inclusive === true;
+        const base = inclusive ? Math.round((price / (1 + rate)) * 100) / 100 : price;
+        const tax = inclusive ? Math.round((price - base) * 100) / 100 : Math.round(price * rate * 100) / 100;
+        return {
+          total_rate: rate,
+          total_tax_amount: tax,
+          base,
+          total: inclusive ? price : Math.round((base + tax) * 100) / 100,
+          taxes: [
+            {
+              tax_rate_id: 501,
+              name: `IVA ${Math.round(rate * 100)}%`,
+              rate,
+              tax_type: TaxFiscalType.IVA,
+              is_inclusive: inclusive,
+              amount: tax,
+              base,
+            },
+          ],
+          unclosed_residual_cents: 0,
+          invalid_inputs: [],
+          resolved_from: 'catalog',
+        };
+      };
+
+      const cashierWithOverride: any = {
+        id: 21,
+        email: 'cajero@example.com',
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: [{ name: 'store:pos:price_override', status: 'active' }],
+      };
+
+      const cashierWithoutOverride: any = {
+        id: 22,
+        email: 'sinpermiso@example.com',
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: [],
+      };
+
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+      });
+
+      it('paquete per_group (plan varios días) con precio editado autorizado conserva el precio editado en orden/ticket/factura', async () => {
+        const planProduct = {
+          ...product,
+          id: 78,
+          name: 'Tour Amazonas 3D/2N',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          plan_duration_days: 3,
+          base_price: 1800000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1800000, unitPrice: 1800000, priceMode: 'per_group', totalPax: 3, productName: planProduct.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 78,
+            quantity: 1,
+            unit_price: 1500000,
+            final_unit_price: 1500000,
+            price_override_reason: 'Descuento cliente frecuente',
+            booking: { date: '2030-02-10', pax_adults: 2, pax_children: 1 },
+          },
+          dtoStoreId,
+          cashierWithOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(1500000);
+        expect(result.unit_price).toBe(1500000);
+        expect(result.total_price).toBe(1500000);
+        expect(result.catalog_final_price).toBe(1800000);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.price_override_reason).toBe('Descuento cliente frecuente');
+        expect(result.price_overridden_by_user_id).toBe(21);
+        expect(result.product_name).toBe('Tour Amazonas 3D/2N (paquete para 3 personas)');
+      });
+
+      it('paquete per_person con precio editado autorizado e IVA 19% despeja impuestos y actualiza etiqueta por persona', async () => {
+        const planProduct = {
+          ...product,
+          id: 79,
+          name: 'Expedición Cabo de la Vela',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 850000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: planProduct.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) =>
+          taxesAt(price, { rate: 0.19, inclusive: true }),
+        );
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 79,
+            quantity: 1,
+            unit_price: 2352941.18,
+            final_unit_price: 2800000,
+            price_override_reason: 'Tarifa convenio',
+            booking: { date: '2030-03-10', pax_adults: 4 },
+          },
+          dtoStoreId,
+          cashierWithOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(2800000);
+        expect(result.unit_price).toBeCloseTo(2352941.18, 2);
+        expect(result.total_price).toBeCloseTo(2352941.18, 2);
+        expect(result.tax_amount_item).toBeCloseTo(447058.82, 2);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
+      });
+
+      it('servicio simple (per_session) con precio editado autorizado conserva el precio editado', async () => {
+        const simpleService = {
+          ...product,
+          id: 80,
+          name: 'Masaje Relajante',
+          product_type: 'service',
+          service_pricing_type: 'per_session',
+          requires_booking: true,
+          base_price: 120000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(simpleService) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn() };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 80,
+            quantity: 1,
+            unit_price: 95000,
+            final_unit_price: 95000,
+            price_override_reason: 'Cortesía parcial',
+            booking: { date: '2030-03-10', start_time: '10:00', end_time: '11:00' },
+          },
+          dtoStoreId,
+          cashierWithOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(95000);
+        expect(result.unit_price).toBe(95000);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.price_override_reason).toBe('Cortesía parcial');
+      });
+
+      it('paquete con allow_pos_price_override=false rechaza precio editado con POS_PRICE_OVERRIDE_NOT_ALLOWED_001', async () => {
+        const lockedPlan = {
+          ...product,
+          id: 81,
+          name: 'Tour Cerrado',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 500000,
+          allow_pos_price_override: false,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(lockedPlan) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1000000, unitPrice: 500000, priceMode: 'per_person', totalPax: 2, productName: lockedPlan.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        await expect(
+          (service as any).buildPosOrderItem(
+            tx,
+            {
+              product_id: 81,
+              quantity: 1,
+              unit_price: 800000,
+              final_unit_price: 800000,
+              booking: { date: '2030-03-10', pax_adults: 2 },
+            },
+            dtoStoreId,
+            cashierWithOverride,
+            undefined,
+          ),
+        ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+      });
+
+      it('paquete con allow_pos_price_override=true pero usuario sin permiso rechaza con AUTH_PERM_001', async () => {
+        const editablePlan = {
+          ...product,
+          id: 82,
+          name: 'Tour Editable',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 500000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(editablePlan) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1000000, unitPrice: 500000, priceMode: 'per_person', totalPax: 2, productName: editablePlan.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        await expect(
+          (service as any).buildPosOrderItem(
+            tx,
+            {
+              product_id: 82,
+              quantity: 1,
+              unit_price: 800000,
+              final_unit_price: 800000,
+              booking: { date: '2030-03-10', pax_adults: 2 },
+            },
+            dtoStoreId,
+            cashierWithoutOverride,
+            undefined,
+          ),
+        ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
       });
     });
 
