@@ -117,6 +117,12 @@ function addMinutes(hhmm: string, minutes: number): string {
   return `${String(newH).padStart(2, '0')}:${String(newM).padStart(2, '0')}`;
 }
 
+/** Minutes since midnight of an HH:mm string. */
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((part) => parseInt(part, 10));
+  return h * 60 + m;
+}
+
 /**
  * Helper to compute the default slot based on current local time.
  * Rounds to current / nearest 30-minute boundary within 08:00–20:00 range.
@@ -1528,8 +1534,25 @@ export class BookingSchedulerModalComponent {
     );
   });
 
+  /**
+   * A start and an end are picked. QUI-1155: a service whose duration runs past midnight
+   * ends on a later day at an earlier or equal clock time (12 h: `15:00 → 03:00`; 2 days:
+   * `09:00 → 09:00`), like the backend's `end_time <= start_time` (S21). Such a pair only
+   * counts for a start the server offered, the event fixes or the booking being
+   * rescheduled holds, so the untouched default (`08:00 → 08:00` on 2 days) still asks
+   * for a time (QUI-1090 P1-2); any other `end <= start` pair keeps blocking the step.
+   */
   readonly isTimeSelected = computed<boolean>(() => {
-    return !!this.startTime() && !!this.endTime() && this.startTime() < this.endTime();
+    const start = this.startTime();
+    const end = this.endTime();
+    if (!start || !end) return false;
+    if (start < end) return true;
+    if (hhmmToMinutes(start) + this.durationMinutes() < 24 * 60) return false;
+    return (
+      this.availableTimeSlots().some((slot) => slot.start === start) ||
+      this.eventTime()?.start === start ||
+      this.existingBooking()?.start_time === start
+    );
   });
 
   readonly step1ProgressPercent = computed<number>(() => {
