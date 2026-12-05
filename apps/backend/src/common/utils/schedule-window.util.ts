@@ -162,6 +162,25 @@ export function entrySpans(window: Span, duration: number, buffer: number): Span
   return spans;
 }
 
+/**
+ * QUI-1123 — end of a service of a full day or more: exactly `duration` minutes
+ * after the entry (`N` days = `N × 24` h). Returns null for shorter services
+ * (their end keeps the legacy rule: D+1 only when `end <= start`).
+ */
+export function longServiceEnd(
+  date: string,
+  startTime: string,
+  duration: number,
+): { endDate: string; endTime: string } | null {
+  if (!isMultiDaySpan(duration)) return null;
+  const endMin = toMinutes(startTime) + duration;
+  const minuteOfDay = endMin % DAY_MIN;
+  return {
+    endDate: addDaysToDateString(date.slice(0, 10), Math.floor(endMin / DAY_MIN)),
+    endTime: `${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}:${String(minuteOfDay % 60).padStart(2, '0')}`,
+  };
+}
+
 /** True when `startMin` falls inside a span of `spans` (the departure of a multi-day service). */
 export function startsWithinSpans(spans: Span[], startMin: number): boolean {
   return spans.some((s) => startMin >= s.startMin && startMin < s.endMin);

@@ -15,7 +15,7 @@ import {
   addDaysToDateString,
   bookingEndDateFor,
   bookingMinuteSpan,
-  isMultiDaySpan,
+  longServiceEnd,
   toMinutes,
 } from '@common/utils/schedule-window.util';
 import {
@@ -364,15 +364,22 @@ export class ReservationsService {
     if (isOpenEnded && !product.requires_station) {
       throw new BadRequestException('Solo los servicios con estación admiten reservas sin hora de fin');
     }
-    const endTime = dto.end_time ?? dto.start_time;
+    // QUI-1123: a service of N days runs exactly N x 24 h from its entry. Its end
+    // comes from the duration, never from the end date/time the client sent (a
+    // form "end date" read as inclusive used to leave one day of the service free).
+    const longEnd = planBooking || isOpenEnded
+      ? null
+      : this.fixedLongServiceEnd(product, selectedVariant, dto.date, dto.start_time);
+    const endTime = longEnd?.endTime ?? dto.end_time ?? dto.start_time;
     const endDateValue = planBooking && isMultiDayPlan(product)
       ? planBooking.endDate
       : isOpenEnded
       ? null
-      : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
-        ? dto.end_date.slice(0, 10)
-        : ((await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, endTime)) ??
-          bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime));
+      : longEnd
+        ? longEnd.endDate
+        : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
+          ? dto.end_date.slice(0, 10)
+          : bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime);
 
     if (!product.requires_booking) {
       throw new BadRequestException(
@@ -1016,20 +1023,6 @@ export class ReservationsService {
     return quote;
   }
 
-  /**
-   * End day of a service longer than the open day, derived from its duration.
-   *
-   * - Hotfix (`free_booking`): offered as one departure at opening time ending
-   *   `start + duration` (AvailabilityService.generateGenericSlots). Its `end_time` alone
-   *   cannot tell D+1 from D+2+, so the end day comes from the duration when it lands two
-   *   or more days later.
-   * - QUI-1060 (with professional / station): a service of a full day or more is offered as
-   *   one departure at the opening of the working window (AvailabilityService.getAvailableSlots)
-   *   ending `start + duration`, e.g. `09:00 → 09:00` two days later. When the requested
-   *   `end_time` is exactly `start + duration`, the end day is taken from the duration.
-   *
-   * Returns null otherwise (legacy rule applies: D+1 when `end <= start`).
-   */
   /** End day of a booking moved to `date start→end` (multi-day services keep their real end day). */
   private async rescheduleEndDate(
     booking: { product_id: number; product_variant_id?: number | null },
@@ -1039,37 +1032,47 @@ export class ReservationsService {
   ): Promise<string | null> {
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { booking_mode: true, service_duration_minutes: true },
+      select: { service_duration_minutes: true, rental_pricing_mode: true },
     });
     return (
       (product
-        ? await this.durationMultiDayEndDate(product, booking.product_variant_id, date, startTime, endTime)
+        ? (await this.durationLongServiceEnd(product, booking.product_variant_id, date, startTime))?.endDate
         : null) ?? bookingEndDateFor(date.slice(0, 10), startTime, endTime)
     );
   }
 
-  private async durationMultiDayEndDate(
-    product: { booking_mode: booking_mode_enum | null; service_duration_minutes: number | null },
+  /**
+   * QUI-1123 — end of a fixed-duration service of a full day or more: exactly
+   * `N x 24 h` from its entry (`longServiceEnd`). The variant duration wins over
+   * the product one. Null for shorter services (legacy rule: D+1 when
+   * `end <= start`) and for `station_rate` products, whose end is chosen by the
+   * customer and priced by the booked span.
+   */
+  private fixedLongServiceEnd(
+    product: { service_duration_minutes: number | null; rental_pricing_mode?: string | null },
+    variant: { service_duration_minutes: number | null } | null | undefined,
+    date: string,
+    startTime: string | null | undefined,
+  ): { endDate: string; endTime: string } | null {
+    if (!startTime || product.rental_pricing_mode === 'station_rate') return null;
+    const duration = variant?.service_duration_minutes ?? product.service_duration_minutes ?? 60;
+    return longServiceEnd(date, startTime, duration);
+  }
+
+  /** `fixedLongServiceEnd` reading the variant duration by id. */
+  private async durationLongServiceEnd(
+    product: { service_duration_minutes: number | null; rental_pricing_mode?: string | null },
     variantId: number | null | undefined,
     date: string,
-    startTime: string,
-    endTime?: string | null,
-  ): Promise<string | null> {
+    startTime: string | null | undefined,
+  ): Promise<{ endDate: string; endTime: string } | null> {
     const variant = variantId
       ? await this.prisma.product_variants.findFirst({
           where: { id: variantId },
           select: { service_duration_minutes: true },
         })
       : null;
-    const duration = variant?.service_duration_minutes ?? product.service_duration_minutes ?? 60;
-    const endMin = toMinutes(startTime) + duration;
-    const days = Math.floor(endMin / 1440);
-    if (product.booking_mode === booking_mode_enum.free_booking) {
-      return days >= 2 ? addDaysToDateString(date.slice(0, 10), days) : null;
-    }
-    if (!isMultiDaySpan(duration) || !endTime || days < 1) return null;
-    if (endMin % 1440 !== toMinutes(endTime)) return null;
-    return addDaysToDateString(date.slice(0, 10), days);
+    return this.fixedLongServiceEnd(product, variant, date, startTime);
   }
 
   /**
@@ -1313,10 +1316,14 @@ export class ReservationsService {
     const isFreeBooking =
       product.booking_mode === booking_mode_enum.free_booking;
 
+    // QUI-1123: a service of N days holds exactly N x 24 h from its entry.
+    const holdLongEnd = planBooking
+      ? null
+      : await this.durationLongServiceEnd(product, dto.product_variant_id, dto.date, dto.start_time);
+    if (holdLongEnd) dto.end_time = holdLongEnd.endTime;
     const holdEndDate = planBooking && isMultiDayPlan(product)
       ? planBooking.endDate
-      : (await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, dto.end_time)) ??
-      bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
+      : holdLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
     if (!isFreeBooking && !(planBooking && isMultiDayPlan(product))) {
       const isAvailable = await this.availabilityService.isSlotAvailable(
@@ -2230,13 +2237,15 @@ export class ReservationsService {
     const targetProviderId = dto.provider_id ?? booking.provider_id ?? undefined;
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { requires_station: true, booking_mode: true, service_duration_minutes: true },
+      select: { requires_station: true, booking_mode: true, service_duration_minutes: true, rental_pricing_mode: true },
     });
-    // QUI-1060: a multi-day service keeps its real end day (D+2..), not D+1.
+    // QUI-1060 / QUI-1123: a service of N days keeps its full N x 24 h from the new entry.
+    const rescheduleLongEnd = product
+      ? await this.durationLongServiceEnd(product, booking.product_variant_id, dto.date, dto.start_time)
+      : null;
+    if (rescheduleLongEnd) dto.end_time = rescheduleLongEnd.endTime;
     const rescheduleEndDate =
-      (product
-        ? await this.durationMultiDayEndDate(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
-        : null) ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
+      rescheduleLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
     // Validar disponibilidad del nuevo slot (excluyendo la reserva actual)
     const isAvailable = await this.availabilityService.isSlotAvailable(

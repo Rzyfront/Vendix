@@ -126,8 +126,6 @@ export class ReservationFormModalComponent {
 
   // Date & Channel
   selectedDate = signal('');
-  /** Fecha fin de un servicio de varios días (unidad `day`); vacío = sin fecha fin. */
-  endDate = signal('');
   selectedChannel = signal('pos');
 
   // Providers
@@ -382,7 +380,7 @@ export class ReservationFormModalComponent {
     // The server refused the quote (closed day, event no longer open, ...): same answer as the booking.
     return this.planQuoteError();
   });
-  /** Servicio normal de varios días: pide fecha fin. Los de horas no cambian. */
+  /** Servicio normal de varios días: la fecha fin se calcula sola (N x 24 h). Los de horas no cambian. */
   readonly isMultiDayService = computed(
     () => this.selectedService()?.service_duration_unit === 'day' && !this.isPlan() && !this.loadingPlan(),
   );
@@ -413,6 +411,37 @@ export class ReservationFormModalComponent {
   );
 
   /**
+   * QUI-1123: end of the booking, exactly the service duration after the entry time
+   * (start time, else the arrival time, else 00:00): a service of N days ends N x 24 h
+   * later. Read-only; the backend derives the same end and ignores another one.
+   */
+  private readonly computedEnd = computed<{ date: string; time: string; daysLater: number } | null>(() => {
+    const date = (this.selectedDate() || '').split('T')[0];
+    const duration = this.serviceDurationMinutes();
+    if (!date || !duration || this.isPlan() || this.loadingPlan()) return null;
+    const startRef = this.startTime() || this.arrivalTime() || '00:00';
+    const [h = 0, m = 0] = startRef.split(':').map(Number);
+    const total = (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0) + duration;
+    const daysLater = Math.floor(total / 1440);
+    const base = new Date(`${date}T00:00:00Z`);
+    if (isNaN(base.getTime())) return null;
+    base.setUTCDate(base.getUTCDate() + daysLater);
+    const minutes = total % 1440;
+    return {
+      date: base.toISOString().slice(0, 10),
+      time: this.minutesToTime(minutes),
+      daysLater,
+    };
+  });
+
+  /** QUI-1123: end date (YYYY-MM-DD) computed from the duration; empty when unknown. */
+  readonly endDate = computed(() => this.computedEnd()?.date ?? '');
+  /** QUI-1123: end time (HH:mm) computed from the duration; empty when unknown. */
+  readonly computedEndTime = computed(() => this.computedEnd()?.time ?? '');
+  /** Whole days between the entry date and the computed end. */
+  private readonly endDaysLater = computed(() => this.computedEnd()?.daysLater ?? 0);
+
+  /**
    * QUI-1090 F8 / P1-2: a service booked by date (one day or more, free booking, no
    * station; `isDateOnlyBookingService`) asks only the start date. With a provider or a
    * station the time step, the slots and the availability check stay as before, and
@@ -440,6 +469,15 @@ export class ReservationFormModalComponent {
     const start = this.startTime();
     const end = this.endTime();
     return !!start && !!end && end <= start;
+  });
+  /**
+   * Hint for bookings that end on another day: the real end day when it is 2+ days later
+   * (services of several days, QUI-1123), «el día siguiente» for the overnight case.
+   */
+  readonly endDayHint = computed<string | null>(() => {
+    if (this.endDaysLater() >= 2) return `termina el ${this.formatDate(this.endDate())}`;
+    if (this.endDaysLater() === 1 || this.endsNextDay()) return 'termina el día siguiente';
+    return null;
   });
   /** Booking created with a payment link: the modal stays open to hand the link over. */
   readonly linkedBooking = signal<Booking | null>(null);
@@ -838,7 +876,6 @@ export class ReservationFormModalComponent {
         if (this.planBooksByDate()) return this.selectedDate() >= this.todayString;
       }
       if (this.requiresStation() && !this.selectedStation()) return false;
-      if (this.isMultiDayService() && this.endDate() && this.endDate() < this.selectedDate()) return false;
       return this.selectedDate() >= this.todayString;
     }
     // Provider step (only in provider mode)
@@ -884,7 +921,6 @@ export class ReservationFormModalComponent {
     this.selectedStation.set(null);
     this.loadingStations.set(false);
     this.selectedDate.set('');
-    this.endDate.set('');
     this.planDetail.set(null);
     this.planUseDeparture.set(true);
     this.planDepartureId.set(null);
@@ -1049,7 +1085,6 @@ export class ReservationFormModalComponent {
   }
 
   selectService(service: any): void {
-    this.endDate.set('');
     this.selectedService.set(service);
     this.isFreeBooking.set(service.booking_mode === 'free_booking');
     this.selectedStation.set(null);

@@ -1694,7 +1694,7 @@ describe('AvailabilityService.getProviderDatesWithBookings — cross-tenant isol
 
 // QUI-1155 — tours client: long services (12 h or more) get an entry every
 // 30 min. 2027-01-09 is a Saturday, 2027-01-10 a Sunday.
-describe('AvailabilityService — servicios largos (QUI-1155)', () => {
+describe('AvailabilityService — servicios largos (QUI-1155, QUI-1123)', () => {
   const SAT = '2027-01-09';
   const SUN = '2027-01-10';
   const MON = '2027-01-11';
@@ -1936,6 +1936,47 @@ describe('AvailabilityService — servicios largos (QUI-1155)', () => {
       await expect(count(twoDaysFree, '09:30')).resolves.toBe(0);
       // A free 12 h service keeps its 30 min entries (09:00 … 18:30).
       await expect(count({ ...twelve, booking_mode: 'free_booking' })).resolves.toBe(20);
+    });
+  });
+
+  describe('QUI-1123 — servicio de 2 días (N días = N × 24 h desde la entrada)', () => {
+    const twoDays = { service_duration_minutes: 2880 };
+
+    it('entrando el sábado 9:00 ocupa hasta el lunes 9:00 y bloquea al profesional en medio', async () => {
+      const setup = {
+        product: twoDays,
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: everyDay('08:00', '18:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+      };
+      const free = await buildService(setup).service.getAvailableSlots(10, SAT, SAT);
+      expect(free.find((s) => s.start_time === '09:00')).toMatchObject({
+        date: SAT,
+        end_time: '09:00',
+        end_date: MON,
+        is_booked: false,
+        total_available: 1,
+      });
+      // Another booking of the provider on Sunday (inside the span) blocks it.
+      const { service } = buildService({
+        ...setup,
+        bookings: [{ provider_id: 5, date: day(SUN), end_date: null, start_time: '10:00', end_time: '11:00' }],
+      });
+      const busy = await service.getAvailableSlots(10, SAT, SAT);
+      expect(busy.find((s) => s.start_time === '09:00')).toMatchObject({ is_booked: true, total_available: 0 });
+      await expect(service.isSlotAvailable(10, SAT, '09:00', '09:00', 5, undefined, MON)).resolves.toBe(false);
+    });
+
+    it('un servicio de varios días en curso ocupa al profesional en todos los días que cubre', async () => {
+      const { service } = buildService({
+        storeHours: everyDay('08:00', '18:00'),
+        providers: ana,
+        schedules: everyDay('08:00', '18:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+        bookings: [{ provider_id: 5, date: day(SAT), end_date: day(MON), start_time: '09:00', end_time: '09:00' }],
+      });
+      const sunday = await service.getAvailableSlots(10, SUN, SUN);
+      expect(sunday.length).toBeGreaterThan(0);
+      expect(sunday.every((s) => s.is_booked)).toBe(true);
     });
   });
 

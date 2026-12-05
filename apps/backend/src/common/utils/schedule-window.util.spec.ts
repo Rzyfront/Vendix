@@ -20,6 +20,7 @@ import {
   entrySpans,
   isLongServiceSpan,
   durationEnd,
+  longServiceEnd,
 } from './schedule-window.util';
 
 const week = (entries: Record<number, ClockWindow[]>) =>
@@ -424,6 +425,20 @@ describe('schedule-window.util', () => {
       expect(durationEnd('2027-01-09', '15:00', 720)).toEqual({ end_time: '03:00', end_date: '2027-01-10' });
       expect(durationEnd('2027-01-09', '12:00', 720)).toEqual({ end_time: '00:00', end_date: '2027-01-10' });
       expect(durationEnd('2027-01-09', '08:00', 720)).toEqual({ end_time: '20:00', end_date: null });
+    });
+  });
+
+  describe('QUI-1123 — end of a service of N days', () => {
+    it('N days = N x 24 h from the entry', () => {
+      // Saturday 09:00 + 2 days = Monday 09:00.
+      expect(longServiceEnd('2026-12-12', '09:00', 2880)).toEqual({ endDate: '2026-12-14', endTime: '09:00' });
+      expect(longServiceEnd('2026-12-12T00:00:00.000Z', '15:30', 1440)).toEqual({ endDate: '2026-12-13', endTime: '15:30' });
+      expect(longServiceEnd('2026-12-12', '22:00', 3 * 1440 + 180)).toEqual({ endDate: '2026-12-16', endTime: '01:00' });
+    });
+
+    it('shorter services keep the legacy end rule (null)', () => {
+      expect(longServiceEnd('2026-12-12', '15:00', 720)).toBeNull();
+      expect(longServiceEnd('2026-12-12', '09:00', 60)).toBeNull();
     });
   });
 });
