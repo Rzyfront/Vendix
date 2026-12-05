@@ -31,7 +31,12 @@ import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, f
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/plan-quote.util';
 import { bookingPaymentUrl } from '../../utils/booking-display.util';
-import { windowSpan } from '../../../../../../shared/utils/schedule-window.util';
+import {
+  AGENDA_ENTRY_STEP_MINUTES,
+  entersOnAgendaStep,
+  isLongServiceSpan,
+  windowSpan,
+} from '../../../../../../shared/utils/schedule-window.util';
 import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
@@ -49,13 +54,6 @@ import {
   toDepositMethodChoices,
 } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
 
-/**
- * QUI-1155 — services of 12 h or more (mirror of the backend `LONG_SERVICE_MIN_MINUTES`):
- * the agenda offers an entry every `LONG_SERVICE_ENTRY_STEP_MINUTES`, and each entry runs
- * the whole duration from there, past the closing time if needed.
- */
-const LONG_SERVICE_MINUTES = 720;
-const LONG_SERVICE_ENTRY_STEP_MINUTES = 30;
 /**
  * QUI-1123 — a service of a full day or more (mirror of the backend `MULTI_DAY_MIN_MINUTES`):
  * the backend imposes its end, exactly N x 24 h after the entry.
@@ -402,17 +400,40 @@ export class ReservationFormModalComponent {
     return 0;
   });
 
-  /** QUI-1155: services of 12 h or more get an entry every 30 min (overlapping spans). */
-  readonly isLongService = computed(
-    () => this.serviceDurationMinutes() >= LONG_SERVICE_MINUTES && !this.isPlan(),
+  /** Buffer after the service, same precedence as the backend availability (`variant ?? product`). */
+  private readonly serviceBufferMinutes = computed(() => {
+    for (const source of [this.selectedVariant(), this.selectedService()]) {
+      const value = Number(source?.buffer_minutes);
+      if (source?.buffer_minutes != null && Number.isFinite(value)) return Math.max(0, value);
+    }
+    return 0;
+  });
+
+  /**
+   * QUI-1123 r2 (Rafael): a service longer than an hour (duration + buffer) gets an entry
+   * every 30 min, so its spans overlap; 30 / 60 min keep the grid of their own duration.
+   * A package on a free agenda follows the same rule; a package booked by date or on a
+   * fixed departure time has no time step.
+   */
+  readonly usesEntryStep = computed(
+    () =>
+      entersOnAgendaStep(this.serviceDurationMinutes(), this.serviceBufferMinutes()) && !this.planBooksByDate(),
   );
 
   /**
-   * Row height of the day grid: the duration for regular services; the entry step for long
-   * services (QUI-1155), whose 12 h / 48 h rows would collapse the grid to 1-3 rows.
+   * QUI-1155: services of 12 h or more only need their ENTRY inside the professional's
+   * hours (they run past the closing time by design); shorter ones fit whole.
+   */
+  readonly isLongService = computed(
+    () => isLongServiceSpan(this.serviceDurationMinutes()) && !this.planBooksByDate(),
+  );
+
+  /**
+   * Row height of the day grid: the duration for 30 / 60 min services; the entry step for
+   * longer ones, whose rows would otherwise collapse the grid to a few rows.
    */
   readonly calendarSlotMinutes = computed(() =>
-    this.isLongService() ? LONG_SERVICE_ENTRY_STEP_MINUTES : this.serviceDurationMinutes() || 30,
+    this.usesEntryStep() ? AGENDA_ENTRY_STEP_MINUTES : this.serviceDurationMinutes() || 30,
   );
 
   /**
@@ -1565,10 +1586,10 @@ export class ReservationFormModalComponent {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
       if (this.isBookedSlot(slot)) continue;
       const start = String(slot.start_time).substring(0, 5);
-      // QUI-1155: a long service entry is only its START hour (the span may end on a
-      // later day), so the day grid paints the entry window instead of the whole span.
-      const end = this.isLongService()
-        ? this.minutesToTime(Math.min(this.timeToMinutes(start) + LONG_SERVICE_ENTRY_STEP_MINUTES, 1440))
+      // QUI-1155 / QUI-1123 r2: an entry on the 30 min step is only its START hour (the
+      // spans overlap and may end on a later day), so the day grid paints the entry window.
+      const end = this.usesEntryStep()
+        ? this.minutesToTime(Math.min(this.timeToMinutes(start) + AGENDA_ENTRY_STEP_MINUTES, 1440))
         : String(slot.end_time).substring(0, 5);
       (out[slot.date] ??= []).push({ start, end });
     }
@@ -1720,9 +1741,9 @@ export class ReservationFormModalComponent {
     // Check if the slot falls within ANY block
     for (const span of spans) {
       if (startMin >= span.start && (long ? startMin < span.end : endMin <= span.end)) {
-        // A long entry booked by a later day (overnight span) has no booking on this
-        // day's calendar: the availability already marked it booked.
-        if (long && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
+        // An overlapping entry may collide with a booking that starts inside its span, or
+        // (long service) with one of a later day: the availability already marked it booked.
+        if (this.usesEntryStep() && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
         return null; // Valid - slot is within a block
       }
     }
@@ -1791,12 +1812,13 @@ export class ReservationFormModalComponent {
 
   /**
    * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: its whole
-   * span for a regular service (an overnight end counts on the next day); only its entry
-   * window for a long service (QUI-1155), whose 12 h+ span overlaps the next entries.
+   * span for a 30 / 60 min service (an overnight end counts on the next day); only its entry
+   * window for a service on the 30 min step (QUI-1155, QUI-1123 r2), whose span overlaps the
+   * next entries.
    */
   private slotPickWindow(slot: AvailabilitySlot): { start: number; end: number } {
     const start = this.timeToMinutes(String(slot.start_time).substring(0, 5));
-    if (this.isLongService()) return { start, end: start + LONG_SERVICE_ENTRY_STEP_MINUTES };
+    if (this.usesEntryStep()) return { start, end: start + AGENDA_ENTRY_STEP_MINUTES };
     const end = this.timeToMinutes(String(slot.end_time).substring(0, 5));
     return { start, end: end <= start ? end + 1440 : end };
   }

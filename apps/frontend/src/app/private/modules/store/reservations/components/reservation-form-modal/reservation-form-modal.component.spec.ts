@@ -6,6 +6,7 @@ import { ReservationsService } from '../../services/reservations.service';
 import { ServiceStationsService } from '../service-stations/service-stations.service';
 import { ToastService } from '../../../../../../shared/components';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
+import type { ServicePlan } from '../../../products/services/service-plans.service';
 
 describe('ReservationFormModalComponent — station + schedule rules', () => {
   const stations: any[] = [
@@ -274,8 +275,11 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
   });
 
   it('S19 nocturno corto «Cualquiera»: la franja ocupada 22:00–02:00 se reporta reservada', () => {
+    // QUI-1123 r2: 4 h enters every 30 min, so the availability lists each entry.
     const c = create({ service_duration_minutes: 240 });
-    availability.and.returnValue(of([slot('18:00', '22:00', true), slot('22:00', '02:00', false)]));
+    availability.and.returnValue(
+      of([slot('18:00', '22:00', true), slot('22:00', '02:00', false), slot('23:00', '03:00', false)]),
+    );
     c.loadAvailableSlots();
     expect(c.validateTimeAgainstProviderSchedule(SAT, '23:00', '03:00')).toBe('Ese horario ya está reservado');
     expect(c.validateTimeAgainstProviderSchedule(SAT, '18:00', '22:00')).toBeNull();
@@ -337,6 +341,70 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
     expect(c.validateTimeAgainstProviderSchedule(SAT, '20:00', '20:00')).toContain('fuera del horario del proveedor');
     expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '07:00')).toBe('Ese horario ya está reservado');
     expect(c.validateTimeAgainstProviderSchedule(SAT, '15:00', '15:00')).toBeNull();
+  });
+
+  describe('QUI-1123 r2 (Rafael): entrada cada 30 min; con profesional respeta su horario', () => {
+    const workday = [{ day_of_week: 6, start_time: '07:00', end_time: '18:00' }];
+    /** One TestBed per component: several in one test need a reset in between. */
+    const fresh = (service: Record<string, unknown>) => {
+      TestBed.resetTestingModule();
+      return create(service);
+    };
+
+    it('tour de 10 h con profesional de 07:00 a 18:00: filas de 30 min y solo entradas que terminan en su horario', () => {
+      const c = create({ service_duration_minutes: 600 });
+      c.providerScheduleBlocks.set(workday);
+      expect(c.usesEntryStep()).toBeTrue();
+      expect(c.isLongService()).toBeFalse();
+      expect(c.calendarSlotMinutes()).toBe(30);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '17:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '07:30', '17:30')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:00', '18:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '18:30')).toContain('fuera del horario del proveedor');
+    });
+
+    it('servicio de 2 h: la entrada que choca con una cita se reporta reservada y la libre pasa', () => {
+      const c = create({ service_duration_minutes: 120 });
+      availability.and.returnValue(
+        of([slot('08:00', '10:00', false), slot('08:30', '10:30', false), slot('10:00', '12:00', true), slot('10:30', '12:30', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '10:00', end: '10:30' },
+        { start: '10:30', end: '11:00' },
+      ]);
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '10:30')).toBe('Ese horario ya está reservado');
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '10:30', '12:30')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '16:30', '18:30')).toContain('fuera del horario del proveedor');
+    });
+
+    it('30 y 60 min conservan su rejilla; el buffer cuenta para pasar al paso de 30', () => {
+      expect(fresh({ service_duration_minutes: 30 }).usesEntryStep()).toBeFalse();
+      expect(fresh({ service_duration_minutes: 60 }).calendarSlotMinutes()).toBe(60);
+      expect(fresh({ service_duration_minutes: 45, buffer_minutes: 15 }).calendarSlotMinutes()).toBe(45);
+      expect(fresh({ service_duration_minutes: 60, buffer_minutes: 15 }).calendarSlotMinutes()).toBe(30);
+    });
+
+    it('paquete de agenda libre entra cada 30 min; el de agenda fija solo a la hora de su salida', () => {
+      const pkg = { service_duration_minutes: 480, service_duration_unit: 'hour', service_pricing_type: 'package' };
+      const free = create(pkg);
+      free.planDetail.set({ is_plan: true, plan_departure_mode: 'on_demand', departures: [] } as unknown as ServicePlan);
+      expect(free.isPlan()).toBeTrue();
+      expect(free.planBooksByDate()).toBeFalse();
+      expect(free.usesEntryStep()).toBeTrue();
+      expect(free.calendarSlotMinutes()).toBe(30);
+
+      const fixed = fresh(pkg);
+      fixed.planDetail.set({
+        is_plan: true,
+        plan_departure_mode: 'fixed',
+        departures: [{ id: 2, status: 'open', seats_available: 5, departure_date: SAT, departure_time: '07:30' }],
+      } as unknown as ServicePlan);
+      fixed.planDepartureId.set(2);
+      expect(fixed.planBooksByDate()).toBeTrue();
+      expect(fixed.usesEntryStep()).toBeFalse();
+    });
   });
 
   it('P2-3: manda la duración de la variante elegida (variante de 12 h de un servicio de 1 h)', () => {
