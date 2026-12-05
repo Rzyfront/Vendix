@@ -66,6 +66,12 @@ export interface StandardPrintItem {
   total_price: number;
   total_price_formatted?: string;
   notes?: string;
+  /**
+   * QUI-1152 — cita vigente de un servicio agendado («Reserva 12/12/2026 09:00 ·
+   * Ana Gómez»). Va en su propia sublínea, sin el rótulo «Nota:», y respeta
+   * `show_notes` igual que la nota. Solo el recibo POS la llena.
+   */
+  booking_summary?: string;
   modifiers?: string[];
   /**
    * QUI-994 — adiciones de la línea del recibo de venta. La nota de cada

@@ -38,6 +38,7 @@ import {
   LATEST_TABLE_SESSION_NOTE_SELECT,
   projectTicketTableNotes,
 } from './kitchen-table-note.util';
+import { stripTicketItemBookingMarkers } from './kitchen-ticket-item-notes.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import {
   ConsumptionLine,
@@ -1301,6 +1302,8 @@ export class KitchenFireService {
    */
   private async signTicketPayload<T>(root: T): Promise<T> {
     projectTicketTableNotes(root);
+    // QUI-1152 — comandas enviadas antes del arreglo: sin el JSON de la reserva.
+    stripTicketItemBookingMarkers(root);
     await this.decorateTicketAddons(root);
     return signProductImageUrls(this.s3Service, root);
   }

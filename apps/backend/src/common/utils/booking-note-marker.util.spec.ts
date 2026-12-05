@@ -1,4 +1,10 @@
-import { bookingMarkersOf, bookingSummaryOf, stripBookingMarker } from './booking-note-marker.util';
+import {
+  bookingMarkersOf,
+  bookingSummaryOf,
+  lineBookingSummary,
+  lineLiveBooking,
+  stripBookingMarker,
+} from './booking-note-marker.util';
 
 describe('booking-note-marker.util (QUI-1152)', () => {
   const marker = (data: Record<string, unknown>) => `[BOOKING:${JSON.stringify(data)}]`;
@@ -64,5 +70,58 @@ describe('booking-note-marker.util (QUI-1152)', () => {
     expect(bookingSummaryOf(null)).toBeUndefined();
     expect(bookingSummaryOf(marker({ booking_id: 7, notes: '' }))).toBeUndefined();
     expect(bookingSummaryOf('Nota [BOOKING:{"notes":"sin cierre}]')).toBeUndefined();
+  });
+
+  it('a date-only schedule without a chosen time prints only the date, never 00:00', () => {
+    expect(bookingSummaryOf(marker({ date: '2026-12-12', start_time: '00:00', end_time: '00:00' }))).toBe(
+      'Reserva 12/12/2026',
+    );
+    // A real time stays, also at midnight with a different end.
+    expect(bookingSummaryOf(marker({ date: '2026-12-12', start_time: '00:00', end_time: '02:00' }))).toBe(
+      'Reserva 12/12/2026 00:00',
+    );
+  });
+
+  describe('live booking of a line', () => {
+    const live = (over: Record<string, unknown> = {}) => ({
+      product_id: 5,
+      product_variant_id: null,
+      date: new Date('2026-12-13T00:00:00.000Z'),
+      start_time: '10:00',
+      end_time: '11:00',
+      provider_name: 'Luis Pérez',
+      ...over,
+    });
+
+    it('is the only booking of the same service when no other line fits it', () => {
+      const line = { id: 1, product_id: 5 };
+      const booking = live();
+      expect(lineLiveBooking(line, [line, { id: 2, product_id: 9 }], [booking])).toBe(booking);
+      expect(lineLiveBooking(line, [line], [booking, live({ product_id: 9 })])).toBe(booking);
+    });
+
+    it('is none when the service repeats in another line or has two bookings', () => {
+      const line = { id: 1, product_id: 5 };
+      expect(lineLiveBooking(line, [line, { id: 2, product_id: 5 }], [live()])).toBeUndefined();
+      expect(lineLiveBooking(line, [line], [live(), live({ start_time: '12:00' })])).toBeUndefined();
+      expect(lineLiveBooking(line, [line], [])).toBeUndefined();
+      expect(lineLiveBooking({ id: 3, product_id: null }, [line], [live()])).toBeUndefined();
+    });
+
+    it('a different variant of the same service is not its booking', () => {
+      const line = { id: 1, product_id: 5, product_variant_id: 71 };
+      expect(lineLiveBooking(line, [line], [live({ product_variant_id: 72 })])).toBeUndefined();
+      const own = live({ product_variant_id: 71 });
+      expect(lineLiveBooking(line, [line], [own])).toBe(own);
+    });
+
+    it('the live booking wins over the sale saved in the note; the note is the fallback', () => {
+      const sale = marker({ date: '2026-12-12', start_time: '09:00', provider_name: 'Ana Gómez' });
+      expect(lineBookingSummary(sale, live())).toBe('Reserva 13/12/2026 10:00 · Luis Pérez');
+      expect(lineBookingSummary(sale, undefined)).toBe('Reserva 12/12/2026 09:00 · Ana Gómez');
+      expect(lineBookingSummary(null, live({ start_time: '00:00', end_time: '00:00', provider_name: '' }))).toBe(
+        'Reserva 13/12/2026',
+      );
+    });
   });
 });

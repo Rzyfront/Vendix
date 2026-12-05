@@ -863,10 +863,12 @@
                           &rarr; {{ formatBookingDate(booking.end_date) }}
                         }
                       </span>
-                      <span class="flex items-center gap-1">
-                        <app-icon name="clock" [size]="12"></app-icon>
-                        {{ booking.start_time }} – {{ booking.end_time }}
-                      </span>
+                      @if (!isTimelessBooking(booking.start_time, booking.end_time)) {
+                        <span class="flex items-center gap-1" data-test="booking-hours">
+                          <app-icon name="clock" [size]="12"></app-icon>
+                          {{ booking.start_time }} – {{ booking.end_time }}
+                        </span>
+                      }
                       @if (bookingPaxLabel(booking); as pax) {
                         <span class="flex items-center gap-1" data-test="booking-pax">
                           <app-icon name="users" [size]="12"></app-icon>

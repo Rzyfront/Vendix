@@ -3,7 +3,14 @@ import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { bookingSummaryOf, stripBookingMarker } from '../../../../common/utils/booking-note-marker.util';
+import {
+  BookingLine,
+  LiveLineBooking,
+  lineBookingSummary,
+  lineLiveBooking,
+  stripBookingMarker,
+} from '../../../../common/utils/booking-note-marker.util';
+import { providerDisplayName } from '../../reservations/providers/provider-name.util';
 import { IDocumentDataProvider } from '../interfaces/document-data-provider.interface';
 import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
@@ -160,12 +167,41 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         // nombres y ordena por `paid_at` para que un pago mixto se lea en el
         // orden en que el cliente pagó.
         payments: ORDER_PAYMENT_MEANS_INCLUDE,
+        // QUI-1152 — cita vigente de cada servicio agendado: tras reprogramar o
+        // cambiar de profesional el papel dice lo mismo que el detalle.
+        bookings: {
+          select: {
+            product_id: true,
+            product_variant_id: true,
+            date: true,
+            start_time: true,
+            end_time: true,
+            provider: {
+              select: {
+                display_name: true,
+                user: { select: { first_name: true, last_name: true } },
+                employee: { select: { first_name: true, last_name: true } },
+              },
+            },
+          },
+          orderBy: { date: 'asc' },
+        },
       },
     });
 
     if (!order) {
       throw new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
     }
+
+    // QUI-1152 — la cita es de una línea solo si es inequívoca entre TODAS las
+    // líneas de la orden, también las anuladas (misma regla del detalle). Sin
+    // citas no hay consulta extra.
+    const bookingLines: BookingLine[] = order.bookings?.length
+      ? await this.prisma.order_items.findMany({
+          where: { order_id: orderId },
+          select: { id: true, product_id: true, product_variant_id: true },
+        })
+      : [];
 
     // El logo se firma acá (única llamada `async` de este flujo) porque
     // `mapOrderToStandardModel` es un mapeador puro y síncrono que también
@@ -180,7 +216,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // retención de un pago ya devuelto (parcial o total) también se imprime,
     // así que esas filas se leen aparte (sólo lo que la retención necesita).
     const refundedPayments = await this.loadRefundedPaymentsForWithholding(orderId);
-    const model = this.mapOrderToStandardModel(order, signedLogoUrl, tz, refundedPayments);
+    const model = this.mapOrderToStandardModel(order, signedLogoUrl, tz, refundedPayments, bookingLines);
     // A.3 (F-047): si la orden ya tiene factura, el desglose y los totales
     // salen del snapshot fiscal. Nunca lanza: ver el método.
     await this.overrideWithInvoiceSnapshot(storeId, orderId, model);
@@ -1127,6 +1163,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     tz: string = DEFAULT_STORE_TIMEZONE,
     /** QUI-576 (P3-3) — pagos `partially_refunded`/`refunded` de la orden. */
     refundedPayments: any[] = [],
+    /** QUI-1152 — todas las líneas de la orden, para atribuir cada cita. */
+    bookingLines: BookingLine[] = [],
   ): StandardPrintDataModel {
     const store = order.stores || {};
     const org = store.organizations || {};
@@ -1157,6 +1195,14 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // así que nada en el papel explicaba los $4.180. El bruto se compone del
     // desglose PERSISTIDO (`order_item_taxes`, que el `include` de arriba ya
     // trae), no de un recálculo por tasas: ver `resolveOrderLinePrintedGross`.
+    const liveBookings: LiveLineBooking[] = (order.bookings || []).map((b: any) => ({
+      product_id: b.product_id,
+      product_variant_id: b.product_variant_id,
+      date: b.date,
+      start_time: b.start_time,
+      end_time: b.end_time,
+      provider_name: providerDisplayName(b.provider),
+    }));
     const items = (order.order_items || []).map((it: any, i: number) => {
       const { gross_unit_price, gross_total_price } =
         resolveOrderLinePrintedGross(it);
@@ -1205,10 +1251,14 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       total_price_formatted: `$${gross_total_price.toLocaleString('es-CO')}`,
       // QUI-994 — nota de la línea (sin el marcador interno de reserva) y
       // cada adición con su nota. Sin adiciones ni nota, la línea sale igual.
-      // QUI-1152 — la reserva sale en una línea breve (fecha, hora, profesional).
-      notes:
-        [stripBookingMarker(it.notes), bookingSummaryOf(it.notes)].filter(Boolean).join(' · ') ||
-        undefined,
+      notes: stripBookingMarker(it.notes),
+      // QUI-1152 — la reserva sale en su propia línea breve (fecha, hora,
+      // profesional), sin «Nota:», con la cita vigente de la orden; el
+      // marcador de la nota solo es el respaldo.
+      booking_summary: lineBookingSummary(
+        it.notes,
+        lineLiveBooking(it, bookingLines, liveBookings),
+      ),
       addons: formatTicketLineAddOns(it.order_item_options),
       };
     });

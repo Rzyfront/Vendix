@@ -3582,6 +3582,50 @@ describe('PaymentsService', () => {
       });
     });
 
+    // QUI-1152 — la nota de un servicio agendado lleva `[BOOKING:{...}]`. Al cobrar,
+    // un producto sin descripción tomaba la nota completa como descripción y el
+    // carrito del POS mostraba el JSON al recargar la orden.
+    describe('QUI-1152 — la descripción de la línea nunca lleva el marcador de la reserva', () => {
+      const serviceProduct = { ...product, id: 88, name: 'Tour Playa Blanca', product_type: 'service', service_pricing_type: 'fixed', base_price: 30000 };
+      const marker = '[BOOKING:{"date":"2026-12-12","start_time":"09:00","end_time":"10:00","provider_name":"Ana Gómez","notes":""}]';
+      const sell = async (over: Record<string, unknown>) => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(serviceProduct) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn() };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => ({
+          total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+          unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+        }));
+        try {
+          return await (service as any).buildPosOrderItem(
+            tx, { product_id: 88, quantity: 1, unit_price: 30000, ...over }, dtoStoreId, posUser, undefined,
+          );
+        } finally {
+          delete (service as any).orderLineBookings;
+        }
+      };
+
+      it('copia solo el texto de la persona y la nota conserva la reserva', async () => {
+        const result = await sell({ notes: `Traer bloqueador ${marker}` });
+
+        expect(result.description).toBe('Traer bloqueador');
+        expect(result.notes).toBe(`Traer bloqueador ${marker}`);
+      });
+
+      it('una nota que solo trae la reserva no deja descripción', async () => {
+        const result = await sell({ notes: marker });
+
+        expect(result.description).toBeFalsy();
+        expect(result.notes).toBe(marker);
+      });
+
+      it('sin reserva todo sigue igual: la nota pasa a la descripción y una descripción propia gana', async () => {
+        expect((await sell({ notes: 'Sin cebolla' })).description).toBe('Sin cebolla');
+        expect((await sell({ notes: `Otra ${marker}`, description: 'Descripción del producto' })).description).toBe(
+          'Descripción del producto',
+        );
+      });
+    });
+
     it('propaga tax_rate_id/name/rate/tax_type hasta order_item_taxes; total/rate/is_inclusive recomputan vía el kernel real de resolveLineTotals (F-157/F-166)', async () => {
       const tx = {
         products: { findFirst: jest.fn().mockResolvedValue(product) },

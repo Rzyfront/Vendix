@@ -165,7 +165,8 @@ export function bookingNotePills(
     }
   }
   const start = options.startShown ? null : timeOf(note.start_time);
-  if (start) {
+  // A date-only booking (tours of one or more days) has no chosen time: no «00:00» pill.
+  if (start && !isTimelessBooking(note.start_time, note.end_time)) {
     const end = timeOf(note.end_time);
     pills.push({
       key: 'time',
@@ -205,6 +206,21 @@ export function bookingNotePills(
     });
   }
   return pills;
+}
+
+/**
+ * A date-only booking (service of one or more days, free booking) has no chosen
+ * time: the server saves 00:00 and the end lands on 00:00 too. Such a booking
+ * shows its date only, never «00:00». An arrival time (08:00) is a real time.
+ * Mirror of backend `common/utils/booking-note-marker.util.ts`.
+ */
+export function isTimelessBooking(
+  start: string | null | undefined,
+  end: string | null | undefined,
+): boolean {
+  const from = timeOf(start ?? null);
+  const to = timeOf(end ?? null);
+  return from === '00:00' && (!to || to === '00:00');
 }
 
 function bookingMarkerSpans(text: string): BookingMarkerSpan[] {

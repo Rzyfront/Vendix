@@ -1,5 +1,6 @@
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import type { OrderLineBreakdown } from '../../interfaces/order.interface';
+import { isTimelessBooking } from '../../../../../../shared/utils/booking-note.util';
 
 /**
  * Datos visibles de la fila de ítem del detalle de orden (items-orden-stitch).
@@ -333,7 +334,7 @@ export function buildOrderItemFallbackChip(
     const list = booking
       .map(
         (b) =>
-          `${formatDate(b.date)} de ${b.start_time} a ${b.end_time} (${bookingStatusLabel(b.status)})`,
+          `${formatDate(b.date)}${bookingHours(b)} (${bookingStatusLabel(b.status)})`,
       )
       .join('; ');
     return {
@@ -360,11 +361,26 @@ export function buildOrderItemFallbackChip(
   }
   const date = formatDate(booking.date);
   const status = bookingStatusLabel(booking.status);
+  // QUI-1152 — un servicio «solo fecha» sin hora elegida no muestra «00:00».
+  if (isTimelessBooking(booking.start_time, booking.end_time)) {
+    return {
+      label: `Cita · ${date}`,
+      icon: 'calendar',
+      hint: `Servicio con cita el ${date}, sin hora. Estado: ${status}`,
+    };
+  }
   return {
     label: `Cita · ${date} ${booking.start_time}`,
     icon: 'calendar',
     hint: `Servicio con cita el ${date}, de ${booking.start_time} a ${booking.end_time}. Estado: ${status}`,
   };
+}
+
+/** « de 10:00 a 11:00» of a booking; empty for a date-only booking without time. */
+function bookingHours(booking: OrderItemFallbackBooking): string {
+  return isTimelessBooking(booking.start_time, booking.end_time)
+    ? ''
+    : ` de ${booking.start_time} a ${booking.end_time}`;
 }
 
 function isBookingList(

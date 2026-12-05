@@ -32,14 +32,16 @@ describe('pos-sale-ticket — add-ons and notes per line (QUI-994)', () => {
     ...over,
   });
 
-  const makeProvider = (order: any) => {
+  const makeProvider = (order: any, orderLines: any[] = []) => {
     const findFirst = jest.fn().mockResolvedValue(order);
+    const findLines = jest.fn().mockResolvedValue(orderLines);
     const provider = new PosSaleTicketDataProvider({
       orders: { findFirst },
+      order_items: { findMany: findLines },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     } as any);
-    return { provider, findFirst };
+    return { provider, findFirst, findLines };
   };
 
   it('prints the line note and every add-on with its note', async () => {
@@ -91,8 +93,101 @@ describe('pos-sale-ticket — add-ons and notes per line (QUI-994)', () => {
 
     const data = await provider.fetchDocumentData(10, 21);
 
-    expect(data.items[0].notes).toBe('Reserva 10/11/2026 09:00 · Ana Gómez');
-    expect(data.items[1].notes).toBe('Con gel · Reserva 10/11/2026 09:00 · Ana Gómez');
+    // La cita va en su propia línea (sin «Nota:»); la nota queda con el texto de la persona.
+    expect(data.items[0].notes).toBeUndefined();
+    expect(data.items[0].booking_summary).toBe('Reserva 10/11/2026 09:00 · Ana Gómez');
+    expect(data.items[1].notes).toBe('Con gel');
+    expect(data.items[1].booking_summary).toBe('Reserva 10/11/2026 09:00 · Ana Gómez');
+  });
+
+  describe('QUI-1152 — el recibo imprime la cita vigente de la orden, la misma que el detalle', () => {
+    const saleMarker =
+      '[BOOKING:{"date":"2026-12-12","start_time":"09:00","end_time":"10:00","provider_name":"Ana Gómez","notes":""}]';
+    const booking = (over: any = {}) => ({
+      product_id: 5,
+      product_variant_id: null,
+      date: new Date('2026-12-13T00:00:00.000Z'),
+      start_time: '10:00',
+      end_time: '11:00',
+      provider: { display_name: null, user: { first_name: 'Luis', last_name: 'Pérez' }, employee: null },
+      ...over,
+    });
+    const serviceLine = (over: any = {}) =>
+      item({ id: 1, product_id: 5, product_name: 'Tour Playa', notes: `Traer bloqueador ${saleMarker}`, ...over });
+
+    it('tras reprogramar y cambiar de guía el papel dice la fecha, la hora y el guía nuevos', async () => {
+      const { provider, findLines } = makeProvider(
+        { ...baseOrder, order_items: [serviceLine()], bookings: [booking()] },
+        [{ id: 1, product_id: 5, product_variant_id: null }],
+      );
+
+      const data = await provider.fetchDocumentData(10, 21);
+
+      expect(data.items[0].booking_summary).toBe('Reserva 13/12/2026 10:00 · Luis Pérez');
+      expect(data.items[0].notes).toBe('Traer bloqueador');
+      expect(findLines).toHaveBeenCalledWith({
+        where: { order_id: 21 },
+        select: { id: true, product_id: true, product_variant_id: true },
+      });
+    });
+
+    it('un servicio «solo fecha» sin hora elegida imprime solo la fecha, nunca 00:00', async () => {
+      const { provider } = makeProvider(
+        {
+          ...baseOrder,
+          order_items: [serviceLine({ notes: null })],
+          bookings: [booking({ start_time: '00:00', end_time: '00:00', provider: { display_name: 'Guía Carla' } })],
+        },
+        [{ id: 1, product_id: 5, product_variant_id: null }],
+      );
+
+      const data = await provider.fetchDocumentData(10, 21);
+
+      expect(data.items[0].booking_summary).toBe('Reserva 13/12/2026 · Guía Carla');
+    });
+
+    it('con la hora de llegada del servicio la imprime', async () => {
+      const { provider } = makeProvider(
+        {
+          ...baseOrder,
+          order_items: [serviceLine({ notes: null })],
+          bookings: [booking({ start_time: '08:00', end_time: '08:00', provider: null })],
+        },
+        [{ id: 1, product_id: 5, product_variant_id: null }],
+      );
+
+      const data = await provider.fetchDocumentData(10, 21);
+
+      expect(data.items[0].booking_summary).toBe('Reserva 13/12/2026 08:00');
+    });
+
+    it('si la cita no es inequívoca de la línea (otra línea anulada del mismo servicio) usa la de la venta', async () => {
+      const { provider } = makeProvider(
+        { ...baseOrder, order_items: [serviceLine()], bookings: [booking()] },
+        [
+          { id: 1, product_id: 5, product_variant_id: null },
+          { id: 2, product_id: 5, product_variant_id: null },
+        ],
+      );
+
+      const data = await provider.fetchDocumentData(10, 21);
+
+      expect(data.items[0].booking_summary).toBe('Reserva 12/12/2026 09:00 · Ana Gómez');
+    });
+
+    it('una orden sin citas no hace la consulta de líneas y sus productos salen como antes', async () => {
+      const { provider, findLines } = makeProvider({
+        ...baseOrder,
+        order_items: [item({ notes: 'Sin azúcar', order_item_options: [] })],
+        bookings: [],
+      });
+
+      const data = await provider.fetchDocumentData(10, 21);
+
+      expect(findLines).not.toHaveBeenCalled();
+      expect(data.items[0].notes).toBe('Sin azúcar');
+      expect(data.items[0].booking_summary).toBeUndefined();
+    });
   });
 
   it('reads the add-on snapshot (name and note) with the order lines', async () => {
