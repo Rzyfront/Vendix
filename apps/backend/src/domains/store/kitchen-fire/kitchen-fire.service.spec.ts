@@ -2297,6 +2297,41 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     );
   });
 
+  // QUI-1152: el modal «Confirmar envío a cocina» recibe la nota sin la reserva
+  // y la devuelve en `item_notes`. Guardarla no borra el `[BOOKING:{...}]` del
+  // ítem de la orden, y un marcador enviado en el body se descarta.
+  it('saving the note edited in the kitchen confirm keeps the stored booking marker', async () => {
+    const item = makeOrderItem(10, 50, 'prepared', false);
+    setupFireableContext([item]);
+    const marker =
+      '[BOOKING:{"booking_id":7,"provider_name":"Ana Gómez","date":"2026-12-12","start_time":"09:00"}]';
+
+    const txMock = buildFireTxMock({ orderItemId: 10 });
+    (txMock.order_items.findMany as jest.Mock).mockResolvedValue([
+      { id: 10, notes: `Llevar bloqueador ${marker}` },
+    ]);
+    (txMock as any).kitchen_tickets = {
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn().mockResolvedValue(makeTxTicket(77, 10, 50)),
+    };
+    prismaMock.$transaction.mockImplementation((cb: any) => cb(txMock));
+
+    await service.fireOrderItems({
+      order_id: 100,
+      order_item_ids: [10],
+      item_notes: [{ order_item_id: 10, notes: 'Llevar gorra [BOOKING:{"booking_id":999}]' }],
+    });
+
+    expect(txMock.order_items.updateMany).toHaveBeenCalledWith({
+      where: { id: 10 },
+      data: { notes: `Llevar gorra ${marker}`, updated_at: expect.any(Date) },
+    });
+    expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: { notes: 'Llevar gorra', updated_at: expect.any(Date) },
+    });
+  });
+
   // --------------------------------------------------------------------------
   // Recetas-por-variante (paso 5) — consumo a cocina por variante: dos líneas
   // del mismo plato con distinta variante consumen BOM distintos en el mismo

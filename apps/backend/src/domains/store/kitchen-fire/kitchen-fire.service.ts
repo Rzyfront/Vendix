@@ -30,7 +30,7 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
-import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
+import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
@@ -1887,10 +1887,23 @@ export class KitchenFireService {
     // Persistir notas actualizadas de ítems enviadas en la confirmación de cocina
     const itemNotesByOrderItem = preComputed.itemNotesByOrderItem;
     if (itemNotesByOrderItem && itemNotesByOrderItem.size > 0) {
+      // QUI-1152: el modal recibe la nota sin la reserva y la devuelve asi. Se
+      // conserva el `[BOOKING:{...}]` guardado y se descarta uno del body.
+      const stored = await tx.order_items.findMany({
+        where: { id: { in: [...itemNotesByOrderItem.keys()] } },
+        select: { id: true, notes: true },
+      });
+      const storedNotesById = new Map<number, string | null>(
+        stored.map((r) => [r.id, r.notes ?? null]),
+      );
       for (const [orderItemId, noteText] of itemNotesByOrderItem) {
+        const notes =
+          [stripBookingMarker(noteText), ...bookingMarkersOf(storedNotesById.get(orderItemId))]
+            .filter(Boolean)
+            .join(' ') || null;
         await tx.order_items.updateMany({
           where: { id: orderItemId },
-          data: { notes: noteText.trim() || null, updated_at: new Date() },
+          data: { notes, updated_at: new Date() },
         });
       }
     }
@@ -3001,8 +3014,9 @@ export class KitchenFireService {
           })
         : [];
     // Tipo explicito: con el `?? null`, TS ensancha el valor del Map a `{}`.
+    // QUI-1152: el modal muestra el texto de la persona, nunca la reserva.
     const notesById = new Map<number, string | null>(
-      notesRows.map((r) => [r.id, r.notes ?? null]),
+      notesRows.map((r) => [r.id, stripBookingMarker(r.notes) ?? null]),
     );
 
     // QUI-1000 — adiciones vendidas de cada línea, para el modal de envío.
@@ -3209,7 +3223,8 @@ export class KitchenFireService {
         variant_attributes: item.variant_label ?? null,
         product_name: item.product?.name ?? `#${item.product_id}`,
         quantity: qty,
-        notes: notesById.get(item.order_item_id) ?? item.notes ?? null,
+        // QUI-1152: sin el `[BOOKING:{...}]` de un servicio agendado.
+        notes: stripBookingMarker(notesById.get(item.order_item_id) ?? item.notes) ?? null,
         addons: addonsByItem.get(item.order_item_id) ?? [],
         has_active_recipe: bom.length > 0,
         // Lo que ya venia excluido: el modal los arranca desmarcados y por lo tanto
