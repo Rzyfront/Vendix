@@ -3205,9 +3205,11 @@ describe('PaymentsService', () => {
         total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
         unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
       }));
+      // Sin edición del cajero el carrito no manda `final_unit_price`: el
+      // `unit_price` del cliente nunca cuenta para un plan.
       const item = {
         product_id: 77, quantity: 1, product_name: 'Nombre del cliente',
-        unit_price: 1, final_unit_price: 1, total_price: 1,
+        unit_price: 1, total_price: 1,
         booking: { date: '2030-01-10', pax_adults: 4 },
       };
 
@@ -3223,6 +3225,74 @@ describe('PaymentsService', () => {
       expect(result.total_price).toBe(3400000);
       expect(result.is_price_overridden).toBeFalsy();
       delete (service as any).orderLineBookings;
+    });
+
+    describe('QUI-1153 — reserva para varias personas con el valor editado por el cajero', () => {
+      const planProduct = { ...product, id: 77, name: 'Tour Cabo de la Vela', product_type: 'service', service_pricing_type: 'package', requires_booking: true, base_price: 850000 };
+      const quote = { price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: planProduct.name };
+      const noTaxAt = async (_id: number, price: number) => ({
+        total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+        unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+      });
+      const editedItem = {
+        product_id: 77, quantity: 1, unit_price: 3000000, final_unit_price: 3000000, total_price: 3000000,
+        price_override_reason: 'Precio acordado con el grupo',
+        booking: { date: '2030-01-10', pax_adults: 4 },
+      };
+
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+      });
+
+      it('4 personas con el valor editado: la línea queda con el valor editado, marcada como precio editado y el nombre con el valor por persona que corresponde', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: true }) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn().mockResolvedValue(quote) };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+
+        const result = await (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, posUser, undefined);
+
+        expect(result.unit_price).toBe(3000000);
+        expect(result.final_unit_price).toBe(3000000);
+        expect(result.total_price).toBe(3000000);
+        expect(result.quantity).toBe(1);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.price_override_reason).toBe('Precio acordado con el grupo');
+        expect(result.product_name).toBe('Tour Cabo de la Vela (4 personas × $750.000)');
+      });
+
+      it('un plan cuyo producto no permite editar el precio en POS rechaza el valor editado (no lo ignora en silencio)', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: false }) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn().mockResolvedValue(quote) };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+
+        await expect(
+          (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, posUser, undefined),
+        ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+      });
+
+      it('un cajero sin el permiso de editar precio no puede cobrar el plan con el valor editado', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: true }) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn().mockResolvedValue(quote) };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+        const cashier = { ...posUser, roles: ['cashier'], permissions: [] };
+
+        await expect(
+          (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, cashier, undefined),
+        ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      });
+
+      it('paquete por grupo con el valor editado: total editado y el nombre del paquete sin precio', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: true }) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({ ...quote, priceMode: 'per_group', unitPrice: 3400000, groupSized: true }),
+        };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+
+        const result = await (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, posUser, undefined);
+
+        expect(result.total_price).toBe(3000000);
+        expect(result.product_name).toBe('Tour Cabo de la Vela (paquete para 4 personas)');
+      });
     });
 
     describe('modo Plan con variante y sin reserva previa', () => {

@@ -1540,18 +1540,7 @@ export class PosCartService {
       ]),
     );
     const baseName = booking.plan_base_name ?? item.product.name;
-    const totalPax =
-      booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
-    const label = planLineName(
-      baseName,
-      {
-        priceMode: booking.plan_price_mode ?? 'per_group',
-        totalPax,
-        unitPrice: booking.quoted_unit_price ?? quoted,
-        groupSized: booking.plan_group_sized,
-      },
-      (value) => this.currencyFormat.format(value),
-    );
+    const label = this.planLabel(booking, baseName, booking.quoted_unit_price ?? quoted);
     return {
       ...item,
       quantity: 1,
@@ -1563,6 +1552,45 @@ export class PosCartService {
       product: { ...item.product, name: label },
       booking: { ...booking, plan_base_name: baseName },
     };
+  }
+
+  /** Name of a plan line: the package name plus its people (and per-person price). */
+  private planLabel(booking: CartItemBooking, baseName: string, unitPrice: number): string {
+    const totalPax =
+      booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
+    return planLineName(
+      baseName,
+      {
+        priceMode: booking.plan_price_mode ?? 'per_group',
+        totalPax,
+        unitPrice,
+        groupSized: booking.plan_group_sized,
+      },
+      (value) => this.currencyFormat.format(value),
+    );
+  }
+
+  /**
+   * QUI-1153: name of a plan line after the cashier edits its price. The line is the
+   * whole group (quantity 1), so the per-person price follows the same ratio as the
+   * edit; the server names the order line with the same rule. Not a plan line: null.
+   */
+  private planLabelAtPrice(item: CartItem, finalPrice: number): string | null {
+    const booking = item.booking;
+    const quotedUnit = Number(booking?.quoted_unit_price ?? booking?.quoted_price);
+    if (!booking?.plan_base_name || booking.pax_adults == null || !Number.isFinite(quotedUnit)) {
+      return null;
+    }
+    const original = Number(item.originalFinalPrice ?? item.finalPrice);
+    const totalPax =
+      booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
+    const unitPrice =
+      original > 0
+        ? (quotedUnit * finalPrice) / original
+        : totalPax > 0
+          ? finalPrice / totalPax
+          : quotedUnit;
+    return this.planLabel(booking, booking.plan_base_name, this.roundMoney(unitPrice));
   }
 
   /** Immutable update of the schedule stored on one cart line. */
@@ -2831,9 +2859,11 @@ export class PosCartService {
     const multiplier = resolveLineUnits(item);
     const taxAmount = (finalPrice - unitPrice) * multiplier;
 
+    const planLabel = this.planLabelAtPrice(item, finalPrice);
     const updatedItems = [...currentState.items];
     updatedItems[itemIndex] = {
       ...item,
+      ...(planLabel ? { product: { ...item.product, name: planLabel } } : {}),
       unitPrice: this.roundMoney(unitPrice),
       finalPrice,
       totalPrice: this.roundMoney(finalPrice * multiplier),
