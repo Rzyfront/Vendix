@@ -119,6 +119,7 @@ import {
   bankAccountAvailableInStoreWhere,
   collectBankTransferAccountIds,
   filterBankTransferConfigAccounts,
+  hasLegacyBankTransferAccount,
 } from '../../../common/helpers/bank-account-availability.helper';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import {
@@ -3424,6 +3425,12 @@ export class PaymentsService {
    * nada: menor que el total, medio de pago de ESTA tienda (obligatorio con
    * caja habilitada, BL-2) y, si es transferencia, cuenta bancaria de destino
    * obligatoria y validada contra la tienda (QUI-728).
+   *
+   * Excepción legado: si el método solo puede recibir en cuentas legado (las
+   * que dejó la migración de QUI-728 sin `bank_accounts.id`), la transferencia
+   * sin cuenta se acepta como en el cobro normal: el pago queda sin
+   * `bank_account_id` («Pagos sin asignar») y el asiento cae a la cuenta del
+   * medio de pago. Sin ninguna cuenta configurada se sigue rechazando.
    */
   private async resolveCreditInitialPayment(
     dto: CreatePosPaymentDto,
@@ -3481,6 +3488,9 @@ export class PaymentsService {
       return { method, bank_account_id: null };
     }
     if (!terms.initial_payment_bank_account_id) {
+      if (hasLegacyBankTransferAccount(method.custom_config)) {
+        return { method, bank_account_id: null };
+      }
       throw new VendixHttpException(
         ErrorCodes.PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001,
         'Elige la cuenta bancaria a la que el cliente transfirió el abono',

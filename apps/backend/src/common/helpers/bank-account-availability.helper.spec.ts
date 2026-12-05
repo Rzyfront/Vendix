@@ -7,6 +7,7 @@ import {
   collectBankTransferAccountIds,
   extractBankTransferAccountEntryId,
   filterBankTransferConfigAccounts,
+  hasLegacyBankTransferAccount,
   isBankAccountAvailableInStore,
   resolveBankAccountPolicy,
 } from './bank-account-availability.helper';
@@ -206,6 +207,32 @@ describe('bank-account-availability.helper (QUI-1061)', () => {
           { bank_name: 'Legacy', account_number: '333', legacy: true },
         ],
       });
+    });
+
+    // QUI-1159 — la transferencia del abono sin cuenta solo vale si la tienda
+    // recibe en una cuenta legado (sin vincular).
+    it('detects legacy entries without id (QUI-1159)', () => {
+      expect(
+        hasLegacyBankTransferAccount({
+          accounts: [{ bank_name: 'Nequi', account_number: '300', legacy: true }],
+        }),
+      ).toBe(true);
+      expect(
+        hasLegacyBankTransferAccount({
+          accounts: [
+            { bank_account_id: 20, bank_name: 'B' },
+            { legacy: { bank_name: 'Viejo', account_number: '1' } },
+          ],
+        }),
+      ).toBe(true);
+      expect(
+        hasLegacyBankTransferAccount({
+          accounts: [{ id: 10 }, { bank_account_id: 20 }],
+        }),
+      ).toBe(false);
+      expect(hasLegacyBankTransferAccount({ accounts: [] })).toBe(false);
+      expect(hasLegacyBankTransferAccount({ accounts: [null, 'x'] })).toBe(false);
+      expect(hasLegacyBankTransferAccount(null)).toBe(false);
     });
   });
 

@@ -598,6 +598,74 @@ describe('PaymentsService credit_sale.created emission (QUI-540)', () => {
       );
     });
 
+    // Revisión P2 — recorrido completo: `processPosPayment` con crédito
+    // «Libre» y abono por transferencia corre el `createOrderInstallments`
+    // REAL dentro de la tx de la venta (sin stub): crea el pago con su cuenta,
+    // deja la orden con el saldo y emite el asiento con el id del pago creado.
+    it('libre + transferencia de punta a punta: la venta crea el pago del abono con su cuenta y emite su asiento', async () => {
+      const paymentsCreate = jest.fn().mockResolvedValue({ id: 901 });
+      const ordersUpdate = jest.fn().mockResolvedValue({});
+      const methodFind = jest.fn().mockResolvedValue({
+        id: 3,
+        custom_config: null,
+        system_payment_method: { type: 'bank_transfer', processing_mode: 'DIRECT' },
+      });
+      const base = makeTx();
+      const overrides: Record<string, any> = {
+        payments: { create: paymentsCreate },
+        orders: { update: ordersUpdate },
+        store_payment_methods: { findFirst: methodFind },
+      };
+      // Métodos simulados encima del `tx` permisivo; el resto sigue inerte.
+      const tx = new Proxy(
+        {},
+        {
+          get: (_t, model: string) =>
+            new Proxy(
+              {},
+              {
+                get: (_m, method: string) =>
+                  overrides[model]?.[method] ?? base[model][method],
+              },
+            ),
+        },
+      );
+      arrange(jest.fn(async (cb: any) => cb(tx)));
+      (service as any).createOrderInstallments.mockRestore();
+      const resolveBank = jest.fn().mockResolvedValue({ id: 12 });
+      (paymentGateway as any).resolveAndValidateBankAccount = resolveBank;
+
+      await service.processPosPayment(buildDto(freeWithAbono), posUser);
+
+      expect(methodFind).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 3, store_id: 1 } }),
+      );
+      // Cuenta validada contra la tienda de la orden, con el cliente de la tx.
+      expect(resolveBank).toHaveBeenCalledWith(12, 1, expect.anything());
+      expect(paymentsCreate).toHaveBeenCalledTimes(1);
+      expect(paymentsCreate.mock.calls[0][0].data).toMatchObject({
+        order_id: 10,
+        amount: 50000,
+        state: 'succeeded',
+        store_payment_method_id: 3,
+        bank_account_id: 12,
+      });
+      const write = ordersUpdate.mock.calls.find(
+        ([arg]: any[]) => arg?.data?.credit_type,
+      )![0];
+      expect(write.where).toEqual({ id: 10 });
+      expect(write.data).toMatchObject({ credit_type: 'free', total_paid: 50000 });
+      expect(Number(write.data.remaining_balance)).toBe(50000);
+      const calls = initialCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].call[1]).toMatchObject({
+        payment_id: 901,
+        order_id: 10,
+        amount: 50000,
+        bank_account_id: 12,
+      });
+    });
+
     it('sin abono no emite el evento', async () => {
       arrange(jest.fn(async (cb: any) => cb(makeTx())));
 

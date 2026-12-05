@@ -2461,13 +2461,14 @@ describe('PaymentsService', () => {
           ...overrides,
         },
       });
-      const buildDb = (type: string) => ({
+      const buildDb = (type: string, custom_config: unknown = null) => ({
         orders: { update: jest.fn().mockResolvedValue({}) },
         order_installments: { create: jest.fn().mockResolvedValue({}) },
         payments: { create: jest.fn().mockResolvedValue({ id: 901 }) },
         store_payment_methods: {
           findFirst: jest.fn().mockResolvedValue({
-            id: 3, system_payment_method: { type, processing_mode: 'DIRECT' },
+            id: 3, custom_config,
+            system_payment_method: { type, processing_mode: 'DIRECT' },
           }),
         },
       });
@@ -2532,6 +2533,44 @@ describe('PaymentsService', () => {
         expect(db.payments.create).not.toHaveBeenCalled();
         expect(db.orders.update).not.toHaveBeenCalled();
       });
+
+      it('transferencia sin cuenta con solo cuentas vinculadas: rechaza (hay que elegir una)', async () => {
+        const db = buildDb('bank_transfer', {
+          accounts: [{ bank_account_id: 12, bank_name: 'Bancolombia' }],
+        });
+
+        await expect(run(dtoFor('installments'), db)).rejects.toMatchObject({
+          errorCode: 'PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001',
+        });
+        expect(db.payments.create).not.toHaveBeenCalled();
+        expect(db.orders.update).not.toHaveBeenCalled();
+      });
+
+      // Revisión P1-2: la tienda migrada solo con cuentas legado (sin
+      // `bank_accounts.id`) sigue registrando el abono por transferencia, como
+      // en el cobro normal: el pago queda sin cuenta («Pagos sin asignar»).
+      it.each(['installments', 'free'] as const)(
+        '%s + transferencia a cuenta legado: registra el abono sin cuenta y baja el saldo',
+        async (creditType) => {
+          const db = buildDb('bank_transfer', {
+            accounts: [{ bank_name: 'Nequi', account_number: '300', legacy: true }],
+          });
+
+          const initial = await run(dtoFor(creditType), db);
+
+          expect(resolveBank).not.toHaveBeenCalled();
+          expect(db.payments.create.mock.calls[0][0].data).toMatchObject({
+            amount: ABONO, store_payment_method_id: 3, bank_account_id: null,
+          });
+          const write = db.orders.update.mock.calls[0][0].data;
+          expect(write.total_paid).toBe(ABONO);
+          expect(Number(write.remaining_balance)).toBe(TOTAL - ABONO);
+          expect(initial).toEqual({
+            payment_id: 901, amount: ABONO,
+            store_payment_method_id: 3, bank_account_id: null,
+          });
+        },
+      );
 
       it('cuenta inválida o ajena: el rechazo del gateway sale tipado, sin crear el pago', async () => {
         const db = buildDb('bank_transfer');
