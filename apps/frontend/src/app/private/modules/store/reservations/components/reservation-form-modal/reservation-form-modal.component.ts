@@ -56,6 +56,11 @@ import {
  */
 const LONG_SERVICE_MINUTES = 720;
 const LONG_SERVICE_ENTRY_STEP_MINUTES = 30;
+/**
+ * QUI-1123 — a service of a full day or more (mirror of the backend `MULTI_DAY_MIN_MINUTES`):
+ * the backend imposes its end, exactly N x 24 h after the entry.
+ */
+const MULTI_DAY_SERVICE_MINUTES = 1440;
 
 /** Professional of a calendar booking (the row id, or the included provider). */
 const bookingProviderId = (b: Booking): number | undefined => b.provider_id ?? b.provider?.id;
@@ -434,12 +439,46 @@ export class ReservationFormModalComponent {
     };
   });
 
-  /** QUI-1123: end date (YYYY-MM-DD) computed from the duration; empty when unknown. */
-  readonly endDate = computed(() => this.computedEnd()?.date ?? '');
-  /** QUI-1123: end time (HH:mm) computed from the duration; empty when unknown. */
-  readonly computedEndTime = computed(() => this.computedEnd()?.time ?? '');
-  /** Whole days between the entry date and the computed end. */
-  private readonly endDaysLater = computed(() => this.computedEnd()?.daysLater ?? 0);
+  /**
+   * QUI-1123 r1 P1-1: a station rental priced by time (`station_rate`) chooses its own
+   * end, any multiple of its block (e.g. a one-day block rented for three days).
+   */
+  readonly isStationRate = computed(
+    () => this.requiresStation() && this.selectedService()?.rental_pricing_mode === 'station_rate',
+  );
+  /** End date picked by hand for a `station_rate` rental of several days; empty = derived by the backend. */
+  readonly stationEndDate = signal('');
+  /**
+   * QUI-1123: the end comes from the duration (N x 24 h) and the backend imposes it:
+   * services of a full day or more, except `station_rate` rentals.
+   */
+  readonly endFromDuration = computed(
+    () => this.serviceDurationMinutes() >= MULTI_DAY_SERVICE_MINUTES && !this.isStationRate() && !this.isPlan(),
+  );
+
+  /**
+   * End date (YYYY-MM-DD) sent as `end_date`: the one picked for a `station_rate` rental,
+   * else the one computed from the duration (QUI-1123); empty when unknown.
+   */
+  readonly endDate = computed(() =>
+    this.isStationRate() ? this.stationEndDate() : (this.computedEnd()?.date ?? ''),
+  );
+  /** End time (HH:mm): the chosen one for a `station_rate` rental, else computed from the duration. */
+  readonly computedEndTime = computed(() =>
+    this.isStationRate() ? this.endTime() || this.getEndTime() : (this.computedEnd()?.time ?? ''),
+  );
+  /** Whole days between the entry date and the end (picked or computed). */
+  private readonly endDaysLater = computed(() => {
+    const picked = this.isStationRate() ? this.stationEndDate() : '';
+    if (!picked) return this.computedEnd()?.daysLater ?? 0;
+    const start = Date.parse(`${(this.selectedDate() || '').split('T')[0]}T00:00:00Z`);
+    const end = Date.parse(`${picked}T00:00:00Z`);
+    return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, Math.round((end - start) / 86_400_000)) : 0;
+  });
+  /** End day shown in the hints: the picked one, else the computed one. */
+  private readonly shownEndDate = computed(
+    () => (this.isStationRate() && this.stationEndDate()) || this.computedEnd()?.date || '',
+  );
 
   /**
    * QUI-1090 F8 / P1-2: a service booked by date (one day or more, free booking, no
@@ -475,7 +514,7 @@ export class ReservationFormModalComponent {
    * (services of several days, QUI-1123), «el día siguiente» for the overnight case.
    */
   readonly endDayHint = computed<string | null>(() => {
-    if (this.endDaysLater() >= 2) return `termina el ${this.formatDate(this.endDate())}`;
+    if (this.endDaysLater() >= 2) return `termina el ${this.formatDate(this.shownEndDate())}`;
     if (this.endDaysLater() === 1 || this.endsNextDay()) return 'termina el día siguiente';
     return null;
   });
@@ -876,6 +915,7 @@ export class ReservationFormModalComponent {
         if (this.planBooksByDate()) return this.selectedDate() >= this.todayString;
       }
       if (this.requiresStation() && !this.selectedStation()) return false;
+      if (this.isStationRate() && this.stationEndDate() && this.stationEndDate() < this.selectedDate()) return false;
       return this.selectedDate() >= this.todayString;
     }
     // Provider step (only in provider mode)
@@ -921,6 +961,7 @@ export class ReservationFormModalComponent {
     this.selectedStation.set(null);
     this.loadingStations.set(false);
     this.selectedDate.set('');
+    this.stationEndDate.set('');
     this.planDetail.set(null);
     this.planUseDeparture.set(true);
     this.planDepartureId.set(null);
@@ -1085,6 +1126,7 @@ export class ReservationFormModalComponent {
   }
 
   selectService(service: any): void {
+    this.stationEndDate.set('');
     this.selectedService.set(service);
     this.isFreeBooking.set(service.booking_mode === 'free_booking');
     this.selectedStation.set(null);
@@ -1613,6 +1655,8 @@ export class ReservationFormModalComponent {
       return;
     }
     this.startTime.set(time);
+    // QUI-1123: "Hora fin" is read-only when the duration imposes it; keep it in step.
+    if (this.endFromDuration()) this.endTime.set(endTime);
   }
 
   /**

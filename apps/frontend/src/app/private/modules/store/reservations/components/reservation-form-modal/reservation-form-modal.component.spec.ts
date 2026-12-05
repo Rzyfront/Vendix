@@ -457,3 +457,90 @@ describe('ReservationFormModalComponent — profesional ocupado en otro servicio
     expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).not.toContain('Ocupado');
   });
 });
+
+// QUI-1123 r1: a service of N days ends N x 24 h after its entry (read-only end), except a
+// station rental priced by time (`station_rate`), which keeps its editable end date (P1-1).
+describe('ReservationFormModalComponent — fecha fin de servicios por días (QUI-1123 r1)', () => {
+  const DAY = '2099-09-01';
+  let createReservation: jasmine.Spy;
+
+  const create = (service: Record<string, unknown>) => {
+    createReservation = jasmine.createSpy('createReservation').and.returnValue(of({ id: 1 }));
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        {
+          provide: ReservationsService,
+          useValue: { getAvailability: () => of([]), getCalendar: () => of({}), createReservation },
+        },
+        { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined, success: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const c = TestBed.createComponent(ReservationFormModalComponent).componentInstance;
+    c.selectedService.set({ id: 9, name: 'Servicio', ...service });
+    c.selectedCustomer.set({ id: 1 });
+    c.selectedDate.set(DAY);
+    c.startTime.set('10:00');
+    c.endTime.set('10:00');
+    return c;
+  };
+  const sentDto = () => createReservation.calls.mostRecent().args[0];
+
+  it('station_rate: la fecha fin sigue editable y viaja la elegida (bloque de 1 día alquilado 3 días)', () => {
+    const c = create({
+      requires_station: true,
+      booking_mode: 'free_booking',
+      rental_pricing_mode: 'station_rate',
+      service_duration_minutes: 1440,
+      service_duration_unit: 'day',
+    });
+    c.selectedStation.set({ id: 5 } as any);
+    expect(c.isStationRate()).toBeTrue();
+    expect(c.endFromDuration()).toBeFalse();
+    expect(c.endDate()).toBe(''); // nothing picked yet: the backend derives it
+
+    c.stationEndDate.set('2099-08-31');
+    expect(c.canGoNext()).toBeFalse(); // before the start date
+
+    c.stationEndDate.set('2099-09-04');
+    expect(c.canGoNext()).toBeTrue();
+    expect(c.endDayHint()).toContain('termina el');
+    c.submit();
+    expect(sentDto()).toEqual(jasmine.objectContaining({ station_id: 5, end_date: '2099-09-04', end_time: '10:00' }));
+  });
+
+  it('servicio fijo de 2 días: fecha y hora fin calculadas (D+2 a la hora de entrada), solo lectura', () => {
+    const c = create({
+      requires_station: false,
+      booking_mode: 'provider_required',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+    });
+    expect(c.isStationRate()).toBeFalse();
+    expect(c.endFromDuration()).toBeTrue();
+    expect(c.endDate()).toBe('2099-09-03');
+    expect(c.computedEndTime()).toBe('10:00');
+
+    // The read-only "Hora fin" follows a start typed by hand (inside the professional's hours).
+    c.providerScheduleBlocks.set(
+      [0, 1, 2, 3, 4, 5, 6].map((day_of_week) => ({ day_of_week, start_time: '07:00', end_time: '19:00' })),
+    );
+    c.onStartTimeChange('15:30');
+    expect(c.endTime()).toBe('15:30');
+    expect(c.computedEndTime()).toBe('15:30');
+    c.submit();
+    expect(sentDto()).toEqual(jasmine.objectContaining({ start_time: '15:30', end_time: '15:30', end_date: '2099-09-03' }));
+  });
+
+  it('servicios de horas no cambian: la hora fin sigue editable y no se manda fecha fin', () => {
+    const c = create({ requires_station: false, booking_mode: 'provider_required', service_duration_minutes: 60 });
+    expect(c.endFromDuration()).toBeFalse();
+    c.endTime.set('11:00');
+    c.submit();
+    expect(sentDto().end_time).toBe('11:00');
+    expect(sentDto().end_date).toBeUndefined();
+  });
+});
