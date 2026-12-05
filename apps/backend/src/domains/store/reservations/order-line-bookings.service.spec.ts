@@ -885,6 +885,43 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
     expect(dayOf(db.state.bookings[0].end_date)).toBe('2030-01-12');
   });
 
+  it('QUI-1123: un servicio de 2 días con profesional vendido en el POS ocupa 48 h (termina en D+2, no en D+1)', async () => {
+    const tour = {
+      id: 40,
+      store_id: STORE,
+      requires_station: false,
+      ...bookable,
+      booking_mode: 'provider_required',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+    };
+    const variants = [{ id: 41, product_id: 40, service_pricing_type: null, service_duration_minutes: 4320 }];
+    const providerServices40 = [{ provider_id: 5, product_id: 40, provider: { id: 5, is_active: true, store_id: STORE } }];
+    const sell = async (productVariantId: number | null) => {
+      const db = memoryDb({ products: [tour], variants, providerServices: providerServices40 });
+      const { service, availability } = build();
+      await db.$transaction((tx) =>
+        service.createForOrder(tx, {
+          storeId: STORE,
+          orderId: 1,
+          customerId: 9,
+          lines: [{ orderItemId: 4, productId: 40, productVariantId, booking: { provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '09:00' } }],
+        }),
+      );
+      return { booking: db.state.bookings[0], availability };
+    };
+
+    const twoDays = await sell(null);
+    expect(twoDays.booking).toMatchObject({ start_time: '09:00', end_time: '09:00' });
+    expect(dayOf(twoDays.booking.end_date)).toBe('2030-01-12');
+    // The slot check sees the whole 48 h span.
+    expect(twoDays.availability.isSlotAvailable).toHaveBeenCalledWith(40, '2030-01-10', '09:00', '09:00', 5, undefined, '2030-01-12');
+
+    // The variant duration wins: 3 days end on D+3.
+    const threeDays = await sell(41);
+    expect(dayOf(threeDays.booking.end_date)).toBe('2030-01-13');
+  });
+
   describe('cancelOrderBookings (P1-1)', () => {
     const station = { requires_station: true };
     const plain = { requires_station: false };

@@ -173,12 +173,9 @@ export function longServiceEnd(
   duration: number,
 ): { endDate: string; endTime: string } | null {
   if (!isMultiDaySpan(duration)) return null;
-  const endMin = toMinutes(startTime) + duration;
-  const minuteOfDay = endMin % DAY_MIN;
-  return {
-    endDate: addDaysToDateString(date.slice(0, 10), Math.floor(endMin / DAY_MIN)),
-    endTime: `${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}:${String(minuteOfDay % 60).padStart(2, '0')}`,
-  };
+  // A full day or more always lands on a later day, so `end_date` is set.
+  const end = durationEnd(date, startTime, duration);
+  return { endDate: end.end_date!, endTime: end.end_time };
 }
 
 /** True when `startMin` falls inside a span of `spans` (the departure of a multi-day service). */

@@ -325,20 +325,13 @@ export class OrderLineBookingsService {
    * chose (a free-duration station rents any multiple of its block) and only gets
    * the derived day when that end matches the duration. Returns the `end_date`.
    */
-  private async longServiceEnd(
-    tx: Prisma.TransactionClient,
-    product: { id: number; requires_station: boolean | null; service_duration_minutes: number | null },
-    variantId: number | null,
+  private longServiceEnd(
+    product: { requires_station: boolean | null; service_duration_minutes: number | null },
+    variantDuration: number | null | undefined,
     b: OrderLineBookingBlock,
     endDate: string | null,
-  ): Promise<string | null> {
-    const variant = variantId
-      ? await tx.product_variants.findFirst({
-          where: { id: variantId, product_id: product.id },
-          select: { service_duration_minutes: true },
-        })
-      : null;
-    const duration = Number(variant?.service_duration_minutes ?? product.service_duration_minutes ?? 0);
+  ): string | null {
+    const duration = Number(variantDuration ?? product.service_duration_minutes ?? 0);
     if (!isLongServiceSpan(duration)) return endDate;
     const exact = durationEnd(b.date!, b.start_time!, duration);
     if (!product.requires_station) b.end_time = exact.end_time;
@@ -364,7 +357,8 @@ export class OrderLineBookingsService {
     const variant = line.productVariantId
       ? await tx.product_variants.findFirst({
           where: { id: line.productVariantId, product_id: line.productId },
-          select: PLAN_VARIANT_SELECT,
+          // QUI-1123: the variant duration decides the end of a service of N days.
+          select: { ...PLAN_VARIANT_SELECT, service_duration_minutes: true },
         })
       : null;
     if (line.productVariantId && !variant) {
@@ -408,7 +402,8 @@ export class OrderLineBookingsService {
       const days = Math.floor(endMin / 1440);
       endDate = days >= 1 ? addDaysToDateString(b.date!.slice(0, 10), days) : null;
     } else if (!(plan && isMultiDayPlan(product))) {
-      endDate = await this.longServiceEnd(tx, product, plan ? null : line.productVariantId, b, endDate);
+      // QUI-1123: the variant duration wins (a 3-day variant of a 2-day service ends on D+3).
+      endDate = this.longServiceEnd(product, plan ? null : variant?.service_duration_minutes, b, endDate);
     }
     const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
       storeId,
