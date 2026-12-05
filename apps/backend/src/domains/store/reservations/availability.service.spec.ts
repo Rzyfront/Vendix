@@ -1978,6 +1978,19 @@ describe('AvailabilityService — servicios largos (QUI-1155, QUI-1123)', () => 
       expect(sunday.length).toBeGreaterThan(0);
       expect(sunday.every((s) => s.is_booked)).toBe(true);
     });
+
+    it('PR #1667 r3 P1-B: profesional de «24 horas» (00:00–00:00) — el tour de 2 días entra a cualquier hora', async () => {
+      const { service } = buildService({
+        product: twoDays,
+        storeHours: everyDay('00:00', '00:00'),
+        providers: ana,
+        schedules: everyDay('00:00', '00:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+      });
+      const starts = (await service.getAvailableSlots(10, SAT, SAT)).filter((s) => s.date === SAT);
+      expect(starts).toHaveLength(48);
+      expect(starts.find((s) => s.start_time === '22:00')).toMatchObject({ end_time: '22:00', end_date: MON, is_booked: false });
+      await expect(service.isSlotAvailable(10, SAT, '22:00', '22:00', 5, undefined, MON)).resolves.toBe(true);
+    });
   });
 
   describe('S4 — servicios de 30 y 60 min siguen igual', () => {
