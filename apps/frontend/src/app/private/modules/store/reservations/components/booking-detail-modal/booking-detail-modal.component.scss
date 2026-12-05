@@ -506,6 +506,17 @@
   }
 }
 
+// QUI-1100: the booking's current time inside the slot grid.
+.slot-chip__current {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid currentColor;
+  opacity: 0.85;
+}
+
 .loading-center {
   display: flex;
   justify-content: center;

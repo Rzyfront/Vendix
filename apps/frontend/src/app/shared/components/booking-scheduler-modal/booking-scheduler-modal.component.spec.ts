@@ -535,3 +535,92 @@ describe('BookingSchedulerModalComponent — servicios que cruzan la medianoche 
     expect(c.isTimeSelected()).toBeFalse();
   });
 });
+
+/**
+ * QUI-1100 — «Reprogramar» from the reservations list and a POS line with a saved
+ * booking use this modal: the booking does not occupy its own time, which shows as
+ * «Actual». A new cart line asks availability exactly as before.
+ */
+describe('BookingSchedulerModalComponent — reprogramar conserva el horario actual (QUI-1100)', () => {
+  let availabilityParams: Array<Record<string, string>>;
+
+  const create = (existingBooking: Record<string, unknown> | null) => {
+    availabilityParams = [];
+    TestBed.configureTestingModule({
+      imports: [BookingSchedulerModalComponent],
+      providers: [
+        {
+          provide: HttpClient,
+          useValue: {
+            get: (url: string, opts?: { params?: Record<string, string> }) => {
+              if (url.includes('/store/reservations/availability/')) {
+                availabilityParams.push({ ...(opts?.params ?? {}) });
+                return of({
+                  data: [
+                    { date: '2030-01-14', start_time: '08:00', end_time: '09:00', total_available: 1, available_providers: [{ id: 5, name: 'Ana' }] },
+                    { date: '2030-01-14', start_time: '10:00', end_time: '11:00', total_available: 1, available_providers: [{ id: 5, name: 'Ana' }] },
+                  ],
+                });
+              }
+              return of({ data: [] });
+            },
+          },
+        },
+        { provide: ToastService, useValue: { error: () => undefined, success: () => undefined } },
+      ],
+    }).overrideComponent(BookingSchedulerModalComponent, { set: { template: '' } });
+    const fixture = TestBed.createComponent(BookingSchedulerModalComponent);
+    fixture.componentRef.setInput('product', { id: 10, name: 'Corte', booking_mode: 'provider_required', service_duration_minutes: 60 });
+    if (existingBooking) fixture.componentRef.setInput('existingBooking', existingBooking);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    return fixture.componentInstance;
+  };
+
+  const saved = {
+    id: 77,
+    product_id: 10,
+    provider_id: 5,
+    date: '2030-01-14T00:00:00.000Z',
+    start_time: '08:00',
+    end_time: '09:00',
+  };
+
+  it('«Reprogramar» de la lista pide la disponibilidad sin la propia reserva y marca su hora como «Actual»', () => {
+    const c = create(saved);
+
+    expect(availabilityParams.at(-1)).toEqual(
+      jasmine.objectContaining({ date_from: '2030-01-14', date_to: '2030-01-14', exclude_booking_id: '77' }),
+    );
+    expect(c.availableTimeSlots().map((s) => s.start)).toEqual(['08:00', '10:00']);
+    expect(c.isCurrentTimeSlot('08:00')).toBeTrue();
+    expect(c.isCurrentTimeSlot('10:00')).toBeFalse();
+
+    c.onSelectDate('2030-01-15');
+    TestBed.flushEffects();
+    expect(c.isCurrentTimeSlot('08:00')).toBeFalse();
+  });
+
+  it('una línea del POS con reserva guardada (booking_id) también la excluye', () => {
+    create({ booking_id: 81, product_id: 10, date: '2030-01-14', start_time: '10:00', end_time: '11:00' });
+
+    expect(availabilityParams.at(-1)!['exclude_booking_id']).toBe('81');
+  });
+
+  it('no regresión: una línea nueva del POS (sin reserva guardada) no envía exclude_booking_id ni marca «Actual»', () => {
+    const c = create({ booking_id: 0, product_id: 10, date: '2030-01-14', start_time: '08:00', end_time: '09:00' });
+
+    expect(availabilityParams.length).toBeGreaterThan(0);
+    expect(availabilityParams.every((p) => !('exclude_booking_id' in p))).toBeTrue();
+    expect(c.isCurrentTimeSlot('08:00')).toBeFalse();
+  });
+
+  it('no regresión: agendar sin reserva previa tampoco envía exclude_booking_id', () => {
+    const c = create(null);
+    c.onSelectDate('2030-01-14');
+    TestBed.flushEffects();
+
+    expect(availabilityParams.length).toBeGreaterThan(0);
+    expect(availabilityParams.every((p) => !('exclude_booking_id' in p))).toBeTrue();
+  });
+});

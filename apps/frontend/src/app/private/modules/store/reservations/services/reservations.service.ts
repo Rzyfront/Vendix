@@ -506,6 +506,8 @@ export class ReservationsService {
     dateFrom: string,
     dateTo: string,
     productId?: number,
+    /** QUI-1100: the booking being rescheduled; its own day is not counted as full. */
+    excludeBookingId?: number,
   ): Observable<ProviderDateInfo[]> {
     let params = new HttpParams()
       .set('date_from', dateFrom)
@@ -513,6 +515,9 @@ export class ReservationsService {
 
     if (productId) {
       params = params.set('product_id', productId.toString());
+    }
+    if (excludeBookingId) {
+      params = params.set('exclude_booking_id', excludeBookingId.toString());
     }
 
     return this.http.get<any>(`${this.apiUrl}/provider-dates/${providerId}`, { params }).pipe(

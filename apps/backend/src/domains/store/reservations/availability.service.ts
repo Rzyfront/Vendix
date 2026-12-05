@@ -1325,12 +1325,18 @@ export class AvailabilityService {
    * Returns dates within a range where the provider has active schedule
    * blocks, along with the count of existing bookings per date.
    * Used by the reschedule modal to show only available days.
+   *
+   * QUI-1100: `excludeBookingId` is the booking being rescheduled. It does not
+   * occupy its own time in the free-slot count, so its day still shows up as
+   * available (a 12 h tour with a single guide fills the whole day by itself).
+   * The day's `bookings` list keeps it, as before.
    */
   async getProviderDatesWithBookings(
     providerId: number,
     dateFrom: string,
     dateTo: string,
     productId?: number,
+    excludeBookingId?: number,
   ): Promise<
     Array<{
       date: string;
@@ -1441,6 +1447,7 @@ export class AvailabilityService {
       freeSlotsByDate = new Map();
       const slots = await this.getAvailableSlots(productId, dateFrom, dateTo, {
         provider_id: providerId,
+        ...(excludeBookingId ? { exclude_booking_id: excludeBookingId } : {}),
       });
       for (const slot of slots) {
         if (slot.total_available <= 0) continue;

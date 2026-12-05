@@ -20,6 +20,7 @@ import { ReportExportModalComponent } from './components/report-export-modal/rep
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
+import { isUnchangedReschedule } from './utils/reschedule-noop.util';
 import {
   Booking,
   BookingStats,
@@ -529,6 +530,14 @@ export class ReservationsComponent {
       this.toastService.error(
         'No se puede re-agendar sin una reserva existente.',
       );
+      return;
+    }
+    // QUI-1100: same day, time and professional is not a reschedule; calling the
+    // server would notify the customer of a change that never happened.
+    const current = this.bookingToReschedule();
+    if (current && isUnchangedReschedule(current, payload)) {
+      this.toastService.info('La reserva ya está en ese horario. No se hicieron cambios.');
+      this.isRescheduleModalOpen.set(false);
       return;
     }
     // QUI-1090 (r3 P2-2): a date-only service is rescheduled without hours; the

@@ -451,6 +451,16 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                       </div>
 
                       <div class="flex items-center gap-1 text-[10px]">
+                        @if (isCurrentTimeSlot(slot.start)) {
+                          <span
+                            class="font-bold px-1.5 py-0.5 rounded border"
+                            [class.border-white/60]="startTime() === slot.start"
+                            [class.text-white]="startTime() === slot.start"
+                            [class.border-primary/40]="startTime() !== slot.start"
+                            [class.text-primary]="startTime() !== slot.start"
+                            data-testid="scheduler-current-slot"
+                          >Actual</span>
+                        }
                         @if (startTime() === slot.start) {
                           <span class="font-bold flex items-center gap-1 bg-white/20 px-1.5 py-0.5 rounded text-white">
                             <app-icon name="check" [size]="11"></app-icon>
@@ -1134,6 +1144,24 @@ export class BookingSchedulerModalComponent {
     const eb = this.existingBooking();
     return this.isPackage() && !!(eb?.booking_id ?? eb?.id);
   });
+
+  /**
+   * QUI-1100: saved booking being rescheduled (list «Reprogramar» or a POS line with a
+   * saved booking). It does not occupy its own time, so that time stays offered.
+   * A new cart line has no saved booking: availability is asked exactly as before.
+   */
+  readonly rescheduledBookingId = computed<number | null>(() => {
+    const eb = this.existingBooking();
+    const n = Number(eb?.booking_id ?? eb?.id);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  });
+
+  /** QUI-1100: the slot is the current time of the booking being rescheduled. */
+  isCurrentTimeSlot(start: string): boolean {
+    const eb = this.existingBooking();
+    if (this.rescheduledBookingId() === null || !eb?.date || !eb?.start_time) return false;
+    return String(eb.date).slice(0, 10) === this.date() && eb.start_time === start;
+  }
 
   /** Event of the booking being rescheduled: always offered, even when it is full. */
   private readonly ownDepartureId = computed<number | null>(() => {
@@ -1831,6 +1859,9 @@ export class BookingSchedulerModalComponent {
       this.cartItem()?.variant_id ??
       this.existingBooking()?.product_variant_id;
     if (variantId) params['product_variant_id'] = String(variantId);
+    // QUI-1100: the booking being rescheduled keeps its own time selectable.
+    const ownBookingId = this.rescheduledBookingId();
+    if (ownBookingId !== null) params['exclude_booking_id'] = String(ownBookingId);
     this.http
       .get<any>(
         `${environment.apiUrl}/store/reservations/availability/${productId}`,
