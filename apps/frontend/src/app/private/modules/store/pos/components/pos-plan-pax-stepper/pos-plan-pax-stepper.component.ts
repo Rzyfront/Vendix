@@ -6,7 +6,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import type { CartItem } from '../../models/cart.model';
 import { PosCartService } from '../../services/pos-cart.service';
-import { canStepPlanLinePax, planLinePax, planLinePaxMin } from '../../utils/plan-pax.util';
+import { canStepPlanLinePax, paxLabel, planLinePax, planLinePaxMin } from '../../utils/plan-pax.util';
 
 /**
  * QUI-1164 — quantity of a per-person package line in the POS cart: the group size.
@@ -63,10 +63,7 @@ export class PosPlanPaxStepperComponent {
     () => this.cartService.planPaxPending().get(this.item().id) ?? planLinePax(this.item()),
   );
   readonly minPax = computed(() => planLinePaxMin(this.item()));
-  readonly paxLabel = computed(() => {
-    const pax = this.shownPax();
-    return `${pax} ${pax === 1 ? 'persona' : 'personas'}`;
-  });
+  readonly paxLabel = computed(() => paxLabel(this.shownPax()));
 
   onPaxChange(totalPax: number): void {
     this.cartService

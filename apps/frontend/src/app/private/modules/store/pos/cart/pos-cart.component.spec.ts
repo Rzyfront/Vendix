@@ -1,5 +1,6 @@
-import { signal, type EnvironmentProviders, type Provider } from '@angular/core';
+import { signal, type EnvironmentProviders, type Provider, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { of } from 'rxjs';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -18,6 +19,7 @@ import { TaxesService } from '../../products/services/taxes.service';
 import { PriceTierCacheService } from '../../price-tiers';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
 import type { CartItem, CartState } from '../models/cart.model';
+import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 
 /**
  * QUI-1080 ronda 4 (decisión 29A) — la línea de caja/docena del carrito tiene
@@ -259,8 +261,10 @@ describe('PosCartComponent · línea de caja/docena (QUI-1080 r4, 29A)', () => {
  */
 describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () => {
   let fixture: ComponentFixture<PosCartComponent>;
+  let cartState: WritableSignal<CartState>;
   let updateCartItem: jasmine.Spy;
   let updatePlanLinePax: jasmine.Spy;
+  let scheduleServiceLine: jasmine.Spy;
 
   const summary = {
     subtotal: 0,
@@ -281,6 +285,8 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
         price: 850000,
         final_price: 850000,
         product_type: 'service',
+        service_pricing_type: 'package',
+        requires_booking: true,
         track_inventory: false,
       } as unknown as CartItem['product'],
       quantity: 1,
@@ -324,8 +330,36 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
     } as unknown as CartItem;
   }
 
+  /**
+   * QUI-1164 r1 (P2-2) — a per-person package without «Requiere reserva previa»:
+   * no schedule, one unit = one person at the price of one person.
+   */
+  function unscheduledPackageLine(quantity: number, priceMode: 'per_person' | 'per_group'): CartItem {
+    return {
+      id: 'line-paquete',
+      itemType: 'product',
+      product: {
+        id: 973,
+        name: 'Tour Ciudad',
+        price: 120000,
+        final_price: 120000,
+        product_type: 'service',
+        service_pricing_type: 'package',
+        requires_booking: false,
+        plan_price_mode: priceMode,
+        track_inventory: false,
+      } as unknown as CartItem['product'],
+      quantity,
+      unitPrice: 120000,
+      finalPrice: 120000,
+      totalPrice: 120000 * quantity,
+      taxAmount: 0,
+      addedAt: new Date(),
+    } as unknown as CartItem;
+  }
+
   async function mount(item: CartItem): Promise<void> {
-    const cartState = signal<CartState>({
+    cartState = signal<CartState>({
       items: [item],
       customer: null,
       notes: '',
@@ -337,6 +371,9 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
     } as unknown as CartState);
     updateCartItem = jasmine.createSpy('updateCartItem').and.returnValue(of(cartState()));
     updatePlanLinePax = jasmine.createSpy('updatePlanLinePax').and.returnValue(of(cartState()));
+    scheduleServiceLine = jasmine
+      .createSpy('scheduleServiceLine')
+      .and.returnValue(of({ bookingId: 0 }));
     TestBed.configureTestingModule({
       imports: [PosCartComponent],
       providers: cartProviders(
@@ -346,6 +383,7 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
           isEmpty: of(false),
           updateCartItem,
           updatePlanLinePax,
+          scheduleServiceLine,
           planPaxPending: signal<ReadonlyMap<string, number>>(new Map()),
           getPromotionTierProgress: () => [],
           getCurrentState: () => cartState(),
@@ -367,6 +405,12 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
     el().querySelector('[data-testid="cart-plan-pax"]')?.textContent?.trim() ?? '';
   const bookedChip = (): string =>
     el().querySelector('[data-testid="cart-booked-quantity"]')?.textContent?.trim() ?? '';
+  const packagePaxText = (): string =>
+    el().querySelector('[data-testid="cart-package-pax"]')?.textContent?.trim() ?? '';
+  const rescheduleButton = (): HTMLButtonElement | undefined =>
+    Array.from(el().querySelectorAll('button')).find(
+      (candidate) => candidate.textContent?.trim() === 'Re-agendar',
+    );
 
   it('3 adultos + 1 niño: la cantidad visible es 4 y dice «4 personas»', async () => {
     await mount(tourLine({}));
@@ -412,6 +456,80 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
     expect(stepperInput()?.value).toBe('2');
     button('Aumentar cantidad').click();
     expect(updateCartItem).toHaveBeenCalledWith({ itemId: 'line-cafe', quantity: 3 });
+    expect(updatePlanLinePax).not.toHaveBeenCalled();
+    expect(packagePaxText()).toBe('');
+  });
+
+  it('P1-1: + y luego «Re-agendar»: la agenda abre con los adultos actuales y guarda adultos + niños', async () => {
+    await mount(tourLine({}));
+    // The scheduler keeps its own copy of the schedule since the line was scheduled (3 + 1).
+    fixture.componentInstance.cartBookingsByItemId.set(
+      new Map([['line-tour', { ...tourLine({}).booking, provider_name: 'Guía Ana' }]]),
+    );
+    // The cart service turns + into one more adult on the line (4 + 1), as it does for real.
+    updatePlanLinePax.and.callFake((itemId: string, totalPax: number) => {
+      cartState.update((state) => ({
+        ...state,
+        items: state.items.map((line) =>
+          line.id === itemId && line.booking
+            ? {
+                ...line,
+                booking: {
+                  ...line.booking,
+                  pax_adults: totalPax - Number(line.booking.pax_children ?? 0),
+                },
+              }
+            : line,
+        ),
+      }));
+      return of(cartState());
+    });
+
+    button('Aumentar cantidad').click();
+    fixture.detectChanges();
+    expect(updatePlanLinePax).toHaveBeenCalledWith('line-tour', 5);
+    expect(paxText()).toBe('5 personas');
+
+    rescheduleButton()!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.schedulerExisting()).toEqual(
+      jasmine.objectContaining({ pax_adults: 4, pax_children: 1, provider_name: 'Guía Ana' }),
+    );
+    const scheduler = fixture.debugElement.query(By.directive(BookingSchedulerModalComponent))
+      .componentInstance as BookingSchedulerModalComponent;
+    expect(scheduler.paxAdults()).toBe(4);
+    expect(scheduler.paxChildren()).toBe(1);
+
+    // The cashier adds a child in the agenda and confirms: the line keeps 4 adults + 2 children.
+    scheduler.paxChildren.set(2);
+    scheduler.onFinalConfirm();
+    expect(scheduleServiceLine).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        replacesItemId: 'line-tour',
+        block: jasmine.objectContaining({ pax_adults: 4, pax_children: 2 }),
+      }),
+    );
+  });
+
+  it('P2-2: paquete por persona sin «Requiere reserva previa»: dice «3 personas» y el + suma una persona', async () => {
+    await mount(unscheduledPackageLine(3, 'per_person'));
+    expect(stepperInput()?.value).toBe('3');
+    expect(packagePaxText()).toBe('3 personas');
+    button('Aumentar cantidad').click();
+    expect(updateCartItem).toHaveBeenCalledWith({ itemId: 'line-paquete', quantity: 4 });
+    expect(updatePlanLinePax).not.toHaveBeenCalled();
+  });
+
+  it('P2-2 no regresión: paquete por paquete sin agenda sigue sumando unidades, sin «personas»', async () => {
+    await mount(unscheduledPackageLine(2, 'per_group'));
+    expect(stepperInput()?.value).toBe('2');
+    expect(packagePaxText()).toBe('');
+    expect(paxText()).toBe('');
+    button('Aumentar cantidad').click();
+    expect(updateCartItem).toHaveBeenCalledWith({ itemId: 'line-paquete', quantity: 3 });
     expect(updatePlanLinePax).not.toHaveBeenCalled();
   });
 });

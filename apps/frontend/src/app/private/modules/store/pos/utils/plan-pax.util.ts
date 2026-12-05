@@ -1,4 +1,5 @@
 import type { CartItem } from '../models/cart.model';
+import { isGroupPackage, withVariantService } from '../../../../../shared/utils/service-rules.util';
 
 /**
  * QUI-1164 — people of a per-person package line in the POS cart.
@@ -46,4 +47,47 @@ export function canStepPlanLinePax(
 ): boolean {
   if (!isPerPersonPlanLine(item) || linkedOrderId != null) return false;
   return !(Number(item?.booking?.booking_id ?? 0) > 0);
+}
+
+/** «1 persona» / «N personas». */
+export function paxLabel(pax: number): string {
+  return `${pax} ${pax === 1 ? 'persona' : 'personas'}`;
+}
+
+/**
+ * QUI-1164 r1 (P1-1) — the schedule the cart scheduler keeps for a line, with the
+ * people the line has now. + / − change the people of the line (`item.booking`) and
+ * never that copy, so re-scheduling must start from the line: the scheduler opens
+ * with the current adults and children and saves them back. Any other field of the
+ * copy (provider, customer, time) stays as it was.
+ */
+export function withLinePax<T extends object>(
+  scheduled: T | null | undefined,
+  item: CartItem | null | undefined,
+): T | null | undefined {
+  const booking = item?.booking;
+  if (!scheduled || booking?.pax_adults == null) return scheduled;
+  return {
+    ...scheduled,
+    pax_adults: booking.pax_adults,
+    pax_children: booking.pax_children ?? 0,
+  };
+}
+
+/**
+ * QUI-1164 r1 (P2-2) — a package charged per person that went to the cart without a
+ * schedule (not set as «Requiere reserva previa»). Its price is the price of one
+ * person and the line quantity is the number of people, so + / − already add or
+ * remove one person: the cart says so. A variant priced another way (per hour) is
+ * not a package; a scheduled line is handled by `isPerPersonPlanLine`.
+ */
+export function isPerPersonPackageQuantityLine(item: CartItem | null | undefined): boolean {
+  if (!item || item.booking || item.itemType === 'custom') return false;
+  const product = item.product;
+  if (product?.product_type !== 'service' || product.plan_price_mode !== 'per_person') return false;
+  const variant =
+    item.variant_id != null
+      ? product.product_variants?.find((candidate) => Number(candidate.id) === Number(item.variant_id))
+      : undefined;
+  return isGroupPackage(withVariantService(product, variant ?? null));
 }
