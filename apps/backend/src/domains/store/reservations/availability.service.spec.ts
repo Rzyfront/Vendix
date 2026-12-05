@@ -1854,6 +1854,41 @@ describe('AvailabilityService — servicios largos (QUI-1155)', () => {
         await expect(countToday(setup(twoDays), '07:00')).resolves.toBe(24);
         await expect(countToday(setup(twoDays, [sundayTen]), '07:00')).resolves.toBe(0);
       });
+
+      it('PR #1667 r2 P2-1: cada bloque se juzga con su profesional y la cita de otro servicio también ocupa', async () => {
+        const ben = { id: 6, display_name: 'Ben', avatar_url: null };
+        const ctx = buildService({
+          product: twelve,
+          storeHours: everyDay('07:00', '19:00'),
+          providers: [...ana, ben],
+          schedules: [
+            ...everyDay('07:00', '19:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+            ...everyDay('07:00', '12:00').map((r) => ({ ...r, provider_id: 6, is_active: true })),
+          ],
+          // Ana's Sunday 01:00 booking is of ANOTHER service.
+          bookings: [{ ...sundayOneAm, product_id: 99 }],
+        });
+        // Ana's 15:00 … 18:30 entries reach that booking; Ben is free, but his day ended at 12:00.
+        await expect(countToday(ctx, '15:00')).resolves.toBe(0);
+        const where = ctx.prisma.bookings.findMany.mock.calls[0][0].where;
+        expect(where).toMatchObject({ store_id: 1, provider_id: { in: [5] } });
+        expect(where).not.toHaveProperty('product_id');
+      });
+    });
+
+    it('PR #1667 r2 P2-2: el calendario de una reserva libre de 2 días cuenta UNA salida a la apertura', async () => {
+      const coverage = [{ startMin: 9 * 60, endMin: 19 * 60 }];
+      const count = (product: any, minStart?: string) => {
+        const { service, prisma } = buildService({ product, storeHours: everyDay('09:00', '19:00') });
+        return (service as any).computeDaySlotsUnscoped(prisma, { id: 10, store_id: 1 }, SAT, 6, coverage, undefined, minStart);
+      };
+      const twoDaysFree = { booking_mode: 'free_booking', service_duration_minutes: 2880 };
+      await expect(count(twoDaysFree)).resolves.toBe(1);
+      await expect(count(twoDaysFree, '08:30')).resolves.toBe(1);
+      // Today after opening the only departure has passed: the day closes.
+      await expect(count(twoDaysFree, '09:30')).resolves.toBe(0);
+      // A free 12 h service keeps its 30 min entries (09:00 … 18:30).
+      await expect(count({ ...twelve, booking_mode: 'free_booking' })).resolves.toBe(20);
     });
   });
 

@@ -1659,6 +1659,13 @@ export class AvailabilityService {
 
     // free_booking
     if (productFull.booking_mode === 'free_booking') {
+      // QUI-1090 / QUI-1155 — same rule as generateGenericSlots: a service of one
+      // day or more is booked by date and gets ONE departure at opening time (if it
+      // has not passed yet), not the 30 min entries of long services.
+      if (isMultiDaySpan(duration) && storeCoverage.length > 0) {
+        const openMin = Math.min(...storeCoverage.map((span) => span.startMin));
+        return !minStartTime || toMinutes(minStartTime) <= openMin ? 1 : 0;
+      }
       let total = storeCoverage.reduce(
         (sum, span) =>
           sum + this.countTimeSlots(span, duration, buffer, minStartTime),
@@ -1719,12 +1726,14 @@ export class AvailabilityService {
         // QUI-1155 / QUI-1060 — a long service (12 h or more) runs its whole
         // duration from each entry, past the window and into the next days: a
         // booking of tomorrow can take every entry of today.
+        // A long entry is checked against the block's own provider only: another
+        // provider's free morning does not make this block's entries free.
         const stillFree = isLongServiceSpan(duration)
           ? await this.hasAnyLongEntryFreeToday(
               db,
               product,
               dateStr,
-              providerIds,
+              [s.provider_id],
               clamped,
               duration,
               minStartTime,
@@ -1747,7 +1756,10 @@ export class AvailabilityService {
    * QUI-1155 / QUI-1060 — provider mode for TODAY, long service (12 h or more):
    * true when some entry of `window` (every `AGENDA_ENTRY_STEP_MINUTES` from its
    * start, not before `minStartTime`) has a provider free during its WHOLE span,
-   * bookings of the following days included.
+   * bookings of the following days included. Bookings of ANY service of the
+   * provider count (the same rule `providerFitsSlot` applies when the booking is
+   * confirmed), scoped to the product's store because the public calendar runs
+   * on `withoutScope()`.
    */
   private async hasAnyLongEntryFreeToday(
     db: any,
@@ -1761,7 +1773,7 @@ export class AvailabilityService {
     const bookings = await this.loadBookingsAround(
       db,
       // QUI-1157: the provider's bookings of ANY service occupy them.
-      { provider_id: { in: providerIds } },
+      { store_id: product.store_id, provider_id: { in: providerIds } },
       dateStr,
       { provider_id: true },
       daysReachedBy(duration),
