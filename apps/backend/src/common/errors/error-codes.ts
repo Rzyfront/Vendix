@@ -3020,6 +3020,20 @@ export const ErrorCodes = {
     devMessage: 'Sales orders carry no tax breakdown; cannot be invoiced',
   },
   /**
+   * QUI-1161 — la orden no tiene NADA que facturar: todas sus líneas vigentes
+   * quedan en $0 sin impuesto (cortesía, servicio de estación sin tarifa,
+   * cupón del 100 %) y no hay envío cobrado. La DIAN rechaza una línea en cero
+   * sin precio de referencia (FAW01), así que el documento no se crea y no se
+   * gasta consecutivo. No es un fallo de la venta: la orden sigue cobrada y
+   * sus líneas siguen en el ticket y el detalle.
+   */
+  INVOICING_CREATE_004: {
+    code: 'INVOICING_CREATE_004',
+    httpStatus: 422,
+    devMessage:
+      'Order has nothing to invoice: every line is zero-valued and untaxed; no document created, no consecutive used',
+  },
+  /**
    * Factura de venta CREADA A MANO sin correo del adquiriente.
    *
    * El correo es el destino del `AttachedDocument` que la norma obliga a

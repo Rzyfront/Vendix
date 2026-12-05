@@ -525,3 +525,52 @@ export function projectOrderInvoiceLines(
 
   return { lines, allocated_discount };
 }
+
+/**
+ * QUI-1161 — una línea que NO entra a la factura electrónica: base neta cero y
+ * cuota cero, ya proyectada (así cae también la línea que el descuento dejó en
+ * cero). La DIAN rechaza un `cbc:LineExtensionAmount` en cero sin precio de
+ * referencia (FAW01) y el emisor no declara muestras gratis
+ * (`cac:PricingReference`), así que esa línea sólo puede tumbar el documento.
+ * Sigue en la orden, el ticket y el detalle: es informativa, no se factura.
+ */
+export function isZeroValueInvoiceLine(line: ProjectedOrderInvoiceLine): boolean {
+  return line.base.isZero() && line.tax_total.isZero();
+}
+
+/**
+ * Las filas de la orden que SÍ se facturan, con su proyección en el mismo
+ * orden. Se filtran juntas para que todo lo que se arma después (líneas,
+ * cabecera, filas de impuesto ligadas por índice) lea el mismo conjunto: sin
+ * las líneas en cero la cabecera no cambia, porque aportaban cero a la base y
+ * a la cuota.
+ */
+export function selectBillableOrderInvoiceLines<T>(
+  items: ReadonlyArray<T>,
+  lines: ReadonlyArray<ProjectedOrderInvoiceLine>,
+): { items: T[]; lines: ProjectedOrderInvoiceLine[]; excluded: number } {
+  const keep = lines.map((line) => !isZeroValueInvoiceLine(line));
+  return {
+    items: items.filter((_item, index) => keep[index]),
+    lines: lines.filter((_line, index) => keep[index]),
+    excluded: keep.filter((kept) => !kept).length,
+  };
+}
+
+/**
+ * ¿La orden tiene algo que facturar? Falso sólo cuando TODAS sus líneas vigentes
+ * quedan en cero y no hay envío cobrado: ahí no hay documento que emitir ni
+ * número que gastar. Con una proyección que falla responde `true` a propósito:
+ * el error real lo da `createFromOrder` con su mensaje, no esta consulta.
+ */
+export function orderHasBillableInvoiceLines(order: {
+  order_items?: ReadonlyArray<OrderInvoiceLineSource> | null;
+  discount_amount?: unknown;
+  shipping_cost?: unknown;
+}): boolean {
+  if (Number(order.shipping_cost ?? 0) > 0) return true;
+  const items = order.order_items ?? [];
+  const projection = projectOrderInvoiceLines(items, order.discount_amount);
+  if (projection.error) return true;
+  return selectBillableOrderInvoiceLines(items, projection.lines).items.length > 0;
+}
