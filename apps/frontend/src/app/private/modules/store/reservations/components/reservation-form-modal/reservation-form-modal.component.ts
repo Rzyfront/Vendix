@@ -375,15 +375,29 @@ export class ReservationFormModalComponent {
     () => this.selectedService()?.service_duration_unit === 'day' && !this.isPlan() && !this.loadingPlan(),
   );
 
-  /** Duration of the selected service in minutes (0 when unknown). */
+  /**
+   * Duration in minutes of what is booked (0 when unknown): the chosen variant first, then
+   * the service — same precedence as the backend availability (`variant ?? product`).
+   */
   private readonly serviceDurationMinutes = computed(() => {
-    const value = Number(this.selectedService()?.service_duration_minutes);
-    return Number.isFinite(value) && value > 0 ? value : 0;
+    for (const source of [this.selectedVariant(), this.selectedService()]) {
+      const value = Number(source?.service_duration_minutes);
+      if (Number.isFinite(value) && value > 0) return value;
+    }
+    return 0;
   });
 
   /** QUI-1155: services of 12 h or more get an entry every 30 min (overlapping spans). */
   readonly isLongService = computed(
     () => this.serviceDurationMinutes() >= LONG_SERVICE_MINUTES && !this.isPlan(),
+  );
+
+  /**
+   * Row height of the day grid: the duration for regular services; the entry step for long
+   * services (QUI-1155), whose 12 h / 48 h rows would collapse the grid to 1-3 rows.
+   */
+  readonly calendarSlotMinutes = computed(() =>
+    this.isLongService() ? LONG_SERVICE_ENTRY_STEP_MINUTES : this.serviceDurationMinutes() || 30,
   );
 
   /**
@@ -608,10 +622,8 @@ export class ReservationFormModalComponent {
     if (!date) return [];
 
     // QUI-1155: long services list an entry every 30 min, so the gaps are chunked at the
-    // entry step, not at the duration.
-    const slotMinutes = this.isLongService()
-      ? LONG_SERVICE_ENTRY_STEP_MINUTES
-      : this.selectedService()?.service_duration_minutes || 30;
+    // entry step, not at the duration (same rows as the day grid).
+    const slotMinutes = this.calendarSlotMinutes();
     const dayOfWeek = new Date(date + 'T12:00:00').getDay();
 
     // Fallback "Cualquiera": sin proveedor seleccionado no hay
@@ -1406,7 +1418,10 @@ export class ReservationFormModalComponent {
   /**
    * Build a `Record<YYYY-MM-DD, FreeSlot[]>` map from the flat availability
    * list. Each `AvailabilitySlot` already encodes the booking duration, so we
-   * just trim to `HH:mm` strings and group.
+   * just trim to `HH:mm` strings and group. Only FREE slots are kept: the
+   * endpoint also returns the booked ones (`is_booked`, no capacity), and a
+   * long service entry booked by a later day (QUI-1155) has no booking on this
+   * day's calendar to cover it, so it must not be painted «Disponible».
    */
   private groupAvailabilityByDate(
     slots: AvailabilitySlot[],
@@ -1414,6 +1429,7 @@ export class ReservationFormModalComponent {
     const out: Record<string, FreeSlot[]> = {};
     for (const slot of slots ?? []) {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
+      if (this.isBookedSlot(slot)) continue;
       const start = String(slot.start_time).substring(0, 5);
       // QUI-1155: a long service entry is only its START hour (the span may end on a
       // later day), so the day grid paints the entry window instead of the whole span.
@@ -1454,7 +1470,7 @@ export class ReservationFormModalComponent {
     }
 
     // Validate against provider schedule (lunch break, out of range)
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     const endMin = h * 60 + m + duration;
     const endH = Math.floor(endMin / 60) % 24;
@@ -1495,7 +1511,7 @@ export class ReservationFormModalComponent {
       return;
     }
     // Validate against provider schedule
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     const endMin = h * 60 + m + duration;
     const endTime = `${String(Math.floor(endMin / 60) % 24).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
@@ -1534,14 +1550,7 @@ export class ReservationFormModalComponent {
     const blocks = this.providerScheduleBlocks();
     if (!blocks.length) {
       // S19: an hour inside a slot the backend returned as booked is "reservado", not closed.
-      const bookedStartMin = this.timeToMinutes(startTime);
-      const coveringBooked = (this.rawSlotsByDate()[date.split('T')[0]] ?? []).some(
-        (s) =>
-          (s.is_booked === true || s.total_available <= 0) &&
-          bookedStartMin >= this.timeToMinutes(String(s.start_time).substring(0, 5)) &&
-          bookedStartMin < this.timeToMinutes(String(s.end_time).substring(0, 5)),
-      );
-      if (coveringBooked) return 'Ese horario ya está reservado';
+      if (this.isBookedAt(date, this.timeToMinutes(startTime))) return 'Ese horario ya está reservado';
       // Fallback al catálogo de slots reales que devolvió el backend.
       const freeSlots = this.dayFreeSlots();
       if (freeSlots.length === 0) {
@@ -1563,12 +1572,18 @@ export class ReservationFormModalComponent {
     const startMin = this.timeToMinutes(startTime);
     const endMin = this.timeToMinutes(endTime);
 
+    // QUI-1155: a long service runs past the working window by design, so only its START
+    // has to fall inside a block (the backend checks the whole span is free); its end time
+    // wraps past midnight and says nothing about the block.
+    const long = this.isLongService();
+
     // Check if the slot falls within ANY block
     for (const block of dayBlocks) {
       const { start: blockStart, end: blockEnd } = this.parseScheduleBlock(block);
-      // QUI-1155: a long service runs past the working window by design; only its
-      // START has to fall inside a block (the backend checks the whole span is free).
-      if (startMin >= blockStart && (this.isLongService() || endMin <= blockEnd)) {
+      if (startMin >= blockStart && (long ? startMin < blockEnd : endMin <= blockEnd)) {
+        // A long entry booked by a later day (overnight span) has no booking on this
+        // day's calendar: the availability already marked it booked.
+        if (long && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
         return null; // Valid - slot is within a block
       }
     }
@@ -1582,7 +1597,7 @@ export class ReservationFormModalComponent {
     for (let i = 0; i < sortedBlocks.length - 1; i++) {
       const { end: gapEnd } = this.parseScheduleBlock(sortedBlocks[i]);
       const { start: gapStart } = this.parseScheduleBlock(sortedBlocks[i + 1]);
-      if (startMin >= gapEnd && endMin <= gapStart) {
+      if (startMin >= gapEnd && (long ? startMin < gapStart : endMin <= gapStart)) {
         return 'El proveedor está en hora de almuerzo/descanso en ese horario';
       }
     }
@@ -1611,6 +1626,40 @@ export class ReservationFormModalComponent {
   private timeToMinutes(time: string): number {
     const [h, m] = time.split(':').map(Number);
     return h * 60 + m;
+  }
+
+  /** A slot the availability returned without room (booked, or no capacity left). */
+  private isBookedSlot(slot: AvailabilitySlot): boolean {
+    return slot.is_booked === true || slot.total_available <= 0;
+  }
+
+  /**
+   * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: its whole
+   * span for a regular service (an overnight end counts on the next day); only its entry
+   * window for a long service (QUI-1155), whose 12 h+ span overlaps the next entries.
+   */
+  private slotPickWindow(slot: AvailabilitySlot): { start: number; end: number } {
+    const start = this.timeToMinutes(String(slot.start_time).substring(0, 5));
+    if (this.isLongService()) return { start, end: start + LONG_SERVICE_ENTRY_STEP_MINUTES };
+    const end = this.timeToMinutes(String(slot.end_time).substring(0, 5));
+    return { start, end: end <= start ? end + 1440 : end };
+  }
+
+  /**
+   * S19 / QUI-1155: the hour falls in a slot the availability returned as booked and no
+   * free slot starts right there (in «Cualquiera» another professional may be free).
+   */
+  private isBookedAt(date: string, minute: number): boolean {
+    const slots = this.rawSlotsByDate()[date.split('T')[0]] ?? [];
+    const coveredByBooked = slots.some((s) => {
+      if (!this.isBookedSlot(s)) return false;
+      const { start, end } = this.slotPickWindow(s);
+      return minute >= start && minute < end;
+    });
+    if (!coveredByBooked) return false;
+    return !slots.some(
+      (s) => !this.isBookedSlot(s) && this.timeToMinutes(String(s.start_time).substring(0, 5)) === minute,
+    );
   }
 
   onCustomerSearch(query: string): void {
@@ -1843,7 +1892,7 @@ export class ReservationFormModalComponent {
   getEndTime(): string {
     const time = this.startTime();
     if (!time || !time.includes(':')) return '';
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     if (isNaN(h) || isNaN(m)) return '';
     const totalMin = h * 60 + m + duration;

@@ -180,3 +180,113 @@ describe('ReservationFormModalComponent — reserva libre con prestador opcional
     expect(availability).toHaveBeenCalledWith(9, '2026-11-12', '2026-11-12', 4, undefined);
   });
 });
+
+/**
+ * QUI-1155 r1 — services of 12 h or more in the panel reservation form: day grid rows, the
+ * provider block check, and the entries the availability returned as booked (a booking of
+ * the next day that the span crosses; «Cualquiera» with an earlier booking).
+ */
+describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r1)', () => {
+  const SAT = '2027-01-09';
+  let availability: jasmine.Spy;
+  const slot = (start: string, end: string, free: boolean) => ({
+    date: SAT,
+    start_time: start,
+    end_time: end,
+    available_providers: [],
+    total_available: free ? 1 : 0,
+    is_booked: !free,
+  });
+  const splitShift = [
+    { day_of_week: 6, start_time: '07:00', end_time: '12:00' },
+    { day_of_week: 6, start_time: '14:00', end_time: '19:00' },
+  ];
+
+  const create = (service: Record<string, unknown>, initialProduct: unknown = null) => {
+    availability = jasmine.createSpy('getAvailability').and.returnValue(of([]));
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        { provide: ReservationsService, useValue: { getAvailability: availability, getCalendar: () => of({}) } },
+        { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const fixture = TestBed.createComponent(ReservationFormModalComponent);
+    if (initialProduct) fixture.componentRef.setInput('initialProduct', initialProduct);
+    const component = fixture.componentInstance;
+    component.selectedService.set({ id: 9, requires_station: false, booking_mode: 'provider_required', ...service });
+    component.selectedDate.set(SAT);
+    return component;
+  };
+
+  for (const [minutes, rows] of [[720, 30], [2880, 30], [60, 60], [30, 30]] as const) {
+    it(`P1-1: ${minutes} min → filas de ${rows} min en la grilla del día`, () => {
+      expect(create({ service_duration_minutes: minutes }).calendarSlotMinutes()).toBe(rows);
+    });
+  }
+
+  it('P1-1: el almuerzo del profesional se pinta en filas de 30 min para 12 h', () => {
+    const c = create({ service_duration_minutes: 720 });
+    c.providerScheduleBlocks.set(splitShift);
+    const lunch = c.unavailableSlots().filter((s) => s.start >= '12:00' && s.end <= '14:00');
+    expect(lunch.map((s) => s.start)).toEqual(['12:00', '12:30', '13:00', '13:30']);
+  });
+
+  it('P1-2: con profesional, la entrada de 12 h debe caer dentro de su bloque', () => {
+    const c = create({ service_duration_minutes: 720 });
+    c.providerScheduleBlocks.set(splitShift);
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '15:00', '03:00')).toBeNull();
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '18:30', '06:30')).toBeNull();
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '12:30', '00:30')).toContain('almuerzo');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '19:00', '07:00')).toContain('fuera del horario del proveedor');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '20:00', '08:00')).toContain('fuera del horario del proveedor');
+  });
+
+  it('P1-2: un servicio de 1 h sigue exigiendo terminar dentro del bloque', () => {
+    const c = create({ service_duration_minutes: 60 });
+    c.providerScheduleBlocks.set(splitShift);
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '10:00', '11:00')).toBeNull();
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '11:30', '12:30')).toContain('fuera del horario del proveedor');
+  });
+
+  it('P1-3: la entrada que cruza la cita del día siguiente no se pinta «Disponible» ni se acepta', () => {
+    const c = create({ service_duration_minutes: 720 });
+    availability.and.returnValue(of([slot('13:00', '01:00', true), slot('15:00', '03:00', false)]));
+    c.loadAvailableSlots();
+    expect(c.dayFreeSlots()).toEqual([{ start: '13:00', end: '13:30' }]);
+    c.providerScheduleBlocks.set([{ day_of_week: 6, start_time: '07:00', end_time: '19:00' }]);
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '13:00', '01:00')).toBeNull();
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '15:00', '03:00')).toBe('Ese horario ya está reservado');
+  });
+
+  it('P1-3 «Cualquiera»: una cita temprana no bloquea las entradas libres; la nocturna ocupada sí se reporta', () => {
+    const c = create({ service_duration_minutes: 720 });
+    availability.and.returnValue(
+      of([slot('07:00', '19:00', false), slot('08:30', '20:30', false), slot('09:00', '21:00', true), slot('15:00', '03:00', false)]),
+    );
+    c.loadAvailableSlots();
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '09:00', '21:00')).toBeNull();
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '19:00')).toBe('Ese horario ya está reservado');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '15:00', '03:00')).toBe('Ese horario ya está reservado');
+  });
+
+  it('S19 nocturno corto «Cualquiera»: la franja ocupada 22:00–02:00 se reporta reservada', () => {
+    const c = create({ service_duration_minutes: 240 });
+    availability.and.returnValue(of([slot('18:00', '22:00', true), slot('22:00', '02:00', false)]));
+    c.loadAvailableSlots();
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '23:00', '03:00')).toBe('Ese horario ya está reservado');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '18:00', '22:00')).toBeNull();
+  });
+
+  it('P2-3: manda la duración de la variante elegida (variante de 12 h de un servicio de 1 h)', () => {
+    const c = create(
+      { service_duration_minutes: 60 },
+      { id: 9, service_duration_minutes: 60, selected_variant: { id: 3, service_duration_minutes: 720 } },
+    );
+    expect(c.isLongService()).toBeTrue();
+    expect(c.calendarSlotMinutes()).toBe(30);
+  });
+});

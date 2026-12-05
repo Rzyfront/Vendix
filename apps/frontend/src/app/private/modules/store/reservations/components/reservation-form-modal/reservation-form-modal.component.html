@@ -498,7 +498,7 @@
                 [freeSlots]="dayFreeSlots()"
                 [unavailableSlots]="unavailableSlots()"
                 [currentDate]="selectedDate() ? parseAsDate(selectedDate()) : today"
-                [slotMinutes]="selectedService()?.service_duration_minutes || 30"
+                [slotMinutes]="calendarSlotMinutes()"
                 (slotClicked)="onCalendarSlotPicked($event)"
               />
             </div>
