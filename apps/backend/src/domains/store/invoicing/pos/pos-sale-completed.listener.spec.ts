@@ -134,8 +134,17 @@ describe('PosSaleCompletedListener', () => {
   });
 
   describe('venta de $0 (QUI-1160)', () => {
-    const withTotal = (emitForOrder: jest.Mock, grand_total: unknown) => {
-      const findFirst = jest.fn().mockResolvedValue({ grand_total });
+    const withTotal = (
+      emitForOrder: jest.Mock,
+      grand_total: unknown,
+      amounts: { subtotal_amount: unknown; discount_amount: unknown } = {
+        subtotal_amount: grand_total,
+        discount_amount: '0.00',
+      },
+    ) => {
+      const findFirst = jest
+        .fn()
+        .mockResolvedValue({ grand_total, ...amounts });
       const listener = new PosSaleCompletedListener(
         { emitForOrder, markAutoSendFailedAlert } as any,
         { orders: { findFirst } } as any,
@@ -151,7 +160,11 @@ describe('PosSaleCompletedListener', () => {
 
       expect(findFirst).toHaveBeenCalledWith({
         where: { id: 77 },
-        select: { grand_total: true },
+        select: {
+          grand_total: true,
+          subtotal_amount: true,
+          discount_amount: true,
+        },
       });
       expect(emitForOrder).not.toHaveBeenCalled();
       expect(markAutoSendFailedAlert).not.toHaveBeenCalled();
@@ -164,6 +177,18 @@ describe('PosSaleCompletedListener', () => {
       await listener.handlePosSaleCompleted(event({ order_id: 78 }));
 
       expect(emitForOrder).toHaveBeenCalledWith(78);
+    });
+
+    it('un cupón del 100 % (subtotal y descuento) sigue emitiendo, como antes', async () => {
+      const emitForOrder = jest.fn().mockResolvedValue({ state: 'accepted' });
+      const { listener } = withTotal(emitForOrder, '0.00', {
+        subtotal_amount: '100000.00',
+        discount_amount: '100000.00',
+      });
+
+      await listener.handlePosSaleCompleted(event({ order_id: 80 }));
+
+      expect(emitForOrder).toHaveBeenCalledWith(80);
     });
 
     it('si no se puede leer el total, emite como siempre', async () => {

@@ -44,6 +44,7 @@ import {
   describeKitchenHandoffBlocker,
   kitchenHandoffBlocker,
   getUnpaidBalanceForFinish,
+  isValuelessOrder,
   isZeroTotalOrder,
   OrderActionSnapshot,
 } from './order-action-policy.util';
@@ -12072,6 +12073,8 @@ export class OrderFlowService {
           state: true,
           payment_form: true,
           grand_total: true,
+          subtotal_amount: true,
+          discount_amount: true,
           active_financial_split_id: true,
           payments: {
             select: {
@@ -12085,8 +12088,9 @@ export class OrderFlowService {
         },
       });
       if (!order) return;
-      // QUI-1160: una orden de $0 no genera factura electrónica.
-      if (isZeroTotalOrder(order)) return;
+      // QUI-1160: una orden sin valor (servicio «Sin costo») no genera factura
+      // electrónica. El cupón del 100 % sí: trae subtotal y descuento.
+      if (isValuelessOrder(order)) return;
       const presential = isPresentialPosSale(order);
       const isDeliveryOrder =
         order.delivery_type === 'home_delivery' || !presential;

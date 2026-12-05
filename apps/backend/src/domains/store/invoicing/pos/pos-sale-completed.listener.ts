@@ -2,7 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { isZeroTotalOrder } from '../../orders/order-flow/order-action-policy.util';
+import { isValuelessOrder } from '../../orders/order-flow/order-action-policy.util';
 import { PosFiscalEmissionService } from './pos-fiscal-emission.service';
 import {
   POS_SALE_COMPLETED_EVENT,
@@ -58,7 +58,7 @@ export class PosSaleCompletedListener {
 
   constructor(
     private readonly emission: PosFiscalEmissionService,
-    // QUI-1160: lee el total para no facturar una venta de $0. Opcional para
+    // QUI-1160: lee los montos para no facturar una venta sin valor. Opcional para
     // los specs que solo prueban la emisión.
     @Optional() private readonly prisma?: StorePrismaService,
   ) {}
@@ -89,9 +89,9 @@ export class PosSaleCompletedListener {
           is_owner: false,
         },
         async () => {
-          // QUI-1160: una venta de $0 (servicio «Sin costo», cupón 100 %) no
-          // genera factura electrónica: no hay valor que declarar.
-          if (await this.isZeroTotalSale(event.order_id)) return null;
+          // QUI-1160: una venta sin valor (servicio «Sin costo») no genera
+          // factura electrónica. El cupón del 100 % sí: trae subtotal y descuento.
+          if (await this.isValuelessSale(event.order_id)) return null;
           let result: Awaited<
             ReturnType<PosFiscalEmissionService['emitForOrder']>
           >;
@@ -113,7 +113,7 @@ export class PosSaleCompletedListener {
 
       if (status === null) {
         this.logger.log(
-          `POS: la venta ${event.order_number ?? `#${event.order_id}`} es de $0; no genera factura electrónica.`,
+          `POS: la venta ${event.order_number ?? `#${event.order_id}`} es sin costo ($0); no genera factura electrónica.`,
         );
         return;
       }
@@ -144,14 +144,18 @@ export class PosSaleCompletedListener {
   }
 
   /** Fail-open: si no se puede leer el total, se emite como siempre. */
-  private async isZeroTotalSale(order_id: number): Promise<boolean> {
+  private async isValuelessSale(order_id: number): Promise<boolean> {
     if (!this.prisma) return false;
     try {
       const order = await this.prisma.orders.findFirst({
         where: { id: order_id },
-        select: { grand_total: true },
+        select: {
+          grand_total: true,
+          subtotal_amount: true,
+          discount_amount: true,
+        },
       });
-      return !!order && isZeroTotalOrder(order);
+      return !!order && isValuelessOrder(order);
     } catch {
       return false;
     }

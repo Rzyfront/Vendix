@@ -269,7 +269,11 @@ describe('CheckoutService - promotions and coupons', () => {
           return Promise.resolve(out);
         }),
       },
-      orders: { count: jest.fn().mockResolvedValue(0) },
+      // `findFirst`: amounts read by createInvoiceIfConfigured (QUI-1160).
+      orders: {
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       // A12 guard: no station with a mandatory deposit unless a test says so.
       service_stations: { findFirst: jest.fn().mockResolvedValue(null) },
       shipping_rates: { findFirst: jest.fn() },
@@ -945,6 +949,60 @@ describe('CheckoutService - promotions and coupons', () => {
 
       expect(invoicingService.createFromOrder).toHaveBeenCalledWith(1);
       expect(result.invoice_id).toBe(555);
+    });
+
+    it('QUI-1160: a valueless order («Sin costo» service) gets no invoice even with auto_emit on', async () => {
+      mockOrderCreate(10000);
+      fiscalStatusService.getStoreInvoicingState.mockResolvedValue('ACTIVE');
+      invoicingService.getEcommerceInvoicingSettings.mockResolvedValue({
+        auto_emit: true,
+      });
+      storePrisma.orders.findFirst.mockResolvedValue({
+        grand_total: '0.00',
+        subtotal_amount: '0.00',
+        discount_amount: '0.00',
+      });
+
+      const result: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+      } as any);
+
+      expect(storePrisma.orders.findFirst).toHaveBeenCalledWith({
+        where: { id: 1 },
+        select: {
+          grand_total: true,
+          subtotal_amount: true,
+          discount_amount: true,
+        },
+      });
+      expect(invoicingService.createFromOrder).not.toHaveBeenCalled();
+      expect(result.invoice_id).toBeNull();
+      expect(result.order_id).toBe(1);
+    });
+
+    it('QUI-1160: a 100 % coupon order ($0 total with subtotal and discount) keeps its invoice', async () => {
+      mockOrderCreate(10000);
+      fiscalStatusService.getStoreInvoicingState.mockResolvedValue('ACTIVE');
+      invoicingService.getEcommerceInvoicingSettings.mockResolvedValue({
+        auto_emit: true,
+      });
+      storePrisma.orders.findFirst.mockResolvedValue({
+        grand_total: '0.00',
+        subtotal_amount: '10000.00',
+        discount_amount: '10000.00',
+      });
+      storePrisma.invoice_resolutions.findFirst.mockResolvedValue({ id: 1 });
+      storePrisma.dian_configurations.findFirst.mockResolvedValue({ id: 1 });
+      invoicingService.createFromOrder.mockResolvedValue({ id: 556 });
+
+      const result: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+      } as any);
+
+      expect(invoicingService.createFromOrder).toHaveBeenCalledWith(1);
+      expect(result.invoice_id).toBe(556);
     });
 
     it('returns the existing invoice id (not null) on idempotent replay even when auto_emit is off', async () => {

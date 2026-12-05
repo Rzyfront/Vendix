@@ -271,16 +271,39 @@ export function canAssignShipping(order: OrderActionSnapshot): OrderActionResult
 
 /**
  * QUI-1160 — order whose total is exactly $0 (a "Sin costo" service, a 100 %
- * coupon): there is nothing to collect, so it closes without a payment method
- * and produces no electronic invoice nor sale entry. An unloaded `grand_total`
- * is NOT zero: unknown never unlocks the free path.
+ * coupon): there is nothing to collect, so it closes without a payment method.
+ * An unloaded `grand_total` is NOT zero: unknown never unlocks the free path.
  */
 export function isZeroTotalOrder(order: {
   grand_total?: Prisma.Decimal | number | string | null;
 }): boolean {
-  if (order.grand_total === undefined || order.grand_total === null) return false;
-  const total = Number(order.grand_total);
-  return Number.isFinite(total) && Math.round(total * 100) === 0;
+  return isZeroAmount(order.grand_total);
+}
+
+/**
+ * QUI-1160 — order with no value at all (a "Sin costo" service): $0 total, $0
+ * subtotal and no discount. It produces no electronic invoice. A 100 % coupon
+ * is NOT valueless (it carries subtotal and discount) and keeps its invoice,
+ * as before. Any amount not loaded counts as value: unknown keeps the invoice.
+ */
+export function isValuelessOrder(order: {
+  grand_total?: Prisma.Decimal | number | string | null;
+  subtotal_amount?: Prisma.Decimal | number | string | null;
+  discount_amount?: Prisma.Decimal | number | string | null;
+}): boolean {
+  return (
+    isZeroAmount(order.grand_total) &&
+    isZeroAmount(order.subtotal_amount) &&
+    isZeroAmount(order.discount_amount)
+  );
+}
+
+function isZeroAmount(
+  value: Prisma.Decimal | number | string | null | undefined,
+): boolean {
+  if (value === undefined || value === null) return false;
+  const amount = Number(value);
+  return Number.isFinite(amount) && Math.round(amount * 100) === 0;
 }
 
 /**
