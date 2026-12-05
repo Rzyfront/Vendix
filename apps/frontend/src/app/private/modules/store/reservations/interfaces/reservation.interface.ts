@@ -470,3 +470,14 @@ export interface AvailableProvider {
   display_name: string;
   avatar_url?: string;
 }
+
+/**
+ * QUI-1157 — professionals free at the exact time of a booking about to be made
+ * (`GET availability/:productId/free-providers`). `checked: false` = saving does
+ * not check the agenda for this service (free booking, group package, no active
+ * professional): any professional of the service can be chosen.
+ */
+export interface FreeProvidersAtTime {
+  checked: boolean;
+  providers: AvailableProvider[];
+}

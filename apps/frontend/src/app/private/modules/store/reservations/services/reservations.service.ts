@@ -26,7 +26,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
-import { AvailableProviderUser, RescheduleRequest } from '../interfaces/reservation.interface';
+import { AvailableProviderUser, FreeProvidersAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
 // can import the type from the service module. The interface lives in
@@ -495,6 +495,25 @@ export class ReservationsService {
     return this.http.get<any>(`${this.apiUrl}/availability/${productId}`, { params }).pipe(
       map((response) => response.data || response),
     );
+  }
+
+  /**
+   * QUI-1157 — professionals free at this exact time (the calendar's quick
+   * booking), read with the same rule the booking is saved with.
+   */
+  getFreeProvidersAt(
+    productId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+  ): Observable<FreeProvidersAtTime> {
+    const params = new HttpParams()
+      .set('date', date)
+      .set('start_time', startTime)
+      .set('end_time', endTime);
+    return this.http
+      .get<any>(`${this.apiUrl}/availability/${productId}/free-providers`, { params })
+      .pipe(map((response) => response.data || response));
   }
 
   /**
