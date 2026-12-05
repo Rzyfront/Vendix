@@ -47,6 +47,14 @@ import {
   toDepositMethodChoices,
 } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
 
+/**
+ * QUI-1155 — services of 12 h or more (mirror of the backend `LONG_SERVICE_MIN_MINUTES`):
+ * the agenda offers an entry every `LONG_SERVICE_ENTRY_STEP_MINUTES`, and each entry runs
+ * the whole duration from there, past the closing time if needed.
+ */
+const LONG_SERVICE_MINUTES = 720;
+const LONG_SERVICE_ENTRY_STEP_MINUTES = 30;
+
 @Component({
   selector: 'app-reservation-form-modal',
   standalone: true,
@@ -367,6 +375,17 @@ export class ReservationFormModalComponent {
     () => this.selectedService()?.service_duration_unit === 'day' && !this.isPlan() && !this.loadingPlan(),
   );
 
+  /** Duration of the selected service in minutes (0 when unknown). */
+  private readonly serviceDurationMinutes = computed(() => {
+    const value = Number(this.selectedService()?.service_duration_minutes);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  });
+
+  /** QUI-1155: services of 12 h or more get an entry every 30 min (overlapping spans). */
+  readonly isLongService = computed(
+    () => this.serviceDurationMinutes() >= LONG_SERVICE_MINUTES && !this.isPlan(),
+  );
+
   /**
    * QUI-1090 F8 / P1-2: a service booked by date (one day or more, free booking, no
    * station; `isDateOnlyBookingService`) asks only the start date. With a provider or a
@@ -588,7 +607,11 @@ export class ReservationFormModalComponent {
     const blocks = this.providerScheduleBlocks();
     if (!date) return [];
 
-    const slotMinutes = this.selectedService()?.service_duration_minutes || 30;
+    // QUI-1155: long services list an entry every 30 min, so the gaps are chunked at the
+    // entry step, not at the duration.
+    const slotMinutes = this.isLongService()
+      ? LONG_SERVICE_ENTRY_STEP_MINUTES
+      : this.selectedService()?.service_duration_minutes || 30;
     const dayOfWeek = new Date(date + 'T12:00:00').getDay();
 
     // Fallback "Cualquiera": sin proveedor seleccionado no hay
@@ -1391,10 +1414,13 @@ export class ReservationFormModalComponent {
     const out: Record<string, FreeSlot[]> = {};
     for (const slot of slots ?? []) {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
-      (out[slot.date] ??= []).push({
-        start: String(slot.start_time).substring(0, 5),
-        end: String(slot.end_time).substring(0, 5),
-      });
+      const start = String(slot.start_time).substring(0, 5);
+      // QUI-1155: a long service entry is only its START hour (the span may end on a
+      // later day), so the day grid paints the entry window instead of the whole span.
+      const end = this.isLongService()
+        ? this.minutesToTime(Math.min(this.timeToMinutes(start) + LONG_SERVICE_ENTRY_STEP_MINUTES, 1440))
+        : String(slot.end_time).substring(0, 5);
+      (out[slot.date] ??= []).push({ start, end });
     }
     return out;
   }
@@ -1540,7 +1566,9 @@ export class ReservationFormModalComponent {
     // Check if the slot falls within ANY block
     for (const block of dayBlocks) {
       const { start: blockStart, end: blockEnd } = this.parseScheduleBlock(block);
-      if (startMin >= blockStart && endMin <= blockEnd) {
+      // QUI-1155: a long service runs past the working window by design; only its
+      // START has to fall inside a block (the backend checks the whole span is free).
+      if (startMin >= blockStart && (this.isLongService() || endMin <= blockEnd)) {
         return null; // Valid - slot is within a block
       }
     }

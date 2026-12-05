@@ -11,7 +11,7 @@ import {
   bookingsOverlappingRangeWhere,
   coverageForDate,
   coversSpan,
-  isMultiDaySpan,
+  isLongServiceSpan,
   spansOverlap,
   startsWithin,
 } from '../../../common/utils/schedule-window.util';
@@ -170,12 +170,12 @@ export class ServiceAllocationCoordinator {
     const stationExceptions = await tx.service_station_exceptions.findMany({ where: { store_id: input.storeId, station_id: stationId, start_at: { lt: endAt }, end_at: { gt: startAt } }, select: { id: true } });
     const serviceSpan = bookingMinuteSpan({ date: input.date, end_date: endDateOut, start_time: input.startTime, end_time: endTimeOut }, input.date);
     const bufferedEndMin = serviceSpan.endMin + buffer;
-    // QUI-1060 — a service of a full day or more never fits one working day:
-    // availability offers it as ONE departure at the opening of the window and
-    // it runs through the following days. Same criterion here: its START must
-    // fall inside each calendar; the whole interval still has to be free
-    // (exceptions, allocations and legacy bookings below are checked on it).
-    const multiDay = !isOpenEnded && isMultiDaySpan(serviceSpan.endMin - serviceSpan.startMin);
+    // QUI-1155 / QUI-1060 — a long service (12 h or more, multi-day included) is
+    // offered by availability with its START inside the window and runs its whole
+    // duration from there. Same criterion here: its START must fall inside each
+    // calendar; the whole interval still has to be free (exceptions, allocations
+    // and legacy bookings below are checked on it).
+    const multiDay = !isOpenEnded && isLongServiceSpan(serviceSpan.endMin - serviceSpan.startMin);
     const fits = (windows: Map<number, ClockWindow[]>) =>
       coversSpan(windows, weekday, serviceSpan.startMin, bufferedEndMin) ||
       (multiDay && startsWithin(windows, weekday, serviceSpan.startMin));
