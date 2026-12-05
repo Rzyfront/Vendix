@@ -1,10 +1,10 @@
 # Vendix Factura API — guía del aliado
 
-API REST para que el software de un aliado emita, ante la DIAN, la factura electrónica, las notas crédito y débito, el documento soporte y su nota de ajuste, y la nómina electrónica de cada uno de sus comercios.
+API REST para que el software de un aliado emita, ante la DIAN, la factura electrónica, las notas crédito y débito, el documento soporte y su nota de ajuste, la nómina electrónica y los eventos RADIAN de cada uno de sus comercios, y cargue las facturas que esos comercios reciben de sus proveedores.
 
 - **Referencia interactiva (OpenAPI):** `https://<host-de-vendix>/api-docs/factura-api`. Se genera del código, así que es la fuente de verdad de campos y ejemplos.
 - **URL base:** `https://<host-de-vendix>/api/v1`.
-- **Alcance de v1:** factura de venta, nota crédito, nota débito, documento soporte, nota de ajuste al documento soporte y nómina electrónica individual (ya liquidada por el aliado). Las notas de ajuste de nómina aún no están en esta API.
+- **Alcance de v1:** factura de venta, nota crédito, nota débito, documento soporte, nota de ajuste al documento soporte, nómina electrónica individual (ya liquidada por el aliado), eventos RADIAN de las facturas emitidas y recepción de facturas de proveedores. Las notas de ajuste de nómina y los eventos sobre facturas recibidas aún no están en esta API.
 
 ## 1. Flujo del aliado en el panel
 
@@ -67,13 +67,18 @@ También se acepta el header `X-Api-Key: <llave>`. La llave identifica al comerc
 | `GET payroll-documents/:id`, `/xml` | read | Detalle y XML firmado de la nómina. |
 | `POST support-documents`, `GET support-documents`, `GET support-documents/:id`, `/pdf`, `/xml` | write / read | Documento soporte: compra a un proveedor no obligado a facturar (ver §4). |
 | `POST support-adjustment-notes`, `GET support-adjustment-notes`, `GET support-adjustment-notes/:id`, `/pdf`, `/xml` | write / read | Nota de ajuste sobre un documento soporte aceptado (`related_invoice_id`). |
+| `GET invoices/:id/events` | read | Eventos RADIAN de la factura, el más reciente primero (ver «Eventos RADIAN»). |
+| `POST invoices/:id/events` | write | Registra un evento RADIAN de la factura ante la DIAN. |
+| `POST received-invoices` | write | Carga una factura recibida de un proveedor (XML o JSON ya parseado) a la bandeja de recepción del comercio (ver «Factura recibida de un proveedor»). |
+| `GET received-invoices` | read | Lista paginada de lo recibido (`page`, `limit` ≤ 100, `reception_status`, `review_status`, `search`). |
+| `GET received-invoices/:id` | read | Detalle y estado de recepción de un documento recibido. |
 | `POST webhooks`, `GET webhooks`, `GET webhooks/:id`, `PATCH webhooks/:id`, `DELETE webhooks/:id`, `GET webhooks/:id/deliveries` | write / read | Suscripciones a eventos de documentos (§7). |
 
 Para conocer el estado DIAN de una nota o de un documento soporte, consulta su `GET …/:id`: no tienen un `dian-status` propio. También puedes recibir los cambios de estado por webhooks (§7).
 
 ### Idempotencia
 
-Todo `POST` que crea un documento exige el header `Idempotency-Key` (1 a 80 caracteres; se recomienda un UUID).
+Todo `POST` que crea un documento emitido (factura, notas, documento soporte, nómina) exige el header `Idempotency-Key` (1 a 80 caracteres; se recomienda un UUID). Los eventos RADIAN y las facturas recibidas no lo usan: se deduplican por su propia identidad (un evento ya aceptado responde 409 `DIAN_EVENT_003`; una factura ya recibida responde 200 con `duplicate: true`).
 
 - La misma llave con el mismo cuerpo devuelve el mismo documento, con HTTP 200 e `idempotency_replayed: true`.
 - La misma llave con otro cuerpo responde 409 `API_V1_IDEMPOTENCY_CONFLICT`.
@@ -283,6 +288,119 @@ Se emite sobre un documento soporte del mismo comercio que la DIAN ya aceptó. T
 
 Un documento de otro comercio, o una factura en lugar de un documento soporte, responde 404.
 
+### Eventos RADIAN
+
+Los eventos de la factura electrónica como título valor (Res. 000085 de 2022) se registran sobre una factura del comercio ya aceptada por la DIAN, con el mismo motor, códigos y estados del panel:
+
+| `event_code` | Evento |
+| --- | --- |
+| `030` | Acuse de recibo de la factura |
+| `031` | Reclamo (envía `description` con el motivo) |
+| `032` | Recibo del bien o prestación del servicio |
+| `033` | Aceptación expresa |
+| `034` | Aceptación tácita (la declara el emisor al vencer los 3 días hábiles) |
+| `035` a `051` | Circulación como título valor (aval, inscripción, endosos, mandato, pago…) que ya soporta el ERP |
+
+```http
+POST /api/v1/invoices/101/events
+Authorization: Bearer vdx_live_<prefijo>_<secreto>
+Content-Type: application/json
+
+{ "event_code": "030" }
+```
+
+Respuesta (201):
+
+```json
+{
+  "success": true,
+  "message": "Evento RADIAN 030 aceptado por la DIAN.",
+  "data": {
+    "id": 55, "invoice_id": 101, "environment": "live", "test": false,
+    "event_code": "030", "event_name": "Acuse de recibo de la factura",
+    "status": "accepted", "event_number": "55", "cude": "<cude-del-evento>",
+    "referenced_cufe": "<cufe-de-la-factura>", "dian_status_code": "00",
+    "dian_status_message": "Procesado Correctamente.",
+    "issued_at": "2026-12-04T15:00:00.000Z", "created_at": "2026-12-04T15:00:00.000Z"
+  }
+}
+```
+
+- `status`: `accepted` (la DIAN lo aceptó), `rejected` (la DIAN lo rechazó: motivo en `dian_status_message`) o `error` (la DIAN no respondió). Un intento `rejected` o `error` se reintenta con el mismo `POST` y reutiliza su consecutivo.
+- Un evento ya aceptado para la factura responde 409 `DIAN_EVENT_003`: no se duplica.
+- La factura debe estar aceptada y tener CUFE (409 `DIAN_EVENT_001`). Los eventos con varios tipos de operación, datos de negociación o endosatario (endosos, pago, mandato…) los piden por nombre: 422 `DIAN_EVENT_005` con la lista de opciones.
+- Con llave de producción exige configuración DIAN de producción (409 `API_V1_LIVE_KEY_*`), igual que la emisión.
+- Una factura de otro comercio responde 404, para consultar y para registrar.
+
+### Factura recibida de un proveedor
+
+Carga a la bandeja de recepción del comercio la factura que le emitió un proveedor. Dos formas:
+
+1. **El documento tal como llegó:** `xml` (texto) o `xml_base64`, con `Invoice`, `CreditNote` o `DebitNote` UBL 2.1, o el `AttachedDocument` de la DIAN. Opcional `file_name`.
+2. **Ya parseada por el software del aliado (JSON):**
+
+```http
+POST /api/v1/received-invoices
+Authorization: Bearer vdx_live_<prefijo>_<secreto>
+Content-Type: application/json
+
+{
+  "document_type": "invoice",
+  "invoice_number": "FE-4521",
+  "document_key": "<cufe-de-la-factura-del-proveedor>",
+  "issuer_tax_id": "900111222",
+  "issuer_name": "Proveedor de Ejemplo SAS",
+  "receiver_tax_id": "900333444",
+  "receiver_name": "Comercio del Aliado SAS",
+  "issue_date": "2026-12-01",
+  "due_date": "2026-12-31",
+  "payment_condition": "credit",
+  "currency": "COP",
+  "subtotal_amount": "100000.00",
+  "discount_amount": "0.00",
+  "tax_amount": "19000.00",
+  "total_amount": "119000.00",
+  "items": [
+    {
+      "description": "Resma de papel carta",
+      "quantity": "10.0000",
+      "unit_price": "10000.000000",
+      "discount_amount": "0.00",
+      "net_amount": "100000.00",
+      "total_amount": "119000.00",
+      "taxes": [{ "tax_type": "iva", "tax_name": "IVA", "rate": "19.00", "base_amount": "100000.00", "amount": "19000.00" }]
+    }
+  ]
+}
+```
+
+Los montos van como texto con hasta 2 decimales (cantidades 4, precio unitario 6). `document_type`: `invoice`, `credit_note`, `debit_note` o `non_electronic`.
+
+Respuesta (201; 200 si ya estaba):
+
+```json
+{
+  "success": true,
+  "message": "Documento recibido en la bandeja del comercio.",
+  "data": {
+    "id": 812, "environment": "live", "test": false, "duplicate": false,
+    "document_type": "invoice", "number": "FE-4521", "cufe": "<cufe-de-la-factura-del-proveedor>",
+    "issuer": { "tax_id": "900111222", "name": "Proveedor de Ejemplo SAS" },
+    "receiver": { "tax_id": "900333444", "name": "Comercio del Aliado SAS" },
+    "issue_date": "2026-12-01", "due_date": "2026-12-31", "currency": "COP",
+    "subtotal": 100000, "tax_total": 19000, "total": 119000,
+    "reception_status": "ready", "validation_status": "valid", "review_status": "pending",
+    "source_channel": "manual", "created_at": "2026-12-04T15:00:00.000Z"
+  }
+}
+```
+
+- **Validación de estructura:** 422 `API_V1_VALIDATION` con los errores por campo (`details.fields`); un XML ilegible responde 422 en `details.fields.xml`.
+- **Deduplicación:** por CUFE (`document_key`) si existe; si no, por NIT del emisor + tipo + número + fecha. El mismo documento otra vez responde 200 con el existente y `duplicate: true` (no se guarda otro). La misma identidad con otros datos responde 409 `API_V1_RECEIVED_DOCUMENT_CONFLICT`; si ya entró por otra tienda de la empresa, 409 `API_V1_RECEIVED_DOCUMENT_OTHER_STORE`.
+- **Estado:** `reception_status` (`ready`, `processing`…), `validation_status` (`valid`, `needs_review`, `invalid`: aritmética y NIT del adquirente contra el del comercio; un documento `invalid` igual queda en la bandeja para revisión) y `review_status` (`pending` hasta que el comercio lo revisa en el panel). `source_channel` es `api` para XML y `manual` para JSON.
+- La recepción **no genera asientos contables ni eventos RADIAN**: el comercio revisa y contabiliza desde el panel.
+- **Permisos:** `fiscal:documents:write` carga y `fiscal:documents:read` consulta, siempre que el usuario de la llave tenga en el panel los permisos de recepción (`invoicing:received:import` / `invoicing:received:read`); si no, 403.
+
 ## 5. Llave de prueba (simulación)
 
 Con una llave `vdx_test_…`, la API responde con la misma forma que en producción y valida igual (400/422). El documento es ficticio y viene marcado:
@@ -300,6 +418,8 @@ Además:
 - El documento soporte de prueba no crea el proveedor ni registra nada en contabilidad. Con `supplier_id`, la simulación no lee el proveedor guardado: `supplier` viene vacío.
 - Las listas con llave de prueba vienen vacías. Una llave de prueba no ve documentos de producción (404), y una de producción nunca recibe una simulación.
 - Nómina electrónica: la respuesta trae número `PRUEBA-NE-…` y CUNE `TEST…`, y valida igual (422 y 400 si no cuadra). La simulación de nómina no se guarda: el `POST` devuelve el documento completo y `GET` sobre su id responde 404.
+- Eventos RADIAN: se registran sobre una factura simulada (`test_…`) y validan igual (422). La respuesta trae `test: true`, id `test_evt_…` y CUDE `TEST…`: no se firma, no consume consecutivo, no se guarda ni se envía. `GET …/events` de una factura simulada viene vacío; una llave de prueba no registra eventos sobre facturas reales (404).
+- Facturas recibidas: misma validación de estructura (422), respuesta con `test: true` e id `test_rcv_…`. No se guarda, no deduplica contra la bandeja (`duplicate` siempre `false`), no compara el NIT del adquirente con el del comercio (en JSON `validation_status` es `not_checked`) y no genera asientos. La lista viene vacía y `GET` de un id `test_rcv_…` responde 404.
 
 **Importante:** la simulación no consulta la DIAN ni numera, pero en `POST` sí valida la suscripción del comercio (ver §6). Fuera de eso no consulta sus datos: lo que depende de ellos solo se valida con la llave de producción: el cliente por `customer_id`, el proveedor por `supplier_id`, `resolution_id`, `profile_id`, la configuración DIAN de producción y el plan con emisión. Por eso, un cuerpo aceptado en prueba aún puede fallar en producción.
 
@@ -331,6 +451,12 @@ Cuerpo de error:
 | 409 | `API_V1_XML_NOT_AVAILABLE` | El documento aún no tiene XML. |
 | 404 | `WEBHOOK_NOT_FOUND` | La suscripción no existe, fue eliminada, es de otro comercio o de otro ambiente. |
 | 409 | `WEBHOOK_LIMIT_REACHED` | Ya hay 10 suscripciones activas en el comercio y ambiente de la llave. |
+| 409 | `DIAN_EVENT_001` | Evento RADIAN sobre una factura no aceptada por la DIAN o sin CUFE. |
+| 409 | `DIAN_EVENT_003` | El evento RADIAN ya fue aceptado para esa factura. |
+| 412 | `DIAN_EVENT_004` | La tienda no tiene activa la integración directa con la DIAN (software propio) que exigen los eventos. |
+| 409 | `API_V1_RECEIVED_DOCUMENT_CONFLICT` | Factura recibida con el mismo CUFE (o NIT + número) que una ya recibida, pero con otros datos. |
+| 409 | `API_V1_RECEIVED_DOCUMENT_OTHER_STORE` | La factura recibida ya entró por otra tienda de la empresa. |
+| 422 | `DIAN_EVENT_005` | Al evento le falta el tipo de operación, datos de negociación o el endosatario; el mensaje dice cuál. También con llave de prueba. |
 | 422 | `API_V1_VALIDATION` | Cuerpo inválido; `details.fields` trae los errores por campo. |
 | 422 | `API_V1_IDEMPOTENCY_KEY_REQUIRED` | Falta `Idempotency-Key` o tiene más de 80 caracteres. |
 | 429 | `API_KEY_RATE_LIMITED` | Más de 120 peticiones por minuto con la llave. |

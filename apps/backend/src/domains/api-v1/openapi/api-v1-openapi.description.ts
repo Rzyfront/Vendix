@@ -1,10 +1,10 @@
 /** General description of the public `/v1` reference (Markdown). */
 export const API_V1_FISCAL_DESCRIPTION = [
-  'API REST de Vendix Factura API: factura electrónica, notas crédito y débito, documento soporte y su nota de ajuste, y nómina electrónica de cada comercio, emitidos ante la DIAN desde el software del aliado.',
+  'API REST de Vendix Factura API: factura electrónica, notas crédito y débito, documento soporte y su nota de ajuste, nómina electrónica y eventos RADIAN de cada comercio, emitidos ante la DIAN desde el software del aliado, y recepción de facturas de sus proveedores.',
   '',
   '**Autenticación:** `Authorization: Bearer <llave del comercio>` (o `X-Api-Key`). Cada llave pertenece a un comercio: el comercio sale de la llave, nunca del cuerpo. Llaves de producción `vdx_live_…` y de prueba `vdx_test_…`.',
   '',
-  '**Scopes:** `fiscal:documents:read` (consultar) y `fiscal:documents:write` (emitir y enviar por correo).',
+  '**Scopes:** `fiscal:documents:read` (consultar) y `fiscal:documents:write` (emitir, registrar eventos, cargar facturas recibidas, gestionar webhooks y enviar por correo).',
   '',
   '**Idempotencia:** `POST` de documentos exige `Idempotency-Key` (1 a 80 caracteres). La misma llave con el mismo cuerpo devuelve el mismo documento; con otro cuerpo responde 409 (con llave de prueba, otro cuerpo da otro documento simulado).',
   '',
@@ -22,5 +22,9 @@ export const API_V1_FISCAL_DESCRIPTION = [
   '',
   '**Documento soporte:** compra a un proveedor no obligado a facturar. El adquiriente es el comercio de la llave; el vendedor va en `supplier` (en línea; se reutiliza el proveedor del comercio con el mismo `tax_id` o se crea) o en `supplier_id` (proveedor existente), exactamente uno, y la respuesta lo trae en `supplier` (con `customer` vacío). La llave de producción exige configuración DIAN de producción para documento soporte. La nota de ajuste toma el proveedor del documento original, que debe estar aceptado por la DIAN.',
   '',
-  '**Alcance de v1:** factura de venta, notas crédito y débito, documento soporte y su nota de ajuste, y nómina electrónica individual. Las notas de ajuste de nómina aún no están en esta API.',
+  '**Eventos RADIAN (`/v1/invoices/{id}/events`):** consulta y registra ante la DIAN los eventos de una factura del comercio (030 acuse de recibo, 031 reclamo, 032 recibo del bien o servicio, 033 aceptación expresa, 034 aceptación tácita y los de circulación como título valor que ya soporta el ERP), con los mismos códigos, reglas y estados del panel. Un evento ya aceptado no se duplica (409 `DIAN_EVENT_003`). Con llave de prueba se simulan sobre una factura simulada.',
+  '',
+  '**Facturas recibidas (`/v1/received-invoices`):** carga la factura de un proveedor (XML tal como llegó o JSON ya parseado) a la bandeja de recepción del comercio, con validación de estructura, deduplicación por CUFE o por NIT del emisor + número, y estado de recepción, validación y revisión. No genera asientos contables. Usa los mismos scopes: `fiscal:documents:write` carga y `fiscal:documents:read` consulta (si el usuario de la llave tiene los permisos de recepción del panel).',
+  '',
+  '**Alcance de v1:** factura de venta, notas crédito y débito, documento soporte y su nota de ajuste, nómina electrónica individual, eventos RADIAN de las facturas emitidas, recepción de facturas de proveedores y webhooks de estado. Las notas de ajuste de nómina y los eventos sobre facturas recibidas aún no están en esta API.',
 ].join('\n');

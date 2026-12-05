@@ -15,6 +15,10 @@ import {
   ApiV1SupportAdjustmentNotesController,
   ApiV1SupportDocumentsController,
 } from '../api-v1-support-documents.controller';
+import { ApiV1EventsController } from '../api-v1-events.controller';
+import { ApiV1ReceivedDocumentsController } from '../api-v1-received-documents.controller';
+import { ManualReceivedDocumentDto } from '../../received-documents/dto/received-document.dto';
+import { RegisterDianEventDto } from '../../store/invoicing/dto/register-dian-event.dto';
 import { ApiV1WorkflowsController } from '../api-v1-workflows.controller';
 import { V1CreatePayrollDocumentDto } from '../dto/api-v1-payroll.dto';
 import { V1SupportDocumentDto } from '../dto/api-v1-support.dto';
@@ -224,5 +228,45 @@ describe('Vendix Factura API OpenAPI (P13)', () => {
     expect(examples.SUPPORT_DOCUMENT_TEST_RESPONSE_EXAMPLE.data.number).toMatch(/^PRUEBA-DS-/);
     expect(examples.SUPPORT_ADJUSTMENT_NOTE_TEST_RESPONSE_EXAMPLE.data.number).toMatch(/^PRUEBA-NAS-/);
     expect(examples.SUPPORT_ADJUSTMENT_NOTE_TEST_REQUEST_EXAMPLE.related_invoice_id).toMatch(/^test_/);
+  });
+
+  it('documents RADIAN events and received invoices: paths and tags survive the filter, one valid example each', async () => {
+    const doc: any = {
+      openapi: '3.0.0',
+      info: { title: 't', version: '1' },
+      paths: {
+        '/v1/invoices/{id}/events': {},
+        '/v1/received-invoices': {},
+        '/v1/received-invoices/{id}': {},
+        '/store/received-documents': {},
+      },
+      tags: [{ name: 'Eventos RADIAN' }, { name: 'Facturas recibidas' }],
+    };
+    const out = filterFiscalDocument(doc);
+    expect(Object.keys(out.paths).sort()).toEqual([
+      '/v1/invoices/{id}/events',
+      '/v1/received-invoices',
+      '/v1/received-invoices/{id}',
+    ]);
+    expect(out.tags!.map((t) => t.name)).toEqual(['Eventos RADIAN', 'Facturas recibidas']);
+    expect(Reflect.getMetadata(DECORATORS.API_TAGS, ApiV1EventsController)).toEqual(['Eventos RADIAN']);
+    expect(Reflect.getMetadata(DECORATORS.API_TAGS, ApiV1ReceivedDocumentsController)).toEqual(['Facturas recibidas']);
+
+    const bodyOf = (ctrl: any, handler: string) =>
+      Reflect.getMetadata(DECORATORS.API_PARAMETERS, ctrl.prototype[handler]).find((p: any) => p.in === 'body').examples;
+    const events = Object.values(bodyOf(ApiV1EventsController, 'register')) as any[];
+    expect(events.map((e) => e.value.event_code)).toEqual(['030', '031', '034']);
+    for (const e of events) await expect(validateV1Body(RegisterDianEventDto, e.value)).resolves.toBeDefined();
+    const received = Object.values(bodyOf(ApiV1ReceivedDocumentsController, 'create')) as any[];
+    expect(received[0].value).toEqual(examples.RECEIVED_STRUCTURED_REQUEST_EXAMPLE);
+    await expect(
+      validateV1Body(ManualReceivedDocumentDto, examples.RECEIVED_STRUCTURED_REQUEST_EXAMPLE),
+    ).resolves.toBeDefined();
+    expect(Object.keys(examples.EVENT_TEST_RESPONSE_EXAMPLE.data).sort()).toEqual(
+      Object.keys(examples.EVENT_RESPONSE_EXAMPLE.data).sort(),
+    );
+    expect(Object.keys(examples.RECEIVED_TEST_RESPONSE_EXAMPLE.data).sort()).toEqual(
+      Object.keys(examples.RECEIVED_RESPONSE_EXAMPLE.data).sort(),
+    );
   });
 });

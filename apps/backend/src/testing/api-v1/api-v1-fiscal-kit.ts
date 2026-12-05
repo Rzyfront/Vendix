@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createHash } from 'crypto';
 import type { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { firstValueFrom, from } from 'rxjs';
@@ -17,6 +18,12 @@ import { ApiV1PayrollService } from '../../domains/api-v1/fiscal/api-v1-payroll.
 import { ApiV1SupportDocumentsService } from '../../domains/api-v1/fiscal/api-v1-support-documents.service';
 import { ApiV1TestModeService } from '../../domains/api-v1/fiscal/api-v1-test-mode.service';
 import { assertManualAcquirerEmail } from '../../domains/store/invoicing/utils/acquirer-email.util';
+import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ApiV1EventsService } from '../../domains/api-v1/fiscal/api-v1-events.service';
+import { ApiV1ReceivedDocumentsService } from '../../domains/api-v1/fiscal/api-v1-received-documents.service';
+import { ReceivedDocumentParserService } from '../../domains/received-documents/services/received-document-parser.service';
+import { DianDirectProvider } from '../../domains/store/invoicing/providers/dian-direct/dian-direct.provider';
+import { DianEventsService } from '../../domains/store/invoicing/services/dian-events.service';
 
 /**
  * In-memory kit for the `/api/v1` fiscal surface: two stores (1 and 2) of the
@@ -53,6 +60,10 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
      * newer). The fake picks like the core: default first, then newest.
      */
     dian: { 1: ['production'], 2: ['production'] } as Record<number, KitDianConfig[]>,
+    /** `dian_document_events` rows (RADIAN events). */
+    events: [] as any[],
+    /** `received_documents` rows of the fake reception inbox. */
+    received: [] as any[],
   };
   let seq = 0;
   const ctxStore = () => RequestContextService.getContext()?.store_id;
@@ -91,6 +102,31 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
       }),
     },
   };
+
+  const eventMatches = (r: any, where: any) =>
+    r.store_id === ctxStore() &&
+    Object.entries(where ?? {}).every(([k, v]) => r[k] === v);
+  storePrisma.dian_document_events = {
+    findMany: jest.fn(async ({ where }: any) =>
+      db.events.filter((r) => eventMatches(r, where)).sort((a, b) => b.id - a.id),
+    ),
+    findFirst: jest.fn(async ({ where }: any) =>
+      db.events.filter((r) => eventMatches(r, where)).sort((a, b) => a.id - b.id)[0] ?? null,
+    ),
+    create: jest.fn(async ({ data }: any) => {
+      const row = { id: ++seq, created_at: new Date(), ...data };
+      db.events.push(row);
+      return { id: row.id };
+    }),
+    update: jest.fn(async ({ where, data }: any) => {
+      const row = db.events.find((r) => r.id === where.id);
+      Object.assign(row, data);
+      return { ...row };
+    }),
+  };
+  // The timezone lookup of `DianEventsService` falls back to the default.
+  storePrisma.stores = { findUnique: jest.fn(async () => null), findFirst: jest.fn(async () => null) };
+  storePrisma.withoutScope = () => storePrisma;
 
   const idemTable = {
     create: jest.fn(async ({ data }: any) => {
@@ -186,6 +222,22 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     count: jest.fn(async ({ where }: any) => db.payroll.filter((x) => matches(x, where)).length),
   };
   const globalPrisma: any = {
+    received_documents: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        db.received.find(
+          (r) =>
+            r.organization_id === where.organization_id &&
+            r.accounting_entity_id === where.accounting_entity_id &&
+            (where.idempotency_key
+              ? r.idempotency_key === where.idempotency_key
+              : where.document_key
+                ? r.document_key === where.document_key
+                : r.issuer_tax_id.toLowerCase() === where.issuer_tax_id.equals.toLowerCase() &&
+                  r.document_type === where.document_type &&
+                  r.invoice_number.toLowerCase() === where.invoice_number.equals.toLowerCase()),
+        ) ?? null,
+      ),
+    },
     api_v1_payroll_documents: payrollTable,
     api_v1_idempotency_keys: idemTable,
     dian_configurations: {
@@ -363,6 +415,139 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
   };
   const planGate: any = { assertIncludes: jest.fn(async () => undefined) };
 
+  /**
+   * RADIAN: the real `DianEventsService` over the store-scoped fake, with a
+   * DIAN-direct provider whose transmission is a mock (accepts by default).
+   */
+  const dianProvider: any = Object.create(DianDirectProvider.prototype);
+  dianProvider.sendDocumentEvent = jest.fn(async (e: any) => ({
+    success: true,
+    errors: [],
+    cude: `CUDE-${e.event_code}-${e.event_number}`,
+    status_code: '00',
+    message: 'Procesado Correctamente.',
+    dian_configuration_id: 9,
+    request_xml: '<ApplicationResponse/>',
+    response_xml: '<R/>',
+  }));
+  const resolver: any = { resolve: jest.fn(async () => dianProvider) };
+  const dianEvents = new DianEventsService(storePrisma, resolver, planGate);
+
+  /**
+   * Fake of the reception inbox (`ReceivedDocumentsService`, F7): dedup by
+   * CUFE, else NIT + type + number, inside the fiscal entity; same identity
+   * with other facts → `ConflictException`; reads filter by the store.
+   */
+  const receivedContexts: any = {
+    resolveStore: jest.fn(async () => {
+      const store_id = ctxStore() as number;
+      return {
+        organization_id: 1,
+        accounting_entity_id: store_id * 100,
+        store_id,
+        actor_id: 3,
+        is_organization: false,
+      };
+    }),
+  };
+  const computeIdemKey = (d: any) => {
+    const key = d.document_key?.trim().toLowerCase();
+    if (key) {
+      return key.length <= 128
+        ? `key:${key}`
+        : `key:${createHash('sha256').update(key, 'utf8').digest('hex')}`;
+    }
+    const identity = [
+      d.issuer_tax_id.trim().toLowerCase(),
+      d.document_type,
+      d.invoice_number.trim().toLowerCase(),
+      String(d.issue_date).slice(0, 10),
+    ].join('|');
+    return `doc:${createHash('sha256').update(identity, 'utf8').digest('hex')}`;
+  };
+  const receive = (ctx: any, d: any, source: string) => {
+    const idempotency_key = computeIdemKey(d);
+    const existing = db.received.find(
+      (r) => r.accounting_entity_id === ctx.accounting_entity_id && r.idempotency_key === idempotency_key,
+    );
+    if (existing) {
+      if (existing.total_amount !== d.total_amount) {
+        throw new ConflictException({ reason_code: 'DOCUMENT_KEY_CONFLICT' });
+      }
+      return { document: existing, created: false };
+    }
+    const row = {
+      id: ++seq,
+      organization_id: ctx.organization_id,
+      accounting_entity_id: ctx.accounting_entity_id,
+      store_id: ctx.store_id,
+      idempotency_key,
+      document_type: d.document_type,
+      invoice_number: d.invoice_number,
+      document_key: d.document_key?.toLowerCase() ?? null,
+      issuer_tax_id: d.issuer_tax_id,
+      issuer_name: d.issuer_name,
+      receiver_tax_id: d.receiver_tax_id,
+      receiver_name: d.receiver_name,
+      issue_date: new Date(`${d.issue_date}T00:00:00.000Z`),
+      currency: d.currency,
+      subtotal_amount: d.subtotal_amount,
+      tax_amount: d.tax_amount,
+      total_amount: d.total_amount,
+      processing_status: 'ready',
+      validation_status: 'valid',
+      review_status: 'pending',
+      source_channel: source,
+      created_at: new Date(),
+    };
+    db.received.push(row);
+    return { document: row, created: true };
+  };
+  const xmlParser = new ReceivedDocumentParserService();
+  const receivedInbox: any = {
+    createManual: jest.fn(async (ctx: any, dto: any) => receive(ctx, dto, 'manual').document),
+    importXmlWithOutcome: jest.fn(async (ctx: any, file: any, source: string) => {
+      const n = xmlParser.parse(file.buffer.toString('utf8'));
+      const r = receive(ctx, n, source);
+      return { outcome: r.created ? 'created' : 'duplicate', ...r };
+    }),
+    list: jest.fn(async (ctx: any, q: any) => {
+      // Project the same fields as ReceivedDocumentsService.listSelect()
+      const data = db.received
+        .filter((r) => r.store_id === ctx.store_id)
+        .map((r) => ({
+          id: r.id,
+          store_id: r.store_id,
+          document_type: r.document_type,
+          source_channel: r.source_channel,
+          issuer_tax_id: r.issuer_tax_id,
+          issuer_name: r.issuer_name,
+          receiver_tax_id: r.receiver_tax_id,
+          receiver_name: r.receiver_name,
+          invoice_number: r.invoice_number,
+          document_key: r.document_key,
+          issue_date: r.issue_date,
+          due_date: r.due_date,
+          currency: r.currency,
+          subtotal_amount: r.subtotal_amount,
+          discount_amount: r.discount_amount,
+          tax_amount: r.tax_amount,
+          total_amount: r.total_amount,
+          processing_status: r.processing_status,
+          validation_status: r.validation_status,
+          review_status: r.review_status,
+          source_metadata: undefined,
+          created_at: r.created_at,
+        }));
+      return { data, total: data.length, page: q.page, limit: q.limit };
+    }),
+    findOne: jest.fn(async (ctx: any, id: number) => {
+      const row = db.received.find((r) => r.id === id && r.store_id === ctx.store_id);
+      if (!row) throw new NotFoundException('Documento recibido no encontrado.');
+      return row;
+    }),
+  };
+
   const documents = new ApiV1DocumentsService(storePrisma);
   const environment = new ApiV1FiscalEnvironmentService(globalPrisma, fiscalScope);
   const idempotency = new ApiV1IdempotencyService(globalPrisma);
@@ -397,6 +582,13 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     testMode,
     webhookEvents as any,
   );
+  const events = new ApiV1EventsService(dianEvents, documents, environment, testMode);
+  const received = new ApiV1ReceivedDocumentsService(
+    receivedInbox,
+    receivedContexts,
+    xmlParser,
+    globalPrisma,
+  );
 
   /**
    * Every fake that reaches the invoicing core, the data or the outside
@@ -426,6 +618,15 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     'payroll.findFirst': payrollTable.findFirst,
     'payrollProvider.send': payrollProvider.sendLiquidatedDocument,
     'planGate.assertIncludes': planGate.assertIncludes,
+    'events.findMany': storePrisma.dian_document_events.findMany,
+    'events.create': storePrisma.dian_document_events.create,
+    'events.update': storePrisma.dian_document_events.update,
+    'dianProvider.sendDocumentEvent': dianProvider.sendDocumentEvent,
+    'received.createManual': receivedInbox.createManual,
+    'received.importXmlWithOutcome': receivedInbox.importXmlWithOutcome,
+    'received.list': receivedInbox.list,
+    'received.findOne': receivedInbox.findOne,
+    'received_documents.findFirst': globalPrisma.received_documents.findFirst,
   });
   /** Names of the core fakes that were called (empty = nothing touched). */
   const touchedCore = () =>
@@ -523,6 +724,11 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     support,
     suppliers,
     testMode,
+    dianEvents,
+    dianProvider,
+    events,
+    received,
+    receivedInbox,
     touchedCore,
     principal,
     call,

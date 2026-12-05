@@ -487,3 +487,161 @@ export const PAYROLL_INCONSISTENT_EXAMPLE = {
     },
   },
 };
+
+// ─── RADIAN events (post-pilot F3) ─────────────────────────────
+
+/** Acuse de recibo (030): one operation type, no negotiation data. */
+export const EVENT_REQUEST_EXAMPLE = {
+  event_code: '030',
+};
+
+/** Reclamo (031): RADIAN expects the justification. */
+export const EVENT_CLAIM_REQUEST_EXAMPLE = {
+  event_code: '031',
+  description: 'Mercancía incompleta: faltan 3 unidades del pedido 1234',
+};
+
+/** Aceptación tácita (034): the emisor declares the silence after 3 business days. */
+export const EVENT_TACIT_REQUEST_EXAMPLE = {
+  event_code: '034',
+};
+
+const EVENT_DATA = {
+  id: 55,
+  invoice_id: 101,
+  environment: 'live',
+  test: false,
+  event_code: '030',
+  event_name: 'Acuse de recibo de la factura',
+  status: 'accepted',
+  event_number: '55',
+  cude: '<cude-del-evento>',
+  referenced_cufe: '<cufe-de-la-factura>',
+  dian_status_code: '00',
+  dian_status_message: 'Procesado Correctamente.',
+  issued_at: '2026-12-04T15:00:00.000Z',
+  created_at: '2026-12-04T15:00:00.000Z',
+};
+
+export const EVENT_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Evento RADIAN 030 aceptado por la DIAN.',
+  data: EVENT_DATA,
+};
+
+export const EVENT_TEST_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Evento de prueba simulado: sin validez fiscal, no se envió a la DIAN.',
+  data: {
+    ...EVENT_DATA,
+    id: 'test_evt_<id-simulado>',
+    invoice_id: 'test_<id-simulado-opaco>',
+    environment: 'test',
+    test: true,
+    event_number: null,
+    cude: 'TEST<hash>',
+    referenced_cufe: 'TEST<hash>',
+    dian_status_code: null,
+    dian_status_message: 'Simulación de prueba: no se envió a la DIAN.',
+  },
+};
+
+export const EVENT_DUPLICATE_EXAMPLE = {
+  error_code: 'DIAN_EVENT_003',
+  message:
+    'El evento 030 (Acuse de recibo de la factura) ya fue aceptado para la factura SETP990000101.',
+  details: { invoice_id: 101, event_code: '030', existing_event_id: 55 },
+};
+
+// ─── Received supplier invoices (post-pilot F3) ────────────────
+
+/** Already parsed by the partner's software (structured JSON). */
+export const RECEIVED_STRUCTURED_REQUEST_EXAMPLE = {
+  document_type: 'invoice',
+  invoice_number: 'FE-4521',
+  document_key: '<cufe-de-la-factura-del-proveedor>',
+  issuer_tax_id: '900111222',
+  issuer_name: 'Proveedor de Ejemplo SAS',
+  receiver_tax_id: '900333444',
+  receiver_name: 'Comercio del Aliado SAS',
+  issue_date: '2026-12-01',
+  due_date: '2026-12-31',
+  payment_condition: 'credit',
+  currency: 'COP',
+  subtotal_amount: '100000.00',
+  discount_amount: '0.00',
+  tax_amount: '19000.00',
+  total_amount: '119000.00',
+  items: [
+    {
+      description: 'Resma de papel carta',
+      quantity: '10.0000',
+      unit_price: '10000.000000',
+      discount_amount: '0.00',
+      net_amount: '100000.00',
+      total_amount: '119000.00',
+      taxes: [
+        {
+          tax_type: 'iva',
+          tax_name: 'IVA',
+          rate: '19.00',
+          base_amount: '100000.00',
+          amount: '19000.00',
+        },
+      ],
+    },
+  ],
+};
+
+/** The supplier's document as it arrived (UBL or AttachedDocument). */
+export const RECEIVED_XML_REQUEST_EXAMPLE = {
+  xml_base64: '<AttachedDocument o Invoice UBL 2.1 en base64>',
+  file_name: 'ad0900111222FE4521.xml',
+};
+
+const RECEIVED_DATA = {
+  id: 812,
+  environment: 'live',
+  test: false,
+  document_type: 'invoice',
+  number: 'FE-4521',
+  cufe: '<cufe-de-la-factura-del-proveedor>',
+  issuer: { tax_id: '900111222', name: 'Proveedor de Ejemplo SAS' },
+  receiver: { tax_id: '900333444', name: 'Comercio del Aliado SAS' },
+  issue_date: '2026-12-01',
+  due_date: '2026-12-31',
+  currency: 'COP',
+  subtotal: 100000,
+  tax_total: 19000,
+  total: 119000,
+  reception_status: 'ready',
+  validation_status: 'valid',
+  review_status: 'pending',
+  source_channel: 'manual',
+  created_at: '2026-12-04T15:00:00.000Z',
+  duplicate: false,
+};
+
+export const RECEIVED_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Documento recibido en la bandeja del comercio.',
+  data: RECEIVED_DATA,
+};
+
+export const RECEIVED_TEST_RESPONSE_EXAMPLE = {
+  success: true,
+  message: 'Recepción de prueba simulada: no se guardó.',
+  data: {
+    ...RECEIVED_DATA,
+    id: 'test_rcv_<id-simulado>',
+    environment: 'test',
+    test: true,
+    validation_status: 'not_checked',
+  },
+};
+
+export const RECEIVED_CONFLICT_EXAMPLE = {
+  error_code: 'API_V1_RECEIVED_DOCUMENT_CONFLICT',
+  message:
+    'Ya se recibió un documento con el mismo CUFE (o el mismo NIT emisor, tipo, número y fecha) pero con datos fiscales diferentes.',
+};
