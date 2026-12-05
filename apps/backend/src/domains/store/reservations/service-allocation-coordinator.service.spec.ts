@@ -1,6 +1,7 @@
 import { VendixHttpException } from '../../../common/errors';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { BusinessHoursService } from './business-hours/business-hours.service';
+import { matchesWhere } from '../../../testing/prisma-where-matcher';
 
 describe('ServiceAllocationCoordinator.allocateBooking', () => {
   const STORE_ID = 1;
@@ -511,6 +512,200 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       await expect(
         coordinator.allocateBooking(tx, { ...baseInput, startTime: '17:00', endTime: '19:00' }),
       ).rejects.toMatchObject({ errorCode: 'STATION_016' });
+    });
+  });
+
+  describe('QUI-1151 — una asignación de reserva u orden cancelada no bloquea la estación', () => {
+    const ACTIVE = ['held', 'payment_pending', 'confirmed', 'in_service'];
+    // 10:00-11:00 Bogotá (UTC-5) on the target date: the slot `baseInput` books.
+    const slotStart = new Date(`${date}T15:00:00.000Z`);
+    const slotEnd = new Date(`${date}T16:00:00.000Z`);
+    const booking = (status: string, orderState: string | null) => ({
+      status,
+      order_id: orderState ? 70 : null,
+      order: orderState ? { state: orderState } : null,
+    });
+
+    /**
+     * `service_allocations` as an in-memory table that evaluates the REAL `where`
+     * and enforces the two `EXCLUDE USING gist` constraints of migration
+     * 20261011120000 (same station, or same non-null provider, overlapping while
+     * both rows are in an active state): a violating write throws 23P01 like PostgreSQL.
+     */
+    function withAllocationTable(tx: any, seed: any[]) {
+      const rows: any[] = seed.map((row, index) => ({
+        id: 500 + index,
+        store_id: STORE_ID,
+        provider_id: null,
+        booking_id: null,
+        session_id: null,
+        booking: null,
+        expires_at: null,
+        state: 'confirmed',
+        start_at: slotStart,
+        end_at: slotEnd,
+        ...row,
+      }));
+      const violates = () =>
+        rows.some((a, i) =>
+          rows.some((b, j) =>
+            i < j &&
+            a.store_id === b.store_id &&
+            ACTIVE.includes(a.state) &&
+            ACTIVE.includes(b.state) &&
+            a.start_at < b.end_at &&
+            b.start_at < a.end_at &&
+            (a.station_id === b.station_id || (a.provider_id != null && a.provider_id === b.provider_id)),
+          ),
+        );
+      const exclusionError = () => Object.assign(new Error('conflicting key value violates exclusion constraint'), { code: '23P01' });
+      tx.service_allocations = {
+        findMany: jest.fn(async ({ where }: any) => rows.filter((row) => matchesWhere(row, where))),
+        findFirst: jest.fn(async ({ where }: any) => rows.find((row) => matchesWhere(row, where)) ?? null),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const hit = rows.filter((row) => matchesWhere(row, where));
+          const before = hit.map((row) => ({ ...row }));
+          hit.forEach((row) => Object.assign(row, data));
+          if (violates()) {
+            hit.forEach((row, i) => Object.assign(row, before[i]));
+            throw exclusionError();
+          }
+          return { count: hit.length };
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: 900, booking: null, ...data };
+          rows.push(row);
+          if (violates()) {
+            rows.pop();
+            throw exclusionError();
+          }
+          return { id: row.id };
+        }),
+      };
+      // Stations answer their relation filters (`none` over allocations) on the same table.
+      const stationRow = (id: number) => ({
+        id,
+        store_id: STORE_ID,
+        status: 'active',
+        capacity: 1,
+        service_allocations_station_fkey: rows.filter((row) => row.station_id === id),
+        service_station_services_station_fkey: [{ product_id: 5 }],
+        service_station_providers_station_fkey: [{ provider_id: PROVIDER_ID }],
+        service_sessions_station_fkey: [],
+      });
+      tx.service_stations.findFirst = jest.fn(async ({ where }: any) => {
+        const station = stationRow(STATION_ID);
+        return matchesWhere(station, where) ? { id: STATION_ID } : null;
+      });
+      tx.service_stations.findMany = jest.fn(async ({ where }: any) => {
+        const station = stationRow(STATION_ID);
+        return matchesWhere(station, where) ? [{ id: STATION_ID, _count: { service_sessions_station_fkey: 0 } }] : [];
+      });
+      return rows;
+    }
+
+    it('reproduce el choque 23P01: la asignación activa de una orden cancelada se libera y la nueva se crea', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      const rows = withAllocationTable(tx, [
+        { station_id: STATION_ID, provider_id: PROVIDER_ID, booking_id: 41, booking: booking('confirmed', 'cancelled') },
+      ]);
+
+      const result = await coordinator.allocateBooking(tx, baseInput);
+
+      expect(result).toMatchObject({ id: 900, station_id: STATION_ID, provider_id: PROVIDER_ID });
+      expect(rows.find((row) => row.id === 500)).toMatchObject({ state: 'cancelled', expires_at: null });
+      expect(rows.find((row) => row.id === 900)).toMatchObject({ state: 'confirmed', booking_id: BOOKING_ID });
+    });
+
+    it('la asignación de una reserva cancelada del mismo profesional en otra estación también se libera', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      const rows = withAllocationTable(tx, [
+        { station_id: 99, provider_id: PROVIDER_ID, booking_id: 42, booking: booking('cancelled', null) },
+      ]);
+
+      await expect(coordinator.allocateBooking(tx, baseInput)).resolves.toMatchObject({ id: 900 });
+      expect(rows.find((row) => row.id === 500)?.state).toBe('cancelled');
+    });
+
+    it('sin estación indicada, la asignación automática elige la estación liberada (sin STATION_012)', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      tx.service_providers.findFirst.mockResolvedValue({ id: PROVIDER_ID, default_station_id: STATION_ID });
+      withAllocationTable(tx, [
+        { station_id: STATION_ID, provider_id: PROVIDER_ID, booking_id: 41, booking: booking('confirmed', 'cancelled') },
+      ]);
+
+      await expect(coordinator.allocateBooking(tx, { ...baseInput, stationId: null })).resolves.toMatchObject({ station_id: STATION_ID });
+
+      // Without a preferred station the automatic pick reads the same "occupied" rule.
+      const second = build({ legacyRows: [] });
+      withAllocationTable(second.tx, [
+        { station_id: STATION_ID, provider_id: PROVIDER_ID, booking_id: 41, booking: booking('confirmed', 'cancelled') },
+      ]);
+      await expect(second.coordinator.allocateBooking(second.tx, { ...baseInput, stationId: null })).resolves.toMatchObject({ station_id: STATION_ID });
+      expect(second.tx.service_stations.findMany).toHaveBeenCalled();
+    });
+
+    it('una reserva viva o una atención sin reserva siguen ocupando y no se tocan', async () => {
+      const seeds: Array<Record<string, unknown>> = [
+        { station_id: STATION_ID, booking_id: 43, booking: booking('confirmed', 'pending_payment') },
+        { station_id: STATION_ID, booking_id: 44, booking: booking('confirmed', null) },
+        { station_id: STATION_ID, session_id: 8, state: 'in_service' },
+      ];
+      for (const seed of seeds) {
+        const { coordinator, tx } = build({ legacyRows: [] });
+        const rows = withAllocationTable(tx, [seed]);
+
+        await expect(coordinator.allocateBooking(tx, baseInput)).rejects.toMatchObject({ errorCode: 'STATION_002' });
+        await expect(coordinator.allocateBooking(tx, { ...baseInput, stationId: null })).rejects.toMatchObject({ errorCode: 'STATION_012' });
+        expect(rows).toHaveLength(1);
+        expect(rows[0].state).toBe(seed.state ?? 'confirmed');
+      }
+    });
+
+    it('reagendar excluye la propia reserva sin dejar de ver una atención sin reserva (booking_id NULL)', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      withAllocationTable(tx, [{ station_id: STATION_ID, session_id: 8, state: 'in_service' }]);
+
+      await expect(
+        coordinator.allocateBooking(tx, { ...baseInput, excludeBookingId: BOOKING_ID }),
+      ).rejects.toMatchObject({ errorCode: 'STATION_002' });
+    });
+
+    it('un walk-in (allocateSession) toma el horario de una orden cancelada; una atención abierta lo sigue bloqueando', async () => {
+      const freed = build();
+      const freedRows = withAllocationTable(freed.tx, [
+        { station_id: STATION_ID, provider_id: PROVIDER_ID, booking_id: 41, booking: booking('confirmed', 'cancelled') },
+      ]);
+      const session = { storeId: STORE_ID, sessionId: 9, stationId: STATION_ID, providerId: PROVIDER_ID, startAt: slotStart, endAt: slotEnd };
+
+      await expect(freed.coordinator.allocateSession(freed.tx, session)).resolves.toMatchObject({ id: 900 });
+      expect(freedRows.find((row) => row.id === 500)?.state).toBe('cancelled');
+
+      const busy = build();
+      withAllocationTable(busy.tx, [{ station_id: STATION_ID, session_id: 8, state: 'in_service' }]);
+      await expect(busy.coordinator.allocateSession(busy.tx, session)).rejects.toMatchObject({ errorCode: 'STATION_002' });
+    });
+
+    it('releaseNonOccupyingAllocations (extender una atención) respeta la asignación propia y las vivas', async () => {
+      const { coordinator, tx } = build();
+      const rows = withAllocationTable(tx, [
+        { station_id: STATION_ID, session_id: 8, state: 'in_service' },
+        { station_id: STATION_ID, provider_id: PROVIDER_ID, booking_id: 41, booking: booking('confirmed', 'cancelled'), start_at: slotEnd, end_at: new Date(slotEnd.getTime() + 3_600_000) },
+        { station_id: STATION_ID, booking_id: 45, booking: booking('confirmed', 'created'), start_at: new Date(slotEnd.getTime() + 3_600_000), end_at: new Date(slotEnd.getTime() + 7_200_000) },
+        { store_id: 2, station_id: STATION_ID, booking_id: 46, booking: booking('cancelled', null), start_at: slotEnd, end_at: new Date(slotEnd.getTime() + 3_600_000) },
+      ]);
+
+      const released = await coordinator.releaseNonOccupyingAllocations(tx, {
+        storeId: STORE_ID,
+        stationId: STATION_ID,
+        providerId: PROVIDER_ID,
+        startAt: slotStart,
+        endAt: new Date(slotEnd.getTime() + 7_200_000),
+        excludeAllocationId: 500,
+      });
+
+      expect(released).toBe(1);
+      expect(rows.map((row) => row.state)).toEqual(['in_service', 'cancelled', 'confirmed', 'confirmed']);
     });
   });
 });

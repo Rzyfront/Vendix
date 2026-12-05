@@ -908,6 +908,25 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       expect(db.state.bookings.find((b) => b.id === 1)?.status).toBe('confirmed');
     });
 
+    it('QUI-1151: la reserva con anticipo de la orden cancelada se conserva pero libera su estación y profesional', async () => {
+      const db = memoryDb({ products, bookings: orderBookings(), deposits: [{ store_id: STORE, booking_id: 1 }] });
+      const { service, coordinator } = build();
+      await db.$transaction((tx) =>
+        service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50, skipWithDeposit: true, cancelReason: 'Cliente desistió', orderNumber: 'ORD-50' }),
+      );
+      const kept = db.state.bookings.find((b) => b.id === 1);
+      // Booking untouched (the memory db has no deposit writer: the deposit is never touched).
+      expect(kept?.status).toBe('confirmed');
+      expect(kept?.internal_notes).toBeUndefined();
+      // Its allocation is released ('released', not 'cancelled': the booking itself lives on).
+      expect(coordinator.releaseBooking).toHaveBeenCalledWith(expect.anything(), STORE, 1, 'released');
+      expect(coordinator.releaseBooking.mock.calls.map((c) => [c[2], c[3]])).toEqual([
+        [1, 'released'],
+        [2, 'cancelled'],
+        [3, 'cancelled'],
+      ]);
+    });
+
     it('con rejectWithDeposit (PUT /items) rechaza con ORDER_BOOKING_HAS_DEPOSIT y no cancela nada (r2 P1)', async () => {
       const db = memoryDb({ products, bookings: orderBookings(), deposits: [{ store_id: STORE, booking_id: 1 }] });
       const { service, coordinator } = build();

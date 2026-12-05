@@ -1,6 +1,7 @@
 import { AvailabilityService } from './availability.service';
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
+import { matchesWhere } from '../../../testing/prisma-where-matcher';
 
 /**
  * QUI-1151 — what occupies a professional or a station.
@@ -10,36 +11,6 @@ import { ProvidersService } from './providers/providers.service';
  * rule (a NULL column never matches a comparison), so a query that forgets the
  * occupancy clause returns the row and fails.
  */
-
-const sameInstant = (a: unknown, b: unknown) =>
-  a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
-const cmp = (a: unknown) => (a instanceof Date ? a.getTime() : (a as number));
-
-function matchesWhere(row: any, where: any): boolean {
-  if (!where) return true;
-  return Object.entries(where).every(([key, cond]: [string, any]) => {
-    if (key === 'AND') return (cond as any[]).every((c) => matchesWhere(row, c));
-    if (key === 'OR') return (cond as any[]).some((c) => matchesWhere(row, c));
-    if (key === 'NOT') return !matchesWhere(row, cond);
-    const value = row[key];
-    if (cond === null) return value == null;
-    if (cond instanceof Date || typeof cond !== 'object') return sameInstant(value, cond);
-    if ('is' in cond) return value != null && matchesWhere(value, cond.is);
-    if (value == null) return false;
-    return Object.entries(cond).every(([op, arg]: [string, any]) => {
-      switch (op) {
-        case 'in': return arg.some((v: unknown) => sameInstant(v, value));
-        case 'notIn': return !arg.some((v: unknown) => sameInstant(v, value));
-        case 'not': return !sameInstant(value, arg);
-        case 'gt': return cmp(value) > cmp(arg);
-        case 'gte': return cmp(value) >= cmp(arg);
-        case 'lt': return cmp(value) < cmp(arg);
-        case 'lte': return cmp(value) <= cmp(arg);
-        default: throw new Error(`matchesWhere: unsupported operator ${key}.${op}`);
-      }
-    });
-  });
-}
 
 // 2026-08-17 is a Monday.
 const MON = '2026-08-17';

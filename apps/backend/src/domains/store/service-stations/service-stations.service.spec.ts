@@ -1,6 +1,7 @@
 import { RequestContext, RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ServiceStationsService } from './service-stations.service';
+import { matchesWhere } from '../../../testing/prisma-where-matcher';
 
 describe('ServiceStationsService.getPublicUrl', () => {
   const context: RequestContext = { store_id: 10, is_super_admin: false, is_owner: false };
@@ -260,6 +261,27 @@ describe('ServiceStationsService.findAll — próxima reserva y sesión activa',
     // it is the current session, not the next reservation.
     expect(nextCall[0].where.session_id).toBeNull();
     expect(nextCall[0].where.state.in).not.toContain('in_service');
+  });
+
+  it('QUI-1151: la próxima reserva no es una reserva cancelada ni de una orden cancelada', async () => {
+    const future = (hour: number) => new Date(Date.now() + hour * 3_600_000);
+    const rows = [
+      { station_id: 1, booking_id: 8, session_id: null, state: 'confirmed', start_at: future(1), booking: { status: 'confirmed', order_id: 70, order: { state: 'cancelled' }, customer: { first_name: 'Ana', last_name: null } } },
+      { station_id: 1, booking_id: 9, session_id: null, state: 'confirmed', start_at: future(2), booking: { status: 'cancelled', order_id: null, order: null, customer: { first_name: 'Beto', last_name: null } } },
+      { station_id: 1, booking_id: 10, session_id: null, state: 'confirmed', start_at: future(3), booking: { status: 'confirmed', order_id: 71, order: { state: 'created' }, customer: { first_name: 'Carla', last_name: null } } },
+    ];
+    prisma.service_allocations.findMany.mockImplementation((args: any) =>
+      Promise.resolve(
+        args.where.state === 'in_service'
+          ? []
+          // The REAL where, evaluated in memory; `distinct` keeps the first row per station.
+          : rows.filter((row) => matchesWhere({ store_id: 10, ...row }, args.where)).slice(0, 1),
+      ),
+    );
+
+    const result = await run(() => service.findAll({} as any));
+
+    expect((result.data as any[])[0].next_reservation).toMatchObject({ booking_id: 10, customer_name: 'Carla' });
   });
 });
 

@@ -1491,8 +1491,26 @@ export class ServiceSessionsService {
       if (claimed.count !== 1) throw new VendixHttpException(ErrorCodes.STATION_006);
       const allocation = await tx.service_allocations.findFirst({ where: { store_id: storeId, session_id: id, state: 'in_service' } });
       if (!allocation || plannedEndAt <= allocation.end_at || plannedEndAt <= now) throw new VendixHttpException(ErrorCodes.STATION_009);
+      // QUI-1151: an allocation of a cancelled booking or order in the added time is released
+      // (it no longer occupies) instead of blocking the extension or failing with 23P01.
+      await this.allocationCoordinator.releaseNonOccupyingAllocations(tx, {
+        storeId,
+        stationId: allocation.station_id,
+        providerId: allocation.provider_id,
+        startAt: allocation.start_at,
+        endAt: plannedEndAt,
+        excludeAllocationId: allocation.id,
+      });
       const conflict = await tx.service_allocations.findFirst({
-        where: { store_id: storeId, id: { not: allocation.id }, state: { in: ACTIVE_ALLOCATIONS }, start_at: { lt: plannedEndAt }, end_at: { gt: allocation.start_at }, OR: [{ station_id: allocation.station_id }, ...(allocation.provider_id ? [{ provider_id: allocation.provider_id }] : [])] },
+        where: {
+          store_id: storeId,
+          id: { not: allocation.id },
+          state: { in: ACTIVE_ALLOCATIONS },
+          start_at: { lt: plannedEndAt },
+          end_at: { gt: allocation.start_at },
+          OR: [{ station_id: allocation.station_id }, ...(allocation.provider_id ? [{ provider_id: allocation.provider_id }] : [])],
+          AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
+        },
         orderBy: { start_at: 'asc' },
         select: { id: true, start_at: true },
       });

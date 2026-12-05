@@ -60,6 +60,25 @@ export const ALLOCATION_OF_OCCUPYING_BOOKING: Prisma.service_allocationsWhereInp
 };
 
 /**
+ * Inverse of {@link ALLOCATION_OF_OCCUPYING_BOOKING}: an allocation still in an
+ * active state whose booking is cancelled or belongs to a cancelled order. The
+ * station/provider exclusion constraints only look at the allocation state, so
+ * these rows must be released before inserting an overlapping allocation;
+ * otherwise the insert fails with 23P01 although every read reports it free.
+ * Session-owned rows (`booking_id` NULL) never match.
+ */
+export const ALLOCATION_OF_NON_OCCUPYING_BOOKING: Prisma.service_allocationsWhereInput = {
+  booking: {
+    is: {
+      OR: [
+        { status: { in: NON_OCCUPYING_BOOKING_STATUSES } },
+        { order: { is: { state: order_state_enum.cancelled } } },
+      ],
+    },
+  },
+};
+
+/**
  * Leaves one booking out of an occupancy read (the booking being rescheduled
  * keeps its own time free). For allocations it keeps session-owned rows: a
  * plain `booking_id: { not }` would drop the NULL owners in SQL.

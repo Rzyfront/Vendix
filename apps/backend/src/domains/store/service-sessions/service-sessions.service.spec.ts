@@ -4,6 +4,9 @@ import { ServiceSessionsService } from './service-sessions.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { rentalBlocksConsumed } from './utils/session-order-lines.util';
 import { BusinessHoursService } from '../reservations/business-hours/business-hours.service';
+import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
+import { ALLOCATION_OF_OCCUPYING_BOOKING } from '../reservations/booking-occupancy.util';
+import { matchesWhere } from '../../../testing/prisma-where-matcher';
 
 const field = (id: number, overrides: Record<string, unknown> = {}) => ({
   id,
@@ -1163,12 +1166,61 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
         },
       };
       prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      const releaseNonOccupyingAllocations = jest.fn().mockResolvedValue(0);
+      (service as any).allocationCoordinator = { releaseNonOccupyingAllocations };
       jest.spyOn(service, 'findOne').mockResolvedValue({ id: 21, status: 'open' } as any);
       await expect(service.extend(21, new Date(now + 5 * 3_600_000))).rejects.toMatchObject({
         errorCode: 'STATION_002',
         response: expect.objectContaining({ message: expect.stringContaining('02:00') }),
       });
       expect(tx.service_allocations.updateMany).not.toHaveBeenCalled();
+      // QUI-1151: the stale rows of the added time are released first, never the session's own.
+      expect(releaseNonOccupyingAllocations).toHaveBeenCalledWith(tx, {
+        storeId: 1,
+        stationId: 9,
+        providerId: null,
+        startAt: new Date(now - 3_600_000),
+        endAt: new Date(now + 5 * 3_600_000),
+        excludeAllocationId: 5,
+      });
+      // The conflict check reads the same "occupied" rule.
+      expect(tx.service_allocations.findFirst.mock.calls[1][0].where.AND).toEqual([ALLOCATION_OF_OCCUPYING_BOOKING]);
+    });
+
+    it('QUI-1151: extiende sobre la asignación de una orden cancelada (la libera) y no sobre una reserva viva', async () => {
+      const now = Date.now();
+      const own = { id: 5, store_id: 1, station_id: 9, provider_id: null, booking_id: null, session_id: 21, booking: null, expires_at: null, state: 'in_service', start_at: new Date(now - 3_600_000), end_at: new Date(now + 3_600_000) };
+      const later = (id: number, booking: any) => ({ id, store_id: 1, station_id: 9, provider_id: null, booking_id: 40 + id, session_id: null, booking, expires_at: null, state: 'confirmed', start_at: new Date(now + 2 * 3_600_000), end_at: new Date(now + 3 * 3_600_000) });
+      const run = async (rows: any[]) => {
+        const tx: any = {
+          service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+          service_allocations: {
+            findFirst: jest.fn(async ({ where }: any) => rows.find((row) => matchesWhere(row, where)) ?? null),
+            updateMany: jest.fn(async ({ where, data }: any) => {
+              const hit = rows.filter((row) => matchesWhere(row, where));
+              hit.forEach((row) => Object.assign(row, data));
+              return { count: hit.length };
+            }),
+          },
+          service_session_tokens: { updateMany: jest.fn() },
+          service_progress_events: { create: jest.fn() },
+        };
+        prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+        (service as any).allocationCoordinator = new ServiceAllocationCoordinator({} as any, {} as any);
+        (service as any).notifications = { push: jest.fn() };
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 21, status: 'open' } as any);
+        return service.extend(21, new Date(now + 4 * 3_600_000));
+      };
+
+      const freed = [{ ...own }, later(6, { status: 'confirmed', order_id: 70, order: { state: 'cancelled' } })];
+      await expect(run(freed)).resolves.toMatchObject({ id: 21 });
+      expect(freed[0].end_at).toEqual(new Date(now + 4 * 3_600_000));
+      expect(freed[1].state).toBe('cancelled');
+
+      const busy = [{ ...own }, later(7, { status: 'confirmed', order_id: 71, order: { state: 'created' } })];
+      await expect(run(busy)).rejects.toMatchObject({ errorCode: 'STATION_002' });
+      expect(busy[0].end_at).toEqual(new Date(now + 3_600_000));
+      expect(busy[1].state).toBe('confirmed');
     });
   });
 });
@@ -2164,6 +2216,9 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
   });
 
   describe('extend — cobro del tiempo extendido (S10)', () => {
+    beforeEach(() => {
+      (service as any).allocationCoordinator = { releaseNonOccupyingAllocations: jest.fn().mockResolvedValue(0) };
+    });
     const NOW = Date.now();
     const oldEnd = new Date(NOW + 3_600_000);
     const newEnd = new Date(NOW + 2 * 3_600_000);

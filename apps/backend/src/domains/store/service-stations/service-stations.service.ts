@@ -7,6 +7,7 @@ import {
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { ALLOCATION_OF_OCCUPYING_BOOKING } from '../reservations/booking-occupancy.util';
 import {
   CreateServiceStationDto,
   CreateStationExceptionDto,
@@ -86,6 +87,8 @@ export class ServiceStationsService {
           state: { in: ACTIVE_ALLOCATION_STATES.filter((state) => state !== 'in_service') },
           session_id: null,
           start_at: { gte: new Date() },
+          // QUI-1151: a booking cancelled, or of a cancelled order, is not the station's next reservation.
+          AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
         },
         orderBy: [{ station_id: 'asc' }, { start_at: 'asc' }],
         distinct: ['station_id'],

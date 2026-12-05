@@ -472,9 +472,11 @@ export class OrderLineBookingsService {
    * round-trip `booking_id`, e.g. the AI `update_order_items` tool); each one
    * keeps one booking WITHOUT station of its product/variant. Station lines
    * always name their booking (SERVICE_BOOKING_001), so they never claim.
-   * `skipWithDeposit` leaves untouched a booking with deposit movements: its
-   * money is settled from the booking (`ReservationsService.cancel`), and it
-   * is returned in `keptWithDeposit` so the caller warns the operator.
+   * `skipWithDeposit` (order cancellation only) keeps a booking with deposit
+   * movements: its money is settled from the booking
+   * (`ReservationsService.cancel`), and it is returned in `keptWithDeposit` so
+   * the caller warns the operator. Its station/professional allocation is
+   * still released (QUI-1151): a booking of a cancelled order does not occupy.
    * `rejectWithDeposit` (r2 P1, `PUT /items`) throws ORDER_BOOKING_HAS_DEPOSIT
    * instead, before anything is cancelled.
    * `cancelReason` (QUI-1151, order cancellation): the order's reason is
@@ -551,6 +553,10 @@ export class OrderLineBookingsService {
       }
       for (const booking of heldRows) {
         keptWithDeposit.push({ id: booking.id, booking_number: booking.booking_number });
+        // QUI-1151: the booking stays (its deposit is settled from Reservas) but the
+        // cancelled order no longer occupies its station or professional. The deposit
+        // and the booking status are left untouched.
+        await this.allocationCoordinator.releaseBooking(tx, input.storeId, booking.id, 'released');
       }
       toCancel = toCancel.filter((id) => !held.has(id));
     }
