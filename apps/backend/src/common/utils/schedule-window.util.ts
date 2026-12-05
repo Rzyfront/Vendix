@@ -122,13 +122,17 @@ export function isMultiDaySpan(minutes: number): boolean {
 }
 
 /**
- * QUI-1155 — a service of 12 hours or more is "long": its entry hours follow the
- * normal step of the agenda (not blocks the size of the service) and only its
- * START has to fall inside the working window; it runs its whole duration from
- * the entry, past the closing time and into the next days if needed. The whole
- * span still has to be free (bookings, allocations, station exceptions). Every
- * validator uses this same threshold so what availability offers is exactly what
- * booking accepts. Multi-day services (QUI-1060/QUI-1123) are long services too.
+ * QUI-1155 — a service of 12 hours or more is "long": it never fits a working
+ * day, so wherever the whole span has to fit a calendar (a provider's schedule,
+ * a station), only its START has to fall inside the working window and it runs
+ * its whole duration from the entry, past the closing time and into the next
+ * days if needed. The whole span still has to be free (bookings, allocations,
+ * station exceptions). Every validator uses this same threshold so what
+ * availability offers is exactly what booking accepts. Multi-day services
+ * (QUI-1060/QUI-1123) are long services too.
+ *
+ * QUI-1123 r2 (Rafael): this threshold no longer decides the entry step nor the
+ * free entry of a service without provider (`entrySpans`).
  */
 export const LONG_SERVICE_MIN_MINUTES = 720;
 
@@ -136,30 +140,69 @@ export function isLongServiceSpan(minutes: number): boolean {
   return minutes >= LONG_SERVICE_MIN_MINUTES;
 }
 
-/** QUI-1155 — normal step of the agenda between the entry hours of a long service. */
+/** QUI-1155 / QUI-1123 r2 — normal step of the agenda between the entry hours of a service. */
 export const AGENDA_ENTRY_STEP_MINUTES = 30;
 
 /**
- * Entry spans of a service inside `window` (minutes from the window's start day).
- * - Regular service (< 12 h): grid anchored at the window start, step
- *   `duration + buffer`, every span fully inside the window (historic behavior).
- * - Long service (>= 12 h, QUI-1155): an entry every `AGENDA_ENTRY_STEP_MINUTES`
- *   from the window start while the entry is before the window end; each span
- *   lasts exactly `duration` and may run past the window.
+ * QUI-1123 r2 — a service whose own grid (`duration + buffer`) is at most an hour
+ * keeps it, exactly as before (30/60 min services of a salon or a spa: their own
+ * grid already offers an entry at least every hour). Longer services enter every
+ * `AGENDA_ENTRY_STEP_MINUTES`, whatever their duration (the 12 h threshold of
+ * QUI-1155 no longer decides it).
  */
-export function entrySpans(window: Span, duration: number, buffer: number): Span[] {
+export const OWN_GRID_MAX_MINUTES = 60;
+
+/** QUI-1123 r2 — true when the service enters on the agenda step instead of its own grid. */
+export function entersOnAgendaStep(duration: number, buffer: number): boolean {
+  return duration + Math.max(0, buffer) > OWN_GRID_MAX_MINUTES;
+}
+
+/** QUI-1123 r2 — step between the entry hours of a service (see `OWN_GRID_MAX_MINUTES`). */
+export function entryStepMinutes(duration: number, buffer: number): number {
+  return entersOnAgendaStep(duration, buffer)
+    ? AGENDA_ENTRY_STEP_MINUTES
+    : Math.max(1, duration + Math.max(0, buffer));
+}
+
+/**
+ * Entry spans of a service inside `window` (minutes from the window's start day),
+ * one every `entryStepMinutes` from the window start.
+ * - Fitting (a provider's schedule, a station, a short service): every span lies
+ *   fully inside the window, so nobody is booked outside their hours.
+ * - Free entry: only the entry has to be before the window end; each span lasts
+ *   exactly `duration` and may run past the window. Long services (>= 12 h,
+ *   QUI-1155) always; with `freeEntry` (QUI-1123 r2: a service without provider,
+ *   inside the store hours) every service that enters on the agenda step.
+ */
+export function entrySpans(
+  window: Span,
+  duration: number,
+  buffer: number,
+  options: { freeEntry?: boolean } = {},
+): Span[] {
   const spans: Span[] = [];
   if (duration <= 0) return spans;
-  if (isLongServiceSpan(duration)) {
-    for (let start = window.startMin; start < window.endMin; start += AGENDA_ENTRY_STEP_MINUTES) {
-      spans.push({ startMin: start, endMin: start + duration });
-    }
-    return spans;
-  }
-  for (let start = window.startMin; start + duration <= window.endMin; start += duration + buffer) {
+  const free =
+    isLongServiceSpan(duration) || (options.freeEntry === true && entersOnAgendaStep(duration, buffer));
+  const step = entryStepMinutes(duration, buffer);
+  for (let start = window.startMin; free ? start < window.endMin : start + duration <= window.endMin; start += step) {
     spans.push({ startMin: start, endMin: start + duration });
   }
   return spans;
+}
+
+/**
+ * QUI-1123 r2 — minutes an entry must keep from the bookings around it. The own
+ * grid of a short service already spaces its entries by the buffer (nothing to
+ * add, exactly as before); the 30 min step does not, so the buffer pads the span.
+ */
+export function occupancyPadMinutes(duration: number, buffer: number): number {
+  return entersOnAgendaStep(duration, buffer) ? Math.max(0, buffer) : 0;
+}
+
+/** `span` widened by `pad` minutes on both sides (see `occupancyPadMinutes`). */
+export function paddedSpan(span: Span, pad: number): Span {
+  return pad > 0 ? { startMin: span.startMin - pad, endMin: span.endMin + pad } : span;
 }
 
 /**

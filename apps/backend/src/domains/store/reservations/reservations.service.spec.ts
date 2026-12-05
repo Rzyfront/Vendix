@@ -2803,6 +2803,24 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', end_date: null, departure_id: 2, pax_adults: 4 });
   });
 
+  it('QUI-1123 r2: un paquete de agenda fija solo entra a la hora fija de su salida, aunque llegue otra hora', async () => {
+    const { service, bookings, servicePlans } = build();
+    (servicePlans.resolveBooking as jest.Mock).mockResolvedValueOnce({
+      date: '2099-02-10', endDate: null, departureId: 2, paxAdults: 2, paxChildren: 0, totalPax: 2,
+      price: 1_700_000, unitPrice: 850_000, priceMode: 'per_person', priceSource: 'base', departureTime: '07:30',
+    });
+    const prisma = (service as any).prisma;
+    const hourlyPackage = { ...plan, id: 300, plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hours' };
+    prisma.products.findFirst.mockImplementationOnce(() => Promise.resolve(hourlyPackage));
+
+    await service.create({
+      customer_id: 1, product_id: 300, date: '2099-02-10', departure_id: 2, pax_adults: 2,
+      start_time: '13:00', end_time: '21:00',
+    } as any);
+
+    expect(bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', departure_id: 2 });
+  });
+
   it('regresión: un servicio por horas sigue apartándose con hold', async () => {
     const { service, bookings } = build();
     await service.hold({ customer_id: 1, product_id: 100, date: '2099-02-10', start_time: '10:00', end_time: '11:00' });

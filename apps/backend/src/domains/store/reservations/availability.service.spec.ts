@@ -531,10 +531,51 @@ describe('AvailabilityService — free_booking longer than the open day (multi-d
     expect(slots.find((s) => s.start_time === '15:00')).toMatchObject({ end_time: '03:00', end_date: '2026-08-18' });
   });
 
-  it('keeps the regular grid for services that fit the day', async () => {
+  // QUI-1123 r2 (Rafael): without provider the entry is free for every service longer
+  // than an hour. Before, a 5 h tour only had 09:00 and 14:00 (its own-duration grid).
+  it('QUI-1123 r2: a 300 min tour without provider enters every 30 min and runs past the closing', async () => {
     const service = buildService(tour(300));
     const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
-    expect(slots.map((s) => `${s.start_time}-${s.end_time}`)).toEqual(['09:00-14:00', '14:00-19:00']);
+    expect(slots).toHaveLength(20); // 09:00 .. 18:30
+    expect(slots[0]).toMatchObject({ start_time: '09:00', end_time: '14:00' });
+    expect(slots[1]).toMatchObject({ start_time: '09:30', end_time: '14:30' });
+    expect(slots[slots.length - 1]).toMatchObject({ start_time: '18:30', end_time: '23:30' });
+    expect(slots.every((s) => s.total_available > 0)).toBe(true);
+  });
+
+  it('QUI-1123 r2: a 10 h tour without provider enters every 30 min of the store hours', async () => {
+    const service = buildService(tour(600));
+    const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(slots.map((s) => s.start_time)).toEqual([
+      '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '13:00', '13:30',
+      '14:00', '14:30', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '18:30',
+    ]);
+    // 17:30 + 10 h ends 03:30 of the next day.
+    expect(slots.find((s) => s.start_time === '17:30')).toMatchObject({ end_time: '03:30', end_date: '2026-08-18' });
+    // A closed day offers nothing (Friday is not in the store hours).
+    await expect(service.getAvailableSlots(10, '2026-08-21', '2026-08-21')).resolves.toEqual([]);
+  });
+
+  it('QUI-1123 r2: a package with free agenda (on_demand, by hours) enters every 30 min like a service', async () => {
+    const service = buildService({
+      ...tour(480),
+      service_pricing_type: 'package',
+      service_duration_unit: 'hour',
+      plan_duration_days: null,
+      plan_departure_mode: 'on_demand',
+    });
+    const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(slots).toHaveLength(20); // 09:00 .. 18:30
+    expect(slots.find((s) => s.start_time === '13:30')).toMatchObject({ end_time: '21:30' });
+  });
+
+  it('QUI-1123 r2 (S4): a 60 min service without provider keeps its hourly grid inside the store hours', async () => {
+    const service = buildService(tour(60));
+    const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
+    expect(slots.map((s) => s.start_time)).toEqual([
+      '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00',
+    ]);
+    expect(slots.some((s) => s.end_date)).toBe(false);
   });
 });
 
@@ -733,7 +774,9 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
     expect(slots[0].available_providers.map((p) => p.id)).toEqual([5]);
   });
 
-  it('QUI-1060: la rejilla normal sigue igual para un servicio que cabe en el día', async () => {
+  // QUI-1123 r2: a service longer than an hour enters every 30 min (before: 08:00 and
+  // 10:00), always inside the provider's schedule — never past 12:00.
+  it('QUI-1060 / QUI-1123 r2: un servicio de 2 h que cabe en el día entra cada 30 min dentro del horario', async () => {
     const { service } = buildService({
       product: { service_duration_minutes: 120 },
       storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '12:00' }],
@@ -741,8 +784,41 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '12:00', is_active: true }],
     });
     const slots = await service.getAvailableSlots(10, '2026-11-16', '2026-11-16');
-    expect(slots.map((s) => s.start_time)).toEqual(['08:00', '10:00']);
+    expect(slots.map((s) => `${s.start_time}-${s.end_time}`)).toEqual([
+      '08:00-10:00', '08:30-10:30', '09:00-11:00', '09:30-11:30', '10:00-12:00',
+    ]);
     expect(slots.some((s) => s.end_date)).toBe(false);
+  });
+
+  describe('QUI-1123 r2 — entrada cada 30 min con profesional (respeta su horario)', () => {
+    const MONDAY = '2026-11-16';
+
+    it('un tour de 10 h con profesional de 07:00 a 18:00 solo ofrece entradas que caben en su horario', async () => {
+      const { service } = buildService({
+        product: { service_duration_minutes: 600 },
+        storeHours: [{ day_of_week: 1, start_time: '06:00', end_time: '22:00' }],
+        providers: ana,
+        schedules: [{ provider_id: 5, day_of_week: 1, start_time: '07:00', end_time: '18:00', is_active: true }],
+      });
+      const slots = await service.getAvailableSlots(10, MONDAY, MONDAY);
+      expect(slots.map((s) => `${s.start_time}-${s.end_time}`)).toEqual(['07:00-17:00', '07:30-17:30', '08:00-18:00']);
+      await expect(service.isSlotAvailable(10, MONDAY, '08:30', '18:30', 5)).resolves.toBe(false);
+    });
+
+    it('una cita del profesional ocupa las entradas que la cruzan, con su buffer', async () => {
+      const { service } = buildService({
+        product: { service_duration_minutes: 120, buffer_minutes: 15 },
+        storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '14:00' }],
+        providers: ana,
+        schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '14:00', is_active: true }],
+        bookings: [{ provider_id: 5, date: new Date(`${MONDAY}T00:00:00.000Z`), end_date: null, start_time: '08:00', end_time: '10:00' }],
+      });
+      const slots = await service.getAvailableSlots(10, MONDAY, MONDAY);
+      const free = slots.filter((s) => !s.is_booked).map((s) => s.start_time);
+      // 10:00 would leave no buffer after the 08:00-10:00 booking.
+      expect(free).toEqual(['10:30', '11:00', '11:30', '12:00']);
+      expect(slots.filter((s) => s.is_booked).map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00']);
+    });
   });
 
   // QUI-1060 (revisión) — servicios de varios días: la creación acepta la salida que
@@ -1286,6 +1362,21 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       expect(all.find((s) => s.start_time === '23:00')).toMatchObject({ is_booked: true, total_available: 0 });
       const free = await service.getAvailableSlots(10, FRIDAY, FRIDAY, { include_booked: false });
       expect(free.find((s) => s.start_time === '23:00')).toBeUndefined();
+    });
+
+    it('QUI-1123 r2: a 2 h service enters every 30 min and keeps its buffer before a station allocation', async () => {
+      const { service } = buildService({
+        product: { ...stationProduct, service_duration_minutes: 120, buffer_minutes: 15 },
+        storeHours: [{ day_of_week: 5, start_time: '08:00', end_time: '14:00' }],
+        stations: [station],
+        stationSchedules: [{ station_id: 3, weekday: 5, start_time: '08:00', end_time: '14:00', is_active: true }],
+        // 11:00-13:15 Bogota (UTC-5), buffer included.
+        allocations: [{ station_id: 3, provider_id: null, start_at: new Date('2026-11-13T16:00:00.000Z'), end_at: new Date('2026-11-13T18:15:00.000Z') }],
+      });
+      const slots = await service.getAvailableSlots(10, FRIDAY, FRIDAY);
+      expect(slots.map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00']);
+      // 09:00-11:00 would leave no buffer before the 11:00 allocation.
+      expect(slots.filter((s) => !s.is_booked).map((s) => s.start_time)).toEqual(['08:00', '08:30']);
     });
 
     it('opens a weekend cava when the store hours cover it, even with the Mon-Fri working_days default', async () => {

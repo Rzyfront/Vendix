@@ -18,6 +18,9 @@ import {
   isMultiDaySpan,
   startsWithin,
   entrySpans,
+  entryStepMinutes,
+  occupancyPadMinutes,
+  paddedSpan,
   isLongServiceSpan,
   durationEnd,
   longServiceEnd,
@@ -412,6 +415,47 @@ describe('schedule-window.util', () => {
       expect(entrySpans(day, 60, 0).map((s) => s.startMin)).toEqual([480, 540]);
       expect(entrySpans(day, 45, 15).map((s) => s.startMin)).toEqual([480, 540]);
       expect(entrySpans(day, 0, 0)).toEqual([]);
+      // Free entry does not apply to them either (QUI-1123 r2: 30/60 min unchanged).
+      expect(entrySpans(day, 60, 0, { freeEntry: true }).map((s) => s.startMin)).toEqual([480, 540]);
+    });
+
+    it('a service longer than an hour enters every 30 min and every span fits the window (QUI-1123 r2)', () => {
+      const day = { startMin: 8 * 60, endMin: 11 * 60 };
+      expect(entrySpans(day, 90, 0)).toEqual([
+        { startMin: 480, endMin: 570 },
+        { startMin: 510, endMin: 600 },
+        { startMin: 540, endMin: 630 },
+        { startMin: 570, endMin: 660 },
+      ]);
+      // A 50 min service with a 15 min buffer (own grid 65 min) enters every 30 min too.
+      expect(entrySpans(day, 50, 15).map((s) => s.startMin)).toEqual([480, 510, 540, 570, 600]);
+    });
+
+    it('free entry: a 10 h service without provider enters every 30 min and runs past the closing (QUI-1123 r2)', () => {
+      const store = { startMin: 7 * 60, endMin: 18 * 60 };
+      // Fitting the window (a provider working 07:00-18:00) it only enters 07:00 .. 08:00.
+      expect(entrySpans(store, 600, 0).map((s) => s.startMin)).toEqual([420, 450, 480]);
+      const free = entrySpans(store, 600, 0, { freeEntry: true });
+      expect(free).toHaveLength(22); // 07:00 .. 17:30
+      expect(free[0]).toEqual({ startMin: 420, endMin: 1020 });
+      expect(free[free.length - 1]).toEqual({ startMin: 17 * 60 + 30, endMin: 17 * 60 + 30 + 600 });
+    });
+
+    it('entry step: the own grid up to an hour, 30 min beyond (QUI-1123 r2)', () => {
+      expect(entryStepMinutes(15, 0)).toBe(15);
+      expect(entryStepMinutes(30, 0)).toBe(30);
+      expect(entryStepMinutes(45, 15)).toBe(60);
+      expect(entryStepMinutes(60, 0)).toBe(60);
+      expect(entryStepMinutes(60, 15)).toBe(30);
+      expect(entryStepMinutes(600, 0)).toBe(30);
+    });
+
+    it('the buffer pads the occupancy only on the 30 min step (QUI-1123 r2)', () => {
+      expect(occupancyPadMinutes(60, 0)).toBe(0);
+      expect(occupancyPadMinutes(45, 15)).toBe(0);
+      expect(occupancyPadMinutes(120, 15)).toBe(15);
+      expect(paddedSpan({ startMin: 600, endMin: 720 }, 15)).toEqual({ startMin: 585, endMin: 735 });
+      expect(paddedSpan({ startMin: 600, endMin: 720 }, 0)).toEqual({ startMin: 600, endMin: 720 });
     });
 
     it('the long threshold is 12 h', () => {
