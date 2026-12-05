@@ -791,6 +791,73 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
     });
   });
 
+  describe('PR #1667 r3 P1-A: un servicio largo vendido en el POS termina en entrada + duración exacta', () => {
+    const twoDays = { id: 40, store_id: STORE, requires_station: false, ...bookable, service_duration_minutes: 2880 };
+    const twoDaysStation = { ...twoDays, id: 41, requires_station: true };
+    const longServices = [
+      { provider_id: 5, product_id: 40, provider: { id: 5, is_active: true, store_id: STORE } },
+      { provider_id: 4, product_id: 41, provider: { id: 4, is_active: true, store_id: STORE } },
+    ];
+    const SAT = '2030-01-12';
+    const sell = (db: ReturnType<typeof memoryDb>, service: OrderLineBookingsService, line: any) =>
+      db.$transaction((tx) => service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [line] }));
+
+    it('2 días con profesional desde el sábado 9:00: se guarda hasta el lunes 9:00', async () => {
+      const db = memoryDb({ products: [twoDays], providerServices: longServices });
+      const { service, availability } = build();
+      await sell(db, service, { orderItemId: 1, productId: 40, productVariantId: null, booking: { provider_id: 5, date: SAT, start_time: '09:00', end_time: '09:00' } });
+      expect(db.state.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00' });
+      expect(dayOf(db.state.bookings[0].end_date)).toBe('2030-01-14');
+      // The slot check receives the real end day too.
+      expect(availability.isSlotAvailable).toHaveBeenCalledWith(40, SAT, '09:00', '09:00', 5, undefined, '2030-01-14');
+    });
+
+    it('2 días: una cita del profesional el domingo a mediodía choca y no se vende dos veces', async () => {
+      const db = memoryDb({
+        products: [twoDays],
+        providerServices: longServices,
+        bookings: [
+          { id: 1, store_id: STORE, provider_id: 5, date: new Date('2030-01-13'), start_time: '12:00', end_time: '13:00', status: 'confirmed', booking_number: 'BKG-20300113-0001' },
+        ],
+      });
+      const { service } = build();
+      await expect(
+        sell(db, service, { orderItemId: 1, productId: 40, productVariantId: null, booking: { provider_id: 5, date: SAT, start_time: '09:00', end_time: '09:00' } }),
+      ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
+      expect(db.state.bookings).toHaveLength(1);
+    });
+
+    it('2 días con estación fija: la estación recibe el fin del lunes (2880 min), no el del domingo', async () => {
+      const db = memoryDb({ products: [twoDaysStation], providerServices: longServices });
+      const { service, coordinator } = build();
+      await sell(db, service, { orderItemId: 1, productId: 41, productVariantId: null, booking: { station_id: 7, provider_id: 4, date: SAT, start_time: '09:00', end_time: '09:00' } });
+      expect(dayOf(db.state.bookings[0].end_date)).toBe('2030-01-14');
+      expect(coordinator.allocateBooking).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ date: SAT, startTime: '09:00', endTime: '09:00', endDate: '2030-01-14' }),
+      );
+    });
+
+    it('la variante de 12 h manda: el fin es entrada + 12 h aunque el carrito envíe otra hora', async () => {
+      const db = memoryDb({
+        products: [{ ...twoDays, service_duration_minutes: 60 }],
+        providerServices: longServices,
+        variants: [{ id: 77, product_id: 40, service_duration_minutes: 720 }],
+      });
+      const { service } = build();
+      await sell(db, service, { orderItemId: 1, productId: 40, productVariantId: 77, booking: { provider_id: 5, date: SAT, start_time: '15:00', end_time: '16:00' } });
+      expect(db.state.bookings[0]).toMatchObject({ start_time: '15:00', end_time: '03:00' });
+      expect(dayOf(db.state.bookings[0].end_date)).toBe('2030-01-13');
+    });
+
+    it('un servicio de 60 min no cambia: guarda la hora del carrito y sin end_date', async () => {
+      const db = memoryDb({ products: [{ ...twoDays, service_duration_minutes: 60 }], providerServices: longServices });
+      const { service } = build();
+      await sell(db, service, { orderItemId: 1, productId: 40, productVariantId: null, booking: { provider_id: 5, date: SAT, start_time: '10:00', end_time: '11:00' } });
+      expect(db.state.bookings[0]).toMatchObject({ start_time: '10:00', end_time: '11:00', end_date: null });
+    });
+  });
+
   it('QUI-1090: un servicio por días (reserva libre, sin estación) arranca a la hora de llegada y termina al cumplir su duración', async () => {
     const days = {
       id: 30,

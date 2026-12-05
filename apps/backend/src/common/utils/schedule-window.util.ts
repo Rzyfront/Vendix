@@ -215,6 +215,26 @@ export function bookingEndDateFor(date: string, startTime: string, endTime: stri
   return toMinutes(endTime) <= toMinutes(startTime) ? addDaysToDateString(date, 1) : null;
 }
 
+/**
+ * QUI-1155 / QUI-1123 — end of a service that lasts exactly `duration` minutes
+ * from `startTime` on `date`. A clock time alone cannot say on which day a long
+ * service ends (2 days from 09:00 ends at 09:00 of D+2, not D+1), so the day is
+ * derived from the duration. `end_date` is null when it ends that same day.
+ */
+export function durationEnd(
+  date: string,
+  startTime: string,
+  duration: number,
+): { end_time: string; end_date: string | null } {
+  const endMin = toMinutes(startTime) + duration;
+  const days = Math.floor(endMin / DAY_MIN);
+  const clock = endMin % DAY_MIN;
+  return {
+    end_time: `${String(Math.floor(clock / 60)).padStart(2, '0')}:${String(clock % 60).padStart(2, '0')}`,
+    end_date: days >= 1 ? addDaysToDateString(date.slice(0, 10), days) : null,
+  };
+}
+
 type DateLike = Date | string;
 
 function dateOnly(value: DateLike): string {

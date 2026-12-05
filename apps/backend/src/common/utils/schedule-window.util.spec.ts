@@ -19,6 +19,7 @@ import {
   startsWithin,
   entrySpans,
   isLongServiceSpan,
+  durationEnd,
 } from './schedule-window.util';
 
 const week = (entries: Record<number, ClockWindow[]>) =>
@@ -416,6 +417,13 @@ describe('schedule-window.util', () => {
       expect(isLongServiceSpan(719)).toBe(false);
       expect(isLongServiceSpan(720)).toBe(true);
       expect(isLongServiceSpan(2880)).toBe(true);
+    });
+
+    it('durationEnd: the end day comes from the duration, not from the clock (PR #1667 r3 P1-A)', () => {
+      expect(durationEnd('2027-01-09', '09:00', 2880)).toEqual({ end_time: '09:00', end_date: '2027-01-11' });
+      expect(durationEnd('2027-01-09', '15:00', 720)).toEqual({ end_time: '03:00', end_date: '2027-01-10' });
+      expect(durationEnd('2027-01-09', '12:00', 720)).toEqual({ end_time: '00:00', end_date: '2027-01-10' });
+      expect(durationEnd('2027-01-09', '08:00', 720)).toEqual({ end_time: '20:00', end_date: null });
     });
   });
 });
