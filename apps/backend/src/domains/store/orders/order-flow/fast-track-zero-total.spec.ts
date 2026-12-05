@@ -64,8 +64,12 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
         return {} as any;
       });
     jest.spyOn(service as any, 'fastTrackIncludes').mockReturnValue({});
+    const kitchen = jest
+      .spyOn(service as any, 'hasPendingKitchenItems')
+      .mockResolvedValue(false);
     return {
       service,
+      kitchen,
       updateState,
       pay,
       ship,
@@ -101,6 +105,18 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     expect(t.pay).not.toHaveBeenCalled();
     expect(t.updateState).toHaveBeenCalledWith(1, 'processing', {});
     expect(t.state()).toBe('finished');
+  });
+
+  it('una orden de $0 con platos pendientes en cocina no avanza', async () => {
+    const t = build({ state: 'created', grand_total: 0, remaining_balance: 0 });
+    t.kitchen.mockResolvedValue(true);
+
+    await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+    expect(t.updateState).not.toHaveBeenCalled();
+    expect(t.ship).not.toHaveBeenCalled();
+    expect(t.state()).toBe('created');
   });
 
   it('una orden con saldo sigue exigiendo el medio de pago', async () => {

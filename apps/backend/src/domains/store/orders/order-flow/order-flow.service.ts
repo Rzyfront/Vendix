@@ -10239,6 +10239,17 @@ export class OrderFlowService {
     // promover draft->created (idempotente; no re-consume lo consumido al fire)
     // y avanzar a processing sin tocar pagos. Igual para la orden de $0.
     if (splitSettled || zeroTotalWithoutPayment) {
+      // Igual que `payOrder({ strictKitchenPending })`: sin esto, la orden de
+      // $0 con platos en cocina caería en `ship` y quedaría a medio entregar.
+      if (
+        zeroTotalWithoutPayment &&
+        !splitSettled &&
+        (await this.hasPendingKitchenItems(orderId))
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
+        );
+      }
       const stuck = await this.getOrder(orderId);
       if (stuck.state === 'draft') {
         await this.promoteDraftToCreated(orderId, stuck.store_id);
