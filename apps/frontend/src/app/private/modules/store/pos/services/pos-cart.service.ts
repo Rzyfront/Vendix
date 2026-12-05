@@ -626,6 +626,17 @@ export class PosCartService {
   updateCartItemPrice(
     request: UpdateCartItemPriceRequest,
   ): Observable<CartState> {
+    const adoptedId = this.cartState().linkedOrderId;
+    if (adoptedId != null) {
+      try {
+        return this.replaceAdoptedOrderItems(
+          adoptedId,
+          this.processUpdateCartItemPrice(request).items,
+        );
+      } catch (error) {
+        return throwError(() => error);
+      }
+    }
     return of(request).pipe(
       map((req) => this.processUpdateCartItemPrice(req)),
       tap((newState) => this.cartState.set(newState)),
@@ -1563,6 +1574,8 @@ export class PosCartService {
       originalFinalPrice: finalPrice,
       totalPrice: finalPrice,
       taxAmount: this.roundMoney(finalPrice - unitPrice),
+      isPriceOverridden: false,
+      priceOverrideReason: undefined,
       product: { ...item.product, name: label },
       booking: { ...booking, plan_base_name: baseName },
     };
@@ -1831,6 +1844,19 @@ export class PosCartService {
         // server creates the reservation inside the same transaction.
         ...(lineBookingId(it) === undefined && newBookingBlock(it)
           ? { booking: newBookingBlock(it) }
+          : {}),
+        // QUI-1158 — forward explicit price-override audit fields so adopted
+        // orders (including scheduled packages/plans) persist edited prices.
+        ...(it.isPriceOverridden === true
+          ? {
+              is_price_overridden: true,
+              ...(it.priceOverrideReason
+                ? { price_override_reason: it.priceOverrideReason }
+                : {}),
+              ...(it.originalFinalPrice != null
+                ? { catalog_final_price: Number(it.originalFinalPrice.toFixed(2)) }
+                : {}),
+            }
           : {}),
         // CP-POS-MODAL-SCOPE-001 / Phase F.4 — `skip_kds` belongs to the
         // flow/pay pipeline (POS-vs-KDS modal on charge), NOT to the items-edit
@@ -2987,6 +3013,16 @@ export class PosCartService {
     const multiplier = resolveLineUnits(item);
     const taxAmount = (finalPrice - unitPrice) * multiplier;
 
+    const isPriceOverridden =
+      item.itemType === 'custom'
+        ? false
+        // F-225: `>= 0.01` original rechazaba DESDE 1 centavo — traducción
+        // fiel es el umbral por defecto (1) de `differsByAtLeastCents`, no
+        // un umbral inventado.
+        : differsByAtLeastCents(
+            finalPrice,
+            item.originalFinalPrice ?? item.finalPrice,
+          );
     const planLabel = this.planLabelAtPrice(item, finalPrice);
     const updatedItems = [...currentState.items];
     updatedItems[itemIndex] = {
@@ -2997,16 +3033,7 @@ export class PosCartService {
       totalPrice: this.roundMoney(finalPrice * multiplier),
       taxAmount: this.roundMoney(taxAmount),
       originalFinalPrice: item.originalFinalPrice ?? item.finalPrice,
-      isPriceOverridden:
-        item.itemType === 'custom'
-          ? false
-          // F-225: `>= 0.01` original rechazaba DESDE 1 centavo — traducción
-          // fiel es el umbral por defecto (1) de `differsByAtLeastCents`, no
-          // un umbral inventado.
-          : differsByAtLeastCents(
-              finalPrice,
-              item.originalFinalPrice ?? item.finalPrice,
-            ),
+      isPriceOverridden,
       priceOverrideReason: request.reason?.trim() || item.priceOverrideReason,
     };
 
