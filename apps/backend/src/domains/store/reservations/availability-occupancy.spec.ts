@@ -1,0 +1,236 @@
+import { AvailabilityService } from './availability.service';
+import { BusinessHoursService } from './business-hours/business-hours.service';
+import { ProvidersService } from './providers/providers.service';
+
+/**
+ * QUI-1151 — what occupies a professional or a station.
+ *
+ * `bookings.findMany` and `service_allocations.findMany` are answered by an
+ * in-memory evaluator of the REAL `where` each query builds, with SQL's NULL
+ * rule (a NULL column never matches a comparison), so a query that forgets the
+ * occupancy clause returns the row and fails.
+ */
+
+const sameInstant = (a: unknown, b: unknown) =>
+  a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b;
+const cmp = (a: unknown) => (a instanceof Date ? a.getTime() : (a as number));
+
+function matchesWhere(row: any, where: any): boolean {
+  if (!where) return true;
+  return Object.entries(where).every(([key, cond]: [string, any]) => {
+    if (key === 'AND') return (cond as any[]).every((c) => matchesWhere(row, c));
+    if (key === 'OR') return (cond as any[]).some((c) => matchesWhere(row, c));
+    if (key === 'NOT') return !matchesWhere(row, cond);
+    const value = row[key];
+    if (cond === null) return value == null;
+    if (cond instanceof Date || typeof cond !== 'object') return sameInstant(value, cond);
+    if ('is' in cond) return value != null && matchesWhere(value, cond.is);
+    if (value == null) return false;
+    return Object.entries(cond).every(([op, arg]: [string, any]) => {
+      switch (op) {
+        case 'in': return arg.some((v: unknown) => sameInstant(v, value));
+        case 'notIn': return !arg.some((v: unknown) => sameInstant(v, value));
+        case 'not': return !sameInstant(value, arg);
+        case 'gt': return cmp(value) > cmp(arg);
+        case 'gte': return cmp(value) >= cmp(arg);
+        case 'lt': return cmp(value) < cmp(arg);
+        case 'lte': return cmp(value) <= cmp(arg);
+        default: throw new Error(`matchesWhere: unsupported operator ${key}.${op}`);
+      }
+    });
+  });
+}
+
+// 2026-08-17 is a Monday.
+const MON = '2026-08-17';
+const monDate = new Date(`${MON}T00:00:00.000Z`);
+const ANA = { id: 5, display_name: 'Ana', avatar_url: null };
+
+type BookingRow = {
+  id: number;
+  provider_id: number;
+  product_id: number;
+  status: string;
+  start_time: string;
+  end_time: string;
+  order_id?: number | null;
+  order_state?: string;
+  date?: Date;
+  end_date?: Date | null;
+};
+
+function bookingRow(b: BookingRow) {
+  return {
+    date: monDate,
+    end_date: null,
+    order_id: null,
+    ...b,
+    order: b.order_id ? { state: b.order_state ?? 'created' } : null,
+  };
+}
+
+function buildService(opts: {
+  product?: Record<string, unknown>;
+  bookings?: BookingRow[];
+  allocations?: any[];
+  stations?: any[];
+}) {
+  const hours = new Map([[1, [{ start_time: '00:00', end_time: '23:59' }]]]);
+  const businessHoursService = {
+    loadStoreHours: jest.fn().mockResolvedValue(hours),
+    loadStoreWindows: jest.fn().mockResolvedValue(hours),
+  } as any;
+  const product = {
+    id: 10,
+    store_id: 1,
+    booking_mode: 'provider_required',
+    requires_station: false,
+    service_duration_minutes: 60,
+    buffer_minutes: 0,
+    ...opts.product,
+  };
+  const bookingRows = (opts.bookings ?? []).map(bookingRow);
+  const prisma: any = {
+    products: { findFirst: jest.fn().mockResolvedValue(product) },
+    product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
+    service_providers: {
+      findMany: jest.fn().mockResolvedValue([ANA]),
+      findFirst: jest.fn().mockResolvedValue({ id: ANA.id, store_id: 1, uses_store_hours: false }),
+    },
+    provider_schedules: {
+      findMany: jest.fn().mockResolvedValue([
+        { provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '12:00', is_active: true },
+      ]),
+    },
+    provider_exceptions: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    provider_services: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+    bookings: {
+      findMany: jest.fn(async ({ where }: any) => bookingRows.filter((row) => matchesWhere(row, where))),
+      count: jest.fn().mockResolvedValue(0),
+    },
+    store_settings: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
+    service_station_services: {
+      findMany: jest.fn().mockResolvedValue((opts.stations ?? []).map((s) => ({ station_id: s.id }))),
+    },
+    service_stations: { findMany: jest.fn().mockResolvedValue(opts.stations ?? []) },
+    service_station_providers: {
+      findMany: jest.fn().mockResolvedValue((opts.stations ?? []).map((s) => ({ station_id: s.id, provider_id: 5 }))),
+    },
+    // The station works the same Monday window as the provider (no block = no slot).
+    service_station_schedules: {
+      findMany: jest.fn().mockResolvedValue(
+        (opts.stations ?? []).map((s) => ({ station_id: s.id, weekday: 1, start_time: '08:00', end_time: '12:00', is_active: true })),
+      ),
+    },
+    service_station_exceptions: { findMany: jest.fn().mockResolvedValue([]) },
+    service_allocations: {
+      findMany: jest.fn(async ({ where }: any) => (opts.allocations ?? []).filter((row) => matchesWhere(row, where))),
+    },
+  };
+  const hoursService = Object.assign(businessHoursService, {
+    prisma,
+    loadProviderBlocks: BusinessHoursService.prototype.loadProviderBlocks,
+  }) as unknown as BusinessHoursService;
+  return {
+    service: new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService)),
+    prisma,
+  };
+}
+
+const slotAt = (slots: any[], start: string) => slots.find((slot) => slot.start_time === start);
+
+describe('AvailabilityService — qué ocupa la agenda (QUI-1151)', () => {
+  describe('QUI-1151 — una reserva cancelada o de una orden cancelada no ocupa', () => {
+    const cancelledOrder: BookingRow = {
+      id: 1, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '08:00', end_time: '09:00',
+      order_id: 70, order_state: 'cancelled',
+    };
+
+    it('la reserva activa de una orden cancelada deja libre al profesional en la rejilla', async () => {
+      const { service } = buildService({ bookings: [cancelledOrder] });
+
+      const slots = await service.getAvailableSlots(10, MON, MON);
+
+      expect(slotAt(slots, '08:00')).toMatchObject({ is_booked: false, available_providers: [ANA] });
+    });
+
+    it('agendar o reagendar a esa hora pasa la validación (isSlotAvailable)', async () => {
+      const { service } = buildService({ bookings: [cancelledOrder] });
+
+      await expect(service.isSlotAvailable(10, MON, '08:00', '09:00', 5)).resolves.toBe(true);
+      await expect(service.isSlotAvailable(10, MON, '08:00', '09:00')).resolves.toBe(true);
+      await expect(service.getAvailableProvidersForSlot(10, MON, '08:00', '09:00')).resolves.toEqual([ANA]);
+    });
+
+    it('una reserva cancelada tampoco ocupa', async () => {
+      const { service } = buildService({
+        bookings: [{ ...cancelledOrder, status: 'cancelled', order_id: null }],
+      });
+
+      await expect(service.isSlotAvailable(10, MON, '08:00', '09:00', 5)).resolves.toBe(true);
+    });
+
+    it('una reserva sin orden y una de orden viva siguen ocupando', async () => {
+      const { service } = buildService({
+        bookings: [
+          { ...cancelledOrder, order_id: null },
+          { ...cancelledOrder, id: 2, start_time: '10:00', end_time: '11:00', order_state: 'pending_payment' },
+        ],
+      });
+
+      await expect(service.isSlotAvailable(10, MON, '08:00', '09:00', 5)).resolves.toBe(false);
+      await expect(service.isSlotAvailable(10, MON, '10:00', '11:00', 5)).resolves.toBe(false);
+      const slots = await service.getAvailableSlots(10, MON, MON);
+      expect(slotAt(slots, '08:00')).toMatchObject({ is_booked: true });
+      expect(slotAt(slots, '10:00')).toMatchObject({ is_booked: true });
+    });
+
+    it('las fechas del profesional no listan la reserva de una orden cancelada', async () => {
+      const { service } = buildService({ bookings: [cancelledOrder] });
+
+      const dates = await service.getProviderDatesWithBookings(5, MON, MON);
+
+      expect(dates[0]).toMatchObject({ date: MON, booking_count: 0, bookings: [] });
+    });
+
+    it('con estación: la asignación de una reserva de orden cancelada no ocupa la estación', async () => {
+      const allocation = (booking: any) => ({
+        store_id: 1,
+        station_id: 3,
+        provider_id: 5,
+        state: 'confirmed',
+        expires_at: null,
+        start_at: new Date(`${MON}T13:00:00.000Z`),
+        end_at: new Date(`${MON}T14:00:00.000Z`),
+        booking_id: booking ? 1 : null,
+        booking,
+      });
+      const station = { product: { requires_station: true }, stations: [{ id: 3, name: 'Sala 3', capacity: 1 }] };
+
+      const freed = buildService({
+        ...station,
+        allocations: [allocation({ status: 'confirmed', order_id: 70, order: { state: 'cancelled' } })],
+      });
+      const busy = buildService({
+        ...station,
+        allocations: [allocation({ status: 'confirmed', order_id: 71, order: { state: 'created' } })],
+      });
+      const walkIn = buildService({ ...station, allocations: [allocation(null)] });
+
+      const freedSlots = await freed.service.getAvailableSlots(10, MON, MON);
+      const busySlots = await busy.service.getAvailableSlots(10, MON, MON);
+      const walkInSlots = await walkIn.service.getAvailableSlots(10, MON, MON);
+
+      // Bogotá (UTC-5): 13:00Z is 08:00 local.
+      expect(slotAt(freedSlots, '08:00')).toMatchObject({ is_booked: false });
+      expect(slotAt(busySlots, '08:00')).toMatchObject({ is_booked: true });
+      expect(slotAt(walkInSlots, '08:00')).toMatchObject({ is_booked: true });
+    });
+  });
+});
