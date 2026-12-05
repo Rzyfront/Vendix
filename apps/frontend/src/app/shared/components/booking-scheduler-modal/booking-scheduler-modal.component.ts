@@ -704,7 +704,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
               </div>
             } @else if (noAvailabilityForSlot() && !providersLoading() && !slotsLoading()) {
               <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 text-center">
-                No hay profesionales disponibles en este horario.
+                No hay profesionales libres en este horario. Elige otra hora.
               </div>
             }
           </div>
