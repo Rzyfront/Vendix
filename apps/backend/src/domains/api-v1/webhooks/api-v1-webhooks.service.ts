@@ -7,6 +7,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import type { ApiKeyPrincipal } from '../../store/integrations/api-keys/api-key-auth.service';
 import {
   DnsResolver,
+  WEBHOOK_URL_MAX_LENGTH,
   WebhookUrlError,
   assertWebhookUrl,
   resolveAndVet,
@@ -124,8 +125,14 @@ export class ApiV1WebhooksService {
   private async assertUrl(raw: string): Promise<string> {
     try {
       const url = assertWebhookUrl(raw);
+      const normalized = url.toString();
+      if (normalized.length > WEBHOOK_URL_MAX_LENGTH) {
+        throw new WebhookUrlError(
+          `Webhook URL exceeds ${WEBHOOK_URL_MAX_LENGTH} characters after normalization`,
+        );
+      }
       await resolveAndVet(url.hostname, this.resolver);
-      return url.toString();
+      return normalized;
     } catch (e) {
       const reason =
         e instanceof WebhookUrlError

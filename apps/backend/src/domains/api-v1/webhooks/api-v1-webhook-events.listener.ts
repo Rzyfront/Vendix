@@ -34,7 +34,8 @@ const V1_TYPES = Object.values(V1_DOCUMENT_TYPES) as invoice_type_enum[];
 /**
  * Bridges the invoicing state machine to `/v1` webhooks. Only live documents
  * (simulations publish from `/v1` itself) and only the kinds `/v1` exposes
- * (sales invoice, credit and debit notes), of any origin (panel, POS, API).
+ * (sales invoice, credit/debit notes, support document and adjustment note),
+ * of any origin (panel, POS, API).
  *
  * The document is re-read from the database with the store of the signal:
  * the payload is always the public `V1Document`, never the internal event.
@@ -55,6 +56,13 @@ export class ApiV1WebhookEventsListener {
     // fiscal transmission id as `invoice_id`: never a store document.
     if (signal?.platform_transmission) return;
     await this.publish(signal, ['document.issued', 'document.accepted']);
+  }
+
+  // InvoiceFlowService emits `support_document.accepted` (not `invoice.accepted`)
+  // for both `support_document` and `support_adjustment_note`.
+  @OnEvent('support_document.accepted')
+  async onSupportDocumentAccepted(signal: InvoiceSignal): Promise<void> {
+    await this.onAccepted(signal);
   }
 
   @OnEvent(INVOICE_DIAN_REJECTED_EVENT)

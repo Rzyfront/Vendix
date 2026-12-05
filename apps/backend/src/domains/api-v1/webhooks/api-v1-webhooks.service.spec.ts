@@ -60,6 +60,16 @@ describe('ApiV1WebhooksService', () => {
     expect(e.getStatus()).toBe(422);
   });
 
+  it('rejects a URL whose percent-encoded normalized form exceeds 500 characters (422)', async () => {
+    const t = setup();
+    // 250 non-ASCII characters fit raw <= 500, but encode to > 750 chars in url.toString()
+    const expanded = `https://aliado-ejemplo.co/${'é'.repeat(200)}`;
+    expect(expanded.length).toBeLessThanOrEqual(500);
+    const e = await errorOf(t.service.create(STORE_A, { ...body, url: expanded }));
+    expect(e.getStatus()).toBe(422);
+    expect((e.getResponse() as any).details.fields.url[0]).toContain('500');
+  });
+
   it('isolation: another store or environment gets 404 and sees nothing', async () => {
     const t = setup();
     const created = await t.service.create(STORE_A, body);

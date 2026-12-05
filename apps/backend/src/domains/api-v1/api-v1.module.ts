@@ -26,7 +26,6 @@ import { ApiV1NotesService } from './fiscal/api-v1-notes.service';
 import { ApiV1PayrollService } from './fiscal/api-v1-payroll.service';
 import { ApiV1SupportDocumentsService } from './fiscal/api-v1-support-documents.service';
 import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
-import { EncryptionService } from '../../common/services/encryption.service';
 import { ApiV1WebhookDispatcher } from './webhooks/api-v1-webhook-dispatcher.service';
 import { ApiV1WebhookEmitter } from './webhooks/api-v1-webhook-emitter.service';
 import { ApiV1WebhookEventsListener } from './webhooks/api-v1-webhook-events.listener';
@@ -77,7 +76,6 @@ import { ApiV1WebhooksService } from './webhooks/api-v1-webhooks.service';
     ApiV1PayrollService,
     ApiV1SupportDocumentsService,
     ApiV1TestModeService,
-    EncryptionService,
     ApiV1WebhooksService,
     ApiV1WebhookEmitter,
     ApiV1WebhookEventsListener,

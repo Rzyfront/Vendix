@@ -367,7 +367,7 @@ curl -X POST https://<host>/api/v1/webhooks \
 | `document.rejected` | La DIAN rechazó el documento. |
 | `document.radian_event` | Se registró y la DIAN aceptó un evento RADIAN del documento (trae `data.radian_event`). |
 
-Aplican a facturas de venta y notas crédito y débito del comercio, emitidas por la API, el panel o el POS.
+Aplican a facturas de venta, notas crédito y débito, documento soporte y nota de ajuste del comercio, emitidos por la API, el panel o el POS.
 
 ### Qué se envía
 
@@ -421,7 +421,7 @@ function verify(secret, header, rawBody) {
 
 ### Modo prueba
 
-Una suscripción creada con una llave `vdx_test_…` es de prueba. Cada documento simulado (factura o nota) le envía `document.issued` y `document.accepted` con `test: true`, `environment: "test"` y la cabecera `X-Vendix-Test: true`. Repetir la misma `Idempotency-Key` con el mismo cuerpo no genera eventos nuevos. Una suscripción de prueba nunca recibe eventos de producción, ni una de producción los de prueba, y cada llave solo ve las suscripciones de su ambiente.
+Una suscripción creada con una llave `vdx_test_…` es de prueba. Cada documento simulado (factura, nota crédito/débito, documento soporte o nota de ajuste) le envía `document.issued` y `document.accepted` con `test: true`, `environment: "test"` y la cabecera `X-Vendix-Test: true`. Repetir la misma `Idempotency-Key` con el mismo cuerpo no genera eventos nuevos. Una suscripción de prueba nunca recibe eventos de producción, ni una de producción los de prueba, y cada llave solo ve las suscripciones de su ambiente.
 
 ### Aislamiento
 

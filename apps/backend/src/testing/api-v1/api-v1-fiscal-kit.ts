@@ -395,6 +395,7 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     environment,
     idempotency,
     testMode,
+    webhookEvents as any,
   );
 
   /**

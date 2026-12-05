@@ -73,9 +73,26 @@ describe('ApiV1 webhook events (isolation and duplicates)', () => {
     expect(t.deliveries()).toHaveLength(0);
   });
 
-  it('un documento soporte emitido por /v1 sí publica a las suscripciones live del comercio', async () => {
+  it('un documento soporte emitido por /v1 sí publica a las suscripciones live del comercio vía support_document.accepted', async () => {
     const t = setup();
-    await t.listener.onAccepted({ invoice_id: 300, store_id: 10 });
+    // Verify the NestJS @OnEvent metadata actually subscribes to support_document.accepted
+    // (InvoiceFlowService emits support_document.accepted for support_document and support_adjustment_note).
+    const acceptedMeta = Reflect.getMetadata(
+      'EVENT_LISTENER_METADATA',
+      ApiV1WebhookEventsListener.prototype.onAccepted,
+    );
+    const supportMeta = Reflect.getMetadata(
+      'EVENT_LISTENER_METADATA',
+      ApiV1WebhookEventsListener.prototype.onSupportDocumentAccepted,
+    );
+    expect(acceptedMeta).toEqual(
+      expect.arrayContaining([expect.objectContaining({ event: 'invoice.accepted' })]),
+    );
+    expect(supportMeta).toEqual(
+      expect.arrayContaining([expect.objectContaining({ event: 'support_document.accepted' })]),
+    );
+
+    await t.listener.onSupportDocumentAccepted({ invoice_id: 300, store_id: 10 });
     // #1648: el documento soporte ya se emite por la API, así que publica
     // issued + accepted solo a la suscripción live de la tienda 10.
     const deliveries = t.deliveries();
