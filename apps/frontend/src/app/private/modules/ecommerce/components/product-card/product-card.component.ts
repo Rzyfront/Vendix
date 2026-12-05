@@ -18,6 +18,7 @@ import { CartService } from '../../services/cart.service';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
+import { FREE_SERVICE_LABEL } from '../../../../../shared/utils/free-service.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
@@ -194,7 +195,7 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
               <span class="price-from-label">desde</span>
             }
             <span class="price" [class.sale-price]="hasActiveDiscount()">
-              {{ displayPrice() | currency }}
+              {{ isFreeService() ? freeServiceLabel : (displayPrice() | currency) }}
             </span>
             @if (product().pricing_type === 'weight') {
               <span class="weight-unit">/kg</span>
@@ -883,6 +884,15 @@ export class ProductCardComponent {
    * `final_price` (already tax-inclusive) when there is no promotional
    * override so non-discounted products keep their previous layout.
    */
+  /** QUI-1160: un servicio de $0 se anuncia «Sin costo», no «$ 0». */
+  protected readonly freeServiceLabel = FREE_SERVICE_LABEL;
+  isFreeService(): boolean {
+    return (
+      this.product().product_type === 'service' &&
+      Math.round(this.displayPrice() * 100) === 0
+    );
+  }
+
   displayPrice(): number {
     const product = this.product();
 

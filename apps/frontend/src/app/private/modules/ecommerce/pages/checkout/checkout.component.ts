@@ -59,6 +59,7 @@ import {
   CheckoutService,
   PaymentMethod,
   CheckoutRequest,
+  CheckoutResponse,
   CheckoutShippingAddress,
   GuestCheckoutCustomer,
   BookingSelection,
@@ -3773,6 +3774,29 @@ export class CheckoutComponent implements OnInit {
   }
 
   /**
+   * Cierre común de un pedido creado sin pasarela: WhatsApp (si aplica) y
+   * navegación al detalle. Lo usan el flujo normal y el pedido de $0 que
+   * salta Wompi (QUI-1160).
+   */
+  private completePlacedOrder(data: CheckoutResponse): void {
+    // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen
+    // y abre el WhatsApp de la tienda con el automensaje de la compra.
+    if (this.is_whatsapp_channel()) {
+      this.openWhatsAppFromResponse(data);
+    }
+    if (!this.is_authenticated() && data.public_order_token) {
+      this.cart_service.clearAllCart();
+      this.navigateAfterSuccessOverlay(['/pedido', data.public_order_token], {
+        success: true,
+      });
+    } else {
+      this.navigateAfterSuccessOverlay(['/account/orders', data.order_id], {
+        success: true,
+      });
+    }
+  }
+
+  /**
    * Paso 10 — transición pedido→detalle: muestra el overlay de éxito y
    * navega tras ~1000ms (ventana 900-1200ms del plan). Ambas ramas de éxito
    * (normal y Wompi APPROVED) pasan por aquí.
@@ -4008,6 +4032,18 @@ export class CheckoutComponent implements OnInit {
               // promotions + coupon discounts only exist server-side.
               const totalAmount = Number(response.data.total);
 
+              // QUI-1160: pedido de $0 (servicio «Sin costo», cupón 100 %):
+              // no hay nada que cobrar y Wompi no procesa $0. Se confirma
+              // como un pedido normal y la tienda lo cierra sin cobro.
+              if (
+                Number.isFinite(totalAmount) &&
+                Math.round(totalAmount * 100) === 0
+              ) {
+                this.wompiWidgetLoading.set(false);
+                this.completePlacedOrder(response.data);
+                return;
+              }
+
               this.checkout_service
                 .prepareWompiPayment(
                   orderId,
@@ -4050,23 +4086,7 @@ export class CheckoutComponent implements OnInit {
           if (response.success) {
             this.orderPlaced = true;
             this.is_submitting.set(false);
-            // Canal WhatsApp: mismo flujo, pero al finalizar muestra el resumen
-            // y abre el WhatsApp de la tienda con el automensaje de la compra.
-            if (this.is_whatsapp_channel()) {
-              this.openWhatsAppFromResponse(response.data);
-            }
-            if (!this.is_authenticated() && response.data.public_order_token) {
-              this.cart_service.clearAllCart();
-              this.navigateAfterSuccessOverlay(
-                ['/pedido', response.data.public_order_token],
-                { success: true },
-              );
-            } else {
-              this.navigateAfterSuccessOverlay(
-                ['/account/orders', response.data.order_id],
-                { success: true },
-              );
-            }
+            this.completePlacedOrder(response.data);
           }
         },
         error: (err) => {

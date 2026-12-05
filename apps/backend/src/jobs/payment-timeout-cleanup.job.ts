@@ -57,6 +57,10 @@ export class PaymentTimeoutCleanupJob {
           payments: {
             none: { state: 'succeeded' },
           },
+          // QUI-1160: un pedido de $0 (servicio «Sin costo», cupón 100 %) no
+          // tiene pago que esperar: nunca es un checkout abandonado. Sin esto
+          // se cancelaba a las 2 h y arrastraba su reserva.
+          grand_total: { gt: 0 },
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
           // por asignar (`pending_shipping_assignment`) se crean SIN fila de
           // `payments` a propósito — el comprador acordó el pago con la
