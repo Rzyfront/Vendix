@@ -1026,7 +1026,10 @@ describe('PosPaymentService — QUI-1159 abono inicial a crédito', () => {
     expect(payload.installment_terms.initial_payment_bank_account_id).toBeUndefined();
   });
 
-  it('domicilio a crédito libre: conserva el tipo y la cuenta del abono', async () => {
+  // Revisión P1-1: el domicilio NO manda `credit_type`. El backend lo guarda
+  // como `installments` (plan de 1 cuota) y la planilla deja entregar con saldo
+  // pendiente; con `free` exigiría el recaudo completo al conductor.
+  it('domicilio a crédito: no manda credit_type (planilla sin regresión) y conserva la cuenta del abono', async () => {
     const shipping = {
       shippingMethodId: 3,
       shippingCost: 0,
@@ -1045,12 +1048,15 @@ describe('PosPaymentService — QUI-1159 abono inicial a crédito', () => {
       initial_payment: 500000,
       initial_payment_method_id: 3,
       initial_payment_bank_account_id: 12,
-      credit_type: 'free',
     }));
 
     const payload = post.calls.mostRecent().args[1];
     expect(payload.requires_payment).toBeFalse();
-    expect(payload.credit_type).toBe('free');
-    expect(payload.installment_terms.initial_payment_bank_account_id).toBe(12);
+    expect('credit_type' in payload).toBeFalse();
+    expect(payload.installment_terms).toEqual(jasmine.objectContaining({
+      initial_payment: 500000,
+      initial_payment_method_id: 3,
+      initial_payment_bank_account_id: 12,
+    }));
   });
 });

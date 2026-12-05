@@ -819,8 +819,6 @@ export class PosPaymentService {
       initial_payment_method_id?: number;
       /** QUI-1159 — cuenta de destino de un abono por transferencia. */
       initial_payment_bank_account_id?: number;
-      /** QUI-1159 — `free` conserva el fiado libre (sin cuotas) en domicilios. */
-      credit_type?: 'installments' | 'free';
     },
     editingOrderId?: number | null,
   ): Observable<any> {
@@ -936,7 +934,6 @@ export class PosPaymentService {
       // Credit flow
       sale_data['requires_payment'] = false;
       sale_data['payment_form'] = '2'; // DIAN: crédito
-      sale_data['credit_type'] = creditConfig.credit_type ?? 'installments';
       sale_data['installment_terms'] = {
         num_installments: creditConfig.num_installments,
         frequency: creditConfig.frequency,
