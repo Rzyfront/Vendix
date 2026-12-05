@@ -1451,8 +1451,10 @@ export class ReservationFormModalComponent {
   /**
    * QUI-1157 — the chosen professional already has a booking (in any service)
    * over this time: said when the time is tapped, not when confirming.
+   * «Agendar sin verificar disponibilidad» keeps its escape: a deliberate overbooking passes.
    */
   private chosenProviderBusyMessage(date: string, startTime: string, endTime: string): string | null {
+    if (this.skipAvailabilityCheck()) return null;
     const provider = this.selectedProvider();
     if (!provider?.id || this.isFreeBooking() || this.requiresStation()) return null;
     const day = date.split('T')[0];

@@ -417,6 +417,15 @@ describe('ReservationFormModalComponent — profesional ocupado en otro servicio
     expect(c.validateTimeAgainstProviderSchedule(DAY, '14:00', '15:00')).toBeNull();
   });
 
+  it('con «Agendar sin verificar disponibilidad» activo acepta la hora ocupada (escape existente)', () => {
+    const c = create();
+    c.selectProvider({ id: 7, display_name: 'María Gómez' });
+    c.loadAvailableSlots();
+    c.skipAvailabilityCheck.set(true);
+
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).toBeNull();
+  });
+
   it('una cita cancelada o de una orden cancelada no ocupa al profesional', () => {
     const c = create();
     c.selectProvider({ id: 7, display_name: 'María Gómez' });
