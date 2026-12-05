@@ -456,7 +456,7 @@ export class ServicePlanSectionComponent implements OnInit {
   readonly loading = signal(false);
   readonly mode = signal<PlanDepartureMode | null>(null);
   /** Plan fields of the parent form, live (ReactiveForms values are not signals). */
-  readonly planValues = signal<PlanFormValues>({ nights: null, priceMode: 'per_group', minPax: null, maxPax: null });
+  readonly planValues = signal<PlanFormValues>({ nights: null, priceMode: 'per_person', minPax: null, maxPax: null });
   /** Only a package of one or more days has nights, return date and a day-by-day itinerary. */
   readonly isMultiDay = computed(() => (this.packageDays() ?? 0) >= 1);
   /** Itinerary days: the package days, or a single day with hours for an hourly package. */
