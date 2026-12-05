@@ -25,12 +25,41 @@ interface BookingMarkerSpan {
 
 export interface BookingNote {
   date: string | null;
+  /** Return date of a multi-day booking; only the live booking carries it. */
+  end_date?: string | null;
   start_time: string | null;
   end_time: string | null;
   provider_name: string | null;
   station_name: string | null;
   pax_adults: number | null;
   pax_children: number | null;
+  /** Status of the live booking, already in Spanish; the marker has none. */
+  status_label?: string | null;
+}
+
+/**
+ * Booking of a line as the store has it now: after rescheduling, changing the
+ * professional or cancelling, only `bookings` changes; the marker in the note
+ * keeps the values of the sale.
+ */
+export interface LiveBooking {
+  date: string;
+  end_date?: string | null;
+  start_time: string;
+  end_time: string;
+  /** Display name of the professional; empty or null when nobody is assigned. */
+  provider_name: string | null;
+  status_label?: string | null;
+  pax_adults?: number | null;
+  pax_children?: number | null;
+}
+
+export interface BookingNotePillOptions {
+  /**
+   * The row already shows the start date and time (its «Cita» chip): the time
+   * pill and a single-day date pill would repeat it. A multi-day range stays.
+   */
+  startShown?: boolean;
 }
 
 export type BookingNotePillKey = 'date' | 'time' | 'provider' | 'station' | 'people';
@@ -81,22 +110,61 @@ export function parseBookingNote(notes: string | null | undefined): BookingNote 
 }
 
 /**
+ * Schedule to show for a line. The live booking wins (date, time, professional
+ * and status in force after rescheduling, reassigning or cancelling); the
+ * marker saved in the note is only the fallback: for a line without an
+ * unambiguous booking, and for what the booking does not store (station, and
+ * group size when the booking has none).
+ */
+export function currentBookingNote(
+  live: LiveBooking | null,
+  marker: BookingNote | null,
+): BookingNote | null {
+  if (!live) return marker;
+  const livePax = live.pax_adults != null || live.pax_children != null;
+  return {
+    date: dateOf(live.date),
+    end_date: dateOf(live.end_date),
+    start_time: textOf(live.start_time),
+    end_time: textOf(live.end_time),
+    provider_name: textOf(live.provider_name),
+    station_name: marker?.station_name ?? null,
+    pax_adults: livePax ? countOf(live.pax_adults) : (marker?.pax_adults ?? null),
+    pax_children: livePax ? countOf(live.pax_children) : (marker?.pax_children ?? null),
+    status_label: textOf(live.status_label),
+  };
+}
+
+/**
  * Short pills of a schedule, each with its tooltip: date, time, professional,
  * station and people. Only the data the schedule carries.
  */
 export function bookingNotePills(
   note: BookingNote | null,
   formatDate: (date: string) => string,
+  options: BookingNotePillOptions = {},
 ): BookingNotePill[] {
   if (!note) return [];
   const pills: BookingNotePill[] = [];
+  const status = note.status_label ? `. Estado: ${note.status_label}` : '';
   if (note.date && isIsoDate(note.date)) {
     const date = formatDate(note.date);
-    if (date) {
-      pills.push({ key: 'date', icon: 'calendar', label: date, hint: `Fecha de la reserva: ${date}` });
+    const endDate =
+      note.end_date && isIsoDate(note.end_date) && note.end_date.slice(0, 10) !== note.date.slice(0, 10)
+        ? formatDate(note.end_date)
+        : '';
+    if (date && endDate) {
+      pills.push({
+        key: 'date',
+        icon: 'calendar',
+        label: `${date} – ${endDate}`,
+        hint: `Fechas de la reserva: del ${date} al ${endDate}${status}`,
+      });
+    } else if (date && !options.startShown) {
+      pills.push({ key: 'date', icon: 'calendar', label: date, hint: `Fecha de la reserva: ${date}${status}` });
     }
   }
-  const start = timeOf(note.start_time);
+  const start = options.startShown ? null : timeOf(note.start_time);
   if (start) {
     const end = timeOf(note.end_time);
     pills.push({

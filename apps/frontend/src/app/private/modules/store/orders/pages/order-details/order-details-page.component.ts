@@ -33,6 +33,7 @@ import {
   buildOrderItemStateChips,
   bookingStatusLabel,
   resolveOrderItemBookings,
+  OrderItemBookingMatch,
   OrderItemFallbackChip,
   OrderItemPriceRows,
   OrderItemStateChip,
@@ -88,8 +89,10 @@ import {
   BookingNotePill,
   bookingNotePills,
   bookingNoteText,
+  currentBookingNote,
   parseBookingNote,
 } from '../../../../../../shared/utils/booking-note.util';
+import { providerDisplayName } from '../../../../../../shared/utils/provider-display-name';
 import { productionScopeFor } from '../../../../../../shared/utils/production-site.util';
 import {
   InvoiceStatusCardComponent,
@@ -132,6 +135,7 @@ import {
   ItemChangesDto,
   OrderItemProductionOrder,
   ProductionDisposition,
+  OrderBooking,
 } from '../../interfaces/order.interface';
 import { ProductionOrderDetailModalComponent } from '../../../restaurant-ops/production/components/production-order-detail/production-order-detail-modal.component';
 import { ProductionOrdersService } from '../../../restaurant-ops/production/services/production-orders.service';
@@ -7438,12 +7442,7 @@ export class OrderDetailsPageComponent {
    * sin atribuirle a la línea la de otra.
    */
   itemFallbackChip(item: OrderItem): OrderItemFallbackChip {
-    const order = this.order();
-    const match = resolveOrderItemBookings(
-      item,
-      order?.order_items ?? [],
-      order?.bookings ?? [],
-    );
+    const match = this.itemBookingMatch(item);
     const formatDate = (date: string) => this.formatBookingDate(date);
     if (match.kind === 'single') {
       return buildOrderItemFallbackChip(match.booking, formatDate);
@@ -7453,6 +7452,46 @@ export class OrderDetailsPageComponent {
     }
     return buildOrderItemFallbackChip(null, formatDate, {
       pendingKitchen: this.canFireItem(item),
+    });
+  }
+
+  /** Cita(s) de la línea en la orden (`resolveOrderItemBookings`). */
+  private itemBookingMatch(item: OrderItem): OrderItemBookingMatch<OrderBooking> {
+    const order = this.order();
+    return resolveOrderItemBookings(
+      item,
+      order?.order_items ?? [],
+      order?.bookings ?? [],
+    );
+  }
+
+  /**
+   * QUI-1152: píldoras de la reserva de la línea. Salen de la cita vigente
+   * cuando es inequívocamente de esta línea (fecha, hora, profesional y estado
+   * tras reprogramar, reasignar o cancelar); el marcador `[BOOKING:{...}]` de
+   * la nota es solo el respaldo. Si el chip «Cita» ya nombra la fecha y la
+   * hora de inicio, no se repiten (un rango de varios días sí queda).
+   */
+  private itemBookingPills(item: OrderItem, chips: OrderItemStateChip[]): BookingNotePill[] {
+    const match = this.itemBookingMatch(item);
+    const live = match.kind === 'single' ? match.booking : null;
+    const note = currentBookingNote(
+      live
+        ? {
+            date: live.date,
+            end_date: live.end_date,
+            start_time: live.start_time,
+            end_time: live.end_time,
+            provider_name: providerDisplayName(live.provider) || null,
+            status_label: bookingStatusLabel(live.status),
+            pax_adults: live.pax_adults,
+            pax_children: live.pax_children,
+          }
+        : null,
+      parseBookingNote(item.notes),
+    );
+    return bookingNotePills(note, (date) => this.formatBookingDate(date), {
+      startShown: !!live && chips.some((chip) => chip.kind === 'fallback'),
     });
   }
 
@@ -7478,9 +7517,6 @@ export class OrderDetailsPageComponent {
     // QUI-1152: la reserva viaja en la nota como `[BOOKING:{...}]`; nunca se
     // muestra el JSON: la nota queda con el texto de la persona y la reserva en píldoras.
     const note = bookingNoteText(item.notes);
-    const bookingPills = bookingNotePills(parseBookingNote(item.notes), (date) =>
-      this.formatBookingDate(date),
-    );
     const multiplier = this.getPackageMultiplier(item);
     const packageStock = this.hasPackageStockConsumption(item)
       ? `Descontó ${item.stock_units_consumed} unid. de stock` +
@@ -7497,6 +7533,32 @@ export class OrderDetailsPageComponent {
       orderState: this.order()?.state,
     });
     const line = item.line_breakdown ?? null;
+    const chips = buildOrderItemStateChips({
+      kitchen: ks
+        ? {
+            physical: this.kitchenTicketPrint.isPhysicalKitchen(),
+            label: this.kitchenStateLabel(ks),
+            variant: this.kitchenBadgeVariant(ks),
+            ticketId: ks.kitchen_ticket_id ?? null,
+          }
+        : null,
+      destination: item.fulfillment_destination,
+      production:
+        item.fulfillment_destination === 'production' && po
+          ? {
+              number: po.order_number || `#${po.id}`,
+              status: po.status,
+              statusText: this.productionStatusText(po),
+              variant: this.productionStatusVariant(po),
+            }
+          : null,
+      selectedForFire: this.canFireItem(item) && this.isKitchenItemSelected(item.id),
+      deliveredAt: item.delivered_at,
+      refund: this.lineRefundInfo(item),
+      cancelledAt: item.cancelled_at,
+      fallback: this.itemFallbackChip(item),
+    });
+    const bookingPills = this.itemBookingPills(item, chips);
     return {
       menu: this.itemMenu(item),
       busy: this.itemBusy(item),
@@ -7514,31 +7576,7 @@ export class OrderDetailsPageComponent {
         !!item.applied_price_tier_name_snapshot ||
         !!packageStock,
       canEditNote: this.canEditItemNotes(item),
-      chips: buildOrderItemStateChips({
-        kitchen: ks
-          ? {
-              physical: this.kitchenTicketPrint.isPhysicalKitchen(),
-              label: this.kitchenStateLabel(ks),
-              variant: this.kitchenBadgeVariant(ks),
-              ticketId: ks.kitchen_ticket_id ?? null,
-            }
-          : null,
-        destination: item.fulfillment_destination,
-        production:
-          item.fulfillment_destination === 'production' && po
-            ? {
-                number: po.order_number || `#${po.id}`,
-                status: po.status,
-                statusText: this.productionStatusText(po),
-                variant: this.productionStatusVariant(po),
-              }
-            : null,
-        selectedForFire: this.canFireItem(item) && this.isKitchenItemSelected(item.id),
-        deliveredAt: item.delivered_at,
-        refund: this.lineRefundInfo(item),
-        cancelledAt: item.cancelled_at,
-        fallback: this.itemFallbackChip(item),
-      }),
+      chips,
       price: line ? buildOrderItemPriceRows(line) : null,
       total: line ? line.total : Number((item.final_total_price ?? item.total_price) || 0),
       unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),

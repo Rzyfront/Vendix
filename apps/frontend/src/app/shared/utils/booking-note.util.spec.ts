@@ -1,4 +1,9 @@
-import { bookingNotePills, bookingNoteText, parseBookingNote } from './booking-note.util';
+import {
+  bookingNotePills,
+  bookingNoteText,
+  currentBookingNote,
+  parseBookingNote,
+} from './booking-note.util';
 
 /** Same shape the POS writes (`pos-payment.service`). */
 const marker = (data: Record<string, unknown>) => `[BOOKING:${JSON.stringify(data)}]`;
@@ -120,5 +125,45 @@ describe('booking-note.util (QUI-1152)', () => {
       formatDate,
     );
     expect(pills.map((p) => p.key)).toEqual(['time']);
+  });
+
+  describe('reserva vigente (P2): manda sobre la copia guardada en la nota', () => {
+    const live = {
+      date: '2026-12-19',
+      end_date: null,
+      start_time: '08:00:00',
+      end_time: '16:00',
+      provider_name: 'Luis Pérez',
+      status_label: 'Confirmada',
+      pax_adults: null,
+      pax_children: null,
+    };
+
+    it('fecha, hora, profesional y estado de la cita; personas de la nota si la cita no las guarda', () => {
+      const note = currentBookingNote(live, parseBookingNote(marker(tourBooking)));
+      const pills = bookingNotePills(note, formatDate);
+      expect(pills.map((p) => p.label)).toEqual(['F(2026-12-19)', '08:00 – 16:00', 'Luis Pérez', '4 personas']);
+      expect(pills[0].hint).toBe('Fecha de la reserva: F(2026-12-19). Estado: Confirmada');
+    });
+
+    it('sin cita vigente queda la nota; sin nota ni cita, nada', () => {
+      const fromNote = parseBookingNote(marker(tourBooking));
+      expect(currentBookingNote(null, fromNote)).toBe(fromNote);
+      expect(currentBookingNote(null, null)).toBeNull();
+    });
+
+    it('cita sin profesional: no recupera el de la nota', () => {
+      const note = currentBookingNote({ ...live, provider_name: '' }, parseBookingNote(marker(tourBooking)));
+      expect(note?.provider_name).toBeNull();
+    });
+
+    it('con el inicio ya visible en la fila: sin fecha ni hora, salvo un rango de varios días', () => {
+      const oneDay = currentBookingNote(live, null);
+      expect(bookingNotePills(oneDay, formatDate, { startShown: true }).map((p) => p.key)).toEqual(['provider']);
+      const multiDay = currentBookingNote({ ...live, end_date: '2026-12-21T00:00:00.000Z' }, null);
+      const pills = bookingNotePills(multiDay, formatDate, { startShown: true });
+      expect(pills.map((p) => p.key)).toEqual(['date', 'provider']);
+      expect(pills[0].label).toBe('F(2026-12-19) – F(2026-12-21T00:00:00.000Z)');
+    });
   });
 });

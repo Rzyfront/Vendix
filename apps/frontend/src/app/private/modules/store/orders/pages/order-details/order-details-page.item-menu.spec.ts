@@ -425,6 +425,88 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
         expect(self.noteEditorOpen()).toBeTrue();
       });
 
+      describe('P2: la reserva vigente manda; la nota es solo el respaldo', () => {
+        // Cita real de la orden después de reprogramar y cambiar de guía.
+        const live = (over: any = {}) => ({
+          id: 501,
+          product_id: 10,
+          date: '2026-12-19',
+          end_date: null,
+          start_time: '08:00',
+          end_time: '16:00',
+          status: 'confirmed',
+          pax_adults: 3,
+          pax_children: 1,
+          provider: { id: 6, display_name: 'Luis Pérez' },
+          ...over,
+        });
+        const labels = (row: any) => row.bookingPills.map((p: any) => p.label);
+        // Un servicio no va a stock ni a cocina: sin otro estado, la fila muestra el chip «Cita».
+        const svc = (notes: string) => ({ ...tour(notes), fulfillment_destination: null });
+
+        it('tras reprogramar: fecha, hora y guía vigentes, no los de la venta', () => {
+          const item: any = svc(`Llevar bloqueador ${marker}`);
+          // Con otro estado en la fila (entregado) no aparece el chip «Cita».
+          item.delivered_at = '2026-12-01T10:00:00Z';
+          const self = page({ items: [item], bookings: [live()] });
+          const row = rowOf(self, item);
+          expect(row.bookingPills.map((p: any) => p.key)).toEqual(['date', 'time', 'provider', 'people']);
+          expect(labels(row)).toEqual([
+            self.formatBookingDate('2026-12-19'),
+            '08:00 – 16:00',
+            'Luis Pérez',
+            '4 personas',
+          ]);
+          expect(row.bookingPills[0].hint).toContain('Estado: Confirmada');
+          const visible = labels(row).join(' ');
+          expect(visible).not.toContain('Ana Gómez');
+          expect(visible).not.toContain('09:00');
+          expect(visible).not.toContain(self.formatBookingDate('2026-12-12'));
+          expect(row.note).toBe('Llevar bloqueador');
+        });
+
+        it('con el chip «Cita» en la fila no repite fecha ni hora: quedan guía y personas', () => {
+          const item: any = svc(marker);
+          const self = page({ items: [item], bookings: [live()] });
+          const row = rowOf(self, item);
+          expect(row.chips.map((c: any) => c.kind)).toEqual(['fallback']);
+          expect(row.chips[0].label).toContain('08:00');
+          expect(row.bookingPills.map((p: any) => p.key)).toEqual(['provider', 'people']);
+          expect(labels(row)).toEqual(['Luis Pérez', '4 personas']);
+        });
+
+        it('tour de varios días: el rango de fechas queda aunque el chip nombre el inicio', () => {
+          const item: any = svc(marker);
+          const self = page({ items: [item], bookings: [live({ end_date: '2026-12-21' })] });
+          const row = rowOf(self, item);
+          expect(row.bookingPills.map((p: any) => p.key)).toEqual(['date', 'provider', 'people']);
+          expect(row.bookingPills[0].label).toBe(
+            `${self.formatBookingDate('2026-12-19')} – ${self.formatBookingDate('2026-12-21')}`,
+          );
+        });
+
+        it('cita sin guía asignado: no se muestra el guía viejo de la nota', () => {
+          const item: any = svc(marker);
+          item.delivered_at = '2026-12-01T10:00:00Z';
+          const row = rowOf(page({ items: [item], bookings: [live({ provider: null })] }), item);
+          expect(row.bookingPills.map((p: any) => p.key)).toEqual(['date', 'time', 'people']);
+          expect(labels(row).join(' ')).not.toContain('Ana Gómez');
+        });
+
+        it('cita ambigua (dos citas del mismo servicio): respaldo en la nota de la línea', () => {
+          const item: any = svc(marker);
+          item.delivered_at = '2026-12-01T10:00:00Z';
+          const self = page({ items: [item], bookings: [live(), live({ id: 502, date: '2026-12-26' })] });
+          const row = rowOf(self, item);
+          expect(labels(row)).toEqual([
+            self.formatBookingDate('2026-12-12'),
+            '09:00 – 17:00',
+            'Ana Gómez',
+            '4 personas',
+          ]);
+        });
+      });
+
       it('un ítem sin reserva queda igual: su nota completa y sin píldoras', () => {
         const item = directItem({ id: 41, notes: 'Sin cebolla' });
         const row = rowOf(page({ items: [item] }), item);
