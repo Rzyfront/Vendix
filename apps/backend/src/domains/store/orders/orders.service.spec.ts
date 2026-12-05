@@ -5879,6 +5879,66 @@ describe('OrdersService', () => {
             ctxSpy.mockRestore();
           }
         });
+
+        /**
+         * QUI-1158 r3 (P3-1): adding another item re-sends the package line at the price the
+         * order already charges. It keeps its stored label and the plan is not quoted again,
+         * even if the cart sends the catalog name or today's plan would quote another label.
+         */
+        it('sin cambio de precio conserva la etiqueta guardada y no vuelve a cotizar el plan', async () => {
+          const ctxSpy = arrangeKept();
+          mockPrismaService.order_items.findMany.mockResolvedValue([{
+            id: 61,
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Expedición Cabo de la Vela (4 personas × $700.000)',
+            unit_price: '2352941.18',
+            tax_amount_item: '447058.82',
+            final_unit_price: '2800000.00',
+          }] as any);
+          try {
+            await service.updateOrderItems(700, {
+              items: [
+                keptLine({
+                  product_name: 'Expedición Cabo de la Vela',
+                  final_unit_price: 2800000,
+                  is_price_overridden: true,
+                }),
+              ],
+            } as any);
+
+            expect(lineBookings.quotePlanLine).not.toHaveBeenCalled();
+            const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+            expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
+            expect(Number(created.final_unit_price)).toBe(2800000);
+          } finally {
+            ctxSpy.mockRestore();
+          }
+        });
+
+        it('con precio distinto al que guarda la orden sí renombra con el precio por persona nuevo', async () => {
+          const ctxSpy = arrangeKept();
+          mockPrismaService.order_items.findMany.mockResolvedValue([{
+            id: 61,
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+            unit_price: '2857142.86',
+            tax_amount_item: '542857.14',
+            final_unit_price: '3400000.00',
+          }] as any);
+          try {
+            await service.updateOrderItems(700, {
+              items: [keptLine({ final_unit_price: 2800000, is_price_overridden: true })],
+            } as any);
+
+            expect(lineBookings.quotePlanLine).toHaveBeenCalledTimes(1);
+            const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+            expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
+          } finally {
+            ctxSpy.mockRestore();
+          }
+        });
       });
 
       it('QUI-1158 P1-1: mesero sin permiso puede cambiar cantidad de una línea ya editada en mesa/orden adoptada sin error 403/400 y conserva el autor original', async () => {

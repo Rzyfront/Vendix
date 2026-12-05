@@ -3921,6 +3921,11 @@ export class OrdersService {
    * does not say the price it charges (`final_unit_price`, always sent by the POS adopted
    * cart) or when today's plan rules cannot quote the booking (closed departure, store
    * closed that day).
+   *
+   * QUI-1158 r3 (P3-1): only a real price change renames. When the order already has a
+   * line of that product/variant charging the same gross (within 1 cent), the line keeps
+   * the stored name and the plan is not quoted, so adding any other item never relabels
+   * the package (even if the product or the plan rules changed since the reservation).
    */
   private async nameKeptPlanBookingLines(
     storeId: number,
@@ -3964,10 +3969,44 @@ export class OrdersService {
         pax_children: true,
       },
     });
-    const bookingById = new Map(bookings.map((booking) => [booking.id, booking]));
+    const bookingById = new Map<number, (typeof bookings)[number]>(
+      bookings.map((booking) => [booking.id, booking]),
+    );
+    if (bookings.length === 0) return;
+    // The rows as stored (not the read model of `findOne`, which recomputes the gross).
+    const persistedPool = await this.prisma.order_items.findMany({
+      where: {
+        order_id: orderId,
+        product_id: { in: Array.from(new Set(bookings.map((booking) => booking.product_id))) },
+      },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        product_name: true,
+        unit_price: true,
+        tax_amount_item: true,
+        final_unit_price: true,
+      },
+    });
+    // Same stored gross as the price-override guard of `updateOrderItems`.
+    const persistedGross = (prev: (typeof persistedPool)[number]): number =>
+      prev.final_unit_price != null && Number.isFinite(Number(prev.final_unit_price))
+        ? roundMoney(Number(prev.final_unit_price))
+        : roundMoney(Number(prev.unit_price ?? 0) + Number(prev.tax_amount_item ?? 0));
     for (const item of keptLines) {
       const booking = bookingById.get(item.booking_id!);
       if (!booking || booking.product_id !== item.product_id) continue;
+      const unchangedIdx = persistedPool.findIndex(
+        (prev) =>
+          (prev.product_id ?? null) === booking.product_id &&
+          (prev.product_variant_id ?? null) === (booking.product_variant_id ?? null) &&
+          !differsByAtLeastCents(chargedGross(item)!, persistedGross(prev), 1),
+      );
+      if (unchangedIdx >= 0) {
+        const [unchanged] = persistedPool.splice(unchangedIdx, 1);
+        if (unchanged.product_name) item.product_name = unchanged.product_name;
+        continue;
+      }
       let plan: Awaited<ReturnType<OrderLineBookingsService['quotePlanLine']>>;
       try {
         plan = await this.orderLineBookings.quotePlanLine(
