@@ -5458,6 +5458,100 @@ describe('OrdersService', () => {
         expect(Number(header.grand_total)).toBe(3400000);
       });
 
+      it('QUI-1158 modo Plan con precio editado autorizado: conserva final_unit_price, despeja IVA y actualiza etiqueta por persona', async () => {
+        arrangeBooking();
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Expedición Cabo de la Vela',
+          allow_pos_price_override: true,
+        });
+        const ctxSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 5,
+          roles: ['cashier'],
+          permissions: ['store:pos:price_override'],
+        } as any);
+        try {
+          lineBookings.quotePlanLine.mockResolvedValue({
+            price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: 'Expedición Cabo de la Vela',
+          });
+          const planBlock = { date: '2030-01-10', pax_adults: 4 };
+          await service.updateOrderItems(700, {
+            items: [{
+              ...serviceLine,
+              unit_price: 2352941.18,
+              total_price: 2352941.18,
+              final_unit_price: 2800000,
+              is_price_overridden: true,
+              price_override_reason: 'Precio negociado',
+              booking: planBlock,
+            }],
+          } as any);
+
+          const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+          expect(created).toMatchObject({
+            product_name: 'Expedición Cabo de la Vela (4 personas × $700.000)',
+            is_price_overridden: true,
+            price_override_reason: 'Precio negociado',
+          });
+          expect(Number(created.final_unit_price)).toBe(2800000);
+          expect(Number(created.unit_price)).toBeCloseTo(2352941.18, 2);
+          expect(Number(created.total_price) + Number(created.tax_amount_item)).toBeCloseTo(2800000, 2);
+          const header = mockPrismaService.orders.update.mock.calls
+            .map((call: any[]) => call[0]?.data)
+            .find((data: any) => data?.grand_total != null);
+          expect(Number(header.grand_total)).toBe(2800000);
+        } finally {
+          ctxSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1158 modo Plan con precio editado rechaza si allow_pos_price_override es false o falta permiso', async () => {
+        arrangeBooking();
+        lineBookings.quotePlanLine.mockResolvedValue({
+          price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: 'Expedición Cabo de la Vela',
+        });
+        const planBlock = { date: '2030-01-10', pax_adults: 4 };
+        const overrideItem = {
+          ...serviceLine,
+          unit_price: 2800000,
+          total_price: 2800000,
+          final_unit_price: 2800000,
+          is_price_overridden: true,
+          booking: planBlock,
+        };
+
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Expedición Cabo de la Vela',
+          allow_pos_price_override: false,
+        });
+        await expect(
+          service.updateOrderItems(700, { items: [overrideItem] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Expedición Cabo de la Vela',
+          allow_pos_price_override: true,
+        });
+        const ctxSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 5,
+          roles: ['cashier'],
+          permissions: [],
+        } as any);
+        try {
+          await expect(
+            service.updateOrderItems(700, { items: [overrideItem] } as any),
+          ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+        } finally {
+          ctxSpy.mockRestore();
+        }
+      });
+
       it('modo Plan con variante: la cotización del plan lleva la variante de la línea', async () => {
         arrangeBooking();
         const planBlock = { date: '2030-01-10', pax_adults: 4 };
