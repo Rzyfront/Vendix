@@ -85,6 +85,7 @@ import { SerialNumbersService } from '../../serial-numbers/services/serial-numbe
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { PosApiService } from '../services/pos-api.service';
 import { StockSourcingSuggestionResponse } from '../models/sourcing.model';
+import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { environment } from '../../../../../../environments/environment';
 import {
   selectAccessToken,
@@ -2260,10 +2261,10 @@ export class PosProductSelectionComponent {
       return;
     }
 
-    // CP-POS-SVC-BOOKING-001 — When selecting a service or booking-required product,
-    // intercept and emit bookingRequired so the scheduler modal opens to configure
-    // date, time, provider, and location before adding to cart.
-    if (product.product_type === 'service' || product.requires_booking === true) {
+    // CP-POS-SVC-BOOKING-001 — A bookable service (or a station rental) opens the
+    // scheduler to configure date, time, provider and location before adding to cart.
+    // QUI-1156: a service that is not bookable goes straight to the cart, no agenda.
+    if (posProductNeedsSchedule(product)) {
       this.bookingRequired.emit({ product, variant: null });
       return;
     }
@@ -2371,7 +2372,7 @@ export class PosProductSelectionComponent {
     if (!product) return;
     if (this.blockedWithoutRegister()) return;
 
-    if (product.product_type === 'service' || product.requires_booking === true) {
+    if (posProductNeedsSchedule(product)) {
       this.bookingRequired.emit({ product, variant });
       return;
     }
