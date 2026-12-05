@@ -114,6 +114,7 @@ describe('AvailabilityService — business hours integration', () => {
         findFirst: jest.fn().mockResolvedValue({ id: 1 }),
       },
       store_settings: {
+        findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
       },
     };
@@ -230,6 +231,73 @@ describe('AvailabilityService — business hours integration', () => {
     await expect(
       open.service.getAvailableSlots(10, '2026-08-01', '2026-08-10', { product_variant_id: 99 }),
     ).resolves.toBeDefined();
+  });
+
+  // QUI-1154 — a Saturday or Sunday enabled in the store hours offers slots.
+  // 2027-01-09 is a Saturday, 2027-01-10 a Sunday and 2027-01-11 a Monday. The
+  // store settings keep the Mon-Fri `working_days` default (no UI edits it).
+  describe('QUI-1154 — sábado y domingo habilitados en el horario', () => {
+    const SAT = '2027-01-09';
+    const SUN = '2027-01-10';
+    const MON = '2027-01-11';
+    const freeService = {
+      id: 10,
+      store_id: 1,
+      booking_mode: 'free_booking',
+      requires_station: false,
+      service_duration_minutes: 60,
+      buffer_minutes: 0,
+    };
+    const hoursOn = (days: number[]) =>
+      days.map((d) => ({ day_of_week: d, start_time: '08:00', end_time: '10:00' }));
+
+    it('reserva libre: ofrece horas el sábado y el domingo habilitados en el horario', async () => {
+      const { service } = buildService({
+        products: [freeService],
+        storeHours: hoursOn([0, 1, 2, 3, 4, 5, 6]),
+      });
+      const slots = await service.getAvailableSlots(10, SAT, SUN);
+      expect(slots.map((s) => `${s.date} ${s.start_time}-${s.end_time}`)).toEqual([
+        `${SAT} 08:00-09:00`,
+        `${SAT} 09:00-10:00`,
+        `${SUN} 08:00-09:00`,
+        `${SUN} 09:00-10:00`,
+      ]);
+    });
+
+    it('reserva libre: un día deshabilitado en el horario no se ofrece', async () => {
+      const { service } = buildService({
+        products: [freeService],
+        storeHours: hoursOn([1, 2, 3, 4, 5, 6]), // Sunday closed
+      });
+      const slots = await service.getAvailableSlots(10, SAT, MON);
+      expect([...new Set(slots.map((s) => s.date))]).toEqual([SAT, MON]);
+    });
+
+    it('reserva libre: una tienda sin horario configurado conserva lun-vie 08:00-18:00', async () => {
+      const { service } = buildService({ products: [freeService] });
+      const slots = await service.getAvailableSlots(10, SAT, MON);
+      expect([...new Set(slots.map((s) => s.date))]).toEqual([MON]);
+      expect(slots[0]).toMatchObject({ start_time: '08:00', end_time: '09:00' });
+      expect(slots).toHaveLength(10);
+    });
+
+    it('con profesional: el sábado y el domingo del horario se ofrecen y la cita pasa la validación', async () => {
+      const { service } = buildService({
+        products: [{ ...freeService, booking_mode: 'provider_required' }],
+        storeHours: hoursOn([0, 1, 2, 3, 4, 5, 6]),
+        providers: [{ id: 5, display_name: 'Ana', avatar_url: null }],
+        schedules: hoursOn([0, 6]).map((r) => ({ ...r, provider_id: 5, is_active: true })),
+      });
+      const slots = await service.getAvailableSlots(10, SAT, SUN);
+      expect(slots.filter((s) => s.total_available > 0).map((s) => `${s.date} ${s.start_time}`)).toEqual([
+        `${SAT} 08:00`,
+        `${SAT} 09:00`,
+        `${SUN} 08:00`,
+        `${SUN} 09:00`,
+      ]);
+      await expect(service.isSlotAvailable(10, SUN, '08:00', '09:00', 5)).resolves.toBe(true);
+    });
   });
 });
 
