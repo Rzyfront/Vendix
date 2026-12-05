@@ -367,19 +367,20 @@ export class ReservationsService {
     // QUI-1123: a service of N days runs exactly N x 24 h from its entry. Its end
     // comes from the duration, never from the end date/time the client sent (a
     // form "end date" read as inclusive used to leave one day of the service free).
+    // A `station_rate` rental keeps the end the customer chose (`end_date` first).
     const longEnd = planBooking || isOpenEnded
       ? null
-      : this.fixedLongServiceEnd(product, selectedVariant, dto.date, dto.start_time);
-    const endTime = longEnd?.endTime ?? dto.end_time ?? dto.start_time;
+      : this.longServiceEndFor(product, selectedVariant, dto.date, dto.start_time, dto.end_time);
+    const endTime = (longEnd?.fixed ? longEnd.endTime : null) ?? dto.end_time ?? dto.start_time;
     const endDateValue = planBooking && isMultiDayPlan(product)
       ? planBooking.endDate
       : isOpenEnded
       ? null
-      : longEnd
+      : longEnd?.fixed
         ? longEnd.endDate
         : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
           ? dto.end_date.slice(0, 10)
-          : bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime);
+          : longEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime);
 
     if (!product.requires_booking) {
       throw new BadRequestException(
@@ -1023,56 +1024,68 @@ export class ReservationsService {
     return quote;
   }
 
-  /** End day of a booking moved to `date start→end` (multi-day services keep their real end day). */
-  private async rescheduleEndDate(
+  /**
+   * End of a booking moved to `date start→end`: a service of N days keeps its exact
+   * `N x 24 h` (end time included, QUI-1123); other bookings keep the requested end
+   * time and the legacy end day (D+1 when `end <= start`).
+   */
+  private async rescheduleEnd(
     booking: { product_id: number; product_variant_id?: number | null },
     date: string,
     startTime: string,
     endTime: string,
-  ): Promise<string | null> {
+  ): Promise<{ endDate: string | null; endTime: string }> {
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
       select: { service_duration_minutes: true, rental_pricing_mode: true },
     });
-    return (
-      (product
-        ? (await this.durationLongServiceEnd(product, booking.product_variant_id, date, startTime))?.endDate
-        : null) ?? bookingEndDateFor(date.slice(0, 10), startTime, endTime)
-    );
+    const long = product
+      ? await this.durationLongServiceEnd(product, booking.product_variant_id, date, startTime, endTime)
+      : null;
+    const end = long?.fixed ? long.endTime : endTime;
+    return { endDate: long?.endDate ?? bookingEndDateFor(date.slice(0, 10), startTime, end), endTime: end };
   }
 
   /**
-   * QUI-1123 — end of a fixed-duration service of a full day or more: exactly
-   * `N x 24 h` from its entry (`longServiceEnd`). The variant duration wins over
-   * the product one. Null for shorter services (legacy rule: D+1 when
-   * `end <= start`) and for `station_rate` products, whose end is chosen by the
-   * customer and priced by the booked span.
+   * QUI-1123 — end of a service of a full day or more: exactly `N x 24 h` from its
+   * entry (`longServiceEnd`). The variant duration wins over the product one.
+   * - Fixed duration (`fixed: true`): always that end; the client end is ignored.
+   * - `station_rate` rental (`fixed: false`): the customer chooses the end (any
+   *   multiple of the block, priced by the booked span), so the derived end day only
+   *   applies when the chosen end time is exactly `entry + duration` (like the POS).
+   * Null for shorter services (legacy rule: D+1 when `end <= start`) and for a
+   * `station_rate` end that does not match the duration.
    */
-  private fixedLongServiceEnd(
+  private longServiceEndFor(
     product: { service_duration_minutes: number | null; rental_pricing_mode?: string | null },
     variant: { service_duration_minutes: number | null } | null | undefined,
     date: string,
     startTime: string | null | undefined,
-  ): { endDate: string; endTime: string } | null {
-    if (!startTime || product.rental_pricing_mode === 'station_rate') return null;
+    endTime: string | null | undefined,
+  ): { endDate: string; endTime: string; fixed: boolean } | null {
+    if (!startTime) return null;
     const duration = variant?.service_duration_minutes ?? product.service_duration_minutes ?? 60;
-    return longServiceEnd(date, startTime, duration);
+    const end = longServiceEnd(date, startTime, duration);
+    if (!end) return null;
+    if (product.rental_pricing_mode !== 'station_rate') return { ...end, fixed: true };
+    return endTime?.slice(0, 5) === end.endTime ? { ...end, fixed: false } : null;
   }
 
-  /** `fixedLongServiceEnd` reading the variant duration by id. */
+  /** `longServiceEndFor` reading the variant duration by id. */
   private async durationLongServiceEnd(
     product: { service_duration_minutes: number | null; rental_pricing_mode?: string | null },
     variantId: number | null | undefined,
     date: string,
     startTime: string | null | undefined,
-  ): Promise<{ endDate: string; endTime: string } | null> {
+    endTime: string | null | undefined,
+  ): Promise<{ endDate: string; endTime: string; fixed: boolean } | null> {
     const variant = variantId
       ? await this.prisma.product_variants.findFirst({
           where: { id: variantId },
           select: { service_duration_minutes: true },
         })
       : null;
-    return this.fixedLongServiceEnd(product, variant, date, startTime);
+    return this.longServiceEndFor(product, variant, date, startTime, endTime);
   }
 
   /**
@@ -1319,8 +1332,8 @@ export class ReservationsService {
     // QUI-1123: a service of N days holds exactly N x 24 h from its entry.
     const holdLongEnd = planBooking
       ? null
-      : await this.durationLongServiceEnd(product, dto.product_variant_id, dto.date, dto.start_time);
-    if (holdLongEnd) dto.end_time = holdLongEnd.endTime;
+      : await this.durationLongServiceEnd(product, dto.product_variant_id, dto.date, dto.start_time, dto.end_time);
+    if (holdLongEnd?.fixed) dto.end_time = holdLongEnd.endTime;
     const holdEndDate = planBooking && isMultiDayPlan(product)
       ? planBooking.endDate
       : holdLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
@@ -2241,9 +2254,9 @@ export class ReservationsService {
     });
     // QUI-1060 / QUI-1123: a service of N days keeps its full N x 24 h from the new entry.
     const rescheduleLongEnd = product
-      ? await this.durationLongServiceEnd(product, booking.product_variant_id, dto.date, dto.start_time)
+      ? await this.durationLongServiceEnd(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
       : null;
-    if (rescheduleLongEnd) dto.end_time = rescheduleLongEnd.endTime;
+    if (rescheduleLongEnd?.fixed) dto.end_time = rescheduleLongEnd.endTime;
     const rescheduleEndDate =
       rescheduleLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
@@ -2402,12 +2415,15 @@ export class ReservationsService {
     // Misma validación de slot que el reschedule directo, para que la
     // solicitud NO se cree sobre un slot ya ocupado. Si el admin
     // aprueba después y algo cambió, la approval vuelve a chequear.
-    const requestedEndDate = await this.rescheduleEndDate(booking, dto.date, dto.start_time, dto.end_time);
+    // QUI-1123: a service of N days asks for its exact N x 24 h (end time included).
+    const requestedEnd = await this.rescheduleEnd(booking, dto.date, dto.start_time, dto.end_time);
+    const requestedEndTime = requestedEnd.endTime;
+    const requestedEndDate = requestedEnd.endDate;
     const isAvailable = await this.availabilityService.isSlotAvailable(
       booking.product_id,
       dto.date,
       dto.start_time,
-      dto.end_time,
+      requestedEndTime,
       booking.provider_id ?? undefined,
       booking.id,
       requestedEndDate,
@@ -2421,7 +2437,7 @@ export class ReservationsService {
       booking.customer_id,
       dto.date,
       dto.start_time,
-      dto.end_time,
+      requestedEndTime,
       booking.id,
     );
 
@@ -2431,7 +2447,7 @@ export class ReservationsService {
         booking_id: booking.id,
         requested_date: new Date(dto.date),
         requested_start_time: dto.start_time,
-        requested_end_time: dto.end_time,
+        requested_end_time: requestedEndTime,
         requested_by_user_id: ctx.requestedByUserId ?? null,
         requested_by_customer_id: ctx.requestedByCustomerId ?? null,
         reason: dto.reason ?? null,
@@ -2446,7 +2462,7 @@ export class ReservationsService {
       request_id: created.id,
       requested_date: dto.date,
       requested_start_time: dto.start_time,
-      requested_end_time: dto.end_time,
+      requested_end_time: requestedEndTime,
       requested_by_customer_id: ctx.requestedByCustomerId ?? null,
       customer_name: `${booking.customer?.first_name ?? ''} ${booking.customer?.last_name ?? ''}`.trim(),
       service_name: booking.product?.name ?? '',
@@ -2481,17 +2497,21 @@ export class ReservationsService {
 
     // Re-validar slot al momento de aprobar (entre la solicitud y la
     // aprobación algo pudo haber sido ocupado por otro canal).
-    const approvedEndDate = await this.rescheduleEndDate(
+    // QUI-1123: a service of N days keeps its exact N x 24 h; the end time of the
+    // request is normalized too (a request saved before the fix may carry another one).
+    const approvedEnd = await this.rescheduleEnd(
       booking,
       this.formatDateOnly(request.requested_date),
       request.requested_start_time,
       request.requested_end_time,
     );
+    const approvedEndDate = approvedEnd.endDate;
+    const approvedEndTime = approvedEnd.endTime;
     const isAvailable = await this.availabilityService.isSlotAvailable(
       booking.product_id,
       this.formatDateOnly(request.requested_date),
       request.requested_start_time,
-      request.requested_end_time,
+      approvedEndTime,
       booking.provider_id ?? undefined,
       booking.id,
       approvedEndDate,
@@ -2508,7 +2528,7 @@ export class ReservationsService {
       if (product?.requires_station) await this.allocationCoordinator!.releaseBooking(tx, booking.store_id, booking.id, 'cancelled');
       const saved = await tx.bookings.update({
         where: { id: booking.id },
-        data: { date: request.requested_date, start_time: request.requested_start_time, end_time: request.requested_end_time, end_date: approvedEndDate ? new Date(approvedEndDate) : null, is_open_ended: false, updated_at: new Date() },
+        data: { date: request.requested_date, start_time: request.requested_start_time, end_time: approvedEndTime, end_date: approvedEndDate ? new Date(approvedEndDate) : null, is_open_ended: false, updated_at: new Date() },
         include: this.BOOKING_INCLUDE,
       });
       if (product?.requires_station) {
@@ -2517,7 +2537,7 @@ export class ReservationsService {
           storeId: booking.store_id, bookingId: booking.id, productId: booking.product_id,
           productVariantId: booking.product_variant_id, stationId: previous?.station_id,
           providerId: booking.provider_id ?? previous?.provider_id, date: this.formatDateOnly(request.requested_date),
-          startTime: request.requested_start_time, endTime: request.requested_end_time, endDate: approvedEndDate,
+          startTime: request.requested_start_time, endTime: approvedEndTime, endDate: approvedEndDate,
           excludeBookingId: booking.id,
         });
       }
@@ -2534,7 +2554,7 @@ export class ReservationsService {
       booking_number: updated.booking_number,
       new_date: this.formatDateOnly(request.requested_date),
       new_start_time: request.requested_start_time,
-      new_end_time: request.requested_end_time,
+      new_end_time: approvedEndTime,
     });
 
     this.eventEmitter.emit('booking.reschedule_approved', {
@@ -2544,7 +2564,7 @@ export class ReservationsService {
       request_id: requestId,
       new_date: this.formatDateOnly(request.requested_date),
       new_start_time: request.requested_start_time,
-      new_end_time: request.requested_end_time,
+      new_end_time: approvedEndTime,
       customer_id: booking.customer_id,
       decision_reason: ctx.decisionReason ?? null,
       // Appointment redesign phase 2 — propagated so the notifications

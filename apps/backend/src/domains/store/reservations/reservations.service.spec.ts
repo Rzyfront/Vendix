@@ -1377,6 +1377,26 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
     );
   });
 
+  it('QUI-1123: al aprobar una solicitud, un servicio de 2 días conserva 48 h exactas aunque la solicitud traiga otra hora fin', async () => {
+    const { service, prisma, availabilityService } = build();
+    prisma.products.findFirst.mockResolvedValue({ requires_station: false, booking_mode: 'provider_required', service_duration_minutes: 2880 });
+    const request = {
+      id: 3, booking_id: 7, status: 'pending', requested_date: new Date('2026-11-03T00:00:00Z'),
+      requested_start_time: '09:00', requested_end_time: '18:00',
+    };
+    prisma.booking_reschedule_requests = {
+      findUnique: jest.fn().mockResolvedValue(request),
+      update: jest.fn().mockResolvedValue({ ...request, status: 'approved' }),
+    };
+    await service.approveRescheduleRequest(3, { decidedByUserId: 1 });
+    expect(availabilityService.isSlotAvailable).toHaveBeenCalledWith(10, '2026-11-03', '09:00', '09:00', 1, 7, '2026-11-05');
+    expect(prisma.bookings.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ start_time: '09:00', end_time: '09:00', end_date: new Date('2026-11-05') }),
+      }),
+    );
+  });
+
   it('propagates slot conflicts for the target provider', async () => {
     const { service } = build({ slotAvailable: false });
     await expect(
@@ -1659,6 +1679,54 @@ describe('ReservationsService — station deposits', () => {
     });
     expect(result.payment_path).toBeUndefined();
     expect(result.deposit).toBeUndefined();
+  });
+
+  // QUI-1123 r1 P1-1: a `station_rate` rental chooses its end (any multiple of the
+  // block), so a stay of several days keeps the end date the cashier picked; without
+  // one, an end exactly `entry + block` lands on the block's real day (D+N), not D+1.
+  describe('QUI-1123: alquiler con tarifa por tiempo de la estación por días', () => {
+    const dayRental = (minutes: number) => ({
+      ...stationProduct,
+      rental_pricing_mode: 'station_rate',
+      service_duration_minutes: minutes,
+      service_duration_unit: 'day',
+    });
+
+    it('create: respeta la fecha fin elegida (bloque de 1 día alquilado 3 días: D+3)', async () => {
+      const { service, prisma, coordinator } = build({ product: dayRental(1440) });
+      await service.create({ ...createDto, start_time: '10:00', end_time: '10:00', end_date: '2099-09-04' });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ end_date: new Date('2099-09-04'), start_time: '10:00', end_time: '10:00' }),
+        }),
+      );
+      expect(coordinator.allocateBooking).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ endDate: '2099-09-04' }),
+      );
+    });
+
+    it('create: sin fecha fin, un bloque de 2 días que termina a la hora de entrada ocupa hasta D+2', async () => {
+      const { service, prisma } = build({ product: dayRental(2880) });
+      await service.create({ ...createDto, start_time: '10:00', end_time: '10:00' });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2099-09-03'), end_time: '10:00' }) }),
+      );
+    });
+
+    it('hold: un bloque de 2 días aparta la estación hasta D+2 (no D+1)', async () => {
+      const { service, prisma, coordinator } = build({ product: dayRental(2880) });
+      await service.hold({
+        customer_id: 1, product_id: 100, date: '2099-09-01', start_time: '10:00', end_time: '10:00', station_id: 5,
+      });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2099-09-03'), end_time: '10:00' }) }),
+      );
+      expect(coordinator.allocateBooking).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ endDate: '2099-09-03' }),
+      );
+    });
   });
 
   describe('alquiler: cotización y cobro para reservar (S1, S2, S3, S15, T15)', () => {
