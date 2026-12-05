@@ -3,12 +3,12 @@ import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
 
 /**
- * QUI-1151 — what occupies a professional or a station.
+ * QUI-1151 / QUI-1157 — what occupies a professional or a station.
  *
  * `bookings.findMany` and `service_allocations.findMany` are answered by an
  * in-memory evaluator of the REAL `where` each query builds, with SQL's NULL
  * rule (a NULL column never matches a comparison), so a query that forgets the
- * occupancy clause returns the row and fails.
+ * occupancy clause or keeps the old product scope returns the row and fails.
  */
 
 const sameInstant = (a: unknown, b: unknown) =>
@@ -145,7 +145,41 @@ function buildService(opts: {
 
 const slotAt = (slots: any[], start: string) => slots.find((slot) => slot.start_time === start);
 
-describe('AvailabilityService — qué ocupa la agenda (QUI-1151)', () => {
+describe('AvailabilityService — qué ocupa la agenda (QUI-1151, QUI-1157)', () => {
+  describe('QUI-1157 — un profesional ocupado no aparece libre a esa hora', () => {
+    it('una cita de OTRO servicio a las 08:00 lo ocupa a esa hora; sigue libre a las 09:00', async () => {
+      const { service } = buildService({
+        bookings: [{ id: 1, provider_id: 5, product_id: 99, status: 'confirmed', start_time: '08:00', end_time: '09:00' }],
+      });
+
+      const slots = await service.getAvailableSlots(10, MON, MON);
+
+      expect(slotAt(slots, '08:00')).toMatchObject({ is_booked: true, total_available: 0, available_providers: [] });
+      expect(slotAt(slots, '09:00')).toMatchObject({ is_booked: false, total_available: 1, available_providers: [ANA] });
+    });
+
+    it('la lista de profesionales libres para una hora excluye al ocupado en otro servicio', async () => {
+      const { service } = buildService({
+        bookings: [{ id: 1, provider_id: 5, product_id: 99, status: 'confirmed', start_time: '08:30', end_time: '09:30' }],
+      });
+
+      await expect(service.getAvailableProvidersForSlot(10, MON, '08:00', '09:00')).resolves.toEqual([]);
+      await expect(service.getAvailableProvidersForSlot(10, MON, '10:00', '11:00')).resolves.toEqual([ANA]);
+    });
+
+    it('la cita que solo toca el final del servicio también lo ocupa (toda la duración)', async () => {
+      const { service } = buildService({
+        product: { service_duration_minutes: 120 },
+        bookings: [{ id: 1, provider_id: 5, product_id: 99, status: 'pending', start_time: '09:30', end_time: '10:00' }],
+      });
+
+      await expect(service.getAvailableProvidersForSlot(10, MON, '08:00', '10:00')).resolves.toEqual([]);
+      const slots = await service.getAvailableSlots(10, MON, MON);
+      expect(slotAt(slots, '08:00')).toMatchObject({ is_booked: true, total_available: 0 });
+      expect(slotAt(slots, '10:00')).toMatchObject({ is_booked: false, total_available: 1 });
+    });
+  });
+
   describe('QUI-1151 — una reserva cancelada o de una orden cancelada no ocupa', () => {
     const cancelledOrder: BookingRow = {
       id: 1, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '08:00', end_time: '09:00',

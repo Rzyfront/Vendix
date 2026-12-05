@@ -247,9 +247,12 @@ export class AvailabilityService {
     // QUI-1060 — también las de varios días que empezaron antes y siguen
     // vigentes, y hasta el día al que llega un servicio que sale en `date_to`.
     // QUI-1151 — una reserva cancelada o de una orden cancelada no ocupa.
+    // QUI-1157 — un profesional ocupado con OTRO servicio también está ocupado:
+    // se leen sus reservas de cualquier servicio (igual que la validación al
+    // guardar), no solo las de este producto.
     const existingBookings = await this.prisma.bookings.findMany({
       where: {
-        product_id,
+        provider_id: { in: providerIds },
         ...bookingsOverlappingRangeWhere(
           scanFrom,
           addDaysToDateString(date_to, daysReachedBy(duration)),
@@ -1801,7 +1804,8 @@ export class AvailabilityService {
       const span: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
       const bookings = await this.loadBookingsAround(
         db,
-        { product_id: product.id, provider_id: { in: providerIds } },
+        // QUI-1157: the provider's bookings of ANY service occupy them.
+        { provider_id: { in: providerIds } },
         dateStr,
         { provider_id: true },
         daysReachedBy(duration),
@@ -1859,7 +1863,8 @@ export class AvailabilityService {
   ): Promise<boolean> {
     const bookings = await this.loadBookingsAround(
       db,
-      { product_id: product.id, provider_id: { in: providerIds } },
+      // QUI-1157: the provider's bookings of ANY service occupy them.
+      { provider_id: { in: providerIds } },
       dateStr,
       { provider_id: true },
     );
