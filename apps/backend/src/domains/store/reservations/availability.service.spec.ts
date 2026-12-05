@@ -1826,6 +1826,35 @@ describe('AvailabilityService — servicios largos (QUI-1155)', () => {
       expect(busy.find((s) => s.start_time === '13:00')).toMatchObject({ is_booked: false });
       expect(busy.find((s) => s.start_time === '15:00')).toMatchObject({ is_booked: true, total_available: 0 });
     });
+
+    describe('calendario de HOY (P2-2): una reserva de mañana puede tomar todas las entradas que quedan', () => {
+      const coverage = [{ startMin: 7 * 60, endMin: 19 * 60 }];
+      const setup = (product: any, bookings: any[] = []) =>
+        buildService({
+          product,
+          storeHours: everyDay('07:00', '19:00'),
+          providers: ana,
+          schedules: everyDay('07:00', '19:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+          bookings,
+        });
+      const countToday = ({ service, prisma }: ReturnType<typeof setup>, minStart: string) =>
+        (service as any).computeDaySlotsUnscoped(prisma, { id: 10, store_id: 1 }, SAT, 6, coverage, undefined, minStart);
+      const sundayOneAm = { provider_id: 5, date: day(SUN), end_date: null, start_time: '01:00', end_time: '02:00' };
+
+      it('12 h desde las 15:00: libre cuenta las entradas 15:00 … 18:30; con la cita del domingo 01:00 queda en 0', async () => {
+        await expect(countToday(setup(twelve), '15:00')).resolves.toBe(8);
+        await expect(countToday(setup(twelve, [sundayOneAm]), '15:00')).resolves.toBe(0);
+        // Earlier today the 07:00 … 13:00 entries still end before 01:00: the day keeps room.
+        await expect(countToday(setup(twelve, [sundayOneAm]), '07:00')).resolves.toBeGreaterThan(0);
+      });
+
+      it('2 días: una cita del domingo 10:00 cruza todas las entradas del sábado', async () => {
+        const twoDays = { service_duration_minutes: 2880 };
+        const sundayTen = { ...sundayOneAm, start_time: '10:00', end_time: '11:00' };
+        await expect(countToday(setup(twoDays), '07:00')).resolves.toBe(24);
+        await expect(countToday(setup(twoDays, [sundayTen]), '07:00')).resolves.toBe(0);
+      });
+    });
   });
 
   describe('S4 — servicios de 30 y 60 min siguen igual', () => {

@@ -1711,49 +1711,72 @@ export class AvailabilityService {
     // libre (teniendo en cuenta reservas previas en HOY), devolvemos el total.
     // El calendario solo necesita saber "hay / no hay" slots. Los slots que
     // empiezan después de medianoche pertenecen al día en que empieza el bloque.
-    let earliestClamp: number | null = null;
     for (const s of schedules) {
       for (const clamped of intersectSpans(windowSpan(s), storeCoverage)) {
-        earliestClamp = earliestClamp === null ? clamped.startMin : Math.min(earliestClamp, clamped.startMin);
         const total = this.countTimeSlots(clamped, duration, buffer, minStartTime);
         if (total === 0) continue;
         if (!isToday) return total;
-        const stillFree = await this.hasAnyProviderSlotFreeToday(
-          db,
-          product,
-          dateStr,
-          providerIds,
-          clamped,
-          total,
-        );
+        // QUI-1155 / QUI-1060 — a long service (12 h or more) runs its whole
+        // duration from each entry, past the window and into the next days: a
+        // booking of tomorrow can take every entry of today.
+        const stillFree = isLongServiceSpan(duration)
+          ? await this.hasAnyLongEntryFreeToday(
+              db,
+              product,
+              dateStr,
+              providerIds,
+              clamped,
+              duration,
+              minStartTime,
+            )
+          : await this.hasAnyProviderSlotFreeToday(
+              db,
+              product,
+              dateStr,
+              providerIds,
+              clamped,
+              total,
+            );
         if (stillFree) return total;
       }
     }
-
-    // QUI-1155 / QUI-1060 — a long service (12 h or more) starts inside the
-    // provider's working window and runs past it, so the calendar paints the day
-    // with room when its first entry (or a later one, today) is free.
-    if (isLongServiceSpan(duration) && earliestClamp !== null) {
-      if (minStartTime && toMinutes(minStartTime) > earliestClamp) return 0;
-      if (!isToday) return 1;
-      const span: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
-      const bookings = await this.loadBookingsAround(
-        db,
-        // QUI-1157: the provider's bookings of ANY service occupy them.
-        { provider_id: { in: providerIds } },
-        dateStr,
-        { provider_id: true },
-        daysReachedBy(duration),
-      );
-      const someoneFree = providerIds.some(
-        (pid) =>
-          !bookings.some(
-            (b) => b.provider_id === pid && spansOverlap(bookingMinuteSpan(b, dateStr), span),
-          ),
-      );
-      return someoneFree ? 1 : 0;
-    }
     return 0;
+  }
+
+  /**
+   * QUI-1155 / QUI-1060 — provider mode for TODAY, long service (12 h or more):
+   * true when some entry of `window` (every `AGENDA_ENTRY_STEP_MINUTES` from its
+   * start, not before `minStartTime`) has a provider free during its WHOLE span,
+   * bookings of the following days included.
+   */
+  private async hasAnyLongEntryFreeToday(
+    db: any,
+    product: { id: number; store_id: number },
+    dateStr: string,
+    providerIds: number[],
+    window: Span,
+    duration: number,
+    minStartTime?: string,
+  ): Promise<boolean> {
+    const bookings = await this.loadBookingsAround(
+      db,
+      // QUI-1157: the provider's bookings of ANY service occupy them.
+      { provider_id: { in: providerIds } },
+      dateStr,
+      { provider_id: true },
+      daysReachedBy(duration),
+    );
+    const spans = bookings.map((b) => ({ providerId: b.provider_id, span: bookingMinuteSpan(b, dateStr) }));
+    const floor = minStartTime ? toMinutes(minStartTime) : window.startMin;
+    for (const entry of entrySpans(window, duration, 0)) {
+      if (entry.startMin < floor) continue;
+      if (entry.startMin >= 1440) break;
+      const someoneFree = providerIds.some(
+        (pid) => !spans.some((b) => b.providerId === pid && spansOverlap(b.span, entry)),
+      );
+      if (someoneFree) return true;
+    }
+    return false;
   }
 
   /**

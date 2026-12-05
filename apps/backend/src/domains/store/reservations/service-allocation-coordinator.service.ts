@@ -181,10 +181,10 @@ export class ServiceAllocationCoordinator {
     // duration from there. Same criterion here: its START must fall inside each
     // calendar; the whole interval still has to be free (exceptions, allocations
     // and legacy bookings below are checked on it).
-    const multiDay = !isOpenEnded && isLongServiceSpan(serviceSpan.endMin - serviceSpan.startMin);
+    const longService = !isOpenEnded && isLongServiceSpan(serviceSpan.endMin - serviceSpan.startMin);
     const fits = (windows: Map<number, ClockWindow[]>) =>
       coversSpan(windows, weekday, serviceSpan.startMin, bufferedEndMin) ||
-      (multiDay && startsWithin(windows, weekday, serviceSpan.startMin));
+      (longService && startsWithin(windows, weekday, serviceSpan.startMin));
     if (!fits(stationWindows) || stationExceptions.length > 0) {
       throw new VendixHttpException(ErrorCodes.STATION_016);
     }
@@ -202,7 +202,7 @@ export class ServiceAllocationCoordinator {
         ? rawWorkingDays as number[]
         : [1, 2, 3, 4, 5];
       const fallbackWindow = workingDays.includes(weekday) && serviceSpan.startMin >= 8 * 60 &&
-        (bufferedEndMin <= 18 * 60 || (multiDay && serviceSpan.startMin < 18 * 60));
+        (bufferedEndMin <= 18 * 60 || (longService && serviceSpan.startMin < 18 * 60));
       if (!fallbackWindow) throw new VendixHttpException(ErrorCodes.STATION_016);
     }
 
