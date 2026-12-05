@@ -60,6 +60,7 @@ import {
   type PlanVariantFields,
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
+import { occupyingBookingWhere } from './booking-occupancy.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
@@ -498,7 +499,8 @@ export class ReservationsService {
                 date: new Date(dto.date),
                 start_time: dto.start_time,
                 end_time: endTime,
-                status: { notIn: [booking_status_enum.cancelled] },
+                // QUI-1151: a cancelled booking or one of a cancelled order does not hold the slot.
+                ...occupyingBookingWhere(),
               },
             });
 

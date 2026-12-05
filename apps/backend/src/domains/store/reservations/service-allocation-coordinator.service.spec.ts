@@ -495,13 +495,15 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       });
       await expect(coordinator.allocateBooking(tx, departure)).rejects.toMatchObject({ errorCode: 'STATION_003' });
       const where = tx.bookings.findMany.mock.calls[0][0].where;
-      const [range, expiry] = where.AND;
+      const [range, expiry, orderAlive] = where.AND;
       expect(range.OR).toEqual(
         expect.arrayContaining([{ date: { lt: dayOf(-1) }, end_date: { gte: dayOf(-1) } }]),
       );
       // The scan reaches the day the departure ends (bookings starting on it can overlap).
       expect(range.OR[0].date.lte.getTime()).toBeGreaterThanOrEqual(dayOf(2).getTime());
       expect(expiry).toEqual({ OR: [{ expires_at: null }, { expires_at: { gt: expect.any(Date) } }] });
+      // QUI-1151: a legacy booking of a cancelled order does not block the provider.
+      expect(orderAlive).toEqual({ OR: [{ order_id: null }, { order: { is: { state: { not: 'cancelled' } } } }] });
     });
 
     it('un servicio corto que se sale de la ventana sigue rechazado (sin alivio multi-día)', async () => {

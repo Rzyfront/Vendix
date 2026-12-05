@@ -1,10 +1,11 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { stationChargesOnline } from '../service-stations/station-online-charge.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
-import { Prisma, booking_status_enum, booking_mode_enum } from '@prisma/client';
+import { Prisma, booking_mode_enum } from '@prisma/client';
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
 import { dayLongServiceMinutes } from './service-plans/service-plan-pricing.util';
+import { ALLOCATION_OF_OCCUPYING_BOOKING, occupyingBookingWhere } from './booking-occupancy.util';
 import {
   resolveStoreTimezone,
   localCivil,
@@ -242,17 +243,21 @@ export class AvailabilityService {
       },
     });
 
-    // 6. Obtener bookings existentes (no canceladas) en el rango.
+    // 6. Obtener bookings existentes en el rango que ocupan al profesional.
     // QUI-1060 — también las de varios días que empezaron antes y siguen
     // vigentes, y hasta el día al que llega un servicio que sale en `date_to`.
+    // QUI-1151 — una reserva cancelada o de una orden cancelada no ocupa.
+    // QUI-1157 — un profesional ocupado con OTRO servicio también está ocupado:
+    // se leen sus reservas de cualquier servicio (igual que la validación al
+    // guardar), no solo las de este producto.
     const existingBookings = await this.prisma.bookings.findMany({
       where: {
-        product_id,
+        provider_id: { in: providerIds },
         ...bookingsOverlappingRangeWhere(
           scanFrom,
           addDaysToDateString(date_to, daysReachedBy(duration)),
         ),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
       },
       select: {
         date: true,
@@ -624,6 +629,8 @@ export class AvailabilityService {
         AND: [
           { OR: [{ station_id: { in: stationIds } }, { provider_id: { in: providerIds } }] },
           { OR: [{ expires_at: null }, { expires_at: { gt: now } }] },
+          // QUI-1151: the allocation of a cancelled booking (or of a cancelled order) is free.
+          ALLOCATION_OF_OCCUPYING_BOOKING,
         ],
       },
       select: { station_id: true, provider_id: true, start_at: true, end_at: true },
@@ -635,7 +642,7 @@ export class AvailabilityService {
         store_id: product.store_id,
         provider_id: { in: providerIds },
         ...bookingsOverlappingRangeWhere(scanFrom, addDaysToDateString(dateTo, daysReachedBy(duration))),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
       },
       select: { date: true, end_date: true, start_time: true, end_time: true, provider_id: true, expires_at: true },
     });
@@ -1167,7 +1174,7 @@ export class AvailabilityService {
           addDaysToDateString(dateStr, -1),
           addDaysToDateString(dateStr, Math.max(1, Math.ceil(slot.endMin / 1440))),
         ),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
         ...(exclude_booking_id ? { id: { not: exclude_booking_id } } : {}),
       },
       select: { date: true, end_date: true, start_time: true, end_time: true },
@@ -1446,9 +1453,7 @@ export class AvailabilityService {
     const bookingWhere: any = {
       provider_id: providerId,
       ...bookingsOverlappingRangeWhere(dateFrom, dateTo),
-      status: {
-        notIn: [booking_status_enum.cancelled],
-      },
+      ...occupyingBookingWhere(),
     };
     if (productId) {
       bookingWhere.product_id = productId;
@@ -1799,7 +1804,8 @@ export class AvailabilityService {
       const span: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
       const bookings = await this.loadBookingsAround(
         db,
-        { product_id: product.id, provider_id: { in: providerIds } },
+        // QUI-1157: the provider's bookings of ANY service occupy them.
+        { provider_id: { in: providerIds } },
         dateStr,
         { provider_id: true },
         daysReachedBy(duration),
@@ -1835,7 +1841,7 @@ export class AvailabilityService {
           addDaysToDateString(dateStr, -1),
           addDaysToDateString(dateStr, daysAhead),
         ),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
       },
       select: { date: true, end_date: true, start_time: true, end_time: true, ...select },
     });
@@ -1857,7 +1863,8 @@ export class AvailabilityService {
   ): Promise<boolean> {
     const bookings = await this.loadBookingsAround(
       db,
-      { product_id: product.id, provider_id: { in: providerIds } },
+      // QUI-1157: the provider's bookings of ANY service occupy them.
+      { provider_id: { in: providerIds } },
       dateStr,
       { provider_id: true },
     );
