@@ -298,6 +298,45 @@ describe('AvailabilityService — qué ocupa la agenda (QUI-1151, QUI-1157, QUI-
     });
   });
 
+  describe('QUI-1100 — el día de la reserva que se reprograma no figura lleno', () => {
+    // A tour that fills the professional's whole window (08:00-12:00) by itself.
+    const tour = { service_duration_minutes: 240 };
+    const ownTour: BookingRow = { id: 77, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '08:00', end_time: '12:00' };
+
+    it('con exclude_booking_id el conteo de horarios libres ignora la propia reserva; la lista del día la conserva', async () => {
+      const { service } = buildService({ product: tour, bookings: [ownTour] });
+
+      const [day] = await service.getProviderDatesWithBookings(5, MON, MON, 10, 77);
+
+      expect(day).toMatchObject({ date: MON, has_schedule: true, available_slot_count: 1, booking_count: 1 });
+      expect(day.bookings.map((b) => b.id)).toEqual([77]);
+    });
+
+    it('sin exclude_booking_id (fechas para una reserva nueva) el día sigue lleno como antes', async () => {
+      const { service } = buildService({ product: tour, bookings: [ownTour] });
+
+      const [day] = await service.getProviderDatesWithBookings(5, MON, MON, 10);
+
+      expect(day).toMatchObject({ date: MON, has_schedule: true, available_slot_count: 0, booking_count: 1 });
+    });
+
+    it('la cita de otra reserva sigue ocupando aunque se excluya la propia', async () => {
+      const { service } = buildService({
+        bookings: [
+          { id: 77, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '08:00', end_time: '10:00' },
+          { id: 78, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '10:00', end_time: '12:00' },
+        ],
+      });
+
+      const [withExclusion] = await service.getProviderDatesWithBookings(5, MON, MON, 10, 77);
+      const [withoutExclusion] = await service.getProviderDatesWithBookings(5, MON, MON, 10);
+
+      // 60 min service: 08:00 and 09:00 free up; 10:00 and 11:00 stay with the other booking.
+      expect(withExclusion.available_slot_count).toBe(2);
+      expect(withoutExclusion.available_slot_count).toBe(0);
+    });
+  });
+
   describe('QUI-1100 — include_booked llega tal cual por el ValidationPipe global', () => {
     // Same options as main.ts: `enableImplicitConversion` turns 'false' into true
     // BEFORE a @Transform that reads `value`; a bare plainToInstance would not.

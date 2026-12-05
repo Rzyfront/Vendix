@@ -168,6 +168,8 @@ export class ReservationsController {
    * Returns dates within a range where the given provider has active
    * schedule blocks, plus the count of existing bookings per date.
    * Used by the reschedule modal to show only available days.
+   * QUI-1100: optional `exclude_booking_id` (the booking being rescheduled)
+   * does not occupy its own time in the free-slot count.
    */
   @Get('provider-dates/:providerId')
   @Permissions('store:reservations:read')
@@ -176,12 +178,15 @@ export class ReservationsController {
     @Query('date_from') dateFrom: string,
     @Query('date_to') dateTo: string,
     @Query('product_id') productId?: string,
+    @Query('exclude_booking_id') excludeBookingId?: string,
   ) {
+    const excluded = excludeBookingId ? Number(excludeBookingId) : NaN;
     const result = await this.availabilityService.getProviderDatesWithBookings(
       providerId,
       dateFrom,
       dateTo,
       productId ? parseInt(productId, 10) : undefined,
+      Number.isInteger(excluded) && excluded > 0 ? excluded : undefined,
     );
     return this.responseService.success(
       result,
