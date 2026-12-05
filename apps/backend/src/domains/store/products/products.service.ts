@@ -1079,6 +1079,23 @@ export class ProductsService {
   }
 
   /**
+   * QUI-1163: un paquete nuevo cobra por persona. Al crear un paquete, o al volver
+   * paquete un servicio que no lo era, sin `plan_price_mode` enviado se guarda
+   * `per_person`; lo que mande el cliente gana. Un paquete que ya existe conserva su
+   * modo (el default de la columna sigue en `per_group`: no se migra nada).
+   * Va después de `normalizePlanDurationDays`, que descarta el `null` del cliente.
+   */
+  private defaultPlanPriceMode(
+    dto: Record<string, any>,
+    existing?: { service_pricing_type?: string | null } | null,
+  ): void {
+    if (dto.plan_price_mode != null) return;
+    if (dto.service_pricing_type !== 'package') return;
+    if (existing?.service_pricing_type === 'package') return;
+    dto.plan_price_mode = 'per_person';
+  }
+
+  /**
    * QUI-1060 modo Plan: noches ≤ días y mínimo de personas ≤ máximo, sobre el valor
    * efectivo (lo enviado o, al editar, lo guardado).
    */
@@ -1417,6 +1434,7 @@ export class ProductsService {
           !!sanitizedDto.requires_station,
       );
       this.normalizePlanDurationDays(sanitizedDto);
+      this.defaultPlanPriceMode(sanitizedDto);
       this.assertPlanFields(sanitizedDto);
       // A station-rate service with no booking mode would stay offline-only
       // ("provider_required"): default to free booking. An explicit value wins.
@@ -4521,6 +4539,7 @@ export class ProductsService {
         effectiveProductType === ProductType.SERVICE && !!effectiveRequiresStation;
       this.assertRentalPricingMode(sanitizedDto.rental_pricing_mode, isStationService);
       this.normalizePlanDurationDays(sanitizedDto, existingProduct);
+      this.defaultPlanPriceMode(sanitizedDto, existingProduct);
       this.assertPlanFields(sanitizedDto, existingProduct);
       await this.assertPlanDurationChange(id, sanitizedDto, existingProduct);
       // A product that stops being a station service cannot keep a rental mode.

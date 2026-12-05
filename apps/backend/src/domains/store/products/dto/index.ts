@@ -726,7 +726,7 @@ export class CreateProductDto {
   @IsIn(['fixed', 'on_demand', 'both'], { message: 'El modo de eventos del plan debe ser fijos, a fecha libre o ambos' })
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
 
-  @ApiPropertyOptional({ enum: ['per_group', 'per_person'], description: 'Cómo se cobra el plan: precio único del paquete o por persona.' })
+  @ApiPropertyOptional({ enum: ['per_group', 'per_person'], description: 'Cómo se cobra el plan: precio único del paquete o por persona. Sin valor, un paquete nuevo se cobra por persona (QUI-1163).' })
   @IsOptional()
   @IsIn(['per_group', 'per_person'], { message: 'El modo de cobro del plan debe ser por paquete o por persona' })
   plan_price_mode?: 'per_group' | 'per_person';
