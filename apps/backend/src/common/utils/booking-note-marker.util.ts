@@ -50,17 +50,100 @@ export function bookingSummaryOf(notes: string | null | undefined): string | und
     return undefined;
   }
   if (!data || typeof data !== 'object') return undefined;
-  const { date, start_time, provider_name } = data as Record<string, unknown>;
+  return formatBookingSummary(data as Record<string, unknown>);
+}
+
+/**
+ * Booking of a line as the order keeps it now (`bookings`): rescheduling or
+ * changing the professional only changes this row; the marker keeps the sale.
+ */
+export interface LiveLineBooking {
+  product_id: number;
+  product_variant_id?: number | null;
+  date: Date | string | null;
+  start_time?: string | null;
+  end_time?: string | null;
+  /** Display name of the professional; empty or null when nobody is assigned. */
+  provider_name?: string | null;
+}
+
+/** Line of the order, enough to tell which booking is its own. */
+export interface BookingLine {
+  id: number;
+  product_id?: number | null;
+  product_variant_id?: number | null;
+}
+
+/**
+ * QUI-1152 — booking of a line, only when it is unambiguous: the only booking of
+ * the same product (and a compatible variant) and it fits no other line of the
+ * order. Undefined otherwise, so a line never prints another line's booking.
+ * Mirror of the frontend `resolveOrderItemBookings` (order detail).
+ */
+export function lineLiveBooking<B extends LiveLineBooking>(
+  line: BookingLine,
+  lines: readonly BookingLine[],
+  bookings: readonly B[] | null | undefined,
+): B | undefined {
+  const candidates = (bookings ?? []).filter((b) => bookingFitsLine(b, line));
+  if (candidates.length !== 1) return undefined;
+  const [booking] = candidates;
+  const shared = lines.some((other) => other.id !== line.id && bookingFitsLine(booking, other));
+  return shared ? undefined : booking;
+}
+
+/**
+ * QUI-1152 — short schedule line of a line for print. The live booking wins
+ * (the same the order detail shows after rescheduling or reassigning); the
+ * marker saved in the note is the fallback.
+ */
+export function lineBookingSummary(
+  notes: string | null | undefined,
+  live: LiveLineBooking | null | undefined,
+): string | undefined {
+  if (!live) return bookingSummaryOf(notes);
+  const date =
+    live.date instanceof Date && !Number.isNaN(live.date.getTime())
+      ? live.date.toISOString().slice(0, 10)
+      : live.date;
+  return formatBookingSummary({ ...live, date });
+}
+
+/**
+ * «Reserva 12/12/2026 09:00 · Ana Gómez». A booking without a chosen time (a
+ * date-only service saves 00:00 to 00:00) prints only the date.
+ */
+function formatBookingSummary(data: Record<string, unknown>): string | undefined {
+  const { date, start_time, end_time, provider_name } = data;
   const day = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})/.exec(date) : null;
+  const start = typeof start_time === 'string' ? start_time.slice(0, 5) : '';
+  const end = typeof end_time === 'string' ? end_time.slice(0, 5) : '';
   const when = [
     day ? `${day[3]}/${day[2]}/${day[1]}` : '',
-    typeof start_time === 'string' ? start_time.slice(0, 5) : '',
+    isTimelessBooking(start, end) ? '' : start,
   ]
     .filter(Boolean)
     .join(' ');
   const who = typeof provider_name === 'string' ? provider_name.trim() : '';
   if (!when && !who) return undefined;
   return [when ? `Reserva ${when}` : 'Reserva', who].filter(Boolean).join(' · ');
+}
+
+/**
+ * A date-only booking (tours of one or more days) has no chosen time: the server
+ * saves 00:00 and the end lands on 00:00 too. Mirror of the frontend rule.
+ */
+function isTimelessBooking(start: string, end: string): boolean {
+  return start === '00:00' && (!end || end === '00:00');
+}
+
+function bookingFitsLine(booking: LiveLineBooking, line: BookingLine): boolean {
+  if (line.product_id == null || booking.product_id !== line.product_id) return false;
+  return (
+    !line.product_variant_id ||
+    !booking.product_variant_id ||
+    booking.product_variant_id === line.product_variant_id
+  );
 }
 
 function bookingMarkerSpans(text: string): BookingMarkerSpan[] {

@@ -985,6 +985,10 @@ export class PrintLayoutComposerService {
                       const addonNote = showNotes && addon.note ? ` — ${addon.note}` : '';
                       sublines += `<br><small class="item-sub item-modifier">+ ${this.compiler.escapeHtml(`${addon.name}${addonNote}`)}</small>`;
                     }
+                    // QUI-1152 — la cita del servicio, sin el rótulo «Nota:».
+                    if (showNotes && item.booking_summary) {
+                      sublines += `<br><small class="item-sub item-booking">${this.compiler.escapeHtml(item.booking_summary)}</small>`;
+                    }
                     if (showNotes && item.notes) {
                       const cleanNote = stripBookingMarker(item.notes);
                       if (cleanNote) {
