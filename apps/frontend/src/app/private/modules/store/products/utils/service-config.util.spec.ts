@@ -1,6 +1,7 @@
 import {
   convertDurationAmount,
   groupPricePreview,
+  initialPlanPriceMode,
   isDayLongService,
   isPackageUnsaved,
   packageDurationInDays,
@@ -121,6 +122,27 @@ describe('service-config.util (QUI-1090)', () => {
       expect(isPackageUnsaved('package', null)).toBeTrue();
       expect(isPackageUnsaved('package', 'package')).toBeFalse();
       expect(isPackageUnsaved('per_hour', 'package')).toBeFalse();
+    });
+  });
+
+  describe('QUI-1163 — a new package charges per person', () => {
+    it('a new product starts per person', () => {
+      expect(initialPlanPriceMode()).toBe('per_person');
+      expect(initialPlanPriceMode(null)).toBe('per_person');
+    });
+
+    it('a saved package keeps its mode, also «por paquete»', () => {
+      expect(initialPlanPriceMode({ service_pricing_type: 'package', plan_price_mode: 'per_group' })).toBe('per_group');
+      expect(initialPlanPriceMode({ service_pricing_type: 'package', plan_price_mode: 'per_person' })).toBe('per_person');
+    });
+
+    it('a saved package without a stored mode reads as «por paquete», the column default', () => {
+      expect(initialPlanPriceMode({ service_pricing_type: 'package', plan_price_mode: null })).toBe('per_group');
+    });
+
+    it('a service that is not a package yet starts per person if it becomes one', () => {
+      expect(initialPlanPriceMode({ service_pricing_type: 'per_session', plan_price_mode: 'per_group' })).toBe('per_person');
+      expect(initialPlanPriceMode({ service_pricing_type: null, plan_price_mode: 'per_group' })).toBe('per_person');
     });
   });
 });

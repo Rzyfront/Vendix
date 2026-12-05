@@ -160,3 +160,15 @@ export function groupPricePreview(args: {
 export function isPackageUnsaved(formType: unknown, savedType: unknown): boolean {
   return formType === 'package' && savedType !== 'package';
 }
+
+/**
+ * QUI-1163: how the product form starts «¿Cómo se cobra el plan?». A new product, or a
+ * service that is not a package yet, starts per person; a saved package keeps its mode
+ * (`per_group` is the column default when nothing was stored).
+ */
+export function initialPlanPriceMode(
+  product?: { service_pricing_type?: string | null; plan_price_mode?: PlanPriceMode | null } | null,
+): PlanPriceMode {
+  if (product?.service_pricing_type === 'package') return product.plan_price_mode ?? 'per_group';
+  return 'per_person';
+}

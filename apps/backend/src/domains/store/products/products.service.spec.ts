@@ -948,6 +948,83 @@ describe('ProductsService', () => {
     });
   });
 
+  describe('QUI-1163 — un paquete nuevo cobra por persona por defecto', () => {
+    const packageDto = (over: Record<string, unknown> = {}) =>
+      ({
+        name: 'Tour Cascadas',
+        base_price: 85000,
+        sku: 'TOUR-001',
+        store_id: 1,
+        product_type: 'service',
+        service_pricing_type: 'package',
+        service_duration_minutes: 480,
+        ...over,
+      }) as unknown as CreateProductDto;
+
+    const primeCreate = () => {
+      const row = { id: 9, store_id: 1, state: ProductState.ACTIVE, stock_levels: [], product_variants: [], product_images: [], _count: {} };
+      mockPrismaService.products.create.mockResolvedValue(row);
+      mockPrismaService.products.findUnique.mockResolvedValue(row);
+      mockPrismaService.$transaction.mockImplementation((callback) => callback(mockPrismaService));
+    };
+    const createdData = () => mockPrismaService.products.create.mock.calls[0][0].data;
+
+    const existingService = (over: Record<string, unknown> = {}) => ({
+      id: 1, store_id: 1, state: ProductState.ACTIVE, product_type: 'service', requires_station: false,
+      rental_pricing_mode: null, service_duration_minutes: 480, service_pricing_type: 'package',
+      plan_price_mode: 'per_group', stock_levels: [], product_variants: [], product_images: [], _count: {},
+      ...over,
+    });
+    const primeUpdate = (existing: Record<string, unknown>) => {
+      mockPrismaService.products.findFirst.mockResolvedValue(existing);
+      mockPrismaService.$transaction.mockImplementation((callback) => callback(mockPrismaService));
+      mockPrismaService.products.update.mockResolvedValue(existing);
+    };
+    const updatedData = () => mockPrismaService.products.update.mock.calls[0][0].data;
+
+    it('crear un paquete sin modo de cobro lo guarda por persona', async () => {
+      primeCreate();
+      await service.create(packageDto());
+      expect(createdData().plan_price_mode).toBe('per_person');
+    });
+
+    it('crear un paquete «por paquete» respeta la elección', async () => {
+      primeCreate();
+      await service.create(packageDto({ plan_price_mode: 'per_group' }));
+      expect(createdData().plan_price_mode).toBe('per_group');
+    });
+
+    it('crear un servicio que no es paquete no fija modo de cobro', async () => {
+      primeCreate();
+      await service.create(packageDto({ service_pricing_type: 'per_session' }));
+      expect(createdData()).not.toHaveProperty('plan_price_mode');
+    });
+
+    it('editar un paquete existente sin tocar el modo no lo cambia', async () => {
+      primeUpdate(existingService());
+      await service.update(1, { name: 'Tour Cascadas VIP' } as UpdateProductDto);
+      expect(updatedData()).not.toHaveProperty('plan_price_mode');
+    });
+
+    it('editar un paquete existente reenviando el tipo de cobro no le cambia el modo', async () => {
+      primeUpdate(existingService());
+      await service.update(1, { service_pricing_type: 'package' } as UpdateProductDto);
+      expect(updatedData()).not.toHaveProperty('plan_price_mode');
+    });
+
+    it('un servicio que pasa a paquete sin modo de cobro queda por persona', async () => {
+      primeUpdate(existingService({ service_pricing_type: 'per_session' }));
+      await service.update(1, { service_pricing_type: 'package' } as UpdateProductDto);
+      expect(updatedData().plan_price_mode).toBe('per_person');
+    });
+
+    it('un servicio que pasa a paquete «por paquete» respeta la elección', async () => {
+      primeUpdate(existingService({ service_pricing_type: 'per_session' }));
+      await service.update(1, { service_pricing_type: 'package', plan_price_mode: 'per_group' } as UpdateProductDto);
+      expect(updatedData().plan_price_mode).toBe('per_group');
+    });
+  });
+
   describe('unicidad de sku/slug/barcode — los archivados no bloquean', () => {
     const dto: CreateProductDto = {
       name: 'Nuevo',
