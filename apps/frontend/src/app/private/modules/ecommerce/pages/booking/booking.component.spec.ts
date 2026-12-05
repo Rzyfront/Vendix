@@ -246,6 +246,24 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     c.onDateSelected('2030-01-15');
     expect(c.currentStep()).toBe(1);
   });
+
+  it('QUI-1155 P2-1: reserva libre de 12 h sin estación ofrece entradas cada 30 min (08:00 … 17:30)', () => {
+    const c = create({ id: 12602, name: 'Tour 12 h', booking_mode: 'free_booking', service_duration_minutes: 720 });
+    const slots = c.freeBookingSlots();
+    expect(slots).toHaveSize(20);
+    expect(slots[0]).toEqual({ time: '08:00', endTime: '20:00' });
+    // Entering at 3:00 p. m. ends at 3:00 a. m. of the next day.
+    expect(slots.find((s) => s.time === '15:00')).toEqual({ time: '15:00', endTime: '03:00' });
+    expect(slots[slots.length - 1].time).toBe('17:30');
+  });
+
+  it('QUI-1155 P2-1: un servicio de 1 h conserva su rejilla de 08:00 a 18:00', () => {
+    const c = create({ id: 12603, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60 });
+    const slots = c.freeBookingSlots();
+    expect(slots).toHaveSize(10);
+    expect(slots[0]).toEqual({ time: '08:00', endTime: '09:00' });
+    expect(slots[9]).toEqual({ time: '17:00', endTime: '18:00' });
+  });
 });
 
 /**

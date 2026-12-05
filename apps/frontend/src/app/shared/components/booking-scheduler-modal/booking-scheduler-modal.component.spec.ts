@@ -398,3 +398,140 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
     expect(emitted.quoted_price).toBeUndefined();
   });
 });
+
+/**
+ * QUI-1155 (PR #1667 r2 P1-1) — POS and «Reagendar» use this modal. A 12 h service that
+ * starts at 15:00 ends at 03:00 of the next day, and a 2-day one ends at the same clock
+ * time: `end <= start` must not keep «Siguiente» disabled.
+ */
+describe('BookingSchedulerModalComponent — servicios que cruzan la medianoche (QUI-1155)', () => {
+  const slot = (start: string, end: string) => ({
+    date: '2030-01-19',
+    start_time: start,
+    end_time: end,
+    total_available: 1,
+    available_providers: [{ id: 3, name: 'Guía' }],
+  });
+
+  const create = (
+    product: Record<string, unknown>,
+    slots: Array<Record<string, unknown>>,
+    existingBooking: Record<string, unknown> | null = null,
+  ) => {
+    TestBed.configureTestingModule({
+      imports: [BookingSchedulerModalComponent],
+      providers: [
+        {
+          provide: HttpClient,
+          useValue: {
+            get: (url: string) =>
+              of({ data: url.includes('/store/reservations/availability/') ? slots : [] }),
+          },
+        },
+        { provide: ToastService, useValue: { error: () => undefined, success: () => undefined } },
+      ],
+    }).overrideComponent(BookingSchedulerModalComponent, { set: { template: '' } });
+    const fixture = TestBed.createComponent(BookingSchedulerModalComponent);
+    fixture.componentRef.setInput('product', product);
+    if (existingBooking) fixture.componentRef.setInput('existingBooking', existingBooking);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+    return fixture.componentInstance;
+  };
+
+  const tour12h = {
+    id: 1155,
+    name: 'Tour nocturno 12 h',
+    booking_mode: 'provider_required',
+    service_duration_minutes: 720,
+  };
+
+  it('12 h con profesional: elegir 15:00 deja el fin en 03:00 y habilita «Siguiente»', () => {
+    const c = create(tour12h, [slot('13:00', '01:00'), slot('15:00', '03:00')]);
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+
+    c.onSelectDate('2030-01-19');
+    TestBed.flushEffects();
+    c.onSelectTimeSlot('15:00');
+
+    expect(c.endTime()).toBe('03:00');
+    expect(c.isTimeSelected()).toBeTrue();
+    expect(c.isDateTimeConfigured()).toBeTrue();
+    expect(c.canAdvanceStep()).toBeTrue();
+
+    c.setProvider(3);
+    c.onFinalConfirm();
+
+    expect(emitted.date).toBe('2030-01-19');
+    expect(emitted.start_time).toBe('15:00');
+    expect(emitted.end_time).toBe('03:00');
+    expect(emitted.provider_id).toBe(3);
+  });
+
+  it('2 días con profesional: elegir 09:00 (fin 09:00 dos días después) habilita «Siguiente»', () => {
+    const c = create(
+      {
+        id: 1123,
+        name: 'Tour 2 días',
+        booking_mode: 'provider_required',
+        service_duration_minutes: 2880,
+        service_duration_unit: 'day',
+      },
+      [slot('09:00', '09:00')],
+    );
+
+    c.onSelectDate('2030-01-19');
+    TestBed.flushEffects();
+    // The untouched default (08:00 → 08:00) is not an offered entry: a time is still asked.
+    expect(c.isDateTimeConfigured()).toBeFalse();
+
+    c.onSelectTimeSlot('09:00');
+
+    expect(c.endTime()).toBe('09:00');
+    expect(c.isDateTimeConfigured()).toBeTrue();
+    expect(c.canAdvanceStep()).toBeTrue();
+  });
+
+  it('reagendar una cita de 12 h que ya cruza la medianoche conserva su hora como elegida', () => {
+    const c = create(tour12h, [], {
+      id: 77,
+      product_id: 1155,
+      date: '2030-01-19',
+      start_time: '15:00',
+      end_time: '03:00',
+    });
+
+    expect(c.startTime()).toBe('15:00');
+    expect(c.endTime()).toBe('03:00');
+    expect(c.isDateTimeConfigured()).toBeTrue();
+  });
+
+  it('un cruce de medianoche que el servidor no ofreció sigue bloqueando el paso', () => {
+    const c = create(tour12h, [slot('13:00', '01:00')]);
+    c.onSelectDate('2030-01-19');
+    TestBed.flushEffects();
+
+    c.startTime.set('15:00');
+    c.endTime.set('03:00');
+
+    expect(c.isTimeSelected()).toBeFalse();
+    expect(c.canAdvanceStep()).toBeFalse();
+  });
+
+  it('no regresión: en un servicio de 60 min un fin antes del inicio sigue sin contar como hora elegida', () => {
+    const c = create(
+      { id: 7, name: 'Corte', booking_mode: 'provider_required', service_duration_minutes: 60 },
+      [slot('10:00', '11:00')],
+    );
+    c.onSelectDate('2030-01-19');
+    TestBed.flushEffects();
+
+    c.onSelectTimeSlot('10:00');
+    expect(c.endTime()).toBe('11:00');
+    expect(c.isTimeSelected()).toBeTrue();
+
+    c.endTime.set('09:00');
+    expect(c.isTimeSelected()).toBeFalse();
+  });
+});

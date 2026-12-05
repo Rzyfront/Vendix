@@ -7,6 +7,8 @@ import {
   bookingEndDateFor,
   bookingMinuteSpan,
   bookingsOverlappingRangeWhere,
+  durationEnd,
+  isLongServiceSpan,
   spansOverlap,
   toMinutes,
 } from '@common/utils/schedule-window.util';
@@ -314,6 +316,35 @@ export class OrderLineBookingsService {
     }
   }
 
+  /**
+   * QUI-1155 / QUI-1123 (PR #1667 r3 P1-A) — a long service (12 h or more) runs
+   * exactly its duration from the entry, possibly several days; the end clock the
+   * cart sends cannot say on which day it lands, so the server derives it from the
+   * duration (the variant's first), like `ReservationsService`. Without a station
+   * the end is always entry + duration. A station service keeps the end the cashier
+   * chose (a free-duration station rents any multiple of its block) and only gets
+   * the derived day when that end matches the duration. Returns the `end_date`.
+   */
+  private async longServiceEnd(
+    tx: Prisma.TransactionClient,
+    product: { id: number; requires_station: boolean | null; service_duration_minutes: number | null },
+    variantId: number | null,
+    b: OrderLineBookingBlock,
+    endDate: string | null,
+  ): Promise<string | null> {
+    const variant = variantId
+      ? await tx.product_variants.findFirst({
+          where: { id: variantId, product_id: product.id },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    const duration = Number(variant?.service_duration_minutes ?? product.service_duration_minutes ?? 0);
+    if (!isLongServiceSpan(duration)) return endDate;
+    const exact = durationEnd(b.date!, b.start_time!, duration);
+    if (!product.requires_station) b.end_time = exact.end_time;
+    return b.end_time === exact.end_time ? exact.end_date : endDate;
+  }
+
   async createOne(
     tx: Prisma.TransactionClient,
     input: { storeId: number; orderId: number; customerId: number; line: OrderLineBookingInput },
@@ -376,6 +407,8 @@ export class OrderLineBookingsService {
       b.end_time = `${String(Math.floor(endOfDay / 60)).padStart(2, '0')}:${String(endOfDay % 60).padStart(2, '0')}`;
       const days = Math.floor(endMin / 1440);
       endDate = days >= 1 ? addDaysToDateString(b.date!.slice(0, 10), days) : null;
+    } else if (!(plan && isMultiDayPlan(product))) {
+      endDate = await this.longServiceEnd(tx, product, plan ? null : line.productVariantId, b, endDate);
     }
     const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
       storeId,
@@ -393,11 +426,12 @@ export class OrderLineBookingsService {
       // bookings this same sale already created (read with the transaction).
       isProviderFree: product.requires_station
         ? undefined
-        : async (candidateId) => !(await this.findProviderConflict(tx, storeId, { ...b, provider_id: candidateId })),
+        : async (candidateId) =>
+            !(await this.findProviderConflict(tx, storeId, { ...b, provider_id: candidateId }, endDate)),
     });
     if (!product.requires_station && providerId) {
       // Every candidate professional was locked by `createForOrder`.
-      await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId });
+      await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId }, endDate);
     }
 
     const created = await tx.bookings.create({
@@ -669,8 +703,9 @@ export class OrderLineBookingsService {
     tx: Prisma.TransactionClient,
     storeId: number,
     b: OrderLineBookingBlock,
+    endDate?: string | null,
   ): Promise<void> {
-    if (await this.findProviderConflict(tx, storeId, b)) {
+    if (await this.findProviderConflict(tx, storeId, b, endDate)) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_SLOT_TAKEN,
         'El profesional ya tiene una cita en ese horario. Elige otro horario.',
@@ -679,19 +714,24 @@ export class OrderLineBookingsService {
     }
   }
 
-  /** Active booking of the professional overlapping the slot (read with `tx`). */
+  /**
+   * Active booking of the professional overlapping the slot (read with `tx`).
+   * `endDate` is the day the slot ends (QUI-1123: a service of 2 days ends on
+   * D+2); without it, D+1 when the slot crosses midnight.
+   */
   private async findProviderConflict(
     tx: Prisma.TransactionClient,
     storeId: number,
     b: OrderLineBookingBlock,
+    endDate?: string | null,
   ): Promise<boolean> {
     const day = b.date!.slice(0, 10);
     const span = bookingMinuteSpan(
-      { date: day, start_time: b.start_time!, end_time: b.end_time! },
+      { date: day, end_date: endDate ?? null, start_time: b.start_time!, end_time: b.end_time! },
       day,
     );
     if (span.endMin <= span.startMin) return false;
-    const scanTo = bookingEndDateFor(day, b.start_time!, b.end_time!) ?? day;
+    const scanTo = endDate ?? bookingEndDateFor(day, b.start_time!, b.end_time!) ?? day;
     const candidates = await tx.bookings.findMany({
       where: {
         store_id: storeId,

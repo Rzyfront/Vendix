@@ -349,16 +349,19 @@ export class BookingComponent implements OnInit {
   freeBookingEndTime = signal<string | null>(null);
   readonly freeBookingSlots = computed(() => {
     const duration = this.durationSource().minutes || 60;
+    // QUI-1155: a service of 12 h or more never fits 08:00-18:00; like the backend, it
+    // gets an entry every 30 min inside the window and runs its whole duration from it
+    // (the end time wraps past midnight).
+    const long = duration >= 720;
+    const step = long ? 30 : duration;
+    const fits = (mins: number) => (long ? mins < 1080 : mins + duration <= 1080);
+    const hhmm = (mins: number) => {
+      const dayMins = mins % 1440;
+      return `${Math.floor(dayMins / 60).toString().padStart(2, '0')}:${(dayMins % 60).toString().padStart(2, '0')}`;
+    };
     const slots: { time: string; endTime: string }[] = [];
-    for (let mins = 480; mins + duration <= 1080; mins += duration) {
-      const h = Math.floor(mins / 60);
-      const m = mins % 60;
-      const eh = Math.floor((mins + duration) / 60);
-      const em = (mins + duration) % 60;
-      slots.push({
-        time: `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`,
-        endTime: `${eh.toString().padStart(2, '0')}:${em.toString().padStart(2, '0')}`,
-      });
+    for (let mins = 480; fits(mins); mins += step) {
+      slots.push({ time: hhmm(mins), endTime: hhmm(mins + duration) });
     }
     return slots;
   });

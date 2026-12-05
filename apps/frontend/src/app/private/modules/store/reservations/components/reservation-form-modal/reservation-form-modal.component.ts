@@ -30,6 +30,7 @@ import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, f
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/plan-quote.util';
 import { bookingPaymentUrl } from '../../utils/booking-display.util';
+import { windowSpan } from '../../../../../../shared/utils/schedule-window.util';
 import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
@@ -46,6 +47,14 @@ import {
   storePaymentMethodRows,
   toDepositMethodChoices,
 } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
+
+/**
+ * QUI-1155 — services of 12 h or more (mirror of the backend `LONG_SERVICE_MIN_MINUTES`):
+ * the agenda offers an entry every `LONG_SERVICE_ENTRY_STEP_MINUTES`, and each entry runs
+ * the whole duration from there, past the closing time if needed.
+ */
+const LONG_SERVICE_MINUTES = 720;
+const LONG_SERVICE_ENTRY_STEP_MINUTES = 30;
 
 @Component({
   selector: 'app-reservation-form-modal',
@@ -368,6 +377,31 @@ export class ReservationFormModalComponent {
   );
 
   /**
+   * Duration in minutes of what is booked (0 when unknown): the chosen variant first, then
+   * the service — same precedence as the backend availability (`variant ?? product`).
+   */
+  private readonly serviceDurationMinutes = computed(() => {
+    for (const source of [this.selectedVariant(), this.selectedService()]) {
+      const value = Number(source?.service_duration_minutes);
+      if (Number.isFinite(value) && value > 0) return value;
+    }
+    return 0;
+  });
+
+  /** QUI-1155: services of 12 h or more get an entry every 30 min (overlapping spans). */
+  readonly isLongService = computed(
+    () => this.serviceDurationMinutes() >= LONG_SERVICE_MINUTES && !this.isPlan(),
+  );
+
+  /**
+   * Row height of the day grid: the duration for regular services; the entry step for long
+   * services (QUI-1155), whose 12 h / 48 h rows would collapse the grid to 1-3 rows.
+   */
+  readonly calendarSlotMinutes = computed(() =>
+    this.isLongService() ? LONG_SERVICE_ENTRY_STEP_MINUTES : this.serviceDurationMinutes() || 30,
+  );
+
+  /**
    * QUI-1090 F8 / P1-2: a service booked by date (one day or more, free booking, no
    * station; `isDateOnlyBookingService`) asks only the start date. With a provider or a
    * station the time step, the slots and the availability check stay as before, and
@@ -588,7 +622,9 @@ export class ReservationFormModalComponent {
     const blocks = this.providerScheduleBlocks();
     if (!date) return [];
 
-    const slotMinutes = this.selectedService()?.service_duration_minutes || 30;
+    // QUI-1155: long services list an entry every 30 min, so the gaps are chunked at the
+    // entry step, not at the duration (same rows as the day grid).
+    const slotMinutes = this.calendarSlotMinutes();
     const dayOfWeek = new Date(date + 'T12:00:00').getDay();
 
     // Fallback "Cualquiera": sin proveedor seleccionado no hay
@@ -608,22 +644,15 @@ export class ReservationFormModalComponent {
 
     // Provider path (existing logic).
 
-    // Convert schedule blocks for this day-of-week into minute ranges,
-    // sort by start time, drop degenerate (end <= start) entries.
-    //
-    // Midnight edge case: HTML5 `<input type="time">` returns "00:00" for
-    // midnight — but that's ambiguous (start-of-day vs end-of-day). For an
-    // end_time that would otherwise be ≤ its start_time, the user almost
-    // certainly meant "closes at midnight" → treat as 24:00 (1440 min).
-    // Without this, a block like "2PM - 12AM" gets parsed as
-    // {start: 840, end: 0} → fails the `end > start` filter → block
-    // disappears from the schedule → the whole afternoon gets marked
-    // as unavailable.
-    const sortedBlocks = blocks
-      .filter(b => b.day_of_week === dayOfWeek)
-      .map(b => this.parseScheduleBlock(b))
-      .filter(b => b.end > b.start)
-      .sort((a, b) => a.start - b.start);
+    // Convert schedule blocks for this day-of-week into minute ranges sorted by start.
+    // An end at or before the start ends the next day, like the backend: "2PM - 12AM"
+    // closes at midnight (840–1440), and PR #1667 r3 P1-B «24 horas» (00:00–00:00 →
+    // 0–1440) and night shifts (18:00–06:00 → 1080–1800) read as real spans, plus the
+    // previous day's night shift that spills past midnight: it covers the morning until
+    // it ends, so the day's red edge starts there.
+    const daySpans = this.providerSpansForDay(blocks, dayOfWeek);
+    const sortedBlocks = daySpans.filter((span) => !span.spill);
+    const spillEnd = Math.max(0, ...daySpans.filter((span) => span.spill).map((span) => span.end));
 
     const DAY_START = 7 * 60;
     const DAY_END = 22 * 60;
@@ -664,8 +693,9 @@ export class ReservationFormModalComponent {
     //                 filtran los ya pasados para no ensuciar la vista.
     const edgeGaps: { start: number; end: number }[] = [];
     const midGaps: { start: number; end: number }[] = [];
-    if (sortedBlocks[0].start > DAY_START) {
-      edgeGaps.push({ start: DAY_START, end: sortedBlocks[0].start });
+    const openFrom = Math.max(DAY_START, spillEnd);
+    if (sortedBlocks[0].start > openFrom) {
+      edgeGaps.push({ start: openFrom, end: sortedBlocks[0].start });
     }
     for (let i = 0; i < sortedBlocks.length - 1; i++) {
       if (sortedBlocks[i + 1].start > sortedBlocks[i].end) {
@@ -1383,7 +1413,10 @@ export class ReservationFormModalComponent {
   /**
    * Build a `Record<YYYY-MM-DD, FreeSlot[]>` map from the flat availability
    * list. Each `AvailabilitySlot` already encodes the booking duration, so we
-   * just trim to `HH:mm` strings and group.
+   * just trim to `HH:mm` strings and group. Only FREE slots are kept: the
+   * endpoint also returns the booked ones (`is_booked`, no capacity), and a
+   * long service entry booked by a later day (QUI-1155) has no booking on this
+   * day's calendar to cover it, so it must not be painted «Disponible».
    */
   private groupAvailabilityByDate(
     slots: AvailabilitySlot[],
@@ -1391,10 +1424,14 @@ export class ReservationFormModalComponent {
     const out: Record<string, FreeSlot[]> = {};
     for (const slot of slots ?? []) {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
-      (out[slot.date] ??= []).push({
-        start: String(slot.start_time).substring(0, 5),
-        end: String(slot.end_time).substring(0, 5),
-      });
+      if (this.isBookedSlot(slot)) continue;
+      const start = String(slot.start_time).substring(0, 5);
+      // QUI-1155: a long service entry is only its START hour (the span may end on a
+      // later day), so the day grid paints the entry window instead of the whole span.
+      const end = this.isLongService()
+        ? this.minutesToTime(Math.min(this.timeToMinutes(start) + LONG_SERVICE_ENTRY_STEP_MINUTES, 1440))
+        : String(slot.end_time).substring(0, 5);
+      (out[slot.date] ??= []).push({ start, end });
     }
     return out;
   }
@@ -1428,7 +1465,7 @@ export class ReservationFormModalComponent {
     }
 
     // Validate against provider schedule (lunch break, out of range)
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     const endMin = h * 60 + m + duration;
     const endH = Math.floor(endMin / 60) % 24;
@@ -1469,7 +1506,7 @@ export class ReservationFormModalComponent {
       return;
     }
     // Validate against provider schedule
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     const endMin = h * 60 + m + duration;
     const endTime = `${String(Math.floor(endMin / 60) % 24).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
@@ -1508,14 +1545,7 @@ export class ReservationFormModalComponent {
     const blocks = this.providerScheduleBlocks();
     if (!blocks.length) {
       // S19: an hour inside a slot the backend returned as booked is "reservado", not closed.
-      const bookedStartMin = this.timeToMinutes(startTime);
-      const coveringBooked = (this.rawSlotsByDate()[date.split('T')[0]] ?? []).some(
-        (s) =>
-          (s.is_booked === true || s.total_available <= 0) &&
-          bookedStartMin >= this.timeToMinutes(String(s.start_time).substring(0, 5)) &&
-          bookedStartMin < this.timeToMinutes(String(s.end_time).substring(0, 5)),
-      );
-      if (coveringBooked) return 'Ese horario ya está reservado';
+      if (this.isBookedAt(date, this.timeToMinutes(startTime))) return 'Ese horario ya está reservado';
       // Fallback al catálogo de slots reales que devolvió el backend.
       const freeSlots = this.dayFreeSlots();
       if (freeSlots.length === 0) {
@@ -1531,30 +1561,36 @@ export class ReservationFormModalComponent {
     }
 
     const dayOfWeek = new Date(date + 'T12:00:00').getDay();
-    const dayBlocks = blocks.filter(b => b.day_of_week === dayOfWeek);
-    if (!dayBlocks.length) return 'El proveedor no trabaja este día';
+    const spans = this.providerSpansForDay(blocks, dayOfWeek);
+    if (!spans.length) return 'El proveedor no trabaja este día';
 
     const startMin = this.timeToMinutes(startTime);
-    const endMin = this.timeToMinutes(endTime);
+    let endMin = this.timeToMinutes(endTime);
+    // S21: an end at or before the start is on the next day (23:00 → 01:00).
+    if (endMin <= startMin) endMin += 24 * 60;
+
+    // QUI-1155: a long service runs past the working window by design, so only its START
+    // has to fall inside a block (the backend checks the whole span is free); its end time
+    // wraps past midnight and says nothing about the block.
+    const long = this.isLongService();
 
     // Check if the slot falls within ANY block
-    for (const block of dayBlocks) {
-      const { start: blockStart, end: blockEnd } = this.parseScheduleBlock(block);
-      if (startMin >= blockStart && endMin <= blockEnd) {
+    for (const span of spans) {
+      if (startMin >= span.start && (long ? startMin < span.end : endMin <= span.end)) {
+        // A long entry booked by a later day (overnight span) has no booking on this
+        // day's calendar: the availability already marked it booked.
+        if (long && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
         return null; // Valid - slot is within a block
       }
     }
 
-    // Slot is not within any block - check if it's in a gap (lunch break)
-    const sortedBlocks = [...dayBlocks].sort((a, b) => {
-      const aStart = this.parseScheduleBlock(a).start;
-      const bStart = this.parseScheduleBlock(b).start;
-      return aStart - bStart;
-    });
-    for (let i = 0; i < sortedBlocks.length - 1; i++) {
-      const { end: gapEnd } = this.parseScheduleBlock(sortedBlocks[i]);
-      const { start: gapStart } = this.parseScheduleBlock(sortedBlocks[i + 1]);
-      if (startMin >= gapEnd && endMin <= gapStart) {
+    // Slot is not within any block - check if it's in a gap (lunch break) between two
+    // blocks of this same day (the previous night's spill is not part of the day's shift).
+    const own = spans.filter((span) => !span.spill);
+    for (let i = 0; i < own.length - 1; i++) {
+      const gapEnd = own[i].end;
+      const gapStart = own[i + 1].start;
+      if (startMin >= gapEnd && (long ? startMin < gapStart : endMin <= gapStart)) {
         return 'El proveedor está en hora de almuerzo/descanso en ese horario';
       }
     }
@@ -1563,26 +1599,80 @@ export class ReservationFormModalComponent {
   }
 
   /**
-   * Parses a schedule block's HH:mm start/end into minute-of-day values,
-   * handling the HTML5-time-picker midnight ambiguity: an end_time of
-   * "00:00" combined with a non-zero start_time almost always means
-   * "closes at midnight" (24:00), so we coerce it to 1440 minutes.
-   *
-   * Without this, a block like `2PM - 12AM` would parse as
-   * `{ start: 840, end: 0 }` → validation rejects any time after 14:00,
-   * and the unavailable-slots computation marks the entire afternoon
-   * as "fuera de horario" even though the provider actually works.
+   * Working spans of the provider on `dayOfWeek`, in minutes from 00:00 of that day and
+   * sorted by start — the same reading as the backend (`windowSpan`, `windowsForDate`,
+   * `continuousSpan`). PR #1667 r3 P1-B:
+   *  - an end at or before the start ends the next day: `00:00–00:00` is the «24 horas»
+   *    block (0–1440), `14:00–00:00` closes at midnight and `18:00–06:00` runs until 06:00
+   *    of the next day (1080–1800);
+   *  - a block that ends where the next day's block starts (24 h + 24 h, 17:00–04:00 +
+   *    04:00–…) continues into it, so a slot may cross midnight;
+   *  - the previous day's night shift adds its part after midnight (00:00–06:00), marked
+   *    `spill`.
    */
-  private parseScheduleBlock(block: { start_time: string; end_time: string }): { start: number; end: number } {
-    const start = this.timeToMinutes(block.start_time);
-    const endRaw = this.timeToMinutes(block.end_time);
-    const end = endRaw === 0 && start > 0 ? 24 * 60 : endRaw;
-    return { start, end };
+  private providerSpansForDay(
+    blocks: Array<{ day_of_week: number; start_time: string; end_time: string }>,
+    dayOfWeek: number,
+  ): Array<{ start: number; end: number; spill: boolean }> {
+    const DAY = 24 * 60;
+    const prevDay = (dayOfWeek + 6) % 7;
+    const nextDay = (dayOfWeek + 1) % 7;
+    const nextStarts = blocks.filter((b) => b.day_of_week === nextDay).map((b) => windowSpan(b));
+    const spans: Array<{ start: number; end: number; spill: boolean }> = [];
+    for (const b of blocks) {
+      const span = windowSpan(b);
+      if (b.day_of_week === dayOfWeek) {
+        let end = span.endMin;
+        if (end >= DAY) {
+          for (const next of nextStarts) {
+            if (next.startMin === end - DAY) end = Math.max(end, DAY + next.endMin);
+          }
+        }
+        spans.push({ start: span.startMin, end: Math.min(end, 2 * DAY), spill: false });
+      } else if (b.day_of_week === prevDay && span.endMin > DAY) {
+        spans.push({ start: 0, end: span.endMin - DAY, spill: true });
+      }
+    }
+    return spans.sort((a, b) => a.start - b.start || a.end - b.end);
   }
 
   private timeToMinutes(time: string): number {
     const [h, m] = time.split(':').map(Number);
     return h * 60 + m;
+  }
+
+  /** A slot the availability returned without room (booked, or no capacity left). */
+  private isBookedSlot(slot: AvailabilitySlot): boolean {
+    return slot.is_booked === true || slot.total_available <= 0;
+  }
+
+  /**
+   * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: its whole
+   * span for a regular service (an overnight end counts on the next day); only its entry
+   * window for a long service (QUI-1155), whose 12 h+ span overlaps the next entries.
+   */
+  private slotPickWindow(slot: AvailabilitySlot): { start: number; end: number } {
+    const start = this.timeToMinutes(String(slot.start_time).substring(0, 5));
+    if (this.isLongService()) return { start, end: start + LONG_SERVICE_ENTRY_STEP_MINUTES };
+    const end = this.timeToMinutes(String(slot.end_time).substring(0, 5));
+    return { start, end: end <= start ? end + 1440 : end };
+  }
+
+  /**
+   * S19 / QUI-1155: the hour falls in a slot the availability returned as booked and no
+   * free slot starts right there (in «Cualquiera» another professional may be free).
+   */
+  private isBookedAt(date: string, minute: number): boolean {
+    const slots = this.rawSlotsByDate()[date.split('T')[0]] ?? [];
+    const coveredByBooked = slots.some((s) => {
+      if (!this.isBookedSlot(s)) return false;
+      const { start, end } = this.slotPickWindow(s);
+      return minute >= start && minute < end;
+    });
+    if (!coveredByBooked) return false;
+    return !slots.some(
+      (s) => !this.isBookedSlot(s) && this.timeToMinutes(String(s.start_time).substring(0, 5)) === minute,
+    );
   }
 
   onCustomerSearch(query: string): void {
@@ -1815,7 +1905,7 @@ export class ReservationFormModalComponent {
   getEndTime(): string {
     const time = this.startTime();
     if (!time || !time.includes(':')) return '';
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     if (isNaN(h) || isNaN(m)) return '';
     const totalMin = h * 60 + m + duration;

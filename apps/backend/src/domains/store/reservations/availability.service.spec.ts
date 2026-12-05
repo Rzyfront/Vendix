@@ -521,12 +521,14 @@ describe('AvailabilityService — free_booking longer than the open day (multi-d
     expect(slots.every((slot) => !('arrival_time' in slot))).toBe(true);
   });
 
-  it('offers a same-day departure for a 720 min tour (09:00-21:00, no end_date)', async () => {
+  it('QUI-1155: a 720 min tour gets an entry every 30 min; each runs 12 h, past the closing time', async () => {
     const service = buildService(tour(720));
     const slots = await service.getAvailableSlots(10, '2026-08-17', '2026-08-17');
-    expect(slots).toEqual([
+    expect(slots).toHaveLength(20); // 09:00 .. 18:30
+    expect(slots[0]).toEqual(
       { date: '2026-08-17', start_time: '09:00', end_time: '21:00', available_providers: [], total_available: 10, unlimited: true },
-    ]);
+    );
+    expect(slots.find((s) => s.start_time === '15:00')).toMatchObject({ end_time: '03:00', end_date: '2026-08-18' });
   });
 
   it('keeps the regular grid for services that fit the day', async () => {
@@ -711,7 +713,8 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
 
   // QUI-1060 — servicio de 2+ días CON profesional: antes la rejilla no cabía en
   // la jornada y la pantalla decía "No hay horarios disponibles".
-  it('QUI-1060: un servicio de 2880 min con profesional ofrece UNA salida al abrir su jornada', async () => {
+  // QUI-1155: la primera entrada es la apertura de su jornada y siguen cada 30 min.
+  it('QUI-1060 / QUI-1155: un servicio de 2880 min con profesional ofrece entradas desde que abre su jornada', async () => {
     const { service } = buildService({
       product: { service_duration_minutes: 2880 },
       storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],
@@ -719,7 +722,8 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       schedules: [{ provider_id: 5, day_of_week: 1, start_time: '09:00', end_time: '18:00', is_active: true }],
     });
     const slots = await service.getAvailableSlots(10, '2026-11-16', '2026-11-16');
-    expect(slots).toHaveLength(1);
+    expect(slots).toHaveLength(18); // 09:00 .. 17:30
+    expect(slots[slots.length - 1]).toMatchObject({ start_time: '17:30', end_time: '17:30', end_date: '2026-11-18' });
     expect(slots[0]).toMatchObject({
       date: '2026-11-16',
       start_time: '09:00',
@@ -810,9 +814,12 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       });
       honorDates(prisma, [later]);
       const slots = await service.getAvailableSlots(10, MON, MON);
-      expect(slots).toEqual([
+      // QUI-1155: every entry (09:00 .. 17:30) runs 48 h and reaches Wednesday 08:00-10:00.
+      expect(slots).toHaveLength(18);
+      expect(slots[0]).toEqual(
         expect.objectContaining({ date: MON, start_time: '09:00', end_date: WED, is_booked: true, total_available: 0 }),
-      ]);
+      );
+      expect(slots.every((s) => s.is_booked && s.total_available === 0)).toBe(true);
       await expect(service.getAvailableSlots(10, MON, MON, { include_booked: false })).resolves.toEqual([]);
     });
 
@@ -897,7 +904,8 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       });
       prisma.withoutScope = jest.fn(() => prisma);
       const days = await service.getDayAvailabilityOverview(10, MON, MON);
-      expect(days).toEqual([{ date: MON, has_slots: true, slots_count: 1 }]);
+      // QUI-1155: one entry every 30 min from 09:00 to 17:30.
+      expect(days).toEqual([{ date: MON, has_slots: true, slots_count: 18 }]);
     });
 
     it('QUI-1090 S9: en reserva libre el calendario marca unlimited (cuenta franjas, no cupos)', async () => {
@@ -954,9 +962,11 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
         schedules: anaEveryDay,
       });
       const slots = await service.getAvailableSlots(10, MON, MON);
-      expect(slots).toEqual([
+      expect(slots).toHaveLength(18); // QUI-1155: 09:00 .. 17:30
+      expect(slots[0]).toEqual(
         expect.objectContaining({ date: MON, start_time: '09:00', end_time: '09:00', end_date: TUE, total_available: 1 }),
-      ]);
+      );
+      expect(slots.every((s) => s.end_date === TUE && s.end_time === s.start_time)).toBe(true);
       await expect(service.isSlotAvailable(10, MON, '09:00', '09:00', 5, undefined, TUE)).resolves.toBe(true);
       await expect(service.isSlotAvailable(10, MON, '09:00', '09:00', 5)).resolves.toBe(true);
     });
@@ -973,16 +983,18 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       };
       const { service } = buildService(stationSetup);
       const free = await service.getAvailableSlots(10, MON, MON);
-      expect(free).toEqual([
+      expect(free).toHaveLength(18); // QUI-1155: 09:00 .. 17:30
+      expect(free[0]).toEqual(
         expect.objectContaining({ station_id: 3, date: MON, start_time: '09:00', end_date: WED, total_available: 1, is_booked: false }),
-      ]);
+      );
 
       const busy = buildService(stationSetup);
       honorDates(busy.prisma, [
         { provider_id: 5, date: day('2026-11-14'), end_date: day(TUE), start_time: '09:00', end_time: '12:00' },
       ]);
       const slots = await busy.service.getAvailableSlots(10, MON, MON);
-      expect(slots).toEqual([expect.objectContaining({ station_id: 3, is_booked: true, total_available: 0 })]);
+      expect(slots).toHaveLength(18);
+      expect(slots.every((s) => s.station_id === 3 && s.is_booked && s.total_available === 0)).toBe(true);
     });
 
     it('P0-3: el modal de reagendar lista la reserva de varios días en cada día que cubre', async () => {
@@ -1677,5 +1689,270 @@ describe('AvailabilityService.getProviderDatesWithBookings — cross-tenant isol
         bookings: [],
       },
     ]);
+  });
+});
+
+// QUI-1155 — tours client: long services (12 h or more) get an entry every
+// 30 min. 2027-01-09 is a Saturday, 2027-01-10 a Sunday.
+describe('AvailabilityService — servicios largos (QUI-1155)', () => {
+  const SAT = '2027-01-09';
+  const SUN = '2027-01-10';
+  const MON = '2027-01-11';
+  const TUE = '2027-01-12';
+  const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
+  const ana = [{ id: 5, display_name: 'Ana', avatar_url: null }];
+  const everyDay = (start: string, end: string, days = [0, 1, 2, 3, 4, 5, 6]) =>
+    days.map((d) => ({ day_of_week: d, start_time: start, end_time: end }));
+
+  function buildService(opts: {
+    product?: any;
+    storeHours?: Array<{ day_of_week: number; start_time: string; end_time: string }>;
+    providers?: any[];
+    schedules?: any[];
+    bookings?: any[];
+    stations?: any[];
+    stationProviders?: Array<{ station_id: number; provider_id: number }>;
+    stationSchedules?: any[];
+    allocations?: any[];
+  }) {
+    const hours = new Map<number, Array<{ start_time: string; end_time: string }>>();
+    for (const r of opts.storeHours ?? []) {
+      const list = hours.get(r.day_of_week) ?? [];
+      list.push({ start_time: r.start_time, end_time: r.end_time });
+      hours.set(r.day_of_week, list);
+    }
+    const businessHoursService = {
+      loadStoreHours: jest.fn().mockResolvedValue(hours),
+      loadStoreWindows: jest.fn().mockResolvedValue(hours),
+    } as any;
+    const product = {
+      id: 10,
+      store_id: 1,
+      booking_mode: 'provider_required',
+      requires_station: false,
+      service_duration_minutes: 60,
+      buffer_minutes: 0,
+      ...opts.product,
+    };
+    const prisma: any = {
+      products: { findFirst: jest.fn().mockResolvedValue(product) },
+      product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_providers: {
+        findMany: jest.fn().mockResolvedValue(opts.providers ?? []),
+        findFirst: jest.fn(async ({ where }: any) => {
+          const found = (opts.providers ?? []).find((p: any) => p.id === where?.id);
+          return found ? { id: found.id, store_id: 1, uses_store_hours: false } : null;
+        }),
+      },
+      provider_schedules: { findMany: jest.fn().mockResolvedValue(opts.schedules ?? []) },
+      provider_exceptions: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
+      bookings: { findMany: jest.fn().mockResolvedValue(opts.bookings ?? []), count: jest.fn() },
+      provider_services: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
+      // Every store persists the Mon-Fri default (no UI edits it).
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue({ settings: { availability: { working_days: [1, 2, 3, 4, 5] } } }),
+      },
+      service_station_services: {
+        findMany: jest.fn().mockResolvedValue((opts.stations ?? []).map((s) => ({ station_id: s.id }))),
+      },
+      service_stations: { findMany: jest.fn().mockResolvedValue(opts.stations ?? []) },
+      service_station_providers: { findMany: jest.fn().mockResolvedValue(opts.stationProviders ?? []) },
+      service_station_schedules: { findMany: jest.fn().mockResolvedValue(opts.stationSchedules ?? []) },
+      service_station_exceptions: { findMany: jest.fn().mockResolvedValue([]) },
+      service_allocations: { findMany: jest.fn().mockResolvedValue(opts.allocations ?? []) },
+    };
+    const hoursService = withProviderBlocks(businessHoursService, prisma);
+    return { service: new AvailabilityService(prisma, hoursService, new ProvidersService(prisma, hoursService)), prisma };
+  }
+
+  describe('QUI-1155 — servicio de 12 horas', () => {
+    const twelve = { service_duration_minutes: 720 };
+
+    it('ofrece entradas cada 30 min (7:00, 7:30, 8:00 …) y cada una ocupa 12 h', async () => {
+      const { service } = buildService({
+        product: { ...twelve, booking_mode: 'free_booking' },
+        storeHours: everyDay('07:00', '19:00'),
+      });
+      const slots = await service.getAvailableSlots(10, MON, MON);
+      expect(slots.slice(0, 3).map((s) => s.start_time)).toEqual(['07:00', '07:30', '08:00']);
+      expect(slots).toHaveLength(24); // 07:00 .. 18:30
+      expect(slots[0]).toMatchObject({ start_time: '07:00', end_time: '19:00' });
+      expect(slots[0].end_date).toBeUndefined();
+      // Entering at 3:00 p. m. occupies the agenda until 3:00 a. m. of the next day.
+      expect(slots.find((s) => s.start_time === '15:00')).toMatchObject({ date: MON, end_time: '03:00', end_date: TUE });
+    });
+
+    it('con profesional: la entrada de las 15:00 queda ocupada si tiene una reserva a la 01:00 del día siguiente', async () => {
+      const { service } = buildService({
+        product: twelve,
+        storeHours: everyDay('07:00', '19:00'),
+        providers: ana,
+        schedules: everyDay('07:00', '19:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+        bookings: [{ provider_id: 5, date: day(SUN), end_date: null, start_time: '01:00', end_time: '02:00' }],
+      });
+      const slots = await service.getAvailableSlots(10, SAT, SAT);
+      const at = (start: string) => slots.find((s) => s.date === SAT && s.start_time === start);
+      expect(at('07:00')).toMatchObject({ is_booked: false, total_available: 1, end_time: '19:00' });
+      expect(at('13:00')).toMatchObject({ is_booked: false, end_time: '01:00', end_date: SUN });
+      expect(at('15:00')).toMatchObject({ is_booked: true, total_available: 0, end_time: '03:00', end_date: SUN });
+      // Creation accepts what availability offers and rejects the overlap.
+      await expect(service.isSlotAvailable(10, SAT, '13:00', '01:00', 5, undefined, SUN)).resolves.toBe(true);
+      await expect(service.isSlotAvailable(10, SAT, '15:00', '03:00', 5, undefined, SUN)).resolves.toBe(false);
+      // The entry must still start inside the provider's hours.
+      await expect(service.isSlotAvailable(10, SAT, '19:30', '07:30', 5, undefined, SUN)).resolves.toBe(false);
+    });
+
+    describe('PR #1667 r3 P1-B: profesional de «24 horas» y de turno nocturno', () => {
+      const providerHours = (rows: Array<{ day_of_week: number; start_time: string; end_time: string }>) =>
+        rows.map((r) => ({ ...r, provider_id: 5, is_active: true }));
+
+      it('«24 horas» (00:00–00:00): ofrece las entradas de la tienda y acepta las 15:00 hasta las 03:00', async () => {
+        const { service } = buildService({
+          product: twelve,
+          storeHours: everyDay('07:00', '22:00'),
+          providers: ana,
+          schedules: providerHours(everyDay('00:00', '00:00')),
+        });
+        const starts = (await service.getAvailableSlots(10, SAT, SAT)).filter((s) => s.date === SAT).map((s) => s.start_time);
+        expect(starts[0]).toBe('07:00');
+        expect(starts[starts.length - 1]).toBe('21:30');
+        expect(starts).toContain('15:00');
+        await expect(service.isSlotAvailable(10, SAT, '15:00', '03:00', 5, undefined, SUN)).resolves.toBe(true);
+      });
+
+      it('«24 horas» en tienda y profesional: entradas desde las 00:00 del día', async () => {
+        const { service } = buildService({
+          product: twelve,
+          storeHours: everyDay('00:00', '00:00'),
+          providers: ana,
+          schedules: providerHours(everyDay('00:00', '00:00')),
+        });
+        const starts = (await service.getAvailableSlots(10, SAT, SAT)).filter((s) => s.date === SAT).map((s) => s.start_time);
+        expect(starts).toHaveLength(48); // 00:00 .. 23:30
+        expect(starts[0]).toBe('00:00');
+        await expect(service.isSlotAvailable(10, SAT, '00:00', '12:00', 5)).resolves.toBe(true);
+      });
+
+      it('turno nocturno del viernes 18:00–06:00: el sábado ofrece y acepta las entradas después de medianoche', async () => {
+        const { service } = buildService({
+          product: twelve,
+          storeHours: everyDay('00:00', '00:00'),
+          providers: ana,
+          schedules: providerHours([{ day_of_week: 5, start_time: '18:00', end_time: '06:00' }]),
+        });
+        const starts = (await service.getAvailableSlots(10, SAT, SAT)).filter((s) => s.date === SAT).map((s) => s.start_time);
+        expect(starts[0]).toBe('00:00');
+        expect(starts[starts.length - 1]).toBe('05:30');
+        await expect(service.isSlotAvailable(10, SAT, '02:00', '14:00', 5)).resolves.toBe(true);
+        // After 06:00 the provider no longer works on Saturday.
+        await expect(service.isSlotAvailable(10, SAT, '07:00', '19:00', 5)).resolves.toBe(false);
+      });
+    });
+
+    it('con estación: entradas cada 30 min y la estación ocupada bloquea el tramo completo', async () => {
+      const stationHours = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ station_id: 3, weekday: d, start_time: '07:00', end_time: '19:00', is_active: true }));
+      const setup = {
+        product: { ...twelve, requires_station: true },
+        storeHours: everyDay('07:00', '19:00'),
+        providers: ana,
+        schedules: everyDay('07:00', '19:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+        stations: [{ id: 3, name: 'Bus 3', capacity: 1 }],
+        stationProviders: [{ station_id: 3, provider_id: 5 }],
+        stationSchedules: stationHours,
+      };
+      const free = await buildService(setup).service.getAvailableSlots(10, SAT, SAT);
+      expect(free.slice(0, 2).map((s) => s.start_time)).toEqual(['07:00', '07:30']);
+      expect(free.find((s) => s.start_time === '15:00')).toMatchObject({ end_time: '03:00', end_date: SUN, is_booked: false });
+
+      const busy = await buildService({
+        ...setup,
+        // The station is taken Sunday 01:00-02:00 (Bogota = UTC-5 → 06:00-07:00 UTC).
+        allocations: [{ station_id: 3, provider_id: null, start_at: new Date(`${SUN}T06:00:00.000Z`), end_at: new Date(`${SUN}T07:00:00.000Z`) }],
+      }).service.getAvailableSlots(10, SAT, SAT);
+      expect(busy.find((s) => s.start_time === '13:00')).toMatchObject({ is_booked: false });
+      expect(busy.find((s) => s.start_time === '15:00')).toMatchObject({ is_booked: true, total_available: 0 });
+    });
+
+    describe('calendario de HOY (P2-2): una reserva de mañana puede tomar todas las entradas que quedan', () => {
+      const coverage = [{ startMin: 7 * 60, endMin: 19 * 60 }];
+      const setup = (product: any, bookings: any[] = []) =>
+        buildService({
+          product,
+          storeHours: everyDay('07:00', '19:00'),
+          providers: ana,
+          schedules: everyDay('07:00', '19:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+          bookings,
+        });
+      const countToday = ({ service, prisma }: ReturnType<typeof setup>, minStart: string) =>
+        (service as any).computeDaySlotsUnscoped(prisma, { id: 10, store_id: 1 }, SAT, 6, coverage, undefined, minStart);
+      const sundayOneAm = { provider_id: 5, date: day(SUN), end_date: null, start_time: '01:00', end_time: '02:00' };
+
+      it('12 h desde las 15:00: libre cuenta las entradas 15:00 … 18:30; con la cita del domingo 01:00 queda en 0', async () => {
+        await expect(countToday(setup(twelve), '15:00')).resolves.toBe(8);
+        await expect(countToday(setup(twelve, [sundayOneAm]), '15:00')).resolves.toBe(0);
+        // Earlier today the 07:00 … 13:00 entries still end before 01:00: the day keeps room.
+        await expect(countToday(setup(twelve, [sundayOneAm]), '07:00')).resolves.toBeGreaterThan(0);
+      });
+
+      it('2 días: una cita del domingo 10:00 cruza todas las entradas del sábado', async () => {
+        const twoDays = { service_duration_minutes: 2880 };
+        const sundayTen = { ...sundayOneAm, start_time: '10:00', end_time: '11:00' };
+        await expect(countToday(setup(twoDays), '07:00')).resolves.toBe(24);
+        await expect(countToday(setup(twoDays, [sundayTen]), '07:00')).resolves.toBe(0);
+      });
+
+      it('PR #1667 r2 P2-1: cada bloque se juzga con su profesional y la cita de otro servicio también ocupa', async () => {
+        const ben = { id: 6, display_name: 'Ben', avatar_url: null };
+        const ctx = buildService({
+          product: twelve,
+          storeHours: everyDay('07:00', '19:00'),
+          providers: [...ana, ben],
+          schedules: [
+            ...everyDay('07:00', '19:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+            ...everyDay('07:00', '12:00').map((r) => ({ ...r, provider_id: 6, is_active: true })),
+          ],
+          // Ana's Sunday 01:00 booking is of ANOTHER service.
+          bookings: [{ ...sundayOneAm, product_id: 99 }],
+        });
+        // Ana's 15:00 … 18:30 entries reach that booking; Ben is free, but his day ended at 12:00.
+        await expect(countToday(ctx, '15:00')).resolves.toBe(0);
+        const where = ctx.prisma.bookings.findMany.mock.calls[0][0].where;
+        expect(where).toMatchObject({ store_id: 1, provider_id: { in: [5] } });
+        expect(where).not.toHaveProperty('product_id');
+      });
+    });
+
+    it('PR #1667 r2 P2-2: el calendario de una reserva libre de 2 días cuenta UNA salida a la apertura', async () => {
+      const coverage = [{ startMin: 9 * 60, endMin: 19 * 60 }];
+      const count = (product: any, minStart?: string) => {
+        const { service, prisma } = buildService({ product, storeHours: everyDay('09:00', '19:00') });
+        return (service as any).computeDaySlotsUnscoped(prisma, { id: 10, store_id: 1 }, SAT, 6, coverage, undefined, minStart);
+      };
+      const twoDaysFree = { booking_mode: 'free_booking', service_duration_minutes: 2880 };
+      await expect(count(twoDaysFree)).resolves.toBe(1);
+      await expect(count(twoDaysFree, '08:30')).resolves.toBe(1);
+      // Today after opening the only departure has passed: the day closes.
+      await expect(count(twoDaysFree, '09:30')).resolves.toBe(0);
+      // A free 12 h service keeps its 30 min entries (09:00 … 18:30).
+      await expect(count({ ...twelve, booking_mode: 'free_booking' })).resolves.toBe(20);
+    });
+  });
+
+  describe('S4 — servicios de 30 y 60 min siguen igual', () => {
+    it.each([
+      [30, ['08:00-08:30', '08:30-09:00', '09:00-09:30', '09:30-10:00']],
+      [60, ['08:00-09:00', '09:00-10:00']],
+    ])('%i min: misma rejilla que antes', async (minutes, expected) => {
+      const { service } = buildService({
+        product: { service_duration_minutes: minutes },
+        storeHours: everyDay('08:00', '10:00'),
+        providers: ana,
+        schedules: everyDay('08:00', '10:00').map((r) => ({ ...r, provider_id: 5, is_active: true })),
+      });
+      const slots = await service.getAvailableSlots(10, MON, MON);
+      expect(slots.map((s) => `${s.start_time}-${s.end_time}`)).toEqual(expected);
+      expect(slots.some((s) => s.end_date)).toBe(false);
+    });
   });
 });
