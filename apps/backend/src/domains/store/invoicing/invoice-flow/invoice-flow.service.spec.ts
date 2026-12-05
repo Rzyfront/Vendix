@@ -2,6 +2,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { InvoiceFlowService } from './invoice-flow.service';
 import { CustomerFiscalIdentityValidator } from '../validators/customer-fiscal-identity.validator';
+import { FiscalDocumentValidator } from '../validators/fiscal-document.validator';
 
 describe('InvoiceFlowService support documents', () => {
   const requestContext = {
@@ -206,6 +207,9 @@ describe('InvoiceFlowService support documents', () => {
         document_type: 'factura_venta',
         computed: {},
       }),
+      // QUI-1161: la puerta previa a la numeración. Sin líneas en cero por
+      // defecto; el caso que la ejerce inyecta el validador real.
+      zeroValueLineFindings: jest.fn().mockReturnValue([]),
       ...overrides.fiscalDocument,
     };
     // `reveal` devuelve `null` a propósito: estos casos no ejercen el hash del
@@ -829,6 +833,60 @@ describe('InvoiceFlowService support documents', () => {
       );
 
       expect(numberGenerator.generateNextNumber).not.toHaveBeenCalled();
+    });
+
+    // QUI-1161: la cava de Kava 11 en $0 hacía rechazar la factura (FAW01)
+    // DESPUÉS de gastar el consecutivo. Se ataja antes de numerar.
+    it('rejects a $0 line before taking a consecutive (QUI-1161)', async () => {
+      const withZeroLine = {
+        ...numberlessDraft,
+        invoice_items: [
+          {
+            id: 1,
+            description: 'Vino tinto',
+            quantity: '1',
+            unit_price: '1000.00',
+            discount_amount: '0.00',
+            tax_amount: '190.00',
+            total_amount: '1190.00',
+          },
+          {
+            id: 2,
+            description: 'Cava',
+            quantity: '1',
+            unit_price: '0.00',
+            discount_amount: '0.00',
+            tax_amount: '0.00',
+            total_amount: '0.00',
+          },
+        ],
+      };
+      const real = new FiscalDocumentValidator();
+      const { service, prisma, numberGenerator } = createService({
+        prisma: {
+          invoices: {
+            findFirst: jest.fn().mockResolvedValue(withZeroLine),
+            update: jest.fn(),
+          },
+        },
+        fiscalDocument: {
+          zeroValueLineFindings: (input: any) =>
+            real.zeroValueLineFindings(input),
+        },
+      });
+
+      const error: any = await RequestContextService.run(requestContext, () =>
+        service.validate(100),
+      ).catch((caught: unknown) => caught);
+
+      const body = error.getResponse();
+      expect(error.errorCode).toBe('INVOICING_PREVALIDATION_004');
+      expect(body.message).toContain('Cava');
+      expect(body.details.blockers.map((b: any) => b.code)).toEqual([
+        'LINE_AMOUNT_ZERO',
+      ]);
+      expect(numberGenerator.generateNextNumber).not.toHaveBeenCalled();
+      expect(prisma.invoices.update).not.toHaveBeenCalled();
     });
   });
 

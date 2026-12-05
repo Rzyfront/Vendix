@@ -102,6 +102,7 @@ import {
   FiscalDocumentReport,
   FiscalDocumentValidationInput,
   FiscalDocumentValidator,
+  judgesZeroValueLines,
 } from '../validators/fiscal-document.validator';
 import {
   FiscalDocumentType,
@@ -2020,6 +2021,11 @@ export class InvoiceFlowService {
     // escritura) y el pre-fix con residuo (aritmética de la regla anterior).
     this.assertDraftArithmeticClosable(invoice);
 
+    // QUI-1161 — LÍNEA EN $0, TAMBIÉN ANTES DE NUMERAR. La DIAN la rechaza
+    // (FAW01) y el prevalidador completo la ve sólo después de tomar el
+    // consecutivo. No depende del número, así que se juzga acá.
+    this.assertNoZeroValueLines(invoice);
+
     // PUERTA DE IDENTIDAD FISCAL DEL ADQUIRIENTE.
     //
     // Hasta acá `validate()` sólo contaba ítems: el módulo entero no tenía UNA
@@ -2737,6 +2743,42 @@ export class InvoiceFlowService {
     }
   }
 
+  /**
+   * QUI-1161 — una línea en $0 no llega a numerarse.
+   *
+   * La DIAN rechaza (FAW01) la línea de valor cero sin precio de referencia, y
+   * el prevalidador completo (`assertFiscalDocumentEmittable`) corre DESPUÉS de
+   * tomar el consecutivo: lo que él bloquee ya gastó número. Esta puerta juzga
+   * esa única regla antes, con el MISMO validador y las MISMAS líneas que se
+   * van a emitir (`fiscalLineInputs`), y lanza el mismo código de contenido
+   * (`INVOICING_PREVALIDATION_004`) con el hallazgo completo en `blockers`.
+   *
+   * La unidad de medida no interviene en el importe, por eso no se resuelve
+   * acá: ahorrar esa consulta es lo que permite correr la puerta tan temprano.
+   */
+  private assertNoZeroValueLines(invoice: any): void {
+    const document_type = this.resolveFiscalDocumentType(invoice);
+    if (!document_type || !judgesZeroValueLines(document_type)) return;
+
+    const blockers = this.fiscalDocument.zeroValueLineFindings({
+      document_type,
+      items: this.fiscalLineInputs(invoice, new Map()),
+    });
+    if (blockers.length === 0) return;
+
+    const [leading] = blockers;
+    throw new VendixHttpException(
+      InvoiceFlowService.PREVALIDATION_ERROR_CODES[leading.category],
+      `No se puede validar el documento: ${leading.problem} ${leading.fix}`,
+      {
+        invoice_id: invoice.id,
+        document_type,
+        blockers,
+        warnings: [],
+      },
+    );
+  }
+
   /** El bloqueante que redacta el mensaje (ver PREVALIDATION_CATEGORY_PRECEDENCE). */
   private pickLeadingBlocker(
     blockers: FiscalDocumentFinding[],
@@ -2768,6 +2810,38 @@ export class InvoiceFlowService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Las líneas tal como se van a emitir, en el contrato del prevalidador.
+   * Una sola traducción para el prevalidador completo y para la puerta previa
+   * a la numeración (`assertNoZeroValueLines`): si cada una armara sus líneas,
+   * podrían discrepar sobre qué línea vale cero.
+   */
+  private fiscalLineInputs(
+    invoice: any,
+    unit_code_by_item: Map<number, string>,
+  ): NonNullable<FiscalDocumentValidationInput['items']> {
+    // El validador tiene que juzgar la MISMA línea que se va a emitir. Si el
+    // emisor despeja el precio de una línea inclusiva y el validador no, el
+    // gate aprueba un documento distinto del que viaja —o bloquea uno sano— y
+    // deja de ser una puerta.
+    const inclusive_overrides = this.resolveInclusiveLineOverrides(invoice);
+
+    return (invoice.invoice_items || []).map((item: any, index: number) => ({
+      line_number: index + 1,
+      description: item.description,
+      quantity: item.quantity,
+      unit_price:
+        inclusive_overrides.get(item.id)?.unit_price ?? item.unit_price,
+      discount_amount:
+        inclusive_overrides.get(item.id)?.discount_amount ??
+        item.discount_amount,
+      tax_amount: item.tax_amount,
+      price_unit_quantity: this.resolveEmittedPriceUnitQuantity(item),
+      unit_code: item.unit_code ?? unit_code_by_item.get(item.id) ?? null,
+      aiu_component: item.aiu_component ?? null,
+    }));
   }
 
   /**
@@ -2807,12 +2881,6 @@ export class InvoiceFlowService {
      */
     signing_date?: Date | null,
   ): FiscalDocumentValidationInput {
-    // El validador tiene que juzgar la MISMA línea que se va a emitir. Si el
-    // emisor despeja el precio de una línea inclusiva y el validador no, el
-    // gate aprueba un documento distinto del que viaja —o bloquea uno sano— y
-    // deja de ser una puerta.
-    const inclusive_overrides = this.resolveInclusiveLineOverrides(invoice);
-
     return {
       document_type,
       invoice_number: invoice.invoice_number,
@@ -2831,20 +2899,7 @@ export class InvoiceFlowService {
       tax_amount: invoice.tax_amount,
       withholding_amount: invoice.withholding_amount,
       total_amount: invoice.total_amount,
-      items: (invoice.invoice_items || []).map((item: any, index: number) => ({
-        line_number: index + 1,
-        description: item.description,
-        quantity: item.quantity,
-        unit_price:
-          inclusive_overrides.get(item.id)?.unit_price ?? item.unit_price,
-        discount_amount:
-          inclusive_overrides.get(item.id)?.discount_amount ??
-          item.discount_amount,
-        tax_amount: item.tax_amount,
-        price_unit_quantity: this.resolveEmittedPriceUnitQuantity(item),
-        unit_code: item.unit_code ?? unit_code_by_item.get(item.id) ?? null,
-        aiu_component: item.aiu_component ?? null,
-      })),
+      items: this.fiscalLineInputs(invoice, unit_code_by_item),
       taxes: (invoice.invoice_taxes || []).map((tax: any) => ({
         tax_name: tax.tax_name,
         tax_type: tax.tax_type,
