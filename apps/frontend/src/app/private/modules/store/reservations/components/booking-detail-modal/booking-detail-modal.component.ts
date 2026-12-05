@@ -669,7 +669,8 @@ export class BookingDetailModalComponent {
     const providerId = this.isFreeBooking()
       ? undefined
       : (this.rescheduleProviderId() ?? undefined);
-    this.reservationsService.getAvailability(b.product_id, date, date, providerId)
+    // QUI-1100: the booking being rescheduled keeps its own time selectable.
+    this.reservationsService.getAvailability(b.product_id, date, date, providerId, undefined, undefined, b.id)
       .pipe(finalize(() => this.loadingSlots.set(false)))
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (slots) => this.slots.set(slots.filter(s => s.total_available > 0)),
