@@ -1,6 +1,6 @@
 /**
  * SEO-OPS-30: datos de la comparativa. Cada fila sale de la página oficial de precios del proveedor
- * (revalidación del 19-nov-2026). Regla: si la página no publica un dato, se escribe «no publicado».
+ * (revalidación del 3-dic-2026). Regla: si la página no publica un dato, se escribe «no publicado».
  */
 export interface ComparisonRow {
   provider: string;
@@ -69,7 +69,7 @@ export const COMPARISON_ROWS: readonly ComparisonRow[] = [
   {
     provider: 'Bold POS',
     plan: 'Esencial',
-    price: '$963.000/año (solo anual)',
+    price: '$963.000/año (solo anual). El 3-dic-2026 su web mostraba un descuento temporal a $770.400/año',
     invoices: '200 al mes (su ficha también dice «ilimitadas»)',
     locations: '1 sucursal',
     restaurant: 'no publicado',
