@@ -5053,6 +5053,15 @@ export class InvoiceFlowService {
             include: INVOICE_INCLUDE,
           });
 
+      // Señal para los webhooks de /v1 (post-piloto F4): solo avisa, no cambia
+      // nada del documento. `emit` no espera a los listeners.
+      this.event_emitter.emit('invoice.dian_rejected', {
+        invoice_id: id,
+        store_id: invoice.store_id,
+        organization_id: invoice.organization_id,
+        invoice_type: invoice.invoice_type,
+      });
+
       // EL MOTIVO REAL, NO SOLO EL HECHO. La DIAN nombra la regla que se violó
       // («Valor del CUFE no está calculado correctamente») y esa frase es la única
       // que le dice al comerciante qué corregir. Viaja en `details.dian_errors`

@@ -26,6 +26,11 @@ import { ApiV1NotesService } from './fiscal/api-v1-notes.service';
 import { ApiV1PayrollService } from './fiscal/api-v1-payroll.service';
 import { ApiV1SupportDocumentsService } from './fiscal/api-v1-support-documents.service';
 import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
+import { ApiV1WebhookDispatcher } from './webhooks/api-v1-webhook-dispatcher.service';
+import { ApiV1WebhookEmitter } from './webhooks/api-v1-webhook-emitter.service';
+import { ApiV1WebhookEventsListener } from './webhooks/api-v1-webhook-events.listener';
+import { ApiV1WebhooksController } from './webhooks/api-v1-webhooks.controller';
+import { ApiV1WebhooksService } from './webhooks/api-v1-webhooks.service';
 
 /**
  * `/api/v1/*`: public API authenticated with store API keys.
@@ -38,6 +43,8 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
  *  - `v1/payroll-documents`: individual electronic payroll that arrives
  *    already liquidated, emitted with the ERP DSPNE engine (post-pilot F2).
  *    `PlanEmissionGateService` comes from the global SubscriptionsModule.
+ *  - `v1/webhooks`: document event subscriptions of the store (post-piloto
+ *    F4); deliveries are signed and retried by `ApiV1WebhookDispatcher`.
  */
 @Module({
   imports: [
@@ -58,6 +65,7 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
     ApiV1PayrollController,
     ApiV1SupportDocumentsController,
     ApiV1SupportAdjustmentNotesController,
+    ApiV1WebhooksController,
   ],
   providers: [
     FiscalScopeService,
@@ -68,6 +76,10 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
     ApiV1PayrollService,
     ApiV1SupportDocumentsService,
     ApiV1TestModeService,
+    ApiV1WebhooksService,
+    ApiV1WebhookEmitter,
+    ApiV1WebhookEventsListener,
+    ApiV1WebhookDispatcher,
   ],
 })
 export class ApiV1Module {}

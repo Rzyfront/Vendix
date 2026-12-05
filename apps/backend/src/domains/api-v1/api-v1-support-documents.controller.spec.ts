@@ -345,6 +345,8 @@ describe('/api/v1/support-documents and /api/v1/support-adjustment-notes', () =>
       }
       // A support adjustment note id is not a support document.
       expect((await failure(kit.call(support, ApiV1SupportDocumentsController, 'get', test(), (req) => [req, note.id]))).getStatus()).toBe(404);
+      expect(kit.webhookEvents.publishSimulation).toHaveBeenCalledWith(1, expect.objectContaining({ id: doc.id, kind: 'support_document', test: true }));
+      expect(kit.webhookEvents.publishSimulation).toHaveBeenCalledWith(1, expect.objectContaining({ id: note.id, kind: 'support_adjustment_note', test: true }));
       expect(kit.touchedCore()).toEqual([]);
     });
   });

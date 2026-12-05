@@ -71,13 +71,16 @@ describe('DianEventsService', () => {
     (provider as any).sendDocumentEvent = sendDocumentEvent;
 
     const resolver = { resolve: jest.fn().mockResolvedValue(provider) };
+    const events = { emit: jest.fn() };
 
     return {
       service: new DianEventsService(
         prisma as any,
         resolver as any,
         overrides.planEmissionGate,
+        events as any,
       ),
+      events,
       prisma,
       sendDocumentEvent,
       resolver,
@@ -98,6 +101,23 @@ describe('DianEventsService', () => {
     expect(sent.details).toBeUndefined();
     // 030 is an act of the BUYER, so it travels adquiriente → emisor.
     expect(sent.generated_by).toBe('customer');
+  });
+
+  it('signals the persisted outcome for /v1 webhooks (post-piloto F4)', async () => {
+    const { service, events } = createService();
+
+    await service.register(55, { event_code: DIAN_EVENT_CODES.ACKNOWLEDGEMENT });
+
+    expect(events.emit).toHaveBeenCalledTimes(1);
+    expect(events.emit).toHaveBeenCalledWith('invoice.radian_event', {
+      invoice_id: 55,
+      store_id: 2,
+      event_row_id: 7,
+      event_code: '030',
+      cude: 'c'.repeat(96),
+      status: 'accepted',
+      issued_at: expect.any(Date),
+    });
   });
 
   /**

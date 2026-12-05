@@ -688,6 +688,7 @@ model organizations {
   workflow_public_links workflow_public_links[]
   store_api_keys        store_api_keys[]
   workflow_webhook_endpoints workflow_webhook_endpoints[]
+  api_webhook_subscriptions  api_webhook_subscriptions[]
   work_groups          work_groups[]
   workflow_instances   workflow_instances[]
   workflow_tasks       workflow_tasks[]
@@ -1017,6 +1018,8 @@ model stores {
   api_v1_payroll_documents   api_v1_payroll_documents[]
   workflow_webhook_endpoints workflow_webhook_endpoints[]
   workflow_webhook_deliveries workflow_webhook_deliveries[]
+  api_webhook_subscriptions  api_webhook_subscriptions[]
+  api_webhook_deliveries     api_webhook_deliveries[]
   workflow_inbound_hooks     workflow_inbound_hooks[]
   workflow_inbound_requests  workflow_inbound_requests[]
   workflow_secrets           workflow_secrets[]
@@ -17752,6 +17755,65 @@ model workflow_webhook_deliveries {
   @@unique([endpoint_id, event_id])
   @@index([store_id, created_at])
   @@index([status, next_retry_at])
+}
+
+/// Vendix Factura API (post-piloto F4): webhook subscription of a store for the
+/// partner. `environment` is the environment of the key that created it: a test
+/// subscription only receives simulated (`test: true`) events. The signing
+/// secret is stored encrypted (EncryptionService) and only shown at creation.
+model api_webhook_subscriptions {
+  id                    Int                      @id @default(autoincrement())
+  organization_id       Int
+  store_id              Int
+  environment           api_key_environment_enum @default(live)
+  url                   String                   @db.VarChar(500)
+  secret_enc            String
+  /// Last 4 characters of the secret, to tell secrets apart without showing them.
+  secret_hint           String                   @db.VarChar(8)
+  event_types           String[]                 @default([])
+  is_active             Boolean                  @default(true)
+  description           String?                  @db.VarChar(200)
+  created_by_api_key_id Int?
+  created_at            DateTime                 @default(now()) @db.Timestamp(6)
+  updated_at            DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
+  /// Soft delete: deleted subscriptions keep their delivery history.
+  deleted_at            DateTime?                @db.Timestamp(6)
+
+  organization organizations            @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store        stores                   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  deliveries   api_webhook_deliveries[]
+
+  @@index([store_id, environment, is_active])
+}
+
+/// One event for one subscription. Unique (subscription_id, event_id): the
+/// same event is never delivered twice to a subscription. `attempt_log` keeps
+/// the last attempts (newest first).
+model api_webhook_deliveries {
+  id              BigInt    @id @default(autoincrement())
+  store_id        Int
+  subscription_id Int
+  event_id        String    @db.VarChar(64)
+  event_type      String    @db.VarChar(60)
+  payload         Json
+  /// pending | processing | delivered | failed | dead
+  status          String    @default("pending") @db.VarChar(20)
+  attempts        Int       @default(0)
+  status_code     Int?
+  last_error      String?
+  next_attempt_at DateTime? @default(now()) @db.Timestamp(6)
+  locked_until    DateTime? @db.Timestamp(6)
+  last_attempt_at DateTime? @db.Timestamp(6)
+  delivered_at    DateTime? @db.Timestamp(6)
+  attempt_log     Json      @default("[]")
+  created_at      DateTime  @default(now()) @db.Timestamp(6)
+
+  store        stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  subscription api_webhook_subscriptions @relation(fields: [subscription_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([subscription_id, event_id])
+  @@index([store_id, created_at])
+  @@index([status, next_attempt_at])
 }
 
 enum station_deposit_policy_enum {
