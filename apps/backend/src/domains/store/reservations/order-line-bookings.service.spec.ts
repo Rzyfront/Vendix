@@ -99,6 +99,11 @@ function memoryDb(opts: {
           if (where.order_id != null && b.order_id !== where.order_id) return false;
           if (where.provider_id != null && b.provider_id !== where.provider_id) return false;
           if (where.status?.in && !where.status.in.includes(b.status)) return false;
+          // QUI-1151 BOOKING_ORDER_NOT_CANCELLED: no order, or an order that is not cancelled.
+          for (const clause of where.AND ?? []) {
+            const notState = clause.OR?.[1]?.order?.is?.state?.not;
+            if (notState && b.order_id != null && b.order?.state === notState) return false;
+          }
           if (where.OR) {
             const [inRange, running] = where.OR;
             const d = dayOf(b.date);
@@ -261,6 +266,32 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       ),
     ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
     expect(db.state.bookings).toHaveLength(1);
+  });
+
+  it('QUI-1151: la cita de una orden cancelada no ocupa al profesional; la de una orden viva sí', async () => {
+    const at1230 = { store_id: STORE, provider_id: 5, date: new Date('2030-01-10'), start_time: '12:30', end_time: '13:30', status: 'confirmed' };
+    const freed = memoryDb({
+      products,
+      providerServices,
+      bookings: [{ ...at1230, id: 1, booking_number: 'BKG-20300110-0001', order_id: 70, order: { state: 'cancelled' } }],
+    });
+    const busy = memoryDb({
+      products,
+      providerServices,
+      bookings: [{ ...at1230, id: 1, booking_number: 'BKG-20300110-0001', order_id: 71, order: { state: 'processing' } }],
+    });
+
+    await expect(
+      freed.$transaction((tx) =>
+        build().service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [plainLine] }),
+      ),
+    ).resolves.toBeDefined();
+    expect(freed.state.bookings).toHaveLength(2);
+    await expect(
+      busy.$transaction((tx) =>
+        build().service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [plainLine] }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
   });
 
   it('un servicio con estación sin estación elegida no se agenda', async () => {
@@ -835,6 +866,35 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       expect(coordinator.releaseBooking.mock.calls.map((c) => [c[1], c[2], c[3]])).toEqual([
         [STORE, 1, 'cancelled'],
         [STORE, 3, 'cancelled'],
+      ]);
+    });
+
+    it('QUI-1151: con el motivo de la orden, cada reserva cancelada lo deja en sus notas internas', async () => {
+      const bookings = orderBookings().map((b) => (b.id === 2 ? { ...b, internal_notes: 'Trae casco  ' } : b));
+      const db = memoryDb({ products, bookings });
+      const { service } = build();
+      await db.$transaction((tx) =>
+        service.cancelOrderBookings(tx, {
+          storeId: STORE,
+          orderId: 50,
+          cancelReason: '  Cliente desistió  ',
+          orderNumber: 'ORD-50',
+        }),
+      );
+      const notes = (id: number) => db.state.bookings.find((b) => b.id === id)?.internal_notes;
+      expect(notes(1)).toBe('Cancelada con la orden ORD-50. Motivo: Cliente desistió');
+      expect(notes(2)).toBe('Trae casco\nCancelada con la orden ORD-50. Motivo: Cliente desistió');
+      // Not cancelled: untouched.
+      expect(notes(4)).toBeUndefined();
+      expect(notes(5)).toBeUndefined();
+    });
+
+    it('QUI-1151: sin motivo no escribe notas (cancelaciones internas como PUT /items)', async () => {
+      const db = memoryDb({ products, bookings: orderBookings() });
+      const { service } = build();
+      await db.$transaction((tx) => service.cancelOrderBookings(tx, { storeId: STORE, orderId: 50 }));
+      expect(db.state.bookings.filter((b) => b.status === 'cancelled').map((b) => b.internal_notes)).toEqual([
+        undefined, undefined, undefined,
       ]);
     });
 
