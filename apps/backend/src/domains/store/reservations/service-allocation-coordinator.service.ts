@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { ALLOCATION_OF_OCCUPYING_BOOKING, BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
+import {
+  ALLOCATION_OF_OCCUPYING_BOOKING,
+  allocationNotOfBooking,
+  BOOKING_ORDER_NOT_CANCELLED,
+} from './booking-occupancy.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { resolveStoreTimezone, zonedWallClockToUtc } from '../../../common/utils/store-timezone.util';
 import {
@@ -233,13 +237,16 @@ export class ServiceAllocationCoordinator {
       where: {
         store_id: input.storeId,
         state: { in: ACTIVE_STATES },
-        ...(input.excludeBookingId ? { booking_id: { not: input.excludeBookingId } } : {}),
         AND: [
           { start_at: { lt: endAt } },
           { end_at: { gt: startAt } },
           { OR: [{ station_id: stationId }, ...(input.providerId ? [{ provider_id: input.providerId }] : [])] },
           // QUI-1151: an allocation left active by a cancelled booking or a cancelled order is free.
           ALLOCATION_OF_OCCUPYING_BOOKING,
+          // QUI-1100: the booking being moved keeps no claim on its old time, but a
+          // walk-in session's allocation (booking_id NULL) still counts: a plain
+          // `booking_id: { not }` drops the NULL owners in SQL.
+          ...(input.excludeBookingId ? [allocationNotOfBooking(input.excludeBookingId)] : []),
         ],
       },
       select: { station_id: true, provider_id: true },

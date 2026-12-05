@@ -288,6 +288,15 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       await coordinator.allocateBooking(tx, { ...baseInput, excludeBookingId: BOOKING_ID });
       expect(tx.service_stations.findMany).not.toHaveBeenCalled();
     });
+
+    it('QUI-1100: al reprogramar deja fuera solo la propia reserva; la asignación de una sesión (booking_id NULL) sigue contando', async () => {
+      const { coordinator, tx } = build();
+      await coordinator.allocateBooking(tx, { ...baseInput, excludeBookingId: BOOKING_ID });
+      const where = tx.service_allocations.findMany.mock.calls[0][0].where;
+      // A top-level `booking_id: { not }` is `booking_id <> X` in SQL: it drops the NULL (session) owners.
+      expect(where).not.toHaveProperty('booking_id');
+      expect(where.AND).toContainEqual({ OR: [{ booking_id: null }, { booking_id: { not: BOOKING_ID } }] });
+    });
   });
 
   describe('horarios nocturnos (S21)', () => {

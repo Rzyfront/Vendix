@@ -1,9 +1,11 @@
+import { ValidationPipe } from '@nestjs/common';
 import { AvailabilityService } from './availability.service';
+import { AvailabilityQueryDto } from './dto/availability-query.dto';
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
 
 /**
- * QUI-1151 — what occupies a professional or a station.
+ * QUI-1151 / QUI-1100 — what occupies a professional or a station.
  *
  * `bookings.findMany` and `service_allocations.findMany` are answered by an
  * in-memory evaluator of the REAL `where` each query builds, with SQL's NULL
@@ -145,7 +147,7 @@ function buildService(opts: {
 
 const slotAt = (slots: any[], start: string) => slots.find((slot) => slot.start_time === start);
 
-describe('AvailabilityService — qué ocupa la agenda (QUI-1151)', () => {
+describe('AvailabilityService — qué ocupa la agenda (QUI-1151, QUI-1100)', () => {
   describe('QUI-1151 — una reserva cancelada o de una orden cancelada no ocupa', () => {
     const cancelledOrder: BookingRow = {
       id: 1, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '08:00', end_time: '09:00',
@@ -231,6 +233,97 @@ describe('AvailabilityService — qué ocupa la agenda (QUI-1151)', () => {
       expect(slotAt(freedSlots, '08:00')).toMatchObject({ is_booked: false });
       expect(slotAt(busySlots, '08:00')).toMatchObject({ is_booked: true });
       expect(slotAt(walkInSlots, '08:00')).toMatchObject({ is_booked: true });
+    });
+  });
+
+  describe('QUI-1100 — reprogramar ofrece solo horarios libres y conserva el actual', () => {
+    const own: BookingRow = { id: 77, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '08:00', end_time: '09:00' };
+    const other: BookingRow = { id: 78, provider_id: 5, product_id: 10, status: 'confirmed', start_time: '10:00', end_time: '11:00' };
+
+    it('include_booked=false + exclude_booking_id: el horario propio sigue libre y el de otra cita no aparece', async () => {
+      const { service } = buildService({ bookings: [own, other] });
+
+      const slots = await service.getAvailableSlots(10, MON, MON, {
+        provider_id: 5,
+        include_booked: false,
+        exclude_booking_id: 77,
+      });
+
+      expect(slots.map((slot) => slot.start_time)).toEqual(['08:00', '09:00', '11:00']);
+      expect(slots.every((slot) => slot.is_booked === false)).toBe(true);
+    });
+
+    it('sin exclude_booking_id (reserva nueva) la cita propia sigue ocupando y la franja completa no cambia', async () => {
+      const { service } = buildService({ bookings: [own, other] });
+
+      const slots = await service.getAvailableSlots(10, MON, MON, { provider_id: 5 });
+
+      expect(slots.map((slot) => [slot.start_time, slot.is_booked])).toEqual([
+        ['08:00', true],
+        ['09:00', false],
+        ['10:00', true],
+        ['11:00', false],
+      ]);
+    });
+
+    it('con estación: la asignación de la propia reserva no ocupa; la de una sesión (walk-in) sigue ocupando', async () => {
+      const allocation = (bookingId: number | null) => ({
+        store_id: 1,
+        station_id: 3,
+        provider_id: 5,
+        state: 'confirmed',
+        expires_at: null,
+        start_at: new Date(`${MON}T13:00:00.000Z`),
+        end_at: new Date(`${MON}T14:00:00.000Z`),
+        booking_id: bookingId,
+        booking: bookingId ? { status: 'confirmed', order_id: null, order: null } : null,
+      });
+      const station = { product: { requires_station: true }, stations: [{ id: 3, name: 'Sala 3', capacity: 1 }] };
+
+      const own = buildService({ ...station, allocations: [allocation(77)] });
+      const walkIn = buildService({ ...station, allocations: [allocation(null)] });
+      const options = { provider_id: 5, include_booked: false, exclude_booking_id: 77 };
+
+      // Bogotá (UTC-5): 13:00Z is 08:00 local.
+      const ownSlots = await own.service.getAvailableSlots(10, MON, MON, options);
+      const walkInSlots = await walkIn.service.getAvailableSlots(10, MON, MON, options);
+
+      expect(slotAt(ownSlots, '08:00')).toMatchObject({ is_booked: false });
+      expect(slotAt(walkInSlots, '08:00')).toBeUndefined();
+    });
+  });
+
+  describe('QUI-1100 — include_booked llega tal cual por el ValidationPipe global', () => {
+    // Same options as main.ts: `enableImplicitConversion` turns 'false' into true
+    // BEFORE a @Transform that reads `value`; a bare plainToInstance would not.
+    const pipe = new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transformOptions: { enableImplicitConversion: true },
+    });
+    const parse = (query: Record<string, string>): Promise<AvailabilityQueryDto> =>
+      pipe.transform(query, { type: 'query', metatype: AvailabilityQueryDto });
+
+    it("include_booked='false' es false (antes llegaba true y el modal recibía los ocupados)", async () => {
+      await expect(parse({ date_from: MON, date_to: MON, include_booked: 'false' })).resolves.toMatchObject({
+        include_booked: false,
+      });
+    });
+
+    it("include_booked='true' es true y sin el parámetro queda sin definir (ecommerce y reserva nueva)", async () => {
+      await expect(parse({ date_from: MON, date_to: MON, include_booked: 'true' })).resolves.toMatchObject({
+        include_booked: true,
+      });
+      const absent = await parse({ date_from: MON, date_to: MON });
+      expect(absent.include_booked).toBeUndefined();
+      expect(absent.exclude_booking_id).toBeUndefined();
+    });
+
+    it('exclude_booking_id llega como número', async () => {
+      await expect(parse({ date_from: MON, date_to: MON, exclude_booking_id: '77' })).resolves.toMatchObject({
+        exclude_booking_id: 77,
+      });
     });
   });
 });
