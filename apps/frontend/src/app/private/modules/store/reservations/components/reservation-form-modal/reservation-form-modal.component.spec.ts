@@ -281,6 +281,49 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
     expect(c.validateTimeAgainstProviderSchedule(SAT, '18:00', '22:00')).toBeNull();
   });
 
+  describe('PR #1667 r3 P1-B: profesional de «24 horas» y de turno nocturno', () => {
+    const fullDay = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ day_of_week: d, start_time: '00:00', end_time: '00:00' }));
+    // Friday and Saturday night shifts: Saturday has the Friday spill 00:00–06:00 and its own 18:00–06:00.
+    const nightShift = [5, 6].map((d) => ({ day_of_week: d, start_time: '18:00', end_time: '06:00' }));
+
+    it('«24 horas» (00:00–00:00): el tour de 12 h entra a cualquier hora y nada se pinta fuera de horario', () => {
+      const c = create({ service_duration_minutes: 720 });
+      c.providerScheduleBlocks.set(fullDay);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '15:00', '03:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '19:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '23:30', '11:30')).toBeNull();
+      expect(c.unavailableSlots()).toEqual([]);
+    });
+
+    it('«24 horas»: un servicio de 1 h que cruza la medianoche sigue dentro del horario', () => {
+      const c = create({ service_duration_minutes: 60 });
+      c.providerScheduleBlocks.set(fullDay);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '10:00', '11:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '23:30', '00:30')).toBeNull();
+    });
+
+    it('turno nocturno 18:00–06:00: acepta la noche y la madrugada, rechaza el día', () => {
+      const c = create({ service_duration_minutes: 720 });
+      c.providerScheduleBlocks.set(nightShift);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '22:00', '10:00')).toBeNull();
+      // After midnight, from Friday's shift.
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '02:00', '14:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '19:00')).toContain('fuera del horario del proveedor');
+      // The day view paints red only between 07:00 and 18:00.
+      const red = c.unavailableSlots().map((s) => s.start);
+      expect(red[0]).toBe('07:00');
+      expect(red[red.length - 1]).toBe('17:30');
+    });
+
+    it('turno nocturno: un servicio de 1 h de 23:00 a 00:00 cabe; uno de 05:30 a 06:30 no', () => {
+      const c = create({ service_duration_minutes: 60 });
+      c.providerScheduleBlocks.set(nightShift);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '23:00', '00:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '05:00', '06:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '05:30', '06:30')).toContain('fuera del horario del proveedor');
+    });
+  });
+
   it('P2-3: manda la duración de la variante elegida (variante de 12 h de un servicio de 1 h)', () => {
     const c = create(
       { service_duration_minutes: 60 },

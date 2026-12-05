@@ -1803,6 +1803,53 @@ describe('AvailabilityService — servicios largos (QUI-1155)', () => {
       await expect(service.isSlotAvailable(10, SAT, '19:30', '07:30', 5, undefined, SUN)).resolves.toBe(false);
     });
 
+    describe('PR #1667 r3 P1-B: profesional de «24 horas» y de turno nocturno', () => {
+      const providerHours = (rows: Array<{ day_of_week: number; start_time: string; end_time: string }>) =>
+        rows.map((r) => ({ ...r, provider_id: 5, is_active: true }));
+
+      it('«24 horas» (00:00–00:00): ofrece las entradas de la tienda y acepta las 15:00 hasta las 03:00', async () => {
+        const { service } = buildService({
+          product: twelve,
+          storeHours: everyDay('07:00', '22:00'),
+          providers: ana,
+          schedules: providerHours(everyDay('00:00', '00:00')),
+        });
+        const starts = (await service.getAvailableSlots(10, SAT, SAT)).filter((s) => s.date === SAT).map((s) => s.start_time);
+        expect(starts[0]).toBe('07:00');
+        expect(starts[starts.length - 1]).toBe('21:30');
+        expect(starts).toContain('15:00');
+        await expect(service.isSlotAvailable(10, SAT, '15:00', '03:00', 5, undefined, SUN)).resolves.toBe(true);
+      });
+
+      it('«24 horas» en tienda y profesional: entradas desde las 00:00 del día', async () => {
+        const { service } = buildService({
+          product: twelve,
+          storeHours: everyDay('00:00', '00:00'),
+          providers: ana,
+          schedules: providerHours(everyDay('00:00', '00:00')),
+        });
+        const starts = (await service.getAvailableSlots(10, SAT, SAT)).filter((s) => s.date === SAT).map((s) => s.start_time);
+        expect(starts).toHaveLength(48); // 00:00 .. 23:30
+        expect(starts[0]).toBe('00:00');
+        await expect(service.isSlotAvailable(10, SAT, '00:00', '12:00', 5)).resolves.toBe(true);
+      });
+
+      it('turno nocturno del viernes 18:00–06:00: el sábado ofrece y acepta las entradas después de medianoche', async () => {
+        const { service } = buildService({
+          product: twelve,
+          storeHours: everyDay('00:00', '00:00'),
+          providers: ana,
+          schedules: providerHours([{ day_of_week: 5, start_time: '18:00', end_time: '06:00' }]),
+        });
+        const starts = (await service.getAvailableSlots(10, SAT, SAT)).filter((s) => s.date === SAT).map((s) => s.start_time);
+        expect(starts[0]).toBe('00:00');
+        expect(starts[starts.length - 1]).toBe('05:30');
+        await expect(service.isSlotAvailable(10, SAT, '02:00', '14:00', 5)).resolves.toBe(true);
+        // After 06:00 the provider no longer works on Saturday.
+        await expect(service.isSlotAvailable(10, SAT, '07:00', '19:00', 5)).resolves.toBe(false);
+      });
+    });
+
     it('con estación: entradas cada 30 min y la estación ocupada bloquea el tramo completo', async () => {
       const stationHours = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ station_id: 3, weekday: d, start_time: '07:00', end_time: '19:00', is_active: true }));
       const setup = {
