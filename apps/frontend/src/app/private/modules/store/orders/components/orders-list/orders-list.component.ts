@@ -1922,7 +1922,11 @@ export class OrdersListComponent {
 
     if (confirmed) {
       this.ordersService
-        .updateOrderStatus(order.id.toString(), 'cancelled')
+        .updateOrderStatus(
+          order.id.toString(),
+          'cancelled',
+          'Cancelada desde el listado de órdenes',
+        )
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (res: unknown) => {

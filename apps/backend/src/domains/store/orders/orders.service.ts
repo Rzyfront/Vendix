@@ -3223,7 +3223,7 @@ export class OrdersService {
     if (Object.keys(updateOrderDto).length === 0) {
       if (mustForceState) {
         const forced = await this.orderFlowService.forceOrderState(id, targetState!, {
-          reason: this.manualTransitionReason(targetState!, userReason),
+          reason: userReason || 'Transición manual desde la gestión de órdenes',
         });
         return this.withTransitionWarnings(await this.findOne(id), forced);
       }
@@ -3489,26 +3489,13 @@ export class OrdersService {
      */
     if (mustForceState) {
       const forced = await this.orderFlowService.forceOrderState(id, targetState!, {
-        reason: this.manualTransitionReason(targetState!, userReason),
+        reason: userReason || 'Transición manual desde la gestión de órdenes',
       });
       // El row devuelto arriba quedó obsoleto: se leyó antes de la transición.
       return this.withTransitionWarnings(await this.findOne(id), forced);
     }
 
     return updatedOrder;
-  }
-
-  /**
-   * QUI-1151 (pulido): motivo que queda en la orden y en las notas de sus
-   * reservas cuando el PATCH genérico fuerza el estado sin motivo del operador.
-   * La cancelación (botón «Cancelar Orden» del listado) lleva un texto de
-   * negocio; las demás transiciones conservan el motivo histórico.
-   */
-  private manualTransitionReason(targetState: string, userReason?: string): string {
-    if (userReason) return userReason;
-    return targetState === 'cancelled'
-      ? 'Cancelada desde el listado de órdenes'
-      : 'Transición manual desde la gestión de órdenes';
   }
 
   /**

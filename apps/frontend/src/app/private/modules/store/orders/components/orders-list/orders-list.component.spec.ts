@@ -137,7 +137,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const refresh = jasmine.createSpy('refresh'); component.refresh.subscribe(refresh);
     await component.cancelAction.action(order());
     expect(dialog.confirm).toHaveBeenCalledTimes(1);
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled');
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes');
     expect(component.loadOrders).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(1);
   });
   it('QUI-1151: a cancellation from the list shows each backend notice, and none when there is nothing to warn', async () => {
@@ -171,6 +171,6 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
     const button = cards.queryAll(By.css('.footer-action-btn'))[2];
     button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled'); expect(viewed).not.toHaveBeenCalled();
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes'); expect(viewed).not.toHaveBeenCalled();
   });
 });

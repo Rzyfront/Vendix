@@ -1841,7 +1841,8 @@ export class ReservationsService {
         );
         return;
       }
-      await this.ordersService.update(order.id, { state: 'cancelled' } as any);
+      // QUI-1151 — the order keeps the booking's own reason, not the PATCH default.
+      await this.ordersService.update(order.id, { state: 'cancelled', reason } as any);
       // cancelOrder cancels every pending payment of the order in its own
       // transaction, so the offline pending row (cash on delivery / at the
       // store) dies with the order here.

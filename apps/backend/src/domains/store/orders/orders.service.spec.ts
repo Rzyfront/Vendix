@@ -2644,7 +2644,7 @@ describe('OrdersService', () => {
       },
     );
 
-    it('QUI-1151: cancelar desde el listado deja un motivo de negocio y devuelve los avisos de la cancelación', async () => {
+    it('QUI-1151: cancelar desde el listado guarda el motivo que envía el listado y devuelve los avisos de la cancelación', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
       const warning = 'La reserva BKG-7 tiene anticipo; cancélala desde Reservas.';
       mockOrderFlowService.forceOrderState.mockResolvedValueOnce({
@@ -2659,12 +2659,32 @@ describe('OrdersService', () => {
         .mockResolvedValueOnce(processingOrder as any)
         .mockResolvedValueOnce(reread as any);
 
-      const result = await service.update(590, { state: 'cancelled' } as any);
+      const result = await service.update(590, {
+        state: 'cancelled',
+        reason: 'Cancelada desde el listado de órdenes',
+      } as any);
 
       expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'cancelled', {
         reason: 'Cancelada desde el listado de órdenes',
       });
       expect(result).toEqual({ ...reread, warnings: [warning] });
+      findOne.mockRestore();
+    });
+
+    it('QUI-1151: una cancelación sin motivo (p. ej. desde Reservas) conserva el texto genérico, no el del listado', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
+      mockOrderFlowService.forceOrderState.mockResolvedValueOnce({ ...processingOrder, state: 'cancelled' });
+      const reread = { id: 590, order_number: 'ORD590', state: 'cancelled' };
+      const findOne = jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValueOnce(processingOrder as any)
+        .mockResolvedValueOnce(reread as any);
+
+      await service.update(590, { state: 'cancelled' } as any);
+
+      expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'cancelled', {
+        reason: 'Transición manual desde la gestión de órdenes',
+      });
       findOne.mockRestore();
     });
 
