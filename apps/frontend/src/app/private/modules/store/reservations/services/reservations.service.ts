@@ -467,6 +467,8 @@ export class ReservationsService {
     providerId?: number,
     productVariantId?: number,
     includeBooked?: boolean,
+    /** QUI-1100: the booking being rescheduled; its own time is offered as free. */
+    excludeBookingId?: number,
   ): Observable<AvailabilitySlot[]> {
     let params = new HttpParams()
       .set('date_from', dateFrom)
@@ -485,6 +487,9 @@ export class ReservationsService {
       params = params.set('include_booked', 'true');
     } else if (includeBooked === false) {
       params = params.set('include_booked', 'false');
+    }
+    if (excludeBookingId) {
+      params = params.set('exclude_booking_id', excludeBookingId.toString());
     }
 
     return this.http.get<any>(`${this.apiUrl}/availability/${productId}`, { params }).pipe(
