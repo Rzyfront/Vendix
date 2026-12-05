@@ -4,17 +4,21 @@ import { of, throwError } from 'rxjs';
 import { QuickBookFromSlotModalComponent } from './quick-book-from-slot-modal.component';
 import { ReservationsService } from '../../../services/reservations.service';
 import { ToastService } from '../../../../../../../shared/components';
+import { ServicePlansService } from '../../../../products/services/service-plans.service';
 
 /**
  * QUI-1165 — tapping a free slot of the calendar (Reservas and Agenda). A group package
  * opens the POS configurator (`app-booking-scheduler-modal`) prefilled with the tapped day
- * and hour; a simple appointment keeps today's steps and body.
+ * and hour; a simple appointment keeps today's steps and body. The product list does not
+ * carry `rental_pricing_mode`, so the server flag `is_plan` decides (as in «Nueva reserva»).
  */
 describe('QuickBookFromSlotModalComponent — paquetes con el configurador del POS (QUI-1165)', () => {
   let created: any[];
   let providerCalls: number[];
   let toasts: { kind: string; message: string }[];
   let createResult: () => any;
+  let planResult: (id: number) => any;
+  let planCalls: number[];
 
   const tour = {
     id: 55,
@@ -25,6 +29,17 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
     service_duration_minutes: 480,
     service_duration_unit: 'hour',
     base_price: 850000,
+  };
+  // A station rented at its own rate, as the product list returns it (no rental_pricing_mode).
+  const stationRatePackage = {
+    id: 66,
+    name: 'Cancha por tarifa',
+    service_pricing_type: 'package',
+    requires_booking: true,
+    requires_station: true,
+    booking_mode: 'free_booking',
+    service_duration_minutes: 60,
+    base_price: 90000,
   };
   const haircut = {
     id: 7,
@@ -40,6 +55,8 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
     providerCalls = [];
     toasts = [];
     createResult = () => of({ id: 900 });
+    planCalls = [];
+    planResult = (id: number) => of({ product_id: id, is_plan: id === tour.id });
     TestBed.configureTestingModule({
       imports: [QuickBookFromSlotModalComponent],
       providers: [
@@ -56,6 +73,15 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
               return of([{ id: 4, display_name: 'Ana' }]);
             },
             getTopCustomers: () => of([]),
+          },
+        },
+        {
+          provide: ServicePlansService,
+          useValue: {
+            get: (id: number) => {
+              planCalls.push(id);
+              return planResult(id);
+            },
           },
         },
         {
@@ -83,7 +109,8 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
 
     c.selectService(tour);
 
-    expect(c.configuratorService()).toBe(tour);
+    expect(planCalls).toEqual([55]);
+    expect(c.configuratorService()).toEqual({ ...tour, is_plan: true });
     expect(c.configuratorPrefill()).toEqual({ date: '2030-01-15', start_time: '09:00' });
     expect(c.currentStep()).toBe(0);
     expect(providerCalls).toEqual([]);
@@ -146,10 +173,34 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
     c.onConfiguratorScheduled({ product_id: 55, date: '2030-01-15', start_time: '09:00', end_time: '17:00', customer_id: 31, pax_adults: 3, pax_children: 1 });
 
     expect(emitted).toBe(0);
-    expect(c.configuratorService()).toBe(tour);
+    expect(c.configuratorService()).toEqual({ ...tour, is_plan: true });
     expect(c.submitting()).toBeFalse();
     expect(toasts.length).toBe(1);
     expect(toasts[0].kind).toBe('error');
+  });
+
+  it('un paquete de estación por tarifa (el servidor dice que no es plan) sigue con los pasos rápidos', () => {
+    const c = create();
+
+    c.selectService(stationRatePackage);
+
+    expect(planCalls).toEqual([66]);
+    expect(c.configuratorService()).toBeNull();
+    expect(c.currentStep()).toBe(1);
+    expect(providerCalls).toEqual([66]);
+  });
+
+  it('si no se puede leer el paquete, avisa y se queda en la lista sin agendar', () => {
+    const c = create();
+    planResult = () => throwError(() => ({ error: { message: 'Sin conexión' } }));
+
+    c.selectService(tour);
+
+    expect(c.configuratorService()).toBeNull();
+    expect(c.selectedService()).toBeNull();
+    expect(c.currentStep()).toBe(0);
+    expect(providerCalls).toEqual([]);
+    expect(toasts.map((t) => t.kind)).toEqual(['error']);
   });
 
   it('cerrar el configurador vuelve a la lista de servicios', () => {
@@ -169,6 +220,7 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
     c.selectService(haircut);
 
     expect(c.configuratorService()).toBeNull();
+    expect(planCalls).toEqual([]);
     expect(c.currentStep()).toBe(1);
     expect(providerCalls).toEqual([7]);
 

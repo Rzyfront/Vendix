@@ -118,8 +118,12 @@
                 }
                 @if (isConfiguredService(service)) {
                   <span class="detail-badge duration-badge" data-test="package-badge">
-                    <app-icon name="users" [size]="12"></app-icon>
-                    Paquete · personas
+                    @if (checkingPlanId() === service.id) {
+                      <app-spinner size="sm" color="primary"></app-spinner>
+                    } @else {
+                      <app-icon name="users" [size]="12"></app-icon>
+                    }
+                    Paquete
                   </span>
                 }
               </div>

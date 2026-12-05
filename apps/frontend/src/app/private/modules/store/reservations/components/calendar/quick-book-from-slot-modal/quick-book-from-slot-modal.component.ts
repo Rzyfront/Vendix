@@ -13,6 +13,7 @@ import {
   StepsLineItem,
 } from '../../../../../../../shared/components';
 import { ReservationsService } from '../../../services/reservations.service';
+import { ServicePlansService } from '../../../../products/services/service-plans.service';
 import { ToastService } from '../../../../../../../shared/components';
 import { environment } from '../../../../../../../../environments/environment';
 import { debounceTime, Subject, switchMap, of, forkJoin, catchError, Observable } from 'rxjs';
@@ -40,6 +41,7 @@ export class QuickBookFromSlotModalComponent {
   private http = inject(HttpClient);
   private reservationsService = inject(ReservationsService);
   private toastService = inject(ToastService);
+  private plansService = inject(ServicePlansService);
 
   // Inputs
   readonly isOpen = input<boolean>(false);
@@ -130,6 +132,8 @@ export class QuickBookFromSlotModalComponent {
    * service keeps the quick steps below.
    */
   readonly configuratorService = signal<any>(null);
+  /** Package whose plan the server is confirming (`is_plan`) before the configurator opens. */
+  readonly checkingPlanId = signal<number | null>(null);
   readonly configuratorPrefill = computed(() => ({
     date: this.prefilledDate(),
     ...(this.prefilledTime() ? { start_time: this.prefilledTime() } : {}),
@@ -197,6 +201,7 @@ export class QuickBookFromSlotModalComponent {
     this.selectedProvider.set(null);
     this.skipAvailability.set(false);
     this.configuratorService.set(null);
+    this.checkingPlanId.set(null);
     this.loadServices();
   }
 
@@ -222,11 +227,39 @@ export class QuickBookFromSlotModalComponent {
   }
 
   selectService(service: any): void {
+    if (this.checkingPlanId() === service?.id) return;
     this.selectedService.set(service);
-    if (needsPosConfigurator(service)) {
-      this.configuratorService.set(service);
+    this.configuratorService.set(null);
+    if (!needsPosConfigurator(service)) {
+      this.startQuickSteps(service);
       return;
     }
+    // The product list omits `rental_pricing_mode`: the server flag `is_plan` decides, as
+    // in «Nueva reserva». A station rented at its own rate keeps the quick steps.
+    this.checkingPlanId.set(service.id);
+    this.plansService
+      .get(service.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (plan) => {
+          if (this.selectedService()?.id !== service.id) return;
+          this.checkingPlanId.set(null);
+          if (plan?.is_plan === true) {
+            this.configuratorService.set({ ...service, is_plan: true });
+            return;
+          }
+          this.startQuickSteps(service);
+        },
+        error: (err) => {
+          if (this.selectedService()?.id !== service.id) return;
+          this.checkingPlanId.set(null);
+          this.selectedService.set(null);
+          this.toastService.error(extractApiErrorMessage(err) || 'No se pudo cargar el paquete');
+        },
+      });
+  }
+
+  private startQuickSteps(service: any): void {
     this.loadProviders(service.id);
     this.currentStep.set(1);
   }
