@@ -27,7 +27,7 @@ import {
   BookingQueryDto,
   CalendarQueryDto,
 } from './dto';
-import { AvailabilityService } from './availability.service';
+import { AvailabilityService, type AvailableProvider } from './availability.service';
 import { OrdersService } from '../orders/orders.service';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { S3Service } from '@common/services/s3.service';
@@ -39,7 +39,7 @@ import { TablesService } from '../tables/tables.service';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
-import { BookingRequestValidator } from './booking-request-validator';
+import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
@@ -1036,6 +1036,66 @@ export class ReservationsService {
   }
 
   /**
+   * QUI-1157 — professionals free for this exact booking (date, start, end), read
+   * with the same rule `create` applies when it saves it: the professional's
+   * schedule, the store hours and their bookings in ANY service, on the real
+   * end day of the booking.
+   *
+   * `checked` is false when saving does not check the professional's agenda
+   * (free booking, group package, or no active professional offers the
+   * service): then any professional of the service can still be chosen and
+   * `providers` is empty.
+   */
+  async getFreeProvidersForBooking(
+    productId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+  ): Promise<{ checked: boolean; providers: AvailableProvider[] }> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId },
+      select: {
+        id: true,
+        booking_mode: true,
+        requires_booking: true,
+        requires_station: true,
+        rental_pricing_mode: true,
+        product_type: true,
+        service_pricing_type: true,
+        service_duration_minutes: true,
+        service_duration_unit: true,
+        plan_duration_days: true,
+      },
+    });
+    if (!product) {
+      throw new NotFoundException('Producto/servicio no encontrado');
+    }
+    if (product.booking_mode !== booking_mode_enum.provider_required || isPlanSale(product)) {
+      return { checked: false, providers: [] };
+    }
+    // Same fallback as `BookingRequestValidator`: with no active professional
+    // the booking is saved without checking anyone's agenda.
+    const activeProviders = await this.prisma.service_providers.count({
+      where: { is_active: true, services: { some: { product_id: productId } } },
+    });
+    if (activeProviders === 0) return { checked: false, providers: [] };
+
+    const day = date.slice(0, 10);
+    const endDate =
+      (await this.durationMultiDayEndDate(product, undefined, day, startTime, endTime)) ??
+      bookingEndDateFor(day, startTime, endTime);
+    const providers = await this.availabilityService.getAvailableProvidersForSlot(
+      productId,
+      day,
+      startTime,
+      endTime,
+      undefined,
+      endDate,
+    );
+    return { checked: true, providers };
+  }
+
+  /**
    * QUI-1089 / QUI-966 — the `order_id` a booking is created with (or linked
    * to) must belong to the store in context. A missing order and another
    * store's order get the same answer, so no other tenant is revealed.
@@ -1182,7 +1242,7 @@ export class ReservationsService {
         holdEndDate,
       );
       if (!isAvailable) {
-        throw new ConflictException('El horario solicitado no esta disponible');
+        throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
       }
     }
     const HOLD_DURATION_MINUTES = 15;

@@ -13,3 +13,4 @@ export * from './deposit-decision.dto';
 export * from './register-prepay-payment.dto';
 export * from './start-booking.dto';
 export * from './assign-provider.dto';
+export * from './free-providers-query.dto';
