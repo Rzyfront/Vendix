@@ -70,6 +70,7 @@ import {
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
 import { isBookedPlan } from '../../../../../shared/utils/plan-quote.util';
+import { isBookableService, productDetailCtaLabels } from '../../utils/service-booking-cta.util';
 import { StoreSeoService, productPageSeo } from '../../services/store-seo';
 import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-public-info.component';
 
@@ -528,13 +529,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                       [disabled]="purchaseDisabled()"
                       (clicked)="onBuyNow(p)"
                     >
-                      {{
-                        isService()
-                          ? 'Agendar ahora'
-                          : !isOnDemand() && displayStock() === 0
-                            ? 'Agotado'
-                            : 'Comprar ahora'
-                      }}
+                      {{ ctaLabels().buyNow }}
                     </app-button>
                   </div>
 
@@ -546,13 +541,7 @@ import { PlanPublicInfoComponent } from '../../components/plan-public-info/plan-
                     (clicked)="onAddToCart(p)"
                   >
                     <app-icon slot="icon" name="shopping-cart" [size]="18" />
-                    <span class="btn-cart-label">{{
-                      isService()
-                        ? 'Agendar'
-                        : !isOnDemand() && displayStock() === 0
-                          ? 'Agotado'
-                          : 'Añadir'
-                    }}</span>
+                    <span class="btn-cart-label">{{ ctaLabels().addToCart }}</span>
                   </app-button>
 
                   <app-button
@@ -2532,6 +2521,18 @@ export class ProductDetailComponent implements OnInit {
     const p = this.product();
     return p?.product_type === 'service';
   });
+
+  /**
+   * QUI-1162: only a bookable service says «Agendar»; a service that is not
+   * bookable is bought like a product («Comprar ahora» / «Añadir»).
+   */
+  readonly ctaLabels = computed(() =>
+    productDetailCtaLabels({
+      bookableService: isBookableService(this.product()),
+      service: this.isService(),
+      outOfStock: !this.isOnDemand() && this.displayStock() === 0,
+    }),
+  );
 
   /** QUI-1060 F2: plan (se consulta a la tienda, no se compra en línea). Per selected variant, like the server (`isPlanSale`). */
   readonly isPlan = computed((): boolean => isBookedPlan(this.product(), this.selectedVariant()));

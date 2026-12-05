@@ -591,6 +591,16 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
     expect((await detail([item('service'), item('prepared', 40, null, true)])).prep_minutes_max).toBeNull();
     expect((await detail([item(null)])).prep_minutes_max).toBe(15);
   });
+  it('QUI-1162: each line says whether its service is bookable, so the page offers «Reagendar» only for those', async () => {
+    const bookable = item('service');
+    const plain = item('service');
+    const result = await detail([
+      { ...bookable, products: { ...bookable.products, requires_booking: true } },
+      { ...plain, products: { ...plain.products, requires_booking: false } },
+      item('physical'),
+    ]);
+    expect(result.items.map((line: { requires_booking: boolean }) => line.requires_booking)).toEqual([true, false, false]);
+  });
   it('QUI-1152: the customer never receives the schedule marker the POS saves in the note', async () => {
     const result = await detail([
       { ...item('service'), notes: 'Llevar bloqueador [BOOKING:{"booking_id":7,"notes":"a}]b"}]' },

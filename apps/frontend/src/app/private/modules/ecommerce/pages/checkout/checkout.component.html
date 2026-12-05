@@ -1194,7 +1194,7 @@
         <!-- Confirm Step -->
         @if (step() === confirmStep) {
           <div class="checkout-section">
-            <h2>{{ cartHasOnlyServices ? 'Confirmar Reserva' : 'Confirmar Pedido' }}</h2>
+            <h2>{{ cartHasOnlyServices && cartHasBookableServices ? 'Confirmar Reserva' : 'Confirmar Pedido' }}</h2>
 
             <div class="confirm-details">
               @if (!cartHasOnlyServices) {
@@ -1525,7 +1525,7 @@
                   ? "Procesando..."
                   : isWompiPayment()
                     ? "Pagar con Wompi"
-                    : (cartHasOnlyServices ? "Confirmar Reserva" : "Confirmar Pedido")
+                    : (cartHasOnlyServices && cartHasBookableServices ? "Confirmar Reserva" : "Confirmar Pedido")
               }}
             </app-button>
           }

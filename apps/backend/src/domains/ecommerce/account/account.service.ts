@@ -555,6 +555,9 @@ export class AccountService {
           // the shipping stepper for a service-only order and never surfaces
           // the reservation block or the "Reagendar" action.
           product_type: item.products?.product_type ?? null,
+          // QUI-1162: only a bookable service offers «Reagendar reserva»; a
+          // service sold without booking is bought like a product.
+          requires_booking: item.products?.requires_booking === true,
           // Cocina/ETA por línea (paridad guest): estado in-flight del
           // ticket + prep variante ?? producto (null si ninguno).
           kitchen_status: this.kitchenStatusFor(item.kitchen_ticket_items),

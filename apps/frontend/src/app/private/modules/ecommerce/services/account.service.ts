@@ -142,6 +142,8 @@ export interface OrderDetail extends Order {
     variant_image_url?: string | null;
     /** Mirrors `product_type_enum`; null when the product row was removed. */
     product_type?: 'physical' | 'service' | 'prepared' | null;
+    /** QUI-1162: the service asks for a booking («Requiere reserva previa»). */
+    requires_booking?: boolean;
     /**
      * Estado in-flight de cocina resuelto por el backend (`kitchenStatusFor`);
      * null = la línea nunca se disparó. Paridad guest order-summary.

@@ -57,6 +57,22 @@ describe('OrderDetailComponent account mapper and Wompi confirmation', () => {
     component.order.set(orderFixture(['physical'])); expect(component.hasPhysicalItems()).toBeTrue();
     component.order.set(orderFixture([null])); expect(component.hasPhysicalItems()).toBeTrue();
   });
+  it('QUI-1162: a service-only order of a non-bookable service offers no «Reagendar reserva»', () => {
+    const order = orderFixture(['service']);
+    order.items[0].requires_booking = false;
+    component.order.set(order);
+    expect(component.firstReschedulableBooking()).toBeNull();
+
+    const legacy = orderFixture(['service']);
+    component.order.set(legacy);
+    expect(component.firstReschedulableBooking()).toBeNull();
+  });
+  it('QUI-1162: a bookable service order without its booking row still offers «Reagendar reserva»', () => {
+    const order = orderFixture(['physical', 'service']);
+    order.items[1].requires_booking = true;
+    component.order.set(order);
+    expect(component.firstReschedulableBooking()).toEqual(jasmine.objectContaining({ id: 0, product_id: 10, status: 'pending' }));
+  });
   it('a paid booking whose slot was taken tells the customer the store will contact them, not «Cancelada»', () => {
     const booking = { id: 12, booking_number: 'RSV-12', date: '2026-12-20', start_time: '08:00', end_time: '17:00', product_id: 10, product_name: 'Tour' };
     component.order.set({ ...orderFixture(['service'], 'succeeded'), bookings: [{ ...booking, status: 'cancelled', awaiting_store_contact: true }] });
