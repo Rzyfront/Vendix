@@ -36,6 +36,33 @@ export function bookingMarkersOf(notes: string | null | undefined): string[] {
   return bookingMarkerSpans(text).map((span) => text.slice(span.start, span.end));
 }
 
+/**
+ * Short schedule line for print, from the first marker of the note:
+ * `Reserva 12/12/2026 09:00 · Ana Gómez`. Undefined without a readable one.
+ */
+export function bookingSummaryOf(notes: string | null | undefined): string | undefined {
+  const [marker] = bookingMarkersOf(notes);
+  if (!marker) return undefined;
+  let data: unknown;
+  try {
+    data = JSON.parse(marker.slice(MARKER_OPEN.length, -1));
+  } catch {
+    return undefined;
+  }
+  if (!data || typeof data !== 'object') return undefined;
+  const { date, start_time, provider_name } = data as Record<string, unknown>;
+  const day = typeof date === 'string' ? /^(\d{4})-(\d{2})-(\d{2})/.exec(date) : null;
+  const when = [
+    day ? `${day[3]}/${day[2]}/${day[1]}` : '',
+    typeof start_time === 'string' ? start_time.slice(0, 5) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const who = typeof provider_name === 'string' ? provider_name.trim() : '';
+  if (!when && !who) return undefined;
+  return [when ? `Reserva ${when}` : 'Reserva', who].filter(Boolean).join(' · ');
+}
+
 function bookingMarkerSpans(text: string): BookingMarkerSpan[] {
   const spans: BookingMarkerSpan[] = [];
   let from = 0;

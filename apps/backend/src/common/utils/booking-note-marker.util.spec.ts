@@ -1,4 +1,4 @@
-import { bookingMarkersOf, stripBookingMarker } from './booking-note-marker.util';
+import { bookingMarkersOf, bookingSummaryOf, stripBookingMarker } from './booking-note-marker.util';
 
 describe('booking-note-marker.util (QUI-1152)', () => {
   const marker = (data: Record<string, unknown>) => `[BOOKING:${JSON.stringify(data)}]`;
@@ -49,5 +49,20 @@ describe('booking-note-marker.util (QUI-1152)', () => {
   it('keeps text that only looks like the start of a marker', () => {
     expect(stripBookingMarker('Ver [BOOKING: mañana')).toBe('Ver [BOOKING: mañana');
     expect(bookingMarkersOf('Ver [BOOKING: mañana')).toEqual([]);
+  });
+
+  it('summarizes the schedule for print: date, start time and professional', () => {
+    const booking = marker({ booking_id: 7, date: '2026-12-12', start_time: '09:00', end_time: '17:00', provider_name: 'Ana Gómez', notes: 'a}]b' });
+
+    expect(bookingSummaryOf(`Llevar gorra ${booking}`)).toBe('Reserva 12/12/2026 09:00 · Ana Gómez');
+    expect(bookingSummaryOf(marker({ date: '2026-11-10', start_time: '09:00', provider_name: null }))).toBe('Reserva 10/11/2026 09:00');
+    expect(bookingSummaryOf(marker({ provider_name: 'Ana Gómez' }))).toBe('Reserva · Ana Gómez');
+  });
+
+  it('has no summary without a readable schedule', () => {
+    expect(bookingSummaryOf('Sin cebolla')).toBeUndefined();
+    expect(bookingSummaryOf(null)).toBeUndefined();
+    expect(bookingSummaryOf(marker({ booking_id: 7, notes: '' }))).toBeUndefined();
+    expect(bookingSummaryOf('Nota [BOOKING:{"notes":"sin cierre}]')).toBeUndefined();
   });
 });

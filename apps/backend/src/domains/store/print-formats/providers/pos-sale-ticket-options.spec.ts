@@ -78,8 +78,9 @@ describe('pos-sale-ticket — add-ons and notes per line (QUI-994)', () => {
     expect(data.items[0].addons).toBeUndefined();
   });
 
-  it('never prints the internal booking marker of a service line', async () => {
-    const marker = '[BOOKING:{"date":"2026-11-10","start_time":"09:00","notes":""}]';
+  // QUI-1152: en lugar del JSON, una línea breve con fecha, hora y profesional.
+  it('never prints the internal booking marker of a service line, only a short schedule line', async () => {
+    const marker = '[BOOKING:{"date":"2026-11-10","start_time":"09:00","provider_name":"Ana Gómez","notes":""}]';
     const { provider } = makeProvider({
       ...baseOrder,
       order_items: [
@@ -90,8 +91,8 @@ describe('pos-sale-ticket — add-ons and notes per line (QUI-994)', () => {
 
     const data = await provider.fetchDocumentData(10, 21);
 
-    expect(data.items[0].notes).toBeUndefined();
-    expect(data.items[1].notes).toBe('Con gel');
+    expect(data.items[0].notes).toBe('Reserva 10/11/2026 09:00 · Ana Gómez');
+    expect(data.items[1].notes).toBe('Con gel · Reserva 10/11/2026 09:00 · Ana Gómez');
   });
 
   it('reads the add-on snapshot (name and note) with the order lines', async () => {
