@@ -155,6 +155,7 @@ export class ReservationsController {
         product_variant_id: query.product_variant_id,
         station_id: query.station_id,
         include_booked: query.include_booked,
+        exclude_booking_id: query.exclude_booking_id,
       },
     );
     return this.responseService.success(
