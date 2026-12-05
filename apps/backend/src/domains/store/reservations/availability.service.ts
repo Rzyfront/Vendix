@@ -1316,16 +1316,7 @@ export class AvailabilityService {
     // un día o de varios) no descuentan franjas ni bloquean días: la rejilla es
     // siempre la del horario de la tienda.
 
-    // Resolve the store's working-days setting. Default (Mon-Fri) matches
-    // the historic hardcoded skip-weekend behavior so existing stores are
-    // unaffected. Stores that open weekends override via
-    // `store_settings.settings.availability.working_days`.
-    const workingDays = await this.getStoreWorkingDays(product_id);
-
-    // Resolve the store's business-hours master calendar. When the store
-    // has configured hours we use those windows instead of the legacy
-    // hardcoded 08:00–18:00 default. A day with no configured window keeps
-    // the 08:00–18:00 fallback to preserve legacy behavior.
+    // Resolve the store's business-hours master calendar.
     const product = await this.prisma.products.findFirst({
       where: { id: product_id },
       select: { store_id: true },
@@ -1333,23 +1324,28 @@ export class AvailabilityService {
     const storeHoursMap = product
       ? await this.businessHoursService.loadStoreHours(product.store_id)
       : new Map<number, ClockWindow[]>();
+    // QUI-1154: configured store hours decide the open days, the same rule as
+    // the station path and the booking validator: a Saturday or Sunday enabled
+    // in the hours offers slots, a day without hours offers none. The
+    // `working_days` setting (Mon-Fri default, no UI edits it) only backs the
+    // legacy 08:00-18:00 window of a store that never configured its hours.
+    const configuredHours = storeHoursMap.size > 0;
+    const workingDays = configuredHours ? [] : await this.getStoreWorkingDays(product_id);
 
     for (const currentDate of dates) {
       const dateStr = this.formatDate(currentDate);
       const dayOfWeek = currentDate.getUTCDay();
 
-      if (!workingDays.includes(dayOfWeek)) continue;
-
-      const dayWindows = storeHoursMap.get(dayOfWeek);
-      const blocks: ClockWindow[] = dayWindows?.length
+      const dayWindows = storeHoursMap.get(dayOfWeek) ?? [];
+      if (configuredHours ? dayWindows.length === 0 : !workingDays.includes(dayOfWeek)) continue;
+      const blocks: ClockWindow[] = configuredHours
         ? dayWindows
         : [{ start_time: '08:00', end_time: '18:00' }];
 
       // A block that ends where the next open day's block starts (24 h + 24 h)
       // continues into it; slots still START inside their own block.
       const nextDow = (dayOfWeek + 1) % 7;
-      const nextBlocks =
-        dayWindows?.length && workingDays.includes(nextDow) ? storeHoursMap.get(nextDow) ?? [] : [];
+      const nextBlocks = configuredHours ? storeHoursMap.get(nextDow) ?? [] : [];
       const daySpans = blocks.flatMap((block) => {
         const ownEnd = windowSpan(block).endMin;
         return this.generateSlotSpans(continuousSpan(block, nextBlocks), duration, buffer).filter(
