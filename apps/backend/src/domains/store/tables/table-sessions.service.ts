@@ -2689,7 +2689,10 @@ export class TableSessionsService {
               ...(finalsByItemId.get(it.id) ?? {}),
               inventory_consumed_at_fire: it.inventory_consumed_at_fire,
               item_type: it.item_type,
-              notes: it.notes ?? null,
+              // QUI-1152: la cuenta de mesa muestra el texto de la persona,
+              // nunca el `[BOOKING:{...}]` de un servicio agendado; al editar
+              // la nota el servidor conserva la reserva (`updateItemNotes`).
+              notes: stripBookingMarker(it.notes) ?? null,
               is_takeaway: it.is_takeaway,
               delivered_at: it.delivered_at,
               delivered_by_user_id: it.delivered_by_user_id,
@@ -2828,10 +2831,15 @@ export class TableSessionsService {
     // the POS saved in the note (`[BOOKING:{...}]`) is kept; the body cannot
     // inject one, and the kitchen gets only the text a person wrote.
     const cleanNotes = stripBookingMarker(notes) ?? null;
-    const storedNotes =
-      [cleanNotes, ...bookingMarkersOf(item.notes)].filter(Boolean).join(' ') || null;
 
     const affectedTicketIds = await this.prisma.$transaction(async (tx) => {
+      // `findOne` returns the note without the marker: the stored one is read here.
+      const stored = await tx.order_items.findFirst({
+        where: { id: orderItemId, order_id: session.order_id },
+        select: { notes: true },
+      });
+      const storedNotes =
+        [cleanNotes, ...bookingMarkersOf(stored?.notes)].filter(Boolean).join(' ') || null;
       await tx.order_items.updateMany({
         where: { id: orderItemId, order_id: session.order_id },
         data: {

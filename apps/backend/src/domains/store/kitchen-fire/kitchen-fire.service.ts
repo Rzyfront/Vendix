@@ -30,6 +30,7 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
@@ -1901,15 +1902,19 @@ export class KitchenFireService {
         where: { id: { in: firedOrderItemIds }, notes: { not: null } },
         select: { id: true, notes: true },
       });
+      // QUI-1152: la comanda lleva el texto de la persona, nunca el
+      // `[BOOKING:{...}]` de un servicio agendado.
       for (const row of noted) {
-        if (row.notes) notesByOrderItem.set(row.id, row.notes);
+        const note = stripBookingMarker(row.notes);
+        if (note) notesByOrderItem.set(row.id, note);
       }
     }
     // Sobrescribir con las notas recién enviadas en el confirm para sincronía inmediata
     if (itemNotesByOrderItem) {
       for (const [itemId, noteText] of itemNotesByOrderItem) {
-        if (noteText.trim()) {
-          notesByOrderItem.set(itemId, noteText.trim());
+        const note = stripBookingMarker(noteText);
+        if (note) {
+          notesByOrderItem.set(itemId, note);
         } else {
           notesByOrderItem.delete(itemId);
         }
@@ -2568,7 +2573,8 @@ export class KitchenFireService {
         quantity: Number(item.quantity || 0),
         productVariantId: item.product_variant_id ?? null,
         variantLabel: this.variantLabelFor(item),
-        notes: item.notes ?? null,
+        // QUI-1152: sin el `[BOOKING:{...}]` de un servicio agendado.
+        notes: stripBookingMarker(item.notes) ?? null,
       };
       const bucket = snapshotsByKds.get(kdsId);
       if (bucket) bucket.push(snap);

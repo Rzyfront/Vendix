@@ -2267,6 +2267,36 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
     );
   });
 
+  // QUI-1152: un servicio agendado guarda su reserva en la nota como
+  // `[BOOKING:{...}]`. La comanda lleva solo el texto de la persona y la nota
+  // del ítem de la orden (con la reserva) no se toca.
+  it('the kitchen ticket item note never carries the booking marker of a scheduled service', async () => {
+    const item = makeOrderItem(10, 50, 'prepared', false);
+    setupFireableContext([item]);
+    const stored =
+      'Llevar bloqueador [BOOKING:{"booking_id":null,"provider_name":"Ana Gómez","date":"2026-12-12","start_time":"09:00"}]';
+
+    const txMock = buildFireTxMock({ orderItemId: 10 });
+    (txMock.order_items.findMany as jest.Mock).mockImplementation(async (args: any) =>
+      args?.where?.notes ? [{ id: 10, notes: stored }] : [],
+    );
+    (txMock as any).kitchen_tickets = {
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn().mockResolvedValue(makeTxTicket(77, 10, 50)),
+    };
+    prismaMock.$transaction.mockImplementation((cb: any) => cb(txMock));
+
+    await service.fireOrderItems({ order_id: 100, order_item_ids: [10] });
+
+    expect(txMock.kitchen_ticket_items.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: { notes: 'Llevar bloqueador', updated_at: expect.any(Date) },
+    });
+    expect(txMock.order_items.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ notes: expect.anything() }) }),
+    );
+  });
+
   // --------------------------------------------------------------------------
   // Recetas-por-variante (paso 5) — consumo a cocina por variante: dos líneas
   // del mismo plato con distinta variante consumen BOM distintos en el mismo

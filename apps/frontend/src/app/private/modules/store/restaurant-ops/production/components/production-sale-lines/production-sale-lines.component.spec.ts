@@ -106,4 +106,18 @@ describe('ProductionSaleLinesComponent — notas siempre visibles', () => {
     expect(el.querySelector('[data-testid="sale-order-note"]')).toBeNull();
     expect(el.querySelector('[data-testid="sale-line-note"]')).toBeNull();
   });
+
+  it('QUI-1152: la nota de la línea sale sin el JSON de la reserva de un servicio', () => {
+    const marker = '[BOOKING:{"booking_id":null,"provider_name":"Ana Gómez","date":"2026-12-12"}]';
+    const el = render(null, `Llevar bloqueador ${marker}`);
+    const note = el.querySelector('[data-testid="sale-line-note"]')?.textContent ?? '';
+    expect(note).toContain('Llevar bloqueador');
+    expect(el.textContent).not.toContain('{');
+    expect(el.textContent).not.toContain('BOOKING');
+  });
+
+  it('QUI-1152: una nota que solo trae la reserva no deja un bloque vacío', () => {
+    const el = render(null, '[BOOKING:{"booking_id":null}]');
+    expect(el.querySelector('[data-testid="sale-line-note"]')).toBeNull();
+  });
 });
