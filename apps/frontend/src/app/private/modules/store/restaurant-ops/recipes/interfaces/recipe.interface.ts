@@ -161,6 +161,15 @@ export interface RecipeQuery {
   product_variant_id?: number;
 }
 
+/** `GET /store/recipes/stats`: conteos de toda la tienda para las tarjetas. */
+export interface RecipeStats {
+  total: number;
+  active: number;
+  inactive: number;
+  /** Líneas de ingredientes (`recipe_items`) de todas las recetas. */
+  total_items: number;
+}
+
 /**
  * Compact shape of a product used by the recipe form to populate the
  * component selector. We deliberately only need a few fields. The list is
