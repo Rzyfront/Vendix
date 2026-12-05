@@ -2302,7 +2302,6 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
   });
 
   describe('QUI-1158: precio editado autorizado al crear reserva con orden', () => {
-    const prevContext = RequestContextService.getContext;
     afterEach(() => {
       (RequestContextService.getContext as jest.Mock).mockReturnValue({
         user_id: 1,
@@ -2379,7 +2378,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       });
     });
 
-    it('rechaza final_unit_price si allow_pos_price_override es false, si falta permiso o si viene de storefrontDirect', async () => {
+    it('rechaza final_unit_price si allow_pos_price_override es false o si falta permiso', async () => {
       (RequestContextService.getContext as jest.Mock).mockReturnValue({
         user_id: 1,
         store_id: 1,
@@ -2409,10 +2408,39 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
         noPermRun.service.create({ ...planDto, final_unit_price: 1_500_000 }),
       ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
 
+    });
+
+    it('desde la tienda en línea (storefrontDirect) rechaza el precio editado aunque haya permiso y el producto lo permita', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const { service, ordersService, prisma } = build();
+      const origFindFirst = prisma.products.findFirst;
+      prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+
       await expect(
-        noPermRun.service.create({ ...hourlyDto, final_unit_price: 45_000 }, { storefrontDirect: true }),
+        service.create({ ...hourlyDto, final_unit_price: 45_000 }, { storefrontDirect: true }),
       ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
-      expect(prevContext).toBeDefined();
+      expect(ordersService.create).not.toHaveBeenCalled();
+    });
+
+    it('un precio editado que no es un número válido responde con error tipado en español', async () => {
+      const { service, ordersService } = build();
+
+      await expect(
+        service.create({ ...hourlyDto, final_unit_price: -5 }),
+      ).rejects.toMatchObject({
+        errorCode: 'SYS_VALIDATION_001',
+        message: 'El precio editado debe ser un número válido.',
+      });
+      expect(ordersService.create).not.toHaveBeenCalled();
     });
   });
 

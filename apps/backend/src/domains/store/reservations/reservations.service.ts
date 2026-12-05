@@ -1146,7 +1146,10 @@ export class ReservationsService {
     }
     const parsed = Number(dto.final_unit_price);
     if (!Number.isFinite(parsed) || parsed < 0) {
-      throw new BadRequestException('El precio editado debe ser un número válido.');
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        'El precio editado debe ser un número válido.',
+      );
     }
     if (options.storefrontDirect) {
       throw new VendixHttpException(
