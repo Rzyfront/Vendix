@@ -116,6 +116,12 @@
                     ${{ service.base_price | number: "1.0-0" }}
                   </span>
                 }
+                @if (isConfiguredService(service)) {
+                  <span class="detail-badge duration-badge" data-test="package-badge">
+                    <app-icon name="users" [size]="12"></app-icon>
+                    Paquete · personas
+                  </span>
+                }
               </div>
             </button>
           }
@@ -510,3 +516,15 @@
     }
   </div>
 </app-modal>
+
+<!-- QUI-1165: a group package is configured with the same POS configurator
+     (people by type, event, price, professional, notes), prefilled with the tapped slot. -->
+@if (configuratorService(); as service) {
+  <app-booking-scheduler-modal
+    [product]="service"
+    [existingBooking]="configuratorPrefill()"
+    [confirmBusy]="submitting()"
+    (scheduled)="onConfiguratorScheduled($event)"
+    (cancelled)="onConfiguratorCancelled()"
+  />
+}
