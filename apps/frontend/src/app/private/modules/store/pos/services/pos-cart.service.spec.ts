@@ -2,6 +2,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { Subject, of, throwError } from 'rxjs';
+import { switchMap } from 'rxjs/operators';
 
 import {
   OPTIONS_ON_SAVED_ORDER_MESSAGE,
@@ -740,6 +741,45 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
             expect(line.booking?.pax_adults).toBe(3);
             expect(line.booking?.pax_children).toBe(1);
             expectNoBackendCalls();
+            done();
+          });
+      });
+
+      it('QUI-1153: tour por persona para 4, el cajero edita el valor: la línea queda con el valor editado y el precio por persona del nombre lo sigue', (done) => {
+        freeCart([]);
+        // The per-person name prints a price: the currency double needs `format`.
+        (TestBed.inject(CurrencyFormatService) as { format?: (value: number) => string }).format =
+          (value: number) => `$${value}`;
+        const tourBlock = {
+          ...plainBlock,
+          pax_adults: 4,
+          pax_children: 0,
+          plan_price_mode: 'per_person',
+          quoted_price: 3400000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        };
+        service
+          .scheduleServiceLine({ block: tourBlock, line: lineRequest(972, false) })
+          .pipe(
+            switchMap(({ state }) =>
+              service.updateCartItemPrice({
+                itemId: state.items[0].id,
+                finalPrice: 3000000,
+                reason: 'Precio acordado con el grupo',
+              }),
+            ),
+          )
+          .subscribe((state) => {
+            const line = state.items[0];
+            expect(line.quantity).toBe(1);
+            expect(line.finalPrice).toBe(3000000);
+            expect(line.totalPrice).toBe(3000000);
+            expect(line.isPriceOverridden).toBeTrue();
+            expect(line.product.name).toContain('4 personas ×');
+            expect(line.product.name).toContain('750');
+            expect(line.product.name).not.toContain('850');
+            expect(state.summary.total).toBe(3000000);
             done();
           });
       });

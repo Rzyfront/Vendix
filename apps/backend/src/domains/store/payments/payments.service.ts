@@ -14,7 +14,7 @@ import {
   OrderLineBookingsService,
   matchLineBookingsToOrderItems,
 } from '../reservations/order-line-bookings.service';
-import { isPlanSale, planLineName } from '../reservations/service-plans/service-plan-pricing.util';
+import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import {
   OptionPricingService,
@@ -4597,7 +4597,8 @@ export class PaymentsService {
     // POS"). Reusa el resolver canónico para mantener una sola fuente de verdad
     // con el cálculo del frontend y de orders/quotations.
     // QUI-1060 modo Plan: a group package scheduled in the cart is priced by the server (group size,
-    // departure, price mode); the client price never counts. Same resolution the booking will use.
+    // departure, price mode); the client unit price never counts. Same resolution the booking will
+    // use. It is the catalog price of the line: a cashier edit is checked against it (QUI-1153).
     const planQuote =
       item.booking && isPlanSale(product, variant) && this.orderLineBookings
         ? await this.orderLineBookings.quotePlanLine(tx, {
@@ -4754,7 +4755,11 @@ export class PaymentsService {
     const optionUnitDelta = Number(lineOptions.unit_price_delta);
     const catalogFinalWithOptions = this.roundMoney(catalogFinalPrice + optionUnitDelta);
 
-    const declaredGross = planQuote ? null : this.resolveDeclaredGrossUnitPrice(item);
+    // QUI-1153: a plan line follows the same override guard as any other line. The
+    // server quote is the shelf price; a price the cashier edited (`final_unit_price`,
+    // sent only on a real edit) is charged when the product allows editing in POS and
+    // the cashier holds `store:pos:price_override`. It is never ignored in silence.
+    const declaredGross = this.resolveDeclaredGrossUnitPrice(item);
     const finalUnitPrice = declaredGross ?? catalogFinalWithOptions;
     // F-222: en centavos enteros — `Math.abs` en floats decide el mismo centavo
     // según la magnitud (13603.13/13603.12 no disparaba, 2425.00/2424.99 sí).
@@ -4800,7 +4805,12 @@ export class PaymentsService {
     const snapshot = await this.buildOrderItemSnapshot({
       item,
       productName: planQuote
-        ? planLineName(product.name, planQuote)
+        ? planLineName(
+            product.name,
+            isPriceOverridden
+              ? planResolutionAtEditedPrice(planQuote, finalUnitPrice, catalogFinalWithOptions)
+              : planQuote,
+          )
         : item.product_name || product.name,
       sku: item.product_sku || variant?.sku || product.sku,
       description: item.description || item.notes,

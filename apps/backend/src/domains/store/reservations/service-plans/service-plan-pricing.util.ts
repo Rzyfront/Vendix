@@ -187,6 +187,28 @@ export function planLineName(
 }
 
 /**
+ * QUI-1153: the plan resolution of a line charged at an edited price. The cashier edits the
+ * line (the whole group, one unit), so the per-person price of the name follows the same
+ * ratio as the edit (taxes are proportional, so the ratio of the gross prices is the ratio of
+ * the plan prices). Without a quoted price to compare with, the edited price is split among
+ * the people. A whole-group package has no price in its name and is returned unchanged.
+ */
+export function planResolutionAtEditedPrice<T extends { priceMode: PlanPriceMode; totalPax: number; unitPrice: number }>(
+  resolution: T,
+  editedGross: number,
+  quotedGross: number,
+): T {
+  if (resolution.priceMode !== 'per_person') return resolution;
+  const unitPrice =
+    quotedGross > 0
+      ? (resolution.unitPrice * editedGross) / quotedGross
+      : resolution.totalPax > 0
+        ? editedGross / resolution.totalPax
+        : resolution.unitPrice;
+  return { ...resolution, unitPrice: Math.round(unitPrice * 100) / 100 };
+}
+
+/**
  * PR #1510 r5 P3-1: a whole-group package is named «(paquete para N personas)» only when
  * the group matters: it has a minimum or maximum of people, or it sells events.
  */
