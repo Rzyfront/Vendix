@@ -83,6 +83,7 @@
           class="booking-block"
           [class]="'status-' + booking.status"
           [class.expired-pending]="isBookingExpired(booking)"
+          [class.order-cancelled]="isOrderCancelled(booking)"
           [class.is-overlapping]="placed.overlapsBelow"
           [style.top.%]="placed.top"
           [style.height.%]="placed.height"
@@ -99,8 +100,8 @@
                (still pending), show "VENCIDA" instead of "PENDIENTE". -->
           <span
             class="booking-status-label"
-            [style.color]="isBookingExpired(booking) ? '#991b1b' : getStatusTextColor(booking.status)">
-            {{ isBookingExpired(booking) ? 'VENCIDA' : (statusLabels[booking.status] || booking.status) }}
+            [style.color]="isOrderCancelled(booking) || isBookingExpired(booking) ? '#991b1b' : getStatusTextColor(booking.status)">
+            {{ isOrderCancelled(booking) ? orderCancelledLabel : isBookingExpired(booking) ? 'VENCIDA' : (statusLabels[booking.status] || booking.status) }}
           </span>
           <span class="booking-time">{{ formatTimeRange(booking.start_time, booking.end_time) }}</span>
           <span class="booking-title">{{ booking.product?.name }}</span>
@@ -133,6 +134,7 @@
                 class="stack-row"
                 [class]="'status-' + stacked.status"
                 [class.expired-pending]="isBookingExpired(stacked)"
+                [class.order-cancelled]="isOrderCancelled(stacked)"
                 (click)="onBookingClick($event, stacked)"
                 [title]="bookingTitle(stacked)">
                 <span class="stack-time">{{ formatTimeRange(stacked.start_time, stacked.end_time) }}</span>

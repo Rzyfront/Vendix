@@ -80,6 +80,19 @@ describe('ProviderDayAgendaComponent', () => {
     expect(without.component.columns().map((c) => c.title)).not.toContain('Sin asignar');
   });
 
+  it('QUI-1151: leaves out a booking whose order was cancelled, keeps the ones of active orders', () => {
+    const { component } = setup((day) => [
+      { ...booking(1, 1, day, '09:00'), order: { id: 10, order_number: 'ORD-10', state: 'cancelled' } },
+      { ...booking(2, 1, day, '11:00'), order: { id: 11, order_number: 'ORD-11', state: 'processing' } },
+      booking(3, 2, day, '09:30'),
+    ]);
+    const cols = component.columns();
+    expect(cols[0].count).toBe(1);
+    expect(cols[0].byHour.get(9)?.length ?? 0).toBe(0);
+    expect(cols[0].byHour.get(11)?.length).toBe(1);
+    expect(cols[1].count).toBe(1);
+  });
+
   it('requests only the new day when navigating', () => {
     const { component, fixture, service } = setup(() => []);
     service.getCalendar.calls.reset();

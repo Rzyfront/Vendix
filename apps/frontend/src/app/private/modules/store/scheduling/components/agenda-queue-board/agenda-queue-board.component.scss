@@ -230,6 +230,16 @@
   &--service {
     background: color-mix(in srgb, var(--color-success) 8%, var(--color-background));
   }
+
+  // QUI-1151: la orden de la reserva se canceló; ya no se atiende.
+  &--order-cancelled {
+    opacity: 0.6;
+
+    .aq-card-name,
+    .aq-card-meta {
+      text-decoration: line-through;
+    }
+  }
 }
 
 .aq-rank {
@@ -314,6 +324,11 @@
   &--priority {
     background: color-mix(in srgb, var(--color-warning) 18%, transparent);
     color: var(--color-warning);
+  }
+
+  &--cancelled {
+    background: color-mix(in srgb, var(--color-error) 14%, transparent);
+    color: var(--color-error);
   }
 }
 

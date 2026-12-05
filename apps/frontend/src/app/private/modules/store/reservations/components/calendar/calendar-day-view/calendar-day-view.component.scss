@@ -242,6 +242,23 @@
     color: #991b1b;
     opacity: 0.55;
   }
+
+  // QUI-1151: the booking is still alive but its order was cancelled. It no
+  // longer occupies the slot, so it reads like a cancelled one: faded red,
+  // struck through, with the «Orden cancelada» label.
+  &.order-cancelled,
+  &.order-cancelled.expired-pending {
+    background: #fee2e2;
+    border-left: 4px solid #ef4444;
+    color: #991b1b;
+    opacity: 0.55;
+
+    .booking-time,
+    .booking-title,
+    .booking-customer {
+      text-decoration: line-through;
+    }
+  }
 }
 
 /**
@@ -329,6 +346,20 @@
     &.status-cancelled,
     &.status-no_show {
       opacity: 0.55;
+    }
+
+    // QUI-1151: booking of a cancelled order (see `.booking-block`).
+    &.order-cancelled,
+    &.order-cancelled.expired-pending {
+      background: #fee2e2;
+      border-left-color: #ef4444;
+      color: #991b1b;
+      opacity: 0.55;
+
+      .stack-time,
+      .stack-customer {
+        text-decoration: line-through;
+      }
     }
   }
 

@@ -26,6 +26,7 @@ import { Booking, BookingStatus, ServiceProvider } from '../../../interfaces/res
 import { ReservationsService } from '../../../services/reservations.service';
 import { bookingDaySpan } from '../booking-day-span.util';
 import { bookingCustomerName } from '../booking-stack.util';
+import { isBookingOfCancelledOrder } from '../../../utils/booking-order-cancelled.util';
 import {
   DEFAULT_CALENDAR_RANGE,
   expandRangeToSpans,
@@ -178,9 +179,13 @@ export class ProviderDayAgendaComponent {
 
   private bookingsSub: Subscription | null = null;
 
-  /** Bookings that still occupy the agenda (cancelled ones are left out). */
+  /**
+   * Bookings that still occupy the agenda: cancelled ones are left out, and so
+   * are the ones whose order was cancelled (QUI-1151) — the professional is
+   * free at that time, so the agenda must not show them busy.
+   */
   private readonly activeBookings = computed(() =>
-    this.bookings().filter((b) => b.status !== 'cancelled'),
+    this.bookings().filter((b) => b.status !== 'cancelled' && !isBookingOfCancelledOrder(b)),
   );
 
   readonly columns = computed<AgendaColumn[]>(() => {
