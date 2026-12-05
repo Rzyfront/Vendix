@@ -221,6 +221,21 @@ type DeclaredGrossTaxInfo = CalculatedTaxInfo & {
 /** Métodos cuyo reembolso viaja por el proveedor y no por la caja. */
 const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'wallet', 'stripe', 'paypal'];
 
+/** QUI-1159 — medio de pago del abono inicial, resuelto en la tienda. */
+type CreditInitialPaymentMethod = Prisma.store_payment_methodsGetPayload<{
+  include: {
+    system_payment_method: { select: { type: true; processing_mode: true } };
+  };
+}>;
+
+/** QUI-1159 — abono inicial registrado al crear una venta a crédito. */
+interface CreditInitialPaymentRecord {
+  payment_id: number;
+  amount: number;
+  store_payment_method_id: number | null;
+  bank_account_id: number | null;
+}
+
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
@@ -2417,7 +2432,7 @@ export class PaymentsService {
             // B09: cuotas, saldo y pago inicial (con su `sale`) en la tx de la
             // venta, con `await`: un rollback de la venta se lleva el pago y
             // el movimiento, y el listener de CxC ya ve las cuotas.
-            await this.createOrderInstallments(
+            const creditInitialPayment = await this.createOrderInstallments(
               createPosPaymentDto,
               { id: order.id, total_amount: order.grand_total },
               {
@@ -2444,7 +2459,7 @@ export class PaymentsService {
                     createPosPaymentDto.installment_terms.first_installment_date,
                   )
                 : undefined;
-            emitCreditSaleAfterCommit = () =>
+            emitCreditSaleAfterCommit = () => {
               this.eventEmitter.emit('credit_sale.created', {
                 order_id: creditSaleOrderId,
                 organization_id: order.stores?.organization_id,
@@ -2472,6 +2487,27 @@ export class PaymentsService {
                 due_date: creditSaleDueDate,
                 user_id: user.id,
               });
+              // QUI-1159 — el abono inicial baja la CxC que acaba de nacer
+              // (DR caja/banco / CR CxC). Se emite DESPUÉS del débito de la
+              // venta, con la cuenta bancaria validada de la transferencia.
+              if (creditInitialPayment) {
+                this.eventEmitter.emit('credit_sale.initial_payment_received', {
+                  payment_id: creditInitialPayment.payment_id,
+                  order_id: creditSaleOrderId,
+                  order_number: creditSaleOrderNumber,
+                  store_id: createPosPaymentDto.store_id,
+                  organization_id: order.stores?.organization_id,
+                  amount: creditInitialPayment.amount,
+                  store_payment_method_id:
+                    creditInitialPayment.store_payment_method_id,
+                  bank_account_id: creditInitialPayment.bank_account_id,
+                  customer_id: order.customer_id
+                    ? Number(order.customer_id)
+                    : null,
+                  user_id: user.id,
+                });
+              }
+            };
 
             // Persist suffered withholding once for the credit-sale branch
             // (mutually exclusive with payment.received). Safe to call
@@ -3221,6 +3257,12 @@ export class PaymentsService {
    * Create order installments for credit sales. Runs inside the sale
    * transaction (`ctx.db`); without `ctx` it falls back to `this.prisma` and
    * records no cash movement (legacy/spec call shape).
+   *
+   * QUI-1159 — el abono inicial se registra como pago de la orden en crédito
+   * LIBRE y en CUOTAS (antes el libre lo descartaba en silencio). Todo se
+   * valida antes de escribir: un abono inválido, una transferencia sin cuenta
+   * o una cuenta ajena rechazan y la venta entera hace rollback. Devuelve el
+   * abono registrado (para su asiento post-commit) o `null` si no hubo.
    */
   private async createOrderInstallments(
     dto: CreatePosPaymentDto,
@@ -3231,7 +3273,7 @@ export class PaymentsService {
       store_id: number;
       cash_register_enabled: boolean;
     },
-  ) {
+  ): Promise<CreditInitialPaymentRecord | null> {
     const db: Prisma.TransactionClient | StorePrismaService =
       ctx?.db ?? this.prisma;
     const creditType = dto.credit_type || 'installments';
@@ -3247,6 +3289,7 @@ export class PaymentsService {
       remaining_balance: persistedTotal,
       total_paid: 0,
     };
+    let initialRecord: CreditInitialPaymentRecord | null = null;
 
     if (dto.installment_terms) {
       const terms = dto.installment_terms;
@@ -3260,24 +3303,23 @@ export class PaymentsService {
         updateData.interest_type = interestType;
       }
 
-      if (creditType === 'installments') {
-        const initialPayment = terms.initial_payment || 0;
-        // BL-2: con caja habilitada la cuota inicial deja un `sale`; sin medio
-        // de pago no se puede clasificar. Se rechaza antes de crear nada.
-        if (
-          initialPayment > 0 &&
-          ctx?.cash_register_enabled &&
-          !terms.initial_payment_method_id
-        ) {
-          throw new VendixHttpException(
-            ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
-            'Elige el medio de pago de la cuota inicial',
-          );
-        }
-        // Subtract initial payment from total BEFORE calculating installments
-        const amountToFinance =
-          Math.round((orderTotal - initialPayment) * 100) / 100;
+      const initialPayment = terms.initial_payment || 0;
+      // Validación completa del abono ANTES de crear cuotas, pagos o saldo.
+      const initial =
+        initialPayment > 0
+          ? await this.resolveCreditInitialPayment(
+              dto,
+              initialPayment,
+              orderTotal,
+              db,
+              ctx,
+            )
+          : null;
+      // Subtract initial payment from total BEFORE financing the balance
+      const amountToFinance =
+        Math.round((orderTotal - initialPayment) * 100) / 100;
 
+      if (creditType === 'installments') {
         const schedule = calculateSchedule({
           total_amount: amountToFinance,
           num_installments: terms.num_installments,
@@ -3313,50 +3355,58 @@ export class PaymentsService {
             },
           });
         }
+      } else if (interestRate > 0) {
+        // Free credit with interest: el interés corre sobre lo financiado
+        // (total − abono), igual que en cuotas.
+        const financedWithInterest =
+          Math.round(amountToFinance * (1 + interestRate) * 100) / 100;
+        updateData.total_with_interest =
+          Math.round((initialPayment + financedWithInterest) * 100) / 100;
+        updateData.remaining_balance = financedWithInterest;
+      } else if (initialPayment > 0) {
+        updateData.remaining_balance = persistedTotal.minus(initialPayment);
+      }
 
-        // Register initial payment record if provided
-        if (initialPayment > 0) {
-          const transactionId = `pos_credit_init_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-          const initialPaymentRow = await db.payments.create({
-            data: {
-              order_id: orderId,
-              amount: initialPayment,
-              currency: 'COP',
-              state: 'succeeded',
-              transaction_id: transactionId,
-              paid_at: new Date(),
-              store_payment_method_id: terms.initial_payment_method_id || null,
-              gateway_response: {
-                payment_type: 'direct',
-                metadata: { is_initial_credit_payment: true },
-              },
+      // Register initial payment record if provided
+      if (initial) {
+        const transactionId = `pos_credit_init_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+        const initialPaymentRow = await db.payments.create({
+          data: {
+            order_id: orderId,
+            amount: initialPayment,
+            currency: 'COP',
+            state: 'succeeded',
+            transaction_id: transactionId,
+            paid_at: new Date(),
+            store_payment_method_id: terms.initial_payment_method_id || null,
+            // QUI-1159 — cuenta de destino validada de la transferencia.
+            bank_account_id: initial.bank_account_id,
+            gateway_response: {
+              payment_type: 'direct',
+              metadata: { is_initial_credit_payment: true },
             },
-          });
+          },
+        });
 
-          // B09: el pago inicial en mostrador deja su `sale` en la caja de
-          // quien vende, con la misma política que el POS y `flow/pay`.
-          if (ctx?.cash_register_enabled) {
-            await this.recordInitialPaymentSale(
-              ctx,
-              orderId,
-              initialPaymentRow.id,
-              initialPayment,
-              terms.initial_payment_method_id,
-            );
-          }
+        // B09: el pago inicial en mostrador deja su `sale` en la caja de
+        // quien vende, con la misma política que el POS y `flow/pay`.
+        if (ctx?.cash_register_enabled) {
+          await this.recordInitialPaymentSale(
+            ctx,
+            orderId,
+            initialPaymentRow.id,
+            initialPayment,
+            initial.method,
+          );
+        }
 
-          updateData.total_paid = initialPayment;
-          // remaining_balance already set to totalInstallments (excludes initial payment)
-        }
-      } else {
-        // Free credit - just set interest fields if applicable
-        if (interestRate > 0) {
-          const totalInterest = orderTotal * interestRate;
-          updateData.total_with_interest =
-            Math.round((orderTotal + totalInterest) * 100) /
-            100;
-          updateData.remaining_balance = updateData.total_with_interest;
-        }
+        updateData.total_paid = initialPayment;
+        initialRecord = {
+          payment_id: initialPaymentRow.id,
+          amount: initialPayment,
+          store_payment_method_id: terms.initial_payment_method_id ?? null,
+          bank_account_id: initial.bank_account_id,
+        };
       }
     }
 
@@ -3365,6 +3415,91 @@ export class PaymentsService {
       where: { id: orderId },
       data: updateData,
     });
+
+    return initialRecord;
+  }
+
+  /**
+   * QUI-1159 — valida el abono inicial de una venta a crédito sin escribir
+   * nada: menor que el total, medio de pago de ESTA tienda (obligatorio con
+   * caja habilitada, BL-2) y, si es transferencia, cuenta bancaria de destino
+   * obligatoria y validada contra la tienda (QUI-728).
+   */
+  private async resolveCreditInitialPayment(
+    dto: CreatePosPaymentDto,
+    initialPayment: number,
+    orderTotal: number,
+    db: Prisma.TransactionClient | StorePrismaService,
+    ctx?: { store_id: number; cash_register_enabled: boolean },
+  ): Promise<{
+    method: CreditInitialPaymentMethod | null;
+    bank_account_id: number | null;
+  }> {
+    const terms = dto.installment_terms!;
+    if (Math.round(initialPayment * 100) >= Math.round(orderTotal * 100)) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001,
+        'El abono inicial debe ser menor que el total de la venta a crédito',
+      );
+    }
+    // BL-2: con caja habilitada el abono deja un `sale`; sin medio de pago no
+    // se puede clasificar.
+    if (ctx?.cash_register_enabled && !terms.initial_payment_method_id) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
+        'Elige el medio de pago de la cuota inicial',
+      );
+    }
+    if (!terms.initial_payment_method_id) {
+      return { method: null, bank_account_id: null };
+    }
+
+    const store_id = ctx?.store_id ?? dto.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
+        'No se pudo validar el medio de pago del abono sin la tienda',
+      );
+    }
+    const method: CreditInitialPaymentMethod | null =
+      await db.store_payment_methods.findFirst({
+        where: { id: terms.initial_payment_method_id, store_id },
+        include: {
+          system_payment_method: {
+            select: { type: true, processing_mode: true },
+          },
+        },
+      });
+    if (!method) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
+        'El medio de pago del abono no está disponible en esta tienda',
+      );
+    }
+
+    if (method.system_payment_method?.type !== 'bank_transfer') {
+      return { method, bank_account_id: null };
+    }
+    if (!terms.initial_payment_bank_account_id) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001,
+        'Elige la cuenta bancaria a la que el cliente transfirió el abono',
+      );
+    }
+    try {
+      const account = await this.paymentGateway.resolveAndValidateBankAccount(
+        terms.initial_payment_bank_account_id,
+        store_id,
+        db,
+      );
+      return { method, bank_account_id: account.id };
+    } catch (error) {
+      if (error instanceof PaymentError) {
+        const mapped = LEGACY_TO_NEW[error.code];
+        throw new VendixHttpException(mapped, error.message, error.details);
+      }
+      throw error;
+    }
   }
 
   private async recordInitialPaymentSale(
@@ -3376,18 +3511,8 @@ export class PaymentsService {
     orderId: number,
     paymentId: number,
     amount: number,
-    storePaymentMethodId?: number | null,
+    method: CreditInitialPaymentMethod | null,
   ) {
-    const method = storePaymentMethodId
-      ? await ctx.db.store_payment_methods.findFirst({
-          where: { id: storePaymentMethodId, store_id: ctx.store_id },
-          include: {
-            system_payment_method: {
-              select: { type: true, processing_mode: true },
-            },
-          },
-        })
-      : null;
     const methodType = method?.system_payment_method?.type;
     if (
       !shouldRecordCashMovement(

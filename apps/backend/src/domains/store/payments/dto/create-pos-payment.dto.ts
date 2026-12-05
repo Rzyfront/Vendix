@@ -328,6 +328,17 @@ export class PosInstallmentTermsDto {
   @IsOptional()
   @IsInt()
   initial_payment_method_id?: number;
+
+  /**
+   * QUI-1159 — cuenta bancaria (`bank_accounts.id`) a la que el cliente
+   * transfirió el abono inicial. Obligatoria cuando el medio del abono es
+   * transferencia; se ignora en los demás medios.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  initial_payment_bank_account_id?: number;
 }
 
 export class CreatePosPaymentDto {

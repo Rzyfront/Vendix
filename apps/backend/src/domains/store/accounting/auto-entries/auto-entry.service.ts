@@ -3378,18 +3378,11 @@ export class AutoEntryService {
 
     // 1. Cuenta PUC del banco concreto que recibió el dinero.
     if (settlement.bank_account_id) {
-      const bank = await this.prisma.withoutScope().bank_accounts.findFirst({
-        where: { id: settlement.bank_account_id, organization_id },
-        select: {
-          chart_account: {
-            select: { code: true, accepts_entries: true, is_active: true },
-          },
-        },
-      });
-      const chart = bank?.chart_account;
-      if (chart?.code && chart.accepts_entries && chart.is_active) {
-        return rawLine(chart.code);
-      }
+      const bank_code = await this.resolveBankAccountChartCode(
+        settlement.bank_account_id,
+        organization_id,
+      );
+      if (bank_code) return rawLine(bank_code);
       this.logger.warn(
         `Cuenta bancaria #${settlement.bank_account_id} sin cuenta PUC contabilizable asociada; ` +
           `se resuelve la contrapartida por el medio de pago.`,
@@ -6681,11 +6674,19 @@ export class AutoEntryService {
     store_id: number;
     organization_id: number;
     store_payment_method_id?: number;
+    /**
+     * QUI-1159 — cuenta bancaria de destino (`payments.bank_account_id`). Con
+     * cuenta PUC contabilizable el débito va a ESE banco; si no, cae a la
+     * cuenta del medio de pago, como siempre.
+     */
+    bank_account_id?: number | null;
     credit_number: string;
     installment_number: number;
     customer_id: number;
     order_id: number;
     user_id?: number;
+    /** Descripción del asiento y sus líneas (por defecto, la de la cuota). */
+    description?: string;
   }) {
     // Resolve payment method to determine cash vs bank
     let payment_method_name: string | undefined;
@@ -6697,22 +6698,41 @@ export class AutoEntryService {
       payment_method_name = spm?.system_payment_method?.name;
     }
 
-    const cash_bank_key = this.resolveCashBankKey(payment_method_name);
     const cuota_ref = `Cuota #${data.installment_number} - Crédito ${data.credit_number}`;
+    const bank_code = data.bank_account_id
+      ? await this.resolveBankAccountChartCode(
+          data.bank_account_id,
+          data.organization_id,
+        )
+      : null;
+    if (data.bank_account_id && !bank_code) {
+      this.logger.warn(
+        `Cuenta bancaria #${data.bank_account_id} sin cuenta PUC contabilizable asociada; ` +
+          `el abono del pago #${data.payment_id} se asienta por el medio de pago.`,
+      );
+    }
+    const debit_description = data.description ?? `Abono ${cuota_ref}`;
 
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        `Abono ${cuota_ref}`,
-        data.amount,
-        0,
-        data.store_id,
-      ),
+      bank_code
+        ? Promise.resolve<AutoEntryLine>({
+            account_code: bank_code,
+            description: debit_description,
+            debit_amount: data.amount,
+            credit_amount: 0,
+          })
+        : this.resolveAccountLine(
+            data.organization_id,
+            this.resolveCashBankKey(payment_method_name),
+            debit_description,
+            data.amount,
+            0,
+            data.store_id,
+          ),
       this.resolveAccountLine(
         data.organization_id,
         'installment_payment.received.accounts_receivable',
-        `Recaudo CxC ${cuota_ref}`,
+        data.description ?? `Recaudo CxC ${cuota_ref}`,
         0,
         data.amount,
         data.store_id,
@@ -6723,10 +6743,36 @@ export class AutoEntryService {
       source_type: 'installment_payment',
       source_id: data.payment_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Abono cuota #${data.installment_number} - Crédito ${data.credit_number}`,
+      store_id: data.store_id,
+      description:
+        data.description ??
+        `Abono cuota #${data.installment_number} - Crédito ${data.credit_number}`,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * Código PUC de la cuenta contable de un banco concreto
+   * (`bank_accounts.chart_account_id`), o `null` si no tiene una que acepte
+   * movimientos y esté activa. Lectura sin scope con el tenant explícito.
+   */
+  private async resolveBankAccountChartCode(
+    bank_account_id: number,
+    organization_id: number,
+  ): Promise<string | null> {
+    const bank = await this.prisma.withoutScope().bank_accounts.findFirst({
+      where: { id: bank_account_id, organization_id },
+      select: {
+        chart_account: {
+          select: { code: true, accepts_entries: true, is_active: true },
+        },
+      },
+    });
+    const chart = bank?.chart_account;
+    return chart?.code && chart.accepts_entries && chart.is_active
+      ? chart.code
+      : null;
   }
 
   /**
