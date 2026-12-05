@@ -324,6 +324,21 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
     });
   });
 
+  it('QUI-1123: 2 días — la entrada ocupada (fin a la misma hora dos días después) se reporta y la libre pasa', () => {
+    const c = create({ service_duration_minutes: 2880, service_duration_unit: 'day' });
+    availability.and.returnValue(of([slot('07:00', '07:00', false), slot('07:30', '07:30', true)]));
+    c.loadAvailableSlots();
+    expect(c.calendarSlotMinutes()).toBe(30);
+    expect(c.dayFreeSlots()).toEqual([{ start: '07:30', end: '08:00' }]);
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '07:00')).toBe('Ese horario ya está reservado');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '07:30', '07:30')).toBeNull();
+    c.providerScheduleBlocks.set(splitShift);
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '12:30', '12:30')).toContain('almuerzo');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '20:00', '20:00')).toContain('fuera del horario del proveedor');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '07:00')).toBe('Ese horario ya está reservado');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '15:00', '15:00')).toBeNull();
+  });
+
   it('P2-3: manda la duración de la variante elegida (variante de 12 h de un servicio de 1 h)', () => {
     const c = create(
       { service_duration_minutes: 60 },
