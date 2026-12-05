@@ -333,3 +333,103 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
     expect(c.calendarSlotMinutes()).toBe(30);
   });
 });
+
+/**
+ * QUI-1157 pulido — «Nueva reserva» with a professional chosen: their bookings in ANY
+ * service are drawn on the time step and tapping over one is rejected on the spot,
+ * instead of «El horario solicitado no está disponible» only when confirming.
+ */
+describe('ReservationFormModalComponent — profesional ocupado en otro servicio (QUI-1157)', () => {
+  const DAY = '2026-12-10'; // Thursday
+  let calendar: jasmine.Spy;
+  const booking = (id: number, productId: number, providerId: number, extra: Record<string, unknown> = {}) => ({
+    id,
+    product_id: productId,
+    provider_id: providerId,
+    date: DAY,
+    start_time: '15:00',
+    end_time: '16:00',
+    status: 'confirmed',
+    ...extra,
+  });
+  const dayBookings = [
+    booking(1, 9, 3),
+    booking(2, 5, 7),
+    booking(3, 5, 7, { status: 'cancelled' }),
+    booking(4, 5, 7, { order: { id: 1, order_number: 'O-1', state: 'cancelled' } }),
+    booking(5, 5, 8),
+  ];
+
+  const create = (bookingMode = 'provider_required') => {
+    calendar = jasmine.createSpy('getCalendar').and.returnValue(of({ [DAY]: dayBookings }));
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        {
+          provide: ReservationsService,
+          useValue: {
+            getAvailability: () => of([]),
+            getCalendar: calendar,
+            getProviderSchedule: () => of([{ day_of_week: 4, start_time: '08:00', end_time: '18:00' }]),
+          },
+        },
+        { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const component = TestBed.createComponent(ReservationFormModalComponent).componentInstance;
+    component.selectedService.set({ id: 9, requires_station: false, booking_mode: bookingMode, service_duration_minutes: 60 });
+    component.isFreeBooking.set(bookingMode === 'free_booking');
+    component.selectedDate.set(DAY);
+    return component;
+  };
+
+  it('con profesional elegido, dibuja sus citas de otros servicios además de las del servicio', () => {
+    const c = create();
+    c.selectProvider({ id: 7, display_name: 'María Gómez' });
+    c.loadAvailableSlots();
+
+    expect(calendar).toHaveBeenCalledWith(DAY, DAY);
+    // This service's booking (1) and María's occupying booking in another service (2);
+    // her cancelled booking, the one of a cancelled order and another professional's are not added.
+    expect(c.dayBookings().map((b) => b.id)).toEqual([1, 2]);
+  });
+
+  it('sin profesional («Cualquiera») el calendario sigue filtrado por el servicio (sin regresión)', () => {
+    const c = create();
+    c.loadAvailableSlots();
+
+    expect(calendar).toHaveBeenCalledWith(DAY, DAY, 9);
+  });
+
+  it('tocar una hora en que el profesional ya tiene cita en otro servicio dice «Ocupado» al instante', () => {
+    const c = create();
+    c.selectProvider({ id: 7, display_name: 'María Gómez' });
+    c.loadAvailableSlots();
+
+    const busy = 'Ocupado: María Gómez ya tiene una cita a esa hora. Elige otra hora.';
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).toBe(busy);
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '14:30', '15:30')).toBe(busy);
+    // Back-to-back times stay free, inside her schedule.
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '16:00', '17:00')).toBeNull();
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '14:00', '15:00')).toBeNull();
+  });
+
+  it('una cita cancelada o de una orden cancelada no ocupa al profesional', () => {
+    const c = create();
+    c.selectProvider({ id: 7, display_name: 'María Gómez' });
+    c.bookingsByDate.set({ [DAY]: [dayBookings[2], dayBookings[3]] as any });
+
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).toBeNull();
+  });
+
+  it('reserva libre (tours) no se bloquea por las citas del guía (sin regresión)', () => {
+    const c = create('free_booking');
+    c.selectedProvider.set({ id: 7, display_name: 'María Gómez' });
+    c.bookingsByDate.set({ [DAY]: dayBookings as any });
+
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).not.toContain('Ocupado');
+  });
+});
