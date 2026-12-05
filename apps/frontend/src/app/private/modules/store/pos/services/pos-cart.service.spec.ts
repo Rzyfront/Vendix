@@ -1647,6 +1647,31 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
     });
   });
 
+  it('QUI-1162: un servicio no agendable se repite como ítem normal: suma cantidad en la misma línea', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe(() => {
+      service.addToCart({ product, quantity: 1 }).subscribe((merged) => {
+        expect(merged.items.length).toBe(1);
+        expect(merged.items[0].quantity).toBe(2);
+        expect(merged.items[0].booking).toBeFalsy();
+        done();
+      });
+    });
+  });
+
+  it('QUI-1162: un servicio agendable sigue en líneas separadas, una por reserva', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: true };
+
+    service.addToCart({ product, quantity: 1 }).subscribe(() => {
+      service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+        expect(state.items.length).toBe(2);
+        expect(state.items.map((item) => item.quantity)).toEqual([1, 1]);
+        done();
+      });
+    });
+  });
+
   it('la variante toma su propio final_price desde el primer agregado', (done) => {
     // La rama de alta CON variante usaba la misma función defectuosa, así que
     // un producto con variantes e impuesto incluido rompía sin repetir nada.

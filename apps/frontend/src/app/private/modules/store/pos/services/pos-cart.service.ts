@@ -1,4 +1,5 @@
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
+import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
 import {
@@ -3055,10 +3056,11 @@ export class PosCartService {
     const hasSerials =
       (request.serial_ids?.length ?? 0) > 0 ||
       (request.serial_numbers?.length ?? 0) > 0;
+    // QUI-1162: only a line that is scheduled (bookable service, station rental
+    // or a line carrying its booking) stays apart, one line per reservation. A
+    // service that is not bookable is a normal item: repeating it adds quantity.
     const isServiceOrBooking =
-      request.product.product_type === 'service' ||
-      request.product.requires_booking === true ||
-      !!request.booking;
+      posProductNeedsSchedule(request.product) || !!request.booking;
     const existingItemIndex =
       isWeightProduct || hasSerials || isServiceOrBooking || request.capturedByScale === true
         ? -1 // Don't combine weight items / serialized lines / booked services
