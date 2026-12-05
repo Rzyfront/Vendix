@@ -64,6 +64,7 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
+import { ALLOCATION_OF_OCCUPYING_BOOKING, BOOKING_ORDER_NOT_CANCELLED } from '../reservations/booking-occupancy.util';
 
 const ACTIVE_ALLOCATIONS = ACTIVE_ALLOCATION_STATES;
 const ACTIVE_SESSION_STATUSES = ['open', 'paused'];
@@ -741,11 +742,13 @@ export class ServiceSessionsService {
           store_id: storeId, provider_id: { in: ids }, state: { in: ACTIVE_ALLOCATIONS },
           start_at: { lt: plannedEnd }, end_at: { gt: now },
           OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+          // QUI-1151: the allocation of a cancelled booking or of a cancelled order is free.
+          AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
         },
         select: { provider_id: true, station_id: true, session_id: true, booking_id: true },
       }),
       this.prisma.bookings.findMany({
-        where: { store_id: storeId, provider_id: { in: ids }, date: new Date(`${localDate}T00:00:00.000Z`), status: { in: ['pending', 'confirmed', 'arriving', 'in_progress', 'attending'] } },
+        where: { store_id: storeId, provider_id: { in: ids }, date: new Date(`${localDate}T00:00:00.000Z`), status: { in: ['pending', 'confirmed', 'arriving', 'in_progress', 'attending'] }, AND: [BOOKING_ORDER_NOT_CANCELLED] },
         select: { provider_id: true, start_time: true, end_time: true },
       }),
     ]);
@@ -1488,8 +1491,26 @@ export class ServiceSessionsService {
       if (claimed.count !== 1) throw new VendixHttpException(ErrorCodes.STATION_006);
       const allocation = await tx.service_allocations.findFirst({ where: { store_id: storeId, session_id: id, state: 'in_service' } });
       if (!allocation || plannedEndAt <= allocation.end_at || plannedEndAt <= now) throw new VendixHttpException(ErrorCodes.STATION_009);
+      // QUI-1151: an allocation of a cancelled booking or order in the added time is released
+      // (it no longer occupies) instead of blocking the extension or failing with 23P01.
+      await this.allocationCoordinator.releaseNonOccupyingAllocations(tx, {
+        storeId,
+        stationId: allocation.station_id,
+        providerId: allocation.provider_id,
+        startAt: allocation.start_at,
+        endAt: plannedEndAt,
+        excludeAllocationId: allocation.id,
+      });
       const conflict = await tx.service_allocations.findFirst({
-        where: { store_id: storeId, id: { not: allocation.id }, state: { in: ACTIVE_ALLOCATIONS }, start_at: { lt: plannedEndAt }, end_at: { gt: allocation.start_at }, OR: [{ station_id: allocation.station_id }, ...(allocation.provider_id ? [{ provider_id: allocation.provider_id }] : [])] },
+        where: {
+          store_id: storeId,
+          id: { not: allocation.id },
+          state: { in: ACTIVE_ALLOCATIONS },
+          start_at: { lt: plannedEndAt },
+          end_at: { gt: allocation.start_at },
+          OR: [{ station_id: allocation.station_id }, ...(allocation.provider_id ? [{ provider_id: allocation.provider_id }] : [])],
+          AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
+        },
         orderBy: { start_at: 'asc' },
         select: { id: true, start_at: true },
       });

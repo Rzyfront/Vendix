@@ -4,10 +4,19 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { syncDenormalizedProductStock } from '../domains/store/inventory/shared/helpers/sync-product-stock.helper';
 import { OrderHistoryService } from '../domains/store/orders/order-history/order-history.service';
+import { OrderLineBookingsService } from '../domains/store/reservations/order-line-bookings.service';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
 } from '../domains/store/production/production-sale-sync';
+
+const TIMEOUT_CANCEL_REASON = 'Pago no completado - cancelación automática por timeout (2h)';
+/**
+ * Order-history reason of the bookings released with the order. It does NOT start
+ * with `payment_`: a late approval keeps treating this order as not reopenable
+ * (`WebhookHandlerService.isReopenableBookingOrder`), exactly as before QUI-1151.
+ */
+const TIMEOUT_BOOKINGS_RELEASE_REASON = 'pending_payment_timeout';
 
 @Injectable()
 export class PaymentTimeoutCleanupJob {
@@ -18,6 +27,8 @@ export class PaymentTimeoutCleanupJob {
     private readonly eventEmitter: EventEmitter2,
     // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
     private readonly orderHistory: OrderHistoryService,
+    // QUI-1151: the cancelled order cancels its bookings (same cascade as a manual cancel).
+    private readonly orderLineBookings: OrderLineBookingsService,
   ) {}
 
   /**
@@ -157,7 +168,9 @@ export class PaymentTimeoutCleanupJob {
    * Cancel a stale order within a transaction:
    * 1. Release active stock reservations and restore stock levels
    * 2. Cancel the order
-   * 3. Cancel any pending payments
+   * 3. Cancel its bookings: station/professional allocations and plan seats go
+   *    back (QUI-1151); a booking with a deposit is kept, its allocation released
+   * 4. Cancel any pending payments
    */
   private async cancelStaleOrder(order: {
     id: number;
@@ -220,8 +233,7 @@ export class PaymentTimeoutCleanupJob {
         where: { id: order.id },
         data: {
           state: 'cancelled',
-          internal_notes:
-            'Pago no completado - cancelación automática por timeout (2h)',
+          internal_notes: TIMEOUT_CANCEL_REASON,
           updated_at: new Date(),
         },
       });
@@ -238,6 +250,27 @@ export class PaymentTimeoutCleanupJob {
         toState: 'cancelled',
         source: 'job',
       });
+
+      // QUI-1151: an ecommerce order abandoned at checkout no longer leaves its
+      // bookings occupying the agenda (professional, station, plan seats). Same
+      // cascade and note as a manual cancel; a booking with a deposit is kept.
+      const bookingOutcome = await this.orderLineBookings.cancelOrderBookings(tx, {
+        storeId: order.store_id,
+        orderId: order.id,
+        skipWithDeposit: true,
+        cancelReason: TIMEOUT_CANCEL_REASON,
+        orderNumber: order.order_number,
+      });
+      if (bookingOutcome.cancelled.length > 0) {
+        await this.orderHistory.record(tx, {
+          orderId: order.id,
+          storeId: order.store_id,
+          organizationId: order.stores?.organization_id ?? undefined,
+          type: 'bookings_auto_released',
+          source: 'job',
+          payload: { booking_ids: bookingOutcome.cancelled, reason: TIMEOUT_BOOKINGS_RELEASE_REASON },
+        });
+      }
 
       // Cancel any pending payments
       await tx.payments.updateMany({
@@ -262,7 +295,7 @@ export class PaymentTimeoutCleanupJob {
         order_id: order.id,
         store_id: order.store_id,
         disposition: 'release',
-        reason: 'Pago no completado - cancelación automática por timeout (2h)',
+        reason: TIMEOUT_CANCEL_REASON,
       },
       PRODUCTION_SALE_CANCELLED_EVENT,
     );
