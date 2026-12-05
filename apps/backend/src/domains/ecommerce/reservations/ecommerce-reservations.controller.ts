@@ -117,7 +117,9 @@ export class EcommerceReservationsController {
       stationId,
       startAt,
     });
-    return { success: true, data: quote };
+    // QUI-1166: the amount to pay to reserve, shown before the customer pays.
+    const charge = await this.rentalQuote.bookingCharge(stationId, quote.amount);
+    return { success: true, data: { ...quote, charge } };
   }
 
   @Public()
@@ -558,6 +560,7 @@ export class EcommerceReservationsController {
       pax_adults: dto.pax_adults,
       pax_children: dto.pax_children,
       departure_id: dto.departure_id,
+      prepay_amount: dto.prepay_amount,
     });
 
     return { success: true, data: isGuest ? toGuestBookingView(hold) : hold };

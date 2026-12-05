@@ -1547,6 +1547,7 @@ describe('ReservationsService — station deposits', () => {
       deferNoShowIfDeposit: jest.fn().mockResolvedValue(false),
       decide: jest.fn().mockResolvedValue({ action: 'retain' }),
       assertCashGate: jest.fn().mockResolvedValue(undefined),
+      assertChargeMet: jest.fn().mockResolvedValue(undefined),
       ...options.deposits,
     };
     const emits: any[] = [];
@@ -2018,6 +2019,15 @@ describe('ReservationsService — station deposits', () => {
       where: expect.objectContaining({ state: 'payment_pending', expires_at: { gt: expect.any(Date) } }),
       data: expect.objectContaining({ state: 'confirmed', expires_at: null }),
     });
+  });
+
+  it('QUI-1166 confirm: a station booking without the deposit its station asks is refused and nothing moves', async () => {
+    const { service, prisma, deposits } = build();
+    deposits.assertChargeMet.mockRejectedValue(new VendixHttpException(ErrorCodes.STATION_BOOKING_021));
+    await expect(service.confirm(77)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'STATION_BOOKING_021' }) });
+    expect(deposits.assertChargeMet).toHaveBeenCalledWith(77, 'confirmar');
+    expect(prisma.bookings.updateMany).not.toHaveBeenCalled();
+    expect(prisma.service_allocations.updateMany).not.toHaveBeenCalled();
   });
 
   it('confirm: without the deposits service nothing is promoted (as before)', async () => {

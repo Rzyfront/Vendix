@@ -1344,6 +1344,8 @@ export class ReservationsService {
     pax_adults?: number;
     pax_children?: number;
     departure_id?: number;
+    /** QUI-1166: amount chosen to pay online, between the station's minimum and the whole rental. */
+    prepay_amount?: number;
   }) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -1539,13 +1541,16 @@ export class ReservationsService {
             data: { quoted_amount: planBooking.price, updated_at: new Date() },
           });
         }
-        // One charge online (A17): the station's "cobro para reservar" wins; without it the deposit applies (A12).
+        // QUI-1166: one rule for every channel. With a rental price the deposit is the minimum payment of the
+        // rental and it is paid on the booking's order (the "cobro para reservar" path); with a $0 rental the
+        // deposit is consumable and goes through the deposit hold below (A12).
         if (this.rentalPrepay && allocated?.station_id != null) {
           holdPrepay = await this.rentalPrepay.startHoldInTx(tx, {
             storeId: store_id,
             bookingId: created.id,
             stationId: allocated.station_id,
             userId: context?.user_id ?? null,
+            amount: dto.prepay_amount ?? null,
           });
         }
         // A station that requires a deposit holds the slot as `payment_pending` behind a payment page (A12).
@@ -1845,6 +1850,8 @@ export class ReservationsService {
    * Confirma una reserva (pending -> confirmed)
    */
   async confirm(id: number) {
+    // QUI-1166: «Confirmar» never reserves a station booking without the deposit its station asks.
+    await this.reservationDeposits?.assertChargeMet(id, 'confirmar');
     const booking = await this.transition(id, 'confirmed');
     this.eventEmitter.emit('booking.confirmed', {
       store_id: booking.store_id,

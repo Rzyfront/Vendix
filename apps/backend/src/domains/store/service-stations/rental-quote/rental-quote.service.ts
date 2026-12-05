@@ -8,6 +8,7 @@ import { resolveStoreTimezone } from '../../../../common/utils/store-timezone.ut
 import { ShippingTaxService } from '../../shipping/services/shipping-tax.service';
 import { resolveCatalogUnitPrice, type FullTaxRow } from '../../orders/utils/catalog-line-pricing.util';
 import { buildSessionTaxedLine } from '../../service-sessions/utils/session-order-lines.util';
+import { STATION_CHARGE_SELECT, stationBookingCharge, type StationChargeMode } from '../station-booking-charge.util';
 
 export interface RentalQuote {
   amount: number;
@@ -56,6 +57,23 @@ export class RentalQuoteService {
     variant?: Pick<product_variants, 'is_on_sale' | 'sale_price' | 'price_override' | 'service_pricing_type' | 'service_duration_minutes'> | null,
   ): number {
     return resolveCatalogUnitPrice(product, variant);
+  }
+
+  /**
+   * QUI-1166: what reserving `quotedAmount` at the station asks, so the storefront shows the amount before
+   * "Reservar y pagar": the minimum (deposit) and, with a rental price, up to the whole rental.
+   */
+  async bookingCharge(stationId: number, quotedAmount: number): Promise<{ mode: StationChargeMode; min_amount: number; max_amount: number | null }> {
+    const station = await this.prisma.service_stations.findFirst({
+      where: { id: stationId, store_id: this.storeId },
+      select: STATION_CHARGE_SELECT,
+    });
+    const charge = stationBookingCharge(station, quotedAmount);
+    return {
+      mode: charge.mode,
+      min_amount: charge.min_cents / 100,
+      max_amount: charge.max_cents != null ? charge.max_cents / 100 : null,
+    };
   }
 
   private async loadStation(stationId: number) {

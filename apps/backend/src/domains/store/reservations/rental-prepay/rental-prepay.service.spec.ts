@@ -621,7 +621,8 @@ describe('RentalPrepayService', () => {
     it('una reserva pagada muestra lo pagado y nada pendiente por cobrar', async () => {
       const { service } = build({ order: { payments: [{ amount: '75000', state: 'succeeded' }] }, booking: { status: 'confirmed' } });
       const block = await service.summary(77);
-      expect(block).toEqual({ paid_amount: 75000, order_total: 150000, remaining: 0, pending_request: null });
+      // QUI-1166: the minimum is reached; the rest of the rental can still be paid (payable_max).
+      expect(block).toEqual({ paid_amount: 75000, order_total: 150000, remaining: 0, min_amount: 75000, payable_max: 75000, pending_request: null });
     });
 
     it('sin pagos y con la regla de la estación muestra el saldo por cobrar', async () => {
@@ -742,18 +743,24 @@ describe('RentalPrepayService', () => {
       );
     });
 
-    it('sin cobro pendiente responde STATION_BOOKING_015', async () => {
+    it('QUI-1166: con el mínimo ya pagado se puede cobrar el resto del alquiler (hasta el total)', async () => {
       const { service, tx } = build({ method: cashMethod, order: { payments: [{ amount: '75000', state: 'succeeded' }] } });
+      await service.registerInPerson(77, { store_payment_method_id: 4 });
+      expect(Number(tx.payments.create.mock.calls[0][0].data.amount)).toBe(75000);
+    });
+
+    it('con el alquiler pagado completo responde STATION_BOOKING_015', async () => {
+      const { service, tx } = build({ method: cashMethod, order: { payments: [{ amount: '150000', state: 'succeeded' }] } });
       await expect(service.registerInPerson(77, { store_payment_method_id: 4 })).rejects.toMatchObject({
         response: expect.objectContaining({ error_code: 'STATION_BOOKING_015' }),
       });
       expect(tx.payments.create).not.toHaveBeenCalled();
     });
 
-    it('B1: dos cobros simultáneos en modo parcial: bajo el bloqueo lo cobrado más el monto supera la meta y responde STATION_BOOKING_015 sin crear el pago', async () => {
+    it('B1: dos cobros simultáneos: bajo el bloqueo lo cobrado más el monto supera el alquiler y responde STATION_BOOKING_015 sin crear el pago', async () => {
       const { service, tx } = build({ method: cashMethod });
-      // The summary read (outside the lock) saw nothing paid; the other request committed before this lock.
-      tx.orders.findUnique.mockResolvedValue({ id: 555, store_id: 1, customer_id: 4, currency: 'COP', grand_total: '150000', payments: [{ amount: '75000', state: 'succeeded' }] });
+      // The summary read (outside the lock) saw nothing paid; the other request paid the whole rental before this lock.
+      tx.orders.findUnique.mockResolvedValue({ id: 555, store_id: 1, customer_id: 4, currency: 'COP', grand_total: '150000', payments: [{ amount: '150000', state: 'succeeded' }] });
       await expect(service.registerInPerson(77, { store_payment_method_id: 4 })).rejects.toMatchObject({
         response: expect.objectContaining({ error_code: 'STATION_BOOKING_015' }),
       });
@@ -784,11 +791,18 @@ describe('RentalPrepayService', () => {
       });
     });
 
-    it('un valor mayor al pendiente responde STATION_BOOKING_016', async () => {
-      const { service } = build({ method: cashMethod });
-      await expect(service.registerInPerson(77, { store_payment_method_id: 4, amount: 80000 })).rejects.toMatchObject({
-        response: expect.objectContaining({ error_code: 'STATION_BOOKING_016' }),
+    it('QUI-1166: un valor entre el mínimo y el alquiler se acepta', async () => {
+      const { service, tx } = build({ method: cashMethod });
+      await service.registerInPerson(77, { store_payment_method_id: 4, amount: 80000 });
+      expect(Number(tx.payments.create.mock.calls[0][0].data.amount)).toBe(80000);
+    });
+
+    it.each([[160000], [50000]])('QUI-1166: %s (fuera del rango mínimo–alquiler) responde STATION_BOOKING_022 sin crear el pago', async (amount) => {
+      const { service, tx } = build({ method: cashMethod });
+      await expect(service.registerInPerson(77, { store_payment_method_id: 4, amount })).rejects.toMatchObject({
+        response: expect.objectContaining({ error_code: 'STATION_BOOKING_022' }),
       });
+      expect(tx.payments.create).not.toHaveBeenCalled();
     });
   });
 });
