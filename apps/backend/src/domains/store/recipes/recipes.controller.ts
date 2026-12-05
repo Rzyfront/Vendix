@@ -84,6 +84,20 @@ export class RecipesController {
     );
   }
 
+  /**
+   * Conteos de la tienda para las tarjetas de la lista. Ruta estática:
+   * va antes de `:id` para que `stats` no caiga en el `ParseIntPipe`.
+   */
+  @Get('stats')
+  @Permissions('store:recipes:read')
+  async stats() {
+    const result = await this.recipesService.getStats();
+    return this.responseService.success(
+      result,
+      'Estadísticas de recetas obtenidas',
+    );
+  }
+
   @Get('by-product/:productId')
   @Permissions('store:recipes:read')
   async findByProduct(

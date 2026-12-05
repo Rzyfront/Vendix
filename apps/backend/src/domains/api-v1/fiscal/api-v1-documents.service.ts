@@ -229,7 +229,7 @@ export class ApiV1DocumentsService {
     return row.xml_document as string;
   }
 
-  /** Stored DIAN state, for polling (I13: no webhooks in the pilot). */
+  /** Stored DIAN state, for polling (webhooks push the same changes). */
   dianState(row: Record<string, any>) {
     return {
       id: row.id,

@@ -552,6 +552,8 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
   const environment = new ApiV1FiscalEnvironmentService(globalPrisma, fiscalScope);
   const idempotency = new ApiV1IdempotencyService(globalPrisma);
   const testMode = new ApiV1TestModeService(kitConfig(opts.env ?? KIT_ENV));
+  /** Webhook events of simulations (post-piloto F4); records each call. */
+  const webhookEvents = { publishSimulation: jest.fn(async () => undefined) };
   const notes = new ApiV1NotesService(
     creditNotes,
     invoicing,
@@ -559,6 +561,7 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     environment,
     idempotency,
     testMode,
+    webhookEvents as any,
   );
   const payroll = new ApiV1PayrollService(
     globalPrisma,
@@ -577,6 +580,7 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     environment,
     idempotency,
     testMode,
+    webhookEvents as any,
   );
   const events = new ApiV1EventsService(dianEvents, documents, environment, testMode);
   const received = new ApiV1ReceivedDocumentsService(
@@ -699,6 +703,7 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
 
   return {
     db,
+    webhookEvents,
     storePrisma,
     globalPrisma,
     invoicing,

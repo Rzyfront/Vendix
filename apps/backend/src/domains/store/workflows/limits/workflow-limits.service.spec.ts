@@ -60,6 +60,11 @@ describe('WorkflowLimitsService (P7.1)', () => {
       expect((await trial.service.effectiveLimits(1)).monthly_instances).toBe(5);
       expect(trial.plans.findUnique).toHaveBeenCalledWith({ where: { id: 4 }, select: { workflow_limits: true } });
 
+      // El espejo de Impulsa es solo para la IA: la prueba no toma los límites de flujos de Impulsa (release #1519 P0-1).
+      const mirrored = buildLimits(db, { limits: { monthly_instances: 5 }, paidPlanId: null, planId: 4, capabilityPlanId: 15 });
+      await mirrored.service.effectiveLimits(1);
+      expect(mirrored.plans.findUnique).toHaveBeenCalledWith({ where: { id: 4 }, select: { workflow_limits: true } });
+
       const none = buildLimits(db, { paidPlanId: null, planId: null });
       expect((await none.service.effectiveLimits(1)).monthly_instances).toBe(20_000);
       expect(none.plans.findUnique).not.toHaveBeenCalled();

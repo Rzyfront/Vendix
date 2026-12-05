@@ -33,15 +33,8 @@ import {
   ToastService,
 } from '../../../../../../../shared/components/index';
 
-import { Recipe, RecipeProductVariant } from '../../interfaces';
+import { Recipe, RecipeProductVariant, RecipeStats } from '../../interfaces';
 import { RecipesService, RecipeMutationError } from '../../services';
-
-interface RecipesStats {
-  total: number;
-  active: number;
-  inactive: number;
-  totalItems: number;
-}
 
 @Component({
   selector: 'app-recipes-list-page',
@@ -84,11 +77,16 @@ export class RecipesListPageComponent implements OnInit {
       image_url: this.productImage(recipe),
     })),
   );
-  readonly stats = signal<RecipesStats>({
+  /**
+   * Tarjetas: conteos de TODA la tienda (`GET /store/recipes/stats`). No se
+   * derivan de la página cargada — antes salían de las 10 filas visibles y el
+   * total nunca pasaba de 10.
+   */
+  readonly stats = signal<RecipeStats>({
     total: 0,
     active: 0,
     inactive: 0,
-    totalItems: 0,
+    total_items: 0,
   });
 
   readonly filters = signal({ page: 1, limit: 10 });
@@ -326,6 +324,13 @@ export class RecipesListPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadRecipes();
+    this.loadStats();
+  }
+
+  /** Recarga lista y tarjetas: tras una mutación ambas cambian. */
+  reloadAll(): void {
+    this.loadRecipes();
+    this.loadStats();
   }
 
   loadRecipes(): void {
@@ -352,10 +357,8 @@ export class RecipesListPageComponent implements OnInit {
         next: (response) => {
           const data = response.data ?? [];
           this.recipes.set(data);
-          this.totalItems.set(
-            response.meta?.pagination?.total ?? data.length,
-          );
-          this.recalculateStats(data);
+          // `meta` es plano (`ResponseService.paginated`): `meta.total`.
+          this.totalItems.set(response.meta?.total ?? data.length);
           this.isLoading.set(false);
         },
         error: (error: unknown) => {
@@ -369,17 +372,16 @@ export class RecipesListPageComponent implements OnInit {
       });
   }
 
-  private recalculateStats(list: Recipe[]): void {
-    let totalItems = 0;
-    for (const r of list) {
-      totalItems += r.items?.length ?? r._count?.items ?? 0;
-    }
-    this.stats.set({
-      total: this.totalItems(),
-      active: list.filter((r) => r.is_active).length,
-      inactive: list.filter((r) => !r.is_active).length,
-      totalItems,
-    });
+  private loadStats(): void {
+    this.recipesService
+      .getStats()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (data) => this.stats.set(data),
+        error: () => {
+          // Las tarjetas no son críticas: si fallan quedan en el último valor.
+        },
+      });
   }
 
   onSearch(term: string): void {
@@ -421,7 +423,7 @@ export class RecipesListPageComponent implements OnInit {
         this.createRecipe();
         break;
       case 'refresh':
-        this.loadRecipes();
+        this.reloadAll();
         break;
     }
   }
@@ -487,7 +489,7 @@ export class RecipesListPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.toastService.success('Receta desactivada correctamente');
-          this.loadRecipes();
+          this.reloadAll();
         },
         error: (error: unknown) => {
           this.toastService.error(
@@ -522,7 +524,7 @@ export class RecipesListPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.toastService.success('Receta reactivada correctamente');
-          this.loadRecipes();
+          this.reloadAll();
         },
         error: (error: unknown) => {
           // `restore` lanza RecipeMutationError: el mensaje ya es UX (el
@@ -582,7 +584,7 @@ export class RecipesListPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.toastService.success('Receta eliminada definitivamente');
-          this.loadRecipes();
+          this.reloadAll();
         },
         error: (error: unknown) => {
           const mutation = error as Partial<RecipeMutationError> | null;

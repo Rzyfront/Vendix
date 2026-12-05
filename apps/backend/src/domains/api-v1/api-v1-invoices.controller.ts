@@ -4,6 +4,7 @@ import {
   Get,
   Headers,
   HttpCode,
+  Optional,
   HttpStatus,
   Param,
   Post,
@@ -57,6 +58,7 @@ import {
   toV1Emission,
 } from './fiscal/api-v1-fiscal.util';
 import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
+import { ApiV1WebhookEmitter } from './webhooks/api-v1-webhook-emitter.service';
 import { validateV1Body, validationError } from './fiscal/api-v1-validation';
 import {
   DIAN_STATUS_EXAMPLE,
@@ -92,7 +94,7 @@ type V1Request = { apiKey?: ApiKeyPrincipal };
  * Creation = create + validate + send to the DIAN (same steps as the panel's
  * «emitir de una vez»). The DIAN outcome travels in `emission`; the document
  * exists (and keeps its number) even when the DIAN rejects it. State by
- * polling (`GET …/dian-status`); no webhooks in the pilot (I13).
+ * polling (`GET …/dian-status`) or by `/v1/webhooks` (post-piloto F4).
  *
  * Test keys (`vdx_test_`) only get simulations (P26): same validation, same
  * response shape, `test_` ids, and nothing stored, numbered nor sent
@@ -115,6 +117,8 @@ export class ApiV1InvoicesController {
     private readonly idempotency: ApiV1IdempotencyService,
     private readonly testMode: ApiV1TestModeService,
     private readonly responseService: ResponseService,
+    // Optional: specs build the controller with `new`; the app always has it.
+    @Optional() private readonly webhookEvents?: ApiV1WebhookEmitter,
   ) {}
 
   private async parseInvoice(body: unknown): Promise<CreateInvoiceDto> {
@@ -156,8 +160,11 @@ export class ApiV1InvoicesController {
     const dto = await this.parseInvoice(body);
     if (principal.environment === 'test') {
       this.testMode.assertInvoiceRules(dto);
+      const simulated = this.testMode.invoice(principal, key, body, dto);
+      // Test subscriptions get the events of the simulation (S4).
+      await this.webhookEvents?.publishSimulation(principal.store_id, simulated);
       return this.responseService.created(
-        this.testMode.invoice(principal, key, body, dto),
+        simulated,
         'Factura de prueba simulada: sin validez fiscal, no se envió a la DIAN.',
       );
     }

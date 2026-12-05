@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import type { ApiKeyPrincipal } from '../../store/integrations/api-keys/api-key-auth.service';
 import { SuppliersService } from '../../store/inventory/suppliers/suppliers.service';
@@ -32,6 +32,7 @@ import {
   TEST_ID_PREFIX,
 } from './api-v1-test-mode.service';
 import { FieldErrors, validateV1Body, validationError } from './api-v1-validation';
+import { ApiV1WebhookEmitter } from '../webhooks/api-v1-webhook-emitter.service';
 
 export type V1SupportKind = 'support_document' | 'support_adjustment_note';
 
@@ -108,6 +109,7 @@ export class ApiV1SupportDocumentsService {
     private readonly environment: ApiV1FiscalEnvironmentService,
     private readonly idempotency: ApiV1IdempotencyService,
     private readonly testMode: ApiV1TestModeService,
+    @Optional() private readonly webhookEvents?: ApiV1WebhookEmitter,
   ) {}
 
   async create(
@@ -204,8 +206,10 @@ export class ApiV1SupportDocumentsService {
     const raw = (body ?? {}) as Record<string, unknown>;
     const { core, supplier } = await this.parseSupportDocument(raw);
     if (principal.environment === 'test') {
+      const document = this.testMode.supportDocument(principal, key, body, core, supplier);
+      await this.webhookEvents?.publishSimulation(principal.store_id, document);
       return {
-        document: this.testMode.supportDocument(principal, key, body, core, supplier),
+        document,
         replayed: false,
       };
     }
@@ -230,8 +234,10 @@ export class ApiV1SupportDocumentsService {
       if (!simulated || (related as string).length > TEST_ID_MAX_LENGTH) {
         throw this.documents.notFound();
       }
+      const document = this.testMode.note('support_adjustment_note', principal, key, body, dto, related);
+      await this.webhookEvents?.publishSimulation(principal.store_id, document);
       return {
-        document: this.testMode.note('support_adjustment_note', principal, key, body, dto, related),
+        document,
         replayed: false,
       };
     }

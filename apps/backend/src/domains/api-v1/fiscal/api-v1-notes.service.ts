@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { CreditNotesService } from '../../store/invoicing/credit-notes/credit-notes.service';
 import {
   CreateCreditNoteDto,
@@ -27,6 +27,7 @@ import {
   V1Emission,
 } from './api-v1-fiscal.util';
 import { validateV1Body, validationError } from './api-v1-validation';
+import { ApiV1WebhookEmitter } from '../webhooks/api-v1-webhook-emitter.service';
 import {
   ApiV1TestModeService,
   TEST_ID_MAX_LENGTH,
@@ -66,6 +67,8 @@ export class ApiV1NotesService {
     private readonly environment: ApiV1FiscalEnvironmentService,
     private readonly idempotency: ApiV1IdempotencyService,
     private readonly testMode: ApiV1TestModeService,
+    // Optional: specs build the service with `new`; the app always has it.
+    @Optional() private readonly webhookEvents?: ApiV1WebhookEmitter,
   ) {}
 
   async create(
@@ -192,10 +195,10 @@ export class ApiV1NotesService {
         : await validateV1Body(CreateDebitNoteDto, input);
     // An integer id is a stored (live) invoice: a test key never sees it.
     if (!simulated || oversized) throw this.documents.notFound();
-    return {
-      document: this.testMode.note(kind, principal, key, body, dto, related),
-      replayed: false,
-    };
+    const document = this.testMode.note(kind, principal, key, body, dto, related);
+    // Test subscriptions get the events of the simulation (S4).
+    await this.webhookEvents?.publishSimulation(principal.store_id, document);
+    return { document, replayed: false };
   }
 
   /** Also lists support documents and their notes (any `/v1` kind). */

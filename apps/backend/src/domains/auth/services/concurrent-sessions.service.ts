@@ -2,12 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
-import {
-  TRIAL_MIRROR_ORDER_BY,
-  TRIAL_MIRROR_WHERE,
-  isTrialPlan,
-  pickTrialMirror,
-} from '../../store/subscriptions/types/trial-mirror';
 
 const PLAN_SESSION_SELECT = {
   code: true,
@@ -228,20 +222,9 @@ export class ConcurrentSessionsService {
         },
       }),
     ]);
-    let plan = sub ? (sub.state === 'trial' ? sub.plan : sub.paid_plan) : null;
-    // cuotas-ia-planes S9 (R31, R34): a trial plan reflects Vendix Impulsa.
-    if (isTrialPlan(plan)) {
-      const mirror = await this.prisma.subscription_plans
-        .findMany({
-          where: TRIAL_MIRROR_WHERE,
-          orderBy: TRIAL_MIRROR_ORDER_BY,
-          take: 10,
-          select: { ...PLAN_SESSION_SELECT, billing_cycle: true },
-        })
-        .then(pickTrialMirror)
-        .catch(() => null);
-      if (mirror) plan = mirror;
-    }
+    // A trial keeps its own session limit (it does NOT reflect Impulsa:
+    // the trial mirror covers AI only; release #1519 P0-1).
+    const plan = sub ? (sub.state === 'trial' ? sub.plan : sub.paid_plan) : null;
     const raw = plan?.max_concurrent_sessions ?? null;
     return {
       limit: raw && raw > 0 ? raw : null,

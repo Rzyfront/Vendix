@@ -317,6 +317,20 @@ describe('/api/v1/invoices', () => {
       expect(kit.db.idem).toHaveLength(0);
     });
 
+    it('POST with a test key publishes the simulation to test webhooks; a live key never does (S4)', async () => {
+      ctrl = new ApiV1InvoicesController(
+        kit.invoicing, kit.flow, kit.pdf, kit.emission, kit.delivery,
+        kit.documents, kit.environment, kit.idempotency, kit.testMode, kit.responses,
+        kit.webhookEvents as any,
+      );
+      const out = await create(test());
+      expect(kit.webhookEvents.publishSimulation).toHaveBeenCalledTimes(1);
+      expect(kit.webhookEvents.publishSimulation).toHaveBeenCalledWith(test().store_id, out);
+      kit.webhookEvents.publishSimulation.mockClear();
+      await create(kit.principal(), INVOICE_BODY, 'live-1');
+      expect(kit.webhookEvents.publishSimulation).not.toHaveBeenCalled();
+    });
+
     it('the same Idempotency-Key and body → the same simulation; another key → another document', async () => {
       const a = await create(test());
       const b = await create(test(), { ...INVOICE_BODY });

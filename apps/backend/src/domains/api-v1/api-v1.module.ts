@@ -32,6 +32,11 @@ import { ApiV1PayrollService } from './fiscal/api-v1-payroll.service';
 import { ApiV1SupportDocumentsService } from './fiscal/api-v1-support-documents.service';
 import { ApiV1ReceivedDocumentsService } from './fiscal/api-v1-received-documents.service';
 import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
+import { ApiV1WebhookDispatcher } from './webhooks/api-v1-webhook-dispatcher.service';
+import { ApiV1WebhookEmitter } from './webhooks/api-v1-webhook-emitter.service';
+import { ApiV1WebhookEventsListener } from './webhooks/api-v1-webhook-events.listener';
+import { ApiV1WebhooksController } from './webhooks/api-v1-webhooks.controller';
+import { ApiV1WebhooksService } from './webhooks/api-v1-webhooks.service';
 
 /**
  * `/api/v1/*`: public API authenticated with store API keys.
@@ -48,6 +53,8 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
  *    and `v1/received-invoices`: supplier invoices into the reception inbox
  *    (post-pilot F3). The parser is stateless, provided here for the test-key
  *    simulation (the reception module does not export it).
+ *  - `v1/webhooks`: document event subscriptions of the store (post-piloto
+ *    F4); deliveries are signed and retried by `ApiV1WebhookDispatcher`.
  */
 @Module({
   imports: [
@@ -71,6 +78,7 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
     ApiV1SupportAdjustmentNotesController,
     ApiV1EventsController,
     ApiV1ReceivedDocumentsController,
+    ApiV1WebhooksController,
   ],
   providers: [
     FiscalScopeService,
@@ -84,6 +92,10 @@ import { ApiV1TestModeService } from './fiscal/api-v1-test-mode.service';
     ApiV1ReceivedDocumentsService,
     ApiV1TestModeService,
     ReceivedDocumentParserService,
+    ApiV1WebhooksService,
+    ApiV1WebhookEmitter,
+    ApiV1WebhookEventsListener,
+    ApiV1WebhookDispatcher,
   ],
 })
 export class ApiV1Module {}

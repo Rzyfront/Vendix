@@ -397,7 +397,7 @@ describe('InvoiceFlowService support documents', () => {
     });
 
     it('Regla 90 + GetStatus rejected: sigue el camino de rechazo con la Regla 90 en el mensaje', async () => {
-      const { service, provider, fiscalLedger, prisma } = createService();
+      const { service, provider, fiscalLedger, prisma, eventEmitter } = createService();
       provider.sendSupportDocument.mockResolvedValue({
         success: false,
         tracking_id: 'track-1',
@@ -418,6 +418,11 @@ describe('InvoiceFlowService support documents', () => {
       expect(rejectedUpdate.data.provider_response.errors).toEqual([
         { code: '90', text: rule90.text },
       ]);
+      // Señal para los webhooks de /v1 (post-piloto F4).
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'invoice.dian_rejected',
+        expect.objectContaining({ invoice_id: 100 }),
+      );
     });
 
     it('timeout + GetStatus no accepted: sin contingencia 04, error reintentable', async () => {
