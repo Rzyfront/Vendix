@@ -2845,6 +2845,7 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
   let service: PosCartService;
   let updateOrderItemsSpy: jasmine.Spy;
   let getOrderByIdSpy: jasmine.Spy;
+  let getProductByIdSpy: jasmine.Spy;
 
   const formatMoney = (v: number) => `$${Math.round(v).toLocaleString('es-CO')}`;
 
@@ -2897,11 +2898,15 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
       }),
     );
 
+    getProductByIdSpy = jasmine
+      .createSpy('getProductById')
+      .and.callFake(() => of(planProduct()));
+
     TestBed.configureTestingModule({
       providers: [
         PosCartService,
         PriceResolverService,
-        { provide: PosProductService, useValue: { getProductById: () => of(planProduct()) } },
+        { provide: PosProductService, useValue: { getProductById: getProductByIdSpy } },
         {
           provide: PosApiService,
           useValue: {
@@ -3008,6 +3013,98 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
               }),
             );
             expect(updated.items[0].finalPrice).toBe(2800000);
+            done();
+          });
+      });
+  });
+
+  it('QUI-1158 P1-1: en orden adoptada (mesa), agregar otra unidad de una línea con precio editado limpia isPriceOverridden al volver al precio de catálogo', (done) => {
+    const dishProduct = {
+      id: '88',
+      name: 'Bandeja Paisa',
+      sku: 'DISH-88',
+      price: 25000,
+      final_price: 25000,
+      stock: 50,
+      track_inventory: false,
+      isActive: true,
+      has_variants: false,
+      product_variants: [],
+      tax_assignments: [],
+      product_type: 'physical',
+      requires_booking: false,
+      allow_pos_price_override: false,
+    } as any;
+
+    getProductByIdSpy.and.returnValue(of(dishProduct));
+
+    getOrderByIdSpy.and.returnValue(
+      of({
+        data: {
+          id: 902,
+          order_number: 'ORD-902',
+          state: 'draft',
+          subtotal_amount: 50000,
+          tax_amount: 0,
+          discount_amount: 0,
+          grand_total: 50000,
+          order_items: [
+            {
+              id: 502,
+              product_id: 88,
+              product_name: 'Bandeja Paisa',
+              quantity: 2,
+              unit_price: 25000,
+              final_unit_price: 25000,
+              total_price: 50000,
+              is_price_overridden: false,
+            },
+          ],
+        },
+      }),
+    );
+
+    service
+      .loadFromOrder({
+        id: 902,
+        order_number: 'ORD-902',
+        state: 'draft',
+        subtotal_amount: 15000,
+        tax_amount: 0,
+        discount_amount: 0,
+        grand_total: 15000,
+        order_items: [
+          {
+            id: 502,
+            product_id: 88,
+            product_name: 'Bandeja Paisa',
+            quantity: 1,
+            unit_price: 15000,
+            final_unit_price: 15000,
+            total_price: 15000,
+            catalog_final_price: 25000,
+            is_price_overridden: true,
+            price_override_reason: 'Cortesía supervisor',
+          },
+        ],
+      })
+      .subscribe((adopted) => {
+        expect(adopted.items[0].isPriceOverridden).toBe(true);
+
+        service
+          .addToCart({
+            product: dishProduct,
+            quantity: 1,
+          })
+          .subscribe(() => {
+            expect(updateOrderItemsSpy).toHaveBeenCalledTimes(1);
+            const [orderId, payload] = updateOrderItemsSpy.calls.mostRecent().args;
+            expect(orderId).toBe(902);
+            expect(payload.length).toBe(1);
+            expect(payload[0].quantity).toBe(2);
+            expect(payload[0].final_unit_price).toBe(25000);
+            expect(payload[0].is_price_overridden).toBeUndefined();
+            expect(payload[0].price_override_reason).toBeUndefined();
             done();
           });
       });

@@ -3146,9 +3146,15 @@ export class PosCartService {
         taxAmount: this.calculateItemTaxWithBase(request.product, basePrice, mergedUnits),
         finalPrice: finalUnitPrice,
         totalPrice: mergedUnits * finalUnitPrice,
+        originalFinalPrice: finalUnitPrice,
+        isPriceOverridden: false,
+        priceOverrideReason: undefined,
         notes: request.notes || existingItem.notes,
+        ...(existingItem.option_ids?.length || existingItem.isPriceOverridden
+          ? { unitPrice: basePrice }
+          : {}),
         ...(existingItem.option_ids?.length
-          ? { unitPrice: basePrice, option_delta: optionDelta > 0 ? optionDelta : undefined }
+          ? { option_delta: optionDelta > 0 ? optionDelta : undefined }
           : {}),
       };
     } else {

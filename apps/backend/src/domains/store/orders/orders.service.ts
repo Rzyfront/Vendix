@@ -137,7 +137,12 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
-import { isPlanSale, planLineName } from '../reservations/service-plans/service-plan-pricing.util';
+import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
+import {
+  isPlanSale,
+  planLineName,
+  planResolutionAtEditedPrice,
+} from '../reservations/service-plans/service-plan-pricing.util';
 import {
   OrderLineBookingsService,
   type OrderLineBookingBlock,
@@ -220,6 +225,9 @@ type PersistedOrderLineSnapshot = {
   tax_rate?: unknown;
   tax_amount_item?: unknown;
   final_unit_price?: unknown;
+  is_price_overridden?: boolean | null;
+  price_override_reason?: string | null;
+  price_overridden_by_user_id?: number | null;
   order_item_taxes?: Array<{
     tax_rate_id: number | null;
     tax_name: string;
@@ -750,6 +758,12 @@ export class OrdersService {
     // Enforce store context
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
+    const actorUserId =
+      typeof creatingUser === 'number'
+        ? creatingUser
+        : typeof creatingUser?.id === 'number'
+          ? creatingUser.id
+          : context?.user_id ?? null;
 
     if (!store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -1155,6 +1169,13 @@ export class OrdersService {
                       item.is_price_overridden ??
                       Boolean(item.price_override_reason),
                     price_override_reason: item.price_override_reason,
+                    price_overridden_by_user_id:
+                      (item.is_price_overridden ??
+                        Boolean(item.price_override_reason))
+                        ? ((item as any).price_overridden_by_user_id ??
+                          actorUserId ??
+                          undefined)
+                        : undefined,
                     weight: item.weight,
                     weight_unit: item.weight_unit,
                     // Bug 12: persistir UoM de venta al cobro. El ticket y
@@ -3785,26 +3806,37 @@ export class OrdersService {
           ? roundMoney(Number(item.final_unit_price))
           : null;
       if (editedFinal !== null) {
-        await this.assertProductAllowsPriceOverride(
-          storeId,
+        const planRatesByProduct = await this.resolveLineTaxesForOrder([
           item.product_id,
-          plan.productName,
-        );
-        item.final_unit_price = editedFinal;
-        item.unit_price = editedFinal;
-        item.total_price = editedFinal;
-        item.catalog_unit_price = item.catalog_unit_price ?? plan.price;
-        item.is_price_overridden = true;
-        item.product_name = planLineName(plan.productName, {
-          ...plan,
-          unitPrice: roundMoney(editedFinal / Math.max(plan.totalPax || 1, 1)),
-        });
-        markPlanLine(item, plan.price);
-        continue;
+        ]);
+        const planRates = planRatesByProduct.get(Number(item.product_id));
+        const planCatalogFinal =
+          this.resolveCatalogFinalFromShelf(plan.price, planRates) ??
+          roundMoney(plan.price);
+        if (differsByAtLeastCents(editedFinal, planCatalogFinal, 1)) {
+          await this.assertProductAllowsPriceOverride(
+            storeId,
+            item.product_id,
+            plan.productName,
+          );
+          item.final_unit_price = editedFinal;
+          item.unit_price = editedFinal;
+          item.total_price = editedFinal;
+          item.catalog_unit_price = item.catalog_unit_price ?? plan.price;
+          item.is_price_overridden = true;
+          item.product_name = planLineName(
+            plan.productName,
+            planResolutionAtEditedPrice(plan, editedFinal, planCatalogFinal),
+          );
+          markPlanLine(item, plan.price);
+          continue;
+        }
       }
       item.unit_price = plan.price;
       item.total_price = plan.price;
       item.final_unit_price = undefined;
+      item.is_price_overridden = false;
+      item.price_override_reason = undefined;
       item.product_name = planLineName(plan.productName, plan);
       markPlanLine(item, plan.price);
     }
@@ -4102,15 +4134,83 @@ export class OrdersService {
         dto.items.filter((_, index) => !keptByIndex.has(index)),
       );
 
-      // QUI-1158: enforce the same price-override guard on non-preserved lines
-      // edited via PUT /orders/:id/items (adopted cart price edits).
+      // QUI-1158: enforce the same price-override guard as POS payment on
+      // non-preserved lines only when the submitted price genuinely differs
+      // (>= 1 cent) from both the catalog price and any previously persisted
+      // line for the same product/variant (so changing qty on an already
+      // overridden line or reverting to catalog never trips a false 403/400).
+      const remainingPersistedPool = [...persistedCandidates];
+      const overrideAuditByIndex = new Map<
+        number,
+        {
+          isPriceOverridden: boolean;
+          reason?: string;
+          overriddenByUserId?: number;
+        }
+      >();
       for (const [index, item] of dto.items.entries()) {
         if (keptByIndex.has(index)) continue;
+        const claimsOverride =
+          item.is_price_overridden === true ||
+          Boolean(item.price_override_reason);
+        if (!claimsOverride) continue;
+
+        const submittedFinal =
+          item.final_unit_price != null &&
+          Number.isFinite(Number(item.final_unit_price)) &&
+          Number(item.final_unit_price) >= 0
+            ? roundMoney(Number(item.final_unit_price))
+            : roundMoney(plannedLines[index].final_unit_price);
+        const planPrice = planLineShelfPrice(item);
+        const shelfPrice = planPrice ?? updateItemsShelfByIndex.get(index);
+        const lineRates =
+          item.product_id != null
+            ? updateItemsRatesByProductId.get(Number(item.product_id))
+            : undefined;
+        const catalogFinal = this.resolveCatalogFinalFromShelf(
+          shelfPrice,
+          lineRates,
+        );
+
         if (
-          item.is_price_overridden === true &&
-          item.product_id != null &&
-          !item.booking
+          catalogFinal !== null &&
+          !differsByAtLeastCents(submittedFinal, catalogFinal, 1)
         ) {
+          overrideAuditByIndex.set(index, { isPriceOverridden: false });
+          continue;
+        }
+
+        const itemProductId = item.product_id ?? null;
+        const itemVariantId =
+          itemProductId != null ? item.product_variant_id ?? null : null;
+        const matchedIdx = remainingPersistedPool.findIndex((prev) => {
+          if ((prev.product_id ?? null) !== itemProductId) return false;
+          if ((prev.product_variant_id ?? null) !== itemVariantId) return false;
+          const prevFinal =
+            prev.final_unit_price != null &&
+            Number.isFinite(Number(prev.final_unit_price))
+              ? roundMoney(Number(prev.final_unit_price))
+              : roundMoney(
+                  Number(prev.unit_price ?? 0) +
+                    Number(prev.tax_amount_item ?? 0),
+                );
+          return !differsByAtLeastCents(submittedFinal, prevFinal, 1);
+        });
+        if (matchedIdx >= 0) {
+          const [matchedPrev] = remainingPersistedPool.splice(matchedIdx, 1);
+          overrideAuditByIndex.set(index, {
+            isPriceOverridden: true,
+            reason:
+              item.price_override_reason ??
+              matchedPrev.price_override_reason ??
+              undefined,
+            overriddenByUserId:
+              matchedPrev.price_overridden_by_user_id ?? undefined,
+          });
+          continue;
+        }
+
+        if (item.product_id != null && planPrice == null) {
           await this.assertProductAllowsPriceOverride(
             order.store_id,
             item.product_id,
@@ -4118,6 +4218,11 @@ export class OrdersService {
             tx,
           );
         }
+        overrideAuditByIndex.set(index, {
+          isPriceOverridden: true,
+          reason: item.price_override_reason ?? undefined,
+          overriddenByUserId: ctx?.user_id ?? undefined,
+        });
       }
 
       // F4 — comercio no responsable de IVA no puede cobrar IVA en la venta,
@@ -4248,6 +4353,22 @@ export class OrdersService {
           item.product_id && item.product_variant_id
             ? variantImageById.get(item.product_variant_id) ?? null
             : null;
+        const kept = keptByIndex.get(index);
+        const overrideAudit = overrideAuditByIndex.get(index);
+        const persistedIsPriceOverridden = kept
+          ? (kept.is_price_overridden ??
+            (item.is_price_overridden ?? Boolean(item.price_override_reason)))
+          : (overrideAudit?.isPriceOverridden ?? false);
+        const persistedOverrideReason = kept
+          ? (kept.price_override_reason ?? item.price_override_reason)
+          : persistedIsPriceOverridden
+            ? (overrideAudit?.reason ?? item.price_override_reason)
+            : undefined;
+        const persistedOverriddenByUserId = kept
+          ? (kept.price_overridden_by_user_id ?? undefined)
+          : persistedIsPriceOverridden
+            ? overrideAudit?.overriddenByUserId
+            : undefined;
         await tx.order_items.create({
           data: {
             order_id: id,
@@ -4270,10 +4391,9 @@ export class OrdersService {
             catalog_unit_price: item.catalog_unit_price,
             catalog_final_price: item.catalog_final_price,
             final_unit_price: planned.final_unit_price,
-            is_price_overridden:
-              item.is_price_overridden ??
-              Boolean(item.price_override_reason),
-            price_override_reason: item.price_override_reason,
+            is_price_overridden: persistedIsPriceOverridden,
+            price_override_reason: persistedOverrideReason,
+            price_overridden_by_user_id: persistedOverriddenByUserId,
             weight: item.weight,
             weight_unit: item.weight_unit,
             item_type:
@@ -7740,12 +7860,22 @@ export class OrdersService {
 
     // A plan line's shelf price is its plan price (see `plan-line-price.util`).
     const planPrice = planLineShelfPrice(item);
-    const editedGross =
+    const catalogFinalPrice = this.resolveCatalogFinalFromShelf(
+      planPrice ?? catalogShelfPrice,
+      rates,
+    );
+    const candidateEditedGross =
       item.is_price_overridden === true &&
       item.final_unit_price != null &&
       Number.isFinite(Number(item.final_unit_price)) &&
       Number(item.final_unit_price) >= 0
         ? roundMoney(Number(item.final_unit_price))
+        : null;
+    const editedGross =
+      candidateEditedGross !== null &&
+      (catalogFinalPrice === null ||
+        differsByAtLeastCents(candidateEditedGross, catalogFinalPrice, 1))
+        ? candidateEditedGross
         : null;
     // QUI-1158: an authorized overridden `final_unit_price` is always the gross
     // price confirmed before checkout (same rule as `PaymentsService.invertDeclaredGross`):
@@ -8002,11 +8132,31 @@ export class OrdersService {
    * saber si un `unit_price` sin bruto vino como góndola (reservas) o como
    * neto. Dos `findMany` en batch, sin N+1.
    */
+  private resolveCatalogFinalFromShelf(
+    shelfPrice: number | null | undefined,
+    rates: ResolvedLineTax[] | null | undefined,
+  ): number | null {
+    if (shelfPrice == null || !Number.isFinite(shelfPrice) || shelfPrice < 0) {
+      return null;
+    }
+    const rows = (rates ?? []).filter((r) => r != null);
+    if (rows.length === 0) return roundMoney(shelfPrice);
+    const resolved = resolveLineTotals(
+      shelfPrice,
+      rows.map((r) => ({
+        rate: Number(r.rate) > 0 ? Number(r.rate) : 0,
+        is_inclusive: r.is_inclusive === true,
+      })),
+    );
+    return roundMoney(resolved.total);
+  }
+
   private async resolveCatalogShelfPrices(
     items: Array<{
       product_id?: number | null;
       product_variant_id?: number | null;
       final_unit_price?: unknown;
+      is_price_overridden?: boolean;
     }>,
     ratesByProductId: Map<number, ResolvedLineTax[]>,
   ): Promise<Map<number, number>> {
@@ -8016,10 +8166,11 @@ export class OrdersService {
       .filter(
         ({ item }) =>
           item.product_id != null &&
-          item.final_unit_price == null &&
-          (ratesByProductId.get(Number(item.product_id)) ?? []).some(
-            (r) => r.is_inclusive === true && Number(r.rate) > 0,
-          ),
+          (item.is_price_overridden === true ||
+            (item.final_unit_price == null &&
+              (ratesByProductId.get(Number(item.product_id)) ?? []).some(
+                (r) => r.is_inclusive === true && Number(r.rate) > 0,
+              ))),
       );
     if (needs.length === 0) return byIndex;
 

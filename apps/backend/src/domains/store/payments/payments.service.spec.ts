@@ -3779,6 +3779,44 @@ describe('PaymentsService', () => {
           ),
         ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
       });
+
+      it('paquete con final_unit_price igual al precio del catálogo no activa la compuerta de edición ni requiere permiso', async () => {
+        const lockedPlan = {
+          ...product,
+          id: 83,
+          name: 'Tour Sin Edición Real',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 500000,
+          allow_pos_price_override: false,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(lockedPlan) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1000000, unitPrice: 500000, priceMode: 'per_person', totalPax: 2, productName: lockedPlan.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 83,
+            quantity: 1,
+            unit_price: 1000000,
+            final_unit_price: 1000000,
+            booking: { date: '2030-03-10', pax_adults: 2 },
+          },
+          dtoStoreId,
+          cashierWithoutOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(1000000);
+        expect(result.is_price_overridden).toBe(false);
+        expect(result.product_name).toBe('Tour Sin Edición Real (2 personas × $500.000)');
+      });
     });
 
     describe('modo Plan con variante y sin reserva previa', () => {

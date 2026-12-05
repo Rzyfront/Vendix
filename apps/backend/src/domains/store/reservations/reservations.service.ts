@@ -57,6 +57,7 @@ import {
   isPlanSale,
   planEndTime,
   planLineName,
+  planResolutionAtEditedPrice,
   type PlanVariantFields,
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
@@ -470,11 +471,7 @@ export class ReservationsService {
         ? planLineName(
             product.name || 'Servicio',
             priceOverride
-              ? {
-                  ...planBooking,
-                  unitPrice:
-                    Math.round((price / Math.max(planBooking.totalPax || 1, 1) + Number.EPSILON) * 100) / 100,
-                }
+              ? planResolutionAtEditedPrice(planBooking, price, catalogPrice)
               : planBooking,
           )
         : product.name || 'Servicio';
@@ -716,11 +713,7 @@ export class ReservationsService {
         ? planLineName(
             product.name || 'Servicio',
             priceOverride
-              ? {
-                  ...planBooking,
-                  unitPrice:
-                    Math.round((lineUnitPrice / Math.max(planBooking.totalPax || 1, 1) + Number.EPSILON) * 100) / 100,
-                }
+              ? planResolutionAtEditedPrice(planBooking, lineUnitPrice, catalogUnitPrice)
               : planBooking,
           )
         : product.name || 'Servicio';
