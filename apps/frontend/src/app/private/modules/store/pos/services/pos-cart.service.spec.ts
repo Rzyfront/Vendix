@@ -1682,6 +1682,26 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
     });
   });
 
+  it('QUI-1162: repetir un servicio no agendable con nota abre otra línea y conserva la nota de cada trabajo', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItem({ itemId: first.items[0].id, quantity: 1, notes: 'Placa ABC123' })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+            expect(state.items.length).toBe(2);
+            const noted = state.items.find((item) => item.notes === 'Placa ABC123');
+            expect(noted?.quantity).toBe(1);
+            const fresh = state.items.find((item) => item.notes !== 'Placa ABC123');
+            expect(fresh?.quantity).toBe(1);
+            expect(fresh?.notes).toBeFalsy();
+            done();
+          });
+        });
+    });
+  });
+
   it('QUI-1162: un servicio agendable sigue en líneas separadas, una por reserva', (done) => {
     const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: true };
 
