@@ -41,6 +41,7 @@ import { ServiceDepositsService } from '../service-deposits/service-deposits.ser
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
 import { centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { STATION_CHARGE_SELECT, stationBookingCharge, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
 import { buildOrderSaleTaxPayload } from '../payments/utils/order-sale-tax-payload.util';
@@ -234,6 +235,7 @@ export class ServiceSessionsService {
         rental_block_price: true,
         rental_tax_category_id: true,
         rental_tax_is_inclusive: true,
+        ...STATION_CHARGE_SELECT,
       },
     });
     const [stationService, product] = await Promise.all([
@@ -276,8 +278,15 @@ export class ServiceSessionsService {
     if ((depositPolicy === 'required' || dto.deposit) && !customerId) {
       throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002, 'Identifica al cliente para recibir el anticipo.');
     }
-    if (depositPolicy === 'required') {
-      const heldCents = booking ? toCents((await this.deposits.balanceOf({ bookingId: booking.id })).balance) : 0;
+    const heldCents = booking && depositPolicy === 'required' ? toCents((await this.deposits.balanceOf({ bookingId: booking.id })).balance) : 0;
+    // QUI-1166: when the station has a rental price, the deposit of a booking is the minimum payment of that
+    // rental, paid on the booking's order. The consumable wallet check stays for a $0 rental, a walk-in and a
+    // booking that already holds a wallet deposit (legacy).
+    const bookingCharge = booking && heldCents === 0 && !dto.deposit ? stationBookingCharge(station, booking.quoted_amount) : null;
+    const chargesRental = bookingCharge?.mode === 'rental';
+    if (chargesRental) {
+      await this.assertBookingRentalPaid(storeId, booking!.order_id, bookingCharge!);
+    } else if (depositPolicy === 'required') {
       const requiredCents = toCents(station.deposit_amount);
       if (heldCents + toCents(dto.deposit?.amount) < requiredCents) {
         throw new VendixHttpException(
@@ -412,6 +421,10 @@ export class ServiceSessionsService {
       let orderId = booking?.order_id ?? null;
       let rentalOrderId: number | null = null;
       let bookingHoldsRental = false;
+      // QUI-1166: one order per reservation. While the booking order is still open (`draft`, `created`,
+      // `pending_payment`) and has no live invoice, the session takes it as ITS order: the rental (and what was
+      // paid for it), the consumption and the balance live together. It goes back to `draft` for the session.
+      let takesBookingOrder = false;
       if (orderId) {
         const order = await tx.orders.findFirst({ where: { id: orderId, store_id: storeId }, select: { id: true, state: true, service_session_id: true } });
         // A booking order that already holds the rental line (paid online) is the RENTAL order of the
@@ -429,7 +442,16 @@ export class ServiceSessionsService {
             })
           : null;
         bookingHoldsRental = !!rentalLine;
-        if (bookingHoldsRental) {
+        takesBookingOrder =
+          !!order &&
+          !order.service_session_id &&
+          (OPEN_RENTAL_ORDER_STATES as readonly string[]).includes(order.state) &&
+          !(await this.hasLiveInvoice(tx, order.id));
+        if (bookingHoldsRental && takesBookingOrder) {
+          if (rentalLine!.service_line_kind !== RENTAL_LINE_KIND) {
+            await tx.order_items.updateMany({ where: { id: rentalLine!.id, order_id: orderId }, data: { service_line_kind: RENTAL_LINE_KIND } });
+          }
+        } else if (bookingHoldsRental) {
           // A rental order takes nothing else, so any live state is valid (paid online, or `created` by a prepay link).
           if (order!.state === 'cancelled' || order!.service_session_id) {
             throw new VendixHttpException(ErrorCodes.STATION_006, 'La orden vinculada no está disponible para esta atención.');
@@ -439,7 +461,7 @@ export class ServiceSessionsService {
           }
           rentalOrderId = orderId;
           orderId = null;
-        } else if (!order || !['draft', 'processing'].includes(order.state) || order.service_session_id) {
+        } else if (!order || !(['draft', 'processing'].includes(order.state) || takesBookingOrder) || order.service_session_id) {
           throw new VendixHttpException(ErrorCodes.STATION_006, 'La orden vinculada no está disponible para esta atención.');
         }
       }
@@ -449,7 +471,8 @@ export class ServiceSessionsService {
           store_id: storeId, station_id: stationId, product_id: productId, booking_id: booking?.id ?? null, order_id: orderId, contact_email: contactEmail, status: 'open', opened_at: now, updated_at: now,
           ...snapshotColumns,
           ...(rentalOrderId ? { rental_order_id: rentalOrderId } : {}),
-          ...(station.deposit_policy
+          // A rental-mode booking paid its deposit on the order: no consumable deposit rules on the session.
+          ...(station.deposit_policy && !chargesRental
             ? {
                 deposit_policy: station.deposit_policy,
                 deposit_required_amount: station.deposit_amount ?? null,
@@ -522,15 +545,21 @@ export class ServiceSessionsService {
         }
       } else {
         const linked = await tx.orders.updateMany({
-          where: { id: orderId, store_id: storeId, state: { in: ['draft', 'processing'] }, service_session_id: null },
-          data: { service_session_id: session.id, updated_at: now },
+          where: {
+            id: orderId,
+            store_id: storeId,
+            state: { in: takesBookingOrder ? [...OPEN_RENTAL_ORDER_STATES] : ['draft', 'processing'] },
+            service_session_id: null,
+          },
+          data: { service_session_id: session.id, updated_at: now, ...(takesBookingOrder ? { state: 'draft' as const } : {}) },
         });
         if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.STATION_006);
       }
 
       // S11 / D5 `at_start`: the rental has its OWN order (`SVC-<id>-R`, channel pos). It never gets
       // `service_session_id` (readers assume one order per session) and the SVC order never gets the rental line.
-      if (rentalOwnOrder && !rentalOrderId) {
+      // A booking order the session took already carries the rental line: never a second rental order.
+      if (rentalOwnOrder && !rentalOrderId && !(takesBookingOrder && bookingHoldsRental)) {
         const rentalOrder = await tx.orders.create({
           data: {
             store_id: storeId,
@@ -1239,7 +1268,9 @@ export class ServiceSessionsService {
         // a estar disponible y la orden en borrador se cancela (una ya cobrada no se toca).
         if (dto.action !== 'close' && existing.order_id) {
           const order = await lockOrderLifecycle(tx, existing.order_id, storeId);
-          if (order.state === 'draft') {
+          // QUI-1166: the booking order the session took keeps what was paid for the rental (like a separate
+          // rental order with a payment): the refund/credit flows own that money, it is never cancelled here.
+          if (order.state === 'draft' && !(await this.isPaidBookingOrder(tx, storeId, existing.order_id, existing.booking_id ?? null))) {
             await this.stockLevelManager.releaseReservationsByReference('order', existing.order_id, 'cancelled', tx);
             await tx.orders.updateMany({ where: { id: existing.order_id, store_id: storeId, state: 'draft' }, data: { state: 'cancelled', updated_at: new Date() } });
           }
@@ -1269,6 +1300,55 @@ export class ServiceSessionsService {
     });
     this.emit(storeId, id, dto.action === 'resume' ? 'resumed' : dto.action === 'pause' ? 'paused' : nextStatus, { status: nextStatus });
     return { updated, balancePending };
+  }
+
+  /**
+   * QUI-1166: a booking of a station with a rental price must have paid, on its order, at least the minimum
+   * the station asks (deposit or "cobro para reservar") before the session opens.
+   */
+  private async assertBookingRentalPaid(storeId: number, orderId: number | null, charge: StationBookingCharge) {
+    const order = orderId
+      ? await this.prisma.orders.findFirst({
+          where: { id: orderId, store_id: storeId },
+          select: { state: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+        })
+      : null;
+    const paidCents = order && order.state !== 'cancelled' ? toCents(getSettledOrderAmount(order)) : 0;
+    if (paidCents < charge.min_cents) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_021,
+        `La reserva aún no tiene el anticipo de ${formatMoneyEs(charge.min_cents)} que exige la estación (pagado: ${formatMoneyEs(paidCents)}). Regístralo con «Registrar pago» antes de iniciar.`,
+      );
+    }
+  }
+
+  /** An invoice that is not cancelled, voided or rejected: the order is already billed and takes nothing else. */
+  private async hasLiveInvoice(tx: Prisma.TransactionClient, orderId: number): Promise<boolean> {
+    const invoice = await tx.invoices.findFirst({
+      where: { order_id: orderId, status: { notIn: ['cancelled', 'voided', 'rejected'] } },
+      select: { id: true },
+    });
+    return !!invoice;
+  }
+
+  /**
+   * QUI-1166: the session order is the booking's own order (it carries the booked rental product line) and
+   * already has a settled payment.
+   */
+  private async isPaidBookingOrder(tx: Prisma.TransactionClient, storeId: number, orderId: number, bookingId: number | null): Promise<boolean> {
+    if (!bookingId) return false;
+    const booking = await tx.bookings.findFirst({ where: { id: bookingId, store_id: storeId }, select: { order_id: true } });
+    if (booking?.order_id !== orderId) return false;
+    const rentalLine = await tx.order_items.findFirst({
+      where: { order_id: orderId, service_line_kind: RENTAL_LINE_KIND, product_id: { not: null }, cancelled_at: null },
+      select: { id: true },
+    });
+    if (!rentalLine) return false;
+    const order = await tx.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+    });
+    return !!order && getSettledOrderAmount(order).greaterThan(0);
   }
 
   /**
