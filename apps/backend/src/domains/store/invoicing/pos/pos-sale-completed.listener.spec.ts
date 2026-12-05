@@ -133,6 +133,53 @@ describe('PosSaleCompletedListener', () => {
     expect(emitForOrder).toHaveBeenCalledTimes(2);
   });
 
+  describe('venta de $0 (QUI-1160)', () => {
+    const withTotal = (emitForOrder: jest.Mock, grand_total: unknown) => {
+      const findFirst = jest.fn().mockResolvedValue({ grand_total });
+      const listener = new PosSaleCompletedListener(
+        { emitForOrder, markAutoSendFailedAlert } as any,
+        { orders: { findFirst } } as any,
+      );
+      return { listener, findFirst };
+    };
+
+    it('una venta de $0 no genera factura electrónica ni marca el banner', async () => {
+      const emitForOrder = jest.fn();
+      const { listener, findFirst } = withTotal(emitForOrder, '0.00');
+
+      await listener.handlePosSaleCompleted(event({ order_id: 77 }));
+
+      expect(findFirst).toHaveBeenCalledWith({
+        where: { id: 77 },
+        select: { grand_total: true },
+      });
+      expect(emitForOrder).not.toHaveBeenCalled();
+      expect(markAutoSendFailedAlert).not.toHaveBeenCalled();
+    });
+
+    it('una venta con valor sigue emitiendo', async () => {
+      const emitForOrder = jest.fn().mockResolvedValue({ state: 'accepted' });
+      const { listener } = withTotal(emitForOrder, '35000.00');
+
+      await listener.handlePosSaleCompleted(event({ order_id: 78 }));
+
+      expect(emitForOrder).toHaveBeenCalledWith(78);
+    });
+
+    it('si no se puede leer el total, emite como siempre', async () => {
+      const emitForOrder = jest.fn().mockResolvedValue({ state: 'accepted' });
+      const findFirst = jest.fn().mockRejectedValue(new Error('db'));
+      const listener = new PosSaleCompletedListener(
+        { emitForOrder, markAutoSendFailedAlert } as any,
+        { orders: { findFirst } } as any,
+      );
+
+      await listener.handlePosSaleCompleted(event({ order_id: 79 }));
+
+      expect(emitForOrder).toHaveBeenCalledWith(79);
+    });
+  });
+
   it('un fallo de emisión nunca lanza y libera el pedido para un reintento', async () => {
     const emitForOrder = jest
       .fn()

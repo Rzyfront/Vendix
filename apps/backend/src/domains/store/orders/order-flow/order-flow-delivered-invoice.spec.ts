@@ -75,6 +75,22 @@ describe('OrderFlowService — emisión al entregar y cobrar (S2)', () => {
 
   const run = () => (service as any).emitDeliveredOrderInvoiceIfReady(ORDER_ID, 'test');
 
+  it('QUI-1160: a $0 order (free service) delivered and settled never emits an invoice', async () => {
+    row.grand_total = '0.00';
+    row.payments = [
+      {
+        state: 'succeeded',
+        amount: 0,
+        created_at: new Date('2026-10-28T15:00:00Z'),
+        gateway_response: { payment_type: 'direct' },
+      },
+    ];
+
+    await run();
+
+    expect(emitted()).toHaveLength(0);
+  });
+
   it('delivered + paid + online auto-emit on → emits the invoice (existing checkout draft is reused)', async () => {
     await run();
 

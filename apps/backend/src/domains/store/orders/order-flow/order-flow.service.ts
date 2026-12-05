@@ -12085,6 +12085,8 @@ export class OrderFlowService {
         },
       });
       if (!order) return;
+      // QUI-1160: una orden de $0 no genera factura electrónica.
+      if (isZeroTotalOrder(order)) return;
       const presential = isPresentialPosSale(order);
       const isDeliveryOrder =
         order.delivery_type === 'home_delivery' || !presential;

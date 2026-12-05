@@ -1,6 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { isZeroTotalOrder } from '../../orders/order-flow/order-action-policy.util';
 import { PosFiscalEmissionService } from './pos-fiscal-emission.service';
 import {
   POS_SALE_COMPLETED_EVENT,
@@ -54,7 +56,12 @@ export class PosSaleCompletedListener {
    */
   private readonly inFlight = new Set<string>();
 
-  constructor(private readonly emission: PosFiscalEmissionService) {}
+  constructor(
+    private readonly emission: PosFiscalEmissionService,
+    // QUI-1160: lee el total para no facturar una venta de $0. Opcional para
+    // los specs que solo prueban la emisión.
+    @Optional() private readonly prisma?: StorePrismaService,
+  ) {}
 
   @OnEvent(POS_SALE_COMPLETED_EVENT)
   async handlePosSaleCompleted(event: PosSaleCompletedEvent): Promise<void> {
@@ -82,6 +89,9 @@ export class PosSaleCompletedListener {
           is_owner: false,
         },
         async () => {
+          // QUI-1160: una venta de $0 (servicio «Sin costo», cupón 100 %) no
+          // genera factura electrónica: no hay valor que declarar.
+          if (await this.isZeroTotalSale(event.order_id)) return null;
           let result: Awaited<
             ReturnType<PosFiscalEmissionService['emitForOrder']>
           >;
@@ -100,6 +110,13 @@ export class PosSaleCompletedListener {
           return result;
         },
       );
+
+      if (status === null) {
+        this.logger.log(
+          `POS: la venta ${event.order_number ?? `#${event.order_id}`} es de $0; no genera factura electrónica.`,
+        );
+        return;
+      }
 
       if (status.state === 'failed') {
         this.logger.error(
@@ -123,6 +140,20 @@ export class PosSaleCompletedListener {
       );
     } finally {
       this.inFlight.delete(key);
+    }
+  }
+
+  /** Fail-open: si no se puede leer el total, se emite como siempre. */
+  private async isZeroTotalSale(order_id: number): Promise<boolean> {
+    if (!this.prisma) return false;
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: order_id },
+        select: { grand_total: true },
+      });
+      return !!order && isZeroTotalOrder(order);
+    } catch {
+      return false;
     }
   }
 }
