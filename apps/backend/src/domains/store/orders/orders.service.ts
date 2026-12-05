@@ -3704,9 +3704,50 @@ export class OrdersService {
   }
 
   /**
+   * Same POS price-override permission check as `PaymentsService.requireActivePermission`
+   * and `ServiceSessionsService.requirePosPriceOverridePermission`.
+   */
+  private requirePosPriceOverridePermission(): void {
+    const ctx = RequestContextService.getContext();
+    const roles = ctx?.roles || [];
+    const allowed =
+      ctx?.is_super_admin === true ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN') ||
+      (ctx?.permissions || []).includes('store:pos:price_override');
+    if (!allowed) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+  }
+
+  private async assertProductAllowsPriceOverride(
+    storeId: number,
+    productId: number,
+    fallbackName?: string,
+    client: Pick<StorePrismaService, 'products'> = this.prisma,
+  ): Promise<void> {
+    const product = await client.products.findFirst({
+      where: { id: productId, store_id: storeId },
+      select: { name: true, allow_pos_price_override: true },
+    });
+    if (!product?.allow_pos_price_override) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PRICE_OVERRIDE_NOT_ALLOWED_001,
+        `El producto "${product?.name ?? fallbackName ?? productId}" no permite editar el precio en POS.`,
+      );
+    }
+    this.requirePosPriceOverridePermission();
+  }
+
+  /**
    * Overrides price and name of the lines that schedule a group package with the server
-   * resolution (`unit_price = total_price = package total`, one unit per booking). Other
-   * lines are untouched.
+   * resolution (`unit_price = total_price = package total`, one unit per booking). When an
+   * authorized price override is explicitly requested (`is_price_overridden` + `final_unit_price`,
+   * `allow_pos_price_override` + `store:pos:price_override`), preserves the edited price and
+   * updates the per-person label so order, ticket and invoice match. Other lines are untouched.
    */
   private async applyPlanLinePricing(
     storeId: number,
@@ -3719,6 +3760,9 @@ export class OrdersService {
       final_unit_price?: unknown;
       total_price?: unknown;
       quantity?: unknown;
+      catalog_unit_price?: number;
+      is_price_overridden?: boolean;
+      price_override_reason?: string;
     }>,
   ): Promise<void> {
     if (!this.orderLineBookings) return;
@@ -3732,6 +3776,32 @@ export class OrdersService {
         quantity: item.quantity,
       });
       if (!plan) continue;
+      const editedFinal =
+        item.is_price_overridden === true &&
+        item.final_unit_price !== undefined &&
+        item.final_unit_price !== null &&
+        Number.isFinite(Number(item.final_unit_price)) &&
+        Number(item.final_unit_price) >= 0
+          ? roundMoney(Number(item.final_unit_price))
+          : null;
+      if (editedFinal !== null) {
+        await this.assertProductAllowsPriceOverride(
+          storeId,
+          item.product_id,
+          plan.productName,
+        );
+        item.final_unit_price = editedFinal;
+        item.unit_price = editedFinal;
+        item.total_price = editedFinal;
+        item.catalog_unit_price = item.catalog_unit_price ?? plan.price;
+        item.is_price_overridden = true;
+        item.product_name = planLineName(plan.productName, {
+          ...plan,
+          unitPrice: roundMoney(editedFinal / Math.max(plan.totalPax || 1, 1)),
+        });
+        markPlanLine(item, plan.price);
+        continue;
+      }
       item.unit_price = plan.price;
       item.total_price = plan.price;
       item.final_unit_price = undefined;
@@ -4031,6 +4101,24 @@ export class OrdersService {
         persistedCandidates,
         dto.items.filter((_, index) => !keptByIndex.has(index)),
       );
+
+      // QUI-1158: enforce the same price-override guard on non-preserved lines
+      // edited via PUT /orders/:id/items (adopted cart price edits).
+      for (const [index, item] of dto.items.entries()) {
+        if (keptByIndex.has(index)) continue;
+        if (
+          item.is_price_overridden === true &&
+          item.product_id != null &&
+          !item.booking
+        ) {
+          await this.assertProductAllowsPriceOverride(
+            order.store_id,
+            item.product_id,
+            item.product_name,
+            tx,
+          );
+        }
+      }
 
       // F4 — comercio no responsable de IVA no puede cobrar IVA en la venta,
       // evaluado sobre el impuesto que el servidor va a persistir.
@@ -7597,6 +7685,7 @@ export class OrdersService {
       weight?: unknown;
       tax_rate?: unknown;
       tax_amount_item?: unknown;
+      is_price_overridden?: boolean;
     },
     priceUnitQuantity: number | null | undefined,
     ratesByProductId: Map<number, ResolvedLineTax[]>,
@@ -7651,16 +7740,39 @@ export class OrdersService {
 
     // A plan line's shelf price is its plan price (see `plan-line-price.util`).
     const planPrice = planLineShelfPrice(item);
+    const editedGross =
+      item.is_price_overridden === true &&
+      item.final_unit_price != null &&
+      Number.isFinite(Number(item.final_unit_price)) &&
+      Number(item.final_unit_price) >= 0
+        ? roundMoney(Number(item.final_unit_price))
+        : null;
+    // QUI-1158: an authorized overridden `final_unit_price` is always the gross
+    // price confirmed before checkout (same rule as `PaymentsService.invertDeclaredGross`):
+    // clear every assigned tax rate from it while preserving each rate's catalog `is_inclusive`.
+    const effectiveRates =
+      editedGross !== null && rates && rates.length > 0
+        ? rates.map((r) => ({ ...r, is_inclusive: true }))
+        : rates;
     const resolved = resolveServerLineTax(
-      {
-        unit_price: item.unit_price,
-        final_unit_price: planPrice != null ? undefined : item.final_unit_price,
-        total_price: item.total_price,
-        quantity: item.quantity,
-        weight: item.weight,
-        price_unit_quantity: priceUnitQuantity,
-      },
-      rates,
+      editedGross !== null
+        ? {
+            unit_price: editedGross,
+            final_unit_price: editedGross,
+            total_price: editedGross,
+            quantity: item.quantity,
+            weight: item.weight,
+            price_unit_quantity: priceUnitQuantity,
+          }
+        : {
+            unit_price: item.unit_price,
+            final_unit_price: planPrice != null ? undefined : item.final_unit_price,
+            total_price: item.total_price,
+            quantity: item.quantity,
+            weight: item.weight,
+            price_unit_quantity: priceUnitQuantity,
+          },
+      effectiveRates,
       planPrice ?? catalogShelfPrice,
     );
 
@@ -7697,7 +7809,10 @@ export class OrdersService {
         tax_amount: t.tax_amount,
         tax_type: t.tax_type,
         is_compound: t.is_compound,
-        is_inclusive: stationRentalRates?.[i]?.stored_is_inclusive ?? t.is_inclusive,
+        is_inclusive:
+          stationRentalRates?.[i]?.stored_is_inclusive ??
+          rates?.[i]?.is_inclusive ??
+          t.is_inclusive,
       })),
       source: resolved.source,
     };

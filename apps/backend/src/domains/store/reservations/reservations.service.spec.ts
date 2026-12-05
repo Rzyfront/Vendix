@@ -2301,6 +2301,121 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(planLineShelfPrice(line)).toBe(1_800_000);
   });
 
+  describe('QUI-1158: precio editado autorizado al crear reserva con orden', () => {
+    const prevContext = RequestContextService.getContext;
+    afterEach(() => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+      });
+    });
+
+    it('paquete/plan con final_unit_price autorizado crea la orden con el precio editado y auditoría', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const { service, ordersService, prisma } = build();
+      const origFindFirst = prisma.products.findFirst;
+      prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+
+      await service.create({
+        ...planDto,
+        final_unit_price: 1_500_000,
+        price_override_reason: 'Precio especial grupo',
+      });
+
+      const orderCall = ordersService.create.mock.calls[0][0];
+      const line = orderCall.items[0];
+      expect(line).toMatchObject({
+        product_name: 'Tour Amazonas 3D/2N (paquete para 3 personas)',
+        unit_price: 1_500_000,
+        total_price: 1_500_000,
+        final_unit_price: 1_500_000,
+        catalog_unit_price: 1_800_000,
+        is_price_overridden: true,
+        price_override_reason: 'Precio especial grupo',
+      });
+      expect(planLineShelfPrice(line)).toBe(1_800_000);
+      expect(orderCall.subtotal).toBe(1_500_000);
+      expect(orderCall.total_amount).toBe(1_500_000);
+    });
+
+    it('servicio simple con final_unit_price autorizado crea la orden con el precio editado', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const { service, ordersService, prisma } = build();
+      const origFindFirst = prisma.products.findFirst;
+      prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+
+      await service.create({
+        ...hourlyDto,
+        final_unit_price: 45_000,
+        price_override_reason: 'Convenio',
+      });
+
+      const line = ordersService.create.mock.calls[0][0].items[0];
+      expect(line).toMatchObject({
+        unit_price: 45_000,
+        total_price: 45_000,
+        final_unit_price: 45_000,
+        is_price_overridden: true,
+        price_override_reason: 'Convenio',
+      });
+    });
+
+    it('rechaza final_unit_price si allow_pos_price_override es false, si falta permiso o si viene de storefrontDirect', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const lockedRun = build();
+      await expect(
+        lockedRun.service.create({ ...planDto, final_unit_price: 1_500_000 }),
+      ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: [],
+      });
+      const noPermRun = build();
+      const origFindFirst = noPermRun.prisma.products.findFirst;
+      noPermRun.prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+      await expect(
+        noPermRun.service.create({ ...planDto, final_unit_price: 1_500_000 }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+
+      await expect(
+        noPermRun.service.create({ ...hourlyDto, final_unit_price: 45_000 }, { storefrontDirect: true }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      expect(prevContext).toBeDefined();
+    });
+  });
+
   it('sin cupos: no queda reserva y la orden se compensa', async () => {
     const noSeats = jest.fn().mockRejectedValue(new VendixHttpException(ErrorCodes.SERVICE_PLAN_008));
     const { service, bookings, ordersService } = build({ reserveSeats: noSeats });

@@ -4596,8 +4596,10 @@ export class PaymentsService {
     // edición de precio y bloquea la venta ("no permite editar el precio en
     // POS"). Reusa el resolver canónico para mantener una sola fuente de verdad
     // con el cálculo del frontend y de orders/quotations.
-    // QUI-1060 modo Plan: a group package scheduled in the cart is priced by the server (group size,
-    // departure, price mode); the client price never counts. Same resolution the booking will use.
+    // QUI-1060 modo Plan + QUI-1158: a group package scheduled in the cart gets its catalog base
+    // from the server plan quote (group size, departure, price mode); authorized POS price overrides
+    // (`allow_pos_price_override` + `store:pos:price_override`) then run through the exact same
+    // `declaredGross` guard below as every other product and service.
     const planQuote =
       item.booking && isPlanSale(product, variant) && this.orderLineBookings
         ? await this.orderLineBookings.quotePlanLine(tx, {
@@ -4754,7 +4756,7 @@ export class PaymentsService {
     const optionUnitDelta = Number(lineOptions.unit_price_delta);
     const catalogFinalWithOptions = this.roundMoney(catalogFinalPrice + optionUnitDelta);
 
-    const declaredGross = planQuote ? null : this.resolveDeclaredGrossUnitPrice(item);
+    const declaredGross = this.resolveDeclaredGrossUnitPrice(item);
     const finalUnitPrice = declaredGross ?? catalogFinalWithOptions;
     // F-222: en centavos enteros — `Math.abs` en floats decide el mismo centavo
     // según la magnitud (13603.13/13603.12 no disparaba, 2425.00/2424.99 sí).
@@ -4800,7 +4802,17 @@ export class PaymentsService {
     const snapshot = await this.buildOrderItemSnapshot({
       item,
       productName: planQuote
-        ? planLineName(product.name, planQuote)
+        ? planLineName(
+            product.name,
+            isPriceOverridden
+              ? {
+                  ...planQuote,
+                  unitPrice: this.roundMoney(
+                    finalUnitPrice / Math.max(planQuote.totalPax || 1, 1),
+                  ),
+                }
+              : planQuote,
+          )
         : item.product_name || product.name,
       sku: item.product_sku || variant?.sku || product.sku,
       description: item.description || item.notes,

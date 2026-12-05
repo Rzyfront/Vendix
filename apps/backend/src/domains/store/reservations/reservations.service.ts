@@ -67,7 +67,7 @@ function planLineItem<T extends { unit_price: number }>(
   planBooking: PlanBookingResolution | null | undefined,
   item: T,
 ): T {
-  return planBooking ? markPlanLine(item, item.unit_price) : item;
+  return planBooking ? markPlanLine(item, planBooking.price) : item;
 }
 
 @Injectable()
@@ -272,12 +272,18 @@ export class ReservationsService {
         product_type: true,
         service_duration_unit: true,
         service_arrival_time: true,
+        allow_pos_price_override: true,
       },
     });
 
     if (!product) {
       throw new NotFoundException('Producto/servicio no encontrado');
     }
+    const priceOverride = this.resolveAuthorizedBookingPriceOverride(
+      product,
+      dto,
+      options,
+    );
     // Insumo y Uso interno nunca se venden: el cobro los rechazaría (422) y la
     // reserva quedaría trabada. Se valida aquí, antes de crear orden o reserva.
     assertSaleNatureProducts([product]);
@@ -456,8 +462,21 @@ export class ReservationsService {
             }
           : undefined,
       });
-      // QUI-1060: a plan is charged at its package price for the group size.
-      const price = planBooking ? planBooking.price : priceResult.unitPrice;
+      // QUI-1060 + QUI-1158: a plan is charged at its package price unless an authorized override applies.
+      const catalogPrice = planBooking ? planBooking.price : priceResult.unitPrice;
+      const price = priceOverride ? priceOverride.finalUnitPrice : catalogPrice;
+      const lineProductName = planBooking
+        ? planLineName(
+            product.name || 'Servicio',
+            priceOverride
+              ? {
+                  ...planBooking,
+                  unitPrice:
+                    Math.round((price / Math.max(planBooking.totalPax || 1, 1) + Number.EPSILON) * 100) / 100,
+                }
+              : planBooking,
+          )
+        : product.name || 'Servicio';
       const createdOrder = await this.ordersService.create(
         {
           customer_id: dto.customer_id,
@@ -465,12 +484,18 @@ export class ReservationsService {
             planLineItem(planBooking, {
               product_id: dto.product_id,
               product_variant_id: dto.product_variant_id,
-              product_name: planBooking
-                ? planLineName(product.name || 'Servicio', planBooking)
-                : product.name || 'Servicio',
+              product_name: lineProductName,
               quantity: 1,
               unit_price: price,
               total_price: price,
+              ...(priceOverride
+                ? {
+                    final_unit_price: priceOverride.finalUnitPrice,
+                    catalog_unit_price: catalogPrice,
+                    is_price_overridden: true,
+                    price_override_reason: priceOverride.reason,
+                  }
+                : {}),
             }),
           ],
           subtotal: price,
@@ -678,12 +703,25 @@ export class ReservationsService {
           service_duration_minutes: selectedVariant.service_duration_minutes ?? null,
         } : undefined,
       });
-      // A station-rate rental is charged at its frozen quote; any other product keeps the catalog price.
+      // A station-rate rental is charged at its frozen quote; a group package uses the plan price;
+      // an authorized override (QUI-1158) takes precedence over either catalog price.
       const quoteNow = rentalQuoted as RentalQuote | null;
-      // A group package is always charged at the server plan price.
-      const lineUnitPrice = planBooking
+      const catalogUnitPrice = planBooking
         ? planBooking.price
         : quoteNow?.pricing_mode === 'station_rate' ? quoteNow.amount : priceResult.unitPrice;
+      const lineUnitPrice = priceOverride ? priceOverride.finalUnitPrice : catalogUnitPrice;
+      const stationLineProductName = planBooking
+        ? planLineName(
+            product.name || 'Servicio',
+            priceOverride
+              ? {
+                  ...planBooking,
+                  unitPrice:
+                    Math.round((lineUnitPrice / Math.max(planBooking.totalPax || 1, 1) + Number.EPSILON) * 100) / 100,
+                }
+              : planBooking,
+          )
+        : product.name || 'Servicio';
       try {
         const createdOrder = await this.ordersService.create({
           customer_id: dto.customer_id,
@@ -691,12 +729,18 @@ export class ReservationsService {
             product_id: dto.product_id,
             product_variant_id: dto.product_variant_id,
             booking_id: booking.id,
-            product_name: planBooking
-              ? planLineName(product.name || 'Servicio', planBooking)
-              : product.name || 'Servicio',
+            product_name: stationLineProductName,
             quantity: 1,
             unit_price: lineUnitPrice,
             total_price: lineUnitPrice,
+            ...(priceOverride
+              ? {
+                  final_unit_price: priceOverride.finalUnitPrice,
+                  catalog_unit_price: catalogUnitPrice,
+                  is_price_overridden: true,
+                  price_override_reason: priceOverride.reason,
+                }
+              : {}),
           })],
           subtotal: lineUnitPrice,
           total_amount: lineUnitPrice,
@@ -1031,6 +1075,53 @@ export class ReservationsService {
     if (!isMultiDaySpan(duration) || !endTime || days < 1) return null;
     if (endMin % 1440 !== toMinutes(endTime)) return null;
     return addDaysToDateString(date.slice(0, 10), days);
+  }
+
+  /**
+   * QUI-1158: validates an optional edited price on booking creation with the
+   * same rule as the POS (`allow_pos_price_override` + `store:pos:price_override`).
+   */
+  private resolveAuthorizedBookingPriceOverride(
+    product: { name?: string | null; allow_pos_price_override?: boolean | null },
+    dto: CreateBookingDto,
+    options: { storefrontDirect?: boolean },
+  ): { finalUnitPrice: number; reason?: string } | null {
+    if (dto.final_unit_price === undefined || dto.final_unit_price === null) {
+      return null;
+    }
+    const parsed = Number(dto.final_unit_price);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new BadRequestException('El precio editado debe ser un número válido.');
+    }
+    if (options.storefrontDirect) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+    if (!product.allow_pos_price_override) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PRICE_OVERRIDE_NOT_ALLOWED_001,
+        `El producto "${product.name ?? 'Servicio'}" no permite editar el precio en POS.`,
+      );
+    }
+    const ctx = RequestContextService.getContext();
+    const roles = ctx?.roles || [];
+    const allowed =
+      ctx?.is_super_admin === true ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN') ||
+      (ctx?.permissions || []).includes('store:pos:price_override');
+    if (!allowed) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+    return {
+      finalUnitPrice: Math.round((parsed + Number.EPSILON) * 100) / 100,
+      reason: dto.price_override_reason?.trim() || undefined,
+    };
   }
 
   /**
