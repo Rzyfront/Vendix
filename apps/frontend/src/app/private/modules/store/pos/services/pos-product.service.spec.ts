@@ -158,6 +158,32 @@ describe('PosProductService — modo de cobro del alquiler', () => {
 });
 
 /**
+ * QUI-1164 r1 (P2-2): a package charged per person without «Requiere reserva previa» counts
+ * people in the cart. The POS needs `plan_price_mode` on the product to know it.
+ */
+describe('PosProductService — modo de cobro del paquete', () => {
+  it('conserva plan_price_mode del backend en los productos del POS', () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: StoreContextService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: () => null } },
+      ],
+    });
+    const service = TestBed.inject(PosProductService);
+    const [perPerson, perGroup, plain] = (service as any).transformProducts([
+      { id: 1, name: 'Tour Ciudad', product_type: 'service', service_pricing_type: 'package', plan_price_mode: 'per_person' },
+      { id: 2, name: 'Tour Privado', product_type: 'service', service_pricing_type: 'package', plan_price_mode: 'per_group' },
+      { id: 3, name: 'Café', product_type: 'physical' },
+    ]);
+    expect(perPerson.plan_price_mode).toBe('per_person');
+    expect(perGroup.plan_price_mode).toBe('per_group');
+    expect(plain.plan_price_mode).toBeNull();
+  });
+});
+
+/**
  * Editor de pedidos del POS: un plan no se puede agregar a un pedido existente
  * (SERVICE_PLAN_030), así que su buscador pide `exclude_plans=true`. Una venta
  * nueva no manda el filtro y sigue viendo los planes.

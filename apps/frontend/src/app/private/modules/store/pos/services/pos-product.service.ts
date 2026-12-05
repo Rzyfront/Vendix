@@ -103,6 +103,11 @@ export interface Product {
   service_duration_unit?: 'minute' | 'hour' | 'day' | null;
   service_arrival_time?: string | null;
   plan_duration_days?: number | null;
+  /**
+   * QUI-1164 r1 — how a package is charged (`per_person` = the price is one person).
+   * The list already exposes it; the cart reads it to count people on a package line.
+   */
+  plan_price_mode?: 'per_group' | 'per_person' | null;
   duration_minutes?: number | null;
   // Multi-tarifa flags (Phase 5). Packaging (units-per-package) is no longer a
   // product field — it lives on the price tier / per-product tier override and
@@ -930,6 +935,7 @@ export class PosProductService {
         service_duration_unit: product.service_duration_unit ?? null,
         service_arrival_time: product.service_arrival_time ?? null,
         plan_duration_days: product.plan_duration_days ?? null,
+        plan_price_mode: product.plan_price_mode ?? null,
         service_modality: product.service_modality || null,
         _rawStockLevels: product.stock_levels,
         _rawStockQuantity: product.stock_quantity,

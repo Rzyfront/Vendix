@@ -3,6 +3,13 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
+import { PosPlanPaxStepperComponent } from '../components/pos-plan-pax-stepper/pos-plan-pax-stepper.component';
+import {
+  isPerPersonPackageQuantityLine,
+  isPerPersonPlanLine,
+  paxLabel,
+  withLinePax,
+} from '../utils/plan-pax.util';
 import { Component, input, output, inject, DestroyRef, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Observable, of, timer } from 'rxjs';
@@ -90,6 +97,7 @@ import {
     ButtonComponent,
     TooltipComponent,
     QuantityControlComponent,
+    PosPlanPaxStepperComponent,
     PriceTierSelectorComponent,
     PosCustomItemModalComponent,
     BookingSchedulerModalComponent,
@@ -744,12 +752,17 @@ import {
                         }
                       </div>
                     } @else if (isBookedLine(item)) {
-                      <!-- A booked service is one reservation: fixed quantity, no +/- -->
-                      <span
-                        class="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100"
-                        data-testid="cart-booked-quantity"
-                        >Cant. {{ item.quantity }}</span
-                      >
+                      @if (isPerPersonPlan(item)) {
+                        <!-- QUI-1164: a per-person package shows its people; + / − change the adults -->
+                        <app-pos-plan-pax-stepper [item]="item"></app-pos-plan-pax-stepper>
+                      } @else {
+                        <!-- A booked service is one reservation: fixed quantity, no +/- -->
+                        <span
+                          class="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100"
+                          data-testid="cart-booked-quantity"
+                          >Cant. {{ item.quantity }}</span
+                        >
+                      }
                     } @else {
                       <div class="flex flex-col gap-0.5">
                         <!--
@@ -779,6 +792,15 @@ import {
                           <span class="text-[10px] font-medium text-blue-700 leading-none">
                             {{ item.quantity }} {{ item.quantity === 1 ? 'paquete' : 'paquetes' }}
                           </span>
+                        }
+                        @if (isPerPersonPackage(item)) {
+                          <!-- QUI-1164 r1: a per-person package without a schedule counts people -->
+                          <span
+                            class="text-[10px] font-medium text-blue-700 leading-none"
+                            title="Paquete con cobro por persona: el + / − suma o resta una persona."
+                            data-testid="cart-package-pax"
+                            >{{ paxText(item.quantity) }}</span
+                          >
                         }
                         @if (getOversellWarning(item); as warning) {
                           <span class="text-[10px] font-medium text-amber-700" role="status">{{ warning }}</span>
@@ -2451,6 +2473,20 @@ private cartService = inject(PosCartService);
     return isBookedServiceLine(item);
   }
 
+  /** QUI-1164 — a per-person package line: its quantity is the group size. */
+  isPerPersonPlan(item: CartItem): boolean {
+    return isPerPersonPlanLine(item);
+  }
+
+  /** QUI-1164 r1 — a per-person package without a schedule: one unit is one person. */
+  isPerPersonPackage(item: CartItem): boolean {
+    return isPerPersonPackageQuantityLine(item);
+  }
+
+  paxText(pax: number): string {
+    return paxLabel(pax);
+  }
+
   /** True when this line is sold by package (tier pack size > 1). */
   isPackageLine(item: CartItem): boolean {
     return !!item.is_package_unit && Number(item.units_per_package ?? 0) > 1;
@@ -2564,7 +2600,9 @@ private cartService = inject(PosCartService);
 
   openScheduler(item: any): void {
     this.schedulerTarget.set(item);
-    const existing = this.cartBookingsByItemId().get(item.id) || item.booking;
+    // QUI-1164 r1 (P1-1): the people come from the line, which + / − keep current.
+    const existing =
+      withLinePax(this.cartBookingsByItemId().get(item.id), item) || item.booking;
     this.schedulerExisting.set(existing ?? null);
     this.schedulerOpen.set(true);
   }
