@@ -24,7 +24,12 @@ COPY . .
 # Generate Prisma Client sin necesidad de base de datos
 RUN npx prisma generate
 RUN node -e "const {Prisma}=require('@prisma/client'); const models=Prisma.dmmf.datamodel.models; const has=(model,field)=>models.find(m=>m.name===model)?.fields.some(f=>f.name===field); const hasModel=(model)=>models.some(m=>m.name===model); const missing=[]; if(!has('organizations','fiscal_scope')) missing.push('organizations.fiscal_scope'); if(!has('accounting_entities','fiscal_scope')) missing.push('accounting_entities.fiscal_scope'); if(!has('dian_configurations','accounting_entity_id')) missing.push('dian_configurations.accounting_entity_id'); if(!hasModel('fiscal_scope_audit_log')) missing.push('fiscal_scope_audit_log'); if(missing.length){throw new Error('Generated Prisma Client is missing fiscal-scope schema: '+missing.join(', '));}"
-RUN npm run build
+# Compila con el builder SWC de Nest (`nest-cli.docker.json`), SIN typecheck:
+# `nest build` con tsc agotaba el heap aun con 6 GB en el runner (deploy de
+# #1519). El tipado sigue garantizado por el CI (tsc) antes de llegar a main.
+# La config fija `stripLeadingPaths: false` para emitir `dist/src/main.js`
+# (mismo CMD) y copia los mismos assets que `nest-cli.json`.
+RUN npm run build:docker
 # Falla el build si algun asset no-TS (nest-cli.json) no quedo en dist: nunca publicar una imagen sin assets.
 RUN node scripts/assert-build-assets.js
 RUN npm prune --production
