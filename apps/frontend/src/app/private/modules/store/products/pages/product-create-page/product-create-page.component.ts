@@ -1415,6 +1415,7 @@ export class ProductCreatePageComponent {
       pricingType: (v.service_pricing_type as string | null) ?? null,
       modality: (v.service_modality as string | null) ?? null,
       requiresBooking: !!v.requires_booking,
+      requiresStation: !!v.requires_station,
       bookingMode: (v.booking_mode as string | null) ?? null,
       basePrice: v.base_price as unknown,
       planDays: v.plan_duration_days as unknown,
@@ -1467,6 +1468,7 @@ export class ProductCreatePageComponent {
     serviceAgendaVisibility({
       requiresBooking: this.serviceCfg().requiresBooking,
       pricingType: this.serviceCfg().pricingType,
+      requiresStation: this.serviceCfg().requiresStation,
     }),
   );
   readonly pricingEffectText = computed(() => pricingTypeEffect(this.serviceCfg().pricingType));

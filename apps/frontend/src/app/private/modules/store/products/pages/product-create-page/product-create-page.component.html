@@ -1846,7 +1846,7 @@
               }
             </app-service-config-block>
 
-            <!-- QUI-1162: sin reserva previa no hay agenda; la duración solo queda si es la base del cobro por hora. -->
+            <!-- QUI-1162: sin reserva previa no hay agenda; la duración queda si es la base del cobro por hora o si el servicio usa estación. -->
             @if (serviceAgenda().duration) {
             <app-service-config-block step="2" title="Duración" [summary]="serviceDurationSummary()">
               <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 items-end">
@@ -3585,7 +3585,7 @@
                             </div>
                           </div>
                         }
-                        @if (isService) {
+                        @if (isService && serviceAgenda().duration) {
                           <div class="col-span-2 grid grid-cols-[1fr_auto] gap-2 items-end">
                             <app-input
                               label="Duración"
@@ -3706,7 +3706,7 @@
                         Stock
                       </th>
                     }
-                    @if (isService) {
+                    @if (isService && serviceAgenda().duration) {
                       <th
                         class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
                       >
@@ -3926,7 +3926,7 @@
                         </td>
                       }
                       <!-- Duration (service variants) -->
-                      @if (isService) {
+                      @if (isService && serviceAgenda().duration) {
                         <td class="px-3 py-2">
                           <div class="flex items-center gap-1 min-w-[11rem]">
                             <app-input
