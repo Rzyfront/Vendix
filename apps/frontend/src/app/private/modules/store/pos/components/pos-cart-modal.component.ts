@@ -66,6 +66,7 @@ import {
   rescaleExceedsWeighMax,
   weighMaxFor,
 } from '../utils/manual-weigh.util';
+import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 
 @Component({
   selector: 'app-pos-cart-modal',
@@ -300,7 +301,7 @@ import {
                               Personalizado
                             </span>
                           }
-                          @if (item.product.product_type === 'service') {
+                          @if (needsSchedule(item.product) || item.booking) {
                             <button
                               type="button"
                               class="shrink-0 w-5 h-5 rounded flex items-center justify-center text-violet-600 hover:bg-violet-50 border border-violet-200 transition-colors cursor-pointer"
@@ -526,7 +527,7 @@ import {
                         Re-agendar
                       </button>
                     </div>
-                  } @else if (item.product.product_type === 'service' || item.product.requires_booking) {
+                  } @else if (needsSchedule(item.product)) {
                     <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-amber-50 border border-amber-200 text-[10px] text-amber-900 mt-0.5">
                       <div class="flex items-center gap-1.5 min-w-0">
                         <app-icon name="alert-circle" [size]="12" class="text-amber-600 shrink-0"></app-icon>
@@ -1989,6 +1990,8 @@ import {
   ],
 })
 export class PosCartModalComponent {
+  /** QUI-1156: only a bookable service (or a station rental) is scheduled from the cart. */
+  protected readonly needsSchedule = posProductNeedsSchedule;
   private currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
   private readonly priceTierCache = inject(PriceTierCacheService);
