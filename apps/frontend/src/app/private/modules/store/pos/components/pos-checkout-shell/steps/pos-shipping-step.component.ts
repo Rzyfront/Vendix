@@ -96,6 +96,10 @@ type ShippingCreditConfig = {
   interest_rate: number;
   initial_payment: number;
   initial_payment_method_id?: number;
+  /** QUI-1159 — destination account of a transferred initial payment. */
+  initial_payment_bank_account_id?: number;
+  /** QUI-1159 — keeps fiado libre as `free` instead of a 1-cuota plan. */
+  credit_type?: 'installments' | 'free';
 };
 
 /**
@@ -1274,12 +1278,9 @@ export class PosShippingStepComponent {
    *   processor backend devuelve 'pending' (orden `pending_payment`). `credito` →
    *   un `creditConfig` plan.
    *
-   * Limitation: the legacy `processShippingSale` credit path only models a
-   * financed installment plan. A `credito` submit whose `credit.type === 'free'`
-   * (fiado libre) is still forwarded through this same installment-shaped
-   * `creditConfig` — the free-vs-installments distinction is NOT preserved for
-   * delivery orders (unlike the pickup Cobro step, which routes 'free' to
-   * `processCreditSale`). This mirrors the pre-existing modal behavior.
+   * QUI-1159 — the `credito` plan carries its `credit_type`, so fiado libre
+   * stays `free` (no cuota schedule) for delivery orders too, and the initial
+   * payment travels with its destination account when it was a transfer.
    */
   execute(paymentSubmit: PaymentSubmit): void {
     if (this.isProcessing()) return;
@@ -1351,7 +1352,7 @@ export class PosShippingStepComponent {
         }
       }
     } else {
-      // credito: build the installment-shaped plan (see limitation above).
+      // credito: the plan with its credit type (QUI-1159).
       const credit = paymentSubmit.credit;
       creditConfig = credit
         ? {
@@ -1361,6 +1362,8 @@ export class PosShippingStepComponent {
             interest_rate: credit.interestRate,
             initial_payment: credit.initialPayment,
             initial_payment_method_id: credit.initialPaymentMethodId,
+            initial_payment_bank_account_id: credit.initialPaymentBankAccountId,
+            credit_type: credit.type,
           }
         : undefined;
     }

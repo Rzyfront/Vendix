@@ -225,3 +225,49 @@
   font-weight: 700;
   color: var(--color-text-primary);
 }
+
+/* QUI-1159 — destination account of a transferred initial payment */
+.credit-field-hint {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.credit-field-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--color-error);
+}
+
+.credit-account-missing {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  background: rgba(var(--color-warning-rgb), 0.1);
+  border: 1px solid rgba(var(--color-warning-rgb), 0.3);
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--color-warning);
+}
+
+.credit-account-missing app-icon {
+  flex-shrink: 0;
+}
+
+.credit-account-missing > div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.credit-account-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--color-primary);
+  text-decoration: underline;
+}

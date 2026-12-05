@@ -18,10 +18,14 @@ import { CurrencyInputDirective } from '../../directives/currency-input.directiv
 import { CurrencyFormatService, CurrencyPipe } from '../../pipes/currency';
 import { toLocalDateString } from '../../utils/date.util';
 import {
+  PaymentMethodType,
   resolvePaymentIcon,
   type PaymentMethod,
 } from '../../models/payment-method.model';
-import type { CreditTerms } from './payment-collector.model';
+import type {
+  BankAccountSelectOption,
+  CreditTerms,
+} from './payment-collector.model';
 
 type Frequency = 'weekly' | 'biweekly' | 'monthly';
 
@@ -60,6 +64,12 @@ export class PaymentCreditFieldsComponent implements OnInit {
   /** Credit shape to open with; the cashier can still toggle it. */
   readonly initialCreditType = input<'installments' | 'free'>('installments');
   readonly currencyDecimals = input<number>();
+  /**
+   * QUI-1159 — destination accounts per `bank_transfer` method id, restricted
+   * by the parent to entries with a real `bank_accounts.id` (the backend
+   * rejects a transferred initial payment without one).
+   */
+  readonly bankAccountsByMethod = input<Record<string, BankAccountSelectOption[]>>({});
 
   // Independent slices — one signal per concern.
   /**
@@ -74,6 +84,8 @@ export class PaymentCreditFieldsComponent implements OnInit {
   readonly interestRate = signal<number>(0);
   readonly interestType = signal<'simple' | 'compound'>('simple');
   readonly initialPaymentMethodId = signal<number | null>(null);
+  /** Explicit destination account picked for a transferred initial payment. */
+  readonly initialPaymentBankAccountId = signal<number | null>(null);
 
   /** Currency-formatted initial payment via the shared directive (CVA). */
   readonly initialPaymentControl = new FormControl<number>(0, { nonNullable: true });
@@ -87,6 +99,45 @@ export class PaymentCreditFieldsComponent implements OnInit {
     { value: 'biweekly', label: 'Quincenal' },
     { value: 'monthly', label: 'Mensual' },
   ];
+
+  /** Method chosen for the initial payment, resolved from the offered list. */
+  readonly initialMethod = computed<PaymentMethod | null>(() => {
+    const id = this.initialPaymentMethodId();
+    if (id == null) return null;
+    return this.paymentMethods().find((m) => Number(m.id) === id) ?? null;
+  });
+
+  /** True when there is an initial payment and it is a bank transfer. */
+  readonly initialIsTransfer = computed<boolean>(
+    () =>
+      (this.initialPayment() || 0) > 0 &&
+      this.initialMethod()?.type === PaymentMethodType.BANK_TRANSFER,
+  );
+
+  /** Destination accounts offered for the transferred initial payment. */
+  readonly initialBankAccounts = computed<BankAccountSelectOption[]>(() => {
+    const method = this.initialMethod();
+    if (!method) return [];
+    return this.bankAccountsByMethod()[String(method.id)] ?? [];
+  });
+
+  /**
+   * Account that will travel: the explicit pick, or the only one configured.
+   * `null` keeps the plan unusable (the backend would reject it anyway).
+   */
+  readonly effectiveInitialBankAccountId = computed<number | null>(() => {
+    const accounts = this.initialBankAccounts();
+    const picked = this.initialPaymentBankAccountId();
+    if (picked != null && accounts.some((a) => a.id === picked)) return picked;
+    return accounts.length === 1 ? accounts[0].id : null;
+  });
+
+  /** The initial payment must stay below the sale total (backend rule). */
+  readonly initialExceedsTotal = computed<boolean>(() => {
+    const initial = this.initialPayment() || 0;
+    const base = this.financeBase() || 0;
+    return initial > 0 && base > 0 && Math.round(initial * 100) >= Math.round(base * 100);
+  });
 
   /** Base actually financed after the down payment. */
   readonly remainingToFinance = computed(() =>
@@ -137,9 +188,19 @@ export class PaymentCreditFieldsComponent implements OnInit {
     const initialPayment = this.initialPayment() || 0;
     const initialPaymentMethodId = this.initialPaymentMethodId() ?? undefined;
 
+    // QUI-1159 — an initial payment the backend would reject keeps the plan
+    // unusable (the gate stays closed and the reason is shown inline).
+    if (this.initialExceedsTotal()) return null;
+    let initialPaymentBankAccountId: number | undefined;
+    if (this.initialIsTransfer()) {
+      const accountId = this.effectiveInitialBankAccountId();
+      if (accountId == null) return null;
+      initialPaymentBankAccountId = accountId;
+    }
+
     // Fiado libre: open debt, no cuota schedule. Emit non-null terms so the
     // parent's `canSubmit` passes; the installment-specific fields are inert
-    // (the parent routes `type:'free'` to `processCreditSale` without config).
+    // for the backend, which only registers the initial payment.
     if (this.creditType() === 'free') {
       return {
         type: 'free',
@@ -150,6 +211,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
         interestType: this.interestType(),
         initialPayment,
         initialPaymentMethodId,
+        initialPaymentBankAccountId,
       };
     }
 
@@ -164,6 +226,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
       interestType: this.interestType(),
       initialPayment,
       initialPaymentMethodId,
+      initialPaymentBankAccountId,
     };
   });
 
@@ -207,6 +270,20 @@ export class PaymentCreditFieldsComponent implements OnInit {
     this.initialPaymentMethodId.set(
       this.initialPaymentMethodId() === id ? null : id,
     );
+    // Accounts belong to a method: a new method starts without a pick.
+    this.initialPaymentBankAccountId.set(null);
+  }
+
+  onInitialBankAccount(value: string): void {
+    const id = Number(value);
+    this.initialPaymentBankAccountId.set(Number.isFinite(id) && id > 0 ? id : null);
+  }
+
+  bankAccountLabel(account: BankAccountSelectOption): string {
+    const parts = [account.bank_name, account.account_number, account.name].filter(
+      (p): p is string => typeof p === 'string' && p.trim().length > 0,
+    );
+    return parts.length ? parts.join(' · ') : 'Cuenta bancaria';
   }
 
   isInitialMethod(method: PaymentMethod): boolean {

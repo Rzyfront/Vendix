@@ -817,6 +817,10 @@ export class PosPaymentService {
       interest_rate: number;
       initial_payment: number;
       initial_payment_method_id?: number;
+      /** QUI-1159 — cuenta de destino de un abono por transferencia. */
+      initial_payment_bank_account_id?: number;
+      /** QUI-1159 — `free` conserva el fiado libre (sin cuotas) en domicilios. */
+      credit_type?: 'installments' | 'free';
     },
     editingOrderId?: number | null,
   ): Observable<any> {
@@ -932,6 +936,7 @@ export class PosPaymentService {
       // Credit flow
       sale_data['requires_payment'] = false;
       sale_data['payment_form'] = '2'; // DIAN: crédito
+      sale_data['credit_type'] = creditConfig.credit_type ?? 'installments';
       sale_data['installment_terms'] = {
         num_installments: creditConfig.num_installments,
         frequency: creditConfig.frequency,
@@ -939,6 +944,8 @@ export class PosPaymentService {
         interest_rate: creditConfig.interest_rate || 0,
         initial_payment: creditConfig.initial_payment || 0,
         initial_payment_method_id: creditConfig.initial_payment_method_id,
+        initial_payment_bank_account_id:
+          creditConfig.initial_payment_bank_account_id,
       };
     } else if (paymentRequest) {
       // Pago del método elegido. Incluye contra entrega: el backend usa el
@@ -1112,6 +1119,8 @@ export class PosPaymentService {
       interest_type?: string;
       initial_payment: number;
       initial_payment_method_id?: number;
+      /** QUI-1159 — cuenta de destino de un abono por transferencia. */
+      initial_payment_bank_account_id?: number;
     },
     createdBy: string,
     creditType: 'installments' | 'free' = 'installments',
@@ -1179,6 +1188,8 @@ export class PosPaymentService {
         interest_type: creditConfig.interest_type || 'simple',
         initial_payment: creditConfig.initial_payment || 0,
         initial_payment_method_id: creditConfig.initial_payment_method_id,
+        initial_payment_bank_account_id:
+          creditConfig.initial_payment_bank_account_id,
       },
     };
 

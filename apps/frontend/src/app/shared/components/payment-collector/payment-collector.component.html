@@ -516,7 +516,8 @@
                 [(terms)]="creditTerms"
                 [initialCreditType]="preferredCreditType()"
                 [financeBase]="effectiveBase()"
-                [paymentMethods]="resolvedMethods()"
+                [paymentMethods]="creditInitialMethods()"
+                [bankAccountsByMethod]="creditBankAccountsByMethod()"
                 [currencyDecimals]="currencyDecimals()"
               />
             </section>
@@ -1010,7 +1011,8 @@
           [(terms)]="creditTerms"
           [initialCreditType]="preferredCreditType()"
           [financeBase]="effectiveBase()"
-          [paymentMethods]="resolvedMethods()"
+          [paymentMethods]="creditInitialMethods()"
+          [bankAccountsByMethod]="creditBankAccountsByMethod()"
           [currencyDecimals]="currencyDecimals()"
         />
       </section>

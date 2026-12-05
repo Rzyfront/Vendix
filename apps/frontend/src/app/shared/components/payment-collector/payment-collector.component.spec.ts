@@ -7,6 +7,7 @@ import { provideHttpClient } from '@angular/common/http';
 
 import { PaymentCollectorComponent } from './payment-collector.component';
 import { PaymentModalComponent } from './payment-modal.component';
+import { PaymentCreditFieldsComponent } from './payment-credit-fields.component';
 import { CurrencyFormatService } from '../../pipes/currency';
 import { PaymentMethodsCatalogService } from '../../services/payment-methods-catalog.service';
 import { PaymentMethodType, type PaymentMethod } from '../../models/payment-method.model';
@@ -874,4 +875,149 @@ describe('PaymentCollectorComponent — collapsed optional tip section', () => {
       expect(fixture.nativeElement.textContent).toContain('El porcentaje de propina debe estar entre 0 y 100.');
     });
   }
+});
+
+// QUI-1159 — el abono de una venta a crédito por transferencia pide la cuenta
+// de destino; sin cuentas avisa y no deja confirmar. Efectivo y tarjeta igual.
+describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let component: PaymentCollectorComponent;
+
+  const twoAccountTransfer: PaymentMethod = {
+    ...multiTransferMethod,
+    original: {
+      custom_config: {
+        accounts: [
+          { bank_account_id: 7, bank_name: 'Bancolombia', account_number: '123456' },
+          { bank_account_id: 8, bank_name: 'Davivienda', account_number: '987654' },
+          // Entrada legado sin FK: no sirve para el abono (el backend exige id).
+          { bank_name: 'Legado', account_number: '000', legacy: true },
+        ],
+      },
+    },
+  };
+  const noAccountTransfer: PaymentMethod = {
+    ...multiTransferMethod,
+    id: '5',
+    original: { custom_config: { accounts: [] } },
+  };
+
+  const credit = () =>
+    fixture.debugElement.query(By.directive(PaymentCreditFieldsComponent))
+      .componentInstance as PaymentCreditFieldsComponent;
+
+  const openFreeCredit = (methods: PaymentMethod[]) => {
+    fixture.componentRef.setInput('paymentMethods', methods);
+    fixture.componentRef.setInput('context', 'pos');
+    fixture.componentRef.setInput('allowCredit', true);
+    fixture.componentRef.setInput('customer', { id: 7, name: 'Ana' });
+    fixture.detectChanges();
+    expect(component.switchToFreeCredit()).toBeTrue();
+    fixture.detectChanges();
+  };
+
+  const abono = (amount: number, method: PaymentMethod) => {
+    credit().initialPaymentControl.setValue(amount);
+    fixture.detectChanges();
+    credit().selectInitialMethod(method);
+    fixture.detectChanges();
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCollectorComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+        { provide: PaymentMethodsCatalogService, useValue: multiCatalogMock },
+      ],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('amount', 100000);
+  });
+
+  it('ofrece medios directos para el abono (sin Wallet) y solo cuentas con id', () => {
+    openFreeCredit([multiCashMethod, multiCardMethod, twoAccountTransfer, multiWalletMethod]);
+
+    expect(credit().paymentMethods().map((m) => m.id)).toEqual(['1', '2', '3']);
+    expect(component.creditBankAccountsByMethod()['3'].map((a) => a.id)).toEqual([7, 8]);
+  });
+
+  it('transferencia con varias cuentas: pide la cuenta y no deja confirmar hasta elegirla', () => {
+    openFreeCredit([multiCashMethod, twoAccountTransfer]);
+
+    abono(40000, twoAccountTransfer);
+
+    const host = fixture.nativeElement as HTMLElement;
+    const select = host.querySelector<HTMLSelectElement>('#credit-initial-bank-account');
+    expect(select).toBeTruthy();
+    expect(host.textContent).toContain('La cuenta a la que el cliente transfirió el abono');
+    expect(component.creditTerms()).toBeNull();
+    expect(component.canSubmit()).toBeFalse();
+
+    select!.value = '8';
+    select!.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free',
+      initialPayment: 40000,
+      initialPaymentMethodId: 3,
+      initialPaymentBankAccountId: 8,
+    }));
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('transferencia con una sola cuenta: queda preseleccionada', () => {
+    openFreeCredit([multiCashMethod, multiTransferMethod]);
+
+    abono(40000, multiTransferMethod);
+
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBe(7);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('transferencia sin cuentas: aviso con enlace a configurarlas y no deja confirmar', () => {
+    openFreeCredit([multiCashMethod, noAccountTransfer]);
+
+    abono(40000, noAccountTransfer);
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('#credit-initial-bank-account')).toBeNull();
+    expect(host.textContent).toContain(
+      'No hay cuentas bancarias configuradas para recibir transferencias.',
+    );
+    const link = host.querySelector<HTMLAnchorElement>('.credit-account-link');
+    expect(link?.getAttribute('href')).toBe('/admin/settings/payments');
+    expect(component.creditTerms()).toBeNull();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('efectivo como abono: no pide cuenta y el plan queda listo (sin regresión)', () => {
+    openFreeCredit([multiCashMethod, twoAccountTransfer]);
+
+    abono(40000, multiCashMethod);
+
+    expect((fixture.nativeElement as HTMLElement)
+      .querySelector('#credit-initial-bank-account')).toBeNull();
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free', initialPayment: 40000, initialPaymentMethodId: 1,
+    }));
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBeUndefined();
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('un abono igual al total cierra el plan y lo explica', () => {
+    openFreeCredit([multiCashMethod]);
+
+    abono(100000, multiCashMethod);
+
+    expect(component.creditTerms()).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'El pago inicial debe ser menor que el total de la venta.',
+    );
+  });
 });
