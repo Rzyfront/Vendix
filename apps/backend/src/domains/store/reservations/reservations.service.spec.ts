@@ -685,6 +685,61 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     });
   });
 
+  // QUI-1123 — a service of N days runs exactly N x 24 h from its entry. The end
+  // comes from the duration, never from the end date/time the client sends.
+  describe('QUI-1123: servicio de N días = N × 24 h desde la entrada', () => {
+    const withProvider = (minutes: number) => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = {
+        ...ctx.products[0],
+        booking_mode: 'provider_required',
+        service_duration_minutes: minutes,
+        service_duration_unit: 'day',
+      };
+      ctx.prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 5, is_active: true } }),
+      };
+      return ctx;
+    };
+    const endDayOf = (booking: any) => new Date(booking.end_date).toISOString().slice(0, 10);
+
+    it('2 días entrando a las 09:00 terminan en D+2 a las 09:00 aunque el formulario mande una fecha fin D+1', async () => {
+      const ctx = withProvider(2880);
+      await ctx.service.create({
+        ...baseDto,
+        provider_id: 5,
+        start_time: '09:00',
+        end_time: '09:00',
+        end_date: '2099-09-02', // "inclusive" end date of the old form: one day short
+      });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00' });
+      expect(endDayOf(ctx.bookings[0])).toBe('2099-09-03');
+      // The availability check validates the whole span (D -> D+2).
+      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0][6]).toBe('2099-09-03');
+    });
+
+    it('3 días entrando a las 15:30 terminan en D+3 a las 15:30; una hora fin distinta se corrige', async () => {
+      const ctx = withProvider(3 * 1440);
+      await ctx.service.create({ ...baseDto, provider_id: 5, start_time: '15:30', end_time: '18:00' });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '15:30', end_time: '15:30' });
+      expect(endDayOf(ctx.bookings[0])).toBe('2099-09-04');
+    });
+
+    it('servicios de horas siguen igual: 12 h que cruzan la medianoche terminan en D+1 y 1 h no tiene fecha fin', async () => {
+      const twelve = withProvider(720);
+      twelve.products[0].service_duration_unit = 'hour';
+      await twelve.service.create({ ...baseDto, provider_id: 5, start_time: '15:00', end_time: '03:00' });
+      expect(twelve.bookings[0]).toMatchObject({ start_time: '15:00', end_time: '03:00' });
+      expect(endDayOf(twelve.bookings[0])).toBe('2099-09-02');
+
+      const hour = withProvider(60);
+      hour.products[0].service_duration_unit = 'hour';
+      await hour.service.create({ ...baseDto, provider_id: 5, start_time: '10:00', end_time: '11:00' });
+      expect(hour.bookings[0]).toMatchObject({ start_time: '10:00', end_time: '11:00' });
+      expect(hour.bookings[0].end_date ?? null).toBeNull();
+    });
+  });
+
   it('QUI-1090 B9: reserva libre — 50 reservas a la misma hora no fallan', async () => {
     const ctx = buildServiceForCreate();
     ctx.products[0] = { ...ctx.products[0], booking_mode: 'free_booking' };

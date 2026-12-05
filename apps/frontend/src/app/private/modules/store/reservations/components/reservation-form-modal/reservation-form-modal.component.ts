@@ -47,6 +47,14 @@ import {
   toDepositMethodChoices,
 } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
 
+/**
+ * QUI-1155 — services of 12 h or more (mirror of the backend `LONG_SERVICE_MIN_MINUTES`):
+ * the agenda offers an entry every `LONG_SERVICE_ENTRY_STEP_MINUTES`, and each entry runs
+ * the whole duration from there, past the closing time if needed.
+ */
+const LONG_SERVICE_MINUTES = 720;
+const LONG_SERVICE_ENTRY_STEP_MINUTES = 30;
+
 @Component({
   selector: 'app-reservation-form-modal',
   standalone: true,
@@ -106,8 +114,6 @@ export class ReservationFormModalComponent {
 
   // Date & Channel
   selectedDate = signal('');
-  /** Fecha fin de un servicio de varios días (unidad `day`); vacío = sin fecha fin. */
-  endDate = signal('');
   selectedChannel = signal('pos');
 
   // Providers
@@ -362,10 +368,52 @@ export class ReservationFormModalComponent {
     // The server refused the quote (closed day, event no longer open, ...): same answer as the booking.
     return this.planQuoteError();
   });
-  /** Servicio normal de varios días: pide fecha fin. Los de horas no cambian. */
+  /** Servicio normal de varios días: la fecha fin se calcula sola (N x 24 h). Los de horas no cambian. */
   readonly isMultiDayService = computed(
     () => this.selectedService()?.service_duration_unit === 'day' && !this.isPlan() && !this.loadingPlan(),
   );
+
+  /** Duration of the selected service in minutes (0 when unknown). */
+  private readonly serviceDurationMinutes = computed(() => {
+    const value = Number(this.selectedService()?.service_duration_minutes);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  });
+
+  /** QUI-1155: services of 12 h or more get an entry every 30 min (overlapping spans). */
+  readonly isLongService = computed(
+    () => this.serviceDurationMinutes() >= LONG_SERVICE_MINUTES && !this.isPlan(),
+  );
+
+  /**
+   * QUI-1123: end of the booking, exactly the service duration after the entry time
+   * (start time, else the arrival time, else 00:00): a service of N days ends N x 24 h
+   * later. Read-only; the backend derives the same end and ignores another one.
+   */
+  private readonly computedEnd = computed<{ date: string; time: string; daysLater: number } | null>(() => {
+    const date = (this.selectedDate() || '').split('T')[0];
+    const duration = this.serviceDurationMinutes();
+    if (!date || !duration || this.isPlan() || this.loadingPlan()) return null;
+    const startRef = this.startTime() || this.arrivalTime() || '00:00';
+    const [h = 0, m = 0] = startRef.split(':').map(Number);
+    const total = (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0) + duration;
+    const daysLater = Math.floor(total / 1440);
+    const base = new Date(`${date}T00:00:00Z`);
+    if (isNaN(base.getTime())) return null;
+    base.setUTCDate(base.getUTCDate() + daysLater);
+    const minutes = total % 1440;
+    return {
+      date: base.toISOString().slice(0, 10),
+      time: this.minutesToTime(minutes),
+      daysLater,
+    };
+  });
+
+  /** QUI-1123: end date (YYYY-MM-DD) computed from the duration; empty when unknown. */
+  readonly endDate = computed(() => this.computedEnd()?.date ?? '');
+  /** QUI-1123: end time (HH:mm) computed from the duration; empty when unknown. */
+  readonly computedEndTime = computed(() => this.computedEnd()?.time ?? '');
+  /** Whole days between the entry date and the computed end. */
+  private readonly endDaysLater = computed(() => this.computedEnd()?.daysLater ?? 0);
 
   /**
    * QUI-1090 F8 / P1-2: a service booked by date (one day or more, free booking, no
@@ -395,6 +443,15 @@ export class ReservationFormModalComponent {
     const start = this.startTime();
     const end = this.endTime();
     return !!start && !!end && end <= start;
+  });
+  /**
+   * Hint for bookings that end on another day: the real end day when it is 2+ days later
+   * (services of several days, QUI-1123), «el día siguiente» for the overnight case.
+   */
+  readonly endDayHint = computed<string | null>(() => {
+    if (this.endDaysLater() >= 2) return `termina el ${this.formatDate(this.endDate())}`;
+    if (this.endDaysLater() === 1 || this.endsNextDay()) return 'termina el día siguiente';
+    return null;
   });
   /** Booking created with a payment link: the modal stays open to hand the link over. */
   readonly linkedBooking = signal<Booking | null>(null);
@@ -588,7 +645,11 @@ export class ReservationFormModalComponent {
     const blocks = this.providerScheduleBlocks();
     if (!date) return [];
 
-    const slotMinutes = this.selectedService()?.service_duration_minutes || 30;
+    // QUI-1155: long services list an entry every 30 min, so the gaps are chunked at the
+    // entry step, not at the duration.
+    const slotMinutes = this.isLongService()
+      ? LONG_SERVICE_ENTRY_STEP_MINUTES
+      : this.selectedService()?.service_duration_minutes || 30;
     const dayOfWeek = new Date(date + 'T12:00:00').getDay();
 
     // Fallback "Cualquiera": sin proveedor seleccionado no hay
@@ -797,7 +858,6 @@ export class ReservationFormModalComponent {
         if (this.planBooksByDate()) return this.selectedDate() >= this.todayString;
       }
       if (this.requiresStation() && !this.selectedStation()) return false;
-      if (this.isMultiDayService() && this.endDate() && this.endDate() < this.selectedDate()) return false;
       return this.selectedDate() >= this.todayString;
     }
     // Provider step (only in provider mode)
@@ -843,7 +903,6 @@ export class ReservationFormModalComponent {
     this.selectedStation.set(null);
     this.loadingStations.set(false);
     this.selectedDate.set('');
-    this.endDate.set('');
     this.planDetail.set(null);
     this.planUseDeparture.set(true);
     this.planDepartureId.set(null);
@@ -1008,7 +1067,6 @@ export class ReservationFormModalComponent {
   }
 
   selectService(service: any): void {
-    this.endDate.set('');
     this.selectedService.set(service);
     this.isFreeBooking.set(service.booking_mode === 'free_booking');
     this.selectedStation.set(null);
@@ -1391,10 +1449,13 @@ export class ReservationFormModalComponent {
     const out: Record<string, FreeSlot[]> = {};
     for (const slot of slots ?? []) {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
-      (out[slot.date] ??= []).push({
-        start: String(slot.start_time).substring(0, 5),
-        end: String(slot.end_time).substring(0, 5),
-      });
+      const start = String(slot.start_time).substring(0, 5);
+      // QUI-1155: a long service entry is only its START hour (the span may end on a
+      // later day), so the day grid paints the entry window instead of the whole span.
+      const end = this.isLongService()
+        ? this.minutesToTime(Math.min(this.timeToMinutes(start) + LONG_SERVICE_ENTRY_STEP_MINUTES, 1440))
+        : String(slot.end_time).substring(0, 5);
+      (out[slot.date] ??= []).push({ start, end });
     }
     return out;
   }
@@ -1540,7 +1601,9 @@ export class ReservationFormModalComponent {
     // Check if the slot falls within ANY block
     for (const block of dayBlocks) {
       const { start: blockStart, end: blockEnd } = this.parseScheduleBlock(block);
-      if (startMin >= blockStart && endMin <= blockEnd) {
+      // QUI-1155: a long service runs past the working window by design; only its
+      // START has to fall inside a block (the backend checks the whole span is free).
+      if (startMin >= blockStart && (this.isLongService() || endMin <= blockEnd)) {
         return null; // Valid - slot is within a block
       }
     }
