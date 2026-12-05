@@ -984,6 +984,8 @@ jobs:
           --include='**/store/reservations/components/calendar/calendar-day-view/calendar-day-view.component.spec.ts'
           --include='**/store/reservations/components/calendar/calendar-container/calendar-container.component.spec.ts'
           --include='**/store/reservations/components/reservation-form-modal/reservation-form-modal.component.spec.ts'
+          --include='**/shared/components/booking-scheduler-modal/booking-scheduler-modal.component.spec.ts'
+          --include='**/ecommerce/pages/booking/booking.component.spec.ts'
           --include='**/store/scheduling/pages/agenda-shell/agenda-shell.component.spec.ts'
           --include='**/store/scheduling/agenda-access.guard.spec.ts'
           --include='**/store/scheduling/services/scheduling-api.service.spec.ts'
