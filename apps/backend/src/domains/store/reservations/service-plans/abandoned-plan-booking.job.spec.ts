@@ -87,6 +87,14 @@ describe('AbandonedPlanBookingJob', () => {
     expect(orderBranch.payments.some).toEqual({});
   });
 
+  it('never releases the booking of a $0 order (QUI-1160: a «Sin costo» plan has nothing to pay)', async () => {
+    const { job, prisma } = build();
+    await job.releaseStore(NOW);
+    const { where } = prisma.bookings.findMany.mock.calls[0][0];
+    const orderBranch = where.OR.find((branch: any) => branch.order).order;
+    expect(orderBranch.grand_total).toEqual({ gt: 0 });
+  });
+
   it('skips a booking with an open payment request (owned by the hold job)', async () => {
     const { job, prisma, tx } = build(undefined, [{ purpose: 'service_rental:77' }]);
     await expect(job.releaseStore(NOW)).resolves.toBe(0);
