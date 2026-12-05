@@ -3,6 +3,8 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
+import { PosPlanPaxStepperComponent } from './pos-plan-pax-stepper/pos-plan-pax-stepper.component';
+import { isPerPersonPlanLine } from '../utils/plan-pax.util';
 import {
   Component,
   computed,
@@ -75,6 +77,7 @@ import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
     PosCustomerTierButtonComponent,
     IconComponent,
     QuantityControlComponent,
+    PosPlanPaxStepperComponent,
     TooltipComponent,
     ModalComponent,
     ButtonComponent,
@@ -645,12 +648,17 @@ import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
                           }
                         </div>
                       } @else if (isBookedLine(item)) {
-                        <!-- A booked service is one reservation: fixed quantity, no +/- -->
-                        <span
-                          class="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100"
-                          data-testid="cart-booked-quantity"
-                          >Cant. {{ item.quantity }}</span
-                        >
+                        @if (isPerPersonPlan(item)) {
+                          <!-- QUI-1164: a per-person package shows its people; + / − change the adults -->
+                          <app-pos-plan-pax-stepper [item]="item"></app-pos-plan-pax-stepper>
+                        } @else {
+                          <!-- A booked service is one reservation: fixed quantity, no +/- -->
+                          <span
+                            class="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100"
+                            data-testid="cart-booked-quantity"
+                            >Cant. {{ item.quantity }}</span
+                          >
+                        }
                       } @else {
                         <div class="flex flex-col gap-0.5">
                           <div class="cart-stepper-sm">
@@ -2335,6 +2343,11 @@ export class PosCartModalComponent {
   /** A service line with a reservation is always one unit: no quantity stepper. */
   isBookedLine(item: CartItem): boolean {
     return isBookedServiceLine(item);
+  }
+
+  /** QUI-1164 — a per-person package line: its quantity is the group size. */
+  isPerPersonPlan(item: CartItem): boolean {
+    return isPerPersonPlanLine(item);
   }
 
   /** True when this line is sold by package (tier pack size > 1). */
