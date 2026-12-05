@@ -142,6 +142,7 @@ import {
 import { resolveOrderLineTaxTotal } from '../taxes/utils/final-price.util';
 import { resolveCategoryTaxType } from '../shipping/utils/shipping-tax.util';
 import {
+  orderHasBillableInvoiceLines,
   projectOrderInvoiceLines,
   selectBillableOrderInvoiceLines,
 } from './utils/order-invoice-lines.util';
@@ -1140,6 +1141,42 @@ export class InvoicingService {
       holder_issue: holder.issue,
       cf_overridable: isCfOverridable(holder.issue),
     };
+  }
+
+  /**
+   * QUI-1161 — ¿la orden tiene algo que facturar?
+   *
+   * Lee las MISMAS líneas que `createFromOrder` (no canceladas, con sus filas
+   * de impuesto) y las juzga con el mismo criterio
+   * (`orderHasBillableInvoiceLines`): `false` sólo cuando todas valen $0 sin
+   * impuesto y no hay envío, el caso en que `createFromOrder` lanzaría
+   * `INVOICING_CREATE_004`. Es una lectura: no crea nada ni toca consecutivos.
+   *
+   * Una orden que no se encuentra devuelve `true`: decidir su 404 es de quien
+   * la vaya a facturar, no de esta pregunta.
+   */
+  async orderHasBillableLines(order_id: number): Promise<boolean> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        discount_amount: true,
+        shipping_cost: true,
+        order_items: {
+          where: { cancelled_at: null },
+          select: {
+            quantity: true,
+            total_price: true,
+            discount_amount: true,
+            tax_amount_item: true,
+            weight: true,
+            price_unit_quantity: true,
+            order_item_taxes: true,
+          },
+        },
+      },
+    });
+    if (!order) return true;
+    return orderHasBillableInvoiceLines(order);
   }
 
   /**

@@ -344,4 +344,33 @@ describe('InvoicingService.createFromOrder — línea en $0 (QUI-1161)', () => {
     ]);
     expect(data.total_amount.toString()).toBe('124000');
   });
+
+  // El POS pregunta esto antes de decir «Emitiendo…»: debe contestar igual que
+  // `createFromOrder` decide, leyendo sólo las líneas no canceladas.
+  describe('orderHasBillableLines', () => {
+    const ask = async (order: Record<string, unknown>) => {
+      prisma.orders.findFirst.mockResolvedValue(buildOrder(order));
+      return service.orderHasBillableLines(9001);
+    };
+
+    it('orden 100 % en $0 ⇒ false, y lee sólo las líneas no canceladas', async () => {
+      await expect(
+        ask({ discount_amount: money('0'), shipping_cost: money('0'), order_items: [cava()] }),
+      ).resolves.toBe(false);
+      expect(prisma.orders.findFirst.mock.calls[0][0]).toMatchObject({
+        where: { id: 9001 },
+        select: { order_items: { where: { cancelled_at: null } } },
+      });
+    });
+
+    it('cava $0 + bebidas ⇒ true', async () => {
+      await expect(ask(kavaOrder())).resolves.toBe(true);
+    });
+
+    it('sólo $0 pero con envío cobrado ⇒ true', async () => {
+      await expect(
+        ask({ discount_amount: money('0'), shipping_cost: money('8000'), order_items: [cava()] }),
+      ).resolves.toBe(true);
+    });
+  });
 });
