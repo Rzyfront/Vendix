@@ -210,9 +210,35 @@ describe('/api/v1/received-invoices (recepción de facturas de proveedores)', ()
       const real = await failure(create(body((b) => delete b.invoice_number)));
       expect([sim.getStatus(), errorCode(sim)]).toEqual([real.getStatus(), errorCode(real)]);
       expect(errorCode(await failure(create({ xml: '<x' }, test())))).toBe('API_V1_VALIDATION');
+      expect(errorCode(await failure(create({ xml: null }, live())))).toBe('API_V1_VALIDATION');
+      expect(errorCode(await failure(create({ xml_base64: null }, test())))).toBe('API_V1_VALIDATION');
+      expect(errorCode(await failure(create(body((b) => { b.items = []; }), test())))).toBe('API_V1_VALIDATION');
+      expect(errorCode(await failure(create(body((b) => { b.items[0].quantity = '0'; }), test())))).toBe('API_V1_VALIDATION');
+      expect(errorCode(await failure(create(body((b) => { b.issue_date = '2026-12-01T10:00:00Z'; }), test())))).toBe('API_V1_VALIDATION');
+
+      const listed = await list(live());
+      expect(listed.data[0].receiver).toEqual({ tax_id: '900333444', name: 'Comercio del Aliado SAS' });
 
       await expect(list(test())).resolves.toMatchObject({ data: [], total: 0 });
       expect(errorCode(await failure(get(String(out.id), test())))).toBe('API_V1_DOCUMENT_NOT_FOUND');
+    });
+
+    it('deduplicación manual usa idempotency_key exacto cuando coexisten filas con y sin CUFE', async () => {
+      // 1. Fila con CUFE
+      const withCufe = await create(body());
+      expect(withCufe.status).toBe(201);
+      expect(withCufe.out.duplicate).toBe(false);
+
+      // 2. Fila sin CUFE con mismo emisor + número + fecha → distinta idempotency_key (doc: vs key:)
+      const noCufe1 = await create(body((b) => delete b.document_key));
+      expect(noCufe1.status).toBe(201);
+      expect(noCufe1.out.duplicate).toBe(false);
+
+      // 3. Reenviar la fila sin CUFE → debe detectarla como duplicado (200 duplicate: true)
+      const noCufe2 = await create(body((b) => delete b.document_key));
+      expect(noCufe2.status).toBe(200);
+      expect(noCufe2.out.duplicate).toBe(true);
+      expect(noCufe2.out.id).toBe(noCufe1.out.id);
     });
   });
 });

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createHash } from 'crypto';
 import type { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { firstValueFrom, from } from 'rxjs';
@@ -227,11 +228,13 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
           (r) =>
             r.organization_id === where.organization_id &&
             r.accounting_entity_id === where.accounting_entity_id &&
-            (where.document_key
-              ? r.document_key === where.document_key
-              : r.issuer_tax_id.toLowerCase() === where.issuer_tax_id.equals.toLowerCase() &&
-                r.document_type === where.document_type &&
-                r.invoice_number.toLowerCase() === where.invoice_number.equals.toLowerCase()),
+            (where.idempotency_key
+              ? r.idempotency_key === where.idempotency_key
+              : where.document_key
+                ? r.document_key === where.document_key
+                : r.issuer_tax_id.toLowerCase() === where.issuer_tax_id.equals.toLowerCase() &&
+                  r.document_type === where.document_type &&
+                  r.invoice_number.toLowerCase() === where.invoice_number.equals.toLowerCase()),
         ) ?? null,
       ),
     },
@@ -447,15 +450,26 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
       };
     }),
   };
-  const sameIdentity = (r: any, ctx: any, d: any) =>
-    r.accounting_entity_id === ctx.accounting_entity_id &&
-    (d.document_key
-      ? r.document_key === d.document_key.toLowerCase()
-      : r.issuer_tax_id.toLowerCase() === d.issuer_tax_id.toLowerCase() &&
-        r.document_type === d.document_type &&
-        r.invoice_number.toLowerCase() === d.invoice_number.toLowerCase());
+  const computeIdemKey = (d: any) => {
+    const key = d.document_key?.trim().toLowerCase();
+    if (key) {
+      return key.length <= 128
+        ? `key:${key}`
+        : `key:${createHash('sha256').update(key, 'utf8').digest('hex')}`;
+    }
+    const identity = [
+      d.issuer_tax_id.trim().toLowerCase(),
+      d.document_type,
+      d.invoice_number.trim().toLowerCase(),
+      String(d.issue_date).slice(0, 10),
+    ].join('|');
+    return `doc:${createHash('sha256').update(identity, 'utf8').digest('hex')}`;
+  };
   const receive = (ctx: any, d: any, source: string) => {
-    const existing = db.received.find((r) => sameIdentity(r, ctx, d));
+    const idempotency_key = computeIdemKey(d);
+    const existing = db.received.find(
+      (r) => r.accounting_entity_id === ctx.accounting_entity_id && r.idempotency_key === idempotency_key,
+    );
     if (existing) {
       if (existing.total_amount !== d.total_amount) {
         throw new ConflictException({ reason_code: 'DOCUMENT_KEY_CONFLICT' });
@@ -467,6 +481,7 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
       organization_id: ctx.organization_id,
       accounting_entity_id: ctx.accounting_entity_id,
       store_id: ctx.store_id,
+      idempotency_key,
       document_type: d.document_type,
       invoice_number: d.invoice_number,
       document_key: d.document_key?.toLowerCase() ?? null,
@@ -497,7 +512,33 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
       return { outcome: r.created ? 'created' : 'duplicate', ...r };
     }),
     list: jest.fn(async (ctx: any, q: any) => {
-      const data = db.received.filter((r) => r.store_id === ctx.store_id);
+      // Project the same fields as ReceivedDocumentsService.listSelect()
+      const data = db.received
+        .filter((r) => r.store_id === ctx.store_id)
+        .map((r) => ({
+          id: r.id,
+          store_id: r.store_id,
+          document_type: r.document_type,
+          source_channel: r.source_channel,
+          issuer_tax_id: r.issuer_tax_id,
+          issuer_name: r.issuer_name,
+          receiver_tax_id: r.receiver_tax_id,
+          receiver_name: r.receiver_name,
+          invoice_number: r.invoice_number,
+          document_key: r.document_key,
+          issue_date: r.issue_date,
+          due_date: r.due_date,
+          currency: r.currency,
+          subtotal_amount: r.subtotal_amount,
+          discount_amount: r.discount_amount,
+          tax_amount: r.tax_amount,
+          total_amount: r.total_amount,
+          processing_status: r.processing_status,
+          validation_status: r.validation_status,
+          review_status: r.review_status,
+          source_metadata: undefined,
+          created_at: r.created_at,
+        }));
       return { data, total: data.length, page: q.page, limit: q.limit };
     }),
     findOne: jest.fn(async (ctx: any, id: number) => {

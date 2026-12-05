@@ -1721,7 +1721,8 @@ export class ReceivedDocumentsService {
   private listSelect() {
     return {
       id: true, store_id: true, document_type: true, source_channel: true,
-      issuer_tax_id: true, issuer_name: true, invoice_number: true, document_key: true,
+      issuer_tax_id: true, issuer_name: true, receiver_tax_id: true, receiver_name: true,
+      invoice_number: true, document_key: true,
       issue_date: true, due_date: true, currency: true, subtotal_amount: true,
       discount_amount: true, tax_amount: true, total_amount: true,
       processing_status: true, validation_status: true, review_status: true,

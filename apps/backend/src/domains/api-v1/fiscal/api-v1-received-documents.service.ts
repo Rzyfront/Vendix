@@ -217,33 +217,42 @@ export class ApiV1ReceivedDocumentsService {
   }
 
   /**
-   * Id of the document of this fiscal entity with the same identity the inbox
-   * deduplicates by (CUFE, else NIT + type + number + date), before creating.
+   * Id of the document of this fiscal entity with the same `idempotency_key`
+   * the inbox deduplicates by (`key:<cufe>` or `doc:<sha256>`), before creating.
    * `createManual` answers the existing document on a duplicate without
-   * saying so; this tells the partner whether anything new was stored.
+   * saying so; querying the unique `idempotency_key` matches `ReceivedDocumentsService`
+   * 1-to-1 and avoids false negatives when keyed and unkeyed rows coexist.
    */
   private async findSameIdentity(
     ctx: ReceivedDocumentsContext,
     dto: ManualReceivedDocumentDto,
   ): Promise<number | null> {
-    const key = dto.document_key?.trim().toLowerCase();
+    const idempotency_key = this.manualIdempotencyKey(dto);
     const row = await this.prisma.received_documents.findFirst({
       where: {
         organization_id: ctx.organization_id,
         accounting_entity_id: ctx.accounting_entity_id,
-        ...(key
-          ? { document_key: key }
-          : {
-              // The inbox key lowercases NIT and number: match it.
-              issuer_tax_id: { equals: dto.issuer_tax_id.trim(), mode: 'insensitive' as const },
-              document_type: dto.document_type,
-              invoice_number: { equals: dto.invoice_number.trim(), mode: 'insensitive' as const },
-              issue_date: new Date(`${dto.issue_date.slice(0, 10)}T00:00:00.000Z`),
-            }),
+        idempotency_key,
       },
       select: { id: true },
     });
     return row?.id ?? null;
+  }
+
+  private manualIdempotencyKey(dto: ManualReceivedDocumentDto): string {
+    const key = dto.document_key?.trim().toLowerCase();
+    if (key) {
+      return key.length <= 128
+        ? `key:${key}`
+        : `key:${createHash('sha256').update(key, 'utf8').digest('hex')}`;
+    }
+    const identity = [
+      dto.issuer_tax_id.trim().toLowerCase(),
+      dto.document_type,
+      dto.invoice_number.trim().toLowerCase(),
+      dto.issue_date.slice(0, 10),
+    ].join('|');
+    return `doc:${createHash('sha256').update(identity, 'utf8').digest('hex')}`;
   }
 
   private async findOne(ctx: ReceivedDocumentsContext, id: number) {
@@ -282,15 +291,14 @@ export class ApiV1ReceivedDocumentsService {
   }
 
   private xmlBytes(dto: V1ReceivedXmlDto): Buffer {
-    const both = dto.xml !== undefined && dto.xml_base64 !== undefined;
-    const none = dto.xml === undefined && dto.xml_base64 === undefined;
-    if (both || none) {
+    const hasXml = typeof dto.xml === 'string';
+    const hasB64 = typeof dto.xml_base64 === 'string';
+    if (hasXml === hasB64) {
       throw validationError({ xml: ['Envía exactamente uno de xml o xml_base64.'] });
     }
-    const bytes =
-      dto.xml !== undefined
-        ? Buffer.from(dto.xml, 'utf8')
-        : Buffer.from(dto.xml_base64!, 'base64');
+    const bytes = hasXml
+      ? Buffer.from(dto.xml!, 'utf8')
+      : Buffer.from(dto.xml_base64!, 'base64');
     if (!bytes.length) throw validationError({ xml: ['El XML está vacío.'] });
     return bytes;
   }
@@ -351,6 +359,20 @@ export class ApiV1ReceivedDocumentsService {
     principal: Pick<ApiKeyPrincipal, 'store_id'>,
     dto: ManualReceivedDocumentDto,
   ): V1ReceptionResult {
+    const fields: Record<string, string[]> = {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dto.issue_date)) {
+      fields.issue_date = ['issue_date debe tener formato YYYY-MM-DD.'];
+    }
+    if (dto.due_date && !/^\d{4}-\d{2}-\d{2}$/.test(dto.due_date)) {
+      fields.due_date = ['due_date debe tener formato YYYY-MM-DD.'];
+    }
+    if (!Array.isArray(dto.items) || dto.items.length === 0) {
+      fields.items = ['Envía al menos un ítem en items.'];
+    } else if (dto.items.some((it) => !(Number(it.quantity) > 0))) {
+      fields.items = ['La cantidad (quantity) de cada ítem debe ser mayor a cero.'];
+    }
+    if (Object.keys(fields).length) throw validationError(fields);
+
     const now = new Date().toISOString();
     return {
       duplicate: false,
