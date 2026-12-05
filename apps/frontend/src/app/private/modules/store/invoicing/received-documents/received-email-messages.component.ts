@@ -110,6 +110,8 @@ export class ReceivedEmailMessagesComponent {
   private readonly window = this.document.defaultView;
   readonly tenantKey = input.required<string>();
   readonly contextReady = input(false);
+  /** Organization panel: the establishment whose email history is shown (null in the store panel). */
+  readonly organizationStoreId = input<number | null>(null);
   readonly canRead = input(false);
   readonly canImport = input(false);
   readonly canConfigure = input(false);
@@ -169,7 +171,7 @@ export class ReceivedEmailMessagesComponent {
   constructor() {
     effect(() => {
       // Permission changes are also security boundaries, not merely a visual refresh.
-      void this.tenantKey(); void this.contextReady(); void this.canRead(); void this.canImport();
+      void this.tenantKey(); void this.organizationStoreId(); void this.contextReady(); void this.canRead(); void this.canImport();
       void this.canConfigure(); void this.canSync(); void this.isActive(); void this.view();
       untracked(() => {
         this.invalidate(); this.rowsData.set([]); this.total.set(0); this.totalPages.set(0); this.page.set(1);
@@ -223,7 +225,7 @@ export class ReceivedEmailMessagesComponent {
     if (!this.available() || this.inFlight || this.busy() || this.destroyed) return;
     this.clearTimer(); this.inFlight = true; this.loading.set(true);
     const generation = this.generation; const key = this.contextKey();
-    this.request = this.api.messages({ page: this.page(), limit: this.limit, view: this.view(), archived: this.view() === 'history' && this.archived() }).pipe(
+    this.request = this.api.messages({ page: this.page(), limit: this.limit, view: this.view(), archived: this.view() === 'history' && this.archived() }, this.organizationStoreId()).pipe(
       timeout(20_000), takeUntilDestroyed(this.destroyRef), finalize(() => {
         if (generation !== this.generation || key !== this.contextKey() || this.destroyed) return;
         this.inFlight = false; this.loading.set(false); this.schedule();
@@ -250,7 +252,7 @@ export class ReceivedEmailMessagesComponent {
     if (!this.available() || this.busy() || this.protectedState() || !this.rows().some((item) => item.id === row.id)) return;
     this.detailKey.set(this.contextKey()); this.detailData.set(projectReceivedEmailMessage(row)); this.detailError.set(null); this.instruction.set(null); this.metadataOpen.set(true); this.detailLoading.set(true);
     const generation = this.generation; const key = this.contextKey();
-    this.detailRequest = this.api.message(row.id).pipe(timeout(20_000), takeUntilDestroyed(this.destroyRef), finalize(() => {
+    this.detailRequest = this.api.message(row.id, this.organizationStoreId()).pipe(timeout(20_000), takeUntilDestroyed(this.destroyRef), finalize(() => {
       if (generation === this.generation && key === this.contextKey()) this.detailLoading.set(false);
     })).subscribe({
       next: (message) => { if (this.current(generation, key) && this.metadataOpen()) this.detailData.set(projectReceivedEmailMessage(message)); },
@@ -271,12 +273,12 @@ export class ReceivedEmailMessagesComponent {
   confirmDiscard(): void {
     if (!this.mayConfirmDiscard()) return;
     const row = this.selection!; const reason = this.discardReason.value.trim();
-    this.mutate(this.api.discard(row.id, { expected_version: row.version, ...(reason ? { reason } : {}) }), 'Correo archivado. Las facturas no cambiaron.');
+    this.mutate(this.api.discard(row.id, { expected_version: row.version, ...(reason ? { reason } : {}) }, this.organizationStoreId()), 'Correo archivado. Las facturas no cambiaron.');
   }
   confirmRetry(): void {
     if (!this.mayConfirmRetry()) return;
     const row = this.selection!;
-    this.mutate(this.api.retry(row.id, row.version), 'Reintento solicitado. Consulta el estado cuando termine el procesamiento.');
+    this.mutate(this.api.retry(row.id, row.version, this.organizationStoreId()), 'Reintento solicitado. Consulta el estado cuando termine el procesamiento.');
   }
   openDocument(id: number): void {
     if (this.available() && !this.detailLoading() && Number.isSafeInteger(id) && id > 0 && this.detail()?.parts.some((part) => part.document_id === id)) { this.closeMetadata(); this.documentRequested.emit(id); }
@@ -323,7 +325,7 @@ export class ReceivedEmailMessagesComponent {
     this.snapshotKey.set(this.contextKey()); this.rowsData.set(result.data); this.total.set(result.meta.total); this.totalPages.set(result.meta.totalPages ?? Math.ceil(result.meta.total / this.limit));
   }
   private isCurrentRow(row: ReceivedEmailMessage): boolean { return this.rows().some((item) => item.id === row.id) || this.detail()?.id === row.id; }
-  private contextKey(): string { return JSON.stringify([this.tenantKey(), this.contextReady(), this.canRead(), this.canImport(), this.canConfigure(), this.canSync(), this.isActive(), this.view()]); }
+  private contextKey(): string { return JSON.stringify([this.tenantKey(), this.organizationStoreId(), this.contextReady(), this.canRead(), this.canImport(), this.canConfigure(), this.canSync(), this.isActive(), this.view()]); }
   private current(generation: number, key: string): boolean { return generation === this.generation && key === this.contextKey() && !this.destroyed && this.available(); }
   private schedule(): void { this.clearTimer(); if (this.available() && !this.busy() && !this.destroyed) this.timer = setTimeout(() => this.refresh(), receivedInboxRefreshDelay(this.failures)); }
   private clearTimer(): void { if (this.timer) clearTimeout(this.timer); this.timer = undefined; }

@@ -2,10 +2,6 @@ import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../common/responses/response.service';
 
 import { OrgIcaService } from './org-ica.service';
@@ -25,8 +21,7 @@ import {
  * store when `fiscal_scope=STORE`.
  */
 @Controller('organization/taxes/ica')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgIcaController {
   constructor(
     private readonly ica_service: OrgIcaService,

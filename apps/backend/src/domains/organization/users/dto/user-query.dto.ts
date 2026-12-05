@@ -8,6 +8,7 @@ import {
 } from 'class-validator';
 import { user_state_enum } from '@prisma/client';
 import { Transform } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class UserQueryDto {
   @IsOptional()
@@ -40,7 +41,7 @@ export class UserQueryDto {
   role?: string;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   include_non_production?: boolean;
 }

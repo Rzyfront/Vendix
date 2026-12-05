@@ -1,10 +1,5 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-  SkipModuleFlowGuard,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards } from '@nestjs/common';
 import {
   Controller,
@@ -28,8 +23,7 @@ import {
 import { RequestContextService } from '../../../../common/context/request-context.service';
 
 @Controller('store/accounting/account-mappings')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class AccountMappingController {
   constructor(
     private readonly account_mapping_service: AccountMappingService,
@@ -58,14 +52,12 @@ export class AccountMappingController {
    * static routes ahead of dynamic ones.
    */
   @Get('keys')
-  @SkipModuleFlowGuard() // bootstrap: wizard renders the mapping form while module is still WIP
   @Permissions('store:accounting:account_mappings:read')
   getMappingKeys() {
     return this.response_service.success(buildMappingKeyCatalog());
   }
 
   @Get()
-  @SkipModuleFlowGuard() // bootstrap: wizard reads current mapping state during setup
   @Permissions('store:accounting:account_mappings:read')
   async getMappings(
     @Query('prefix') prefix?: string,
@@ -83,7 +75,6 @@ export class AccountMappingController {
   }
 
   @Put()
-  @SkipModuleFlowGuard() // bootstrap: wizard bulk-upserts mappings to satisfy ACTIVE requirements
   @Permissions('store:accounting:account_mappings:update')
   async bulkUpsertMappings(@Body() dto: UpsertAccountMappingDto) {
     const context = this.getContext();
@@ -100,7 +91,6 @@ export class AccountMappingController {
   }
 
   @Post('reset')
-  @SkipModuleFlowGuard() // bootstrap: wizard may reset mappings to defaults during setup
   @Permissions('store:accounting:account_mappings:create')
   @HttpCode(HttpStatus.OK)
   async resetToDefaults(@Body() dto: ResetAccountMappingDto) {

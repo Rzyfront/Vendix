@@ -1,4 +1,4 @@
-import { Component, input, inject } from '@angular/core';
+import { Component, input, inject, computed } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
 import { Observable, map } from 'rxjs';
@@ -12,6 +12,7 @@ import {
 } from '../../interfaces/payroll.interface';
 import { StatsComponent } from '../../../../../../shared/components/stats/stats.component';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 
 @Component({
   selector: 'vendix-payroll-stats',
@@ -84,7 +85,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
         <app-stats
           title="Salario Promedio"
           [value]="formatCurrency(runAvgSalary() || 0)"
-          smallText="Promedio por empleado"
+          [smallText]="avgPeriodLabel()"
           iconName="bar-chart-2"
           iconBgColor="bg-purple-100"
           iconColor="text-purple-600"
@@ -145,6 +146,18 @@ export class PayrollStatsComponent {
     this.payrollRunStats$.pipe(map((s) => s?.avg_salary || 0)),
     { initialValue: 0 },
   );
+
+  private readonly avgPeriodEnd = toSignal(
+    this.payrollRunStats$.pipe(map((s) => s?.avg_salary_period_end ?? null)),
+    { initialValue: null as string | null },
+  );
+  /** «Salario promedio» is of the latest period: say which one. */
+  readonly avgPeriodLabel = computed(() => {
+    const end = this.avgPeriodEnd();
+    return end
+      ? `Por empleado · período al ${formatDateOnlyUTC(end)}`
+      : 'Por empleado del período';
+  });
 
   formatCurrency(value: number): string {
     return this.currencyService.format(value || 0);

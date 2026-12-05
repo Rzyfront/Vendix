@@ -20,6 +20,12 @@ export interface TicketItem {
    */
   saleUnitCode?: string | null;
   saleQuantity?: number | null;
+  /**
+   * QUI-1080 — unidad en la que está expresado el precio ("kg" aunque la
+   * línea se pesara en "g"). Ausente = el precio sale sin sufijo; nunca se cae
+   * a `saleUnitCode` (diría "$25.000/g"). Persistirla en la orden: QUI-1096.
+   */
+  priceUnitCode?: string | null;
   serials?: string[];
   /**
    * QUI-653 — la línea se empaca y el cliente se la lleva, aunque pertenezca al

@@ -1,6 +1,66 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 
+/** Estados de una cuenta por cobrar que cuentan como cartera abierta. */
+export const AR_AGING_OPEN_STATUSES = ['open', 'partial', 'overdue'] as const;
+
+export type ArAgingBucketKey =
+  | 'current'
+  | 'days_1_30'
+  | 'days_31_60'
+  | 'days_61_90'
+  | 'days_91_120'
+  | 'days_120_plus';
+
+/**
+ * Cortes de edades de la pantalla de cartera, en orden. Única fuente: el
+ * reporte de la pantalla y Vex (FV4) clasifican con `arAgingBucketKey`.
+ */
+export const AR_AGING_BUCKETS: ReadonlyArray<{
+  key: ArAgingBucketKey;
+  label: string;
+}> = [
+  { key: 'current', label: 'Al día' },
+  { key: 'days_1_30', label: '1 a 30 días' },
+  { key: 'days_31_60', label: '31 a 60 días' },
+  { key: 'days_61_90', label: '61 a 90 días' },
+  { key: 'days_91_120', label: '91 a 120 días' },
+  { key: 'days_120_plus', label: 'Más de 120 días' },
+];
+
+/** Días vencidos de una cuenta a la fecha de corte (negativo = por vencer). */
+export function arAgingDaysOverdue(due_date: Date | string, now: Date): number {
+  return Math.floor(
+    (now.getTime() - new Date(due_date).getTime()) / (1000 * 60 * 60 * 24),
+  );
+}
+
+/** Rango de edad de una cuenta según sus días vencidos. */
+export function arAgingBucketKey(days_overdue: number): ArAgingBucketKey {
+  if (days_overdue <= 0) return 'current';
+  if (days_overdue <= 30) return 'days_1_30';
+  if (days_overdue <= 60) return 'days_31_60';
+  if (days_overdue <= 90) return 'days_61_90';
+  if (days_overdue <= 120) return 'days_91_120';
+  return 'days_120_plus';
+}
+
+/** Una cuenta abierta con su edad, tal cual la clasifica la pantalla. */
+export interface ArAgingDetailRow {
+  id: number;
+  customer_id: number;
+  customer_name: string;
+  document_number: string | null;
+  issue_date: Date;
+  due_date: Date;
+  original_amount: number;
+  paid_amount: number;
+  balance: number;
+  status: string;
+  days_overdue: number;
+  bucket: ArAgingBucketKey;
+}
+
 @Injectable()
 export class ArAgingService {
   private readonly logger = new Logger(ArAgingService.name);
@@ -12,7 +72,7 @@ export class ArAgingService {
     const now = new Date();
 
     const all = await this.prisma.accounts_receivable.findMany({
-      where: { status: { in: ['open', 'partial', 'overdue'] } },
+      where: { status: { in: [...AR_AGING_OPEN_STATUSES] } },
       select: {
         id: true,
         balance: true,
@@ -37,25 +97,10 @@ export class ArAgingService {
     > = {};
 
     for (const ar of all) {
-      const days_overdue = Math.floor(
-        (now.getTime() - new Date(ar.due_date).getTime()) /
-          (1000 * 60 * 60 * 24),
-      );
+      const days_overdue = arAgingDaysOverdue(ar.due_date, now);
       const amount = Number(ar.balance);
 
-      if (days_overdue <= 0) {
-        buckets.current += amount;
-      } else if (days_overdue <= 30) {
-        buckets.days_1_30 += amount;
-      } else if (days_overdue <= 60) {
-        buckets.days_31_60 += amount;
-      } else if (days_overdue <= 90) {
-        buckets.days_61_90 += amount;
-      } else if (days_overdue <= 120) {
-        buckets.days_91_120 += amount;
-      } else {
-        buckets.days_120_plus += amount;
-      }
+      buckets[arAgingBucketKey(days_overdue)] += amount;
 
       // Accumulate per customer
       if (!customer_breakdown[ar.customer_id]) {
@@ -80,6 +125,57 @@ export class ArAgingService {
         .sort((a, b) => b.total - a.total)
         .slice(0, 10),
     };
+  }
+
+  // ─── AGING DETAIL (FV4) ────────────────────────────────────
+  /**
+   * Cada cuenta abierta con su edad, con las mismas reglas de
+   * `getAgingReport` (estados, días vencidos y cortes). Sin filtro, la suma de
+   * los saldos es el total de la pantalla.
+   */
+  async getAgingDetail(
+    filter: { customer_id?: number; now?: Date } = {},
+  ): Promise<ArAgingDetailRow[]> {
+    const now = filter.now ?? new Date();
+    const rows = await this.prisma.accounts_receivable.findMany({
+      where: {
+        status: { in: [...AR_AGING_OPEN_STATUSES] },
+        ...(filter.customer_id ? { customer_id: filter.customer_id } : {}),
+      },
+      select: {
+        id: true,
+        customer_id: true,
+        document_number: true,
+        issue_date: true,
+        due_date: true,
+        original_amount: true,
+        paid_amount: true,
+        balance: true,
+        status: true,
+        customer: { select: { first_name: true, last_name: true } },
+      },
+      orderBy: [{ due_date: 'asc' }, { id: 'asc' }],
+    });
+
+    return rows.map((ar) => {
+      const days_overdue = arAgingDaysOverdue(ar.due_date, now);
+      return {
+        id: ar.id,
+        customer_id: ar.customer_id,
+        customer_name:
+          `${ar.customer?.first_name || ''} ${ar.customer?.last_name || ''}`.trim() ||
+          'N/A',
+        document_number: ar.document_number ?? null,
+        issue_date: ar.issue_date,
+        due_date: ar.due_date,
+        original_amount: Number(ar.original_amount),
+        paid_amount: Number(ar.paid_amount),
+        balance: Number(ar.balance),
+        status: ar.status,
+        days_overdue,
+        bucket: arAgingBucketKey(days_overdue),
+      };
+    });
   }
 
   // ─── UPDATE OVERDUE STATUS ─────────────────────────────────

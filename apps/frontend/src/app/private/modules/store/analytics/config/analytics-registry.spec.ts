@@ -37,8 +37,8 @@ describe('AnalyticsRegistry', () => {
   });
 
   describe('ANALYTICS_VIEWS', () => {
-    it('should have 39 views', () => {
-      expect(ANALYTICS_VIEWS).toHaveSize(39);
+    it('should have 40 views', () => {
+      expect(ANALYTICS_VIEWS).toHaveSize(40);
     });
 
     it('should have unique keys', () => {
@@ -64,9 +64,9 @@ describe('AnalyticsRegistry', () => {
       expect(salesViews).toHaveSize(9);
     });
 
-    it('should have inventory with 7 views', () => {
+    it('should have inventory with 8 views', () => {
       const inventoryViews = getViewsByCategory('inventory');
-      expect(inventoryViews).toHaveSize(7);
+      expect(inventoryViews).toHaveSize(8);
     });
 
     it('should have dispatch with 3 views', () => {

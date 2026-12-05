@@ -912,3 +912,50 @@ describe('AccountingEventsListener production.sale_cogs (QUI-995 F1)', () => {
     expect(auto_entry_service.onProductionSaleCogs).not.toHaveBeenCalled();
   });
 });
+
+describe('AccountingEventsListener payroll accrual (P-FQ3.1)', () => {
+  const build = () => {
+    const auto_entry_service = {
+      onPayrollApproved: jest.fn().mockResolvedValue({ id: 9 }),
+    };
+    const listener = new AccountingEventsListener(
+      auto_entry_service as any,
+      { getMapping: jest.fn() } as any,
+      { isSubflowEnabled: jest.fn().mockResolvedValue(true) } as any,
+      { getPlatformContext: jest.fn() } as any,
+      { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,
+    );
+    return { listener, auto_entry_service };
+  };
+  const event = {
+    payroll_run_id: 50,
+    organization_id: 1,
+    store_id: 2,
+    total_earnings: 1000,
+    total_employer_costs: 200,
+    total_deductions: 100,
+    total_net_pay: 900,
+    health_deduction: 40,
+    pension_deduction: 40,
+    total_retention: 25,
+    approved_by: 9,
+  };
+
+  it('payroll.approved (store without electronic payroll) books the accrual for the run', async () => {
+    const { listener, auto_entry_service } = build();
+    await listener.handlePayrollApproved(event);
+    expect(auto_entry_service.onPayrollApproved).toHaveBeenCalledTimes(1);
+    expect(auto_entry_service.onPayrollApproved).toHaveBeenCalledWith(
+      expect.objectContaining({ payroll_run_id: 50, total_retention: 25, user_id: 9 }),
+    );
+  });
+
+  it('payroll.dian_accepted keeps routing to the same idempotent accrual (transmitting stores unchanged)', async () => {
+    const { listener, auto_entry_service } = build();
+    await listener.handlePayrollDianAccepted(event);
+    expect(auto_entry_service.onPayrollApproved).toHaveBeenCalledTimes(1);
+    expect(auto_entry_service.onPayrollApproved).toHaveBeenCalledWith(
+      expect.objectContaining({ payroll_run_id: 50 }),
+    );
+  });
+});

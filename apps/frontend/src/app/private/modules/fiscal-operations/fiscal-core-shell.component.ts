@@ -13,6 +13,7 @@ import { filter, map, startWith } from 'rxjs/operators';
 
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { FiscalArea } from '../../../core/models/fiscal-status.model';
+import { FiscalModuleNoticeComponent } from '../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 import { FiscalManagementPanelComponent } from '../../../shared/components/fiscal-management-panel/fiscal-management-panel.component';
 import {
   StickyHeaderActionButton,
@@ -100,11 +101,12 @@ function basePrefixForScope(scope: FiscalApiScope): string {
 /**
  * Single entry-point for the fiscal module.
  *
- * Renders either the *activation layer* (`FiscalManagementPanel` +
- * wizard CTA) when no fiscal area is in ACTIVE/LOCKED state, or the
- * *operation layer* (6 fiscal tabs + sticky-header) when at least one
- * area is already active. The decision is reactive — it follows the
- * `fiscalStatus` signal exposed by `AuthFacade`.
+ * Always renders the *operation layer* (fiscal tabs + sticky-header). F3-R4
+ * (R2, R6 · DT-66): while no fiscal area is ACTIVE/LOCKED, a light,
+ * informative band sits above the tabs offering the guided setup. It is always
+ * shown in that state, has no way to dismiss it, opens no modal and never
+ * replaces the module. The full activation panel stays at `activation`.
+ * The organization panel keeps today's full activation layer until F6.
  */
 @Component({
   selector: 'app-fiscal-core-shell',
@@ -113,6 +115,7 @@ function basePrefixForScope(scope: FiscalApiScope): string {
     CommonModule,
     RouterOutlet,
     StickyHeaderComponent,
+    FiscalModuleNoticeComponent,
     FiscalManagementPanelComponent,
   ],
   template: `
@@ -123,17 +126,27 @@ function basePrefixForScope(scope: FiscalApiScope): string {
         <div class="fiscal-shell__body">
           <router-outlet />
         </div>
-      } @else if (showActivation()) {
-        <!-- Sin áreas fiscales activas: el panel de manejo fiscal es el
-             empty-state guiado (sus tarjetas por área ya enlazan al wizard).
-             Va directo al slot, SIN wrapper con padding/CTA encima, para que
-             su app-sticky-header quede pegado a la parte superior del slot. -->
+      } @else if (showActivationPanel()) {
+        <!-- Panel de organización (F6, sin cambios en F3): sin áreas activas el
+             panel de manejo fiscal sigue siendo el estado vacío guiado. -->
         <app-fiscal-management-panel />
       } @else {
+        @if (scope() !== 'platform') {
+          <!-- F3-R4, F5-R15 · DT-66: light band above the tabs, no modal, no
+               way to dismiss it. Not activated: the F3 text word for word (F4
+               moved it into the shared component); active with pending items:
+               «Así no va a funcionar la emisión». -->
+          <app-fiscal-module-notice
+            class="fiscal-shell__setup-band"
+            kind="setup"
+            area="fiscal"
+            [scope]="scope() === 'organization' ? 'organization' : 'store'"
+          />
+        }
         <!-- Capa OPERACIÓN: el shell es dueño del sticky-header con tabs. -->
         <app-sticky-header
           [title]="shellTitle()"
-          [subtitle]="shellTitle()"
+          [subtitle]="shellSubtitle()"
           icon="file-check"
           variant="glass"
           [showBackButton]="true"
@@ -204,10 +217,24 @@ export class FiscalCoreShellComponent {
     );
   });
 
+  /** Organization panel only (unchanged until F6): the panel replaces the tabs. */
+  readonly showActivationPanel = computed<boolean>(
+    () => this.scope() === 'organization' && this.showActivation(),
+  );
+
   /** Título del sticky-header: tenants ven "Operación fiscal", plataforma ve "Fiscal Vendix". */
   readonly shellTitle = computed<string>(() =>
     this.scope() === 'platform' ? 'Fiscal Vendix' : 'Operación fiscal',
   );
+
+  /**
+   * Subtitle of the sticky header: names the section, never repeats the title
+   * (the same text twice rendered a duplicated header).
+   */
+  readonly shellSubtitle = computed<string>(() => {
+    const tab = TAB_DEFINITIONS.find((t) => t.id === this.activeTabId());
+    return tab ? tab.label : '';
+  });
 
   /** Ruta de retorno del botón "atrás" del sticky-header. */
   readonly backRoute = computed<string>(() =>
@@ -252,10 +279,13 @@ export class FiscalCoreShellComponent {
   ]);
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
-    // Refresh is always available; the working/loading state of the
-    // concrete operations tab is surfaced via the service so we just
-    // emit the action descriptors here.
-    return this.headerActionsList();
+    // «Generar mes» only exists where its handler is mounted and its result
+    // is visible (Obligaciones). Elsewhere (e.g. Identidad) it was a dead
+    // button, so it is not offered.
+    const showGenerate = this.activeTabId() === 'obligations';
+    return this.headerActionsList().filter(
+      (action) => action.id !== 'generate-obligations' || showGenerate,
+    );
   });
 
   /**
@@ -322,7 +352,7 @@ export class FiscalCoreShellComponent {
   }
 
   onActionClicked(actionId: string): void {
-    if (this.showActivation()) return;
+    if (this.showActivationPanel()) return;
     this.headerActionsBus.trigger(actionId);
   }
 

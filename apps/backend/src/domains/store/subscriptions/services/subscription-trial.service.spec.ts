@@ -112,6 +112,50 @@ describe('SubscriptionTrialService', () => {
     expect(updateArg.data.trial_consumed_at).toBeInstanceOf(Date);
   });
 
+  /**
+   * G1 (registro-con-plan S3): ningún camino crea una prueba del plan elegido.
+   * Aunque el usuario tenga recordado otro plan en
+   * `user_settings.config.intended_plan`, la prueba es siempre la del plan
+   * `is_default` (y el servicio ni siquiera lee la intención).
+   */
+  it('G1: with an intended plan remembered in user_settings.config, the trial still uses the is_default plan', async () => {
+    const intendedPlan = { id: 99, code: 'emp-a', is_default: false };
+    const userSettings = {
+      findFirst: jest.fn().mockResolvedValue({
+        config: { intended_plan: { plan: 'emp-a', billing_cycle: 'annual' } },
+      }),
+      findUnique: jest.fn().mockResolvedValue({
+        config: { intended_plan: { plan: 'emp-a', billing_cycle: 'annual' } },
+      }),
+    };
+    txMock.user_settings = userSettings;
+    txMock.$queryRaw.mockResolvedValue([{ id: 5, has_consumed_trial: false }]);
+    // The only plan the service may ask for is the default one.
+    txMock.subscription_plans.findFirst.mockImplementation(
+      async ({ where }: any) => (where?.is_default === true ? trialPlan : intendedPlan),
+    );
+    txMock.subscription_plans.findUnique = jest.fn().mockResolvedValue(intendedPlan);
+    txMock.platform_settings.findUnique.mockResolvedValue({
+      key: 'core',
+      default_trial_days: 14,
+    });
+    txMock.store_subscriptions.create.mockResolvedValue({ id: 100 });
+    txMock.organization_trial_consumptions.create.mockResolvedValue({ id: 1 });
+
+    await service.createTrialForStore(10, 5);
+
+    expect(txMock.store_subscriptions.create.mock.calls[0][0].data.plan_id).toBe(
+      trialPlan.id,
+    );
+    expect(txMock.subscription_plans.findFirst).toHaveBeenCalledTimes(1);
+    expect(txMock.subscription_plans.findFirst.mock.calls[0][0].where.is_default).toBe(
+      true,
+    );
+    expect(txMock.subscription_plans.findUnique).not.toHaveBeenCalled();
+    expect(userSettings.findFirst).not.toHaveBeenCalled();
+    expect(userSettings.findUnique).not.toHaveBeenCalled();
+  });
+
   it('throws VendixHttpException SUBSCRIPTION_TRIAL_001 (Spanish) on concurrent trial (P2002)', async () => {
     txMock.$queryRaw.mockResolvedValue([{ id: 5, has_consumed_trial: false }]);
     txMock.subscription_plans.findFirst.mockResolvedValue(trialPlan);

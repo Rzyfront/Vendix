@@ -3,6 +3,42 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '@common/context/request-context.service';
 import { ExogenousLineData } from './interfaces/exogenous.interface';
 
+/**
+ * FQ5 (RQ5.6): formats of the current generator with known errors. They are
+ * neither generated nor downloaded (422 `EXOGENOUS_FORMAT_UNAVAILABLE`) until
+ * the new exogenous engine replaces this generator (Q37 = A: not fixed here).
+ */
+/** Notice shown for every blocked legacy format (RQ5.6, exact text). */
+export const BLOCKED_FORMAT_NOTICE =
+  'Este formato tiene errores conocidos; usa el auxiliar por tercero como soporte.';
+
+export const BLOCKED_LEGACY_FORMATS: ReadonlyArray<{
+  code: string;
+  reason: string;
+}> = ['1005', '1006', '1008', '1009'].map((code) => ({
+  code,
+  reason: BLOCKED_FORMAT_NOTICE,
+}));
+
+/** `true` when the current generator must not produce this format (RQ5.6). */
+export function isBlockedLegacyFormat(code: string): boolean {
+  return BLOCKED_LEGACY_FORMATS.some((format) => format.code === code);
+}
+
+/** Label shown on every file produced by the current generator (RQ5.6). */
+export const EXOGENOUS_DRAFT_LABEL = 'Borrador no apto para presentar a la DIAN';
+
+export const EXOGENOUS_DRAFT_NOTICE = {
+  label: EXOGENOUS_DRAFT_LABEL,
+  reason:
+    'El generador actual de Vendix será reemplazado por el nuevo motor de exógena; úsalo solo como borrador y apóyate en el auxiliar por tercero.',
+};
+
+export const EXOGENOUS_AUX_ACTION = {
+  label: 'Descargar auxiliar por tercero',
+  route: '/admin/accounting/taxes/exogenous',
+};
+
 @Injectable()
 export class ExogenousGeneratorService {
   private readonly logger = new Logger(ExogenousGeneratorService.name);

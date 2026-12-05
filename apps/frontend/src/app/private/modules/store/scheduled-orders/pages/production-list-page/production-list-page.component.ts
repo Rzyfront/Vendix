@@ -125,6 +125,18 @@ const PRINT_BODY_CLASS = 'production-list-printing';
         font-style: italic;
         color: var(--color-text-secondary, var(--color-text-muted));
       }
+      .pl-order-note {
+        display: flex;
+        gap: 0.375rem;
+        align-items: flex-start;
+        margin-top: 0.25rem;
+        padding: 0.375rem 0.5rem;
+        border-left: 3px solid var(--color-warning);
+        border-radius: 0 0.25rem 0.25rem 0;
+        font-size: var(--fs-sm, 0.875rem);
+        color: var(--color-text-primary);
+        white-space: pre-wrap;
+      }
       .pl-options {
         margin: 0;
         padding-left: 1rem;
@@ -246,6 +258,12 @@ const PRINT_BODY_CLASS = 'production-list-printing';
                     </span>
                     <span class="pl-status">{{ statusLabel(order.status) }}</span>
                   </div>
+                  @if (order.order_notes?.trim(); as orderNote) {
+                    <div class="pl-order-note" role="note" data-testid="pl-order-note">
+                      <app-icon name="sticky-note" [size]="14" />
+                      <span><strong>Nota de la orden:</strong> {{ orderNote }}</span>
+                    </div>
+                  }
                   <ul class="pl-items">
                     @for (item of order.items; track $index) {
                       <li>

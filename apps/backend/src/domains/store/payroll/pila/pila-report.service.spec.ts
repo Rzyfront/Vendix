@@ -116,6 +116,9 @@ describe('PilaReportService', () => {
       payroll_runs: { findMany: jest.fn().mockResolvedValue(runs) },
       payroll_items: { findMany: itemsFindMany },
       payroll_novelties: { findMany: jest.fn().mockResolvedValue(novelties) },
+      addresses: {
+        findFirst: jest.fn().mockResolvedValue({ municipality_code: '05001' }),
+      },
       withoutScope: jest.fn().mockReturnValue(submissionClient),
     };
 
@@ -177,7 +180,8 @@ describe('PilaReportService', () => {
     expect(ada.worked_days).toBe(30);
     expect(ada.arl_risk_level).toBe(1);
 
-    expect(alan.ibc).toBe(3000000);
+    // Salario integral: IBC = 70 % de 3.000.000 (N-20).
+    expect(alan.ibc).toBe(2100000);
     expect(alan.worked_days).toBe(28);
     expect(alan.salary_type).toBe('integral');
 
@@ -317,6 +321,177 @@ describe('PilaReportService', () => {
       expect(detail).toHaveLength(PILA_TYPE2_TOTAL_LENGTH);
       expect(detail.startsWith('02')).toBe(true);
     }
+  });
+
+  it('uses 70% of the salary as IBC for salario integral, before the 25 SMMLV ceiling', async () => {
+    const integral = {
+      ...itemAlan,
+      base_salary: 10000000,
+      worked_days: 30,
+      earnings: { base_salary: 10000000, total: 10000000 },
+    };
+    const { service } = createService([integral]);
+
+    const report = await service.getContributionsForPeriod(2026, 5);
+
+    expect(report.employees[0].ibc).toBe(7000000);
+  });
+
+  describe('FQ3 r1 · P2-4: FSP split 50 % solidaridad / 50 % subsistencia (Ley 797/2003 art. 8)', () => {
+    const withFsp = (deductions: Record<string, number>) => ({
+      ...itemAda,
+      deductions: { ...itemAda.deductions, ...deductions },
+    });
+
+    it('5 SMMLV (only the 1 %): half to solidarity, half to subsistence (fields 51-52)', async () => {
+      // IBC 7.000.000 → 1 % = 70.000, no additional.
+      const item = withFsp({ fsp: 70000, solidarity_fund_amount: 70000 });
+      const { service } = createService([item]);
+
+      const report = await service.getContributionsForPeriod(2026, 5);
+      expect(report.employees[0].fsp_solidarity).toBe(35000);
+      expect(report.employees[0].fsp_subsistence).toBe(35000);
+
+      const { service: file_service } = createService([item]);
+      const { content } = await file_service.generateFlatFile(2026, 5);
+      const detail = content.split('\r\n')[1];
+      expect(detail.slice(280, 289)).toBe('000035000'); // campo 51
+      expect(detail.slice(289, 298)).toBe('000035000'); // campo 52
+    });
+
+    it('17 SMMLV (1 % + 0,4 % additional): solidarity = half of the 1 %, subsistence = the other half + the additional', async () => {
+      // 1 % base = 200.000; additional 0,4 % = 80.000 → total 280.000.
+      const item = withFsp({
+        fsp: 280000,
+        solidarity_fund_amount: 200000,
+        subsistence_fund_amount: 80000,
+      });
+      const { service } = createService([item]);
+
+      const report = await service.getContributionsForPeriod(2026, 5);
+      const emp = report.employees[0];
+      expect(emp.fsp_solidarity).toBe(100000);
+      expect(emp.fsp_subsistence).toBe(180000);
+      expect(emp.fsp_solidarity + emp.fsp_subsistence).toBe(280000);
+      expect(report.totals.fsp_solidarity).toBe(100000);
+
+      const { service: file_service } = createService([item]);
+      const { content } = await file_service.generateFlatFile(2026, 5);
+      const detail = content.split('\r\n')[1];
+      expect(detail.slice(280, 289)).toBe('000100000'); // campo 51
+      expect(detail.slice(289, 298)).toBe('000180000'); // campo 52
+    });
+
+    it('below 4 SMMLV there is no FSP in either field', async () => {
+      const { service } = createService([itemAda]);
+      const report = await service.getContributionsForPeriod(2026, 5);
+      expect(report.employees[0].fsp_solidarity).toBe(0);
+      expect(report.employees[0].fsp_subsistence).toBe(0);
+    });
+
+    it('an older item with only the combined `fsp` is split in halves', async () => {
+      const { service } = createService([withFsp({ fsp: 70000 })]);
+      const report = await service.getContributionsForPeriod(2026, 5);
+      expect(report.employees[0].fsp_solidarity).toBe(35000);
+      expect(report.employees[0].fsp_subsistence).toBe(35000);
+    });
+  });
+
+  it('fills the work location with the establishment when the employee has none, and no administrator codes are invented', async () => {
+    const { service } = createService([itemAda]);
+
+    const { content, warnings } = await service.generateFlatFile(
+      2026,
+      5,
+      20,
+    );
+    const detail = content.split('\r\n')[1];
+
+    expect(detail.slice(31, 33)).toBe('05'); // campo 9, depto del establecimiento
+    expect(detail.slice(33, 36)).toBe('001'); // campo 10, municipio
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        'Ada Grace Lovelace Byron: falta el código PILA de fondo de pensiones (p. ej. «230301»), EPS (p. ej. «EPS010»), caja de compensación (p. ej. «CCF22»)',
+      ),
+    ]);
+  });
+
+  describe('FQ3 r1 · P2-3: administrator codes are validated and the warnings reach the screen', () => {
+    const withAdmins = (admins: Record<string, string>) => ({
+      ...itemAda,
+      employee: {
+        ...employeeAda,
+        department_code: '11',
+        city_code: '11001',
+        ...admins,
+      },
+    });
+
+    it('a name typed instead of a code («SURA») is not written as a code and is warned', async () => {
+      const item = withAdmins({
+        pension_fund: '230201',
+        health_provider: 'SURA',
+        compensation_fund: 'CCF22',
+      });
+      const { service } = createService([item]);
+
+      const { content, warnings } = await service.generateFlatFile(2026, 5);
+      const detail = content.split('\r\n')[1];
+
+      expect(detail.slice(165, 171).trim()).toBe(''); // campo 33 sin «SURA»
+      expect(warnings).toEqual([
+        expect.stringContaining('falta el código PILA de EPS (p. ej. «EPS010»)'),
+      ]);
+    });
+
+    it('Colpensiones «25-14» is a valid pension administrator code', async () => {
+      const item = withAdmins({
+        pension_fund: '25-14',
+        health_provider: 'EPS037',
+        compensation_fund: 'CCF22',
+      });
+      const { service } = createService([item]);
+
+      const { content, warnings } = await service.generateFlatFile(2026, 5);
+      const detail = content.split('\r\n')[1];
+
+      expect(detail.slice(153, 159).trim()).toBe('25-14'); // campo 31
+      expect(warnings).toEqual([]);
+    });
+
+    it('the on-screen report carries the same warnings before downloading', async () => {
+      const { service } = createService([itemAda]);
+
+      const report = await service.getContributionsForPeriod(2026, 5);
+
+      expect(report.warnings).toEqual([
+        expect.stringContaining('Ada Grace Lovelace Byron: falta el código PILA de fondo de pensiones'),
+      ]);
+    });
+  });
+
+  it('writes administrator codes when the employee stores them and prefers the employee location', async () => {
+    const withCodes = {
+      ...itemAda,
+      employee: {
+        ...employeeAda,
+        department_code: '11',
+        city_code: '11001',
+        pension_fund: '230201',
+        health_provider: 'eps037',
+        compensation_fund: 'CCF22',
+      },
+    };
+    const { service } = createService([withCodes]);
+
+    const { content, warnings } = await service.generateFlatFile(2026, 5);
+    const detail = content.split('\r\n')[1];
+
+    expect(detail.slice(31, 33)).toBe('11');
+    expect(detail.slice(153, 159)).toBe('230201'); // campo 31
+    expect(detail.slice(165, 171)).toBe('EPS037'); // campo 33
+    expect(detail.slice(177, 183).trim()).toBe('CCF22'); // campo 35
+    expect(warnings).toEqual([]);
   });
 
   it('returns an empty report when no runs exist in the period', async () => {

@@ -191,7 +191,11 @@ describe('panelUiGuard', () => {
     expect(toast.info).not.toHaveBeenCalled();
   });
 
-  it('Finanzas: bloquea la URL de una etapa fiscal sin completar, también al owner', async () => {
+  // F3-R2: en la tienda STORE `fiscalStageBlockForUrl` devuelve null siempre
+  // (lo prueba store-admin-menu-items.spec con el filtro real). El bloqueo
+  // queda solo para la tienda bajo alcance fiscal ORGANIZATION, temporal
+  // hasta F3b (DT-32).
+  it('Finanzas (tienda bajo ORGANIZATION, temporal F3b): bloquea la URL de una etapa fiscal sin completar, también al owner', async () => {
     authFacade.isOwner.and.returnValue(true);
     const detail =
       'Esta sección aparece cuando completes la etapa «Impuestos» de la configuración fiscal.';
@@ -210,12 +214,27 @@ describe('panelUiGuard', () => {
     expect(router.navigateByUrl).toHaveBeenCalledWith('/admin/dashboard');
   });
 
-  it('Finanzas: deja pasar la URL fiscal cuando su etapa está lista', async () => {
+  it('Finanzas: deja pasar la URL fiscal cuando no hay bloqueo de etapa (tienda STORE en cualquier estado)', async () => {
     authFacade.isOwner.and.returnValue(true);
 
-    const result = await runGuard('/admin/taxes');
+    for (const url of ['/admin/taxes', '/admin/fiscal', '/admin/accounting', '/admin/payroll', '/admin/invoicing/resolutions']) {
+      expect(await runGuard(url)).withContext(url).toBeTrue();
+    }
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(router.navigateByUrl).not.toHaveBeenCalled();
+  });
 
-    expect(result).toBeTrue();
+  it('F3-R5: un rol sin el módulo fiscal en su panel llega a «No tienes acceso a esta sección», no a la oferta', async () => {
+    authFacade.isOwner.and.returnValue(false);
+    menuFilter.resolveKeysForRoute.and.returnValue(['accounting']);
+    menuFilter.diagnoseModule.and.returnValue(hidden);
+
+    const result = await runGuard('/admin/accounting/journal-entries');
+
+    expect(result).toBeFalse();
+    expect(router.navigateByUrl).toHaveBeenCalledWith(PANEL_UI_NO_ACCESS_ROUTE, {
+      state: { section: 'Contabilidad' },
+    });
     expect(toast.info).not.toHaveBeenCalled();
   });
 

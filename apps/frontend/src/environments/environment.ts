@@ -1,7 +1,8 @@
 export const environment = {
-  // Panel del aliado (plan API). Vacío: aún no existe y el paso «Elige tu plan»
-  // muestra «Tu panel de aliado estará disponible pronto».
-  partnerPanelUrl: '',
+  // Panel del aliado (plan API, app API_PARTNER_ADMIN): «Entrar al panel de
+  // aliado» del paso «Elige tu plan» abre esta ruta (K11). Vacío = aviso
+  // «Tu panel de aliado estará disponible pronto».
+  partnerPanelUrl: '/admin',
   production: true,
   apiUrl: 'https://api.vendix.online/api',
   vendixDomain: 'vendix.online',
@@ -14,7 +15,7 @@ export const environment = {
   // SEO-OPS-19: página /implementacion, aprobada por Adel (Producto y Ventas) el 17-nov-2026.
   implementationPageEnabled: true,
   // SEO-OPS-30: comparativa de POS. Apagada hasta la revisión legal y la firma de Adel.
-  comparisonPageEnabled: false,
+  comparisonPageEnabled: true,
   // SEO-TECH-19: calculadora de margen. Apagada hasta la revisión del contador.
   marginCalculatorEnabled: false,
 

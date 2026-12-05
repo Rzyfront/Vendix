@@ -1,6 +1,7 @@
 import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, Length, Min } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { membership_credential_type_enum } from '@prisma/client';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Query DTO for listing access credentials.
@@ -25,9 +26,7 @@ export class CredentialQueryDto {
 
   @IsOptional()
   @IsBoolean()
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value === 'true' : value,
-  )
+  @QueryBoolean()
   is_active?: boolean;
 
   @IsOptional()

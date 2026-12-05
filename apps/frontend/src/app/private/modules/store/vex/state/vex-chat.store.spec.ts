@@ -541,6 +541,38 @@ describe('VexChatStore', () => {
     });
   });
 
+  describe('purging a conversation (FQ2 · P1-1)', () => {
+    const fail = (status: number, error_code?: string) => {
+      (api as unknown as { purgeConversation: () => Observable<never> }).purgeConversation = () =>
+        throwError(() => ({ status, error: { statusCode: status, ...(error_code ? { error_code } : {}) } }));
+    };
+    const ids = () => store.conversations().map((c) => c.id).sort();
+
+    it('409 from the purge itself still means a task is running', async () => {
+      fail(409);
+      expect(await store.purgeConversation('1')).toBe('running');
+      expect(ids()).toEqual(['1', '2']);
+    });
+
+    it('409 SYS_IN_USE_001 (data safety net) is a plain failure, not «running»', async () => {
+      fail(409, 'SYS_IN_USE_001');
+      expect(await store.purgeConversation('1')).toBe('failed');
+      expect(ids()).toEqual(['1', '2']);
+    });
+
+    it('404 SYS_RECORD_MISSING_001 does not forget the conversation locally', async () => {
+      fail(404, 'SYS_RECORD_MISSING_001');
+      expect(await store.purgeConversation('1')).toBe('failed');
+      expect(ids()).toEqual(['1', '2']);
+    });
+
+    it('plain 404 still forgets the conversation (previous behavior)', async () => {
+      fail(404);
+      expect(await store.purgeConversation('1')).toBe('failed');
+      expect(ids()).toEqual(['2']);
+    });
+  });
+
   describe('«Contexto N %» after a reload (F3 FIX B1)', () => {
     const budget = (tokens: number) => ({
       estimated_input_tokens: tokens,

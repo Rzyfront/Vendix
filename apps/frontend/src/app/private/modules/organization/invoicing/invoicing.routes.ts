@@ -42,6 +42,25 @@ export const orgInvoicingRoutes: Routes = [
           ),
       },
       {
+        // Notas crédito/débito. Se crean desde la factura origen (F7a, DT-9).
+        path: 'notes',
+        data: { documentKind: 'notes' },
+        loadComponent: () =>
+          import('./pages/invoices/org-invoice-list.component').then(
+            (c) => c.OrgInvoiceListComponent,
+          ),
+      },
+      {
+        // D-04: documentos soporte y notas de ajuste; F7a los crea y emite
+        // desde la organización con el establecimiento obligatorio (DT-12).
+        path: 'support-documents',
+        data: { documentKind: 'support' },
+        loadComponent: () =>
+          import('./pages/invoices/org-invoice-list.component').then(
+            (c) => c.OrgInvoiceListComponent,
+          ),
+      },
+      {
         path: 'received-documents',
         data: { receivedDocumentsScope: 'organization' },
         loadComponent: () =>

@@ -67,7 +67,9 @@ import type { IconName } from '../icon/icons.registry';
               </div>
             </div>
           </div>
-          <div class="h-1 toast-progress" [ngClass]="barClasses(t.variant)"></div>
+          @if (t.duration > 0) {
+            <div class="h-1 toast-progress" [ngClass]="barClasses(t.variant)"></div>
+          }
         </div>
       }
     </div>

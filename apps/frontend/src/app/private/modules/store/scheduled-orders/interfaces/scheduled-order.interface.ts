@@ -207,6 +207,8 @@ export interface ProductionOrder {
   order_number: string;
   status: ScheduledOrderStatus;
   customer_name: string | null;
+  /** Nota de la orden (cualquier canal): siempre visible. */
+  order_notes?: string | null;
   items: ProductionOrderItem[];
 }
 

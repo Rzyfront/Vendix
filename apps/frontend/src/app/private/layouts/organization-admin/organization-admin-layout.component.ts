@@ -8,7 +8,7 @@ import {
   computed,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RouterModule } from '@angular/router';
+import { ActivatedRoute, RouterModule } from '@angular/router';
 import {
   SidebarComponent,
   MenuItem,
@@ -25,6 +25,8 @@ import { MenuFilterService } from '../../../core/services/menu-filter.service';
 
 import { map } from 'rxjs/operators';
 import { toSignal } from '@angular/core/rxjs-interop';
+import { Actions, ofType } from '@ngrx/effects';
+import * as AuthActions from '../../../core/store/auth/auth.actions';
 
 import { ConfigFacade } from '../../../core/store/config';
 
@@ -39,6 +41,114 @@ import { DialogService } from '../../../shared/components/dialog/dialog.service'
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { PullToRefreshDirective } from '../../../shared/directives/pull-to-refresh.directive';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
+import { fiscalSetupPermissionsFor } from '../../../core/models/fiscal-status.model';
+import { PlanPaywallOutletComponent } from '../../../core/components/plan-paywall-outlet.component';
+
+/**
+ * Optional shell config passed through the route `data` under
+ * {@link ADMIN_LAYOUT_CONFIG_KEY}. Lets another app reuse this layout with its
+ * own menu (the partner app of Vendix Factura API, S18). Without it the layout
+ * is exactly the organization panel: same menu, panel_ui filter and stores.
+ */
+export interface AdminLayoutConfig {
+  /** Fixed menu: rendered as-is, without the org panel_ui filter or stores. */
+  menuItems: MenuItem[];
+  /** Sidebar heading (the app name) instead of the organization name. */
+  title: string;
+  /** Sidebar subtitle; omitted = none (the org panel uses its own). */
+  subtitle?: string;
+  /** Link to the organization public page; omitted = hidden. */
+  showPublicLink?: boolean;
+}
+
+export const ADMIN_LAYOUT_CONFIG_KEY = 'adminLayout';
+
+/**
+ * F6 (S9): children of the organization «Fiscal» group, exported for the
+ * layout spec and the route spec. Permission names are the exact ones of
+ * `permissions-roles.seed.ts`.
+ */
+export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
+  {
+    label: 'Operación fiscal',
+    icon: 'clipboard-list',
+    route: '/admin/fiscal',
+    panelUiKey: 'fiscal_operations',
+    accessAuditOnly: true,
+    permissionAnyOf: [
+      'organization:fiscal:dashboard:read',
+      'organization:fiscal:supervise',
+      'organization:fiscal:obligations:read',
+      'organization:fiscal:declarations:read',
+      'organization:fiscal:close:read',
+      'organization:fiscal:evidence:read',
+      'organization:fiscal:history:read',
+      'organization:fiscal:rules:read',
+    ],
+  },
+  {
+    label: 'Facturación',
+    icon: 'receipt',
+    route: '/admin/invoicing',
+    panelUiKey: 'invoicing',
+    accessAuditOnly: true,
+    permissionAnyOf: [
+      'organization:invoicing:read',
+      'organization:invoicing:resolutions:read',
+      'organization:invoicing:dian:read',
+      'organization:invoicing:received:read',
+    ],
+  },
+  {
+    label: 'Impuestos',
+    icon: 'receipt',
+    route: '/admin/taxes',
+    panelUiKey: 'taxes',
+    accessAuditOnly: true,
+    permissionAnyOf: ['organization:taxes:read'],
+  },
+  {
+    label: 'Contabilidad',
+    icon: 'book-open',
+    route: '/admin/accounting',
+    panelUiKey: 'accounting',
+    accessAuditOnly: true,
+    permissionAnyOf: [
+      'organization:accounting:chart_of_accounts:read',
+      'organization:accounting:journal_entries:read',
+      'organization:accounting:fiscal_periods:read',
+      'organization:accounting:account_mappings:read',
+    ],
+  },
+  {
+    label: 'Nómina',
+    icon: 'banknote',
+    route: '/admin/payroll',
+    panelUiKey: 'payroll',
+    accessAuditOnly: true,
+    permissionAnyOf: [
+      'organization:payroll:read',
+      'organization:payroll:settings:read',
+      'organization:payroll:reports:read',
+      // F7b: operating payroll from the organization (employees, runs).
+      'organization:payroll:employees:read',
+      'organization:payroll:runs:read',
+    ],
+  },
+  {
+    // DT-86 (R13): the wizard Estrella named in Phase 0, visible with any
+    // area state (DT-20: who opens it does not change). Same requirement as
+    // its route (`fiscalManagementGuard`): owner, trusted role or
+    // `organization:settings:fiscal_status:write`. Configures the entity
+    // through `organization/settings/fiscal-status`.
+    label: 'Asistente fiscal',
+    icon: 'list-checks',
+    route: '/admin/fiscal/wizard',
+    panelUiKey: 'fiscal_operations',
+    accessAuditOnly: true,
+    fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
+  },
+];
 
 @Component({
   selector: 'app-organization-admin-layout',
@@ -49,6 +159,7 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
     HeaderComponent,
     PaywallOutletComponent,
     FiscalGateOutletComponent,
+    PlanPaywallOutletComponent,
     FiscalObligationBannerComponent,
     PullToRefreshDirective,
   ],
@@ -58,10 +169,11 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
       <app-sidebar
         #sidebarRef
         [menuItems]="filteredMenuItems()"
-        [title]="organizationName() || 'Cargando...'"
+        [title]="sidebarTitle()"
         [logoUrl]="logoUrl()"
-        subtitle="Administrador de Organización"
+        [attr.subtitle]="sidebarSubtitle()"
         [vlink]="organizationSlug() || 'slug'"
+        [showVlink]="showPublicLink()"
         [domainHostname]="organizationDomainHostname()"
         [collapsed]="sidebarCollapsed()"
         (expandSidebar)="toggleSidebar()"
@@ -109,6 +221,9 @@ import { PlanIntentRedirectService } from '../../../core/services/plan-intent-re
     <!-- F4 — Gate "no responsable de IVA" (driven by interceptor + form gate) -->
     <app-fiscal-gate-outlet />
 
+    <!-- DT-16 (S5): module plan paywall, also in the organization panel -->
+    <app-plan-paywall-outlet />
+
   `,
   styleUrls: ['./organization-admin-layout.component.scss'],
 })
@@ -122,6 +237,12 @@ export class OrganizationAdminLayoutComponent {
   private readonly toastService = inject(ToastService);
   private readonly menuFilterService = inject(MenuFilterService);
   private readonly configFacade = inject(ConfigFacade);
+
+  /** Shell config from the route `data`; null = organization panel as today. */
+  private readonly layoutConfig: AdminLayoutConfig | null =
+    (inject(ActivatedRoute, { optional: true })?.snapshot?.data?.[
+      ADMIN_LAYOUT_CONFIG_KEY
+    ] as AdminLayoutConfig | undefined) ?? null;
 
   // --- Signals from facade observables ---
   readonly organizationName = toSignal(this.authFacade.userOrganizationName$, {
@@ -138,11 +259,26 @@ export class OrganizationAdminLayoutComponent {
     this.authFacade.userOrganization$.pipe(
       map((org) => {
         const domainConfig = this.configFacade.getCurrentConfig()?.domainConfig;
-        if (domainConfig?.isMainVendixDomain) return 'vlogo.png';
+        if (domainConfig?.isMainVendixDomain) return 'vlogo-128.png';
         return org?.logo_url || null;
       }),
     ),
     { initialValue: null as string | null },
+  );
+
+  readonly sidebarTitle = computed(
+    () =>
+      this.layoutConfig?.title ?? (this.organizationName() || 'Cargando...'),
+  );
+
+  /** Organization panel as today; a `data` shell decides both. */
+  readonly sidebarSubtitle = computed(() =>
+    this.layoutConfig
+      ? (this.layoutConfig.subtitle ?? null)
+      : 'Administrador de Organización',
+  );
+  readonly showPublicLink = computed(() =>
+    this.layoutConfig ? this.layoutConfig.showPublicLink === true : true,
   );
 
   // --- Local state signals ---
@@ -350,69 +486,17 @@ export class OrganizationAdminLayoutComponent {
       ],
     },
     {
-      // Fiscal umbrella (ORG) — one sidebar group consolidating every fiscal
-      // surface for organizations that OWN their fiscal scope
-      // (fiscal_scope=ORGANIZATION). Each child is a leaf whose module renders
-      // its sub-sections as internal sticky-header tabs (org invoicing/payroll
-      // shells, the org accounting shell, the fiscal compliance hub). The
-      // parent is scope-neutral; each full operational leaf retains its
-      // ORGANIZATION scope and activation gate, while a reader may reach only
-      // the received-documents route when invoicing is not active.
-      // apps-f4 S2: pure group header with no panel_ui key of its own (it was
-      // `alwaysVisible`). It is shown iff one of its children is, which is
-      // exactly what `alwaysVisible` did here because every child is audit-only.
+      // Fiscal umbrella (ORG). F6 (R2, R3 · DT-15, DT-37): the group shows in
+      // ANY fiscal_scope, any plan and any wizard state; each module renders
+      // its sub-sections as internal tabs and picks the establishment in its
+      // own selector (always a store under fiscal_scope STORE). No fiscal
+      // scope, area or stage gate here: only the role (DT-1) decides, through
+      // `permissionAnyOf` with the exact `organization:*` seed names, so a user
+      // without any fiscal permission sees no fiscal entry. The org panel_ui
+      // layer stays audit-only (apps-f4 S2). No Vex fiscal entry (R10 · DT-58).
       label: 'Fiscal',
       icon: 'landmark',
-      children: [
-        {
-          label: 'Operación fiscal',
-          icon: 'clipboard-list',
-          route: '/admin/fiscal',
-          panelUiKey: 'fiscal_operations',
-          accessAuditOnly: true,
-          requiredFiscalScope: 'ORGANIZATION',
-        },
-        {
-          label: 'Activar facturación electrónica',
-          icon: 'zap',
-          route: '/admin/invoicing/activation',
-          panelUiKey: 'invoicing',
-          accessAuditOnly: true,
-          requiredFiscalScope: 'ORGANIZATION',
-          hiddenWhenFiscalAreaActive: 'invoicing',
-        },
-        {
-          label: 'Facturación',
-          icon: 'receipt',
-          route: '/admin/invoicing',
-          panelUiKey: 'invoicing',
-          accessAuditOnly: true,
-          requiredFiscalScope: 'ORGANIZATION',
-          requiresFiscalArea: 'invoicing',
-          fiscalReadFallback: {
-            permission: 'organization:invoicing:received:read',
-            route: '/admin/invoicing/received-documents',
-          },
-        },
-        {
-          label: 'Contabilidad',
-          icon: 'book-open',
-          route: '/admin/accounting',
-          panelUiKey: 'accounting',
-          accessAuditOnly: true,
-          requiredFiscalScope: 'ORGANIZATION',
-          requiresFiscalArea: 'accounting',
-        },
-        {
-          label: 'Nómina',
-          icon: 'banknote',
-          route: '/admin/payroll',
-          panelUiKey: 'payroll',
-          accessAuditOnly: true,
-          requiredFiscalScope: 'ORGANIZATION',
-          requiresFiscalArea: 'payroll',
-        },
-      ],
+      children: ORG_FISCAL_MENU_CHILDREN,
     },
     {
       label: 'Configuración',
@@ -443,17 +527,23 @@ export class OrganizationAdminLayoutComponent {
   ];
 
   // --- Reactive filtered menu (base, without stores) ---
-  private readonly baseFilteredMenuItems = toSignal(
-    this.menuFilterService.filterMenuItems(this.allMenuItems),
-    { initialValue: [] as MenuItem[] },
-  );
+  // A route-provided menu is rendered as-is: it is visibility only, the
+  // backend still authorizes every call (vendix-panel-ui).
+  private readonly baseFilteredMenuItems = this.layoutConfig
+    ? signal<MenuItem[]>(this.layoutConfig.menuItems).asReadonly()
+    : toSignal(this.menuFilterService.filterMenuItems(this.allMenuItems), {
+        initialValue: [] as MenuItem[],
+      });
 
   // --- Computed menu: base filtered + dynamic stores ---
   readonly filteredMenuItems = computed(() =>
-    this.addDynamicStoresToMenu(this.baseFilteredMenuItems()),
+    this.layoutConfig
+      ? this.baseFilteredMenuItems()
+      : this.addDynamicStoresToMenu(this.baseFilteredMenuItems()),
   );
 
   private destroyRef = inject(DestroyRef);
+  private readonly actions$ = inject(Actions);
 
   constructor() {
     // S2: si el onboarding terminó con «Pagar» y el cambio de entorno recargó
@@ -468,8 +558,36 @@ export class OrganizationAdminLayoutComponent {
     this.destroyRef.onDestroy(() =>
       rootEl.classList.remove('vx-admin-shell-lock'),
     );
-    // Load stores for sidebar
-    this.loadStores();
+    // Load stores for sidebar (org panel only: a route-provided menu has no
+    // store switcher)
+    if (!this.layoutConfig) {
+      this.loadStores();
+      this.syncEditedStoreSlugs();
+    }
+  }
+
+  /**
+   * QUI-1003 — el submenú «Tiendas» cambia de entorno por slug y su lista se
+   * carga una sola vez. Al editar el slug en Organización → Tiendas se despacha
+   * `updateStoreSlug` con el id de la tienda; se parcha aquí para que entrar a
+   * esa tienda use el slug nuevo sin recargar.
+   */
+  private syncEditedStoreSlugs(): void {
+    this.actions$
+      .pipe(
+        ofType(AuthActions.updateStoreSlug),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(({ slug, store_id }) => {
+        if (store_id === undefined || !slug) return;
+        this.stores.update((list) =>
+          list.some((store) => store.id === store_id && store.slug !== slug)
+            ? list.map((store) =>
+                store.id === store_id ? { ...store, slug } : store,
+              )
+            : list,
+        );
+      });
   }
 
   loadStores(): void {

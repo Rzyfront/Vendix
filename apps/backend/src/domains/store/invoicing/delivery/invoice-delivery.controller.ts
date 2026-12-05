@@ -1,8 +1,13 @@
-import { Body, Controller, HttpCode, HttpStatus, Param, ParseIntPipe, Post, UseGuards } from '@nestjs/common';
 import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseIntPipe,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '../../../../common/responses/response.service';
@@ -19,13 +24,11 @@ import { DeliverInvoiceDto } from './dto/deliver-invoice.dto';
  * dentro de su propio módulo (patrón Nest estándar), sin el desdoblamiento de
  * `ProfilesModule`/`ProfilesController`.
  *
- * Mantiene `@RequireModuleFlow('invoicing')`: reenviar una factura es
- * operación normal del área fiscal, no una consulta de estado — el propio
- * guard advierte no eximir de esta compuerta a operaciones día a día.
+ * F1 · T1.1 (R1 · DT-38): reenviar una factura ya emitida no emite nada,
+ * así que no lleva la guarda de área; los permisos del rol siguen mandando.
  */
 @Controller('store/invoicing')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('invoicing')
+@UseGuards(PermissionsGuard)
 export class InvoiceDeliveryController {
   constructor(
     private readonly invoice_delivery_service: InvoiceDeliveryService,

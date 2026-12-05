@@ -524,7 +524,7 @@ export class PayrollItemDetailComponent {
     const item = this.item();
     if (!item) return '';
     const emp = item.employee;
-    return emp ? `${emp.first_name} ${emp.last_name}` : `Empleado #${item.employee_id}`;
+    return emp ? `${emp.first_name} ${emp.last_name}` : 'Empleado sin nombre';
   });
 
   // ── DIAN per-item derived state ───────────────────────

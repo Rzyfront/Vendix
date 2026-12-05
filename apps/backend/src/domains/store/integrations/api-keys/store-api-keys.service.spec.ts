@@ -1,6 +1,7 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
 import { StoreApiKeysService } from './store-api-keys.service';
+import { ApiKeyAuthService } from './api-key-auth.service';
 import { hashApiKey } from './api-key.util';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 import { plainToInstance } from 'class-transformer';
@@ -54,11 +55,19 @@ function fakeStore() {
     }),
   };
   const order: string[] = [];
+  /** Stores offboarded by their API partner (`api_partner_store_offboardings`). */
+  const offboarded = new Set<number>();
   const prisma: any = { store_api_keys: table };
-  prisma.$queryRaw = jest.fn(async (strings: TemplateStringsArray) => {
-    order.push(`lock:${strings.join('?')}`);
-    return [{ id: 10 }];
-  });
+  prisma.$queryRaw = jest.fn(
+    async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join('?');
+      order.push(`lock:${sql}`);
+      if (sql.includes('api_partner_store_offboardings')) {
+        return offboarded.has(values[0] as number) ? [{ '?column?': 1 }] : [];
+      }
+      return [{ id: 10 }];
+    },
+  );
   prisma.$transaction = jest.fn(async (fn: any) => {
     order.push('tx:begin');
     const r = await fn(prisma);
@@ -82,7 +91,7 @@ function fakeStore() {
     rows.push(r);
     return pick(r, select);
   });
-  return { rows, order, prisma };
+  return { rows, order, prisma, offboarded };
 }
 
 function build() {
@@ -193,10 +202,36 @@ describe('StoreApiKeysService', () => {
       expect.stringMatching(
         /^lock:.*FROM stores WHERE id = \? FOR NO KEY UPDATE/s,
       ),
+      expect.stringMatching(/^lock:.*FROM api_partner_store_offboardings/s),
       'count',
       'insert',
       'tx:commit',
     ]);
+  });
+
+  it('a comercio offboarded by its API partner gets no new key (C6, S19)', async () => {
+    const { svc, rows, offboarded, order } = build();
+    offboarded.add(10);
+    const err = await failure(
+      svc.createFor(
+        { store_id: 10, organization_id: 1, user_id: 3 },
+        { name: 'nueva', scopes: ['fiscal:documents:write'] } as any,
+        NOW,
+      ),
+    );
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'API_KEY_STORE_OFFBOARDED',
+    });
+    expect(err.getStatus()).toBe(409);
+    expect(order).not.toContain('insert');
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a store that was not offboarded still creates keys, even if another one was', async () => {
+    const { svc, rows, offboarded } = build();
+    offboarded.add(99);
+    await svc.create({ name: 'a', scopes: ['workflows:read'] }, NOW);
+    expect(rows).toHaveLength(1);
   });
 
   it('at the cap nothing is inserted (the refusal happens inside the locked transaction)', async () => {
@@ -235,6 +270,24 @@ describe('StoreApiKeysService', () => {
     expect(rows[0].revoked_at).toBeNull();
   });
 
+  it('revoke with a store-panel filter: a rejected key is a 403 API_KEY_PARTNER_PANEL_ONLY and stays active', async () => {
+    const { svc, rows } = build();
+    const { id } = await svc.create(
+      {
+        name: 'Fiscal',
+        scopes: ['fiscal:documents:write'],
+        environment: 'test',
+      },
+      NOW,
+    );
+    const e = await failure(svc.revoke(id, NOW, () => false));
+    expect(e.getStatus()).toBe(403);
+    expect((e.getResponse() as any).error_code).toBe(
+      'API_KEY_PARTNER_PANEL_ONLY',
+    );
+    expect(rows[0].revoked_at).toBeNull();
+  });
+
   describe('acting user is always the creator', () => {
     it('is set server-side to the creator', async () => {
       const { svc, rows } = build();
@@ -261,6 +314,220 @@ describe('StoreApiKeysService', () => {
         forbidNonWhitelisted: true,
       });
       expect(errs.map((e) => e.property)).toEqual(['acting_user_id']);
+    });
+  });
+
+  describe('test and production keys (I12) and fiscal scopes (S7)', () => {
+    it('creates a vdx_test_ key when environment is test', async () => {
+      const { svc, rows } = build();
+      const out = await svc.create(
+        {
+          name: 'Pruebas',
+          scopes: ['fiscal:documents:write'],
+          environment: 'test',
+        },
+        NOW,
+      );
+      expect(out.secret).toMatch(/^vdx_test_[0-9a-f]{6}_[A-Za-z0-9_-]{43}$/);
+      expect(out.prefix).toMatch(/^vdx_test_[0-9a-f]{6}$/);
+      expect(out.environment).toBe('test');
+      expect(rows[0]).toMatchObject({ environment: 'test' });
+    });
+
+    it('creates a vdx_live_ key when environment is live or omitted', async () => {
+      const { svc, rows } = build();
+      const explicit = await svc.create(
+        {
+          name: 'Prod',
+          scopes: ['fiscal:documents:read'],
+          environment: 'live',
+        },
+        NOW,
+      );
+      const omitted = await svc.create(
+        { name: 'Prod 2', scopes: ['workflows:read'] },
+        NOW,
+      );
+      for (const out of [explicit, omitted]) {
+        expect(out.secret).toMatch(/^vdx_live_[0-9a-f]{6}_/);
+        expect(out.environment).toBe('live');
+      }
+      expect(rows.map((r) => r.environment)).toEqual(['live', 'live']);
+    });
+
+    it('accepts the fiscal scopes and rejects an unknown environment', async () => {
+      const { svc } = build();
+      await expect(
+        svc.create(
+          {
+            name: 'Fiscal',
+            scopes: ['fiscal:documents:read', 'fiscal:documents:write'],
+          },
+          NOW,
+        ),
+      ).resolves.toMatchObject({
+        scopes: ['fiscal:documents:read', 'fiscal:documents:write'],
+      });
+      const e = await failure(
+        svc.create(
+          {
+            name: 'x',
+            scopes: ['fiscal:documents:read'],
+            environment: 'sandbox',
+          } as any,
+          NOW,
+        ),
+      );
+      expect((e.getResponse() as any).error_code).toBe(
+        'API_KEY_ENVIRONMENT_INVALID',
+      );
+    });
+
+    it('the DTO accepts test/live and rejects anything else', async () => {
+      for (const [environment, ok] of [
+        ['test', true],
+        ['live', true],
+        ['prod', false],
+      ] as const) {
+        const dto = plainToInstance(CreateApiKeyDto, {
+          name: 'a',
+          scopes: ['fiscal:documents:write'],
+          environment,
+        });
+        const errs = await validate(dto, {
+          whitelist: true,
+          forbidNonWhitelisted: true,
+        });
+        expect(errs.length === 0).toBe(ok);
+      }
+    });
+
+    it('list shows the environment of each key', async () => {
+      const { svc } = build();
+      await svc.create(
+        { name: 't', scopes: ['fiscal:documents:read'], environment: 'test' },
+        NOW,
+      );
+      const list = await svc.list();
+      expect(list[0].environment).toBe('test');
+    });
+  });
+
+  describe('authentication of test/live keys', () => {
+    /** ApiKeyAuthService over the same fake rows the management service wrote. */
+    function authOver(rows: any[], industries: string[] = ['retail']) {
+      const prisma: any = {
+        store_api_keys: {
+          findUnique: jest.fn(
+            async ({ where }: any) =>
+              rows.find((r) => r.key_hash === where.key_hash) ?? null,
+          ),
+          updateMany: jest.fn(async () => ({ count: 1 })),
+        },
+        stores: {
+          findUnique: jest.fn(async () => ({
+            id: 10,
+            is_active: true,
+            organization_id: 1,
+            industries,
+          })),
+        },
+        users: {
+          findUnique: jest.fn(async () => ({
+            id: 3,
+            state: 'active',
+            locked_until: null,
+            organization_id: 1,
+          })),
+        },
+      };
+      const auth = new ApiKeyAuthService(prisma);
+      jest
+        .spyOn(auth, 'loadUserPermissions')
+        .mockResolvedValue(['invoicing:read', 'invoicing:write']);
+      return auth;
+    }
+
+    it('a revoked key is a 401 API_KEY_INVALID', async () => {
+      const { svc, rows } = build();
+      const k = await svc.create(
+        { name: 'a', scopes: ['fiscal:documents:write'], environment: 'test' },
+        NOW,
+      );
+      await svc.revoke(k.id, NOW);
+      const e = await failure(authOver(rows).authenticate(k.secret, 'ip', NOW));
+      expect(e.getStatus()).toBe(401);
+      expect((e.getResponse() as any).error_code).toBe('API_KEY_INVALID');
+    });
+
+    it('carries the stored environment and the fiscal permissions; a fiscal-only key does not need the flows industry', async () => {
+      const { svc, rows } = build();
+      const t = await svc.create(
+        { name: 't', scopes: ['fiscal:documents:write'], environment: 'test' },
+        NOW,
+      );
+      const l = await svc.create(
+        { name: 'l', scopes: ['fiscal:documents:read'] },
+        NOW,
+      );
+      const auth = authOver(rows, ['retail']);
+      await expect(
+        auth.authenticate(t.secret, 'ip', NOW),
+      ).resolves.toMatchObject({
+        environment: 'test',
+        permissions: ['invoicing:write'],
+      });
+      await expect(
+        auth.authenticate(l.secret, 'ip', NOW),
+      ).resolves.toMatchObject({
+        environment: 'live',
+        permissions: ['invoicing:read'],
+      });
+    });
+
+    it('a workflows key keeps the flows industry lock', async () => {
+      const { svc, rows } = build();
+      const w = await svc.create(
+        { name: 'w', scopes: ['workflows:read'] },
+        NOW,
+      );
+      const e = await failure(
+        authOver(rows, ['retail']).authenticate(w.secret, 'ip', NOW),
+      );
+      expect((e.getResponse() as any).error_code).toBe('MODULE_INDUSTRY_001');
+    });
+
+    it('keys that existed before test keys stay live and keep working', async () => {
+      // An old row: written before the column existed, so the DB default `live` applies.
+      const secret = 'vdx_live_abc123_' + 'x'.repeat(43);
+      const rows: any[] = [
+        {
+          id: 1,
+          store_id: 10,
+          organization_id: 1,
+          key_hash: hashApiKey(secret),
+          scopes: ['workflows:read'],
+          acting_user_id: 3,
+          environment: 'live',
+          revoked_at: null,
+          expires_at: null,
+          last_used_at: null,
+        },
+      ];
+      await expect(
+        authOver(rows, ['administration']).authenticate(secret, 'ip', NOW),
+      ).resolves.toMatchObject({ environment: 'live', api_key_id: 1 });
+    });
+
+    it('a secret whose prefix does not match the stored environment is a 401', async () => {
+      const { svc, rows } = build();
+      const k = await svc.create(
+        { name: 'l', scopes: ['fiscal:documents:read'] },
+        NOW,
+      );
+      rows[0].environment = 'test'; // tampered / inconsistent row
+      const e = await failure(authOver(rows).authenticate(k.secret, 'ip', NOW));
+      expect(e.getStatus()).toBe(401);
     });
   });
 });

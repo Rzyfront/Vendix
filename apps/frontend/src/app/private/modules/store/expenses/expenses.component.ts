@@ -32,6 +32,8 @@ import { ExpenseEditComponent } from './components/expense-edit/expense-edit.com
 import { ExpenseCategoriesComponent } from './components/expense-categories/expense-categories.component';
 import { ExpenseScannerModalComponent } from './components/expense-scanner/expense-scanner-modal.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
+import { openDocumentFromQuery } from '../../../../shared/utils/open-document-from-query.util';
+import { ExpensesService } from './services/expenses.service';
 
 @Component({
   selector: 'vendix-expenses',
@@ -104,6 +106,7 @@ export class ExpensesComponent implements VexiUiHost, OnDestroy {
   private currencyService = inject(CurrencyFormatService);
   private store = inject(Store);
   private vexiHosts = inject(VexiUiHostRegistry);
+  private expensesService = inject(ExpensesService);
 
   readonly vexiModuleKey = 'expenses';
 
@@ -128,6 +131,10 @@ export class ExpensesComponent implements VexiUiHost, OnDestroy {
     this.store.dispatch(loadExpensesSummary());
     this.store.dispatch(loadExpenseCategories());
     this.vexiHosts.register(this);
+    // FT1: «Documento origen» of a journal entry → /admin/expenses?expenseId=<id>.
+    openDocumentFromQuery('expenseId', (id) => this.expensesService.getExpense(id), (expense) =>
+      this.editExpense(expense),
+    );
   }
 
   ngOnDestroy(): void {

@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayUnique,
+  IsArray,
   IsBoolean,
   IsInt,
   IsNotEmpty,
@@ -11,6 +14,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -41,6 +45,20 @@ export class CreateManufacturingPlantDto {
   @IsInt()
   @IsPositive()
   manager_user_id?: number | null;
+
+  /**
+   * QUI-1013 fase 2 — people who may see and work this plant. Omitted: the
+   * assignments are not touched. `[]`: nobody is assigned (whoever has no
+   * plant assigned sees every plant, as before).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  user_ids?: number[];
 }
 
 export class UpdateManufacturingPlantDto {
@@ -78,15 +96,27 @@ export class UpdateManufacturingPlantDto {
     typeof value === 'string' ? value === 'true' : value,
   )
   is_active?: boolean;
+
+  /**
+   * QUI-1013 fase 2 — people who may see and work this plant. Omitted: the
+   * assignments are not touched. `[]`: nobody is assigned (whoever has no
+   * plant assigned sees every plant, as before).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  user_ids?: number[];
 }
 
 export class ManufacturingPlantQueryDto {
   /** Include deactivated plants (settings screen). Default: only active ones. */
   @IsOptional()
   @IsBoolean()
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value === 'true' : value,
-  )
+  @QueryBoolean()
   include_inactive?: boolean;
 }
 

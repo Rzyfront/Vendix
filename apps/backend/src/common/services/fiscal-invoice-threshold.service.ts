@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { FiscalGateService } from './fiscal-gate.service';
+import { FiscalProcessReadinessService } from './fiscal-process-readiness.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 
 /**
@@ -52,6 +53,9 @@ export class FiscalInvoiceThresholdService {
   constructor(
     private readonly globalPrisma: GlobalPrismaService,
     private readonly fiscalGate: FiscalGateService,
+    // F5-R8: optional so specs built with `new` keep their behavior.
+    @Optional()
+    private readonly processReadiness?: FiscalProcessReadinessService,
   ) {}
 
   /**
@@ -82,6 +86,17 @@ export class FiscalInvoiceThresholdService {
       'invoicing',
     );
     if (!invoicing_enabled) return not_enforced;
+
+    // F5-R8 (Q6 = A · R5): with emission held by pending setup items the sale
+    // is charged without an invoice (and marked); demanding an identified
+    // buyer for an invoice that cannot be emitted would block the sale.
+    const automation = await this.processReadiness?.isAreaAutomationReady(
+      'invoicing',
+      { organization_id: params.organization_id, store_id: params.store_id },
+    );
+    if (automation?.code === ErrorCodes.INVOICING_PENDING_001.code) {
+      return not_enforced;
+    }
 
     const uvt_value = await this.resolveUvt(params.organization_id, year);
     if (uvt_value === null) {

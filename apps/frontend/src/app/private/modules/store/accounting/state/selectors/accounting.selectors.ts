@@ -121,6 +121,17 @@ export const selectPage = createSelector(
   (state) => state.page,
 );
 
+/** FT2 · RT2.1: filtros de texto, fechas y montos de la lista de asientos. */
+export const selectAdvancedFilters = createSelector(
+  selectAccountingState,
+  (state) => state.advanced_filters,
+);
+
+export const selectEntryTypeFilter = createSelector(
+  selectAccountingState,
+  (state) => state.entry_type_filter,
+);
+
 export const selectError = createSelector(
   selectAccountingState,
   (state) => state.error,

@@ -1,4 +1,4 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Module, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { ResponseModule } from '../../common/responses/response.module';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -6,6 +6,12 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 // Vexi (AI agent) — familia fiscal: 7 reads + 7 writes (F-14..F-27).
 import { AIToolRegistry } from '../../ai-engine/tools/ai-tool-registry';
 import { createFiscalTools } from '../../ai-engine/tools/domains/fiscal.tools';
+import { createFiscalVexTools } from '../../ai-engine/tools/domains/fiscal-vex.tools';
+import { createYearEndCloseVexTools } from '../../ai-engine/tools/domains/year-end-close-vex.tools';
+import { FiscalEmissionPendingService } from '@common/services/fiscal-emission-pending.service';
+import { WithholdingTaxModule } from '../store/withholding-tax/withholding-tax.module';
+import { WithholdingTaxService } from '../store/withholding-tax/withholding-tax.service';
+import { PlanEmissionGateService } from '../store/subscriptions/services/plan-emission-gate.service';
 import { ExogenousModule } from '../store/exogenous/exogenous.module';
 import { StoreFiscalController } from './store-fiscal.controller';
 import { OrganizationFiscalController } from './organization-fiscal.controller';
@@ -36,7 +42,16 @@ import {
 @Module({
   // InvoicingModule solo por `InvoicingService` (F-27 `list_invoices`): el
   // árbol de invoicing no importa este módulo, así que no hay ciclo DI.
-  imports: [PrismaModule, ResponseModule, ExogenousModule, InvoicingModule],
+  // WithholdingTaxModule solo por `WithholdingTaxService` (FV1
+  // `configure_withholding_and_ica`): importa Prisma/Response/Exogenous/Taxes,
+  // ninguno importa este módulo, así que no hay ciclo DI.
+  imports: [
+    PrismaModule,
+    ResponseModule,
+    ExogenousModule,
+    InvoicingModule,
+    WithholdingTaxModule,
+  ],
   controllers: [
     StoreFiscalController,
     OrganizationFiscalController,
@@ -87,6 +102,11 @@ export class FiscalOperationsModule implements OnModuleInit {
     private readonly closeService: FiscalCloseService,
     private readonly checklist: FiscalConfigChecklistService,
     private readonly invoicing: InvoicingService,
+    private readonly evidence: FiscalEvidenceService,
+    private readonly emissionPending: FiscalEmissionPendingService,
+    private readonly withholdingTax: WithholdingTaxService,
+    // FV1 · RV0.7: plan lock (@Global SubscriptionsModule).
+    @Optional() private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   /**
@@ -107,6 +127,26 @@ export class FiscalOperationsModule implements OnModuleInit {
         closeService: this.closeService,
         checklistService: this.checklist,
         invoicesService: this.invoicing,
+      }),
+    );
+    // FV1 · TV1: Vex en obligaciones, impuestos y el asistente fiscal.
+    this.toolRegistry.registerMany(
+      createFiscalVexTools({
+        contextResolver: this.contextResolver,
+        fiscalScopeService: this.fiscalScope,
+        emissionPending: this.emissionPending,
+        obligationsService: this.obligations,
+        evidenceService: this.evidence,
+        withholdingTaxService: this.withholdingTax,
+        planEmissionGate: this.planEmissionGate,
+      }),
+    );
+    // FV7 · TV7: Vex en el cierre de año (simular, cerrar y reabrir).
+    this.toolRegistry.registerMany(
+      createYearEndCloseVexTools({
+        contextResolver: this.contextResolver,
+        fiscalScopeService: this.fiscalScope,
+        closeService: this.closeService,
       }),
     );
   }

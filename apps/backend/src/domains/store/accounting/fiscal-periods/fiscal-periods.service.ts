@@ -1,4 +1,4 @@
-import { Injectable, ConflictException } from '@nestjs/common';
+import { Injectable, ConflictException, Optional } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -6,12 +6,16 @@ import { CreateFiscalPeriodDto } from './dto/create-fiscal-period.dto';
 import { UpdateFiscalPeriodDto } from './dto/update-fiscal-period.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { UnpostedDocumentsService } from '../reports/unposted-documents.service';
+import { PreflightCheck, PreflightResult } from './close-preflight';
 
 @Injectable()
 export class FiscalPeriodsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly fiscalScopeService: FiscalScopeService,
+    @Optional()
+    private readonly unpostedDocuments?: UnpostedDocumentsService,
   ) {}
 
   private getContext() {
@@ -209,6 +213,89 @@ export class FiscalPeriodsService {
         },
       },
     });
+  }
+
+  /**
+   * RQ6.7: what «Cerrar periodo» shows before closing. Drafts block (the
+   * close rejects them as well); documents without entry, unfinished bank
+   * reconciliations and an unapproved VAT draft of the period are warnings.
+   */
+  async closePreflight(id: number): Promise<PreflightResult> {
+    const period = await this.findOne(id);
+    const overlaps = {
+      period_start: { lte: period.end_date },
+      period_end: { gte: period.start_date },
+    };
+
+    const [draft_entries, unposted, reconciliations, vat_drafts] =
+      await Promise.all([
+        this.prisma.accounting_entries.count({
+          where: { fiscal_period_id: id, status: 'draft' },
+        }),
+        this.unpostedDocuments
+          ? this.unpostedDocuments.summarize({
+              from: period.start_date,
+              to: period.end_date,
+            })
+          : Promise.resolve(null),
+        this.prisma.bank_reconciliations.count({
+          where: { status: { in: ['draft', 'in_progress'] }, ...overlaps },
+        }),
+        this.prisma.tax_declaration_drafts.count({
+          where: {
+            declaration_type: 'vat',
+            status: { in: ['draft', 'calculating', 'ready', 'needs_review'] },
+            ...(period.accounting_entity_id && {
+              accounting_entity_id: period.accounting_entity_id,
+            }),
+            ...overlaps,
+          },
+        }),
+      ]);
+
+    const checks: PreflightCheck[] = [];
+    if (draft_entries > 0) {
+      checks.push({
+        code: 'draft_entries',
+        severity: 'blocking',
+        count: draft_entries,
+        message: `Hay ${draft_entries} asientos en borrador en ${period.name}. Contabilízalos o elimínalos antes de cerrar.`,
+      });
+    }
+    if (unposted && unposted.total > 0) {
+      checks.push({
+        code: 'unposted_documents',
+        severity: 'warning',
+        count: unposted.total,
+        message:
+          `Hay documentos del periodo sin asiento: ${unposted.sales} ventas, ` +
+          `${unposted.purchases} compras y ${unposted.payments} pagos. ` +
+          'Al cerrar, ya no se podrán contabilizar en este mes.',
+      });
+    }
+    if (reconciliations > 0) {
+      checks.push({
+        code: 'unfinished_reconciliations',
+        severity: 'warning',
+        count: reconciliations,
+        message: `Hay ${reconciliations} conciliaciones bancarias del periodo sin terminar.`,
+      });
+    }
+    if (vat_drafts > 0) {
+      checks.push({
+        code: 'vat_draft_pending',
+        severity: 'warning',
+        count: vat_drafts,
+        message: `El borrador de IVA que cubre ${period.name} no está aprobado.`,
+      });
+    }
+
+    return {
+      can_proceed:
+        period.status === 'open' &&
+        !checks.some((c) => c.severity === 'blocking'),
+      checks,
+    };
   }
 
   async close(id: number) {

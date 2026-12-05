@@ -1813,6 +1813,33 @@ describe('OrdersService', () => {
       expect(codes).not.toContain('ready_for_pickup');
     });
 
+    it('does not offer dispatch_order on a processing counter (direct_delivery) kitchen order — it can never generate a remisión', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue({
+        id: 55,
+        state: 'processing',
+        delivery_type: 'direct_delivery',
+        shipping_method_id: null,
+        payment_form: '1',
+        grand_total: 20_000,
+        payments: [{ state: 'succeeded', amount: 20_000 }],
+        refunds: [],
+        order_items: [
+          {
+            id: 551,
+            item_type: 'prepared',
+            kitchen_ticket_items: [{ id: 1, status: 'delivered' }],
+          },
+        ],
+        order_promotions: [],
+        coupon_uses: [],
+      });
+
+      const order = await service.findOne(55);
+      const codes = ((order as any).available_actions as Array<{ code: string }>).map((action) => action.code);
+      expect(codes).not.toContain('dispatch_order');
+      expect(codes).not.toContain('collect_payment');
+    });
+
     it('attaches item-level available_actions (deliver/cancel/reverse_delivered/resend) per order item', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue({
         id: 51,

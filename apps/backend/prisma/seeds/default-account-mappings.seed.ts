@@ -193,6 +193,8 @@ const MAPPING_DEFAULTS: Record<string, string> = {
   'withholding.applied.expense': '5195',
   'withholding.applied.withholding_payable': '2365',
   'withholding.applied.accounts_payable': '2205',
+  // R9 · DT-76 — retención tardía asumida por la empresa.
+  'withholding.late_absorbed.expense': '5315',
   // Withholding ENGINE (Block B) — dual-role routing by withholding_type.
   // Mirrors DEFAULT_ACCOUNT_MAPPINGS. practiced → liability (2365/2367/2368),
   // suffered → asset (1355xx). Per-concept account_code overrides retefuente.

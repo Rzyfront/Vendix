@@ -13,10 +13,6 @@ import { ApiTags } from '@nestjs/swagger';
 
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../common/responses/response.service';
 
 import { OrgAccountsPayableService } from './org-accounts-payable.service';
@@ -36,8 +32,7 @@ import { ScheduleApPaymentDto } from '../../store/accounts-payable/dto/schedule-
  */
 @ApiTags('Organization Accounts Payable')
 @Controller('organization/accounts-payable')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgAccountsPayableController {
   constructor(
     private readonly ap: OrgAccountsPayableService,
@@ -47,7 +42,10 @@ export class OrgAccountsPayableController {
   // ─── LIST ──────────────────────────────────────────────────
   @Get()
   @Permissions('organization:accounts_payable:read')
-  async list(@Query() query: ApQueryDto, @Query('store_id') storeIdRaw?: string) {
+  async list(
+    @Query() query: ApQueryDto,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
     const store_id = storeIdRaw ? +storeIdRaw : undefined;
     const result = await this.ap.list(query, store_id);
     return this.responseService.paginated(
@@ -144,7 +142,12 @@ export class OrgAccountsPayableController {
     @Query('store_id') storeIdRaw?: string,
   ) {
     const store_id = storeIdRaw ? +storeIdRaw : undefined;
-    const result = await this.ap.registerPayment(id, dto, req.user.id, store_id);
+    const result = await this.ap.registerPayment(
+      id,
+      dto,
+      req.user.id,
+      store_id,
+    );
     return this.responseService.success(result, 'Pago registrado exitosamente');
   }
 
@@ -158,10 +161,7 @@ export class OrgAccountsPayableController {
   ) {
     const store_id = storeIdRaw ? +storeIdRaw : undefined;
     const result = await this.ap.schedulePayment(id, dto, store_id);
-    return this.responseService.success(
-      result,
-      'Pago programado exitosamente',
-    );
+    return this.responseService.success(result, 'Pago programado exitosamente');
   }
 
   // ─── CANCEL SCHEDULE ───────────────────────────────────────

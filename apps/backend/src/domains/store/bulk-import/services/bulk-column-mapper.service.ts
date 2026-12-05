@@ -35,7 +35,7 @@ export interface EntityColumnProfile {
 }
 
 /**
- * Header profiles with Spanish and English synonyms for all 8 Vex bulk entities (F4).
+ * Header profiles with Spanish and English synonyms for every Vex bulk entity (F4, FV8).
  * Keys are canonical internal field names; synonym matching runs through `headerKey`
  * (accent-free, lowercase, punctuation normalized).
  */
@@ -733,6 +733,91 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         start_date: 'date',
       },
       primaryUniqueField: 'document_number',
+    },
+
+    // FV8 · TV8: una fila = una línea de asiento. Las filas con el mismo
+    // número de asiento forman un asiento; con fecha de corte, todas forman
+    // el asiento de saldos iniciales.
+    journal_entries: {
+      entity: 'journal_entries',
+      synonyms: {
+        entry_reference: [
+          'numero de asiento',
+          'asiento',
+          'numero asiento',
+          'no asiento',
+          'nro asiento',
+          'comprobante',
+          'numero comprobante',
+          'consecutivo',
+          'entry',
+          'entry number',
+        ],
+        entry_date: [
+          'fecha',
+          'fecha asiento',
+          'fecha comprobante',
+          'date',
+          'entry date',
+        ],
+        entry_description: [
+          'descripcion del asiento',
+          'descripcion asiento',
+          'concepto',
+          'concepto asiento',
+          'glosa',
+          'entry description',
+        ],
+        account_code: [
+          'codigo de cuenta',
+          'cuenta',
+          'codigo cuenta',
+          'codigo',
+          'codigo puc',
+          'cuenta puc',
+          'puc',
+          'account',
+          'account code',
+        ],
+        line_description: [
+          'descripcion de la linea',
+          'descripcion',
+          'detalle',
+          'descripcion linea',
+          'line description',
+          'description',
+        ],
+        debit: ['debito', 'debitos', 'debe', 'debit'],
+        credit: ['credito', 'creditos', 'haber', 'credit'],
+        third_party_document_type: [
+          'tipo de documento del tercero',
+          'tipo documento tercero',
+          'tipo documento',
+          'tipo doc',
+          'tipo identificacion',
+        ],
+        third_party_tax_id: [
+          'nit',
+          'nit tercero',
+          'documento tercero',
+          'identificacion tercero',
+          'nit o documento',
+          'tax id',
+        ],
+        third_party_dv: ['dv', 'digito verificacion', 'digito de verificacion'],
+        third_party_name: [
+          'tercero',
+          'nombre tercero',
+          'razon social',
+          'third party',
+        ],
+      },
+      requiredGroups: [['account_code'], ['debit', 'credit']],
+      contentHints: {
+        debit: 'money',
+        credit: 'money',
+        entry_date: 'date',
+      },
     },
   };
 

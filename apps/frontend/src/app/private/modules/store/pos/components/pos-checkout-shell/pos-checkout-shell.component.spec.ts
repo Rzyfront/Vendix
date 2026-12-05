@@ -25,6 +25,14 @@ import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/
 import { LodgingReservationsService } from '../../../hospitality/reservations/services/lodging-reservations.service';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { provideRouter } from '@angular/router';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
+import { PlanPaywallService } from '../../../../../../core/services/plan-paywall.service';
+import {
+  FISCAL_NOTICE_COPY,
+  FISCAL_NOTICE_NEUTRAL_LINE,
+  FiscalModuleNoticeComponent,
+} from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 /**
  * CP-POS-CHECKOUT-KEYBOARD — matriz teclado × paso del modal de pago.
@@ -1101,6 +1109,83 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(fixture.debugElement.queryAll(By.directive(ShippingStub)).length).toBe(1);
   });
 
+  describe('QUI-1080 — resumen de cobro con productos por peso', () => {
+    const line = (overrides: Record<string, unknown>) => ({
+      product: { id: '1', name: 'Producto' },
+      quantity: 1, unitPrice: 0, finalPrice: 0, totalPrice: 0, taxAmount: 0,
+      ...overrides,
+    });
+    // La línea tal como la arma el carrito al agregar (`pos-cart.service.ts`
+    // `addToCart`): desde la ronda 2 anota `sale_unit_dimension`, que decide
+    // si es medible. Sin ella el fixture no era la línea real de 300 g.
+    const meat = () =>
+      line({
+        product: { id: '1', name: 'Carne' },
+        quantity: 300,
+        sale_unit_code: 'g',
+        stock_units_per_sale_unit: 1,
+        sale_unit_dimension: 'mass',
+        price_unit_code: 'kg',
+        price_unit_quantity: 1000,
+      });
+    const soda = () => line({ product: { id: '2', name: 'Gaseosa' }, quantity: 2 });
+    // Huevos: stock en "und", vendidos por docena (count, factor 12).
+    const eggs = () =>
+      line({
+        product: { id: '4', name: 'Huevos' },
+        quantity: 24,
+        sale_unit_code: 'docena',
+        stock_units_per_sale_unit: 12,
+        sale_unit_dimension: 'count',
+        price_unit_code: 'und',
+      });
+    const render = (items: unknown[], totalItems: number) => {
+      fixture.componentRef.setInput('cartState', {
+        items, customer: null, summary: { total: 10, itemCount: items.length, totalItems },
+      });
+      fixture.detectChanges();
+    };
+    const qtyTexts = (): string[] =>
+      Array.from(fixture.nativeElement.querySelectorAll('.product-qty') as NodeListOf<HTMLElement>)
+        .map((el) => el.textContent!.trim());
+    const cantidad = (): string => {
+      const rows = Array.from(
+        fixture.nativeElement.querySelectorAll('.summary-row') as NodeListOf<HTMLElement>,
+      );
+      const row = rows.find((r) => r.textContent!.includes('Cantidad'))!;
+      return row.querySelector('.summary-value')!.textContent!.trim();
+    };
+
+    it('la línea pesada en gramos se ve "300 g", no "x300"', () => {
+      render([meat()], 300);
+      expect(qtyTexts()).toEqual(['300 g']);
+    });
+
+    it('carrito mixto (300 g de carne + 2 gaseosas): Cantidad 3, no 302', () => {
+      render([meat(), soda()], 302);
+      expect(qtyTexts()).toEqual(['300 g', 'x2']);
+      expect(cantidad()).toBe('3');
+    });
+
+    it('solo productos por unidad: igual que antes ("x2", Cantidad = totalItems)', () => {
+      render([soda(), line({ product: { id: '3', name: 'Pan' }, quantity: 3 })], 5);
+      expect(qtyTexts()).toEqual(['x2', 'x3']);
+      expect(cantidad()).toBe('5');
+    });
+
+    it('28A: 2 docenas se ven «2 docena» y cuentan sus piezas (Cantidad 24)', () => {
+      render([eggs()], 24);
+      expect(qtyTexts()).toEqual(['2 docena']);
+      expect(cantidad()).toBe('24');
+    });
+
+    it('28A: 300 g + 2 docenas + 2 gaseosas: Cantidad 27 (1 + 24 + 2)', () => {
+      render([meat(), eggs(), soda()], 326);
+      expect(qtyTexts()).toEqual(['300 g', '2 docena', 'x2']);
+      expect(cantidad()).toBe('27');
+    });
+  });
+
   describe('chip compacto de cliente', () => {
     const withCustomer = () => {
       fixture.componentRef.setInput('cartState', {
@@ -2089,5 +2174,171 @@ describe('PaymentCollectorComponent.handleEnter — CP-pos-checkout-enter-focus'
     expect(confirmed).toHaveBeenCalledTimes(1);
     // La confirmación de monto NO es un submit: el shell cobra tras el colapso.
     expect(submit).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * F4-R1, F4-R11 (R2, R5 · item 6): plan notice on top of the POS checkout.
+ * Differential: with a plan that includes emission the checkout renders
+ * exactly what it rendered before F4 (same markup as a store without the POS
+ * electronic document, where F4 adds nothing); without emission the notice
+ * sits on top and the checkout below it is unchanged.
+ */
+describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
+  @Component({ selector: 'app-pos-holder-warning', standalone: true, template: '' })
+  class HolderWarningStub {
+    readonly inline = input(false);
+    readonly customerId = input<number | null>(null);
+  }
+
+  const areas = signal<string[]>([]);
+  const autoEmit = signal(false);
+  const emission = signal<boolean | null>(true);
+
+  function render(): HTMLElement {
+    const fixture = TestBed.createComponent(PosCheckoutShellComponent);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('mode', 'create-payment');
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  /** The checkout markup without the notice (the part F4 must not change). */
+  function checkoutMarkup(host: HTMLElement): string {
+    const shell = host.querySelector('.checkout-shell')!.cloneNode(true) as HTMLElement;
+    shell.querySelectorAll('app-fiscal-module-notice').forEach((node) => node.remove());
+    return shell.innerHTML.replace(/<!--[\s\S]*?-->/g, '');
+  }
+
+  beforeEach(async () => {
+    areas.set([]);
+    autoEmit.set(false);
+    emission.set(true);
+    TestBed.configureTestingModule({
+      imports: [PosCheckoutShellComponent],
+      providers: [
+        provideRouter([]),
+        {
+          provide: AuthFacade,
+          useValue: {
+            activeFiscalAreas: areas,
+            isHospitality: signal(false),
+            isRestaurant: signal(false),
+            userPermissions: signal([]),
+          },
+        },
+        {
+          provide: StoreSettingsFacade,
+          useValue: {
+            pos: () => null,
+            checkout: () => null,
+            settings: () => ({ invoicing: { pos: { auto_emit: autoEmit() } } }),
+          },
+        },
+        {
+          provide: AccessGateService,
+          useValue: { planSwitch: (key: string) => (key === 'electronic_emission_enabled' ? emission() : null) },
+        },
+        { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
+        { provide: PosCartService, useValue: {} },
+        { provide: PosPaymentService, useValue: {} },
+        {
+          provide: PosRestaurantIntegrationService,
+          useValue: { isRestaurantMode: () => false, currentTableSession: () => null, hasOpenTableSession: () => false },
+        },
+        { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
+        { provide: ToastService, useValue: {} },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {} } },
+        { provide: KitchenTicketPrintService, useValue: { printAfterFire: () => {} } },
+        { provide: LodgingReservationsService, useValue: {} },
+        {
+          provide: PosScheduledOrderService,
+          useValue: {
+            enabled: signal(false),
+            schedule: signal(null),
+            active: signal(false),
+            hasSlot: signal(false),
+            showValidation: signal(false),
+            clear: () => {},
+            reset: () => {},
+            activate: () => {},
+          },
+        },
+        {
+          provide: PosWithholdingCertificateService,
+          useValue: { pendingFile: signal(null), finishSale: () => {}, clearPending: () => {} },
+        },
+        { provide: MenuFilterService, useValue: { industryAllowsModule: () => true } },
+      ],
+    });
+    TestBed.overrideComponent(PosCheckoutShellComponent, {
+      set: {
+        imports: [
+          ModalStub,
+          StepsLineStub,
+          IconStub,
+          EntregaStub,
+          PaymentStub,
+          ShippingStub,
+          CustomerSelectorStub,
+          AddressStub,
+          ScheduledOrderPickerStub,
+          WithholdingCertificateNoticeStub,
+          NgTemplateOutlet,
+          CurrencyStubPipe,
+          HolderWarningStub,
+          FiscalModuleNoticeComponent,
+        ],
+      },
+    });
+    await TestBed.compileComponents();
+  });
+
+  it('diferencial: con plan con emisión (o sin definir) el cobro no pinta nada nuevo', () => {
+    areas.set(['invoicing']);
+    autoEmit.set(true);
+    emission.set(true);
+    const withEmission = render();
+    // F4 adds only an empty `app-fiscal-module-notice` host (display: contents).
+    const hostEl = withEmission.querySelector('app-fiscal-module-notice') as HTMLElement;
+    expect(hostEl.children.length).toBe(0);
+    expect(getComputedStyle(hostEl).display).toBe('contents');
+    const baseMarkup = checkoutMarkup(withEmission);
+    expect(withEmission.querySelector('.checkout-progress')).not.toBeNull();
+
+    emission.set(null);
+    const undefinedPlan = render();
+    expect(undefinedPlan.querySelector('[data-testid="fiscal-module-notice"]')).toBeNull();
+    expect(checkoutMarkup(undefinedPlan)).toBe(baseMarkup);
+  });
+
+  it('plan sin emisión: el aviso va arriba del cobro y el cobro no cambia', () => {
+    areas.set(['invoicing']);
+    autoEmit.set(true);
+    const baseMarkup = checkoutMarkup(render());
+    emission.set(false);
+    const host = render();
+    const notice = host.querySelector('[data-testid="fiscal-module-notice"]') as HTMLElement;
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain('Tu plan no tiene facturación electrónica');
+    expect(notice.textContent).toContain('Tus ventas se registran normal, pero sin documento electrónico.');
+    expect(notice.textContent).toContain(FISCAL_NOTICE_NEUTRAL_LINE);
+    expect(notice.textContent).toContain('Ver planes y mejorar');
+    expect(FISCAL_NOTICE_COPY.pos.title).toBe('Tu plan no tiene facturación electrónica');
+    // On top: before the progress bar and the stepper.
+    const progress = host.querySelector('.checkout-progress')!;
+    expect(notice.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Totals, buttons and steps identical to the checkout with emission.
+    expect(checkoutMarkup(host)).toBe(baseMarkup);
+    // Never dismissible (R2, R8).
+    expect(notice.textContent).not.toContain('Ahora no');
+    expect(notice.querySelectorAll('button').length).toBe(1);
+  });
+
+  it('sin documento electrónico POS configurado no hay aviso aunque el plan no tenga emisión', () => {
+    emission.set(false);
+    areas.set(['invoicing']);
+    autoEmit.set(false);
+    expect(render().querySelector('[data-testid="fiscal-module-notice"]')).toBeNull();
   });
 });

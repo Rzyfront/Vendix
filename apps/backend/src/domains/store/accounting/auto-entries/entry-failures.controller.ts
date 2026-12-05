@@ -5,14 +5,10 @@ import {
   Param,
   Query,
   UseGuards,
-  NotFoundException,
+  ParseIntPipe,
 } from '@nestjs/common';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 
@@ -23,8 +19,7 @@ import { AccountingEntryFailureService } from './accounting-entry-failure.servic
  * cuajar), evitando sembrar permisos nuevos.
  */
 @Controller('store/accounting/entry-failures')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class EntryFailuresController {
   constructor(
     private readonly failure_service: AccountingEntryFailureService,
@@ -51,11 +46,9 @@ export class EntryFailuresController {
 
   @Post(':id/retry')
   @Permissions('store:accounting:journal_entries:update')
-  async retry(@Param('id') id: string) {
-    const failure = await this.failure_service.findOne(+id);
-    if (!failure) {
-      throw new NotFoundException(`Auto-entry failure #${id} not found`);
-    }
+  async retry(@Param('id', ParseIntPipe) id: number) {
+    // 404 en español si no existe o es de otra tienda/organización (C-04).
+    const failure = await this.failure_service.findOneForCurrentTenant(id);
     if (failure.resolved_at) {
       return this.response_service.success(
         failure,
@@ -63,12 +56,9 @@ export class EntryFailuresController {
       );
     }
     await this.failure_service.enqueueRetry(
-      +id,
+      id,
       'http:contabilidad/reintentar-asiento',
     );
-    return this.response_service.success(
-      failure,
-      'Auto-entry retry enqueued',
-    );
+    return this.response_service.success(failure, 'Auto-entry retry enqueued');
   }
 }

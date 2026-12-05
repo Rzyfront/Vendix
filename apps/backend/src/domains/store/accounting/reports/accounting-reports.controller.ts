@@ -1,22 +1,21 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards } from '@nestjs/common';
 import { Controller, Get, Query } from '@nestjs/common';
 import { AccountingReportsService } from './accounting-reports.service';
 import { InventoryReconciliationService } from './inventory-reconciliation.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { ReportQueryDto } from './dto/report-query.dto';
-import { SubsidiaryLedgerQueryDto } from './dto/subsidiary-ledger-query.dto';
+import { UnpostedDocumentsQueryDto } from './dto/unposted-documents-query.dto';
+import {
+  AuxiliaryLedgerQueryDto,
+  SubsidiaryLedgerQueryDto,
+} from './dto/subsidiary-ledger-query.dto';
 import { InventoryReconciliationQueryDto } from './dto/inventory-reconciliation-query.dto';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 @Controller('store/accounting/reports')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class AccountingReportsController {
   constructor(
     private readonly accounting_reports_service: AccountingReportsService,
@@ -56,6 +55,14 @@ export class AccountingReportsController {
     return this.response_service.success(result);
   }
 
+  @Get('unposted-documents')
+  @Permissions('store:accounting:reports:read')
+  async getUnpostedDocuments(@Query() query_dto: UnpostedDocumentsQueryDto) {
+    const result =
+      await this.accounting_reports_service.getUnpostedDocuments(query_dto);
+    return this.response_service.success(result);
+  }
+
   /**
    * Libro auxiliar (art. 48-55 C.Co, obligatorio para comerciantes). Un solo
    * endpoint con dos modos mutuamente excluyentes, despachados aquí según los
@@ -91,14 +98,12 @@ export class AccountingReportsController {
 
     if (has_third_party_mode) {
       const result =
-        await this.accounting_reports_service.getSubsidiaryLedgerByThirdParty(
-          {
-            third_party_type: query_dto.third_party_type!,
-            third_party_id: query_dto.third_party_id!,
-            date_from: query_dto.date_from,
-            date_to: query_dto.date_to,
-          },
-        );
+        await this.accounting_reports_service.getSubsidiaryLedgerByThirdParty({
+          third_party_type: query_dto.third_party_type!,
+          third_party_id: query_dto.third_party_id!,
+          date_from: query_dto.date_from,
+          date_to: query_dto.date_to,
+        });
       return this.response_service.success(result);
     }
 
@@ -106,6 +111,19 @@ export class AccountingReportsController {
       ErrorCodes.ACC_VALIDATE_001,
       'Provide account_code OR both third_party_type and third_party_id',
     );
+  }
+
+  /**
+   * FT2 · RT4.1: libro auxiliar combinable por cuenta (con subcuentas) y por
+   * tercero (NIT o nombre), con saldo inicial, movimientos con su documento
+   * origen y saldo final. El endpoint `subsidiary-ledger` queda igual.
+   */
+  @Get('auxiliary-ledger')
+  @Permissions('store:accounting:reports:read')
+  async getAuxiliaryLedger(@Query() query_dto: AuxiliaryLedgerQueryDto) {
+    const result =
+      await this.accounting_reports_service.getAuxiliaryLedger(query_dto);
+    return this.response_service.success(result);
   }
 
   /**

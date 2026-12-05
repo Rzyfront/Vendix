@@ -33,6 +33,10 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { resolveKitchenMode } from './kitchen-mode.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
+import {
+  LATEST_TABLE_SESSION_NOTE_SELECT,
+  projectTicketTableNotes,
+} from './kitchen-table-note.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import {
   ConsumptionLine,
@@ -148,6 +152,9 @@ const KITCHEN_TICKET_INCLUDE = {
       // preparación). Viaja en el snapshot y en todos los SSE porque cada
       // lectura de ticket usa este include.
       notes: true,
+      // Nota informal de la mesa (QUI-898): llega a cocina como las demás
+      // notas. `signTicketPayload` la aplana a `order.table_note`.
+      table_sessions: LATEST_TABLE_SESSION_NOTE_SELECT,
       users: { select: { first_name: true, last_name: true } },
     },
   },
@@ -1289,8 +1296,10 @@ export class KitchenFireService {
    * quantity, signed image (or null), note and the active recipe id of
    * preparation add-ons, so the ticket can open their recipe like Production.
    * Existing ticket fields (incl. the raw `order_item_options`) are left untouched; `addons` is additive.
+ * The informal table note is flattened to `order.table_note` (QUI-898).
    */
   private async signTicketPayload<T>(root: T): Promise<T> {
+    projectTicketTableNotes(root);
     await this.decorateTicketAddons(root);
     return signProductImageUrls(this.s3Service, root);
   }

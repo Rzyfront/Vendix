@@ -1,0 +1,30 @@
+-- =====================================================================
+-- FT1 · M6 — Relleno de accounting_entry_lines.store_id: FUERA de la migración.
+--
+-- FT1 fix P2-1: this migration no longer writes rows. The backfill used to run
+-- here as one DO $$ loop, i.e. one single transaction over the whole table
+-- during `prisma migrate deploy` (locks and WAL held until the end). A COMMIT
+-- per batch is not possible inside a Prisma migration: Prisma sends the file
+-- as one script and PostgreSQL rejects it with
+-- "invalid transaction termination" (reproduced with prisma migrate deploy on
+-- PostgreSQL 15).
+--
+-- The backfill now lives in a resumable script, one transaction per batch of
+-- 5,000 line ids with a 200 ms pause, dry-run by default:
+--   apps/backend/scripts/backfill-accounting-entry-line-store.ts
+--   npm run migrate:accounting-line-store -w apps/backend               (count)
+--   npm run migrate:accounting-line-store -w apps/backend -- --run      (write)
+--
+-- DATA IMPACT:
+-- Tables affected: none (this file is a no-op).
+-- Destructive operations: none.
+-- The script (run after deploy) writes only accounting_entry_lines.store_id
+--   NULL -> accounting_entries.store_id of its entry. Read-only count for prod:
+--     SELECT count(*) FROM accounting_entry_lines l
+--       JOIN accounting_entries e ON e.id = l.entry_id
+--      WHERE l.store_id IS NULL AND e.store_id IS NOT NULL;
+-- Correctness does not depend on it: readers use
+--   COALESCE(line.store_id, entry.store_id).
+-- =====================================================================
+
+SELECT 1;

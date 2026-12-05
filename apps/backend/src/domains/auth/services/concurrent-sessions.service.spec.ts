@@ -35,11 +35,17 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
     state?: string;
     active?: ReturnType<typeof session>[];
   }) {
-    const plan = { max_concurrent_sessions: options.limit };
+    const plan = { code: 'trial-default', is_default: true, max_concurrent_sessions: options.limit };
     // `any`: el mock se referencia a sí mismo en `$transaction`.
     const prisma: any = {
       stores: {
         findUnique: jest.fn().mockResolvedValue({ organization_id: ORG_ID }),
+      },
+      // Impulsa con tope 1: una prueba NO debe heredarlo (release #1519 P0-1).
+      subscription_plans: {
+        findMany: jest.fn().mockResolvedValue([
+          { code: 'vendix-impulsa', is_default: false, max_concurrent_sessions: 1, billing_cycle: 'monthly' },
+        ]),
       },
       store_subscriptions: {
         findUnique: jest.fn().mockResolvedValue({
@@ -223,6 +229,13 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
       );
       expect(result.code).toBe('AUTH_SESSION_LIMIT_001');
     });
+  });
+
+  it('una tienda en prueba conserva su propio tope de sesiones (sin tope) y no hereda el de Impulsa (release #1519 P0-1)', async () => {
+    const { service, prisma } = build({ limit: null, state: 'trial', active: [session(5), session(6)] });
+    // Sin tope propio: entra aunque haya dos sesiones activas.
+    await service.assertCanOpen({ actor: cashier, storeId: STORE_ID });
+    expect(prisma.subscription_plans.findMany).not.toHaveBeenCalled();
   });
 
   describe('Súper Admin y soporte no cuentan ni se bloquean', () => {

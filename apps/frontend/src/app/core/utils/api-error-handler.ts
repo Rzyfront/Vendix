@@ -14,7 +14,7 @@
  * }
  */
 
-import { parseApiError } from './parse-api-error';
+import { isPresentableApiMessage, parseApiError } from './parse-api-error';
 
 export interface ApiResponse<T = any> {
   success: boolean;
@@ -49,6 +49,19 @@ export interface NormalizedApiPayload {
 
 export const NETWORK_ERROR_MESSAGE =
   'No pudimos comunicarnos con el servidor. Revisa tu conexión e inténtalo de nuevo.';
+
+/** Textos en español por estado HTTP cuando el cuerpo no trae nada presentable. */
+const HTTP_STATUS_MESSAGES: Record<number, string> = {
+  400: 'Solicitud inválida',
+  401: 'No autorizado. Por favor inicie sesión',
+  403: 'Acceso denegado',
+  404: 'Recurso no encontrado',
+  429: 'Demasiadas solicitudes. Intente más tarde',
+  500: 'Error interno del servidor',
+  502: 'Error de gateway',
+  503: 'Servicio no disponible',
+  504: 'Tiempo de espera agotado',
+};
 
 function extractNestedMessage(value: any): string | null {
   if (typeof value === 'string') {
@@ -91,6 +104,22 @@ export function extractApiErrorMessage(response: any): string {
     return NETWORK_ERROR_MESSAGE;
   }
 
+  // FQ2 (RQ2.4): todo error HTTP pasa por `parseApiError` (código, aduana de
+  // idioma y genérico en español). Sin código, el texto de siempre se conserva
+  // solo si es presentable (español); el crudo en inglés cae al texto por estado.
+  if (response?.name === 'HttpErrorResponse') {
+    const parsed = parseApiError(response);
+    if (parsed.errorCode) return parsed.userMessage;
+    const legacy = extractLegacyApiErrorMessage(response);
+    if (isPresentableApiMessage(legacy)) return legacy;
+    return HTTP_STATUS_MESSAGES[response.status] ?? parsed.userMessage;
+  }
+
+  return extractLegacyApiErrorMessage(response);
+}
+
+/** Extracción previa a FQ2, sin cambios: respuestas no HTTP y errores sin código. */
+function extractLegacyApiErrorMessage(response: any): string {
   // Detectar error_code del nuevo sistema de error codes estandarizado
   const body = response?.error ?? response;
   if (body?.error_code) {

@@ -4,7 +4,13 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ResponseService } from '@common/responses/response.service';
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { ErrorCodes } from '@common/errors/error-codes';
-import { ExogenousGeneratorService } from './exogenous-generator.service';
+import {
+  BLOCKED_LEGACY_FORMATS,
+  EXOGENOUS_AUX_ACTION,
+  EXOGENOUS_DRAFT_NOTICE,
+  ExogenousGeneratorService,
+} from './exogenous-generator.service';
+import { ExogenousAuxiliaryService } from './exogenous-auxiliary.service';
 import { ExogenousValidatorService } from './exogenous-validator.service';
 import { ExogenousFileBuilderService } from './exogenous-file-builder.service';
 import {
@@ -22,7 +28,29 @@ export class ExogenousService {
     private readonly generator: ExogenousGeneratorService,
     private readonly validator: ExogenousValidatorService,
     private readonly file_builder: ExogenousFileBuilderService,
+    private readonly auxiliary: ExogenousAuxiliaryService,
   ) {}
+
+  /** RQ5.6: known-broken formats are neither generated nor downloaded. */
+  private assertFormatAvailable(format_code: string) {
+    const blocked = BLOCKED_LEGACY_FORMATS.find((f) => f.code === format_code);
+    if (blocked) {
+      throw new VendixHttpException(
+        ErrorCodes.EXOGENOUS_FORMAT_UNAVAILABLE,
+        undefined,
+        {
+          suggested_action: EXOGENOUS_AUX_ACTION,
+          format_code,
+          reason: blocked.reason,
+        },
+      );
+    }
+  }
+
+  /** RQ5.7: auxiliary by third party (XLSX) of the taxable year. */
+  downloadAuxiliary(fiscal_year: number) {
+    return this.auxiliary.download(fiscal_year);
+  }
 
   async findAll(query: QueryReportsDto) {
     const context = RequestContextService.getContext()!;
@@ -55,6 +83,7 @@ export class ExogenousService {
           EXOGENOUS_FORMATS[r.format_code as ExogenousFormatCode]?.name ||
           r.format_code,
         line_count: r._count.exogenous_report_lines,
+        draft_notice: EXOGENOUS_DRAFT_NOTICE,
       })),
       meta: { total, page, limit, total_pages: Math.ceil(total / limit) },
     };
@@ -80,6 +109,7 @@ export class ExogenousService {
         EXOGENOUS_FORMATS[report.format_code as ExogenousFormatCode]?.name ||
         report.format_code,
       line_count: report._count.exogenous_report_lines,
+      draft_notice: EXOGENOUS_DRAFT_NOTICE,
     };
   }
 
@@ -127,6 +157,8 @@ export class ExogenousService {
       throw new VendixHttpException(ErrorCodes.EXO_INVALID_FORMAT);
     }
 
+    this.assertFormatAvailable(format_code);
+
     const org_id = context.organization_id!;
     const store_id = context.store_id || null;
 
@@ -134,6 +166,29 @@ export class ExogenousService {
     let report = await (this.prisma as any).withoutScope().exogenous_reports.findFirst({
       where: { organization_id: org_id, fiscal_year, format_code },
     });
+
+    // RQ5.5: the unique key is (organization, year, format); a report owned by
+    // another store (or by the organization) must never be overwritten.
+    if (report && (report.store_id ?? null) !== store_id) {
+      let owner = 'la organización';
+      if (report.store_id) {
+        const store = await (this.prisma as any).withoutScope().stores.findFirst({
+          where: { id: report.store_id, organization_id: org_id },
+          select: { name: true },
+        });
+        owner = store?.name ? `la tienda «${store.name}»` : 'otra tienda';
+      }
+      throw new VendixHttpException(
+        ErrorCodes.EXOGENOUS_REPORT_EXISTS,
+        `Ya existe el formato ${format_code} del año ${fiscal_year} generado por ${owner}. No se sobrescribe: revisa ese reporte antes de generar otro.`,
+        {
+          suggested_action: {
+            label: 'Ver el reporte existente',
+            route: '/admin/accounting/taxes/exogenous',
+          },
+        },
+      );
+    }
 
     if (report) {
       report = await (this.prisma as any).withoutScope().exogenous_reports.update({
@@ -265,6 +320,7 @@ export class ExogenousService {
         ...updated_report,
         format_name:
           EXOGENOUS_FORMATS[format_code as ExogenousFormatCode]?.name,
+        draft_notice: EXOGENOUS_DRAFT_NOTICE,
       };
     } catch (error) {
       this.logger.error(
@@ -356,6 +412,8 @@ export class ExogenousService {
       throw new VendixHttpException(ErrorCodes.EXO_REPORT_NOT_FOUND);
     }
 
+    this.assertFormatAvailable(report.format_code);
+
     if (report.status !== 'generated' && report.status !== 'submitted') {
       throw new VendixHttpException(ErrorCodes.EXO_DOWNLOAD_FAILED);
     }
@@ -371,6 +429,7 @@ export class ExogenousService {
           file_key: report.file_key,
           format_code: report.format_code,
           fiscal_year: report.fiscal_year,
+          draft_notice: EXOGENOUS_DRAFT_NOTICE,
         };
       }
 
@@ -405,6 +464,7 @@ export class ExogenousService {
         file_key,
         format_code: report.format_code,
         fiscal_year: report.fiscal_year,
+        draft_notice: EXOGENOUS_DRAFT_NOTICE,
       };
     } catch (error) {
       this.logger.error(

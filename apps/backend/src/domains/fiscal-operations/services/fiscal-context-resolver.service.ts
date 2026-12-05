@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   FiscalScopeService,
   OrganizationFiscalScope,
@@ -17,6 +18,13 @@ export interface FiscalOperationsContext {
   operating_scope: OrganizationOperatingScope;
   accounting_entity_id: number;
   accounting_entity: any;
+  /**
+   * Tienda de la petición cuando viene del panel de tienda (la fija
+   * `resolveForStore`). `store_id` queda en null con fiscal_scope ORGANIZATION,
+   * así que el filtro por tienda (F1-R4) lee este campo. Ausente en
+   * peticiones de organización, jobs y listeners.
+   */
+  request_store_id?: number | null;
 }
 
 @Injectable()
@@ -33,11 +41,12 @@ export class FiscalContextResolverService {
       throw new BadRequestException('Store fiscal context is required');
     }
 
-    return this.resolve({
+    const resolved = await this.resolve({
       organization_id: context.organization_id,
       store_id: context.store_id,
       require_single_entity: true,
     });
+    return { ...resolved, request_store_id: context.store_id };
   }
 
   async resolveForOrganization(params?: {
@@ -142,9 +151,9 @@ export class FiscalContextResolverService {
       fiscal_scope === 'STORE' &&
       !params.store_id
     ) {
-      throw new BadRequestException(
-        'store_id is required when fiscal_scope is STORE',
-      );
+      // FQ4 (RQ4.2 · O-02): la organización declara por tienda; la UI pone el
+      // foco en el selector de tienda con `details.field = store_id`.
+      throw new VendixHttpException(ErrorCodes.FISCAL_STORE_REQUIRED_001);
     }
 
     const accounting_entity =

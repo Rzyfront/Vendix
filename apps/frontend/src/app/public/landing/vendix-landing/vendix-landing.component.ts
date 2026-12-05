@@ -37,6 +37,7 @@ import { SectorGuidesComponent } from '../guides/sector-guides.component';
 import { PUBLISHED_SECTOR_GUIDES, SECTOR_GUIDES_ENABLED } from '../guides/sector-guides.config';
 import { SECTOR_PAGES_ENABLED } from '../../sectors/sector-pages.config';
 import { IMPLEMENTATION_PAGE_ENABLED } from '../../implementation/implementation-page.config';
+import { COMPARISON_PAGE_ENABLED, COMPARISON_PAGE_PATH } from '../../comparisons/comparison-page.config';
 import {
   PublicPlansService,
   PublicPlan,
@@ -45,6 +46,7 @@ import {
   ROI_ASSUMPTIONS,
   estimateAnnualSavings,
   referenceAnnualPrice,
+  roiCardState,
 } from './roi-calculator';
 import {
   StoreIndustry,
@@ -302,6 +304,9 @@ export class VendixLandingComponent implements OnInit {
   // El pie solo enlaza páginas cuyas rutas existen: si se apaga un interruptor, no queda un enlace roto.
   readonly sectorPagesEnabled = SECTOR_PAGES_ENABLED;
   readonly implementationPageEnabled = IMPLEMENTATION_PAGE_ENABLED;
+  // SEO-OPS-30: enlace del pie a la comparativa publicada.
+  readonly comparisonPageEnabled = COMPARISON_PAGE_ENABLED;
+  readonly comparisonPagePath = '/' + COMPARISON_PAGE_PATH;
 
   private readonly landingRoute = inject(ActivatedRoute);
   private readonly landingScroller = inject(ViewportScroller);
@@ -818,6 +823,9 @@ export class VendixLandingComponent implements OnInit {
       this.roiVendixAnnualPrice(),
     ),
   );
+  readonly roiCardState = computed(() =>
+    roiCardState(this.loadingPlans(), this.annualSavings()),
+  );
 
   ngOnInit(): void {
     // GA4 solo se carga tras «Aceptar» (SEO-TECH-06); fuera de la portada no mide.
@@ -938,6 +946,7 @@ export class VendixLandingComponent implements OnInit {
       cycles.map((cycle, j) => ({
         id: `${plan.code}-${cycle}`,
         code: cycle === 'monthly' ? plan.code : `${plan.code}-${cycle}`,
+        plan_group_code: plan.code,
         name: plan.name,
         description: plan.description,
         base_price: plan.prices[cycle],

@@ -347,8 +347,9 @@ export class PosFiscalEmissionService {
 
     if (!invoice || refresh_account_draft) {
       if (!invoice) {
+        // F2-R4: el texto es el del documento POS (DT-4: el plan primero).
         const eligibility =
-          await this.invoicing.getElectronicEmissionEligibility();
+          await this.invoicing.getElectronicEmissionEligibility('pos_equivalent');
         if (!eligibility.eligible) {
           return this.notApplicable(order_id, eligibility.reason);
         }
@@ -486,7 +487,8 @@ export class PosFiscalEmissionService {
     const invoice = await this.findLatestSalesInvoice(order_id);
 
     if (!invoice) {
-      const eligibility = await this.invoicing.getElectronicEmissionEligibility();
+      const eligibility =
+        await this.invoicing.getElectronicEmissionEligibility('pos_equivalent');
       if (!eligibility.eligible) {
         return this.notApplicable(order_id, eligibility.reason);
       }

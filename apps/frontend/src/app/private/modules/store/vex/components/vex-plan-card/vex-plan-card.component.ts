@@ -15,7 +15,12 @@ import { VexiConfirmationCardComponent } from '../../../../../../shared/componen
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { VEX_COPY } from '../../vex-copy';
-import { VexPlanProposal, VexPlanStep } from '../../models/vex.models';
+import {
+  VexPlanProposal,
+  VexPlanStep,
+  strongestFiscalResponsibility,
+} from '../../models/vex.models';
+import { VexResponsibilityNoticeComponent } from '../vex-responsibility-notice/vex-responsibility-notice.component';
 
 /**
  * One-write approval card, also compatible with persisted multi-step plans.
@@ -28,7 +33,12 @@ import { VexPlanProposal, VexPlanStep } from '../../models/vex.models';
 @Component({
   selector: 'vendix-vex-plan-card',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, VexiConfirmationCardComponent],
+  imports: [
+    ButtonComponent,
+    IconComponent,
+    VexiConfirmationCardComponent,
+    VexResponsibilityNoticeComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (single_step(); as step) {
@@ -87,6 +97,9 @@ import { VexPlanProposal, VexPlanStep } from '../../models/vex.models';
         }
 
         @if (is_open() || show_own_card(step)) {
+          <vendix-vex-responsibility-notice
+            [level]="step.preview?.fiscalResponsibility"
+          ></vendix-vex-responsibility-notice>
           <footer class="flex gap-2">
             <app-button
               class="flex-1"
@@ -189,6 +202,9 @@ import { VexPlanProposal, VexPlanStep } from '../../models/vex.models';
                 </p>
               }
               @if (show_own_card(step)) {
+                <vendix-vex-responsibility-notice
+                  [level]="step.preview?.fiscalResponsibility"
+                ></vendix-vex-responsibility-notice>
                 <app-vexi-confirmation-card
                   [proposal]="toProposal(step)"
                   [voiceContext]="voiceContext(step)"
@@ -218,6 +234,9 @@ import { VexPlanProposal, VexPlanStep } from '../../models/vex.models';
         </ol>
 
         @if (is_open()) {
+          <vendix-vex-responsibility-notice
+            [level]="plan_responsibility()"
+          ></vendix-vex-responsibility-notice>
           @if (irreversible_count() > 0) {
             <p
               class="text-xs text-text-secondary m-0"
@@ -277,6 +296,13 @@ export class VexPlanCardComponent {
 
   readonly irreversible_count = computed(
     () => this.plan().steps.filter((s) => s.irreversible).length,
+  );
+
+  /** FV0 · TV0.2: strongest notice among the plan's steps (`strict` wins). */
+  readonly plan_responsibility = computed(() =>
+    strongestFiscalResponsibility(
+      this.plan().steps.map((s) => s.preview?.fiscalResponsibility),
+    ),
   );
 
   /** A one-step plan renders as a simple action confirmation, not as a plan. */

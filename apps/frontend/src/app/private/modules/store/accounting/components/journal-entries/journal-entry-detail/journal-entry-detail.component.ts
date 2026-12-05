@@ -18,17 +18,18 @@ import { ModalComponent } from '../../../../../../../shared/components/modal/mod
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
+import { EntrySourceLinkComponent } from '../entry-source-link/entry-source-link.component';
 
 @Component({
   selector: 'vendix-journal-entry-detail',
   standalone: true,
-  imports: [DatePipe, DecimalPipe, ModalComponent, ButtonComponent, IconComponent],
+  imports: [DatePipe, DecimalPipe, ModalComponent, ButtonComponent, IconComponent, EntrySourceLinkComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      [title]="'Entry ' + (entry()?.entry_number || '')"
+      [title]="'Asiento ' + (entry()?.entry_number || '')"
       size="lg"
     >
       @if (entry()) {
@@ -47,8 +48,8 @@ import { DialogService } from '../../../../../../../shared/components/dialog/dia
             </div>
             <div>
               <p class="text-xs text-text-secondary">Tipo</p>
-              <p class="text-sm font-medium capitalize">
-                {{ entry()?.entry_type }}
+              <p class="text-sm font-medium">
+                {{ entry()?.entry_type_label || 'Otro' }}
               </p>
             </div>
             <div>
@@ -60,6 +61,22 @@ import { DialogService } from '../../../../../../../shared/components/dialog/dia
                 {{ getStatusLabel(entry()?.status ?? '') }}
               </span>
             </div>
+          </div>
+
+          <!-- FT1 · RT1.2: documento origen con enlace -->
+          <div class="rounded-lg border border-border p-3" data-testid="entry-source">
+            <p class="text-xs text-text-secondary">Documento origen</p>
+            <vendix-entry-source-link [source]="entry()?.source" />
+            @if (entry()?.source?.third_party; as party) {
+              <p class="text-xs text-text-secondary mt-0.5">
+                {{ party.name }}@if (party.tax_id) { · NIT {{ party.tax_id }} }
+              </p>
+            }
+            @if (entry()?.source?.reversal_of_entry_number) {
+              <p class="text-xs text-text-secondary mt-0.5">
+                Reversión del asiento {{ entry()?.source?.reversal_of_entry_number }}
+              </p>
+            }
           </div>
 
           @if (entry()?.description) {
@@ -82,8 +99,9 @@ import { DialogService } from '../../../../../../../shared/components/dialog/dia
                           text-xs font-semibold text-text-secondary uppercase"
               >
                 <div class="col-span-2">Código</div>
-                <div class="col-span-4">Cuenta</div>
-                <div class="col-span-2">Descripción</div>
+                <div class="col-span-2">Cuenta</div>
+                <div class="col-span-2">Tercero</div>
+                <div class="col-span-2">Descripción / Tienda</div>
                 <div class="col-span-2 text-right">Débito</div>
                 <div class="col-span-2 text-right">Crédito</div>
               </div>
@@ -103,6 +121,15 @@ import { DialogService } from '../../../../../../../shared/components/dialog/dia
                             <p class="text-xs text-text-secondary mt-0.5">
                               {{ line.description }}
                             </p>
+                          }
+                          @if (line.third_party_display) {
+                            <p class="text-xs text-text-secondary mt-0.5">{{ line.third_party_display }}</p>
+                          }
+                          @if (line.cost_center) {
+                            <p class="text-xs text-text-secondary mt-0.5">Centro de costo: {{ line.cost_center.name }}</p>
+                          }
+                          @if (line.store_name) {
+                            <p class="text-xs text-text-secondary mt-0.5">Tienda: {{ line.store_name }}</p>
                           }
                         </div>
                         <div class="text-right">
@@ -126,11 +153,20 @@ import { DialogService } from '../../../../../../../shared/components/dialog/dia
                       <div class="col-span-2 text-sm font-mono text-gray-600">
                         {{ line.account?.code }}
                       </div>
-                      <div class="col-span-4 text-sm">
+                      <div class="col-span-2 text-sm">
                         {{ line.account?.name }}
+                      </div>
+                      <div class="col-span-2 text-xs text-text-secondary">
+                        {{ line.third_party_display || '-' }}
                       </div>
                       <div class="col-span-2 text-sm text-text-secondary">
                         {{ line.description || '-' }}
+                        @if (line.cost_center) {
+                          <span class="block text-xs">Centro de costo: {{ line.cost_center.name }}</span>
+                        }
+                        @if (line.store_name) {
+                          <span class="block text-xs">{{ line.store_name }}</span>
+                        }
                       </div>
                       <div class="col-span-2 text-right text-sm font-mono">
                         {{

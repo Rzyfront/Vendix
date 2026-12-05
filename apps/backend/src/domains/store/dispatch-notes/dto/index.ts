@@ -4,6 +4,7 @@ export {
 } from './create-dispatch-note.dto';
 export { UpdateDispatchNoteDto } from './update-dispatch-note.dto';
 export { UpdateDispatchNoteAddressDto } from './update-dispatch-note-address.dto';
+export { UpdateDispatchNoteCourierDto } from './update-dispatch-note-courier.dto';
 export { DispatchNoteQueryDto } from './dispatch-note-query.dto';
 export {
   CreateFromSalesOrderDto,

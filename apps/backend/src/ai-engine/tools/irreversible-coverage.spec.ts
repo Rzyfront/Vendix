@@ -215,8 +215,11 @@ describe('irreversible-coverage · REQUIRED_IRREVERSIBLE (R3-A)', () => {
     'approve_payroll',
     'approve_settlement',
     'approve_declaration',
-    'export_payroll_ach',
     'record_cash_movement',
+    // FV0 · TV0.1: contradicciones del inventario corregidas.
+    // `export_payroll_ach` salió de la lista: es una exportación (lectura) y
+    // una lectura no es irreversible (fiscal-responsibility-coverage lo fija).
+    'reset_account_mappings',
   ];
 
   function buildFullRegistry(): AIToolRegistry {

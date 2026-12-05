@@ -54,6 +54,13 @@ export interface FiscalAreaStatus {
   activated_at: string | null;
   locked_at: string | null;
   updated_at: string | null;
+  /**
+   * F5-R3/F5-R8 (Q6 = A): the area was activated by the assistant while some
+   * of its steps were still missing. While its blocking pending items last,
+   * electronic emission is held (nothing goes to the DIAN). The pending items
+   * themselves are never persisted: they are computed live (r6 B6).
+   */
+  activated_with_pending?: boolean;
 }
 
 export type FiscalStatusBlock = Record<FiscalArea, FiscalAreaStatus>;

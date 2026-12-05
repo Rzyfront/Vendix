@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import {
+  ORGANIZATION_OWNED_LABEL,
+  isOrganizationOwnedForStore,
+} from '../../../../common/helpers/store-visibility.helper';
 import { CreateBudgetDto } from './dto/create-budget.dto';
 import { UpdateBudgetDto } from './dto/update-budget.dto';
 import { UpdateBudgetLinesDto } from './dto/update-budget-lines.dto';
@@ -18,6 +22,52 @@ export class BudgetsService {
       throw new Error('No request context found');
     }
     return context;
+  }
+
+  /** `store_id` de la petición; `null` en peticiones de organización. */
+  private requestStoreId(): number | null {
+    const context = this.getContext();
+    return context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null);
+  }
+
+  /**
+   * F1 r2 P1-N1: desde una tienda, lo creado es siempre de la tienda del
+   * contexto (el cliente no manda `store_id` y no se le cree); solo la
+   * organización (ORG_ADMIN) elige la tienda o lo deja de la organización.
+   */
+  private creationStoreId(dto_store_id?: number | null): number | null {
+    return this.requestStoreId() ?? (dto_store_id || null);
+  }
+
+  private isOrganizationOwned(row: { store_id?: number | null }): boolean {
+    return (
+      row.store_id === null &&
+      isOrganizationOwnedForStore(row, {
+        fiscal_scope: null,
+        store_id: this.requestStoreId(),
+      })
+    );
+  }
+
+  /** F1-R6/F1-R9: rotula lo de la organización; lo de la tienda queda igual. */
+  private withOwnerLabel<T extends { store_id?: number | null }>(row: T) {
+    return this.isOrganizationOwned(row)
+      ? {
+          ...row,
+          owner_scope: 'organization' as const,
+          owner_label: ORGANIZATION_OWNED_LABEL,
+        }
+      : row;
+  }
+
+  /** F1-R6: la tienda no modifica lo de la organización (403). */
+  private assertNotOrganizationOwned(row: { store_id?: number | null }): void {
+    if (this.isOrganizationOwned(row)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORG_RECORD_READ_ONLY,
+        'Este presupuesto es de la organización. Solo se puede consultar desde la tienda.',
+      );
+    }
   }
 
   async findAll(query: QueryBudgetDto) {
@@ -57,7 +107,7 @@ export class BudgetsService {
     ]);
 
     return {
-      data,
+      data: data.map((row) => this.withOwnerLabel(row)),
       meta: {
         total,
         page,
@@ -102,7 +152,7 @@ export class BudgetsService {
       throw new VendixHttpException(ErrorCodes.BUDGET_NOT_FOUND);
     }
 
-    return budget;
+    return this.withOwnerLabel(budget);
   }
 
   async create(dto: CreateBudgetDto) {
@@ -124,7 +174,7 @@ export class BudgetsService {
         name: dto.name,
         description: dto.description,
         variance_threshold: dto.variance_threshold,
-        store_id: dto.store_id,
+        store_id: this.creationStoreId(dto.store_id),
         created_by_user_id: context.user_id,
         status: 'draft',
       },
@@ -142,6 +192,7 @@ export class BudgetsService {
 
   async update(id: number, dto: UpdateBudgetDto) {
     const budget = await this.findOne(id);
+    this.assertNotOrganizationOwned(budget);
 
     if (budget.status !== 'draft') {
       throw new VendixHttpException(ErrorCodes.BUDGET_NOT_DRAFT);
@@ -168,6 +219,7 @@ export class BudgetsService {
 
   async updateLines(id: number, dto: UpdateBudgetLinesDto) {
     const budget = await this.findOne(id);
+    this.assertNotOrganizationOwned(budget);
 
     if (budget.status !== 'draft') {
       throw new VendixHttpException(ErrorCodes.BUDGET_NOT_DRAFT);
@@ -239,6 +291,7 @@ export class BudgetsService {
 
   async approve(id: number) {
     const budget = await this.findOne(id);
+    this.assertNotOrganizationOwned(budget);
     const context = this.getContext();
 
     if (budget.status !== 'draft') {
@@ -266,6 +319,7 @@ export class BudgetsService {
 
   async activate(id: number) {
     const budget = await this.findOne(id);
+    this.assertNotOrganizationOwned(budget);
     const context = this.getContext();
 
     if (budget.status !== 'approved') {
@@ -303,6 +357,7 @@ export class BudgetsService {
 
   async close(id: number) {
     const budget = await this.findOne(id);
+    this.assertNotOrganizationOwned(budget);
 
     if (budget.status !== 'active') {
       throw new VendixHttpException(ErrorCodes.BUDGET_CANNOT_CLOSE);
@@ -324,6 +379,7 @@ export class BudgetsService {
 
   async remove(id: number) {
     const budget = await this.findOne(id);
+    this.assertNotOrganizationOwned(budget);
 
     if (budget.status !== 'draft') {
       throw new VendixHttpException(ErrorCodes.BUDGET_NOT_DRAFT);
@@ -358,7 +414,9 @@ export class BudgetsService {
         variance_threshold: budget.variance_threshold
           ? Number(budget.variance_threshold)
           : undefined,
-        store_id: budget.store_id,
+        store_id: this.isOrganizationOwned(budget)
+          ? this.requestStoreId()
+          : budget.store_id,
         created_by_user_id: context.user_id,
         status: 'draft',
       },

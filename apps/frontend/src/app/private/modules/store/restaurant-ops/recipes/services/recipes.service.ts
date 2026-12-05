@@ -17,6 +17,7 @@ import {
   ReplaceRecipeItemDto,
   RecipeQuery,
   RecipeItem,
+  RecipeStats,
 } from '../interfaces';
 
 interface ApiResponse<T> {
@@ -26,17 +27,23 @@ interface ApiResponse<T> {
   meta?: any;
 }
 
+/**
+ * Envelope de `ResponseService.paginated` en el backend: el `meta` es plano
+ * (`total`, `totalPages`…), NO trae un `meta.pagination` anidado. Leer
+ * `meta.pagination.total` daba `undefined`, la lista caía a `data.length` y
+ * el paginador nunca aparecía.
+ */
 interface PaginatedApiResponse<T> {
   success: boolean;
   data: T[];
   message?: string;
   meta: {
-    pagination: {
-      total: number;
-      page: number;
-      limit: number;
-      pages?: number;
-    };
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+    hasNextPage?: boolean;
+    hasPreviousPage?: boolean;
   };
 }
 
@@ -104,6 +111,16 @@ export class RecipesService {
         params,
       })
       .pipe(catchError(this.handleError));
+  }
+
+  /** Conteos de toda la tienda para las tarjetas (no dependen de la página). */
+  getStats(): Observable<RecipeStats> {
+    return this.http
+      .get<ApiResponse<RecipeStats>>(`${this.apiUrl}${this.basePath}/stats`)
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
   }
 
   getById(id: number): Observable<Recipe> {

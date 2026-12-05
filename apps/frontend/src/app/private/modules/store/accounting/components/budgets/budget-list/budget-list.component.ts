@@ -11,6 +11,11 @@ import { Router } from '@angular/router';
 
 import { AccountingService } from '../../../services/accounting.service';
 import { Budget, FiscalPeriod } from '../../../interfaces/accounting.interface';
+import {
+  isOrganizationOwned,
+  organizationOwnedLabel,
+  withOrganizationOwnedLabel,
+} from '../../../../../../../shared/utils/organization-owned.util';
 import { BudgetCreateModalComponent } from '../budget-create-modal/budget-create-modal.component';
 import {
   CardComponent,
@@ -149,7 +154,9 @@ private accounting_service = inject(AccountingService);
       label: 'Editar',
       icon: 'edit',
       variant: 'info',
-      action: (row: Budget) => this.onEdit(row)},
+      action: (row: Budget) => this.onEdit(row),
+      // R4: the organization's budgets are read-only in the store.
+      show: (row: Budget) => !isOrganizationOwned(row)},
     {
       label: 'Varianza',
       icon: 'bar-chart-2',
@@ -164,11 +171,16 @@ private accounting_service = inject(AccountingService);
       icon: 'trash-2',
       variant: 'danger',
       action: (row: Budget) => this.onDelete(row),
-      show: (row: Budget) => row.status === 'draft'},
+      show: (row: Budget) => row.status === 'draft' && !isOrganizationOwned(row)},
   ];
 
   columns: TableColumn[] = [
-    { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
+    {
+      key: 'name',
+      label: 'Nombre',
+      sortable: true,
+      priority: 1,
+      transform: (val: string, row?: Budget) => withOrganizationOwnedLabel(val, row)},
     {
       key: 'fiscal_period',
       label: 'Periodo Fiscal',
@@ -202,6 +214,7 @@ private accounting_service = inject(AccountingService);
   card_config: ItemListCardConfig = {
     titleKey: 'name',
     subtitleKey: 'description',
+    noteTransform: (item: Budget) => organizationOwnedLabel(item),
     badgeKey: 'status',
     badgeConfig: {
       type: 'status',

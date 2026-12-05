@@ -95,6 +95,7 @@ export class AnalyticsShellComponent {
     // CP-low-stock-by-supplier / Phase H — drill-down target (FB-07).
     '/admin/analytics/inventory/low-stock-by-supplier': '/admin/reports/inventory/inventory-low-stock-by-supplier',
     '/admin/analytics/inventory/ingredient-consumption': '/admin/reports/inventory/inventory-ingredient-consumption',
+    '/admin/analytics/inventory/production-by-plant': '/admin/reports/inventory/inventory-production-by-plant',
     // Products
     '/admin/analytics/products/performance': '/admin/reports/products/product-performance',
     '/admin/analytics/products/top-sellers': '/admin/reports/products/product-top-sellers',

@@ -22,10 +22,9 @@ export class FiscalRulesService {
     const where: Prisma.fiscal_rule_setsWhereInput = {
       country_code: 'CO',
       year,
-      // Archived rule sets must not appear in admin list views. Mirrors the
-      // pattern used by products/brands/categories. The query DTO has no
-      // explicit `include_archived` flag, so this is unconditional.
-      status: { not: 'archived' },
+      // Archived rule sets are hidden from admin list views unless the caller
+      // asks for them explicitly with `status=archived` (the "Archivada" filter).
+      status: query.status === 'archived' ? 'archived' : { not: 'archived' },
       ...(query.rule_type ? { rule_type: query.rule_type } : {}),
       OR: [
         { organization_id: null, accounting_entity_id: null },
@@ -43,6 +42,9 @@ export class FiscalRulesService {
       where,
       orderBy: [{ rule_type: 'asc' }, { version: 'desc' }],
     });
+
+    // Vendix defaults are always active: they never belong in an archived list.
+    if (query.status === 'archived') return rules;
 
     const existingRuleTypes = new Set(rules.map((rule) => rule.rule_type));
     const defaults = this.defaultColombiaRules(year).filter(

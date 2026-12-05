@@ -98,6 +98,14 @@ export function domainScopeDecision(
           message: 'Forbidden resource',
         };
 
+  // Aliado API (S14/S18): su app es la del panel de organización restringido,
+  // así que llama /organization/* con el mismo alcance que ORG_ADMIN. Nunca
+  // /store/*: ahí sigue el rechazo de abajo. La regla es pura y no conoce la
+  // organización; que la cuenta sea `API_PARTNER` lo garantizan el login y el
+  // cambio de entorno.
+  if (appType === 'API_PARTNER_ADMIN' && isOrgPath && !isStorePath)
+    return { allowed: true };
+
   // Customers (CUSTOMER / STORE_ECOMMERCE): bell notifications
   // only — el namespace /store/notifications ya filtra por store y por
   // `data->>'target_user_id'` (QUI-854), así que el customer solo ve sus

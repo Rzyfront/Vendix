@@ -46,3 +46,83 @@ describe('DateRangeFilterComponent — presetRange', () => {
     expect(emitted('lastYear', 'fullPeriod')).toEqual(emitted('lastYear'));
   });
 });
+
+/**
+ * QUI-1018: un rango personalizado con el inicio después del fin no se emite
+ * (los reportes responderían 400 y la pantalla quedaría con cifras de otro
+ * período); en su lugar se muestra el motivo en línea. Los rangos válidos, el
+ * mismo día y los presets se emiten igual que siempre.
+ */
+describe('DateRangeFilterComponent — rango invertido (QUI-1018)', () => {
+  const INVERTED_MESSAGE = 'La fecha de inicio no puede ser posterior a la fecha de fin.';
+  const NOVEMBER: DateRangeFilter = { start_date: '2026-11-01', end_date: '2026-11-30', preset: 'custom' };
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [DateRangeFilterComponent] });
+  });
+
+  function setup(value: DateRangeFilter = NOVEMBER) {
+    const fixture = TestBed.createComponent(DateRangeFilterComponent);
+    fixture.componentRef.setInput('value', value);
+    const emitted: DateRangeFilter[] = [];
+    fixture.componentInstance.valueChange.subscribe((v) => emitted.push(v));
+    fixture.detectChanges();
+    const message = (): string | null => {
+      fixture.detectChanges();
+      const el: HTMLElement | null = fixture.nativeElement.querySelector('[data-testid="date-range-inverted"]');
+      return el?.textContent?.trim() ?? null;
+    };
+    return { fixture, cmp: fixture.componentInstance, emitted, message };
+  }
+
+  it('no emite un rango invertido y muestra el mensaje en línea', () => {
+    const { cmp, emitted, message } = setup();
+    cmp.onStartDateChange('2026-12-15');
+    expect(emitted).toEqual([]);
+    expect(message()).toBe(INVERTED_MESSAGE);
+
+    cmp.onEndDateChange('2026-10-01');
+    expect(emitted).toEqual([]);
+    expect(message()).toBe(INVERTED_MESSAGE);
+  });
+
+  it('emite el rango en cuanto vuelve a ser válido y quita el mensaje', () => {
+    const { cmp, emitted, message } = setup();
+    cmp.onStartDateChange('2026-12-15');
+    cmp.onEndDateChange('2026-12-31');
+    expect(emitted).toEqual([{ start_date: '2026-12-15', end_date: '2026-12-31', preset: 'custom' }]);
+    expect(message()).toBeNull();
+  });
+
+  it('un rango válido y el mismo día se emiten igual que antes, sin mensaje', () => {
+    const { cmp, emitted, message } = setup();
+    cmp.onStartDateChange('2026-11-10');
+    cmp.onEndDateChange('2026-11-10');
+    expect(emitted).toEqual([
+      { start_date: '2026-11-10', end_date: '2026-11-30', preset: 'custom' },
+      { start_date: '2026-11-10', end_date: '2026-11-10', preset: 'custom' },
+    ]);
+    expect(message()).toBeNull();
+  });
+
+  it('conserva la fecha elegida aunque el padre reenvíe el mismo rango en un objeto nuevo', () => {
+    // options-dropdown reconstruye `value` en cada render: sin la guarda, el
+    // rango válido anterior pisaba la fecha recién elegida y ocultaba el aviso.
+    const { fixture, cmp, message } = setup();
+    cmp.onStartDateChange('2026-12-15');
+    fixture.componentRef.setInput('value', { ...NOVEMBER });
+    fixture.detectChanges();
+    expect(cmp.customStartDate()).toBe('2026-12-15');
+    expect(message()).toBe(INVERTED_MESSAGE);
+  });
+
+  it('un cambio real del padre sí reemplaza el rango invertido pendiente', () => {
+    const { fixture, cmp, message } = setup();
+    cmp.onStartDateChange('2026-12-15');
+    fixture.componentRef.setInput('value', { start_date: '2026-10-01', end_date: '2026-10-31', preset: 'lastMonth' });
+    fixture.detectChanges();
+    expect(cmp.customStartDate()).toBe('2026-10-01');
+    expect(cmp.selectedPreset()).toBe('lastMonth');
+    expect(message()).toBeNull();
+  });
+});

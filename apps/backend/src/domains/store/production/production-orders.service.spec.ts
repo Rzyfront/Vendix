@@ -1,3 +1,4 @@
+import { outputLogTx } from '../../../testing/production-output-log.mock';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
@@ -249,6 +250,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
     });
     const txClient = {
       production_orders: { update: txOrderUpdate, updateMany: claimOk },
+      ...outputLogTx(),
       production_order_lines: noLines(),
     };
     prismaMock.$transaction.mockImplementation(async (cb: any) => cb(txClient));
@@ -372,7 +374,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
       },
     });
     prismaMock.$transaction.mockImplementation(async (cb: any) =>
-      cb({ production_orders: { update: txOrderUpdateMerma, updateMany: claimOk }, production_order_lines: noLines() }),
+      cb({ production_orders: { update: txOrderUpdateMerma, updateMany: claimOk }, ...outputLogTx(), production_order_lines: noLines() }),
     );
     prismaMock.production_orders.update.mockResolvedValue({
       id: 200,
@@ -615,7 +617,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
         recipe: { id: 7, yield_quantity: new Prisma.Decimal(10), yield_unit: 'g', waste_percent: new Prisma.Decimal(0) },
       });
       prismaMock.$transaction.mockImplementation(async (cb: any) =>
-        cb({ production_orders: { update: txOrderUpdate, updateMany: claimOk }, production_order_lines: noLines() }),
+        cb({ production_orders: { update: txOrderUpdate, updateMany: claimOk }, ...outputLogTx(), production_order_lines: noLines() }),
       );
 
       const result = await service.complete(600, { produced_qty: 10 });
@@ -727,7 +729,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
         recipe: { id: 7, yield_quantity: new Prisma.Decimal(1), yield_unit: 'g', waste_percent: new Prisma.Decimal(0) },
       };
       prismaMock.$transaction.mockImplementation(async (cb: any) =>
-        cb({ production_orders: { update: jest.fn().mockResolvedValue(updated), updateMany: claimOk }, production_order_lines: noLines() }),
+        cb({ production_orders: { update: jest.fn().mockResolvedValue(updated), updateMany: claimOk }, ...outputLogTx(), production_order_lines: noLines() }),
       );
       prismaMock.production_orders.update.mockResolvedValue(updated as any);
       await service.complete(900, { produced_qty: opts.produced });
@@ -933,6 +935,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     prismaMock.production_orders.findFirst.mockResolvedValue(opts.order ?? linkedOrder());
     orderLines = makeLines(opts.orderLines ?? []);
     tx = {
+      ...outputLogTx(),
       production_order_lines: orderLines,
       production_orders: {
         count: jest.fn().mockResolvedValue(opts.variantOrderCount ?? 0),
@@ -973,6 +976,9 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     eventEmitter = { emit: jest.fn() };
     orderStockCommit = { commitOrderLines: jest.fn().mockResolvedValue({ totalCost: 0, committedItemCount: 1 }) };
     prismaMock = {
+      // QUI-1013 fase 2: the user has no plant assigned → sees every plant.
+      manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
+      ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn().mockResolvedValue(0), aggregate: jest.fn() },
       orders: { findFirst: jest.fn() },
@@ -1013,6 +1019,18 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     expect(stock.updateStock).not.toHaveBeenCalled();
     expect(stock.reserveStock).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1013 fase 2: una orden de Planta de otra planta da 403 al operario asignado; la de cocina (sin planta) no cambia', async () => {
+    prismaMock.manufacturing_plant_users.findMany.mockResolvedValue([{ plant_id: 3 }]);
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ plant_id: 5 }));
+    await expect(service.findOne(100)).rejects.toMatchObject({ errorCode: 'MFG_PLANT_ACCESS_DENIED' });
+
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ plant_id: 3 }));
+    await expect(service.findOne(100)).resolves.toMatchObject({ id: 100 });
+
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ plant_id: null }));
+    await expect(service.findOne(100)).resolves.toMatchObject({ id: 100 });
   });
 
   it('linked completion is not forced into whole recipe batches (yield 10, sold 3)', async () => {
@@ -1532,7 +1550,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     expect(detail.product_variant).toEqual({ id: 7, name: 'Chocolate' });
   });
 
-  it('getDetail exposes base_recipe, sale_order and order_lines with add-ons', async () => {
+  it('getDetail exposes base_recipe, sale_order (with the order note) and order_lines with add-ons', async () => {
     prismaMock.production_orders.findFirst.mockResolvedValue(
       linkedOrder({ due_date: new Date('2026-11-10T10:00:00Z') }),
     );
@@ -1541,8 +1559,11 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       order_number: 'ORD-77',
       state: 'processing',
       customer_alias: 'Mesa 4',
+      notes: '  Cumpleaños: traer vela  ',
       users: { first_name: 'Ana', last_name: 'Ruiz' },
       fulfillment_schedule: { scheduled_start: new Date('2026-11-10T15:00:00Z') },
+      // QUI-898 — nota informal de la mesa: llega a Producción y Planta.
+      table_sessions: [{ informal_notes: '  Cumpleaños: vela en el postre  ' }],
     });
     prismaMock.order_items.findMany.mockResolvedValue([
       {
@@ -1584,7 +1605,16 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       state: 'processing',
       customer_name: 'Ana Ruiz',
       due_at: new Date('2026-11-10T15:00:00Z'),
+      // Regla "las notas siempre se ven": nota de la orden, recortada.
+      notes: 'Cumpleaños: traer vela',
+      table_note: 'Cumpleaños: vela en el postre',
     });
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select.table_sessions).toEqual({
+      select: { informal_notes: true },
+      orderBy: { opened_at: 'desc' },
+      take: 1,
+    });
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select.notes).toBe(true);
     expect(detail.order_lines).toEqual([
       {
         order_item_id: 501,
@@ -1697,6 +1727,7 @@ describe('ProductionOrdersService.restart (S21)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
         findFirst: jest.fn().mockResolvedValue(cancelledOrder()),
@@ -1707,6 +1738,7 @@ describe('ProductionOrdersService.restart (S21)', () => {
     // The restart claim and the planned lines share one transaction.
     restartTx = {
       production_orders: prismaMock.production_orders,
+      ...outputLogTx(),
       production_order_lines: {
         count: jest.fn().mockResolvedValue(0),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -1910,6 +1942,7 @@ describe('ProductionOrdersService.start / cancel (release #1134)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
         findFirst: jest.fn().mockResolvedValue(order()),
@@ -2088,6 +2121,7 @@ describe('ProductionOrdersService — recipe-less completion & production_recipe
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn().mockResolvedValue({ ...orderRow, status: 'completed', produced_qty: new Prisma.Decimal(2) }),
       },
+      ...outputLogTx(),
       production_order_lines: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -2154,6 +2188,7 @@ describe('ProductionOrdersService — recipe-less completion & production_recipe
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn().mockResolvedValue({ ...orderRow, status: 'completed', produced_qty: new Prisma.Decimal(2) }),
       },
+      ...outputLogTx(),
       production_order_lines: {
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue({ id: 900 }),

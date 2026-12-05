@@ -1,3 +1,4 @@
+import { VendixHttpException } from '../../../common/errors';
 import { OrderStockCommitService } from '../inventory/shared/services/order-stock-commit.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { WebhookHandlerService } from './services/webhook-handler.service';
@@ -524,6 +525,94 @@ describe('WebhookHandlerService', () => {
     expect(prisma.orders.update).not.toHaveBeenCalledWith({
       where: { id: 1 },
       data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+    });
+  });
+
+  // F2-R10 (DT-34, DT-44): plan sin emisión o área sin activar no marcan la
+  // orden; el fallo real con el área activa sí, y el log es `error`, no `warn`.
+  describe('F2 · candado de emisión en el webhook', () => {
+    const vendixError = (code: string) =>
+      new VendixHttpException(
+        { code, httpStatus: 403, devMessage: code } as never,
+        `bloqueado ${code}`,
+      );
+
+    it('PLAN_MODULE_NOT_INCLUDED al enviar ⇒ sin marca, log de error con el código', async () => {
+      const { flow } = setup();
+      flow.send.mockRejectedValue(vendixError('PLAN_MODULE_NOT_INCLUDED'));
+      const errorLog = jest.spyOn((service as any).logger, 'error');
+
+      await expect((service as any).confirmOrderPaid(1)).resolves.toBeUndefined();
+
+      expect(prisma.orders.update).not.toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+      });
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[PLAN_MODULE_NOT_INCLUDED]'));
+    });
+
+    it('INVOICING_AREA_001 al enviar ⇒ sin marca', async () => {
+      const { flow } = setup();
+      flow.send.mockRejectedValue(vendixError('INVOICING_AREA_001'));
+
+      await expect((service as any).confirmOrderPaid(1)).resolves.toBeUndefined();
+
+      expect(prisma.orders.update).not.toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+      });
+    });
+
+    it('fallo real con el área activa ⇒ marca «Factura sin emitir» y log de error', async () => {
+      setup({ sendFails: true });
+      const errorLog = jest.spyOn((service as any).logger, 'error');
+      const warnLog = jest.spyOn((service as any).logger, 'warn');
+
+      await expect((service as any).confirmOrderPaid(1)).resolves.toBeUndefined();
+
+      expect(prisma.orders.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+      });
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('invoice auto-send failed'));
+      expect(warnLog).not.toHaveBeenCalledWith(expect.stringContaining('invoice auto-send failed'));
+    });
+
+    // F5-R8 (Q6 = A) · fix P2-5: con el área activa y pendientes no sale
+    // nada a la DIAN; el borrador queda para envío manual y el log es `error`.
+    it('emisión retenida por pendientes ⇒ no valida ni envía, log de error con el código', async () => {
+      const { flow, invoicing } = setup();
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: 'pendientes',
+        code: 'INVOICING_PENDING_001',
+        alert: true,
+      });
+      const errorLog = jest.spyOn((service as any).logger, 'error');
+
+      await expect((service as any).confirmOrderPaid(1)).resolves.toBeUndefined();
+
+      expect(flow.validate).not.toHaveBeenCalled();
+      expect(flow.send).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[INVOICING_PENDING_001]'));
+    });
+
+    it('no elegible por plan ⇒ sin marca ni intento de envío (igual que antes)', async () => {
+      const { flow, invoicing } = setup();
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: 'plan',
+        code: 'PLAN_MODULE_NOT_INCLUDED',
+        alert: false,
+      });
+
+      await expect((service as any).confirmOrderPaid(1)).resolves.toBeUndefined();
+
+      expect(flow.send).not.toHaveBeenCalled();
+      expect(prisma.orders.update).not.toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+      });
     });
   });
 

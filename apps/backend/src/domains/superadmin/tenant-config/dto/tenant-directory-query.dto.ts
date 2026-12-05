@@ -1,5 +1,6 @@
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export const DIAN_ENABLEMENT_STATUSES = [
   'not_started',
@@ -22,9 +23,7 @@ export class TenantDirectoryQueryDto {
   enablement_status?: DianEnablementStatus;
 
   @IsOptional()
-  @Transform(({ value }) =>
-    value === undefined || value === '' ? undefined : value === 'true' || value === true,
-  )
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 

@@ -16,6 +16,7 @@ import {
   FiscalOperationEvent,
   FiscalOverview,
   FiscalResponsibilitiesCatalog,
+  GenerateObligationsResult,
   FiscalRuleSet,
   FiscalRuleSetDetail,
   PaginatedApiResponse,
@@ -105,8 +106,8 @@ export class FiscalOperationsService {
       force_refresh?: boolean;
       store_id?: number;
     },
-  ): Observable<ApiResponse<FiscalObligation[]>> {
-    return this.http.post<ApiResponse<FiscalObligation[]>>(
+  ): Observable<ApiResponse<GenerateObligationsResult>> {
+    return this.http.post<ApiResponse<GenerateObligationsResult>>(
       this.getApiUrl(scope, 'obligations/generate'),
       dto,
     );
@@ -173,6 +174,27 @@ export class FiscalOperationsService {
     return this.http.patch<ApiResponse<TaxDeclarationDraft>>(
       this.getApiUrl(scope, `declarations/${id}/approve`),
       {},
+    );
+  }
+
+  recalculateDeclaration(
+    scope: FiscalApiScope,
+    id: number,
+  ): Observable<ApiResponse<TaxDeclarationDraft>> {
+    return this.http.patch<ApiResponse<TaxDeclarationDraft>>(
+      this.getApiUrl(scope, `declarations/${id}/recalculate`),
+      {},
+    );
+  }
+
+  voidDeclaration(
+    scope: FiscalApiScope,
+    id: number,
+    reason?: string,
+  ): Observable<ApiResponse<TaxDeclarationDraft>> {
+    return this.http.patch<ApiResponse<TaxDeclarationDraft>>(
+      this.getApiUrl(scope, `declarations/${id}/void`),
+      reason ? { reason } : {},
     );
   }
 
@@ -343,10 +365,15 @@ export class FiscalOperationsService {
   /** Checklist de configuración fiscal con % de completitud. */
   getConfigChecklist(
     scope: FiscalApiScope,
+    storeId?: number | null,
   ): Observable<ApiResponse<FiscalConfigChecklist>> {
-    return this.http.get<ApiResponse<FiscalConfigChecklist>>(
-      this.getApiUrl(scope, 'config-checklist'),
-    );
+    const url = this.getApiUrl(scope, 'config-checklist');
+    if (storeId === undefined || storeId === null) {
+      return this.http.get<ApiResponse<FiscalConfigChecklist>>(url);
+    }
+    return this.http.get<ApiResponse<FiscalConfigChecklist>>(url, {
+      params: new HttpParams().set('store_id', String(storeId)),
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -448,7 +475,12 @@ export class FiscalOperationsService {
    */
   listRulesByYear(
     scope: FiscalApiScope,
-    query: { year?: number; rule_type?: string; store_id?: number } = {},
+    query: {
+      year?: number;
+      rule_type?: string;
+      store_id?: number;
+      status?: string;
+    } = {},
   ): Observable<ApiResponse<FiscalRuleSetDetail[]>> {
     let params = new HttpParams();
     Object.entries(query).forEach(([key, value]) => {

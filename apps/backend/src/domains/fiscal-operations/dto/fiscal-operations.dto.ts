@@ -297,6 +297,11 @@ export class FiscalRulesQueryDto {
   @IsString()
   rule_type?: string;
 
+  /** `archived` returns archived rule sets; any other value keeps them hidden. */
+  @IsOptional()
+  @IsString()
+  status?: string;
+
   @IsOptional()
   @Type(() => Number)
   @IsInt()

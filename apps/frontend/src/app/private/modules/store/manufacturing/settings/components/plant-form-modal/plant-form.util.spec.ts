@@ -6,6 +6,8 @@ import {
   plantFormValue,
   productCountLabel,
   toId,
+  toUserIds,
+  userCountLabel,
   updatePlantPayload,
 } from './plant-form.util';
 
@@ -27,12 +29,14 @@ describe('plant-form.util (QUI-1013)', () => {
       input_location_id: null,
       output_location_id: null,
       manager_user_id: null,
+      user_ids: [],
     });
     expect(plantFormValue(saved)).toEqual({
       name: 'Camisas',
       input_location_id: 11,
       output_location_id: 12,
       manager_user_id: 7,
+      user_ids: [],
     });
   });
 
@@ -87,5 +91,46 @@ describe('plant-form.util (QUI-1013)', () => {
     expect(productCountLabel(0)).toBe('Sin productos asignados');
     expect(productCountLabel(1)).toBe('1 producto asignado');
     expect(productCountLabel(12)).toBe('12 productos asignados');
+  });
+
+  describe('QUI-1013 fase 2 — personas con acceso', () => {
+    const withUsers: ManufacturingPlant = {
+      ...saved,
+      users: [
+        { id: 9, first_name: 'Ana', last_name: 'Ruiz' },
+        { id: 3, first_name: 'Luis', last_name: null },
+      ],
+      user_count: 2,
+    };
+
+    it('edits with the current people and sends user_ids only when the set changes', () => {
+      expect(plantFormValue(withUsers).user_ids).toEqual([9, 3]);
+      expect(updatePlantPayload(withUsers, { ...plantFormValue(withUsers), user_ids: ['3', 9] })).toEqual({});
+      expect(updatePlantPayload(withUsers, { ...plantFormValue(withUsers), user_ids: [3] })).toEqual({
+        user_ids: [3],
+      });
+      expect(updatePlantPayload(withUsers, { ...plantFormValue(withUsers), user_ids: [] })).toEqual({
+        user_ids: [],
+      });
+    });
+
+    it('creates with the chosen people; without people sends no user_ids', () => {
+      const base = { name: 'Zapatos', input_location_id: 11, output_location_id: 12, manager_user_id: '' };
+      expect(createPlantPayload({ ...base, user_ids: ['5', 2, 5] })).toEqual({
+        name: 'Zapatos',
+        input_location_id: 11,
+        output_location_id: 12,
+        manager_user_id: null,
+        user_ids: [2, 5],
+      });
+      expect('user_ids' in createPlantPayload({ ...base, user_ids: [] })).toBe(false);
+      expect(toUserIds(['x', 0, '4'])).toEqual([4]);
+    });
+
+    it('shows how many people have access', () => {
+      expect(userCountLabel(0)).toBe('Todo el equipo tiene acceso');
+      expect(userCountLabel(1)).toBe('1 persona con acceso');
+      expect(userCountLabel(3)).toBe('3 personas con acceso');
+    });
   });
 });

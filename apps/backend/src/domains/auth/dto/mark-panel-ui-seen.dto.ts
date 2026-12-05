@@ -19,6 +19,7 @@ export class MarkPanelUiSeenDto {
     'ORG_ADMIN',
     'STORE_ECOMMERCE',
     'STORE_DELIVERY',
+    'API_PARTNER_ADMIN',
     'VENDIX_LANDING',
     'VENDIX_ADMIN',
   ])

@@ -131,6 +131,13 @@ const REPORTS_SUB_TABS: AccountingSubTab[] = [
     icon: 'scale',
     route: '/admin/accounting/reports/inventory-reconciliation',
   },
+  {
+    // FV0 · TV0.7: what Vex changed in fiscal/accounting data (P1 = A).
+    id: 'vex-log',
+    label: 'Registro de Vex',
+    icon: 'bot',
+    route: '/admin/accounting/reports/vex-log',
+  },
 ];
 
 export const accountingRoutes: Routes = [
@@ -362,29 +369,10 @@ export const accountingRoutes: Routes = [
           },
         ],
       },
-      {
-        path: 'consolidation',
-        loadComponent: () =>
-          import('./components/consolidation/consolidation.component').then(
-            (c) => c.ConsolidationComponent,
-          ),
-        children: [
-          {
-            path: '',
-            loadComponent: () =>
-              import('./components/consolidation/consolidation-sessions/consolidation-sessions.component').then(
-                (c) => c.ConsolidationSessionsComponent,
-              ),
-          },
-          {
-            path: ':id',
-            loadComponent: () =>
-              import('./components/consolidation/session-detail/session-detail.component').then(
-                (c) => c.SessionDetailComponent,
-              ),
-          },
-        ],
-      },
+      // R2 / F9-R10: the consolidation is seen only from the organization
+      // panel. Old links land on the store's journal entries.
+      { path: 'consolidation', redirectTo: 'journal-entries', pathMatch: 'full' },
+      { path: 'consolidation/:id', redirectTo: 'journal-entries', pathMatch: 'full' },
       {
         path: 'reports',
         loadComponent: () =>
@@ -441,6 +429,13 @@ export const accountingRoutes: Routes = [
             loadComponent: () =>
               import('./components/reports/inventory-reconciliation/inventory-reconciliation.component').then(
                 (c) => c.InventoryReconciliationComponent,
+              ),
+          },
+          {
+            path: 'vex-log',
+            loadComponent: () =>
+              import('./components/reports/vex-fiscal-log/vex-fiscal-log.component').then(
+                (c) => c.VexFiscalLogComponent,
               ),
           },
         ],

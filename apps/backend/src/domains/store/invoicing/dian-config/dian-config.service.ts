@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { FiscalEmissionPendingService } from '@common/services/fiscal-emission-pending.service';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { timingSafeEqual } from 'crypto';
 import { S3Service } from '../../../../common/services/s3.service';
@@ -6,11 +7,18 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import {
+  assertProductionDianUuids,
+  productionUuidCandidates,
+} from './dian-production-uuid.guard';
 import { CreateDianConfigDto } from './dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from './dto/update-dian-config.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { CertificateValidationResult } from './certificates/certificate-issuer.interface';
-import { certificateNitMatches } from './certificates/nit-match.util';
+import {
+  certificateNitMatches,
+  certificateOtherNitMessage,
+} from './certificates/nit-match.util';
 import {
   findInheritableCertificate,
   type InheritableCertificate,
@@ -94,7 +102,53 @@ export class DianConfigService {
     private readonly readiness: FiscalProductionReadinessService,
     private readonly s3: S3Service,
     private readonly events: EventEmitter2,
+    // F5-R1: saving DIAN data or a certificate changes the pending list.
+    // Optional so specs that build the service with `new` keep working.
+    @Optional()
+    private readonly emissionPending?: FiscalEmissionPendingService,
   ) {}
+
+  /**
+   * F5-R4 (A1 · DT-83, P-F5.1 = A): a NIT cannot be configured for a second
+   * store of the same organization in per-store fiscal mode. It runs only when
+   * a NIT is configured or changed, so stores that already share one keep
+   * emitting. Other organizations are not compared: demo stores legitimately
+   * emit with the platform's NIT (see «Herencia de habilitación DIAN»).
+   */
+  private async assertNitNotConfiguredElsewhere(
+    organization_id: number,
+    store_id: number,
+    nit: string | null | undefined,
+  ): Promise<void> {
+    const digits = this.onlyDigits(nit);
+    if (!digits) return;
+    const rows = await this.prisma.withoutScope().dian_configurations.findMany({
+      where: {
+        organization_id,
+        store_id: { not: null },
+        NOT: { store_id },
+      },
+      select: { nit: true, store_id: true },
+    });
+    const clash = rows.find((r) => this.onlyDigits(r.nit) === digits);
+    if (!clash) return;
+    const store = await this.prisma.withoutScope().stores.findUnique({
+      where: { id: Number(clash.store_id) },
+      select: { name: true },
+    });
+    throw new VendixHttpException(
+      ErrorCodes.FISCAL_NIT_DUPLICATE,
+      `El NIT ${digits} ya está configurado en ${
+        store?.name ? `la tienda «${store.name}»` : 'otra tienda de tu organización'
+      }. Para manejar varias tiendas con un NIT, usa el modo fiscal de la organización.`,
+      { nit: digits, store_name: store?.name ?? null },
+    );
+  }
+
+  private invalidatePending(organization_id: number | null | undefined): void {
+    if (organization_id == null) return;
+    void this.emissionPending?.invalidate(Number(organization_id));
+  }
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -333,6 +387,9 @@ export class DianConfigService {
     const configuration_type = dto.configuration_type || 'invoicing';
     const operation_mode = dto.operation_mode || 'own_software';
 
+    await this.assertNitNotConfiguredElsewhere(organization_id, store_id, dto.nit);
+    assertProductionDianUuids(dto.environment || 'test', dto);
+
     // La base restringe estas filas con el índice parcial
     // `dian_configurations_store_scope_uq` sobre
     // `(store_id, nit, configuration_type) WHERE store_id IS NOT NULL`. Sin este
@@ -499,6 +556,7 @@ export class DianConfigService {
     this.logger.log(
       `DIAN config "${dto.name}" created for store ${store_id}`,
     );
+    this.invalidatePending(organization_id);
 
     return {
       ...this.maskSensitiveFields(config),
@@ -547,6 +605,22 @@ export class DianConfigService {
         'DIAN configuration is managed at organization level for this organization.',
       );
     }
+
+    if (
+      dto.nit !== undefined &&
+      this.onlyDigits(dto.nit) !== this.onlyDigits(config.nit)
+    ) {
+      await this.assertNitNotConfiguredElsewhere(
+        config.organization_id,
+        config.store_id,
+        dto.nit,
+      );
+    }
+    // P1-1: the shape is judged against the environment the row will end up in.
+    assertProductionDianUuids(
+      dto.environment ?? config.environment,
+      productionUuidCandidates(dto, config),
+    );
 
     const update_data: any = {};
 
@@ -608,8 +682,8 @@ export class DianConfigService {
       }
       update_data.environment = dto.environment;
     }
-    if (dto.test_set_id !== undefined)
-      update_data.test_set_id = dto.test_set_id;
+    // F5-R5: empty means "not yet", like `software_id` — never a silent wipe.
+    if (dto.test_set_id) update_data.test_set_id = dto.test_set_id;
     // Empty string means "go back to in-process custody", so it must reach the
     // column as NULL rather than as `''`. An empty-string ARN would make KMS
     // reject every signature with no way to withdraw it from the panel.
@@ -638,6 +712,7 @@ export class DianConfigService {
     }
 
     this.logger.log(`DIAN config ${id} updated`);
+    this.invalidatePending(config.organization_id);
 
     return this.maskSensitiveFields(updated);
   }
@@ -679,7 +754,9 @@ export class DianConfigService {
     const config_nit = this.onlyDigits(config.nit);
     const certificate_nit = this.onlyDigits(certificate_info?.tax_id);
     if (config_nit && !certificate_nit) {
-      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004, undefined, {
+      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004,
+        certificateOtherNitMessage(null, config_nit),
+        {
         dian_configuration_id: id,
         expected_nit: config_nit,
         certificate_nit: null,
@@ -694,7 +771,9 @@ export class DianConfigService {
         dv: config.nit_dv,
       })
     ) {
-      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004, undefined, {
+      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004,
+        certificateOtherNitMessage(certificate_nit, config_nit),
+        {
         dian_configuration_id: id,
         expected_nit: config_nit,
         certificate_nit,
@@ -718,6 +797,7 @@ export class DianConfigService {
     });
 
     this.logger.log(`Certificate updated for DIAN config ${id}`);
+    this.invalidatePending(config.organization_id);
 
     return this.maskSensitiveFields(updated);
   }
@@ -1231,6 +1311,13 @@ export class DianConfigService {
         { dian_configuration_id: id, missing: readiness.missing },
       );
     }
+    // Fix P1-1 (verifier B1): `test` saves any text, and readiness only checks
+    // presence, so the stored values are judged here, on the way to production.
+    const stored = await this.prisma.dian_configurations.findFirst({
+      where: { id },
+      select: { software_id: true, test_set_id: true },
+    });
+    assertProductionDianUuids('production', stored ?? {});
 
     const updated = await this.prisma.dian_configurations.update({
       where: { id },
@@ -2390,7 +2477,9 @@ export class DianConfigService {
           dv: config.nit_dv,
         }))
     ) {
-      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004, undefined, {
+      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004,
+        certificateOtherNitMessage(certificate_nit || null, config_nit),
+        {
         dian_configuration_id: config_id,
         expected_nit: config_nit,
         certificate_nit: certificate_nit || null,

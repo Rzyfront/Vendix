@@ -41,7 +41,10 @@ describe('DIAN configuration reception entry UI source guards', () => {
     for (const stat of ['total', 'enabled', 'production', 'notStarted']) {
       expect(component).toContain(`[value]="loadError() ? '—' : s.${stat}"`);
     }
-    expect(component).toContain('class="text-sm text-[var(--color-error)]">{{ message }}</p>');
+    // FQ2 · F-15: banner con el mensaje real, su acción y «Reintentar» (nunca «sin datos»).
+    expect(component).toContain('<span class="text-sm">{{ message }}</span>');
+    expect(component).toContain('toApiErrorView(');
+    expect(component).toContain('(clicked)="loadReadiness()"');
     expect(component).toContain('iconColor="text-success"');
     expect(component).toContain('iconColor="text-info"');
     expect(component).toContain('iconColor="text-warning"');

@@ -1,5 +1,5 @@
 import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
-import { inject } from '@angular/core';
+import { Injector, inject } from '@angular/core';
 import { Router } from '@angular/router';
 import { catchError, throwError } from 'rxjs';
 import {
@@ -12,6 +12,42 @@ import {
   PlanPaywallService,
 } from '../services/plan-paywall.service';
 import { isSaleFlow } from '../../shared/constants/plan-modules';
+import { ToastService } from '../../shared/components/toast/toast.service';
+import { AuthFacade } from '../store/auth/auth.facade';
+import { canManageFiscal } from '../models/fiscal-status.model';
+import { ERROR_MESSAGES } from '../utils/error-messages';
+
+/**
+ * F2-R15 · data blocks of the emission (plan OK, data missing). The backend
+ * answers them with `details.pending: [{ key, label, action_route }]`.
+ */
+const FISCAL_DATA_CODES = new Set<string>([
+  'INVOICING_AREA_001',
+  'INVOICING_ENABLEMENT_001',
+  'PAYROLL_PROVIDER_002',
+]);
+
+export const COMPLETE_SETUP_LABEL = 'Completar configuración';
+export const ASK_ADMIN_LINE =
+  'Pídele al administrador que complete la configuración fiscal.';
+
+interface EmissionPendingItem {
+  key: string;
+  label: string;
+  action_route: string;
+}
+
+function readPending(details: unknown): EmissionPendingItem[] {
+  const raw = (details as { pending?: unknown } | null | undefined)?.pending;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is EmissionPendingItem =>
+      !!item &&
+      typeof item === 'object' &&
+      typeof (item as EmissionPendingItem).action_route === 'string' &&
+      (item as EmissionPendingItem).action_route.startsWith('/'),
+  );
+}
 
 /**
  * Error codes that should trigger the paywall modal.
@@ -90,6 +126,8 @@ export const subscriptionPaywallInterceptor: HttpInterceptorFn = (req, next) => 
   const router = inject(Router);
   const storeAvailability = inject(StoreAvailabilityService);
   const planPaywall = inject(PlanPaywallService);
+  // Resolved lazily: only the fiscal data branch needs them.
+  const injector = inject(Injector);
   return next(req).pipe(
     catchError((err: unknown) => {
       if (err instanceof HttpErrorResponse) {
@@ -137,6 +175,36 @@ export const subscriptionPaywallInterceptor: HttpInterceptorFn = (req, next) => 
             } catch {
               // Swallow — never block error propagation.
             }
+          }
+          return throwError(() => err);
+        }
+
+        // F2-R15 (R4): the plan allows the emission but data is missing. One
+        // guided toast: who manages the fiscal setup gets «Completar
+        // configuración» to the first pending screen; anyone else is told to
+        // ask the administrator. The screen's own error toast with the same
+        // message is dropped by `ToastService.guidedWarning`.
+        const pending = FISCAL_DATA_CODES.has(code)
+          ? readPending(body?.details)
+          : [];
+        const pendingMessage =
+          body?.message?.trim() || ERROR_MESSAGES[code] || '';
+        if (pending.length > 0 && pendingMessage) {
+          try {
+            const message = pendingMessage;
+            const toast = injector.get(ToastService);
+            if (canManageFiscal(injector.get(AuthFacade))) {
+              toast.guidedWarning(message, {
+                action: {
+                  label: COMPLETE_SETUP_LABEL,
+                  onClick: () => void router.navigateByUrl(pending[0].action_route),
+                },
+              });
+            } else {
+              toast.guidedWarning(message, { suffix: ASK_ADMIN_LINE });
+            }
+          } catch {
+            // Swallow — never block error propagation.
           }
           return throwError(() => err);
         }

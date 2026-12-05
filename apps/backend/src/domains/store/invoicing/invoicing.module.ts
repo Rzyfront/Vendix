@@ -1,5 +1,6 @@
+import { PlanEmissionGateService } from '../subscriptions/services/plan-emission-gate.service';
 import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Module, OnModuleInit, Optional } from '@nestjs/common';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createInvoicingTools } from '../../../ai-engine/tools/domains/invoicing.tools';
 import { ResponseModule } from '../../../common/responses/response.module';
@@ -215,6 +216,9 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     // (`superadmin/subscriptions/fiscal/sales-invoices/scan-draft/async`) llama
     // `assertReady()` antes de encolar el mismo kind `invoice_draft`.
     InvoiceDraftScannerService,
+    // `/api/v1/invoices` (Vendix Factura API) emits a just-created invoice with
+    // the same validate + send steps as the panel's «emitir de una vez».
+    ManualInvoiceEmissionService,
   ],
 })
 export class InvoicingModule implements OnModuleInit {
@@ -227,6 +231,8 @@ export class InvoicingModule implements OnModuleInit {
     private readonly dianConfigService: DianConfigService,
     private readonly certificateAdapter: ManualCertificateIssuerAdapter,
     private readonly s3Service: S3Service,
+    // FV0 · TV0.5: plan lock in the N3 previews (@Global SubscriptionsModule).
+    @Optional() private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   /**
@@ -247,6 +253,7 @@ export class InvoicingModule implements OnModuleInit {
         dianConfigService: this.dianConfigService,
         certificateAdapter: this.certificateAdapter,
         s3Service: this.s3Service,
+        planEmissionGate: this.planEmissionGate,
       }),
     );
   }

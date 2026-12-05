@@ -6,6 +6,11 @@ import { ApiResponse } from '../../../services/org-accounting.service';
 import {
   WithholdingStats,
   UvtValue,
+  CreateUvtValueDto,
+  WithholdingCalculation,
+  WithholdingCalculationsQuery,
+  WithholdingCertificateData,
+  PaginatedApiResponse,
 } from '../../../../../store/withholding-tax/interfaces/withholding.interface';
 import {
   OrgWithholdingConcept,
@@ -69,7 +74,7 @@ export class OrgWithholdingTaxService {
   }
 
   createUvtValue(
-    dto: { year: number; value_cop: number },
+    dto: CreateUvtValueDto,
     query?: Record<string, any>,
   ): Observable<ApiResponse<UvtValue>> {
     return this.http.post<ApiResponse<UvtValue>>(
@@ -94,6 +99,29 @@ export class OrgWithholdingTaxService {
     return this.http.get<ApiResponse<WithholdingStats>>(
       `${this.apiUrl}/organization/withholding-tax/stats`,
       { params: this.toParams(query) },
+    );
+  }
+
+  /** Audit list of calculations (practiced and suffered) with pagination. */
+  getCalculations(
+    query: WithholdingCalculationsQuery,
+    scope?: Record<string, any>,
+  ): Observable<PaginatedApiResponse<WithholdingCalculation>> {
+    return this.http.get<PaginatedApiResponse<WithholdingCalculation>>(
+      `${this.apiUrl}/organization/withholding-tax/calculations`,
+      { params: this.toParams({ ...query, ...scope }) },
+    );
+  }
+
+  /** Art. 381 ET certificate: withholdings practiced on a supplier. */
+  getCertificate(
+    supplierId: number,
+    year: number,
+    scope?: Record<string, any>,
+  ): Observable<ApiResponse<WithholdingCertificateData>> {
+    return this.http.get<ApiResponse<WithholdingCertificateData>>(
+      `${this.apiUrl}/organization/withholding-tax/certificates/${supplierId}`,
+      { params: this.toParams({ year, ...scope }) },
     );
   }
 

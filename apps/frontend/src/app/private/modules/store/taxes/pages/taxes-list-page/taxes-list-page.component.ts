@@ -7,6 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -28,23 +29,24 @@ import {
 
 import {
   TaxCategory,
+  TaxCategoryQuery,
   taxFiscalLabel,
+  TaxCategoryStats,
   taxIsActive,
-  taxIsExempt,
   taxIsInclusive,
   taxRatePercent,
 } from '../../interfaces';
 import { TaxesService } from '../../services';
+import { taxErrorView } from '../../services/tax-request-error';
+import type { ApiErrorView } from '../../../../../../core/utils/api-error-view';
 import { TaxFormModalComponent } from '../../components/tax-form-modal/tax-form-modal.component';
+import { TAXES_API_CONFIG } from '../../services/taxes-api.token';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { OrgFiscalScopeSelectorComponent } from '../../../../organization/shared/components/org-fiscal-scope-selector.component';
+import { OrgFiscalSetupNoticeComponent } from '../../../../organization/shared/components/org-fiscal-setup-notice.component';
+import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
-interface TaxesStats {
-  total: number;
-  active: number;
-  iva: number;
-  inc: number;
-  exempt: number;
-  inclusive: number;
-}
+type TaxesStats = TaxCategoryStats;
 
 /**
  * Lista admin de impuestos (tax_categories). Espejo de
@@ -57,6 +59,9 @@ interface TaxesStats {
   standalone: true,
   imports: [
     FormsModule,
+    OrgFiscalScopeSelectorComponent,
+    OrgFiscalSetupNoticeComponent,
+    FiscalModuleNoticeComponent,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
@@ -75,6 +80,31 @@ export class TaxesListPageComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
+  private readonly auth = inject(AuthFacade);
+  /** `true` when the screen is mounted without any write API (config flag). */
+  readonly readOnly = inject(TAXES_API_CONFIG).readOnly;
+  readonly isOrganization = inject(TAXES_API_CONFIG).scope === 'organization';
+
+  /**
+   * F7-R18: from the organization every write action depends on the exact
+   * seed permission; the store panel keeps its previous behavior (no check).
+   */
+  readonly canCreate = computed(
+    () =>
+      !this.readOnly &&
+      (!this.isOrganization || this.auth.hasPermission('organization:taxes:create')),
+  );
+  readonly canUpdate = computed(
+    () =>
+      !this.readOnly &&
+      (!this.isOrganization || this.auth.hasPermission('organization:taxes:update')),
+  );
+  readonly canDelete = computed(
+    () =>
+      !this.readOnly &&
+      (!this.isOrganization || this.auth.hasPermission('organization:taxes:delete')),
+  );
 
   readonly taxes = signal<TaxCategory[]>([]);
   readonly stats = signal<TaxesStats>({
@@ -89,8 +119,12 @@ export class TaxesListPageComponent implements OnInit {
   readonly filters = signal({ page: 1, limit: 10 });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
+  /** Fallo de la última carga de la lista (`null` = cargó bien). */
+  readonly loadError = signal<ApiErrorView | null>(null);
 
   readonly searchTerm = signal('');
+  /** FQ5 (RQ5.8): `true` = la lista muestra las categorías archivadas. */
+  readonly showArchived = signal(false);
 
   /** Modal crear/editar: `null` = creación. */
   readonly modalOpen = signal(false);
@@ -105,11 +139,31 @@ export class TaxesListPageComponent implements OnInit {
     return `${s.inc} INC · ${s.exempt} exentos`;
   });
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
-    { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
-    { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
-  ]);
+  readonly dropdownActions = computed<DropdownAction[]>(() => {
+    const actions: DropdownAction[] = [
+      { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
+    ];
+    if (this.readOnly) return actions;
+    actions.push(
+      this.showArchived()
+        ? { label: 'Ver activos', icon: 'list', action: 'toggle-archived' }
+        : { label: 'Ver archivados', icon: 'archive', action: 'toggle-archived' },
+    );
+    if (this.canCreate()) {
+      actions.push(
+        { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
+        { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
+      );
+    }
+    return actions;
+  });
+
+  /** Header actions: none when the user cannot create. */
+  readonly headerActions = computed(() =>
+    this.canCreate()
+      ? [{ id: 'create', label: 'Nuevo Impuesto', icon: 'plus', variant: 'primary' as const }]
+      : [],
+  );
 
   readonly tableColumns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
@@ -149,20 +203,38 @@ export class TaxesListPageComponent implements OnInit {
     },
   ];
 
-  readonly tableActions = computed<TableAction[]>(() => [
-    {
-      label: 'Editar',
-      icon: 'edit',
-      variant: 'info',
-      action: (item: TaxCategory) => this.editTax(item),
-    },
-    {
-      label: 'Archivar',
-      icon: 'trash-2',
-      variant: 'danger',
-      action: (item: TaxCategory) => this.confirmDelete(item),
-    },
-  ]);
+  readonly tableActions = computed<TableAction[]>(() => {
+    const actions: TableAction[] = [];
+    if (this.readOnly) return actions;
+    if (this.showArchived()) {
+      if (this.canUpdate()) {
+        actions.push({
+          label: 'Restaurar',
+          icon: 'rotate-ccw',
+          variant: 'info',
+          action: (item: TaxCategory) => this.restoreTax(item),
+        });
+      }
+      return actions;
+    }
+    if (this.canUpdate()) {
+      actions.push({
+        label: 'Editar',
+        icon: 'edit',
+        variant: 'info',
+        action: (item: TaxCategory) => this.editTax(item),
+      });
+    }
+    if (this.canDelete()) {
+      actions.push({
+        label: 'Archivar',
+        icon: 'archive',
+        variant: 'danger',
+        action: (item: TaxCategory) => this.confirmDelete(item),
+      });
+    }
+    return actions;
+  });
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'name',
@@ -200,15 +272,34 @@ export class TaxesListPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    // Organization panel: the establishment selector emits first (a store
+    // under fiscal_scope STORE, null for the NIT) and that loads the list.
+    if (this.isOrganization) return;
+    this.loadTaxes();
+  }
+
+  /**
+   * F6 (B1 of the verifier): under fiscal_scope STORE the organization reads
+   * the taxes of one store (`organization/taxes` answers TAX_STORE_REQUIRED
+   * without it when there are several); under ORGANIZATION, the NIT's (null).
+   */
+  readonly selectedStoreId = signal<number | null>(null);
+
+  onFiscalStoreChange(storeId: number | null): void {
+    this.selectedStoreId.set(storeId);
+    this.filters.update((f) => ({ ...f, page: 1 }));
     this.loadTaxes();
   }
 
   loadTaxes(): void {
     this.isLoading.set(true);
+    this.loadError.set(null);
 
-    const query: { page: number; limit: number; search?: string } = {
+    const query: TaxCategoryQuery = {
       page: this.filters().page,
       limit: this.filters().limit,
+      status: this.showArchived() ? 'inactive' : 'active',
+      ...(this.isOrganization && this.selectedStoreId() ? { store_id: this.selectedStoreId()! } : {}),
     };
     if (this.searchTerm()) {
       query.search = this.searchTerm();
@@ -222,27 +313,29 @@ export class TaxesListPageComponent implements OnInit {
           const data = response.data ?? [];
           this.taxes.set(data);
           this.totalItems.set(response.meta?.total ?? data.length);
-          this.recalculateStats(data);
+          this.loadStats();
           this.isLoading.set(false);
         },
         error: (error) => {
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al cargar los impuestos',
-          );
+          // La carga falló: se muestra el error con «Reintentar», nunca «No tienes impuestos».
+          this.loadError.set(taxErrorView(error, 'Error al cargar los impuestos'));
+          this.taxes.set([]);
           this.isLoading.set(false);
         },
       });
   }
 
-  private recalculateStats(list: TaxCategory[]): void {
-    this.stats.set({
-      total: this.totalItems(),
-      active: list.filter((t) => taxIsActive(t)).length,
-      iva: list.filter((t) => (t.tax_type ?? 'iva') === 'iva').length,
-      inc: list.filter((t) => t.tax_type === 'inc').length,
-      exempt: list.filter((t) => taxIsExempt(t)).length,
-      inclusive: list.filter((t) => taxIsInclusive(t)).length,
-    });
+  /** KPIs from the backend: they count every category, not just this page. */
+  private loadStats(): void {
+    const storeId = this.isOrganization ? this.selectedStoreId() ?? undefined : undefined;
+    this.taxesService
+      .getStats(storeId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (stats) => this.stats.set(stats),
+        // The list already loaded; a KPI failure must not hide it.
+        error: () => undefined,
+      });
   }
 
   onSearch(term: string): void {
@@ -265,10 +358,16 @@ export class TaxesListPageComponent implements OnInit {
   onActionClick(action: string): void {
     switch (action) {
       case 'create':
-        this.createTax();
+        if (this.canCreate()) this.createTax();
         break;
       case 'seed':
-        this.seedDefaults();
+        if (this.canCreate()) this.seedDefaults();
+        break;
+      case 'toggle-archived':
+        if (this.readOnly) break;
+        this.showArchived.update((value) => !value);
+        this.filters.update((f) => ({ ...f, page: 1 }));
+        this.loadTaxes();
         break;
       case 'refresh':
         this.loadTaxes();
@@ -287,6 +386,7 @@ export class TaxesListPageComponent implements OnInit {
   }
 
   onRowClick(tax: TaxCategory): void {
+    if (!this.canUpdate() || this.showArchived()) return;
     this.editTax(tax);
   }
 
@@ -298,20 +398,26 @@ export class TaxesListPageComponent implements OnInit {
   seedDefaults(): void {
     this.isLoading.set(true);
     this.taxesService
-      .seedDefault()
+      .seedDefault(false, this.isOrganization ? this.selectedStoreId() : null)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
-          this.toastService.success('Impuestos base cargados correctamente');
+        next: (result) => {
+          const created = (result as { categories_processed?: number } | null)
+            ?.categories_processed;
+          if (created === 0) {
+            this.toastService.info(
+              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC y falta el municipio para el ICA. Revisa tu configuración fiscal.',
+              undefined,
+              6000,
+            );
+          } else {
+            this.toastService.success('Impuestos base cargados según tu RUT');
+          }
           this.filters.update((f) => ({ ...f, page: 1 }));
           this.loadTaxes();
         },
         error: (error) => {
-          this.toastService.error(
-            typeof error === 'string'
-              ? error
-              : 'Error al cargar los impuestos base',
-          );
+          this.showError(error, 'Error al cargar los impuestos base');
           this.isLoading.set(false);
         },
       });
@@ -321,7 +427,7 @@ export class TaxesListPageComponent implements OnInit {
     this.dialogService
       .confirm({
         title: 'Archivar Impuesto',
-        message: `¿Archivar "${tax.name}"? Esta acción lo elimina del catálogo de la tienda.`,
+        message: `¿Archivar "${tax.name}"? Dejará de ofrecerse al asignar impuestos; los productos que ya lo tienen siguen cobrándolo igual. Puedes restaurarlo desde «Ver archivados».`,
         confirmText: 'Archivar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',
@@ -343,10 +449,22 @@ export class TaxesListPageComponent implements OnInit {
           this.loadTaxes();
         },
         error: (error) => {
-          this.toastService.error(
-            typeof error === 'string' ? error : 'Error al archivar el impuesto',
-          );
+          this.showError(error, 'Error al archivar el impuesto');
         },
+      });
+  }
+
+  restoreTax(tax: TaxCategory): void {
+    if (!this.canUpdate()) return;
+    this.taxesService
+      .restore(tax.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toastService.success(`«${tax.name}» volvió al catálogo activo`);
+          this.loadTaxes();
+        },
+        error: (error) => this.showError(error, 'Error al restaurar el impuesto'),
       });
   }
 
@@ -354,15 +472,40 @@ export class TaxesListPageComponent implements OnInit {
     return this.searchTerm().length > 0;
   }
 
+  /** Toast rojo con el mensaje real, su acción y, en 5xx, el número de soporte. */
+  private showError(error: unknown, fallback: string): void {
+    const view = taxErrorView(error, fallback);
+    const action = view.suggestedAction;
+    this.toastService.error(view.message, {
+      action: action
+        ? {
+            label: action.label,
+            onClick: () => void this.router.navigateByUrl(action.route),
+          }
+        : undefined,
+      requestId: view.requestId ?? undefined,
+    });
+  }
+
+  /** Qué estado vacío pintar: fallo de carga, filtro sin resultados o lista vacía. */
+  readonly emptyMode = computed<'empty' | 'filtered' | 'error'>(() =>
+    this.loadError() ? 'error' : this.searchTerm().length > 0 ? 'filtered' : 'empty',
+  );
+
   getEmptyStateTitle(): string {
+    if (this.showArchived() && !this.hasFilters) return 'No tienes impuestos archivados';
     return this.hasFilters
       ? 'Ningún impuesto coincide con tu búsqueda'
-      : 'No tienes impuestos registrados';
+      : this.isOrganization
+        ? 'La organización no tiene impuestos registrados'
+        : 'No tienes impuestos registrados';
   }
 
   getEmptyStateDescription(): string {
     return this.hasFilters
       ? 'Ajusta la búsqueda para encontrar impuestos.'
-      : 'Carga los impuestos colombianos base o crea el primero manualmente.';
+      : this.readOnly
+        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, exentos) en cuanto se registren.'
+        : 'Carga los impuestos colombianos base o crea el primero manualmente.';
   }
 }

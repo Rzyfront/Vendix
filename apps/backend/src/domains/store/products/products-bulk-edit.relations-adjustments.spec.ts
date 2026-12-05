@@ -1014,17 +1014,15 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
       expect(productsService.update).not.toHaveBeenCalled();
     });
 
-    it('reservas activas con algo que escribir: el preview sigue bloqueando la fila', async () => {
+    // QUI-575 (decisión 24A): las reservas solo congelan el inventario.
+    it('reservas activas y un cambio que no toca el inventario: el preview deja la fila ok', async () => {
       prisma.products.findMany.mockResolvedValue([product({ brand_id: 4 })]);
       prisma.brands.findMany.mockResolvedValue([{ id: 4, name: 'Roa' }]);
       prisma.stock_reservations.findMany.mockResolvedValue([{ product_id: 1 }]);
       const preview = await service.preview(
         dto([1], { brand_action: { mode: 'clear' } }),
       );
-      expect(preview.items[0]).toMatchObject({
-        status: 'error',
-        code: ErrorCodes.PROD_HAS_RESERVATIONS_001.code,
-      });
+      expect(preview.items[0].status).toBe('ok');
     });
 
     // P3-2: un ajuste que no cambia el valor no escribe el campo.

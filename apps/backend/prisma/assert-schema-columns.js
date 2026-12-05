@@ -39,6 +39,30 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Documento origen del asiento y tercero de la línea (FT1 · M4/M5,
+  // 20270207090000 y 20270207090100) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, crear o
+  // listar asientos (incluidos todos los automáticos) da 500.
+  'accounting_entries.source_document_type',
+  'accounting_entries.reversal_of_entry_id',
+  'accounting_entry_lines.third_party_dv',
+  // --- Tienda por línea del asiento (20270205090000, F9 M5a) ---
+  // Prisma nombra todas las columnas de accounting_entry_lines en cada SELECT:
+  // sin la migración, cualquier asiento y todos los reportes contables dan 500.
+  'accounting_entry_lines.store_id',
+  // --- Retención tardía en compras (20270204090000, FQ5 R9 · DT-76) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, pagar
+  // una orden de compra y listar retenciones dan 500.
+  'purchase_order_payments.withholding_amount',
+  'withholding_calculations.purchase_order_id',
+  // --- Archivar categorías de impuesto (20270127090000, FQ5 RQ5.8) ---
+  // Prisma nombra todas las columnas de tax_categories en cada SELECT: sin la
+  // migración, listar impuestos, el POS y los productos dan 500.
+  'tax_categories.archived_at',
+  // --- Baja de comercio del aliado (20270125100000, Factura API C6) ---
+  // Crear cualquier API key consulta esta tabla: sin la migración, crear
+  // llaves (panel de tienda o de aliado) da 500.
+  'api_partner_store_offboardings.store_id',
   // --- Pago por cuota en OC (20270116090000, QUI-714) ---
   // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
   // migración, abrir el detalle de una OC, pagarla o abrir una CxP da 500.
@@ -72,6 +96,15 @@ const REQUIRED_COLUMNS = [
   'production_sessions.business_date',
   'production_sessions.plant_id',
   'manufacturing_plants.is_default',
+  // --- QUI-1013 fase 2: personas con acceso a una planta (20270123090000) ---
+  // Cada lectura de Planta (órdenes, día, sesión, reportes) consulta las
+  // plantas del usuario: sin la tabla, toda la pantalla de Planta da 500.
+  'manufacturing_plant_users.user_id',
+  'manufacturing_plant_users.plant_id',
+  // --- QUI-1013 fase 2: entregas de producción con fecha (20270124090000) ---
+  // Cada `complete()` de una orden escribe aquí: sin la tabla, producir da 500.
+  'production_order_outputs.produced_at',
+  'production_order_output_lines.produced_at',
   // --- Promociones por días de la semana (20261216090000) ---
   // Prisma nombra todas las columnas del modelo en cada SELECT: sin la
   // migración, cotizar, cobrar en POS o abrir el carrito ecommerce da 500.
@@ -389,7 +422,12 @@ const REQUIRED_COLUMNS = [
 
 /** Tablas cuya ausencia completa es igual de fatal. */
 const REQUIRED_TABLES = [
+  // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
+  'late_withholdings',
   'fiscal_scope_audit_log',
+  // F8 (migración 20270204100000): sin la tabla, toda emisión de factura,
+  // documento soporte o POS en modo ORGANIZATION revienta con 500.
+  'invoice_resolution_establishments',
   // CP-pos-smart-search E.4 — telemetría CTR (migración
   // 20260917131000_add_pos_search_selections): el POS la escribe en cada
   // agregar-al-carrito bajo search (fire-and-forget). Sin la tabla, el
@@ -402,6 +440,11 @@ const REQUIRED_TABLES = [
   'store_sequences',
   // QUI-1013 — varias plantas (migración 20261208090000_manufacturing_plants).
   'manufacturing_plants',
+  // QUI-1013 fase 2 — acceso por planta (migración 20270123090000).
+  'manufacturing_plant_users',
+  // QUI-1013 fase 2 — entregas de producción (migración 20270124090000).
+  'production_order_outputs',
+  'production_order_output_lines',
   // QUI-1010 — bot de monitoreo (migración 20261205100000_platform_alerts): el
   // filtro global de errores y el barrido de colas escriben aquí en caliente.
   'platform_alerts',
@@ -422,6 +465,7 @@ const REQUIRED_TABLES = [
 
 /** Tipos enum que el schema referencia y la base debe conocer. */
 const REQUIRED_ENUM_TYPES = [
+  'late_withholding_status_enum',
   'aiu_component_enum',
   'order_item_fulfillment_destination_enum',
   // Transferencias: modo, transporte y documento soporte (20261215090000).
@@ -470,6 +514,10 @@ const REQUIRED_INDEXES = ['refunds_ar_payment_id_key'];
 const REQUIRED_FOREIGN_KEYS = [
   'refunds_ar_payment_id_fkey',
   'fiscal_transmissions_related_transmission_id_fkey',
+  // F8: ON DELETE RESTRICT. Sin estas FKs, borrar una tienda dejaría
+  // asignaciones huérfanas en vez de responder STORE_HAS_ASSIGNED_RESOLUTION.
+  'invoice_resolution_establishments_resolution_fkey',
+  'invoice_resolution_establishments_store_fkey',
 ];
 
 /**

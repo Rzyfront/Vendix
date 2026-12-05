@@ -2790,11 +2790,16 @@ export class OrdersService {
       }
 
       if (offersDispatchFlow) {
-        actions.push({
-          code: 'dispatch_order',
-          label_key: 'ORD_ACTION_DISPATCH_ORDER',
-          ...canDispatchOrder(snapshot),
-        });
+        // Same gate as OrderFlowService: only home delivery dispatches.
+        // A counter/pickup kitchen order never generates a remisión, so the
+        // button would always render disabled.
+        if (requiresDispatch) {
+          actions.push({
+            code: 'dispatch_order',
+            label_key: 'ORD_ACTION_DISPATCH_ORDER',
+            ...canDispatchOrder(snapshot),
+          });
+        }
         if (isPickupDelivery) {
           actions.push({
             code: 'direct_deliver',

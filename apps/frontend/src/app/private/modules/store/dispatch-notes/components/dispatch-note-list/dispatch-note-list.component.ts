@@ -30,6 +30,10 @@ import {
 } from '../../../../../../shared/components/index';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import {
+  isShippingDispatchNote,
+  ROUTE_DRIVER_PREVAILS_HINT,
+} from '../../utils/dispatch-shipping.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import {
   STATUS_LABELS,
@@ -563,24 +567,50 @@ export class DispatchNoteListComponent {
     // goods leave the warehouse, stock is deducted and COGS is recorded. Warn
     // with a danger dialog before proceeding.
     const hasRoute = !!this.activeRoute(dn);
-    const confirmed = hasRoute
-      ? await this.dialogService.confirm({
-          title: 'Marcar como Entregada',
-          message: `Marcar la remision ${dn.dispatch_number} como entregada?`,
-          confirmText: 'Entregar',
-          cancelText: 'Volver',
-        })
-      : await this.dialogService.confirm({
-          title: 'Entregar sin ruta',
-          message: `Vas a entregar la remisión ${dn.dispatch_number} directamente, sin ruta. Esta acción no se puede deshacer: la mercancía sale de bodega, se descuenta el stock y se registra el costo de venta (COGS). ¿Continuar?`,
-          confirmText: 'Entregar',
-          cancelText: 'Cancelar',
-          confirmVariant: 'danger',
-        });
-    if (!confirmed) return;
+    const title = hasRoute ? 'Marcar como Entregada' : 'Entregar sin ruta';
+    const message = hasRoute
+      ? `Marcar la remision ${dn.dispatch_number} como entregada?`
+      : `Vas a entregar la remisión ${dn.dispatch_number} directamente, sin ruta. Esta acción no se puede deshacer: la mercancía sale de bodega, se descuenta el stock y se registra el costo de venta (COGS). ¿Continuar?`;
+    const cancelText = hasRoute ? 'Volver' : 'Cancelar';
+    const confirmVariant = hasRoute ? undefined : ('danger' as const);
+
+    // QUI-1023 (34B): a shipment asks for the optional courier in the SAME
+    // confirmation window (one dialog, never two). Any other remisión
+    // (pickup, no shipping) keeps the plain confirmation, without the field.
+    let courierName = '';
+    if (isShippingDispatchNote(dn)) {
+      const courier = await this.dialogService.prompt({
+        title,
+        message,
+        label: 'Domiciliario (opcional)',
+        placeholder: 'Ej. Juan Pérez',
+        helperText: hasRoute
+          ? ROUTE_DRIVER_PREVAILS_HINT
+          : 'Se guarda en la remisión y aparece en el tiquete. Déjalo vacío si no aplica.',
+        maxLength: 255,
+        confirmText: 'Entregar',
+        cancelText,
+        confirmVariant,
+      });
+      if (courier === undefined) return;
+      courierName = courier.trim();
+      if (courierName.length > 255) {
+        this.toastService.error('El nombre del domiciliario admite máximo 255 caracteres');
+        return;
+      }
+    } else {
+      const confirmed = await this.dialogService.confirm({
+        title,
+        message,
+        confirmText: 'Entregar',
+        cancelText,
+        ...(confirmVariant ? { confirmVariant } : {}),
+      });
+      if (!confirmed) return;
+    }
 
     this.dispatchNotesService
-      .deliver(dn.id)
+      .deliver(dn.id, courierName ? { courier_name: courierName } : undefined)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {

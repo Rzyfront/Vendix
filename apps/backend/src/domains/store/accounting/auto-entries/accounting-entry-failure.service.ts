@@ -148,6 +148,8 @@ export class AccountingEntryFailureService {
     error: Error,
   ): Promise<void> {
     try {
+      // `withoutScope()` a propósito: se registra desde listeners y jobs que
+      // corren fuera de una petición; el tenant viaja en `event_data`.
       const db = this.prisma.withoutScope();
       const is_closed_period = this.isClosedPeriodError(error);
       // Dedup: si ya hay un fallo NO resuelto para el mismo origen, solo se
@@ -246,6 +248,8 @@ export class AccountingEntryFailureService {
   async recordSkip(skip: AutoEntrySkipRecord): Promise<void> {
     const message = `${skip.cause}: ${skip.detail}`;
     try {
+      // `withoutScope()` a propósito: se registra desde listeners y jobs que
+      // corren fuera de una petición; el tenant viaja en `skip`.
       const db = this.prisma.withoutScope();
       const request_id = RequestContextService.getRequestId();
       const payload = {
@@ -328,21 +332,89 @@ export class AccountingEntryFailureService {
     );
   }
 
+  /**
+   * Filtro de tenant para las lecturas que vienen de una petición (C-04,
+   * FQ1-TQ1.1). La tabla no está registrada en `StorePrismaService`, así que
+   * `withoutScope()` no filtra nada por sí solo: el predicado se arma aquí con
+   * el contexto de la petición. La tienda ve sus fallos y los de la
+   * organización sin tienda (`store_id null`, p.ej. eventos aprobados desde el
+   * panel de la organización); nunca los de otra tienda ni de otra
+   * organización. Sin organización en el contexto no hay tenant: devuelve
+   * `null` y el llamador responde vacío / no encontrado.
+   */
+  private currentTenantWhere(): Prisma.accounting_entry_failuresWhereInput | null {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!organization_id) return null;
+    const store_id = RequestContextService.getStoreId();
+    return {
+      organization_id,
+      ...(store_id ? { OR: [{ store_id }, { store_id: null }] } : {}),
+    };
+  }
+
+  /** Fallos no resueltos del tenant de la petición (organización y tienda). */
   async listUnresolved(page = 1, limit = 20) {
+    const tenant_where = this.currentTenantWhere();
+    if (!tenant_where) return { data: [], total: 0, page, limit };
     const db = this.prisma.withoutScope();
     const skip = (Math.max(1, page) - 1) * limit;
+    const where: Prisma.accounting_entry_failuresWhereInput = {
+      ...tenant_where,
+      resolved_at: null,
+    };
     const [data, total] = await Promise.all([
       db.accounting_entry_failures.findMany({
-        where: { resolved_at: null },
+        where,
         orderBy: { created_at: 'desc' },
         skip,
         take: limit,
       }),
-      db.accounting_entry_failures.count({ where: { resolved_at: null } }),
+      db.accounting_entry_failures.count({ where }),
     ]);
     return { data, total, page, limit };
   }
 
+  /**
+   * Un fallo del tenant de la petición. Si no existe o es de otra tienda u
+   * organización → 404 `ACC_ENTRY_FAILURE_NOT_FOUND` (mismo error en ambos
+   * casos para no revelar que el id existe en otro tenant).
+   */
+  async findOneForCurrentTenant(id: number) {
+    const tenant_where = this.currentTenantWhere();
+    const failure = tenant_where
+      ? await this.prisma.withoutScope().accounting_entry_failures.findFirst({
+          where: { ...tenant_where, id },
+        })
+      : null;
+    if (!failure) {
+      throw new VendixHttpException(ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND);
+    }
+    return failure;
+  }
+
+  /**
+   * Nombres de tienda para mostrar fallos sin ids (R4 · DT-68). Solo tiendas
+   * de la organización de la petición: un id ajeno no devuelve nombre.
+   */
+  async storeNamesForCurrentTenant(
+    store_ids: number[],
+  ): Promise<Map<number, string>> {
+    const organization_id = RequestContextService.getOrganizationId();
+    const ids = [...new Set(store_ids.filter((id) => Number.isInteger(id)))];
+    if (!organization_id || ids.length === 0) return new Map();
+    const stores = await this.prisma.withoutScope().stores.findMany({
+      where: { organization_id, id: { in: ids } },
+      select: { id: true, name: true },
+    });
+    return new Map(stores.map((s) => [s.id, s.name]));
+  }
+
+  /**
+   * Lectura SIN filtro de tenant. Solo para el worker de reintentos
+   * (`AccountingEntryRetryProcessor`), que corre fuera de una petición y
+   * recibe el id desde la cola. Las rutas HTTP usan
+   * `findOneForCurrentTenant`.
+   */
   async findOne(id: number) {
     return this.prisma
       .withoutScope()

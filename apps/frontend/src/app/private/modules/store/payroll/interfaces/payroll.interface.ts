@@ -1,3 +1,4 @@
+import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 export interface Employee {
   id: number;
   organization_id: number;
@@ -24,6 +25,9 @@ export interface Employee {
   position?: string;
   department?: string;
   cost_center?: 'operational' | 'administrative' | 'sales';
+  /** FV6 fix1: centro de costo de la tienda. */
+  cost_center_id?: number | null;
+  cost_center_ref?: Pick<CostCenter, 'id' | 'code' | 'name' | 'kind' | 'is_active'> | null;
   base_salary: number;
   payment_frequency: 'monthly' | 'biweekly' | 'weekly';
   bank_name?: string;
@@ -53,6 +57,36 @@ export interface PayrollRun {
   total_deductions: number;
   total_employer_costs: number;
   total_net_pay: number;
+  /** Set once the run's expense is booked in accounting. */
+  accounting_entry_id?: number | null;
+  /** Rules snapshot; `withholdings_booked` marks withholdings already recorded. */
+  applied_rules?: { withholdings_booked?: boolean } | null;
+  /** DIAN identifiers: a transmitted run can no longer be reverted. */
+  cune?: string | null;
+  dian_status?: string;
+  send_status?: string;
+  /** FQ3 r2 · P2-2: number of the reversal entry «Revertir aprobación» posted. */
+  reversal_entry_number?: string | null;
+  /**
+   * DT-41 · FQ3 r1: backend rule «transmits electronic payroll» = plan
+   * includes it AND the DIAN payroll enablement is active. Absent only on
+   * list rows; the detail and every state change carry it.
+   */
+  can_transmit?: boolean;
+  /**
+   * QUI-1125 · DT-88: approved before Vendix booked the labor withholding and
+   * not regularized yet: it cannot be marked as paid until the accountant
+   * uses «Regularizar retención» (a run already paid can be regularized
+   * retroactively). Absent on list rows.
+   */
+  withholdings_regularization_required?: boolean;
+  /**
+   * QUI-1125 · DT-88: the withholding tracking cutoff cannot be read, so the
+   * run cannot be paid nor regularized until support fixes it.
+   */
+  withholdings_cutoff_unverifiable?: boolean;
+  /** Accounting side effects that did not complete (e.g. labor withholding). */
+  accounting_warnings?: string[];
   items?: PayrollItem[];
   created_at: string;
   updated_at: string;
@@ -193,6 +227,7 @@ export interface CreateEmployeeDto {
   position?: string;
   department?: string;
   cost_center?: 'operational' | 'administrative' | 'sales';
+  cost_center_id?: number | null;
   base_salary: number;
   payment_frequency: 'monthly' | 'biweekly' | 'weekly';
   bank_name?: string;
@@ -259,7 +294,10 @@ export interface PayrollStats {
   total_net_pay: number;
   active_employees: number;
   total_employer_cost: number;
+  /** Average net pay per employee of the latest period (not accumulated). */
   avg_salary: number;
+  avg_salary_period_start?: string | null;
+  avg_salary_period_end?: string | null;
 }
 
 export interface EmployeeStats {
@@ -291,6 +329,27 @@ export interface EmployeeListResponse {
     limit: number;
     totalPages: number;
   };
+}
+
+/** FV6 fix1: centro de costo de la tienda (Nómina > Configuración). */
+export type CostCenterKind = 'administrative' | 'sales' | 'operational';
+
+export interface CostCenter {
+  id: number;
+  code: string;
+  name: string;
+  kind: CostCenterKind;
+  kind_label: string;
+  puc_group: string;
+  is_active: boolean;
+  active_employees: number;
+}
+
+export interface CostCenterPayload {
+  code?: string;
+  name?: string;
+  kind?: CostCenterKind;
+  is_active?: boolean;
 }
 
 export interface ApiResponse<T> {
@@ -589,7 +648,7 @@ export type NoveltyType =
 
 export type NoveltyStatus = 'pending' | 'applied' | 'cancelled';
 
-export interface PayrollNovelty {
+export interface PayrollNovelty extends OrganizationOwnership {
   id: number;
   organization_id?: number;
   employee_id: number;
@@ -707,6 +766,8 @@ export interface PilaReport {
   month: number;
   employees: PilaEmployeeRow[];
   totals: PilaTotals;
+  /** Mandatory data the flat file would carry empty or invalid (FQ3 r1 · P2-3). */
+  warnings?: string[];
 }
 
 // ── PILA Submissions (tracking de generación/exportación) ──────────────

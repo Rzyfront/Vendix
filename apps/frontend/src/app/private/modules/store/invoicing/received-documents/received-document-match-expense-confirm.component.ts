@@ -17,6 +17,7 @@ import type {
   ReceivedDocumentsScope,
 } from './received-documents.interface';
 import { ReceivedDocumentsService } from './received-documents.service';
+import { isUnclassifiedDataError } from '../../../../../core/utils/parse-api-error';
 
 type ExpenseMatchForm = FormGroup<{
   source_quantity: FormControl<string>;
@@ -255,7 +256,7 @@ export class ReceivedDocumentMatchExpenseConfirmComponent {
         error: (failure: unknown) => {
           const status = typeof failure === 'object' && failure !== null && 'status' in failure ? Number((failure as { status?: unknown }).status) : 0;
           this.confirmationOpen.set(false);
-          if (status === 409) {
+          if (status === 409 && !isUnclassifiedDataError(failure)) {
             this.conflict.set(true);
             this.mutationError.set('El documento cambió desde la última consulta. Recarga el detalle para actualizar versión e historial antes de confirmar otra asignación.');
             return;

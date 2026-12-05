@@ -584,6 +584,47 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
     expect(by(SATURDAY, '01:00')?.is_booked).toBe(false);
   });
 
+  // QUI-972: the reschedule modal must know whether the professional has real
+  // slots for the service duration, not only blocks on that day.
+  describe('QUI-972 — provider dates report the usable slots for the service', () => {
+    const MONDAY = '2026-11-16';
+
+    it('counts the free slots per date when product_id is given', async () => {
+      const { service } = buildService({
+        storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],
+        providers: ana,
+        schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '10:00', is_active: true }],
+      });
+      const days = await service.getProviderDatesWithBookings(5, MONDAY, MONDAY, 10);
+      expect(days).toEqual([
+        expect.objectContaining({ date: MONDAY, has_schedule: true, available_slot_count: 2 }),
+      ]);
+    });
+
+    it('reports zero slots when the blocks are shorter than the service (08:00-08:30, 60 min)', async () => {
+      const { service } = buildService({
+        storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],
+        providers: ana,
+        schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '08:30', is_active: true }],
+      });
+      const days = await service.getProviderDatesWithBookings(5, MONDAY, MONDAY, 10);
+      expect(days).toEqual([
+        expect.objectContaining({ date: MONDAY, has_schedule: true, available_slot_count: 0 }),
+      ]);
+    });
+
+    it('keeps the previous shape (no available_slot_count) without product_id', async () => {
+      const { service } = buildService({
+        storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],
+        providers: ana,
+        schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '10:00', is_active: true }],
+      });
+      const days = await service.getProviderDatesWithBookings(5, MONDAY, MONDAY);
+      expect(days[0]).not.toHaveProperty('available_slot_count');
+      expect(days[0]).toMatchObject({ date: MONDAY, has_schedule: true });
+    });
+  });
+
   it('keeps the daytime grid exactly as before (no end_date)', async () => {
     const { service } = buildService({
       storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00' }],

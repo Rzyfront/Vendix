@@ -18,9 +18,17 @@ export interface UvtValue {
   value_cop: number;
 }
 
+/** Body of `POST .../uvt-values` (upsert by year). */
+export interface CreateUvtValueDto {
+  year: number;
+  value_cop: number;
+}
+
 export interface WithholdingStats {
   active_concepts: number;
-  current_uvt: number;
+  /** Null when the UVT of the current year is not registered. */
+  current_uvt: number | null;
+  current_uvt_year?: number | null;
   month_withholdings: number;
   year_withholdings: number;
 }
@@ -36,7 +44,10 @@ export interface CreateConceptDto {
   account_code?: string;
 }
 
-export type UpdateConceptDto = Partial<CreateConceptDto>;
+export type UpdateConceptDto = Partial<CreateConceptDto> & {
+  /** "Activo" switch of the edit form. */
+  is_active?: boolean;
+};
 
 /**
  * Legal role of the operation feeding the withholding preview:
@@ -216,4 +227,34 @@ export interface EmployeeIncomeCertificateData {
   total_pension_deduction: number;
   total_withholding: number;
   monthly_breakdown: EmployeeIncomeCertificateRow[];
+}
+
+/** R9 · DT-76 — salidas del contador para una retención tardía. */
+export type LateWithholdingAction = 'defer' | 'absorb' | 'not_applicable';
+
+export type LateWithholdingStatus =
+  | 'pending'
+  | 'applied'
+  | 'deferred'
+  | 'absorbed'
+  | 'not_applicable';
+
+/** R9 · DT-76 — retención que no se pudo practicar al causar la compra. */
+export interface LateWithholding {
+  id: number;
+  purchase_order_id: number;
+  purchase_order_number: string | null;
+  supplier_name: string | null;
+  year: number;
+  base_amount: number;
+  reason: string;
+  status: LateWithholdingStatus;
+  /** `null` mientras falte la UVT del año. */
+  estimated_amount: number | null;
+  purchase_balance: number;
+  actions_available: LateWithholdingAction[];
+  withholding_amount: number | null;
+  resolution_note: string | null;
+  resolved_at: string | null;
+  created_at: string;
 }

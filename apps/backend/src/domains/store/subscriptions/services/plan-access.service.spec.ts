@@ -60,12 +60,17 @@ describe('PlanAccessService', () => {
     found?: boolean;
     orgStores?: number[];
     resolverError?: boolean;
+    capabilityByStore?: Record<number, string>;
   }) => {
     const resolver: any = {
       resolveSubscription: jest.fn(async (storeId: number) => {
         if (opts.resolverError) throw new Error('redis down');
         const code = opts.planByStore?.[storeId] ?? null;
-        return { found: opts.found ?? true, planCode: code ?? '' };
+        return {
+          found: opts.found ?? true,
+          planCode: code ?? '',
+          capabilityPlanCode: opts.capabilityByStore?.[storeId] ?? code,
+        };
       }),
     };
     const switches: any = {
@@ -81,7 +86,9 @@ describe('PlanAccessService', () => {
     };
     const prisma: any = {
       stores: {
-        findMany: jest.fn(async () => (opts.orgStores ?? []).map((id) => ({ id }))),
+        findMany: jest.fn(async () =>
+          (opts.orgStores ?? []).map((id) => ({ id, name: id === 1 ? 'Norte' : 'Sur' })),
+        ),
       },
       subscription_plans: {
         findUnique: jest.fn(async ({ where }: any) =>
@@ -129,6 +136,58 @@ describe('PlanAccessService', () => {
     await expect(
       build({ resolverError: true, planByStore: { 1: 'vendix-impulsa' } }).svc.storeState(1),
     ).resolves.toMatchObject({ current_plan: null, switches: NONE });
+  });
+
+  it('F6 (R9 · DT-73): the plan of each store, by name, never the union', async () => {
+    const { svc, prisma } = build({
+      planByStore: { 1: 'vendix-impulsa', 2: 'empresarial-pro-monthly' },
+      orgStores: [1, 2],
+    });
+    const stores = await svc.storesPlanState(9);
+    expect(prisma.stores.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { organization_id: 9, is_active: true } }),
+    );
+    expect(stores).toEqual([
+      {
+        store_id: 1,
+        store_name: 'Norte',
+        current_plan: { code: 'vendix-impulsa', name: 'Vendix Impulsa', cycle: 'monthly' },
+        switches: SWITCHES['vendix-impulsa'],
+      },
+      {
+        store_id: 2,
+        store_name: 'Sur',
+        current_plan: { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', cycle: 'monthly' },
+        switches: SWITCHES['empresarial-pro-monthly'],
+      },
+    ]);
+    // Unresolvable plan: null switches (never restrict); no organization: none.
+    const failing = build({ resolverError: true, orgStores: [1] });
+    await expect(failing.svc.storesPlanState(9)).resolves.toEqual([
+      { store_id: 1, store_name: 'Norte', current_plan: null, switches: NONE },
+    ]);
+    await expect(build({ orgStores: [1] }).svc.storesPlanState(null)).resolves.toEqual([]);
+  });
+
+  it('F6: a store whose plan fails does not hide the others (fail-open per store)', async () => {
+    const { svc, switches } = build({
+      planByStore: { 1: 'boom', 2: 'empresarial-pro-monthly' },
+      orgStores: [1, 2],
+    });
+    const base = switches.switchesFor.getMockImplementation();
+    switches.switchesFor.mockImplementation(async (code: string) => {
+      if (code === 'boom') throw new Error('plan table down');
+      return base(code);
+    });
+    await expect(svc.storesPlanState(9)).resolves.toEqual([
+      { store_id: 1, store_name: 'Norte', current_plan: null, switches: NONE },
+      {
+        store_id: 2,
+        store_name: 'Sur',
+        current_plan: { code: 'empresarial-pro-monthly', name: 'Empresarial Pro', cycle: 'monthly' },
+        switches: SWITCHES['empresarial-pro-monthly'],
+      },
+    ]);
   });
 
   it('organization: a switch is off only when every active store has it off', async () => {
@@ -236,6 +295,30 @@ describe('PlanAccessService', () => {
         upgrade_url:
           '/admin/subscription/plans?plan=empresarial-pro&cycle=annual&from=payroll',
       });
+    });
+  });
+  describe('prueba gratis: el espejo de Impulsa solo aplica a la IA (release #1519 P0-1)', () => {
+    it('una tienda en prueba conserva su emisión y su contabilidad automática, y toma de Impulsa solo los interruptores de IA', async () => {
+      const { svc, switches } = build({
+        planByStore: { 1: 'trial-default' },
+        capabilityByStore: { 1: 'vendix-impulsa' },
+      });
+      const { switches: result } = await svc.switchesForStore(1);
+      // Propios de la prueba (NONE = null = nunca restringe): Impulsa tiene emisión en false.
+      expect(result.electronic_emission_enabled).toBeNull();
+      expect(result.auto_accounting_enabled).toBeNull();
+      // IA: reflejo de Impulsa.
+      expect(result.ai_workflow_nodes_enabled).toBe(false);
+      expect(result.vex_editor_enabled).toBe(true);
+      expect(switches.switchesFor).toHaveBeenCalledWith('trial-default');
+      expect(switches.switchesFor).toHaveBeenCalledWith('vendix-impulsa');
+    });
+
+    it('un plan que no es prueba usa solo sus propios interruptores', async () => {
+      const { svc, switches } = build({ planByStore: { 1: 'empresarial-pro-monthly' } });
+      const { switches: result } = await svc.switchesForStore(1);
+      expect(result).toEqual(SWITCHES['empresarial-pro-monthly']);
+      expect(switches.switchesFor).toHaveBeenCalledTimes(1);
     });
   });
 });

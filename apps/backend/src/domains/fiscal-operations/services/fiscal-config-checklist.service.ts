@@ -2,6 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
+import {
+  EmissionPendingByFamily,
+  FiscalEmissionPendingService,
+  PendingFamily,
+  PendingItem,
+} from '@common/services/fiscal-emission-pending.service';
 
 export interface FiscalConfigChecklistItem {
   key: string;
@@ -28,6 +34,8 @@ export interface FiscalConfigChecklistItem {
 export interface FiscalConfigChecklist {
   completion_pct: number;
   items: FiscalConfigChecklistItem[];
+  /** F5-R2 (DT-5): what is still missing, per family — one list for every screen. */
+  emission_pending: EmissionPendingByFamily;
 }
 
 /**
@@ -50,7 +58,19 @@ export class FiscalConfigChecklistService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly fiscalStatus: FiscalStatusService,
+    private readonly pending: FiscalEmissionPendingService,
   ) {}
+
+  /** F5-R1: pending items of one family, from the single source. */
+  emissionPending(
+    context: Pick<FiscalOperationsContext, 'organization_id' | 'store_id'>,
+    family: PendingFamily,
+  ): Promise<PendingItem[]> {
+    return this.pending.emissionPending(
+      { organization_id: context.organization_id, store_id: context.store_id },
+      family,
+    );
+  }
 
   async build(context: FiscalOperationsContext): Promise<FiscalConfigChecklist> {
     const { organization_id, store_id, accounting_entity_id } = context;
@@ -63,8 +83,14 @@ export class FiscalConfigChecklistService {
       ],
     };
 
-    const [prefill, status, withholdingCount, resolutionCount, uvtRow] =
-      await Promise.all([
+    const [
+      prefill,
+      status,
+      withholdingCount,
+      resolutionCount,
+      uvtRow,
+      emission_pending,
+    ] = await Promise.all([
         this.fiscalStatus.buildWizardPrefill({ organization_id, store_id }),
         this.fiscalStatus.read(organization_id, store_id),
         client.withholding_concepts.count({
@@ -77,6 +103,7 @@ export class FiscalConfigChecklistService {
           where: { organization_id, year: currentYear, ...entityScope },
           select: { id: true, value_cop: true },
         }),
+        this.pending.all({ organization_id, store_id }),
       ]);
 
     const accountingActive =
@@ -267,6 +294,7 @@ export class FiscalConfigChecklistService {
     return {
       completion_pct: Math.round((completed / items.length) * 100),
       items,
+      emission_pending,
     };
   }
 

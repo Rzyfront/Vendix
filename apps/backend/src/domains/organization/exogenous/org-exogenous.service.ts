@@ -94,6 +94,18 @@ export class OrgExogenousService {
     );
   }
 
+  async downloadReport(id: number, store_id_filter?: number) {
+    return this.runScoped(store_id_filter, () =>
+      this.storeExogenous.downloadReport(id),
+    );
+  }
+
+  async downloadAuxiliary(fiscal_year: number, store_id_filter?: number) {
+    return this.runScoped(store_id_filter, () =>
+      this.storeExogenous.downloadAuxiliary(fiscal_year),
+    );
+  }
+
   async submitReport(id: number, store_id_filter?: number) {
     return this.runScoped(store_id_filter, () =>
       this.storeExogenous.markAsSubmitted(id),

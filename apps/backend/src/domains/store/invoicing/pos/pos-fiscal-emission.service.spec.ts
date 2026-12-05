@@ -692,6 +692,73 @@ describe('PosFiscalEmissionService', () => {
       ).resolves.toBeUndefined();
     });
   });
+  // F2-R4/F2-R7 (DT-4, DT-44): el carril POS pregunta el candado con el texto
+  // del documento POS; plan sin emisión ⇒ `not_applicable` con ese texto, sin
+  // consumir consecutivo ni marcar la venta.
+  describe('F2 · candado de emisión en el POS', () => {
+    const HELD_REASON =
+      'Así no va a funcionar la emisión: falta el certificado digital. La emisión electrónica empieza a funcionar cuando completes lo pendiente.';
+    const PLAN_TEXT =
+      'La venta quedó registrada, pero no se emitió el documento electrónico POS porque tu plan Emprendedor no tiene facturación electrónica.';
+
+    it('getStatusForOrder: plan sin emisión ⇒ not_applicable con el texto POS', async () => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: PLAN_TEXT,
+        code: 'PLAN_MODULE_NOT_INCLUDED',
+        alert: false,
+      });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(invoicing.getElectronicEmissionEligibility).toHaveBeenCalledWith('pos_equivalent');
+      expect(result.state).toBe('not_applicable');
+      expect(result.message).toBe(PLAN_TEXT);
+    });
+
+    it('emitForOrder: plan sin emisión ⇒ no crea factura (no consume consecutivo)', async () => {
+      const { service, prisma, invoicing, invoice_flow } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: PLAN_TEXT,
+        code: 'PLAN_MODULE_NOT_INCLUDED',
+        alert: false,
+      });
+
+      const result = await service.emitForOrder(1);
+
+      expect(invoicing.getElectronicEmissionEligibility).toHaveBeenCalledWith('pos_equivalent');
+      expect(result.state).toBe('not_applicable');
+      expect(result.message).toBe(PLAN_TEXT);
+      expect(invoicing.createFromOrder).not.toHaveBeenCalled();
+      expect(invoice_flow.send).not.toHaveBeenCalled();
+    });
+
+    // F5-R8 (Q6 = A) · fix P2-5: área activa con pendientes ⇒ la venta queda
+    // cobrada, el documento no se crea (no gasta consecutivo) y se dice por qué.
+    it('emitForOrder: emisión retenida por pendientes ⇒ no crea factura ni transmite, con el motivo', async () => {
+      const { service, prisma, invoicing, invoice_flow } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: HELD_REASON,
+        code: 'INVOICING_PENDING_001',
+        pending: [{ key: 'dian.certificate', label: 'Certificado digital', action_route: '/admin/invoicing/activation' }],
+        alert: true,
+      });
+
+      const result = await service.emitForOrder(1);
+
+      expect(result.state).toBe('not_applicable');
+      expect(result.message).toBe(HELD_REASON);
+      expect(invoicing.createFromOrder).not.toHaveBeenCalled();
+      expect(invoice_flow.send).not.toHaveBeenCalled();
+    });
+  });
+
   describe('reparto financiero activo', () => {
     it('runEmission no crea, valida ni transmite cuando la orden tiene split activo', async () => {
       const { service, prisma, invoicing, invoice_flow } = createService();

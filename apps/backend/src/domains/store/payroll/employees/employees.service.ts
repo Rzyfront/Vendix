@@ -9,8 +9,11 @@ import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { QueryEmployeeDto } from './dto/query-employee.dto';
 import { normalizeEmail } from '@common/utils/email.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { resolveEmployeeCostCenter } from '../cost-centers/cost-center.shared';
 
 const EMPLOYEE_INCLUDE = {
+  // FV6 fix1: el centro de costo con su nombre (la pantalla nunca muestra ids).
+  cost_center_ref: { select: { id: true, code: true, name: true, kind: true, is_active: true } },
   employee_stores: {
     select: {
       id: true,
@@ -121,6 +124,40 @@ export class EmployeesService {
     return employee;
   }
 
+  /**
+   * FV3 · TV3: whether a document already belongs to an employee of the
+   * organization (same lookup `createOrAssociate` uses) and if it is linked
+   * to the current store. Read-only: Vex's preview never creates, updates or
+   * associates by surprise.
+   */
+  async findByDocument(
+    document_type: string,
+    document_number: string,
+  ): Promise<{
+    full_name: string;
+    in_current_store: boolean;
+  } | null> {
+    const context = this.getContext();
+    const unscoped = this.prisma.withoutScope() as any;
+    const existing = await unscoped.employees.findFirst({
+      where: {
+        organization_id: context.organization_id,
+        document_type,
+        document_number,
+      },
+      select: { id: true, first_name: true, last_name: true },
+    });
+    if (!existing) return null;
+    const relation = await unscoped.employee_stores.findFirst({
+      where: { employee_id: existing.id, store_id: context.store_id },
+      select: { id: true },
+    });
+    return {
+      full_name: `${existing.first_name ?? ''} ${existing.last_name ?? ''}`.trim(),
+      in_current_store: !!relation,
+    };
+  }
+
   async createOrAssociate(
     dto: CreateEmployeeDto,
   ): Promise<CreateOrAssociateResult> {
@@ -187,6 +224,21 @@ export class EmployeesService {
         }
       }
 
+      // FV6 fix1/fix2: centro de costo de la tienda; si no llega ninguno, resuelve
+      // el centro administrativo activo para que el empleado nunca quede con
+      // `cost_center_id = NULL` y el reporte cuadre siempre con Asientos/Libro auxiliar.
+      const cost_center = await resolveEmployeeCostCenter(
+        this.prisma as any,
+        { organization_id: context.organization_id!, store_id: context.store_id },
+        {
+          cost_center_id: dto.cost_center_id,
+          cost_center:
+            dto.cost_center_id == null && !dto.cost_center && context.store_id != null
+              ? 'administrative'
+              : dto.cost_center,
+        },
+      );
+
       const result = await this.prisma.$transaction(async (tx) => {
         const employee = await tx.employees.create({
           data: {
@@ -217,6 +269,10 @@ export class EmployeesService {
             arl_risk_level: dto.arl_risk_level || 1,
             severance_fund: dto.severance_fund || null,
             compensation_fund: dto.compensation_fund || null,
+            ...(cost_center && {
+              cost_center: cost_center.cost_center,
+              cost_center_id: cost_center.cost_center_id,
+            }),
           },
         });
 
@@ -303,6 +359,8 @@ export class EmployeesService {
         update_data.severance_fund = dto.severance_fund || null;
       if (dto.compensation_fund !== undefined)
         update_data.compensation_fund = dto.compensation_fund || null;
+
+      await this.applyCostCenterUpdate(existing, dto, update_data, context);
 
       if (dto.user_id !== undefined) {
         if (dto.user_id !== null) {
@@ -436,9 +494,17 @@ export class EmployeesService {
   }
 
   async update(id: number, dto: UpdateEmployeeDto) {
-    await this.findOne(id);
+    const existing = await this.findOne(id);
 
     const update_data: any = { ...dto };
+    delete update_data.cost_center_id;
+    delete update_data.cost_center;
+
+    // FV6 fix1/fix2: el centro y su grupo se guardan juntos solo cuando el
+    // cambio toca el centro de costo (o si el empleado legado no tiene id).
+    if (dto.cost_center_id !== undefined || dto.cost_center !== undefined) {
+      await this.applyCostCenterUpdate(existing, dto, update_data, this.getContext());
+    }
 
     if (dto.base_salary !== undefined) {
       update_data.base_salary = new Prisma.Decimal(dto.base_salary);
@@ -570,6 +636,47 @@ export class EmployeesService {
       avg_salary: Number(salary_aggregate._avg.base_salary || 0),
       by_department,
     };
+  }
+
+  /**
+   * FV6 fix2 (P2-2, P2-3): solo valida/resuelve el centro de costo cuando la
+   * edición realmente lo cambia (o si el empleado legado aún tenía
+   * `cost_center_id = NULL`). Si el empleado ya tenía un centro inactivo y la
+   * edición toca otros campos (incluso reenviando el mismo `cost_center_id`
+   * desde el formulario), no falla con 409.
+   */
+  private async applyCostCenterUpdate(
+    existing: { cost_center_id?: number | null; cost_center?: string | null },
+    dto: { cost_center_id?: number | null; cost_center?: string | null },
+    update_data: Record<string, any>,
+    context: { organization_id?: number; store_id?: number },
+  ): Promise<void> {
+    if (dto.cost_center_id === undefined && dto.cost_center === undefined) {
+      return;
+    }
+    const same_id =
+      dto.cost_center_id !== undefined &&
+      existing.cost_center_id != null &&
+      Number(dto.cost_center_id) === Number(existing.cost_center_id) &&
+      (dto.cost_center === undefined || dto.cost_center === existing.cost_center);
+    const same_group =
+      dto.cost_center_id === undefined &&
+      dto.cost_center !== undefined &&
+      existing.cost_center_id != null &&
+      dto.cost_center === existing.cost_center;
+    if (same_id || same_group) {
+      return;
+    }
+
+    const cost_center = await resolveEmployeeCostCenter(
+      this.prisma as any,
+      { organization_id: context.organization_id!, store_id: context.store_id },
+      { cost_center_id: dto.cost_center_id, cost_center: dto.cost_center },
+    );
+    if (cost_center) {
+      update_data.cost_center = cost_center.cost_center;
+      update_data.cost_center_id = cost_center.cost_center_id;
+    }
   }
 
   /**

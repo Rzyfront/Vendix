@@ -1,7 +1,16 @@
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { UseGuards } from '@nestjs/common';
-import { Controller, Get, Post, Body, Param, Query, Req } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Param,
+  ParseIntPipe,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AccountsReceivableService } from './accounts-receivable.service';
 import { ArAgingService } from './services/ar-aging.service';
@@ -90,8 +99,8 @@ export class AccountsReceivableController {
   // ─── DETAIL ────────────────────────────────────────────────
   @Get(':id')
   @Permissions('store:accounts_receivable:read')
-  async findOne(@Param('id') id: string) {
-    const result = await this.ar_service.findOne(+id);
+  async findOne(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.ar_service.findOne(id);
     return this.response_service.success(result);
   }
 
@@ -99,11 +108,11 @@ export class AccountsReceivableController {
   @Post(':id/payment')
   @Permissions('store:accounts_receivable:payment')
   async registerPayment(
-    @Param('id') id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: RegisterArPaymentDto,
     @Req() req: any,
   ) {
-    const result = await this.ar_service.registerPayment(+id, dto, req.user.id);
+    const result = await this.ar_service.registerPayment(id, dto, req.user.id);
     return this.response_service.success(
       result,
       'Pago registrado exitosamente',
@@ -114,11 +123,11 @@ export class AccountsReceivableController {
   @Post(':id/agreement')
   @Permissions('store:accounts_receivable:agreement')
   async createAgreement(
-    @Param('id') id: string,
+    @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreatePaymentAgreementDto,
     @Req() req: any,
   ) {
-    const result = await this.agreement_service.create(+id, dto, req.user.id);
+    const result = await this.agreement_service.create(id, dto, req.user.id);
     return this.response_service.success(
       result,
       'Acuerdo de pago creado exitosamente',
@@ -128,8 +137,8 @@ export class AccountsReceivableController {
   // ─── WRITE OFF ─────────────────────────────────────────────
   @Post(':id/write-off')
   @Permissions('store:accounts_receivable:write_off')
-  async writeOff(@Param('id') id: string, @Req() req: any) {
-    const result = await this.ar_service.writeOff(+id, req.user.id);
+  async writeOff(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
+    const result = await this.ar_service.writeOff(id, req.user.id);
     return this.response_service.success(
       result,
       'Cuenta castigada exitosamente',

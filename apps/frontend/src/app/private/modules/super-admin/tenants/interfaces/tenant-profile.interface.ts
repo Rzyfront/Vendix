@@ -262,3 +262,51 @@ export const TENANT_SCOPE_LIST_ROUTE: Record<TenantScopeSegment, string> = {
   stores: '/super-admin/stores',
   organizations: '/super-admin/organizations',
 };
+
+// ---------------------------------------------------------------------------
+// Tiendas de una organización — GET /superadmin/organizations/:id/stores
+// ---------------------------------------------------------------------------
+
+export interface OrganizationStoreDian {
+  readonly configuration_type: string;
+  readonly environment: string;
+  readonly enablement_status: DianEnablementStatus;
+}
+
+export interface OrganizationStoreRow {
+  readonly id: number;
+  readonly name: string;
+  readonly slug: string;
+  readonly is_active: boolean;
+  readonly legal_name: string | null;
+  readonly nit: string | null;
+  readonly dv: string | null;
+  readonly subscription: {
+    readonly state: string;
+    readonly plan_name: string | null;
+    readonly current_period_end: string | null;
+  } | null;
+  readonly dian: readonly OrganizationStoreDian[];
+}
+
+/**
+ * «Configuración fiscal» of a store of the organization: where its fiscal
+ * configuration lives in the tenant console (the store itself, or the
+ * organization when it owns a single fiscal identity).
+ */
+export interface OrganizationStoreFiscalEntry {
+  readonly organization: OrganizationStores['organization'];
+  readonly store: { readonly id: number; readonly name: string; readonly is_active: boolean };
+  readonly fiscal_scope: 'STORE' | 'ORGANIZATION';
+  readonly target: { readonly scope: TenantScopeSegment; readonly tenant_id: number };
+}
+
+export interface OrganizationStores {
+  readonly organization: {
+    readonly id: number;
+    readonly name: string;
+    readonly account_type: string | null;
+    readonly is_api_partner: boolean;
+  };
+  readonly stores: readonly OrganizationStoreRow[];
+}

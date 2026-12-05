@@ -30,6 +30,7 @@ import { AppEnvironment } from '../../../core/models/domain-config.interface';
  * - STORE_ECOMMERCE → /
  * - STORE_LANDING → /
  * - STORE_DELIVERY → /repartos
+ * - API_PARTNER_ADMIN → /admin/merchants
  */
 /** Login page shared by every host (static auth routes). */
 export const LOGIN_URL = '/auth/login';
@@ -109,6 +110,7 @@ export class NotFoundRedirectComponent {
     [AppEnvironment.STORE_ECOMMERCE]: '/',
     [AppEnvironment.STORE_LANDING]: '/',
     [AppEnvironment.STORE_DELIVERY]: '/repartos',
+    [AppEnvironment.API_PARTNER_ADMIN]: '/admin/merchants',
   };
 
   constructor() {

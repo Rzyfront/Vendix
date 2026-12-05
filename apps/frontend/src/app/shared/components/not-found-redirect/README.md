@@ -11,6 +11,7 @@ Componente de la ruta catch-all (`**`) para rutas no encontradas.
 | ORG_ADMIN / STORE_ADMIN | Redirige a `/admin/dashboard` |
 | STORE_ECOMMERCE / STORE_LANDING / ORG_LANDING (autenticado) | Redirige a `/` |
 | STORE_DELIVERY | Redirige a `/repartos` |
+| API_PARTNER_ADMIN (app del aliado, Vendix Factura API) | Redirige a `/admin/merchants` |
 
 ## Uso
 

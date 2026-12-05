@@ -219,6 +219,13 @@ export interface ManufacturingPlant {
   manager?: { id: number; first_name: string | null; last_name: string | null } | null;
   /** Products assigned to the plant (archived ones excluded). Only in list responses. */
   product_count?: number;
+  /**
+   * QUI-1013 fase 2 — people with access to the plant. Whoever is assigned to
+   * at least one plant only sees and works those plants; nobody assigned to a
+   * plant sees every plant. Owner/admin always see every plant.
+   */
+  users?: ManufacturingPlantManager[];
+  user_count?: number;
 }
 
 export interface ManufacturingPlantManager {
@@ -232,6 +239,8 @@ export interface CreateManufacturingPlantDto {
   input_location_id: number;
   output_location_id: number;
   manager_user_id?: number | null;
+  /** QUI-1013 fase 2 — people with access to the plant. */
+  user_ids?: number[];
 }
 
 export interface UpdateManufacturingPlantDto {
@@ -240,6 +249,8 @@ export interface UpdateManufacturingPlantDto {
   output_location_id?: number;
   manager_user_id?: number | null;
   is_active?: boolean;
+  /** QUI-1013 fase 2 — replaces the people with access (omitted: unchanged). */
+  user_ids?: number[];
 }
 
 // ─── Productos (selectores) ────────────────────────────────────────────────

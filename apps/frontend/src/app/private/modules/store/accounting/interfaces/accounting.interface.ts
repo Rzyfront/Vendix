@@ -1,3 +1,4 @@
+import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 // ── Chart of Accounts ──────────────────────────────────────────────
 export interface ChartAccount {
   id: number;
@@ -45,6 +46,12 @@ export interface JournalEntry {
   description?: string;
   source_type?: string;
   source_id?: number;
+  /** FT1 · RT1.2: documento origen legible (nunca ids). */
+  source?: EntrySource;
+  /** Etiquetas en español del tipo y el estado. */
+  entry_type_label?: string;
+  status_label?: string;
+  store?: { id: number; name: string } | null;
   total_debit: number;
   total_credit: number;
   lines?: EntryLine[];
@@ -61,6 +68,51 @@ export interface EntryLine {
   description?: string;
   debit_amount: number;
   credit_amount: number;
+  /** FT1 · RT1.2: «ACME S.A.S. · NIT 900123456-7» y tienda de la línea. */
+  third_party_display?: string | null;
+  store_name?: string | null;
+  /** FV6 fix1 (P-FV6.2 = A): centro de costo de la línea, por código y nombre. */
+  cost_center?: { code: string; name: string } | null;
+}
+
+export type EntrySourceStatus = 'linked' | 'unavailable' | 'typed' | 'manual' | 'without_source';
+
+export interface EntrySourceRoute {
+  path: string;
+  query_params?: Record<string, string>;
+}
+
+/** FT1 · RT1.2/RT1.4: origen del asiento tal como lo ve el usuario. */
+export interface EntrySource {
+  status: EntrySourceStatus;
+  display: string;
+  label: string;
+  operation: string | null;
+  reference: string | null;
+  document_type: string | null;
+  document_id: number | null;
+  third_party: { name: string | null; tax_id: string | null } | null;
+  route: EntrySourceRoute | null;
+  reversal_of_entry_number: string | null;
+}
+
+/** FT1 · RT1.3: asientos de un documento. */
+export interface EntriesBySource {
+  document: { label: string; reference: string | null; display: string };
+  entries: JournalEntry[];
+  totals: { count: number; total_debit: number; total_credit: number };
+}
+
+/** FT1 · RT1.5: documento existente elegible como origen del asiento manual. */
+export interface SourceDocumentOption {
+  document_type: string;
+  document_id: number;
+  label: string;
+  reference: string | null;
+  display: string;
+  third_party_name: string | null;
+  third_party_tax_id: string | null;
+  document_date: string | null;
 }
 
 export interface CreateEntryLineDto {
@@ -75,6 +127,9 @@ export interface CreateJournalEntryDto {
   fiscal_period_id: number;
   entry_date: string;
   description?: string;
+  /** FT1 · RT1.5: origen elegido de la lista (nunca texto libre). */
+  source_document_type?: string;
+  source_document_id?: number;
   lines: CreateEntryLineDto[];
 }
 
@@ -107,68 +162,177 @@ export interface CreateFiscalPeriodDto {
 // ── Reports ────────────────────────────────────────────────────────
 export interface ReportQueryDto {
   fiscal_period_id?: number;
+  account_id?: number;
   start_date?: string;
   end_date?: string;
 }
 
-export interface TrialBalanceRow {
-  account_id: number;
+export type ReportAccountSection =
+  | 'asset'
+  | 'liability'
+  | 'equity'
+  | 'revenue'
+  | 'operating_expense'
+  | 'cost_of_sales'
+  | 'production_cost'
+  | 'memorandum';
+
+/** Account row shared by every accounting report. Synthetic rows have no account_id. */
+export interface ReportAccountRow {
+  account_id: number | null;
   account_code: string;
   account_name: string;
   account_type: string;
-  debit_total: number;
-  credit_total: number;
-  balance: number;
-}
-
-export interface TrialBalanceReport {
-  rows: TrialBalanceRow[];
+  nature: 'debit' | 'credit' | string;
+  section: ReportAccountSection;
   total_debit: number;
   total_credit: number;
+  /** Raw debit - credit. */
+  balance: number;
+  /** Sign already correct for display; show as is. */
+  signed_balance: number;
+  is_synthetic?: boolean;
 }
 
-export interface BalanceSheetGroup {
-  account_type: string;
-  accounts: TrialBalanceRow[];
+export interface ReportBasis {
+  accounting_entity_id: number | null;
+  fiscal_period_id: number;
+  fiscal_period_name: string;
+  mode: 'period' | 'cumulative';
+  from_date: string | null;
+  cut_off_date: string;
+  included_statuses: string[];
+}
+
+export interface UnpostedDocumentsNotice {
+  auto_accounting_enabled: boolean;
+  sales: number;
+  purchases: number;
+  payments: number;
+  total: number;
+  message: string | null;
+}
+
+export interface ReportEnvelope {
+  fiscal_period: FiscalPeriod | null;
+  basis: ReportBasis | null;
+  unposted_documents: UnpostedDocumentsNotice | null;
+}
+
+export interface TrialBalanceReport extends ReportEnvelope {
+  accounts: ReportAccountRow[];
+  totals: {
+    total_debit: number;
+    total_credit: number;
+    difference: number;
+    is_balanced: boolean;
+  };
+}
+
+export interface ReportAccountGroup {
+  accounts: ReportAccountRow[];
   total: number;
 }
 
-export interface BalanceSheetReport {
-  assets: BalanceSheetGroup;
-  liabilities: BalanceSheetGroup;
-  equity: BalanceSheetGroup;
-  total_assets: number;
-  total_liabilities_equity: number;
+export interface BalanceSheetReport extends ReportEnvelope {
+  assets: ReportAccountGroup;
+  liabilities: ReportAccountGroup;
+  equity: ReportAccountGroup & { accounts_total?: number };
+  result_of_the_year: {
+    year: number;
+    current: number;
+    prior_unclosed: number;
+  } | null;
+  memorandum_accounts: {
+    note: string;
+    accounts: ReportAccountRow[];
+    total_debit: number;
+    total_credit: number;
+  } | null;
+  balance_check: {
+    total_assets: number;
+    total_liabilities_and_equity: number;
+    difference: number;
+    is_balanced: boolean;
+  };
 }
 
-export interface IncomeStatementReport {
-  revenue: BalanceSheetGroup;
-  expenses: BalanceSheetGroup;
-  total_revenue: number;
-  total_expenses: number;
+export interface IncomeStatementReport extends ReportEnvelope {
+  revenue: ReportAccountGroup;
+  cost_of_sales: ReportAccountGroup;
+  production_costs: ReportAccountGroup;
+  gross_profit: number;
+  operating_expenses: ReportAccountGroup;
+  /** Legacy: classes 5 + 6 + 7. */
+  expenses: ReportAccountGroup;
   net_income: number;
 }
 
-export interface GeneralLedgerEntry {
-  entry_date: string;
+export interface GeneralLedgerLine {
+  line_id: number;
+  entry_id: number;
   entry_number: string;
-  description: string;
+  entry_date: string;
+  entry_description: string | null;
+  entry_type: string | null;
+  entry_status: string | null;
+  store: { id: number; name: string } | null;
+  line_description: string | null;
+  third_party_name: string | null;
   debit_amount: number;
   credit_amount: number;
   running_balance: number;
 }
 
-export interface GeneralLedgerAccount {
-  account_id: number;
-  account_code: string;
-  account_name: string;
-  entries: GeneralLedgerEntry[];
+export interface GeneralLedgerReport extends ReportEnvelope {
+  account: {
+    id: number;
+    code: string;
+    name: string;
+    account_type: string;
+    nature: string;
+  };
   opening_balance: number;
+  lines: GeneralLedgerLine[];
+  totals: {
+    total_debit: number;
+    total_credit: number;
+    final_balance: number;
+  };
   closing_balance: number;
 }
 
-export interface GeneralLedgerReport {
-  accounts: GeneralLedgerAccount[];
+export interface UnpostedDocumentRow {
+  type: 'sales' | 'purchases' | 'payments';
+  document_label: string;
+  number: string;
+  date: string;
+  amount: number;
+}
+
+export interface UnpostedDocumentsList {
+  fiscal_period: FiscalPeriod | null;
+  summary: UnpostedDocumentsNotice | Record<string, unknown> | null;
+  data: UnpostedDocumentRow[];
+  meta: { total: number; page: number; limit: number };
+}
+
+export type ClosePreflightCode =
+  | 'draft_entries'
+  | 'unposted_documents'
+  | 'unfinished_reconciliations'
+  | 'vat_draft_pending';
+
+export interface ClosePreflightCheck {
+  code: ClosePreflightCode;
+  severity: 'blocking' | 'warning';
+  count: number;
+  message: string;
+}
+
+export interface ClosePreflightResult {
+  can_proceed: boolean;
+  checks: ClosePreflightCheck[];
 }
 
 // ── Account Mappings ──────────────────────────────────────────────
@@ -191,6 +355,18 @@ export interface QueryJournalEntryDto {
   fiscal_period_id?: number;
   date_from?: string;
   date_to?: string;
+  /** FT1 · RT1.4 */
+  source_status?: 'without_source' | 'manual';
+  source_document_type?: string;
+  /** FT2 · RT2.1 */
+  entry_type?: string;
+  source_document_number?: string;
+  account_code?: string;
+  third_party?: string;
+  /** FV6 fix1/fix2: código del centro de costo de la línea (nunca id). */
+  cost_center?: string;
+  amount_min?: string;
+  amount_max?: string;
 }
 
 export interface AccountingListResponse<T> {
@@ -403,7 +579,7 @@ export interface FixedAssetCategory {
   is_active: boolean;
 }
 
-export interface FixedAsset {
+export interface FixedAsset extends OrganizationOwnership {
   id: number;
   category_id?: number;
   category?: FixedAssetCategory;
@@ -459,7 +635,7 @@ export interface AssetReportRow {
 }
 
 // ── Budgets ─────────────────────────────────────────────────────
-export interface Budget {
+export interface Budget extends OrganizationOwnership {
   id: number;
   fiscal_period_id: number;
   fiscal_period?: FiscalPeriod;
@@ -580,4 +756,49 @@ export interface CreateConsolidationAdjustmentDto {
   debit_amount: number;
   credit_amount: number;
   description: string;
+}
+
+/** FT2 · RT4.1: libro auxiliar por cuenta y por tercero (`reports/auxiliary-ledger`). */
+export interface AuxiliaryLedgerLine {
+  /** Solo para abrir el asiento; nunca se pinta. */
+  entry_id: number;
+  entry_number: string;
+  entry_date: string;
+  entry_description: string | null;
+  line_description: string | null;
+  source: EntrySource | null;
+  third_party_name: string | null;
+  third_party_tax_id: string | null;
+  third_party_display: string | null;
+  store_name: string | null;
+  /** FV6 fix1: nombre del centro de costo de la línea. */
+  cost_center_name?: string | null;
+  debit_amount: number;
+  credit_amount: number;
+  running_balance: number;
+}
+
+export interface AuxiliaryLedgerAccount {
+  account_code: string;
+  account_name: string;
+  nature: 'debit' | 'credit' | string;
+  nature_label: string;
+  opening_balance: number;
+  total_debit: number;
+  total_credit: number;
+  closing_balance: number;
+  lines: AuxiliaryLedgerLine[];
+}
+
+export interface AuxiliaryLedgerReport {
+  account: { code: string; name: string } | null;
+  third_party: { name: string | null; tax_id: string | null; display: string | null } | null;
+  /** FV6 fix1: centro de costo elegido. */
+  cost_center?: { code: string; name: string } | null;
+  date_from: string | null;
+  date_to: string | null;
+  accounts: AuxiliaryLedgerAccount[];
+  totals: { opening_balance: number; total_debit: number; total_credit: number; closing_balance: number };
+  lines_truncated: boolean;
+  line_limit: number;
 }

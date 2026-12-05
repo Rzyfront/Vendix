@@ -17,6 +17,13 @@
        (una vez), así que su estado sobreviviría entre ventas y modos. -->
   @for (epoch of [contentEpoch()]; track epoch) {
   <div class="checkout-shell">
+    <!-- F4-R1, F4-R11 (R2, R5): plan notice on top of the checkout, only when
+         the store emits the POS electronic document. The notice itself paints
+         nothing unless the plan lacks electronic invoicing; the checkout below
+         is unchanged either way. -->
+    @if (requiresElectronicInvoicing()) {
+      <app-fiscal-module-notice kind="plan" family="pos" />
+    }
     <!-- Progress móvil (Pencil): barras horizontales + TOTAL A PAGAR a la
          derecha. Reemplaza los círculos numerados en <768px. -->
     <div class="checkout-progress">
@@ -493,6 +500,9 @@
                   <span class="product-qty"
                     >{{ item.weight }} {{ item.weight_unit || 'kg' }}</span
                   >
+                } @else if (isSaleUnitLine(item)) {
+                  <!-- QUI-1080: la misma unidad que el carrito ("300 g"). -->
+                  <span class="product-qty">{{ saleQuantityLabel(item) }}</span>
                 } @else if (item.is_package_unit && (item.units_per_package ?? 0) > 1) {
                   <span class="product-qty"
                     >{{ item.quantity }} {{ item.quantity === 1 ? 'paq.' : 'paqs.' }} =
@@ -523,7 +533,7 @@
             </div>
             <div class="summary-row">
               <span>Cantidad</span>
-              <span class="summary-value">{{ cartState()?.summary?.totalItems || 0 }}</span>
+              <span class="summary-value">{{ summaryQuantity() }}</span>
             </div>
             <div class="summary-row">
               <span>Subtotal</span>

@@ -96,7 +96,6 @@ export interface UsersDashboardDto {
   role?: string;
   page?: number;
   limit?: number;
-  include_inactive?: boolean;
 }
 
 export interface UserStats {

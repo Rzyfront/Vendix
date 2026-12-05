@@ -15,6 +15,12 @@ import { ManufacturingSettingsService } from '../settings/manufacturing-settings
 import type { ManufacturingSettingsView } from '../settings/manufacturing-settings.service';
 import { ManufacturingPlantsService } from '../plants/manufacturing-plants.service';
 import { findPlantLocations, type PlantLocations } from '../plants/plant-resolution.util';
+import {
+  assertPlantAccess,
+  canAccessPlant,
+  plantAccessWhere,
+  resolvePlantAccess,
+} from '../plants/plant-access.util';
 import { OrderSequenceService } from './order-sequence.service';
 import { productionSiteWhere } from '../../production/production-site.util';
 import {
@@ -132,6 +138,18 @@ export class ManufacturingOrdersService {
     };
   }
 
+  /**
+   * QUI-1013 r1 — filtro del stream en vivo de Planta: un usuario asignado a
+   * plantas solo recibe los eventos de órdenes de SUS plantas (las de otras
+   * plantas, sin planta o sin `plant_id` en el evento no le llegan). Sin
+   * restricción, todos.
+   */
+  async streamFilter(): Promise<(payload: { plant_id?: number | null }) => boolean> {
+    const access = await resolvePlantAccess(this.prisma);
+    if (!access.restricted) return () => true;
+    return (payload) => payload.plant_id != null && canAccessPlant(access, payload.plant_id);
+  }
+
   /** Solo órdenes de manufactura (tienen consecutivo); las del restaurante no. */
   private async loadOrder(id: number) {
     const order = await this.prisma.production_orders.findFirst({
@@ -141,6 +159,9 @@ export class ManufacturingOrdersService {
     if (!order) {
       throw new VendixHttpException(ErrorCodes.MFG_ORDER_NOT_FOUND);
     }
+    // QUI-1013 fase 2: every by-id read and action goes through here, so an
+    // operator assigned to plants only reaches the orders of those plants.
+    assertPlantAccess(await resolvePlantAccess(this.prisma), order.plant_id);
     return order;
   }
 
@@ -184,13 +205,18 @@ export class ManufacturingOrdersService {
       search,
     } = query ?? {};
 
+    // QUI-1013 fase 2: an operator assigned to plants only lists those plants;
+    // asking for another plant is a 403, not an empty list.
+    const access = await resolvePlantAccess(this.prisma);
+    if (plant_id) assertPlantAccess(access, plant_id);
+
     const where: Prisma.production_ordersWhereInput = {
       order_number: { not: null },
       // Planta never lists kitchen orders (sales made in Producción).
       AND: [productionSiteWhere('plant')],
       ...(status && { status }),
       ...(product_id && { product_id }),
-      ...(plant_id && { plant_id }),
+      ...(plant_id ? { plant_id } : plantAccessWhere(access)),
       ...((date_from || date_to) && {
         created_at: {
           ...(date_from && { gte: new Date(date_from) }),

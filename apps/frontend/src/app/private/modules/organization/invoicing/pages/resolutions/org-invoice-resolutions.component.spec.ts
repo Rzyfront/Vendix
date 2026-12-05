@@ -8,9 +8,10 @@ import { FiscalRequirementsService } from '../../../../../../shared/services/fis
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { OrgInvoicingService, OrgResolutionRow } from '../../services/org-invoicing.service';
 import { OrgInvoiceResolutionsComponent } from './org-invoice-resolutions.component';
+import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 
 describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
-  function configure(): void {
+  function configure(scope: 'ORGANIZATION' | 'STORE' = 'ORGANIZATION'): void {
     const service = jasmine.createSpyObj<OrgInvoicingService>('OrgInvoicingService', [
       'getResolutions',
       'getResolutionsInUse',
@@ -26,7 +27,7 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: OrgInvoicingService, useValue: service },
-        { provide: AuthFacade, useValue: { fiscalScope: () => 'ORGANIZATION' } },
+        { provide: AuthFacade, useValue: { fiscalScope: () => scope } },
         { provide: ApiErrorService, useValue: { humanize: () => 'error' } },
         { provide: FiscalRequirementsService, useValue: { presentFiscalError: () => false } },
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
@@ -35,6 +36,16 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
           useValue: { queryParamMap: of(convertToParamMap({})) },
         },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['info', 'success']) },
+        {
+          provide: OrganizationStoresService,
+          useValue: {
+            getAllStores: () =>
+              of([
+                { id: 11, name: 'Tienda Norte' },
+                { id: 12, name: 'Tienda Sur' },
+              ]),
+          },
+        },
       ],
     });
   }
@@ -108,6 +119,160 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
       cmp.submitResolution();
       const payload = service.updateResolution.calls.mostRecent().args[1] as any;
       expect(payload.technical_key).toBe('abc123');
+    });
+  });
+
+  describe('F8 · establecimiento', () => {
+    const base = {
+      document_type: 'sales_invoice',
+      resolution_number: '18764000001234',
+      range_from: 1,
+      range_to: 1000,
+      valid_from: '2026-01-01T00:00:00.000Z',
+      valid_to: '2027-01-01T00:00:00.000Z',
+      resolution_date: '2026-01-01T00:00:00.000Z',
+      is_active: true,
+    };
+
+    function setup() {
+      configure();
+      const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
+      const service = TestBed.inject(OrgInvoicingService) as jasmine.SpyObj<OrgInvoicingService>;
+      return { cmp, service };
+    }
+
+    it('la columna muestra las tiendas por nombre o «Sin asignar», nunca ids', () => {
+      const { cmp } = setup();
+      cmp.rows.set([
+        {
+          ...base,
+          id: 1,
+          prefix: 'FE',
+          current_number: 37,
+          establishment_store_ids: [11],
+          establishments: [{ store_name: 'Tienda Norte' }],
+        },
+        { ...base, id: 2, prefix: 'TB', current_number: 0, establishments: [] },
+        { ...base, id: 3, prefix: 'NC', current_number: 0, document_type: 'credit_note' },
+      ] as unknown as OrgResolutionRow[]);
+
+      const labels = cmp.filteredRows().map((row: any) => row.establishment_label);
+      expect(labels).toEqual(['Tienda Norte', 'Sin asignar', 'Toda la organización']);
+      expect(labels.join(' ')).not.toMatch(/\b11\b/);
+    });
+
+    it('el filtro por establecimiento deja solo las resoluciones de esa tienda', () => {
+      const { cmp } = setup();
+      cmp.rows.set([
+        { ...base, id: 1, prefix: 'FE', current_number: 37, establishment_store_ids: [11] },
+        { ...base, id: 2, prefix: 'TB', current_number: 0, establishment_store_ids: [12] },
+      ] as unknown as OrgResolutionRow[]);
+      cmp.filterValues.set({ establishment: '12' });
+
+      expect(cmp.filteredRows().map((row) => row.prefix)).toEqual(['TB']);
+      const config = cmp.filterConfigs().find((f) => f.key === 'establishment')!;
+      expect(config.options!.map((o) => o.label)).toEqual([
+        'Todas las tiendas',
+        'Tienda Norte',
+        'Tienda Sur',
+      ]);
+    });
+
+    it('el formulario envía las tiendas elegidas', () => {
+      const { cmp, service } = setup();
+      const row = {
+        ...base,
+        id: 2,
+        prefix: 'TB',
+        current_number: 0,
+        establishment_store_ids: [],
+      } as unknown as OrgResolutionRow;
+      cmp.openEditModal(row);
+      expect(cmp.showEstablishmentField()).toBeTrue();
+      cmp.establishmentControl.setValue([12]);
+      cmp.submitResolution();
+      const payload = service.updateResolution.calls.mostRecent().args[1] as any;
+      expect(payload.establishment_store_ids).toEqual([12]);
+    });
+
+    it('P1-2 · el enlace del bloqueo abre el alta de una resolución nueva con la tienda marcada', () => {
+      const { cmp, service } = setup();
+      cmp.openCreateFromLink('sales_invoice', '12');
+
+      expect(cmp.resolutionModalOpen()).toBeTrue();
+      expect(cmp.editingResolution()).toBeNull();
+      expect(cmp.resolutionForm.controls.document_type.value).toBe('sales_invoice');
+      expect(cmp.establishmentControl.value).toEqual([12]);
+      expect(service.updateResolution).not.toHaveBeenCalled();
+    });
+
+    it('P1-2 · al llegar con ?create=…&establishment_store_id=… abre el alta y limpia la URL', () => {
+      configure();
+      TestBed.overrideProvider(ActivatedRoute, {
+        useValue: {
+          queryParamMap: of(
+            convertToParamMap({ create: 'sales_invoice', establishment_store_id: '12' }),
+          ),
+        },
+      });
+      const router = TestBed.inject(Router);
+      const navigate = spyOn(router, 'navigate').and.returnValue(Promise.resolve(true));
+      const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
+
+      expect(cmp.resolutionModalOpen()).toBeTrue();
+      expect(cmp.establishmentControl.value).toEqual([12]);
+      expect(navigate.calls.mostRecent().args[1]).toEqual(
+        jasmine.objectContaining({
+          queryParams: { create: null, establishment_store_id: null },
+          replaceUrl: true,
+        }),
+      );
+    });
+
+    it('F-03 · ofrece documento soporte, notas de ajuste y POS, y el acceso rápido respeta el tipo', () => {
+      const { cmp } = setup();
+      const values = cmp.documentTypeOptions().map((o) => o.value);
+      expect(values).toEqual(
+        jasmine.arrayContaining([
+          'sales_invoice',
+          'credit_note',
+          'debit_note',
+          'support_document',
+          'support_adjustment_note',
+          'pos_equivalent_document',
+          'equivalent_adjustment_note',
+        ]),
+      );
+      expect(values).not.toContain('payroll' as any);
+      cmp.openCreateModalForType('support_document');
+      expect(cmp.resolutionForm.controls.document_type.value).toBe('support_document');
+      cmp.openCreateModalForType('pos_equivalent_document');
+      expect(cmp.selectedType()).toBe('pos_equivalent_document');
+    });
+
+    it('las series de notas no piden establecimiento', () => {
+      const { cmp } = setup();
+      cmp.openCreateModalForType('credit_note');
+      expect(cmp.showEstablishmentField()).toBeFalse();
+    });
+  });
+
+  describe('P2-2 · tienda elegida en el selector', () => {
+    function lastQuery(scope: 'ORGANIZATION' | 'STORE') {
+      configure(scope);
+      const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
+      const service = TestBed.inject(OrgInvoicingService) as jasmine.SpyObj<OrgInvoicingService>;
+      cmp.selectedStoreId.set(11);
+      (cmp as unknown as { loadData(): void }).loadData();
+      return service.getResolutions.calls.mostRecent().args[0];
+    }
+
+    it('ORGANIZATION: filtra por las resoluciones asignadas a esa tienda, no por store_id (siempre null)', () => {
+      expect(lastQuery('ORGANIZATION')).toEqual({ establishment_store_id: 11 });
+    });
+
+    it('STORE: conserva el filtro por store_id de la tienda', () => {
+      expect(lastQuery('STORE')).toEqual({ store_id: 11 });
     });
   });
 });

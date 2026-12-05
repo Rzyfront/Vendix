@@ -18,6 +18,12 @@ export interface ProductionOrderUpdatedPayload {
   produced_at: string | null;
   /** Raw per-order override (the effective value is computed on read). */
   estimated_minutes: number | null;
+  /**
+   * QUI-1013 r1: plant of the order (NULL = no plant), so the Planta stream
+   * only sends a user restricted to some plants the events of those plants.
+   * Absent when the emitting row did not read it.
+   */
+  plant_id?: number | null;
 }
 
 export interface ProductionOrderEventRow {
@@ -28,6 +34,7 @@ export interface ProductionOrderEventRow {
   started_at?: Date | string | null;
   produced_at?: Date | string | null;
   estimated_minutes?: number | null;
+  plant_id?: number | null;
 }
 
 type SyncEmitter = { emit: (event: string, payload: unknown) => unknown };
@@ -52,6 +59,7 @@ export function emitProductionOrderUpdated(
       started_at: toIso(row.started_at),
       produced_at: toIso(row.produced_at),
       estimated_minutes: row.estimated_minutes ?? null,
+      ...(row.plant_id !== undefined && { plant_id: row.plant_id }),
     };
     emitter.emit(PRODUCTION_ORDER_UPDATED_EVENT, payload);
   } catch (error) {

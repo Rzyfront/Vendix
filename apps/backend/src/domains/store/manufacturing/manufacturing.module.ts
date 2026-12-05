@@ -12,6 +12,8 @@ import { ManufacturingOrdersService } from './orders/manufacturing-orders.servic
 import { OrderSequenceService } from './orders/order-sequence.service';
 import { ManufacturingPlantsController } from './plants/manufacturing-plants.controller';
 import { ManufacturingPlantsService } from './plants/manufacturing-plants.service';
+import { ManufacturingReportsController } from './reports/manufacturing-reports.controller';
+import { ManufacturingReportsService } from './reports/manufacturing-reports.service';
 import { ManufacturingSettingsController } from './settings/manufacturing-settings.controller';
 import { ManufacturingSettingsService } from './settings/manufacturing-settings.service';
 
@@ -34,6 +36,7 @@ import { ManufacturingSettingsService } from './settings/manufacturing-settings.
     ManufacturingOrdersController,
     ManufacturingSettingsController,
     ManufacturingPlantsController,
+    ManufacturingReportsController,
   ],
   providers: [
     FormulasService,
@@ -41,6 +44,7 @@ import { ManufacturingSettingsService } from './settings/manufacturing-settings.
     ManufacturingSettingsService,
     OrderSequenceService,
     ManufacturingPlantsService,
+    ManufacturingReportsService,
   ],
   exports: [FormulasService, ManufacturingOrdersService],
 })

@@ -143,6 +143,8 @@ describe('Received detail honest reception evidence and POS source guards (stati
     expect(detail).toContain('SHA-256 del archivo almacenado');
     expect(detail).toContain('this.service.downloadFile(this.scope, doc.id, file.id, this.storeId())');
     expect(detail).toContain("if (contextKey !== this.contextKey) return;");
+    // FQ2 · D-08: el error de la descarga (Blob con JSON) se lee antes de avisar.
+    expect(detail).toContain('describeReceivedDownloadFailure(err)');
   });
 
   it('shows only a fixed complement warning for authoritative email trace with bounded code arrays', () => {

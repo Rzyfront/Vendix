@@ -1,8 +1,10 @@
+import { advancedFiltersToQuery } from '../../components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.model';
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 import { of } from 'rxjs';
-import { map, switchMap, exhaustMap, catchError, withLatestFrom } from 'rxjs/operators';
+import { map, switchMap, exhaustMap, catchError, withLatestFrom, tap } from 'rxjs/operators';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AccountingService } from '../../services/accounting.service';
 import * as AccountingActions from '../actions/accounting.actions';
 import { selectAccountingState } from '../selectors/accounting.selectors';
@@ -27,6 +29,7 @@ export class AccountingEffects {
   private actions$ = inject(Actions);
   private store = inject(Store);
   private accounting_service = inject(AccountingService);
+  private toast = inject(ToastService);
 
   // ── Chart of Accounts ────────────────────────────────────────────
   loadAccounts$ = createEffect(() =>
@@ -124,9 +127,13 @@ export class AccountingEffects {
           sort_by: state.sort_by,
           sort_order: state.sort_order,
           status: state.status_filter || undefined,
+          source_status: state.source_status_filter || undefined,
+          source_document_type: state.source_document_type_filter || undefined,
           fiscal_period_id: state.period_filter || undefined,
           date_from: state.date_from || undefined,
           date_to: state.date_to || undefined,
+          entry_type: state.entry_type_filter || undefined,
+          ...advancedFiltersToQuery({ ...state.advanced_filters, date_from: '', date_to: '' }),
         }).pipe(
           map((response) =>
             AccountingActions.loadEntriesSuccess({
@@ -250,6 +257,26 @@ export class AccountingEffects {
     ),
   );
 
+  // Surface the backend message (e.g. «Requiere decisión del contador: …», HTTP 409)
+  // instead of failing silently after the detail modal closes.
+  voidEntryFailure$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(AccountingActions.voidEntryFailure),
+        tap(({ error }) => this.toast.error(error)),
+      ),
+    { dispatch: false },
+  );
+
+  closeFiscalPeriodFailure$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(AccountingActions.closeFiscalPeriodFailure),
+        tap(({ error }) => this.toast.error(error)),
+      ),
+    { dispatch: false },
+  );
+
   // Cascade: filter change reloads entries
   filterChanged$ = createEffect(() =>
     this.actions$.pipe(
@@ -258,8 +285,12 @@ export class AccountingEffects {
         AccountingActions.setPage,
         AccountingActions.setSort,
         AccountingActions.setStatusFilter,
+        AccountingActions.setSourceStatusFilter,
+        AccountingActions.setSourceDocumentTypeFilter,
         AccountingActions.setPeriodFilter,
         AccountingActions.setDateRange,
+        AccountingActions.setEntryTypeFilter,
+        AccountingActions.setAdvancedFilters,
         AccountingActions.clearFilters,
       ),
       map(() => AccountingActions.loadEntries()),

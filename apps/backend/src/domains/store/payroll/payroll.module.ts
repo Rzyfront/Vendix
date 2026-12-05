@@ -1,9 +1,21 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { PlanEmissionGateService } from '../subscriptions/services/plan-emission-gate.service';
+import { Module, OnModuleInit, Optional } from '@nestjs/common';
 import { BulkUploadsModule } from '../bulk-uploads/bulk-uploads.module';
 import { BulkUploadHandlerRegistry } from '../bulk-uploads/bulk-upload-handler.registry';
 import { EmployeesBulkJobHandler } from './employees/employees-bulk-job.handler';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createPayrollTools } from '../../../ai-engine/tools/domains/payroll.tools';
+import { createPayrollVexTools } from '../../../ai-engine/tools/domains/payroll-vex.tools';
+import { createCostCenterVexTools } from '../../../ai-engine/tools/domains/cost-center-vex.tools';
+import { S3Service } from '../../../common/services/s3.service';
+import { CostCentersController } from './cost-centers/cost-centers.controller';
+import { CostCentersService } from './cost-centers/cost-centers.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { PayrollSettingsService } from '@common/services/payroll-settings.service';
+import { StorePayrollSettingsModule } from './payroll-settings.module';
+import { ReportsModule } from '../reports/reports.module';
+import { PayrollReportsExportService } from '../reports/payroll/payroll-reports-export.service';
+import { PayrollReportsService } from '../reports/payroll/payroll-reports.service';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { S3Module } from '../../../common/services/s3.module';
@@ -44,6 +56,10 @@ import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.
     PrismaModule,
     S3Module,
     PayrollProviderModule.register(),
+    // FV3 · TV3: Vex reads/writes the minimal settings and exports the same
+    // payroll reports. Neither module imports this one: no DI cycle.
+    StorePayrollSettingsModule,
+    ReportsModule,
   ],
   controllers: [
     EmployeesController,
@@ -55,6 +71,8 @@ import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.
     SettlementsController,
     PaystubController,
     PilaReportController,
+    // FV6 fix1: centros de costo de la tienda.
+    CostCentersController,
   ],
   providers: [
     EmployeesService,
@@ -74,6 +92,7 @@ import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.
     PaystubService,
     PayrollBankExportService,
     PilaReportService,
+    CostCentersService,
     {
       provide: BANK_BATCH_BUILDER_REGISTRY,
       useFactory: () => [
@@ -92,8 +111,11 @@ import { DaviviendaBatchBuilder } from './bank-export/builders/davivienda-batch.
     AdvancesService,
     NoveltiesService,
     SettlementsService,
+    // F7b: the organization drives the contract settlements flow.
+    SettlementFlowService,
     PaystubService,
     PayrollBankExportService,
+    CostCentersService,
   ],
 })
 export class PayrollModule implements OnModuleInit {
@@ -111,6 +133,17 @@ export class PayrollModule implements OnModuleInit {
     private readonly payrollBankExportService: PayrollBankExportService,
     private readonly bulkJobRegistry: BulkUploadHandlerRegistry,
     private readonly employeesBulkJobHandler: EmployeesBulkJobHandler,
+    private readonly payrollCalculationService: PayrollCalculationService,
+    private readonly payrollRulesService: PayrollRulesService,
+    private readonly paystubService: PaystubService,
+    private readonly payrollSettingsService: PayrollSettingsService,
+    private readonly payrollReportsExport: PayrollReportsExportService,
+    private readonly payrollReports: PayrollReportsService,
+    private readonly fiscalScopeService: FiscalScopeService,
+    private readonly s3: S3Service,
+    private readonly costCenters: CostCentersService,
+    // FV0 · TV0.5: plan lock in the N3 previews (@Global SubscriptionsModule).
+    @Optional() private readonly planEmissionGate?: PlanEmissionGateService,
   ) {}
 
   /**
@@ -136,6 +169,35 @@ export class PayrollModule implements OnModuleInit {
         settlementsService: this.settlementsService,
         settlementFlowService: this.settlementFlowService,
         payrollBankExportService: this.payrollBankExportService,
+        planEmissionGate: this.planEmissionGate,
+      }),
+    );
+
+    // FV3 · TV3: Vex en nómina (empleados, perfil de retención, crear nómina
+    // con vista previa, configuración y exportaciones).
+    this.toolRegistry.registerMany(
+      createPayrollVexTools({
+        employeesService: this.employeesService,
+        employeeFiscalProfileService: this.employeeFiscalProfileService,
+        payrollRunsService: this.payrollRunsService,
+        payrollCalculationService: this.payrollCalculationService,
+        payrollRulesService: this.payrollRulesService,
+        payrollSettingsService: this.payrollSettingsService,
+        fiscalScopeService: this.fiscalScopeService,
+        payrollReportsExport: this.payrollReportsExport,
+        paystubService: this.paystubService,
+        s3: this.s3,
+      }),
+    );
+
+    // FV6 · TV6 + fix1: Vex y el centro de costo (consulta, reporte,
+    // exportación, crear y editar).
+    this.toolRegistry.registerMany(
+      createCostCenterVexTools({
+        costCenters: this.costCenters,
+        payrollReports: this.payrollReports,
+        payrollReportsExport: this.payrollReportsExport,
+        s3: this.s3,
       }),
     );
   }

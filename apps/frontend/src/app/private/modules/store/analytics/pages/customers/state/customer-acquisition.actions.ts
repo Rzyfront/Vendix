@@ -11,18 +11,6 @@ export const setGranularity = createAction(
   props<{ granularity: string }>(),
 );
 
-export const loadAcquisitionSummary = createAction(
-  '[Customer Acquisition] Load Summary',
-);
-export const loadAcquisitionSummarySuccess = createAction(
-  '[Customer Acquisition] Load Summary Success',
-  props<{ newCustomers: number; conversionRate: number; acquisitionCost: number; bestChannel: string }>(),
-);
-export const loadAcquisitionSummaryFailure = createAction(
-  '[Customer Acquisition] Load Summary Failure',
-  props<{ error: string }>(),
-);
-
 export const loadAcquisitionTrends = createAction(
   '[Customer Acquisition] Load Trends',
 );
@@ -35,12 +23,20 @@ export const loadAcquisitionTrendsFailure = createAction(
   props<{ error: string }>(),
 );
 
+/**
+ * QUI-627 — canales y tarjetas salen de UNA sola respuesta
+ * (`GET /store/analytics/customers/channels`), así monto y % reconcilian.
+ */
 export const loadAcquisitionChannels = createAction(
   '[Customer Acquisition] Load Channels',
 );
 export const loadAcquisitionChannelsSuccess = createAction(
   '[Customer Acquisition] Load Channels Success',
-  props<{ channels: AcquisitionChannel[] }>(),
+  props<{
+    channels: AcquisitionChannelView[];
+    summary: AcquisitionSummaryView;
+    note: string;
+  }>(),
 );
 export const loadAcquisitionChannelsFailure = createAction(
   '[Customer Acquisition] Load Channels Failure',
@@ -51,9 +47,30 @@ export const clearCustomerAcquisitionState = createAction(
   '[Customer Acquisition] Clear State',
 );
 
-export interface AcquisitionChannel {
+/** Fila de canal lista para la dona (canal de la primera compra, aproximación). */
+export interface AcquisitionChannelView {
   channel: string;
-  new_customers: number;
-  conversion_rate: number;
-  spend: number;
+  label: string;
+  customers: number;
+  customers_percentage: number;
+  orders: number;
+  orders_percentage: number;
+  revenue: number;
+  revenue_percentage: number;
+}
+
+/** Tarjetas de Adquisición, todas del mismo endpoint que la dona. */
+export interface AcquisitionSummaryView {
+  /** Vinculados a la tienda dentro del período. */
+  newCustomers: number;
+  /** Vinculados a la tienda al cierre del período. */
+  totalCustomersAtClose: number;
+  /** % vs período anterior; `null` = sin base de comparación. */
+  newCustomersGrowth: number | null;
+  /** Clientes con primera compra consumada en el período. */
+  acquiredCustomers: number;
+  /** Vinculados en el período sin compra consumada al cierre. */
+  linkedWithoutPurchase: number;
+  dominantChannel: string | null;
+  dominantChannelLabel: string | null;
 }

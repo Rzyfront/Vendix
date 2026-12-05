@@ -28,6 +28,7 @@ export class PlatformAlertsQueryDto {
     'queue_stalled',
     'worker',
     'incident',
+    'fiscal',
     'test',
   ])
   source?: string;

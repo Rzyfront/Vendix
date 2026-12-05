@@ -14,6 +14,7 @@ import {
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 // Enums
 export enum AddressStatus {
@@ -240,7 +241,7 @@ export class AddressQueryDto {
     description: 'Filtrar por dirección principal (opcional)',
   })
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_primary?: boolean;
 
@@ -283,15 +284,6 @@ export class AddressQueryDto {
   @IsOptional()
   @IsString()
   sort_order?: 'asc' | 'desc' = 'desc';
-
-  @ApiPropertyOptional({
-    example: false,
-    description: 'Incluir direcciones inactivas (opcional)',
-  })
-  @IsOptional()
-  @Transform(({ value }) => value === 'true')
-  @IsBoolean()
-  include_inactive?: boolean = false;
 }
 
 // GPS Coordinates DTO

@@ -9,7 +9,14 @@ import {
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
 import { Router } from '@angular/router';
-import { subscriptionPaywallInterceptor } from './subscription-paywall.interceptor';
+import {
+  ASK_ADMIN_LINE,
+  COMPLETE_SETUP_LABEL,
+  subscriptionPaywallInterceptor,
+} from './subscription-paywall.interceptor';
+import { ToastService } from '../../shared/components/toast/toast.service';
+import { AuthFacade } from '../store/auth/auth.facade';
+import { ERROR_MESSAGES } from '../utils/error-messages';
 import { SubscriptionAccessService } from '../services/subscription-access.service';
 import { StoreAvailabilityService } from '../services/store-availability.service';
 import { environment } from '../../../environments/environment';
@@ -254,3 +261,109 @@ describe('subscriptionPaywallInterceptor — WORKFLOW_PLAN_LIMIT_REACHED (P7.1)'
   });
 });
 
+
+/**
+ * F2-R15 (R4): the plan allows the emission but data is missing. The backend
+ * answers `INVOICING_*` / `PAYROLL_PROVIDER_002` with `details.pending`; one
+ * guided toast points who manages the fiscal setup to the first pending
+ * screen, and tells anyone else to ask the administrator.
+ */
+describe('subscriptionPaywallInterceptor — F2 data blocks with details.pending', () => {
+  let httpMock: HttpTestingController;
+  let http: HttpClient;
+  let openPaywall: jasmine.Spy;
+  let guidedWarning: jasmine.Spy;
+  let navigateByUrl: jasmine.Spy;
+  let manages: boolean;
+  const MESSAGE =
+    'Así no va a funcionar la emisión: falta el certificado digital y la habilitación ante la DIAN en producción.';
+  const pending = [
+    { key: 'dian.certificate', label: 'Certificado digital', action_route: '/admin/invoicing/activation' },
+    { key: 'dian.enablement', label: 'Habilitación ante la DIAN en producción', action_route: '/admin/invoicing/activation' },
+  ];
+
+  beforeEach(() => {
+    openPaywall = jasmine.createSpy('openPaywall');
+    guidedWarning = jasmine.createSpy('guidedWarning');
+    navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
+    manages = true;
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([subscriptionPaywallInterceptor])),
+        provideHttpClientTesting(),
+        { provide: SubscriptionAccessService, useValue: { openPaywall } },
+        { provide: StoreAvailabilityService, useValue: { reopen: jasmine.createSpy('reopen') } },
+        { provide: Router, useValue: { url: '/admin/invoicing/invoices', navigateByUrl } },
+        { provide: ToastService, useValue: { guidedWarning } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            hasAnyRole: () => manages,
+            hasPermission: () => false,
+            selectedAppType: () => 'STORE_ADMIN',
+          },
+        },
+      ],
+    });
+    httpMock = TestBed.inject(HttpTestingController);
+    http = TestBed.inject(HttpClient);
+  });
+
+  afterEach(() => httpMock.verify());
+
+  function fail(code: string, details: Record<string, unknown>): unknown {
+    let caught: unknown = null;
+    const url = `${environment.apiUrl}/store/invoicing/12/send`;
+    http.patch(url, {}).subscribe({ error: (e: unknown) => (caught = e) });
+    httpMock
+      .expectOne(url)
+      .flush(
+        { statusCode: 403, error_code: code, message: MESSAGE, details },
+        { status: 403, statusText: 'Forbidden' },
+      );
+    return caught;
+  }
+
+  it('fiscal manager ⇒ «Completar configuración» to pending[0].action_route, error rethrown', () => {
+    const caught = fail('INVOICING_ENABLEMENT_001', { pending, wizard_url: '/admin/fiscal/wizard' });
+
+    expect(caught).toBeTruthy();
+    expect(guidedWarning).toHaveBeenCalledTimes(1);
+    const [message, options] = guidedWarning.calls.mostRecent().args;
+    expect(message).toBe(MESSAGE);
+    expect(options.action.label).toBe(COMPLETE_SETUP_LABEL);
+    options.action.onClick();
+    expect(navigateByUrl).toHaveBeenCalledWith('/admin/invoicing/activation');
+    expect(openPaywall).not.toHaveBeenCalled();
+  });
+
+  it('anyone else ⇒ «Pídele al administrador…», no action', () => {
+    manages = false;
+    fail('INVOICING_AREA_001', { pending: [pending[0]] });
+
+    expect(guidedWarning).toHaveBeenCalledOnceWith(MESSAGE, { suffix: ASK_ADMIN_LINE });
+    expect(ASK_ADMIN_LINE).toBe('Pídele al administrador que complete la configuración fiscal.');
+  });
+
+  it('payroll data block (PAYROLL_PROVIDER_002) uses the same toast', () => {
+    fail('PAYROLL_PROVIDER_002', {
+      pending: [{ key: 'dian.payroll_enablement', label: 'Habilitación de nómina electrónica', action_route: '/admin/invoicing/dian-config/payroll' }],
+    });
+    guidedWarning.calls.mostRecent().args[1].action.onClick();
+    expect(navigateByUrl).toHaveBeenCalledWith('/admin/invoicing/dian-config/payroll');
+  });
+
+  it('same codes without pending (older backend) ⇒ no guided toast (unchanged)', () => {
+    fail('INVOICING_ENABLEMENT_001', { environment: 'test', enablement_status: 'testing' });
+    expect(guidedWarning).not.toHaveBeenCalled();
+  });
+
+  it('PLAN_MODULE_NOT_INCLUDED never gets the data toast (the plan goes first, DT-4)', () => {
+    fail('PLAN_MODULE_NOT_INCLUDED', { reason: 'emission', family: 'invoicing', document: 'invoice', pending });
+    expect(guidedWarning).not.toHaveBeenCalled();
+  });
+
+  it('ERROR_MESSAGES has a fallback for PLAN_MODULE_NOT_INCLUDED', () => {
+    expect(ERROR_MESSAGES['PLAN_MODULE_NOT_INCLUDED']).toBeTruthy();
+  });
+});

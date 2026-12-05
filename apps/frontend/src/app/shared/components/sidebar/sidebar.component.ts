@@ -15,7 +15,7 @@ import { IconComponent } from '../icon/icon.component';
 import { BadgeComponent } from '../badge/badge.component';
 import { ToastService } from '../toast/toast.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
-import type { FiscalArea } from '../../../core/models/fiscal-status.model';
+import type { FiscalArea, FiscalSetupRequirement } from '../../../core/models/fiscal-status.model';
 
 const DEFAULT_LOCKED_BADGE = 'ORG';
 const DEFAULT_LOCKED_TOOLTIP = 'Disponible en modo ORGANIZATION';
@@ -107,9 +107,27 @@ export interface MenuItem {
    * Inverse of `requiresFiscalArea`: hides the item once the given fiscal area
    * is ACTIVE/LOCKED (present in `AuthFacade.activeFiscalAreas()`). Used by the
    * "Activar facturación electrónica" entry, reachable only while the area is
-   * still being set up.
+   * still being set up. 'any' hides it once at least one fiscal area is active
+   * (the fiscal wizard entry, replaced then by "Operación fiscal").
    */
-  hiddenWhenFiscalAreaActive?: FiscalArea;
+  hiddenWhenFiscalAreaActive?: FiscalArea | 'any';
+  /**
+   * Marks a fiscal setup entry (activation / wizard). The inactive-area panel
+   * filter removes the fiscal keys while the area is not active, which is
+   * exactly when a setup entry must show, so its key is read from the raw
+   * per-app panel_ui instead (industry, store-wide and store-type ceilings
+   * still apply). Only the owner or a user meeting EVERY requirement sees it
+   * (the fiscal management one resolves to the current app's permission); see
+   * `FISCAL_STAGE_ROUTE_GATES.setupPermissions`.
+   */
+  fiscalSetupPermissions?: readonly FiscalSetupRequirement[];
+  /**
+   * F6 (DT-1, DT-33): the item shows only to the owner or a user holding at
+   * least one of these exact seed permissions. Used by the organization panel
+   * fiscal modules, whose panel_ui layer is audit-only, so a user without any
+   * fiscal permission sees no fiscal entry. Never invent names here.
+   */
+  permissionAnyOf?: readonly string[];
   /**
    * Narrow read-only route used when the fiscal owner cannot access the full
    * module yet. It never enables the emission module or changes fiscal state.
@@ -194,17 +212,19 @@ export interface MenuItem {
         </div>
         <div class="logo-text-container">
           <h2 class="org-name">{{ title() }}</h2>
-          <div class="vlink-container">
-            <a
-              [href]="vlinkUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="vlink"
-            >
-              <span class="truncate">{{ vlink() }}</span>
-              <app-icon name="link-2" [size]="12"></app-icon>
-            </a>
-          </div>
+          @if (showVlink()) {
+            <div class="vlink-container">
+              <a
+                [href]="vlinkUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="vlink"
+              >
+                <span class="truncate">{{ vlink() }}</span>
+                <app-icon name="link-2" [size]="12"></app-icon>
+              </a>
+            </div>
+          }
         </div>
       </div>
 
@@ -359,6 +379,8 @@ export class SidebarComponent implements AfterViewInit {
   readonly menuItems = input<MenuItem[]>([]);
   readonly title = input<string>('Vendix Corp');
   readonly vlink = input<string>('vlink-slug');
+  /** False hides the public-page link (apps without a public page). */
+  readonly showVlink = input<boolean>(true);
   readonly domainHostname = input<string | null>(null);
   readonly logoUrl = input<string | null>(null);
   readonly collapsed = input<boolean>(false);

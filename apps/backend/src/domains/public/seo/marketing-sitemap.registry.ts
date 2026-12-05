@@ -23,6 +23,8 @@ export const MARKETING_SITEMAP_PAGES: readonly MarketingSitemapPage[] = [
   { path: '/sectores/restaurantes', priority: '0.8', changefreq: 'monthly', editorialRevision: 1 },
   { path: '/implementacion', priority: '0.6', changefreq: 'monthly', editorialRevision: 1 },
   { path: '/migracion', priority: '0.6', changefreq: 'monthly', editorialRevision: 1 },
+  // Comparison approved by Adel after legal review on 2026-12-03 (SEO-OPS-30).
+  { path: '/comparativas/software-pos-colombia', priority: '0.6', changefreq: 'monthly', editorialRevision: 1 },
   // Guides approved one by one by Adel on 2026-11-19, 2026-11-20 and 2026-11-25 (SEO-OPS-36); same list as
   // PUBLISHED_SECTOR_GUIDES in the frontend.
   { path: '/guias/comandas-restaurantes', priority: '0.5', changefreq: 'monthly', editorialRevision: 1 },

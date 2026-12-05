@@ -118,7 +118,7 @@ export class FiscalAreaSelectionStepComponent implements FiscalWizardStepHost {
       await this.service.startWizard(selected);
       return { ref: { selected_areas: selected } };
     } catch (e) {
-      this.localError.set(parseApiError(e).userMessage);
+      this.localError.set(this.service.error() ?? parseApiError(e).userMessage);
       return null;
     } finally {
       this.submitting.set(false);

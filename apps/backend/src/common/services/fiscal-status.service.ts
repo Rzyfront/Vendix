@@ -40,6 +40,10 @@ const NON_DATA_STEPS: ReadonlySet<FiscalWizardStepId> = new Set<
 
 const FISCAL_AREAS: FiscalArea[] = ['invoicing', 'accounting', 'payroll'];
 
+/** A1 (DT-83): finishing the assistant without any area still blocks. */
+export const FINALIZE_WITHOUT_AREAS_MESSAGE =
+  'Elige al menos un área para terminar el asistente.';
+
 @Injectable()
 export class FiscalStatusService {
   constructor(
@@ -178,6 +182,37 @@ export class FiscalStatusService {
   }
 
   /**
+   * F5-R1 (DT-5): the same wizard sources, plus the internal flags the
+   * emission-pending list needs (strict-identity gaps, withholding answer,
+   * accounting entity). Read-only; it is the only input of
+   * `FiscalEmissionPendingService`, so pending items never recompute what the
+   * wizard already reads.
+   */
+  async readEmissionPendingSources(params: {
+    organization_id: number;
+    store_id?: number | null;
+  }) {
+    const client = this.globalPrisma.withoutScope();
+    const resolved = await this.resolver.getStatusBlock(
+      params.organization_id,
+      params.store_id,
+    );
+    const sources = await this.readWizardSources(
+      client,
+      params.organization_id,
+      resolved.store_id,
+      resolved.fiscal_scope,
+    );
+    return {
+      fiscal_scope: resolved.fiscal_scope,
+      store_id: resolved.store_id,
+      fiscal_status: resolved.fiscal_status,
+      satisfied: this.deriveSatisfiedSteps(sources),
+      ...sources,
+    };
+  }
+
+  /**
    * Reads every wizard data source in one read-only pass. Each source is read
    * defensively (a missing/unresolvable source yields `null`), mirroring the
    * tolerance documented on {@link buildWizardPrefill}.
@@ -199,6 +234,8 @@ export class FiscalStatusService {
      * consumer (`deriveSatisfiedSteps`).
      */
     legal_data_missing: MissingFiscalField[];
+    legal_data_withholding_agent: boolean | null;
+    accounting_entity_id: number | null;
     dian_config: FiscalWizardPrefill['dian_config'];
     resolution: FiscalWizardPrefill['resolution'];
     puc: FiscalWizardPrefill['puc'];
@@ -225,6 +262,7 @@ export class FiscalStatusService {
     const {
       prefill: legal_data,
       missing: legal_data_missing,
+      withholding_agent: legal_data_withholding_agent,
     } = await this.readLegalData(
       client,
       organization_id,
@@ -277,6 +315,8 @@ export class FiscalStatusService {
       // `tryResolveTenantFiscalIdentity` call that already powers the
       // prefill, so no extra resolver work is added.
       legal_data_missing,
+      legal_data_withholding_agent: legal_data_withholding_agent ?? null,
+      accounting_entity_id,
       dian_config,
       resolution,
       puc,
@@ -422,6 +462,8 @@ export class FiscalStatusService {
   ): Promise<{
     prefill: FiscalWizardPrefill['legal_data'];
     missing: MissingFiscalField[];
+    /** F5-R10: `fiscal_data.is_withholding_agent`, `null` while unanswered. */
+    withholding_agent?: boolean | null;
   }> {
     const organization = await client.organizations.findUnique({
       where: { id: organization_id },
@@ -561,6 +603,10 @@ export class FiscalStatusService {
       // step satisfied and lets the wizard finalize, only to have the next
       // DIAN emission throw. Empty array ⇒ strict resolver would not throw.
       missing,
+      withholding_agent:
+        typeof fiscalData?.is_withholding_agent === 'boolean'
+          ? fiscalData.is_withholding_agent
+          : null,
     };
   }
 
@@ -993,7 +1039,7 @@ export class FiscalStatusService {
     if (selectedAreas.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_STATUS_WIZARD_STEP_INVALID,
-        'At least one fiscal area is required',
+        'Elige al menos un área fiscal (por ejemplo facturación electrónica) para continuar.',
       );
     }
     const sequence = buildFiscalWizardSequence(selectedAreas);
@@ -1115,9 +1161,11 @@ export class FiscalStatusService {
   }) {
     const now = new Date().toISOString();
 
-    // Resolve scope + areas BEFORE mutating so we can verify real-data
-    // completeness and reject the activation with a structured error listing the
-    // missing steps. LOCKED areas are skipped (legacy continuity, see below).
+    // F5-R3 (Q6 = A): missing steps no longer reject the activation. They are
+    // computed BEFORE mutating only to flag the areas that end up ACTIVE with
+    // pending items (`activated_with_pending`), which is what holds electronic
+    // emission until they are completed (F5-R8). LOCKED areas are skipped
+    // (legacy continuity, see below).
     const client = this.globalPrisma.withoutScope();
     const resolved = await this.resolver.getStatusBlock(
       params.organization_id,
@@ -1127,9 +1175,10 @@ export class FiscalStatusService {
       ? this.normalizeAreas(params.selected_areas)
       : this.getWizardAreas(resolved.fiscal_status);
     if (targetAreas.length === 0) {
+      // A1 (DT-83): one of the three validations that still block.
       throw new VendixHttpException(
         ErrorCodes.FISCAL_STATUS_INVALID_TRANSITION,
-        'No fiscal areas selected for activation',
+        FINALIZE_WITHOUT_AREAS_MESSAGE,
       );
     }
 
@@ -1142,7 +1191,6 @@ export class FiscalStatusService {
 
     const missing_steps: Record<string, string[]> = {};
     for (const area of targetAreas) {
-      // LOCKED areas keep legacy continuity: not validated, not re-activated.
       if (resolved.fiscal_status[area].state === 'LOCKED') continue;
       const required = REQUIRED_STEPS_BY_FISCAL_AREA[area].filter(
         (step) => !NON_DATA_STEPS.has(step),
@@ -1153,15 +1201,7 @@ export class FiscalStatusService {
       }
     }
 
-    if (Object.keys(missing_steps).length > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.FISCAL_STATUS_INCOMPLETE,
-        'Cannot activate fiscal area(s) with incomplete required steps',
-        { missing_steps },
-      );
-    }
-
-    return this.mutate(
+    const result = await this.mutate(
       params.organization_id,
       params.store_id,
       'manual',
@@ -1173,7 +1213,7 @@ export class FiscalStatusService {
         if (areas.length === 0) {
           throw new VendixHttpException(
             ErrorCodes.FISCAL_STATUS_INVALID_TRANSITION,
-            'No fiscal areas selected for activation',
+            FINALIZE_WITHOUT_AREAS_MESSAGE,
           );
         }
 
@@ -1189,6 +1229,7 @@ export class FiscalStatusService {
             ...block[area],
             state: 'ACTIVE',
             activated_at: block[area].activated_at ?? now,
+            activated_with_pending: Boolean(missing_steps[area]),
             updated_at: now,
             wizard: {
               ...block[area].wizard,
@@ -1201,6 +1242,11 @@ export class FiscalStatusService {
         return block;
       },
     );
+    return {
+      ...result,
+      areas: targetAreas,
+      missing_steps,
+    };
   }
 
   async attemptDeactivation(params: {

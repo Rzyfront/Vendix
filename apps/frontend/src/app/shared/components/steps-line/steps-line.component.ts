@@ -4,6 +4,12 @@ import { NgClass } from '@angular/common';
 export interface StepsLineItem {
   label: string;
   completed?: boolean;
+  /**
+   * F5: the step was saved or skipped with items still missing. It is never
+   * drawn as done (no ✓, even when the cursor moved past it) and reads
+   * «Con pendientes» under its label.
+   */
+  pending?: boolean;
 }
 
 export type StepsLineSize = 'sm' | 'md' | 'lg';
@@ -66,6 +72,12 @@ export type StepsLineSize = 'sm' | 'md' | 'lg';
                 [style.color]="i <= currentStep() ? primaryColor() : 'var(--color-text-secondary)'"
                 [class.!font-semibold]="i === currentStep()"
               >{{ step.label }}</span>
+              @if (step.pending) {
+                <span
+                  class="text-[0.6rem] font-semibold text-warning whitespace-nowrap"
+                  data-testid="step-pending"
+                >Con pendientes</span>
+              }
             </div>
           }
         </div>
@@ -122,6 +134,12 @@ export type StepsLineSize = 'sm' | 'md' | 'lg';
                 [style.color]="i <= currentStep() ? primaryColor() : 'var(--color-text-secondary)'"
                 [class.!font-semibold]="i === currentStep()"
               >{{ step.label }}</span>
+              @if (step.pending) {
+                <span
+                  class="text-[0.6rem] font-semibold text-warning whitespace-nowrap"
+                  data-testid="step-pending"
+                >Con pendientes</span>
+              }
             </div>
           }
         </div>
@@ -162,6 +180,7 @@ export class StepsLineComponent {
    * that never set `completed` keep the pure cursor-based behavior.
    */
   isCompleted(index: number, step: StepsLineItem): boolean {
+    if (step.pending) return false;
     return index < this.currentStep() || !!step.completed;
   }
 

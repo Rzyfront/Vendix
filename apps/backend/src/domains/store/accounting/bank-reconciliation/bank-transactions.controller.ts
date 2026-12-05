@@ -1,9 +1,5 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
 import {
   Controller,
@@ -23,8 +19,7 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { QueryBankTransactionDto } from './dto/query-bank-transaction.dto';
 
 @Controller('store/accounting/bank-reconciliation/transactions')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class BankTransactionsController {
   constructor(
     private readonly bank_transactions_service: BankTransactionsService,
@@ -65,7 +60,9 @@ export class BankTransactionsController {
       file.buffer,
       file.originalname,
     );
-    const parse_errors = Array.isArray(result.errors) ? result.errors.length : 0;
+    const parse_errors = Array.isArray(result.errors)
+      ? result.errors.length
+      : 0;
     await this.bulk_upload_logs.trackUpload('bank_statements', file_info, {
       total: result.total_parsed + parse_errors,
       successful: result.imported,

@@ -7,13 +7,17 @@ import { SettingsService } from '../../../domains/store/settings/settings.servic
 import { StoreRolesService } from '../../../domains/store/roles/store-roles.service';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { FiscalScopeMigrationService } from '@common/services/fiscal-scope-migration.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 
 /**
  * Familia settings-admin de Vexi (pasos 7+12, track B). 6 reads P0
- * (`readOnly: true`) + 2 reads P1 (F-89, F-93) + 5 writes con confirmación
- * (F-84, F-86, F-90, F-91, F-94).
+ * (`readOnly: true`) + 2 reads P1 (F-89, F-93) + 4 writes con confirmación
+ * (F-84, F-86, F-90, F-91).
+ *
+ * FV0 · Q25/DT-58 (P2 = A): `migrate_fiscal_scope` (F-94) ya no escribe.
+ * Migrar el alcance fiscal es una operación de la organización y solo se hace
+ * en su panel (`organization/settings/fiscal-scope`); la herramienta solo
+ * responde con el error que lleva allí.
  *
  * Contratos que respeta esta familia:
  * - Branding NO editable vía Vexi: `get_store_settings` lo devuelve como una
@@ -27,15 +31,13 @@ import { OperatingScopeService } from '@common/services/operating-scope.service'
  *   filtra por permisos del invocante.
  * - Scopes resueltos por `OperatingScopeService`/`FiscalScopeService`, nunca
  *   duplicados en el tool (ver skills `vendix-operating-scope` y
- *   `vendix-fiscal-scope`); la migración pasa por
- *   `FiscalScopeMigrationService` (blockers, force+reason, auditoría).
+ *   `vendix-fiscal-scope`).
  * - Permisos verificados en controllers: `store:settings:*` en
  *   `settings.controller.ts`, `store:settings:fiscal_status:*` en
  *   `fiscal-status.controller.ts`, `store:users:*` en
- *   `store-roles.controller.ts`, `organization:settings:fiscal_scope:write`
- *   en `organization/settings/fiscal-scope.controller.ts` (preview+apply).
+ *   `store-roles.controller.ts`.
  * - Cadenas read→write: fiscal-data←F-83(+F-85), wizard←F-85,
- *   roles←F-87/F-88/F-89, migrate←F-92/F-93. Todo handler re-verifica sus
+ *   roles←F-87/F-88/F-89. Todo handler re-verifica sus
  *   precondiciones: el preview es proyección, no transacción.
  */
 
@@ -45,7 +47,6 @@ export interface SettingsAdminToolDeps {
   rolesService: StoreRolesService;
   fiscalScopeService: FiscalScopeService;
   operatingScopeService: OperatingScopeService;
-  fiscalScopeMigrationService: FiscalScopeMigrationService;
 }
 
 const PERM_SETTINGS_READ = 'store:settings:read';
@@ -55,7 +56,6 @@ const PERM_FISCAL_STATUS_READ = 'store:settings:fiscal_status:read';
 const PERM_FISCAL_STATUS_WRITE = 'store:settings:fiscal_status:write';
 const PERM_USERS_READ = 'store:users:read';
 const PERM_USERS_UPDATE = 'store:users:update';
-const PERM_FISCAL_SCOPE_WRITE = 'organization:settings:fiscal_scope:write';
 
 /**
  * Secciones de primer nivel de `StoreSettings`
@@ -128,6 +128,17 @@ function previewError(
 ): ToolPreview {
   return { status: 'error', target, changes: [], message, domain };
 }
+
+/** FV0 · TV0.9 (P2 = A): what the store sees when the organization owns its fiscal identity. */
+export const FISCAL_DATA_OWNED_BY_ORGANIZATION =
+  'La identidad fiscal de esta tienda la lleva la organización: desde aquí solo se puede consultar. Cámbiala en el panel de la organización.';
+
+/**
+ * FV0 · Q25/DT-58 (P2 = A): migrar el alcance fiscal es una operación de la
+ * organización; Vex en la tienda nunca la propone ni la aplica.
+ */
+export const FISCAL_SCOPE_MIGRATION_ORG_ONLY =
+  'Cambiar el alcance fiscal (un NIT por tienda o un NIT para toda la organización) se hace en el panel de la organización: Configuración › Modo fiscal. Desde Vex en la tienda no se puede cambiar.';
 
 /** Llaves escribibles de `fiscal_data` aceptadas por F-84. */
 const FISCAL_DATA_FIELDS = [
@@ -538,7 +549,9 @@ export function createSettingsAdminTools(
       },
       requiredPermissions: [PERM_FISCAL_DATA_WRITE],
       requiresConfirmation: true,
-      preview: async (args) => {
+      fiscalResponsibility: 'strict',
+      irreversible: true,
+      preview: async (args, context) => {
         const patch = extractFiscalPatch(args ?? {});
         if (!patch) {
           return previewError(
@@ -546,6 +559,21 @@ export function createSettingsAdminTools(
             'Sin cambios: pasa al menos un campo fiscal (nit, legal_name, tax_responsibilities, fiscal_address, municipality_code, …).',
             'settings-admin',
           );
+        }
+        // FV0 · TV0.9 (R7 · RV0.9, P2 = A): under fiscal scope ORGANIZATION the
+        // fiscal identity belongs to the organization; the store screen only
+        // reads it, so Vex shows the same and never mints a token.
+        if (context?.organization_id) {
+          const scope = await deps.fiscalScopeService
+            .getFiscalScope(context.organization_id)
+            .catch(() => null);
+          if (scope === 'ORGANIZATION') {
+            return previewError(
+              'Identidad fiscal',
+              FISCAL_DATA_OWNED_BY_ORGANIZATION,
+              'settings-admin',
+            );
+          }
         }
         let current: Record<string, any> = {};
         try {
@@ -615,6 +643,8 @@ export function createSettingsAdminTools(
       },
       requiredPermissions: [PERM_FISCAL_STATUS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      irreversible: true,
       preview: async (args, context) => {
         const areas = args?.selected_areas;
         if (!Array.isArray(areas) || areas.length === 0) {
@@ -1026,7 +1056,7 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lee el alcance operativo de la organización (STORE = tiendas aisladas; ORGANIZATION = datos operativos compartidos) más el fiscal para detectar la combinación inválida (operativo STORE con fiscal ORGANIZATION). Úsala para "las tiendas comparten inventario" o como segunda lectura de la cadena migrate←F-92/F-93 antes de proponer migrate_fiscal_scope.',
+        'Lee el alcance operativo de la organización (STORE = tiendas aisladas; ORGANIZATION = datos operativos compartidos) más el fiscal para detectar la combinación inválida (operativo STORE con fiscal ORGANIZATION). Úsala para "las tiendas comparten inventario". Cambiar el alcance fiscal no se hace desde Vex: es del panel de la organización (migrate_fiscal_scope lo explica).',
       parameters: {
         type: 'object',
         properties: {},
@@ -1054,190 +1084,36 @@ export function createSettingsAdminTools(
       }),
     },
 
-    // ─── F-94: migrate_fiscal_scope (write, confirmación fuerte) ───────
+    // ─── F-94: migrate_fiscal_scope (FV0 · Q25/DT-58: solo orienta) ─────
+    // Migrar el alcance fiscal es de la organización (único lugar:
+    // `organization/settings/fiscal-scope.controller.ts`). La herramienta ya
+    // no escribe: siempre responde con el error que lleva al panel de la
+    // organización, para que Vex lo diga y no lo tome por una capacidad que
+    // falta.
     {
       name: 'migrate_fiscal_scope',
-      version: '1',
+      version: '2',
       domain: 'settings-admin',
+      readOnly: true,
       description:
-        'Migra el alcance fiscal de la organización entre STORE (cada tienda su NIT) y ORGANIZATION (un NIT consolidado). Cadena: get_fiscal_scope (F-92) + get_operating_scope (F-93). Exige motivo (reason, mínimo 10 caracteres) y confirmación fuerte: el downgrade ORGANIZATION→STORE con blockers (facturas DIAN pendientes, periodos consolidados abiertos, tiendas sin NIT/DIAN) se bloquea salvo force explícito con motivo auditado. UP nunca se fuerza sobre combinación inválida.',
+        'Úsala cuando pidan cambiar o migrar el alcance fiscal (un NIT por tienda o un NIT consolidado para la organización). Desde Vex en la tienda NO se puede: responde siempre con el error que indica hacerlo en el panel de la organización. Repítelo a la persona; nunca digas que se cambió.',
       parameters: {
         type: 'object',
         properties: {
           target_scope: {
             type: 'string',
             enum: ['STORE', 'ORGANIZATION'],
-            description: 'Alcance fiscal destino.',
-          },
-          reason: {
-            type: 'string',
-            description:
-              'Motivo del cambio (mínimo 10 caracteres, queda auditado).',
-          },
-          force: {
-            type: 'boolean',
-            description:
-              'Forzar el downgrade con blockers (por defecto false). Solo DOWN.',
+            description: 'Alcance fiscal que la persona pidió (solo informativo).',
           },
         },
-        required: ['target_scope', 'reason'],
       },
-      requiredPermissions: [PERM_FISCAL_SCOPE_WRITE],
-      requiresConfirmation: true,
-      preview: async (args, context) => {
-        const target_scope = args?.target_scope;
-        const reason =
-          typeof args?.reason === 'string' ? args.reason.trim() : '';
-        const force = args?.force === true;
-        if (target_scope !== 'STORE' && target_scope !== 'ORGANIZATION') {
-          return previewError(
-            'Migración fiscal',
-            'target_scope debe ser STORE u ORGANIZATION.',
-            'settings-admin',
-          );
-        }
-        if (reason.length < 10) {
-          return previewError(
-            `Migración fiscal → ${target_scope}`,
-            'El motivo (reason) necesita mínimo 10 caracteres: queda en la auditoría del cambio.',
-            'settings-admin',
-          );
-        }
-        if (!context.organization_id || !context.user_id) {
-          return previewError(
-            `Migración fiscal → ${target_scope}`,
-            'Sin organización o usuario en contexto: la migración se propone dentro de una sesión autenticada.',
-            'settings-admin',
-          );
-        }
-        let preview: any;
-        try {
-          preview = await deps.fiscalScopeMigrationService.proposeChange(
-            context.organization_id,
-            target_scope,
-            context.user_id,
-            reason,
-          );
-        } catch (error: any) {
-          return previewError(
-            `Migración fiscal → ${target_scope}`,
-            `No se pudo previsualizar la migración: ${describeError(error)}.`,
-            'settings-admin',
-          );
-        }
-        const target = `Alcance fiscal ${preview.current_fiscal_scope} → ${preview.target_fiscal_scope}`;
-        if (preview.direction === 'NOOP') {
-          return previewError(
-            target,
-            'Sin cambios: el alcance destino es el actual.',
-            'settings-admin',
-          );
-        }
-        const blockers: Array<{ message: string }> = preview.blockers ?? [];
-        const warnings: string[] = preview.warnings ?? [];
-        if (blockers.length > 0 && !force) {
-          return previewError(
-            target,
-            `Bloqueado por ${blockers.length} condición(es): ${blockers.map((b) => b.message).join(' | ')}. Resuélvelas o repropón con force=true y motivo explícito (el downgrade ORGANIZATION→STORE está bloqueado por defecto).`,
-            'settings-admin',
-          );
-        }
-        const consequence =
-          preview.direction === 'DOWN'
-            ? 'ADVERTENCIA: el downgrade separa la facturación por tienda; cada tienda activa necesita NIT propio y DIAN configurado.'
-            : 'La consolidación unifica la facturación bajo el NIT de la organización.';
-        return {
-          status: 'warning',
-          target,
-          changes: [
-            {
-              field: 'fiscal_scope',
-              label: 'Alcance fiscal',
-              from: preview.current_fiscal_scope,
-              to: preview.target_fiscal_scope,
-            },
-            ...(force && blockers.length > 0
-              ? [
-                  {
-                    field: 'forced_blockers',
-                    label: 'Blockers forzados',
-                    from: blockers.length,
-                    to: 0,
-                  },
-                ]
-              : []),
-          ],
-          message: [
-            consequence,
-            `Motivo: ${reason}`,
-            ...(blockers.length > 0
-              ? [
-                  `Se fuerzan ${blockers.length} blocker(s) (quedan en auditoría): ${blockers.map((b) => b.message).join(' | ')}.`,
-                ]
-              : []),
-            ...warnings,
-          ].join(' '),
-          domain: 'settings-admin',
-        };
-      },
-      handler: guard(async (args, context) => {
-        const target_scope = args?.target_scope;
-        const reason =
-          typeof args?.reason === 'string' ? args.reason.trim() : '';
-        const force = args?.force === true;
-        if (target_scope !== 'STORE' && target_scope !== 'ORGANIZATION') {
-          return {
-            error: 'target_scope debe ser STORE u ORGANIZATION.',
-            next_step: 'Reintenta con un alcance destino válido.',
-          };
-        }
-        if (reason.length < 10) {
-          return {
-            error: 'El motivo (reason) necesita mínimo 10 caracteres.',
-            next_step: 'Describe por qué se migra; queda en la auditoría.',
-          };
-        }
-        if (!context.organization_id || !context.user_id) {
-          return {
-            error: 'Sin organización o usuario en contexto.',
-            next_step: 'Reintenta dentro de una sesión autenticada.',
-          };
-        }
-        const preview = await deps.fiscalScopeMigrationService.proposeChange(
-          context.organization_id,
-          target_scope,
-          context.user_id,
-          reason,
-        );
-        if (preview.direction === 'NOOP') {
-          return {
-            error: 'Sin cambios: el alcance destino es el actual.',
-            next_step: 'Verifica con get_fiscal_scope (F-92).',
-          };
-        }
-        if (preview.blockers.length > 0 && !force) {
-          return {
-            error: `Bloqueado por ${preview.blockers.length} condición(es): ${preview.blockers.map((b) => b.message).join(' | ')}.`,
-            next_step:
-              'Resuelve los blockers o repropón con force=true y motivo explícito.',
-          };
-        }
-        const result = await deps.fiscalScopeMigrationService.applyChange(
-          context.organization_id,
-          target_scope,
-          context.user_id,
-          reason,
-          force,
-        );
-        return {
-          migrated: true,
-          previous_fiscal_scope: result.previous_fiscal_scope,
-          new_fiscal_scope: result.new_fiscal_scope,
-          forced: result.forced,
-          audit_log_id: result.audit_log_id,
-          applied_at: result.applied_at,
-        };
-      }),
+      requiredPermissions: [PERM_SETTINGS_READ],
+      handler: async () =>
+        JSON.stringify({
+          error: FISCAL_SCOPE_MIGRATION_ORG_ONLY,
+          next_step:
+            'Repite el mensaje a la persona tal cual. Si quiere ver el alcance actual, usa get_fiscal_scope.',
+        }),
     },
   ];
 }

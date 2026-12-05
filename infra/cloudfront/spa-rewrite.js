@@ -78,7 +78,9 @@ var MARKETING_PAGES = {
   '/soluciones/software-pos': true,
   '/sectores/restaurantes': true,
   '/implementacion': true,
-  '/migracion': true
+  '/migracion': true,
+  // Comparativa aprobada el 2026-12-03 (SEO-OPS-30).
+  '/comparativas/software-pos-colombia': true
 };
 // Prefijos de la app en vendix.online: rutas con parámetros (/pqr/consultar/:n),
 // guías, autenticación y paneles privados (super admin, organización, tienda,

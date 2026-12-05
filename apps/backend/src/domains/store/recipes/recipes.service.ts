@@ -116,6 +116,28 @@ export class RecipesService {
 
   // --------------------------------------------------------- Recipe CRUD
 
+  /**
+   * Conteos de TODAS las recetas de la tienda para las tarjetas de la lista.
+   * No dependen de la página ni de los filtros de la tabla (mismo criterio
+   * que `production-orders` stats). `recipe_items` queda acotado a la tienda
+   * por el scope relacional de `StorePrismaService` (via `recipe.store_id`).
+   * Solo conteos: nada de dinero, así que no aplica `stripCocinaRecipeMoney`.
+   */
+  async getStats(): Promise<{
+    total: number;
+    active: number;
+    inactive: number;
+    total_items: number;
+  }> {
+    this.requireStoreId();
+    const [total, active, total_items] = await Promise.all([
+      this.prisma.recipes.count(),
+      this.prisma.recipes.count({ where: { is_active: true } }),
+      this.prisma.recipe_items.count(),
+    ]);
+    return { total, active, inactive: total - active, total_items };
+  }
+
   async create(dto: CreateRecipeDto) {
     const storeId = this.requireStoreId();
 

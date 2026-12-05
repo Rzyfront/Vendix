@@ -18,8 +18,18 @@ import {
   sessionErrorCode,
 } from '../utils/session-limit';
 
+/**
+ * Environments the panel can switch to. `API_PARTNER_ADMIN` is the partner app
+ * of Vendix Factura API (S18): the backend only grants it to `API_PARTNER`
+ * organizations and needs no store for it.
+ */
+export type SwitchTargetEnvironment =
+  | 'STORE_ADMIN'
+  | 'ORG_ADMIN'
+  | 'API_PARTNER_ADMIN';
+
 export interface SwitchEnvironmentRequest {
-  target_environment: 'STORE_ADMIN' | 'ORG_ADMIN';
+  target_environment: SwitchTargetEnvironment;
   store_slug?: string;
   /** QUI-1093: sesiones que el owner eligió cerrar para entrar a la tienda. */
   close_session_ids?: number[];
@@ -128,9 +138,18 @@ export class EnvironmentSwitchService {
   }
 
   switchToOrganization(): Observable<SwitchEnvironmentResponse> {
-    const request: SwitchEnvironmentRequest = {
-      target_environment: 'ORG_ADMIN',
-    };
+    return this.switchWithoutStore('ORG_ADMIN');
+  }
+
+  /** K11 — the partner app (no store involved, same request as the org panel). */
+  switchToPartnerApp(): Observable<SwitchEnvironmentResponse> {
+    return this.switchWithoutStore('API_PARTNER_ADMIN');
+  }
+
+  private switchWithoutStore(
+    target_environment: 'ORG_ADMIN' | 'API_PARTNER_ADMIN',
+  ): Observable<SwitchEnvironmentResponse> {
+    const request: SwitchEnvironmentRequest = { target_environment };
 
     const current_token = this.authService.getToken();
     if (!current_token) {
@@ -154,7 +173,7 @@ export class EnvironmentSwitchService {
   }
 
   async performEnvironmentSwitch(
-    targetEnvironment: 'STORE_ADMIN' | 'ORG_ADMIN',
+    targetEnvironment: SwitchTargetEnvironment,
     storeSlug?: string,
   ): Promise<boolean> {
     try {
@@ -171,6 +190,9 @@ export class EnvironmentSwitchService {
       } else if (targetEnvironment === 'ORG_ADMIN') {
         response =
           (await this.switchToOrganization().toPromise()) as SwitchEnvironmentResponse;
+      } else if (targetEnvironment === 'API_PARTNER_ADMIN') {
+        response =
+          (await this.switchToPartnerApp().toPromise()) as SwitchEnvironmentResponse;
       } else {
         throw new Error('Invalid environment switch request');
       }
@@ -260,7 +282,7 @@ export class EnvironmentSwitchService {
         await this.waitForAuthStateSync();
 
         // 10. Navegar al dashboard del nuevo entorno
-        reloading = !(await this.redirectToEnvironment());
+        reloading = !(await this.redirectToEnvironment(targetEnvironment));
       } finally {
         // Con recarga completa en curso no se re-monta: la página se va.
         if (!reloading) this.routeManager.resumeOutlet();
@@ -379,8 +401,14 @@ export class EnvironmentSwitchService {
    * recarga completa (`window.location.href`), para no re-montar el outlet
    * sobre el árbol de rutas anterior mientras la página se va.
    */
-  private async redirectToEnvironment(): Promise<boolean> {
-    const redirect_path = '/admin/dashboard';
+  private async redirectToEnvironment(
+    targetEnvironment: SwitchTargetEnvironment,
+  ): Promise<boolean> {
+    // The partner app has no dashboard: it starts on its merchants (S18).
+    const redirect_path =
+      targetEnvironment === 'API_PARTNER_ADMIN'
+        ? '/admin/merchants'
+        : '/admin/dashboard';
     try {
       // Delay intencional para que la transición sea suave (600ms)
       // Esto da tiempo a que el spinner se vea y el estado de NgRx se asiente

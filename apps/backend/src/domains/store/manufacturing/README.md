@@ -108,6 +108,15 @@ restaurante no cambia (tandas enteras, `source_module='production'`):
 El evento `production.completed` mantiene su payload y, cuando hay opciones,
 agrega `source_module` y `lines`.
 
+Cada `complete()` (parcial o total, de cualquier origen) registra además la
+entrega en `production_order_outputs` (+ `production_order_output_lines`):
+cantidad, costo planificado prorrateado, costo real, insumos, planta y fecha.
+Los reportes por planta (`reports/`) suman esas filas por `produced_at` con
+`groupBy`, sin tope de filas: una orden parcial reparte su producción entre los
+períodos de sus entregas. Las órdenes producidas antes de existir la tabla se
+leen completas por páginas y se imputan a su `produced_at`; si vuelven a
+producir, su acumulado previo se registra primero como una entrega fechada ahí.
+
 ## Extensión (F2/F3, fuera del MVP)
 
 - WIP/cuenta puente (`wip_account_id` ya existe en settings).

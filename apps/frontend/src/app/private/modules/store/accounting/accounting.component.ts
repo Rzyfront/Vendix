@@ -17,6 +17,8 @@ import {
   StickyHeaderComponent,
   StickyHeaderTab,
 } from '../../../../shared/components/sticky-header/sticky-header.component';
+import { FiscalModuleNoticeComponent } from '../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
+import { AccessGateService } from '../../../../core/services/access-gate.service';
 
 /**
  * Accounting module shell. Owns a persistent sticky-header with 11 single-purpose
@@ -30,7 +32,7 @@ import {
 @Component({
   selector: 'vendix-accounting',
   standalone: true,
-  imports: [CommonModule, RouterOutlet, StickyHeaderComponent],
+  imports: [CommonModule, RouterOutlet, StickyHeaderComponent, FiscalModuleNoticeComponent],
   template: `
     <section class="accounting-shell">
       <app-sticky-header
@@ -45,6 +47,16 @@ import {
         tabsAriaLabel="Secciones de contabilidad"
         (tabChanged)="onTabChanged($event)"
       ></app-sticky-header>
+
+      <!-- F4-R1, F4-R6 (R4 · DT-19): the automatic accounting notice on every
+           tab, replacing the Flujos banner; its data-testid stays as alias. -->
+      @if (autoAccountingBlocked()) {
+        <div class="contents" data-testid="auto-accounting-plan-banner">
+          <app-fiscal-module-notice kind="plan" family="auto_accounting" />
+        </div>
+      }
+      <!-- F4-R7, F5-R15: light setup band under the plan notice (F4-R13). -->
+      <app-fiscal-module-notice kind="setup" area="accounting" scope="store" />
 
       <div class="accounting-shell__body">
         <router-outlet></router-outlet>
@@ -77,6 +89,12 @@ export class AccountingComponent {
   private readonly router = inject(Router);
   private readonly vexiHosts = inject(VexiUiHostRegistry);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly accessGate = inject(AccessGateService);
+
+  /** Only an explicit `false` (plan in force without the switch) shows it. */
+  readonly autoAccountingBlocked = computed(
+    () => this.accessGate.planSwitch('auto_accounting_enabled') === false,
+  );
 
   readonly tabs = computed<StickyHeaderTab[]>(() => TAB_DEFINITIONS);
 
@@ -213,13 +231,8 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
     icon: 'piggy-bank',
     route: '/admin/accounting/budgets',
   },
-  {
-    id: 'consolidation',
-    label: 'Consolidación',
-    shortLabel: 'Consolid.',
-    icon: 'layers',
-    route: '/admin/accounting/consolidation',
-  },
+  // No 'consolidation' tab: the consolidated view is seen only from the
+  // organization panel (R2 / F9-R10); the store API answers 403.
   {
     id: 'reports',
     label: 'Reportes',

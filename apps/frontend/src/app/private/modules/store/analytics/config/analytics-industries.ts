@@ -20,6 +20,8 @@ export const ANALYTICS_CATEGORY_INDUSTRIES: Readonly<
 export const ANALYTICS_VIEW_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   // Insumos por receta: industrias con ingredientes.
   inventory_ingredient_consumption: ['restaurant', 'manufacturing'],
+  // Producción y consumo por planta (QUI-1013): solo manufactura.
+  inventory_production_by_plant: ['manufacturing'],
 };
 
 function allows(rule: ModuleIndustryRule, industries: readonly string[] | null | undefined): boolean {

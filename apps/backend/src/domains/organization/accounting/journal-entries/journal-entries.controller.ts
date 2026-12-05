@@ -17,15 +17,19 @@ import {
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../../common/guards/module-flow.guard';
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../../../common/guards/process-readiness.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 
 import { OrgJournalEntriesService } from './journal-entries.service';
 import { CreateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { UpdateJournalEntryDto } from '../../../store/accounting/journal-entries/dto/update-journal-entry.dto';
-import { QueryJournalEntryDto } from '../../../store/accounting/journal-entries/dto/query-journal-entry.dto';
+import { OrgQueryJournalEntryDto } from './dto/org-query-journal-entry.dto';
+import {
+  QueryEntriesBySourceDto,
+  QuerySourceDocumentsDto,
+} from '../../../store/accounting/journal-entries/dto/query-journal-entry.dto';
 
 /**
  * Org-native journal entries controller. Reads are consolidated across the
@@ -33,8 +37,7 @@ import { QueryJournalEntryDto } from '../../../store/accounting/journal-entries/
  * `runWithStoreContext` and delegate to the existing store services.
  */
 @Controller('organization/accounting/journal-entries')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class OrgJournalEntriesController {
   constructor(
     private readonly journalEntries: OrgJournalEntriesService,
@@ -43,14 +46,54 @@ export class OrgJournalEntriesController {
 
   @Get()
   @Permissions('organization:accounting:journal_entries:read')
-  async findAll(@Query() query: QueryJournalEntryDto) {
+  async findAll(@Query() query: OrgQueryJournalEntryDto) {
     const result = await this.journalEntries.findAll(query);
+    // F9-R2: which establishment the list read, by name.
     return this.responseService.paginated(
       result.data,
       result.meta.total,
       result.meta.page,
       result.meta.limit,
+      undefined,
+      undefined,
+      {
+        establishment: result.meta.establishment,
+        store_name: result.meta.store_name,
+        scope_label: result.meta.scope_label,
+      },
     );
+  }
+
+  /** FT1 · RT1.3: asientos de un documento (panel «Asientos contables»). */
+  @Get('by-source')
+  @Permissions('organization:accounting:journal_entries:read')
+  async findBySource(@Query() query: QueryEntriesBySourceDto) {
+    const result = await this.journalEntries.findBySource(query);
+    return this.responseService.success(result);
+  }
+
+  /** FT1 · RT1.5: documentos existentes para el origen del asiento manual. */
+  @Get('source-documents')
+  @Permissions('organization:accounting:journal_entries:create')
+  async searchSourceDocuments(@Query() query: QuerySourceDocumentsDto) {
+    const result = await this.journalEntries.searchSourceDocuments(query);
+    return this.responseService.success(result);
+  }
+
+  /** FT2 · RT2.1: tipos de documento origen para el filtro de la lista. */
+  @Get('source-document-types')
+  @Permissions('organization:accounting:journal_entries:read')
+  sourceDocumentTypes() {
+    return this.responseService.success(this.journalEntries.sourceDocumentTypes());
+  }
+
+  /** FT1 · RT1.4: conteo de asientos «Sin documento origen». */
+  @Get('source-summary')
+  @Permissions('organization:accounting:journal_entries:read')
+  async sourceSummary(@Query('store_id') storeIdRaw?: string) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.journalEntries.sourceSummary(store_id);
+    return this.responseService.success(result);
   }
 
   @Get(':id')
@@ -61,6 +104,7 @@ export class OrgJournalEntriesController {
   }
 
   @Post()
+  @RequireProcessReady('manual_journal_entry')
   @Permissions('organization:accounting:journal_entries:create')
   @HttpCode(HttpStatus.CREATED)
   async create(
@@ -91,6 +135,7 @@ export class OrgJournalEntriesController {
   }
 
   @Patch(':id/post')
+  @RequireProcessReady('manual_journal_entry')
   @Permissions('organization:accounting:journal_entries:post')
   @HttpCode(HttpStatus.OK)
   async postEntry(

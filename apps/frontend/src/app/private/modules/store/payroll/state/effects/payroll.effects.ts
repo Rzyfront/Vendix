@@ -349,6 +349,38 @@ export class PayrollEffects {
     )
   );
 
+  revertPayrollRunApproval$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(PayrollActions.revertPayrollRunApproval),
+      switchMap(({ id, reason }) =>
+        this.payrollService.revertPayrollRunApproval(id, reason).pipe(
+          map((response) => PayrollActions.revertPayrollRunApprovalSuccess({ payrollRun: response.data })),
+          catchError((error) =>
+            of(PayrollActions.revertPayrollRunApprovalFailure({
+              error: parseApiError(error).userMessage
+            }))
+          )
+        )
+      )
+    )
+  );
+
+  regularizePayrollRunWithholdings$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(PayrollActions.regularizePayrollRunWithholdings),
+      switchMap(({ id, note }) =>
+        this.payrollService.regularizePayrollRunWithholdings(id, note).pipe(
+          map((response) => PayrollActions.regularizePayrollRunWithholdingsSuccess({ payrollRun: response.data })),
+          catchError((error) =>
+            of(PayrollActions.regularizePayrollRunWithholdingsFailure({
+              error: parseApiError(error).userMessage
+            }))
+          )
+        )
+      )
+    )
+  );
+
   payrollRunMutationSuccess$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -358,6 +390,8 @@ export class PayrollEffects {
         PayrollActions.sendPayrollRunSuccess,
         PayrollActions.payPayrollRunSuccess,
         PayrollActions.cancelPayrollRunSuccess,
+        PayrollActions.revertPayrollRunApprovalSuccess,
+        PayrollActions.regularizePayrollRunWithholdingsSuccess,
       ),
       switchMap(() => [
         PayrollActions.loadPayrollRuns(),
@@ -376,6 +410,8 @@ export class PayrollEffects {
         PayrollActions.sendPayrollRunSuccess,
         PayrollActions.payPayrollRunSuccess,
         PayrollActions.cancelPayrollRunSuccess,
+        PayrollActions.revertPayrollRunApprovalSuccess,
+        PayrollActions.regularizePayrollRunWithholdingsSuccess,
       ),
       tap((action) => {
         const messages: Record<string, string> = {
@@ -384,8 +420,19 @@ export class PayrollEffects {
           '[Payroll] Send Payroll Run Success': 'Nómina enviada exitosamente',
           '[Payroll] Pay Payroll Run Success': 'Nómina marcada como pagada',
           '[Payroll] Cancel Payroll Run Success': 'Nómina cancelada',
+          '[Payroll] Revert Payroll Run Approval Success':
+            'Aprobación revertida: la nómina volvió a «Calculada» y su asiento y sus retenciones quedaron anulados',
+          '[Payroll] Regularize Payroll Run Withholdings Success':
+            'Retención regularizada: ya está en la declaración de retenciones y la nómina se puede marcar como pagada',
         };
         this.toastService.success(messages[action.type] || 'Operación exitosa');
+        // FQ3 r1 · P2-1: an accounting step that did not complete is shown,
+        // never swallowed.
+        const warnings = (action as { payrollRun?: { accounting_warnings?: string[] } })
+          .payrollRun?.accounting_warnings ?? [];
+        for (const warning of warnings) {
+          this.toastService.warning(warning, 'Revisa la contabilidad', 12000);
+        }
       }),
     ), { dispatch: false }
   );
@@ -398,6 +445,8 @@ export class PayrollEffects {
         PayrollActions.sendPayrollRunFailure,
         PayrollActions.payPayrollRunFailure,
         PayrollActions.cancelPayrollRunFailure,
+        PayrollActions.revertPayrollRunApprovalFailure,
+        PayrollActions.regularizePayrollRunWithholdingsFailure,
         PayrollActions.createPayrollRunFailure,
       ),
       tap(({ error }) => this.toastService.error(error)),

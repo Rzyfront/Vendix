@@ -5,6 +5,7 @@ import { PlatformOrgService } from '../../../../common/services/platform-org.ser
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateJournalEntryDto } from './dto/create-journal-entry.dto';
 import { QueryJournalEntryDto } from './dto/query-journal-entry.dto';
+import { entryLineStoreId } from '../../../store/accounting/shared/entry-line-store';
 
 const ENTRY_INCLUDE = {
   accounting_entry_lines: {
@@ -299,6 +300,7 @@ export class JournalEntriesService {
           description: line.description ?? null,
           debit_amount: new Prisma.Decimal(line.debit_amount),
           credit_amount: new Prisma.Decimal(line.credit_amount),
+          store_id: entryLineStoreId(null, created_entry.store_id),
         })),
       });
 

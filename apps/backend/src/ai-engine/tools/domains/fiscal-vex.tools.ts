@@ -1,0 +1,936 @@
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { VendixHttpException } from '../../../common/errors';
+import type {
+  RegisteredTool,
+  ToolExecutionContext,
+  ToolPreview,
+} from '../interfaces/tool.interface';
+import type {
+  FiscalContextResolverService,
+  FiscalOperationsContext,
+} from '../../../domains/fiscal-operations/services/fiscal-context-resolver.service';
+import type {
+  FiscalObligationService,
+  TaxpayerProfile,
+} from '../../../domains/fiscal-operations/services/fiscal-obligation.service';
+import type { FiscalEvidenceService } from '../../../domains/fiscal-operations/services/fiscal-evidence.service';
+import type { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import type {
+  FiscalEmissionPendingService,
+  PendingFamily,
+  PendingItem,
+} from '@common/services/fiscal-emission-pending.service';
+import type { WithholdingTaxService } from '../../../domains/store/withholding-tax/withholding-tax.service';
+import { CreateWithholdingConceptDto } from '../../../domains/store/withholding-tax/dto/create-withholding-concept.dto';
+import { UpdateWithholdingConceptDto } from '../../../domains/store/withholding-tax/dto/update-withholding-concept.dto';
+import { fiscalObligationLabel } from '../../../domains/fiscal-operations/services/fiscal-calendar-labels.util';
+import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
+
+/**
+ * FV1 · TV1 (R1, R5, R10 · RV1.1, RV0.7) — Vex en obligaciones, impuestos y
+ * el asistente fiscal.
+ *
+ *  - `get_fiscal_wizard_pending_items` (N0): «¿qué me falta para facturar?»
+ *    responde con LA lista del asistente: `FiscalEmissionPendingService`, la
+ *    misma fuente del asistente, la banda del módulo y el 403 de emisión
+ *    (DT-5). No calcula pendientes por su cuenta.
+ *  - `diagnose_tax_obligations_by_regime` (N0): qué obligaciones aplican según
+ *    el régimen, con la misma clasificación y los mismos tipos que «Generar
+ *    obligaciones» (`taxpayerProfile` + `detectDefaultTypes`). No escribe.
+ *  - `configure_withholding_and_ica` (N1, `strict`): crea o edita un concepto
+ *    de retención (retefuente, reteIVA o reteICA) con el servicio de la
+ *    pantalla. Reversible (se vuelve a editar), pero su dominio `withholding`
+ *    está en la red de dominios irreversibles: siempre va con su propia
+ *    tarjeta, nunca en un lote. Sin plan con emisión, el aviso de plan.
+ *  - `record_fiscal_payment_or_evidence` (N2, `strict`, irreversible): adjunta
+ *    la evidencia de una obligación real y, si es pago, la pasa a pagada con
+ *    las transiciones del servicio. Respeta el período y la obligación reales.
+ *
+ * Lo que se muestra al usuario va con nombres, nunca con ids (DT-68).
+ */
+
+export interface FiscalVexToolDeps {
+  contextResolver: Pick<FiscalContextResolverService, 'resolveForStore'>;
+  fiscalScopeService: Pick<FiscalScopeService, 'findFiscalAccountingEntityId'>;
+  emissionPending: Pick<FiscalEmissionPendingService, 'all'>;
+  obligationsService: Pick<
+    FiscalObligationService,
+    'findOne' | 'updateStatus' | 'taxpayerProfile' | 'detectDefaultTypes'
+  >;
+  evidenceService: Pick<FiscalEvidenceService, 'attachToObligation'>;
+  withholdingTaxService: Pick<
+    WithholdingTaxService,
+    'findAllConcepts' | 'updateConcept' | 'createConcept'
+  >;
+  planEmissionGate?: EmissionPlanGate;
+}
+
+const PERM_DASHBOARD = 'store:fiscal:dashboard:read';
+const PERM_OBLIGATIONS_READ = 'store:fiscal:obligations:read';
+const PERM_OBLIGATIONS_WRITE = 'store:fiscal:obligations:write';
+const PERM_EVIDENCE_WRITE = 'store:fiscal:evidence:write';
+const PERM_WITHHOLDING_WRITE = 'withholding:write';
+
+const FAMILY_LABELS: Record<PendingFamily, string> = {
+  invoicing: 'Facturación electrónica',
+  support_document: 'Documento soporte',
+  pos: 'POS electrónico',
+  payroll: 'Nómina electrónica',
+  accounting: 'Contabilidad',
+};
+const FAMILY_ORDER: PendingFamily[] = [
+  'invoicing',
+  'support_document',
+  'pos',
+  'accounting',
+  'payroll',
+];
+
+/** Nombre legible de cada tipo de obligación (sin códigos al usuario). */
+const OBLIGATION_TYPE_LABELS: Record<string, string> = {
+  vat_return: 'Declaración de IVA',
+  inc_return: 'Declaración de impuesto al consumo',
+  withholding_return: 'Declaración de retención en la fuente',
+  reteiva_return: 'Declaración de retención de IVA',
+  reteica_return: 'Declaración de retención de ICA',
+  ica_return: 'Declaración de ICA',
+  exogenous_report: 'Información exógena',
+  income_tax_precierre: 'Precierre de renta',
+  income_tax_return: 'Declaración de renta',
+  simple_advance_payment: 'Anticipo bimestral del Régimen Simple',
+  simple_annual_return: 'Declaración anual del Régimen Simple',
+  electronic_invoice_review: 'Revisión de facturación electrónica',
+  support_document_review: 'Revisión de documento soporte',
+  payroll_electronic_review: 'Revisión de nómina electrónica',
+  monthly_close: 'Cierre contable del mes',
+  bank_reconciliation: 'Conciliación bancaria',
+  inventory_valuation: 'Valoración de inventario',
+};
+
+const REGIME_LABELS: Record<string, string> = {
+  ORDINARY: 'Régimen ordinario',
+  SIMPLE: 'Régimen Simple de Tributación',
+  SPECIAL: 'Régimen tributario especial',
+};
+
+const VAT_PERIODICITY_LABELS: Record<string, string> = {
+  bimonthly: 'bimestral',
+  four_monthly: 'cuatrimestral',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: 'Pendiente',
+  in_progress: 'En curso',
+  blocked: 'Bloqueada',
+  ready: 'Lista',
+  approved: 'Aprobada',
+  submitted: 'Presentada',
+  accepted: 'Aceptada',
+  rejected: 'Rechazada',
+  paid: 'Pagada',
+  overdue: 'Vencida',
+  cancelled: 'Cancelada',
+  not_applicable: 'No aplica',
+};
+
+/** Evidencias que una persona registra a mano desde Vex (sin archivos técnicos). */
+const EVIDENCE_TYPES = [
+  'payment_receipt',
+  'bank_receipt',
+  'declaration_pdf',
+  'declaration_excel',
+  'dian_response',
+  'pdf',
+] as const;
+type EvidenceType = (typeof EVIDENCE_TYPES)[number];
+const EVIDENCE_LABELS: Record<EvidenceType, string> = {
+  payment_receipt: 'Recibo de pago',
+  bank_receipt: 'Comprobante bancario',
+  declaration_pdf: 'Formulario de la declaración (PDF)',
+  declaration_excel: 'Borrador de la declaración (Excel)',
+  dian_response: 'Respuesta de la DIAN',
+  pdf: 'Documento PDF',
+};
+
+/** Estados desde los que el servicio acepta pasar a `paid`. */
+const PAYABLE_STATUSES = ['submitted', 'accepted'];
+const TERMINAL_STATUSES = ['paid', 'cancelled', 'not_applicable'];
+
+const WITHHOLDING_TYPE_LABELS: Record<string, string> = {
+  retefuente: 'Retención en la fuente',
+  reteiva: 'Retención de IVA',
+  reteica: 'Retención de ICA',
+};
+const APPLIES_TO_LABELS: Record<string, string> = {
+  purchase: 'Compras',
+  service: 'Servicios',
+  rent: 'Arrendamientos',
+  fees: 'Honorarios',
+  other: 'Otros',
+};
+
+function describeError(error: any): string {
+  const detail = error?.response?.message ?? error?.message ?? String(error);
+  return Array.isArray(detail) ? detail.join('; ') : String(detail);
+}
+
+const guard =
+  (
+    fn: (
+      args: Record<string, any>,
+      context: ToolExecutionContext,
+    ) => Promise<Record<string, any>>,
+  ) =>
+  async (
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ): Promise<string> => {
+    try {
+      return JSON.stringify(await fn(args ?? {}, context));
+    } catch (error: any) {
+      return JSON.stringify({ error: describeError(error) });
+    }
+  };
+
+function previewError(
+  target: string,
+  message: string,
+  domain: string,
+): ToolPreview {
+  return { status: 'error', target, changes: [], message, domain };
+}
+
+function toPositiveInt(value: unknown): number | null {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function cleanString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length ? trimmed : undefined;
+}
+
+function toValidatedDto<T extends object>(
+  DtoClass: new () => T,
+  plain: Record<string, unknown>,
+): { ok: true; dto: T } | { ok: false; message: string } {
+  const dto = plainToInstance(DtoClass, plain, {
+    enableImplicitConversion: true,
+  });
+  const errors = validateSync(dto, {
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  });
+  if (!errors.length) return { ok: true, dto };
+  const details = errors
+    .flatMap((entry) => Object.values(entry.constraints ?? {}))
+    .join('; ');
+  return {
+    ok: false,
+    message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
+  };
+}
+
+const percent = (fraction: unknown) => {
+  const n = Number(fraction);
+  if (!Number.isFinite(n)) return '(vacío)';
+  return `${Math.round(n * 100 * 10000) / 10000} %`;
+};
+
+const isoDay = (value: unknown): string | null => {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+};
+
+/** Pendiente tal cual lo muestra el asistente, sin ids ni claves internas (DT-68). */
+const PAYMENT_DATE_NOTE =
+  'En Obligaciones fiscales queda pagada con la fecha de hoy; la fecha del comprobante queda en la evidencia.';
+
+function presentPending(item: PendingItem) {
+  return {
+    label: item.label,
+    ...(item.detail ? { detail: item.detail } : {}),
+    blocks_emission: item.blocks_emission,
+    where_to_fix: item.action_route,
+    ...(item.store_name ? { store: item.store_name } : {}),
+  };
+}
+
+export function createFiscalVexTools(deps: FiscalVexToolDeps): RegisteredTool[] {
+  /**
+   * Doble resolución fail-closed (misma regla que `fiscal.tools.ts`): el
+   * contexto de la tienda y la entidad fiscal del NIT deben coincidir.
+   */
+  async function resolveGuardedContext(
+    context: ToolExecutionContext,
+  ): Promise<{ fiscalCtx: FiscalOperationsContext } | { error: string }> {
+    if (!context?.organization_id || !context?.store_id) {
+      return {
+        error:
+          'Sin tienda en contexto: lo fiscal se consulta y se registra siempre dentro de una tienda.',
+      };
+    }
+    const fiscalCtx = await deps.contextResolver.resolveForStore();
+    const accounting_entity_id =
+      await deps.fiscalScopeService.findFiscalAccountingEntityId({
+        organization_id: context.organization_id,
+        store_id: context.store_id,
+      });
+    if (!accounting_entity_id) {
+      return {
+        error:
+          'La tienda no tiene entidad contable fiscal: completa primero su configuración fiscal (NIT y responsabilidades).',
+      };
+    }
+    if (accounting_entity_id !== fiscalCtx.accounting_entity_id) {
+      return {
+        error:
+          'La entidad fiscal no coincide con la tienda; por seguridad no se continúa. Reintenta o revisa el alcance fiscal con un administrador.',
+      };
+    }
+    return { fiscalCtx };
+  }
+
+  // ─── record_fiscal_payment_or_evidence: validación compartida ─────────
+  type RecordPlan =
+    | { ok: false; message: string }
+    | {
+        ok: true;
+        fiscalCtx: FiscalOperationsContext;
+        obligation: any;
+        label: string;
+        kind: 'payment' | 'evidence';
+        evidence_type: EvidenceType;
+        reference?: string;
+        amount?: number;
+        paid_at?: string;
+        notes?: string;
+      };
+
+  async function planRecord(
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ): Promise<RecordPlan> {
+    const kind = args.kind;
+    if (kind !== 'payment' && kind !== 'evidence') {
+      return {
+        ok: false,
+        message: 'Indica si registras un pago (kind: payment) o solo una evidencia (kind: evidence).',
+      };
+    }
+    const obligation_id = toPositiveInt(args.obligation_id);
+    if (!obligation_id) {
+      return {
+        ok: false,
+        message:
+          'Falta la obligación: búscala primero con list_fiscal_obligations y usa la que el usuario nombró.',
+      };
+    }
+    const evidence_type = (args.evidence_type ??
+      (kind === 'payment' ? 'payment_receipt' : undefined)) as EvidenceType;
+    if (!EVIDENCE_TYPES.includes(evidence_type)) {
+      return {
+        ok: false,
+        message: `Tipo de evidencia no válido. Usa uno de: ${EVIDENCE_TYPES.map((t) => EVIDENCE_LABELS[t]).join(', ')}.`,
+      };
+    }
+
+    const resolved = await resolveGuardedContext(context);
+    if ('error' in resolved) return { ok: false, message: resolved.error };
+
+    let obligation: any = null;
+    try {
+      obligation = await deps.obligationsService.findOne(
+        [resolved.fiscalCtx],
+        obligation_id,
+      );
+    } catch {
+      obligation = null;
+    }
+    if (!obligation) {
+      return {
+        ok: false,
+        message:
+          'No encontré esa obligación en el NIT de esta tienda. Revisa la lista de obligaciones antes de registrar.',
+      };
+    }
+    const label = fiscalObligationLabel({
+      type: obligation.type,
+      periodicity: obligation.periodicity,
+      period_start: new Date(obligation.period_start),
+      period_end: new Date(obligation.period_end),
+    });
+
+    // El período y la obligación reales mandan: si el usuario habló de otro
+    // período u otro impuesto, no se registra sobre la obligación equivocada.
+    // Se compara contra el rango real (inicio-fin): un IVA bimestral se guarda
+    // con el mes de CIERRE (sep-oct → 10), así que «septiembre» también es él.
+    const expectedYear =
+      args.expected_period_year == null ? null : Number(args.expected_period_year);
+    const expectedMonth =
+      args.expected_period_month == null ? null : Number(args.expected_period_month);
+    const expectedType = cleanString(args.expected_type);
+    const start = new Date(obligation.period_start);
+    const end = new Date(obligation.period_end);
+    const startYm = start.getUTCFullYear() * 12 + start.getUTCMonth();
+    const endYm = end.getUTCFullYear() * 12 + end.getUTCMonth();
+    let mismatch = expectedType !== undefined && expectedType !== obligation.type;
+    if (expectedMonth != null) {
+      const year = expectedYear ?? obligation.period_year;
+      const ym = year * 12 + (expectedMonth - 1);
+      if (!(expectedMonth >= 1 && expectedMonth <= 12) || ym < startYm || ym > endYm) {
+        mismatch = true;
+      }
+    } else if (
+      expectedYear != null &&
+      (expectedYear < start.getUTCFullYear() || expectedYear > end.getUTCFullYear())
+    ) {
+      mismatch = true;
+    }
+    if (mismatch) {
+      return {
+        ok: false,
+        message: `La obligación encontrada es «${label}», que no corresponde al período o impuesto que pediste. Confirma con el usuario cuál es antes de registrar.`,
+      };
+    }
+    if (TERMINAL_STATUSES.includes(obligation.status)) {
+      return {
+        ok: false,
+        message: `«${label}» ya está ${STATUS_LABELS[obligation.status]?.toLowerCase() ?? 'cerrada'}: no admite más registros.`,
+      };
+    }
+
+    const reference = cleanString(args.reference);
+    const notes = cleanString(args.notes);
+    if (kind === 'evidence') {
+      return { ok: true, fiscalCtx: resolved.fiscalCtx, obligation, label, kind, evidence_type, reference, notes };
+    }
+
+    if (!PAYABLE_STATUSES.includes(obligation.status)) {
+      return {
+        ok: false,
+        message: `«${label}» está ${STATUS_LABELS[obligation.status]?.toLowerCase() ?? obligation.status}: solo se registra el pago de una obligación presentada o aceptada. Márcala presentada primero.`,
+      };
+    }
+    const amount = Number(args.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return { ok: false, message: 'Indica el valor pagado (mayor que cero).' };
+    }
+    const paid_at = isoDay(args.paid_at);
+    if (!paid_at || !/^\d{4}-\d{2}-\d{2}$/.test(String(args.paid_at))) {
+      return { ok: false, message: 'Indica la fecha del pago en formato AAAA-MM-DD.' };
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (paid_at > today) {
+      return { ok: false, message: 'La fecha del pago no puede ser futura.' };
+    }
+    const periodStart = isoDay(obligation.period_start);
+    if (periodStart && paid_at < periodStart) {
+      return {
+        ok: false,
+        message: `La fecha del pago (${paid_at}) es anterior al período de «${label}». Revisa la fecha o la obligación.`,
+      };
+    }
+    return {
+      ok: true,
+      fiscalCtx: resolved.fiscalCtx,
+      obligation,
+      label,
+      kind,
+      evidence_type,
+      reference,
+      amount: Math.round(amount * 100) / 100,
+      paid_at,
+      notes,
+    };
+  }
+
+  // ─── configure_withholding_and_ica: validación compartida ─────────────
+  type ConceptPlan =
+    | { ok: false; message: string; errorCode?: string }
+    | {
+        ok: true;
+        mode: 'update';
+        concept: any;
+        dto: UpdateWithholdingConceptDto;
+        changes: ToolPreview['changes'];
+      }
+    | {
+        ok: true;
+        mode: 'create';
+        dto: CreateWithholdingConceptDto;
+        changes: ToolPreview['changes'];
+      };
+
+  const CONCEPT_FIELD_LABELS: Record<string, string> = {
+    name: 'Nombre',
+    rate: 'Tarifa',
+    min_uvt_threshold: 'Base mínima (UVT)',
+    applies_to: 'Aplica a',
+    supplier_type_filter: 'Tipo de proveedor',
+    withholding_type: 'Tipo de retención',
+    account_code: 'Cuenta contable',
+    is_active: 'Activo',
+  };
+
+  function formatConceptValue(field: string, value: unknown): unknown {
+    if (value === null || value === undefined || value === '') return '(vacío)';
+    if (field === 'rate') return percent(value);
+    if (field === 'is_active') return value ? 'Sí' : 'No';
+    if (field === 'withholding_type') return WITHHOLDING_TYPE_LABELS[String(value)] ?? value;
+    if (field === 'applies_to') return APPLIES_TO_LABELS[String(value)] ?? value;
+    if (field === 'min_uvt_threshold') return Number(value);
+    return value;
+  }
+
+  function conceptPatch(args: Record<string, any>): Record<string, unknown> {
+    const patch: Record<string, unknown> = {};
+    if (args.rate_percent !== undefined) {
+      patch.rate = Math.round((Number(args.rate_percent) / 100) * 1e8) / 1e8;
+    }
+    for (const key of [
+      'name',
+      'min_uvt_threshold',
+      'applies_to',
+      'supplier_type_filter',
+      'withholding_type',
+      'account_code',
+      'is_active',
+    ]) {
+      if (args[key] !== undefined) patch[key] = args[key];
+    }
+    return patch;
+  }
+
+  async function planConcept(
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ): Promise<ConceptPlan> {
+    if (!context?.organization_id || !context?.store_id) {
+      return { ok: false, message: 'Sin tienda en contexto: las retenciones se configuran dentro de una tienda.' };
+    }
+    const code = cleanString(args.concept_code);
+    if (!code) {
+      return { ok: false, message: 'Indica el código del concepto de retención (lo ves en la pantalla de retenciones).' };
+    }
+    const patch = conceptPatch(args);
+    if (Object.keys(patch).length === 0) {
+      return { ok: false, message: 'Sin cambios: indica la tarifa, la base mínima, la cuenta o si queda activo.' };
+    }
+
+    const concepts = ((await deps.withholdingTaxService.findAllConcepts()) ?? []) as any[];
+    const concept = concepts.find(
+      (c) => String(c.code).trim().toLowerCase() === code.toLowerCase(),
+    );
+
+    if (concept) {
+      const validated = toValidatedDto(UpdateWithholdingConceptDto, patch);
+      if (!validated.ok) return { ok: false, message: validated.message };
+      // `PartialType` hereda los valores por defecto del DTO de creación
+      // (retefuente, base 0, «any»): solo viajan las llaves pedidas, o una
+      // edición de reteICA la volvería retefuente.
+      const dto = Object.fromEntries(
+        Object.keys(patch).map((k) => [k, (validated.dto as Record<string, unknown>)[k]]),
+      ) as UpdateWithholdingConceptDto;
+      const changes = Object.entries(patch)
+        .filter(([field, to]) => {
+          const from = concept[field];
+          return field === 'rate' || field === 'min_uvt_threshold'
+            ? Number(from) !== Number(to)
+            : from !== to;
+        })
+        .map(([field, to]) => ({
+          field,
+          label: CONCEPT_FIELD_LABELS[field] ?? field,
+          from: formatConceptValue(field, concept[field]),
+          to: formatConceptValue(field, to),
+        }));
+      if (changes.length === 0) {
+        return { ok: false, message: `El concepto «${concept.name}» ya tiene esos valores: no hay nada que cambiar.` };
+      }
+      return { ok: true, mode: 'update', concept, dto, changes };
+    }
+
+    const missingForCreate = ['name', 'rate', 'applies_to', 'withholding_type'].filter(
+      (k) => patch[k] === undefined,
+    );
+    const validated =
+      missingForCreate.length === 0
+        ? toValidatedDto(CreateWithholdingConceptDto, { code, ...patch })
+        : ({
+            ok: false,
+            message: `Faltan: ${missingForCreate.map((k) => CONCEPT_FIELD_LABELS[k]).join(', ')}.`,
+          } as const);
+    if (!validated.ok) {
+      const available = concepts
+        .map((c) => `${c.code} (${c.name})`)
+        .slice(0, 20)
+        .join(', ');
+      return {
+        ok: false,
+        message: `No existe un concepto con el código ${code}. Para crearlo indica nombre, tarifa, a qué aplica y el tipo de retención. ${available ? `Conceptos actuales: ${available}.` : ''} ${validated.message}`.trim(),
+      };
+    }
+    // Valores efectivos del DTO (incluye los que pone por defecto: base 0,
+    // cualquier proveedor), para que la vista previa muestre lo que se guarda.
+    const effective = validated.dto as unknown as Record<string, unknown>;
+    const changes = ['code', ...Object.keys(CONCEPT_FIELD_LABELS)]
+      .filter((field) => effective[field] !== undefined)
+      .map((field) => ({
+        field,
+        label: field === 'code' ? 'Código' : CONCEPT_FIELD_LABELS[field],
+        from: null,
+        to: formatConceptValue(field, effective[field]),
+      }));
+    return { ok: true, mode: 'create', dto: validated.dto, changes };
+  }
+
+  /** Re-chequeo del candado de plan en el handler (la vista previa es proyección). */
+  async function assertPlanInHandler(
+    context: ToolExecutionContext,
+  ): Promise<string | null> {
+    if (!deps.planEmissionGate) return null;
+    try {
+      await deps.planEmissionGate.assertIncludes(
+        'invoicing',
+        {
+          organization_id: context.organization_id ?? null,
+          store_id: context.store_id ?? null,
+        },
+        { document: 'invoice' },
+      );
+      return null;
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) throw error;
+      const message = (error.getResponse() as { message?: unknown })?.message;
+      return typeof message === 'string' && message ? message : error.message;
+    }
+  }
+
+  return [
+    // ─── get_fiscal_wizard_pending_items (N0) ────────────────────────────
+    {
+      name: 'get_fiscal_wizard_pending_items',
+      version: '1',
+      domain: 'fiscal',
+      readOnly: true,
+      description:
+        'Responde «¿qué me falta para facturar?» con la lista de pendientes del asistente fiscal (la misma que muestran el asistente, la banda del módulo y el aviso al emitir): por área (facturación electrónica, contabilidad, nómina), cada pendiente con su nombre, detalle, si bloquea la emisión y la pantalla donde se resuelve. No calcula nada por su cuenta.',
+      parameters: { type: 'object', properties: {} },
+      requiredPermissions: [PERM_DASHBOARD],
+      handler: guard(async (_args, context) => {
+        if (!context?.organization_id || !context?.store_id) {
+          return {
+            error:
+              'Sin tienda en contexto: los pendientes del asistente se consultan dentro de una tienda.',
+          };
+        }
+        // RV0.7: el plan es el primer candado de la emisión
+        // (`InvoiceEmissionGateService`); el asistente no lo evalúa.
+        const planLock = await emissionLockPreview(deps.planEmissionGate, {
+          family: 'invoicing',
+          document: 'invoice',
+          context,
+          target: 'Facturar',
+        });
+        const all = await deps.emissionPending.all({
+          organization_id: context.organization_id,
+          store_id: context.store_id,
+        });
+        const families = FAMILY_ORDER.filter((f) => (all[f]?.length ?? 0) > 0).map(
+          (f) => ({
+            area: FAMILY_LABELS[f],
+            items: (all[f] ?? []).map(presentPending),
+          }),
+        );
+        const blocking = (all.invoicing ?? []).filter((i) => i.blocks_emission);
+        const wizardSummary =
+          blocking.length === 0
+            ? 'Nada bloquea la facturación electrónica según el asistente.'
+            : `Te faltan ${blocking.length} paso(s) para poder facturar: ${blocking.map((i) => i.label).join(', ')}.`;
+        if (planLock) {
+          return {
+            can_invoice: false,
+            plan_notice: planLock.message,
+            summary:
+              blocking.length === 0
+                ? planLock.message
+                : `${planLock.message} Además, según el asistente: ${wizardSummary}`,
+            areas: families,
+          };
+        }
+        return {
+          can_invoice: blocking.length === 0,
+          summary: wizardSummary,
+          areas: families,
+        };
+      }),
+    },
+
+    // ─── diagnose_tax_obligations_by_regime (N0) ─────────────────────────
+    {
+      name: 'diagnose_tax_obligations_by_regime',
+      version: '1',
+      domain: 'fiscal',
+      readOnly: true,
+      description:
+        'Diagnostica qué obligaciones tributarias le aplican a la tienda según su régimen (ordinario, Simple o especial), su responsabilidad de IVA e impuesto al consumo, si es gran contribuyente y la periodicidad del IVA, para un mes o un año. Usa la misma regla que «Generar obligaciones», sin crear ni cambiar nada.',
+      parameters: {
+        type: 'object',
+        properties: {
+          period_year: { type: 'number', description: 'Año a diagnosticar (por defecto, el actual).' },
+          period_month: { type: 'number', description: 'Mes 1-12 (opcional). Sin mes, el diagnóstico es anual.' },
+        },
+      },
+      requiredPermissions: [PERM_OBLIGATIONS_READ],
+      handler: guard(async (args, context) => {
+        const resolved = await resolveGuardedContext(context);
+        if ('error' in resolved) return resolved;
+        const year =
+          args.period_year === undefined ? new Date().getUTCFullYear() : toPositiveInt(args.period_year);
+        if (!year || year < 2000 || year > 2100) return { error: 'Año no válido.' };
+        const month = args.period_month === undefined ? undefined : toPositiveInt(args.period_month);
+        if (args.period_month !== undefined && (!month || month > 12)) {
+          return { error: 'Mes no válido: usa un número de 1 a 12.' };
+        }
+
+        const profile: TaxpayerProfile = await deps.obligationsService.taxpayerProfile(
+          resolved.fiscalCtx,
+        );
+        const types = await deps.obligationsService.detectDefaultTypes(resolved.fiscalCtx, {
+          period_year: year,
+          ...(month ? { period_month: month } : {}),
+        });
+
+        const notes: string[] = [];
+        if (profile.income_regime === 'SIMPLE') {
+          notes.push(
+            'En el Régimen Simple el ICA va dentro del impuesto unificado y no se practican retenciones (salvo las laborales); el IVA se declara una vez al año.',
+          );
+        }
+        if (!profile.vat_responsible) {
+          notes.push('No eres responsable de IVA: no hay declaración de IVA.');
+        }
+        if (profile.vat_responsible && !profile.vat_periodicity) {
+          notes.push('Falta indicar si tu IVA es bimestral o cuatrimestral en tus datos fiscales.');
+        }
+        if (!profile.person_type) {
+          notes.push('Falta indicar si eres persona natural o jurídica: sin eso no se diagnostica la renta.');
+        }
+
+        return {
+          period: month ? `${String(month).padStart(2, '0')}/${year}` : String(year),
+          regime: REGIME_LABELS[profile.income_regime] ?? profile.income_regime,
+          vat_responsible: profile.vat_responsible,
+          vat_periodicity: profile.vat_periodicity
+            ? VAT_PERIODICITY_LABELS[profile.vat_periodicity]
+            : null,
+          inc_responsible: profile.inc_responsible,
+          large_taxpayer: profile.large_taxpayer,
+          person_type:
+            profile.person_type === 'NATURAL'
+              ? 'Persona natural'
+              : profile.person_type === 'JURIDICA'
+                ? 'Persona jurídica'
+                : null,
+          obligations: types.map((t) => OBLIGATION_TYPE_LABELS[t] ?? 'Obligación fiscal'),
+          notes,
+          writes: false,
+        };
+      }),
+    },
+
+    // ─── configure_withholding_and_ica (N1, strict) ──────────────────────
+    {
+      name: 'configure_withholding_and_ica',
+      version: '1',
+      domain: 'withholding',
+      description:
+        'Configura un concepto de retención de la tienda: retención en la fuente, retención de IVA o retención de ICA (reteICA). Edita la tarifa (en porcentaje), la base mínima en UVT, la cuenta contable o si está activo; si el código no existe, lo crea (con nombre, tarifa, a qué aplica y tipo). Se identifica por el código del concepto, nunca por un id. Requiere plan con emisión electrónica.',
+      parameters: {
+        type: 'object',
+        properties: {
+          concept_code: { type: 'string', description: 'Código del concepto (ej. RF-COMPRAS, RETEICA-BOG).' },
+          rate_percent: { type: 'number', description: 'Tarifa en porcentaje: 2.5 = 2,5 %.' },
+          min_uvt_threshold: { type: 'number', description: 'Base mínima en UVT desde la que se retiene.' },
+          is_active: { type: 'boolean' },
+          account_code: { type: 'string', description: 'Cuenta del PUC donde se contabiliza.' },
+          name: { type: 'string', description: 'Nombre (obligatorio al crear).' },
+          applies_to: { type: 'string', enum: ['purchase', 'service', 'rent', 'fees', 'other'] },
+          withholding_type: { type: 'string', enum: ['retefuente', 'reteiva', 'reteica'] },
+          supplier_type_filter: {
+            type: 'string',
+            enum: ['gran_contribuyente', 'regimen_simple', 'persona_natural', 'any'],
+          },
+        },
+        required: ['concept_code'],
+      },
+      requiredPermissions: [PERM_WITHHOLDING_WRITE],
+      requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      preview: async (args, context): Promise<ToolPreview> => {
+        const target = 'Configurar retenciones';
+        const locked = await emissionLockPreview(deps.planEmissionGate, {
+          family: 'invoicing',
+          document: 'invoice',
+          context,
+          target,
+        });
+        if (locked) return { ...locked, domain: 'withholding' };
+        const plan = await planConcept(args ?? {}, context);
+        if (!plan.ok) return previewError(target, plan.message, 'withholding');
+        const name =
+          plan.mode === 'update' ? plan.concept.name : String(plan.dto.name);
+        return {
+          status: 'ok',
+          target:
+            plan.mode === 'update'
+              ? `Concepto de retención «${name}»`
+              : `Nuevo concepto de retención «${name}»`,
+          changes: plan.changes,
+          message:
+            'Afecta las retenciones que se calculen desde ahora; las ya practicadas no cambian.',
+          domain: 'withholding',
+        };
+      },
+      handler: guard(async (args, context) => {
+        const planBlocked = await assertPlanInHandler(context);
+        if (planBlocked) return { error: planBlocked };
+        const plan = await planConcept(args ?? {}, context);
+        if (!plan.ok) return { error: plan.message };
+        const saved: any =
+          plan.mode === 'update'
+            ? await deps.withholdingTaxService.updateConcept(plan.concept.id, plan.dto)
+            : await deps.withholdingTaxService.createConcept(plan.dto);
+        return {
+          applied: true,
+          action: plan.mode === 'update' ? 'Concepto actualizado' : 'Concepto creado',
+          concept: {
+            code: saved?.code,
+            name: saved?.name,
+            rate: percent(saved?.rate),
+            min_uvt_threshold: Number(saved?.min_uvt_threshold ?? 0),
+            withholding_type:
+              WITHHOLDING_TYPE_LABELS[String(saved?.withholding_type)] ?? null,
+            is_active: saved?.is_active !== false,
+          },
+        };
+      }),
+    },
+
+    // ─── record_fiscal_payment_or_evidence (N2, strict, irreversible) ────
+    {
+      name: 'record_fiscal_payment_or_evidence',
+      version: '1',
+      domain: 'fiscal',
+      description:
+        'Registra el pago o una evidencia (recibo, comprobante bancario, formulario, respuesta de la DIAN) de una obligación fiscal real de la tienda. Busca antes la obligación con list_fiscal_obligations; pasa el año, mes e impuesto que dijo el usuario para no registrar sobre otra. El pago solo procede si la obligación está presentada o aceptada y la deja pagada: no se puede deshacer.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['payment', 'evidence'] },
+          obligation_id: { type: 'number', description: 'Obligación elegida de list_fiscal_obligations (uso interno, no se muestra).' },
+          expected_period_year: { type: 'number', description: 'Año del período que nombró el usuario.' },
+          expected_period_month: { type: 'number', description: 'Mes del período que nombró el usuario.' },
+          expected_type: { type: 'string', description: 'Tipo de obligación que nombró el usuario (ej. vat_return).' },
+          evidence_type: { type: 'string', enum: [...EVIDENCE_TYPES] },
+          reference: { type: 'string', description: 'Número de formulario, referencia bancaria o radicado.' },
+          amount: { type: 'number', description: 'Valor pagado (solo pago).' },
+          paid_at: { type: 'string', description: 'Fecha del pago según el comprobante, AAAA-MM-DD (solo pago). Queda en la evidencia; la obligación se marca pagada con la fecha del registro.' },
+          notes: { type: 'string' },
+        },
+        required: ['kind', 'obligation_id'],
+      },
+      requiredPermissions: [PERM_OBLIGATIONS_WRITE, PERM_EVIDENCE_WRITE],
+      requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
+      irreversible: true,
+      preview: async (args, context): Promise<ToolPreview> => {
+        const plan = await planRecord(args ?? {}, context);
+        if (!plan.ok) return previewError('Registrar obligación fiscal', plan.message, 'fiscal');
+        // La fecha que dice el usuario es la del comprobante: queda en la
+        // evidencia. La obligación se marca pagada con la fecha del registro
+        // (la misma regla de la pantalla), así que no se muestra como cambio.
+        const evidenceText = `${EVIDENCE_LABELS[plan.evidence_type]}${plan.reference ? ` (${plan.reference})` : ''}${plan.kind === 'payment' && plan.paid_at ? `, pago del ${plan.paid_at} según el comprobante` : ''}`;
+        const changes: ToolPreview['changes'] = [
+          { field: 'evidencia', label: 'Evidencia', from: plan.obligation.evidence ? 'Ya tiene una' : 'Sin evidencia', to: evidenceText },
+        ];
+        if (plan.kind === 'payment') {
+          changes.push(
+            { field: 'estado', label: 'Estado', from: STATUS_LABELS[plan.obligation.status], to: 'Pagada' },
+            { field: 'valor_pagado', label: 'Valor pagado', from: null, to: plan.amount },
+          );
+        }
+        return {
+          status: 'warning',
+          target: plan.label,
+          label: plan.kind === 'payment' ? `Registrar el pago de ${plan.label}` : `Adjuntar evidencia a ${plan.label}`,
+          changes,
+          message:
+            plan.kind === 'payment'
+              ? `Una obligación pagada queda cerrada y no se puede reabrir. ${PAYMENT_DATE_NOTE}`
+              : 'La evidencia queda registrada en el historial de la obligación.',
+          domain: 'fiscal',
+        };
+      },
+      handler: guard(async (args, context) => {
+        const plan = await planRecord(args ?? {}, context);
+        if (!plan.ok) return { error: plan.message };
+        const evidence: any = await deps.evidenceService.attachToObligation(
+          [plan.fiscalCtx],
+          plan.obligation.id,
+          {
+            evidence_type: plan.evidence_type,
+            metadata: {
+              source: 'vex',
+              ...(plan.reference ? { reference: plan.reference } : {}),
+              ...(plan.amount !== undefined ? { amount: plan.amount } : {}),
+              ...(plan.paid_at ? { paid_at: plan.paid_at } : {}),
+              ...(plan.notes ? { notes: plan.notes } : {}),
+            },
+          } as any,
+        );
+        if (plan.kind === 'evidence') {
+          return { applied: true, obligation: plan.label, evidence: EVIDENCE_LABELS[plan.evidence_type] };
+        }
+        try {
+          const updated: any = await deps.obligationsService.updateStatus(
+            [plan.fiscalCtx],
+            plan.obligation.id,
+            {
+              status: 'paid',
+              evidence_id: evidence?.id,
+              ...(plan.notes ? { notes: plan.notes } : {}),
+              payment_info: {
+                amount: plan.amount,
+                paid_at: plan.paid_at,
+                ...(plan.reference ? { reference: plan.reference } : {}),
+              },
+            } as any,
+          );
+          return {
+            applied: true,
+            obligation: plan.label,
+            status: STATUS_LABELS[updated?.status] ?? 'Pagada',
+            amount: plan.amount,
+            receipt_paid_at: plan.paid_at,
+            note: PAYMENT_DATE_NOTE,
+          };
+        } catch (error) {
+          // La evidencia ya quedó guardada: se informa y se audita.
+          return {
+            applied: true,
+            partial: true,
+            obligation: plan.label,
+            error:
+              'Se guardó la evidencia, pero la obligación no quedó pagada. Revisa su estado en Obligaciones fiscales antes de reintentar.',
+            detail: describeError(error),
+          };
+        }
+      }),
+    },
+  ];
+}

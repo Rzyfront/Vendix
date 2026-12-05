@@ -56,9 +56,11 @@ export interface ProductionSessionCurrent {
   /** Server time of the response, to sync the stopwatch clock. */
   server_now: string;
   session: ProductionSession | null;
-  /** Default plant of the store (marked one, or the first active): preselected on start. */
+  /** Default plant of the store (marked one, or the first active): shown as «(por defecto)», never preselected with 2+ plants. */
   default_plant_id: number | null;
-  /** Active plants to choose from when starting the session. */
+  /** QUI-1013 fase 2: 2+ active plants for the user → the plant must be chosen. */
+  requires_plant_choice?: boolean;
+  /** Active plants (of the user) to choose from when starting the session. */
   plants: ProductionSessionPlant[];
 }
 

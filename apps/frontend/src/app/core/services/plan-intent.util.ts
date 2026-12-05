@@ -19,7 +19,11 @@ export function resolvePartnerPanelUrl(
   return url ? url : null;
 }
 
-export type PlanIntentSource = 'pricing' | 'trial';
+/**
+ * De dónde llegó la visita: `pricing` (eligió un plan), `trial` (botón de prueba
+ * gratis, `?intent=trial`, J13) o `direct` (registro directo sin plan ni intent, J12).
+ */
+export type PlanIntentSource = 'pricing' | 'trial' | 'direct';
 
 export type PlanIntentCycle =
   | 'monthly'

@@ -29,6 +29,8 @@ import {
   ToggleComponent,
 } from '../../../../../../shared/components';
 import { TaxesService } from '../../services/taxes.service';
+import { taxErrorView } from '../../services/tax-request-error';
+import { Router } from '@angular/router';
 import {
   CreateTaxCategoryDto,
   TAX_FISCAL_TYPE_OPTIONS,
@@ -36,6 +38,7 @@ import {
   TaxFiscalType,
   UpdateTaxCategoryDto,
   taxFirstRate,
+  taxIsInclusive,
   taxRatePercent,
 } from '../../interfaces/tax-category.interface';
 
@@ -173,11 +176,14 @@ export class TaxFormModalComponent {
   private destroyRef = inject(DestroyRef);
   private service = inject(TaxesService);
   private toast = inject(ToastService);
+  private router = inject(Router);
 
   /** Visibilidad two-way del modal. */
   readonly isOpen = model<boolean>(false);
   /** Impuesto en edición; `null` = modo creación. */
   readonly tax = input<TaxCategory | null>(null);
+  /** Organization panel under fiscal_scope STORE: store that owns a new category. */
+  readonly storeId = input<number | null>(null);
   /** Se emite tras crear/actualizar para que el padre refresque. */
   readonly saved = output<void>();
 
@@ -251,10 +257,11 @@ export class TaxFormModalComponent {
           tax_type: editing.tax_type ?? 'iva',
           rate: taxRatePercent(editing),
           is_compound: firstRate?.is_compound ?? false,
-          is_inclusive: editing.is_inclusive ?? firstRate?.is_inclusive ?? false,
+          // Same reader as the table and the POS picker: rate flag, then category.
+          is_inclusive: taxIsInclusive(editing),
         });
-        // v1: PATCH no toca tax_rates → tasa/compuesto no editables.
-        this.form.get('rate')?.disable();
+        // The backend persists the percentage on tax_rates; «compuesto» stays fixed.
+        this.form.get('rate')?.enable();
         this.form.get('is_compound')?.disable();
       } else {
         this.form.get('rate')?.enable();
@@ -274,12 +281,12 @@ export class TaxFormModalComponent {
     const editing = this.tax();
 
     if (editing) {
-      // Solo columnas reales de tax_categories (ver nota v1 del archivo).
       const dto: UpdateTaxCategoryDto = {
         name: raw.name.trim(),
         tax_type: raw.tax_type,
         is_inclusive: raw.is_inclusive,
       };
+      if (raw.rate != null) dto.rate = Number(raw.rate);
       const description = raw.description.trim();
       if (description) dto.description = description;
       this.service
@@ -302,6 +309,8 @@ export class TaxFormModalComponent {
     };
     const description = raw.description.trim();
     if (description) dto.description = description;
+    const storeId = this.storeId();
+    if (storeId != null) dto.store_id = storeId;
     this.service
       .create(dto)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -324,7 +333,14 @@ export class TaxFormModalComponent {
 
   private onError(err: unknown, fallback: string): void {
     this.saving.set(false);
-    this.toast.error(typeof err === 'string' ? err : fallback);
+    const view = taxErrorView(err, fallback);
+    const action = view.suggestedAction;
+    this.toast.error(view.message, {
+      action: action
+        ? { label: action.label, onClick: () => void this.router.navigateByUrl(action.route) }
+        : undefined,
+      requestId: view.requestId ?? undefined,
+    });
   }
 
   private close(): void {

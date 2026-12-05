@@ -5,7 +5,12 @@ import { FormsModule } from '@angular/forms';
 
 
 import { AccountingService } from '../../services/accounting.service';
+import { openDocumentFromQuery } from '../../../../../../shared/utils/open-document-from-query.util';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
+import {
+  isOrganizationOwned,
+  organizationOwnedLabel,
+} from '../../../../../../shared/utils/organization-owned.util';
 import {
   FixedAsset,
   FixedAssetCategory,
@@ -111,7 +116,7 @@ interface AssetStats {
               <app-selector
                 class="w-36 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
                 [options]="status_options"
-                [ngModel]="filter_status"
+                [ngModel]="filter_status()"
                 placeholder="Estado"
                 (valueChange)="onFilterStatus($event)"
               ></app-selector>
@@ -218,6 +223,12 @@ interface AssetStats {
                             >{{ asset.category.name }}</span
                           >
                         }
+                        @if (orgOwnedLabel(asset); as owner) {
+                          <span
+                            class="text-[10px] font-bold uppercase text-text-secondary px-1.5 py-0.5 rounded bg-[var(--color-surface-secondary)]"
+                            >{{ owner }}</span
+                          >
+                        }
                         <span
                           class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded"
                           [class]="getStatusClass(asset.status)"
@@ -230,11 +241,11 @@ interface AssetStats {
                       >
                         <span
                           >Costo:
-                          {{ asset.acquisition_cost | currency: 0 }}</span
+                          {{ num(asset.acquisition_cost) | currency }}</span
                         >
                         <span class="font-semibold text-text-primary"
                           >VL:
-                          {{ asset.book_value ?? 0 | currency: 0 }}</span
+                          {{ bookValue(asset) | currency }}</span
                         >
                       </div>
                     </div>
@@ -258,22 +269,25 @@ interface AssetStats {
                     class="col-span-2 text-sm text-text-primary font-medium truncate"
                   >
                     {{ asset.name }}
+                    @if (orgOwnedLabel(asset); as owner) {
+                      <span class="block text-[10px] font-bold uppercase text-text-secondary">{{ owner }}</span>
+                    }
                   </div>
                   <div class="col-span-2 text-xs text-text-secondary">
                     {{ asset.category?.name || '—' }}
                   </div>
                   <div class="col-span-2 text-sm text-right font-mono">
-                    {{ asset.acquisition_cost | currency: 0 }}
+                    {{ num(asset.acquisition_cost) | currency }}
                   </div>
                   <div
                     class="col-span-2 text-sm text-right font-mono text-error"
                   >
-                    {{ asset.accumulated_depreciation | currency: 0 }}
+                    {{ num(asset.accumulated_depreciation) | currency }}
                   </div>
                   <div
                     class="col-span-1 text-sm text-right font-mono font-semibold"
                   >
-                    {{ asset.book_value ?? 0 | currency: 0 }}
+                    {{ bookValue(asset) | currency }}
                   </div>
                   <div class="col-span-1 text-center">
                     <span
@@ -284,7 +298,7 @@ interface AssetStats {
                     </span>
                   </div>
                   <div class="col-span-1 flex items-center justify-end gap-1">
-                    @if (asset.status === 'active') {
+                    @if (asset.status === 'active' && !isOrgOwned(asset)) {
                       <button
                         (click)="openEditModal(asset); $event.stopPropagation()"
                         class="p-1.5 hover:bg-[var(--color-surface-secondary)] rounded text-text-secondary hover:text-[var(--color-primary)]"
@@ -301,10 +315,10 @@ interface AssetStats {
       </app-card>
 
       <!-- Depreciation Run Dialog -->
-      @if (show_depreciation_dialog) {
+      @if (show_depreciation_dialog()) {
         <div
           class="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-          (click)="show_depreciation_dialog = false"
+          (click)="show_depreciation_dialog.set(false)"
         >
           <div
             class="bg-[var(--color-surface)] rounded-xl shadow-xl p-6 w-full max-w-sm mx-4"
@@ -323,7 +337,7 @@ interface AssetStats {
                   >Anio</label
                 >
                 <select
-                  [(ngModel)]="depreciation_year"
+                  [ngModel]="depreciation_year()" (ngModelChange)="depreciation_year.set($event)"
                   class="w-full rounded-lg border border-border px-3 py-2 text-sm bg-[var(--color-surface)]"
                 >
                   @for (y of available_years; track y) {
@@ -336,7 +350,7 @@ interface AssetStats {
                   >Mes</label
                 >
                 <select
-                  [(ngModel)]="depreciation_month"
+                  [ngModel]="depreciation_month()" (ngModelChange)="depreciation_month.set($event)"
                   class="w-full rounded-lg border border-border px-3 py-2 text-sm bg-[var(--color-surface)]"
                 >
                   @for (m of months; track m.value) {
@@ -348,13 +362,13 @@ interface AssetStats {
             <div class="flex justify-end gap-3">
               <app-button
                 variant="outline"
-                (clicked)="show_depreciation_dialog = false"
+                (clicked)="show_depreciation_dialog.set(false)"
                 >Cancelar</app-button
               >
               <app-button
                 variant="primary"
                 (clicked)="runDepreciation()"
-                [loading]="is_running_depreciation"
+                [loading]="is_running_depreciation()"
               >
                 Ejecutar
               </app-button>
@@ -366,7 +380,7 @@ interface AssetStats {
       <!-- Create/Edit Modal -->
       <vendix-fixed-asset-create-modal
         [(isOpen)]="is_create_modal_open"
-        [editAsset]="selected_asset_for_edit"
+        [editAsset]="selected_asset_for_edit()"
         [categories]="categories()"
         (saved)="onAssetSaved()"
       ></vendix-fixed-asset-create-modal>
@@ -374,7 +388,7 @@ interface AssetStats {
       <!-- Detail Modal -->
       <vendix-fixed-asset-detail-modal
         [(isOpen)]="is_detail_modal_open"
-        [asset]="selected_asset_for_detail"
+        [asset]="selected_asset_for_detail()"
         (assetUpdated)="onAssetSaved()"
       ></vendix-fixed-asset-detail-modal>
 
@@ -390,6 +404,10 @@ export class FixedAssetsComponent {
   private destroyRef = inject(DestroyRef);
 private accounting_service = inject(AccountingService);
   private currencyService = inject(CurrencyFormatService);
+
+  // R4: the organization's assets are labelled and read-only in the store.
+  readonly isOrgOwned = isOrganizationOwned;
+  readonly orgOwnedLabel = organizationOwnedLabel;
 
   // Data
   readonly assets = signal<FixedAsset[]>([]);
@@ -410,7 +428,7 @@ private accounting_service = inject(AccountingService);
 
   // Filters
   search_term = signal('');
-  filter_status = '';
+  readonly filter_status = signal('');
   filter_category = '';
 
   status_options = [
@@ -422,17 +440,18 @@ private accounting_service = inject(AccountingService);
   ];
 
   // Modals
-  is_create_modal_open = false;
-  is_detail_modal_open = false;
-  is_categories_modal_open = false;
-  selected_asset_for_edit: FixedAsset | null = null;
-  selected_asset_for_detail: FixedAsset | null = null;
+  // Template-read UI state must be signals (zoneless): plain fields never repaint.
+  readonly is_create_modal_open = signal(false);
+  readonly is_detail_modal_open = signal(false);
+  readonly is_categories_modal_open = signal(false);
+  readonly selected_asset_for_edit = signal<FixedAsset | null>(null);
+  readonly selected_asset_for_detail = signal<FixedAsset | null>(null);
 
   // Depreciation dialog
-  show_depreciation_dialog = false;
-  is_running_depreciation = false;
-  depreciation_year = new Date().getFullYear();
-  depreciation_month = new Date().getMonth() + 1;
+  readonly show_depreciation_dialog = signal(false);
+  readonly is_running_depreciation = signal(false);
+  readonly depreciation_year = signal(new Date().getFullYear());
+  readonly depreciation_month = signal(new Date().getMonth() + 1);
 
   available_years: number[] = [];
   months = [
@@ -455,11 +474,15 @@ private accounting_service = inject(AccountingService);
     this.available_years = [current_year - 1, current_year, current_year + 1];
     this.loadAssets();
     this.loadCategories();
+    // FT1: «Documento origen» of a journal entry → ?assetId=<id>.
+    openDocumentFromQuery('assetId', (id) => this.accounting_service.getFixedAsset(id), (asset) =>
+      this.openDetailModal(asset),
+    );
   }
 loadAssets(): void {
     this.is_loading.set(true);
     const query: Record<string, any> = {};
-    if (this.filter_status) query['status'] = this.filter_status;
+    if (this.filter_status()) query['status'] = this.filter_status();
 
     this.accounting_service
       .getFixedAssets(query)
@@ -492,7 +515,7 @@ loadAssets(): void {
       total: assets.length,
       active: assets.filter((a) => a.status === 'active').length,
       fully_depreciated: assets.filter((a) => a.status === 'fully_depreciated').length,
-      total_book_value: assets.reduce((sum, a) => sum + (a.book_value ?? 0), 0)});
+      total_book_value: assets.reduce((sum, a) => sum + this.bookValue(a), 0)});
   }
 
   private applyFilters(): void {
@@ -508,8 +531,8 @@ loadAssets(): void {
       );
     }
 
-    if (this.filter_status) {
-      result = result.filter((a) => a.status === this.filter_status);
+    if (this.filter_status()) {
+      result = result.filter((a) => a.status === this.filter_status());
     }
 
     this.filtered_assets.set(result);
@@ -521,49 +544,49 @@ loadAssets(): void {
   }
 
   onFilterStatus(status: any): void {
-    this.filter_status = status;
+    this.filter_status.set(status ?? '');
     this.applyFilters();
   }
 
   // ── Modal management ──────────────────────────────────
   openCreateModal(): void {
-    this.selected_asset_for_edit = null;
-    this.is_create_modal_open = true;
+    this.selected_asset_for_edit.set(null);
+    this.is_create_modal_open.set(true);
   }
 
   openEditModal(asset: FixedAsset): void {
-    this.selected_asset_for_edit = asset;
-    this.is_create_modal_open = true;
+    this.selected_asset_for_edit.set(asset);
+    this.is_create_modal_open.set(true);
   }
 
   openDetailModal(asset: FixedAsset): void {
-    this.selected_asset_for_detail = asset;
-    this.is_detail_modal_open = true;
+    this.selected_asset_for_detail.set(asset);
+    this.is_detail_modal_open.set(true);
   }
 
   openCategoriesModal(): void {
-    this.is_categories_modal_open = true;
+    this.is_categories_modal_open.set(true);
   }
 
   openDepreciationDialog(): void {
-    this.show_depreciation_dialog = true;
+    this.show_depreciation_dialog.set(true);
   }
 
   runDepreciation(): void {
-    this.is_running_depreciation = true;
+    this.is_running_depreciation.set(true);
     this.accounting_service
       .runDepreciation({
-        year: this.depreciation_year,
-        month: this.depreciation_month})
+        year: Number(this.depreciation_year()),
+        month: Number(this.depreciation_month())})
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.is_running_depreciation = false;
-          this.show_depreciation_dialog = false;
+          this.is_running_depreciation.set(false);
+          this.show_depreciation_dialog.set(false);
           this.loadAssets();
         },
         error: () => {
-          this.is_running_depreciation = false;
+          this.is_running_depreciation.set(false);
         }});
   }
 
@@ -572,6 +595,16 @@ loadAssets(): void {
   }
 
   // ── Helpers ───────────────────────────────────────────
+  /** Prisma Decimals can arrive as strings; never trust the type. */
+  num(value: number | string | null | undefined): number {
+    return Number(value) || 0;
+  }
+
+  /** Book value = acquisition cost - accumulated depreciation (backend `book_value` is optional). */
+  bookValue(asset: FixedAsset): number {
+    return this.num(asset.acquisition_cost) - this.num(asset.accumulated_depreciation);
+  }
+
   getStatusLabel(status: string): string {
     const labels: Record<string, string> = {
       active: 'Activo',

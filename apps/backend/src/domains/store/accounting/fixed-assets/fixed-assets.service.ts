@@ -4,6 +4,10 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import {
+  ORGANIZATION_OWNED_LABEL,
+  isOrganizationOwnedForStore,
+} from '../../../../common/helpers/store-visibility.helper';
 import { DepreciationCalculatorService } from './depreciation-calculator.service';
 import { CreateFixedAssetDto } from './dto/create-fixed-asset.dto';
 import { UpdateFixedAssetDto } from './dto/update-fixed-asset.dto';
@@ -29,14 +33,54 @@ export class FixedAssetsService {
     return context;
   }
 
+  /** `store_id` de la petición; `null` en peticiones de organización. */
+  private requestStoreId(): number | null {
+    const context = this.getContext();
+    return context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null);
+  }
+
+  /**
+   * F1 r2 P1-N1: desde una tienda, lo creado es siempre de la tienda del
+   * contexto (el cliente no manda `store_id` y no se le cree); solo la
+   * organización (ORG_ADMIN) elige la tienda o lo deja de la organización.
+   */
+  private creationStoreId(dto_store_id?: number | null): number | null {
+    return this.requestStoreId() ?? (dto_store_id || null);
+  }
+
+  private isOrganizationOwned(row: { store_id?: number | null }): boolean {
+    return (
+      row.store_id === null &&
+      isOrganizationOwnedForStore(row, {
+        fiscal_scope: null,
+        store_id: this.requestStoreId(),
+      })
+    );
+  }
+
+  /** F1-R6/F1-R9: rotula lo de la organización; lo de la tienda queda igual. */
+  private withOwnerLabel<T extends { store_id?: number | null }>(row: T) {
+    return this.isOrganizationOwned(row)
+      ? {
+          ...row,
+          owner_scope: 'organization' as const,
+          owner_label: ORGANIZATION_OWNED_LABEL,
+        }
+      : row;
+  }
+
+  /** F1-R6: la tienda no modifica lo de la organización (403). */
+  private assertNotOrganizationOwned(row: { store_id?: number | null }): void {
+    if (this.isOrganizationOwned(row)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORG_RECORD_READ_ONLY,
+        'Este activo fijo es de la organización. Solo se puede consultar desde la tienda.',
+      );
+    }
+  }
+
   async findAll(query: QueryFixedAssetsDto) {
-    const {
-      search,
-      status,
-      category_id,
-      page = 1,
-      limit = 20,
-    } = query;
+    const { search, status, category_id, page = 1, limit = 20 } = query;
     const skip = (page - 1) * limit;
 
     const where: Prisma.fixed_assetsWhereInput = {
@@ -68,7 +112,7 @@ export class FixedAssetsService {
     ]);
 
     return {
-      data,
+      data: data.map((row) => this.withOwnerLabel(row)),
       meta: {
         total,
         page,
@@ -96,7 +140,7 @@ export class FixedAssetsService {
       throw new VendixHttpException(ErrorCodes.FIXED_ASSET_NOT_FOUND);
     }
 
-    return asset;
+    return this.withOwnerLabel(asset);
   }
 
   async create(dto: CreateFixedAssetDto) {
@@ -142,7 +186,7 @@ export class FixedAssetsService {
     const asset = await this.prisma.fixed_assets.create({
       data: {
         organization_id: context.organization_id,
-        store_id: dto.store_id || null,
+        store_id: this.creationStoreId(dto.store_id),
         category_id: dto.category_id || null,
         asset_number,
         name: dto.name,
@@ -168,6 +212,7 @@ export class FixedAssetsService {
 
   async update(id: number, dto: UpdateFixedAssetDto) {
     const asset = await this.findOne(id);
+    this.assertNotOrganizationOwned(asset);
 
     if (asset.status !== 'active') {
       throw new VendixHttpException(ErrorCodes.FIXED_ASSET_ALREADY_DISPOSED);
@@ -209,7 +254,10 @@ export class FixedAssetsService {
         dto.depreciation_start_date,
       );
     if (dto.notes !== undefined) update_data.notes = dto.notes;
-    if (dto.store_id !== undefined) update_data.store_id = dto.store_id;
+    // F1 r3 P2-N1: solo la organización (ORG_ADMIN) cambia el dueño; desde
+    // una tienda el `store_id` del cliente se ignora (no se inventan dueños).
+    if (dto.store_id !== undefined && this.requestStoreId() === null)
+      update_data.store_id = dto.store_id;
 
     return this.prisma.fixed_assets.update({
       where: { id },
@@ -224,6 +272,7 @@ export class FixedAssetsService {
 
   async retire(id: number) {
     const asset = await this.findOne(id);
+    this.assertNotOrganizationOwned(asset);
 
     if (asset.status !== 'active' && asset.status !== 'fully_depreciated') {
       throw new VendixHttpException(ErrorCodes.FIXED_ASSET_ALREADY_DISPOSED);
@@ -241,6 +290,7 @@ export class FixedAssetsService {
 
   async dispose(id: number, dto: DisposeAssetDto) {
     const asset = await this.findOne(id);
+    this.assertNotOrganizationOwned(asset);
     const context = this.getContext();
 
     if (asset.status === 'disposed') {
@@ -273,6 +323,7 @@ export class FixedAssetsService {
       disposal_amount,
       book_value,
       gain_loss,
+      disposal_date: updated.disposal_date,
       user_id: context.user_id,
     });
 
@@ -306,11 +357,36 @@ export class FixedAssetsService {
     const { year, month } = dto;
     const period_date = new Date(year, month - 1, 1); // First day of the month
 
+    // C-21: never depreciate over a closed (or closing) period. Before, the
+    // depreciation row and the asset were updated and only the entry was
+    // rejected, so the books and the asset drifted apart silently.
+    const closed_period = await this.prisma.fiscal_periods.findFirst({
+      where: {
+        status: { in: ['closing', 'closed'] },
+        start_date: { lte: period_date },
+        end_date: { gte: period_date },
+      },
+      select: { name: true, status: true },
+    });
+    if (closed_period) {
+      const state =
+        closed_period.status === 'closing' ? 'está en cierre' : 'está cerrado';
+      throw new VendixHttpException(
+        ErrorCodes.ACC_CONFLICT_001,
+        `El periodo ${closed_period.name} ${state}: no se puede depreciar ${String(month).padStart(2, '0')}/${year}. ` +
+          'Deprecia un mes abierto o reabre el periodo.',
+      );
+    }
+
     // Find all active assets for this organization
+    // F1-R6: desde una tienda solo se deprecian los activos de la tienda; los
+    // de la organización los deprecia la organización.
+    const request_store_id = this.requestStoreId();
     const active_assets = await this.prisma.fixed_assets.findMany({
       where: {
         status: 'active',
         depreciation_start_date: { lte: period_date },
+        ...(request_store_id != null && { store_id: request_store_id }),
       },
     });
 
@@ -351,19 +427,10 @@ export class FixedAssetsService {
         Number(asset.accumulated_depreciation) + monthly_amount;
       const new_book_value = Number(asset.acquisition_cost) - new_accumulated;
 
-      // Create depreciation entry and update asset in transaction
-      await this.prisma.$transaction(async (tx: any) => {
-        await tx.depreciation_entries.create({
-          data: {
-            fixed_asset_id: asset.id,
-            period_date,
-            depreciation_amount: new Prisma.Decimal(monthly_amount),
-            accumulated_total: new Prisma.Decimal(new_accumulated),
-            book_value: new Prisma.Decimal(new_book_value),
-            status: 'posted',
-          },
-        });
-
+      // Create depreciation entry and update asset in transaction.
+      // F1 r4 P1-1: only an asset still `active` advances; a retirement or
+      // disposal that lands after the read above stops its depreciation.
+      const depreciation_entry = await this.prisma.$transaction(async (tx: any) => {
         const update_data: any = {
           accumulated_depreciation: new Prisma.Decimal(new_accumulated),
           updated_at: new Date(),
@@ -374,16 +441,32 @@ export class FixedAssetsService {
           update_data.status = 'fully_depreciated';
         }
 
-        await tx.fixed_assets.update({
-          where: { id: asset.id },
+        const moved = await tx.fixed_assets.updateMany({
+          where: { id: asset.id, status: 'active' },
           data: update_data,
+        });
+        if (moved.count === 0) return null;
+
+        return tx.depreciation_entries.create({
+          data: {
+            fixed_asset_id: asset.id,
+            period_date,
+            depreciation_amount: new Prisma.Decimal(monthly_amount),
+            accumulated_total: new Prisma.Decimal(new_accumulated),
+            book_value: new Prisma.Decimal(new_book_value),
+            status: 'posted',
+          },
         });
       });
 
-      // Emit event for auto accounting entry
+      if (!depreciation_entry) continue;
+
+      // Emit event for auto accounting entry. `depreciation_entry_id` is the
+      // per-asset-and-month idempotency key of the entry (C-09).
       this.event_emitter.emit('depreciation.posted', {
         asset_id: asset.id,
         asset_number: asset.asset_number,
+        depreciation_entry_id: depreciation_entry.id,
         organization_id: asset.organization_id,
         store_id: asset.store_id,
         amount: monthly_amount,
@@ -421,6 +504,10 @@ export class FixedAssetsService {
     });
 
     return assets.map((asset) => ({
+      ...(this.isOrganizationOwned(asset) && {
+        owner_scope: 'organization' as const,
+        owner_label: ORGANIZATION_OWNED_LABEL,
+      }),
       asset_number: asset.asset_number,
       name: asset.name,
       category: asset.category?.name || null,

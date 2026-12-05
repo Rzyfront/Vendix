@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -64,6 +64,7 @@ import {
   WithholdingFlowService,
   WithholdingResolution,
 } from '../../withholding-tax/withholding-flow.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import {
   WithholdingLine,
   WithholdingRoleValue,
@@ -118,7 +119,14 @@ import type {
   EmitReadinessVerdict,
 } from './emit-readiness.contract';
 import { FiscalProductionReadinessService } from '../providers/fiscal-production-readiness.service';
-import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
+import {
+  PlanEmissionDocument,
+  PlanEmissionGateService,
+} from '../../subscriptions/services/plan-emission-gate.service';
+import {
+  emissionDocumentFor,
+  invoicingAreaError,
+} from '../services/invoice-emission-gate.service';
 import {
   EMIT_READINESS_CTA,
   exceptionToFinding,
@@ -425,6 +433,12 @@ type DianProviderInvoiceData = ProviderInvoiceData &
 interface WithholdingBatch {
   role: WithholdingRoleValue;
   resolution: WithholdingResolution;
+  /**
+   * R9 · DT-76 — la retención practicada no se pudo calcular porque falta la
+   * UVT del año. Al persistir, la compra del documento soporte queda con una
+   * retención tardía pendiente.
+   */
+  uvt_missing?: boolean;
 }
 
 /**
@@ -790,6 +804,10 @@ export class InvoiceFlowService {
     // `SubscriptionsModule`; sin él no se consulta el plan.
     @Optional()
     private readonly planEmissionGate?: PlanEmissionGateService,
+    // R9 · DT-76 — retención tardía. Opcional por los specs que construyen
+    // con `new`; sin él la falta de UVT solo se registra en el log, como antes.
+    @Optional()
+    private readonly lateWithholding?: LateWithholdingService,
   ) {}
 
   /**
@@ -961,6 +979,18 @@ export class InvoiceFlowService {
         { role: 'self', resolution: self },
       ];
     } catch (error) {
+      if (is_support_document && LateWithholdingService.isUvtMissing(error)) {
+        this.logger.warn(
+          `UVT missing for support document #${invoice.id}; its practiced withholding stays pending (R9).`,
+        );
+        return [
+          {
+            role: 'practiced',
+            resolution: { lines: [], uvt_value_used: 0, counterparty_type: null },
+            uvt_missing: true,
+          },
+        ];
+      }
       this.logger.error(
         `Withholding resolution failed for invoice #${invoice.id}; degrading to empty breakdown: ${
           error instanceof Error ? error.message : String(error)
@@ -1001,6 +1031,10 @@ export class InvoiceFlowService {
     const persisted: WithholdingLine[] = [];
 
     for (const batch of batches) {
+      if (batch.uvt_missing) {
+        await this.registerLateWithholding(invoice);
+        continue;
+      }
       if (batch.resolution.lines.length === 0) continue;
 
       try {
@@ -1125,32 +1159,38 @@ export class InvoiceFlowService {
    *
    * El ModuleFlowGuard ya bloquea la entrada HTTP, pero send()/accept()
    * también pueden ser invocados por rutas internas (reintentos en cola,
-   * futura auto-emisión desde POS) que no pasan por el controller. Solo
-   * responsables fiscales con `fiscal_status.invoicing` ACTIVE/LOCKED
-   * pueden transmitir/aceptar; fail-closed ante área inactiva.
+   * auto-emisión desde POS) que no pasan por el controller.
    *
-   * Con el área activa, el plan tiene que incluir la emisión (QUI-680,
-   * `PLAN_MODULE_NOT_INCLUDED`).
+   * F2 (DT-4): primero el plan (QUI-680, `PLAN_MODULE_NOT_INCLUDED`, con el
+   * texto del documento), después el área (`INVOICING_AREA_001`, F2-R8: antes
+   * era un `ForbiddenException` sin código). Fail-closed ante área inactiva.
+   * La habilitación no se pide aquí: el documento ya está numerado y F2 no
+   * agrega candados a send/accept (F2-R14).
    */
-  private async assertInvoicingAreaActive(invoice: {
-    organization_id: number | null;
-    store_id: number | null;
-  }): Promise<void> {
+  private async assertInvoicingAreaActive(
+    invoice: {
+      organization_id: number | null;
+      store_id: number | null;
+      invoice_type?: string | null;
+      invoice_number?: string | null;
+    },
+    document: PlanEmissionDocument = emissionDocumentFor(invoice.invoice_type),
+  ): Promise<void> {
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      {
+        organization_id: invoice.organization_id,
+        store_id: invoice.store_id,
+      },
+      { document, document_number: invoice.invoice_number ?? null },
+    );
+
     const enabled = await this.fiscal_gate.isAreaEnabled(
       Number(invoice.organization_id),
       invoice.store_id != null ? Number(invoice.store_id) : null,
       'invoicing',
     );
-    if (!enabled) {
-      throw new ForbiddenException(
-        'Fiscal area "invoicing" is inactive for this tenant',
-      );
-    }
-
-    await this.planEmissionGate?.assertIncludes('invoicing', {
-      organization_id: invoice.organization_id,
-      store_id: invoice.store_id,
-    });
+    if (!enabled) throw invoicingAreaError(invoice);
   }
 
   private getContext() {
@@ -1669,6 +1709,44 @@ export class InvoiceFlowService {
     return config?.id ?? null;
   }
 
+  /**
+   * R9 · DT-76 — la compra del documento soporte queda con su retención
+   * practicada pendiente: el próximo pago la descuenta si aún hay saldo; si ya
+   * se pagó, decide el contador. Sin compra (o sin proveedor) no hay a qué
+   * pago engancharla: queda solo el aviso en el log. Nunca rompe la aceptación.
+   */
+  private async registerLateWithholding(invoice: any): Promise<void> {
+    if (!this.lateWithholding) return;
+    if (invoice.purchase_order_id == null || invoice.supplier_id == null) {
+      this.logger.warn(
+        `Support document #${invoice.id} has no purchase order; its pending withholding cannot be tracked.`,
+      );
+      return;
+    }
+    try {
+      await this.lateWithholding.registerPending({
+        organization_id: Number(invoice.organization_id),
+        store_id: invoice.store_id != null ? Number(invoice.store_id) : null,
+        accounting_entity_id:
+          invoice.accounting_entity_id != null
+            ? Number(invoice.accounting_entity_id)
+            : null,
+        purchase_order_id: Number(invoice.purchase_order_id),
+        supplier_id: Number(invoice.supplier_id),
+        invoice_id: Number(invoice.id),
+        year: new Date().getFullYear(),
+        base_amount: Number(invoice.subtotal_amount),
+        iva_amount: Number(invoice.tax_amount),
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to register late withholding for support document #${invoice.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
   private async ensureSupportDocumentAccountsPayable(invoice: any) {
     if (!invoice.supplier_id) return null;
 
@@ -1912,10 +1990,14 @@ export class InvoiceFlowService {
     // QUI-680: `validate()` puede numerar un borrador sin número (más abajo),
     // y un consecutivo gastado no se devuelve. Un borrador creado antes de
     // bajar a un plan sin FE no puede gastarlo: el plan se juzga antes.
-    await this.planEmissionGate?.assertIncludes('invoicing', {
-      organization_id: invoice.organization_id,
-      store_id: invoice.store_id,
-    });
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      {
+        organization_id: invoice.organization_id,
+        store_id: invoice.store_id,
+      },
+      { document: emissionDocumentFor(invoice.invoice_type) },
+    );
     await this.assertOrderPaidForEmission(invoice);
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,
@@ -2000,6 +2082,9 @@ export class InvoiceFlowService {
         await this.invoice_number_generator.generateNextNumber({
           document_type,
           accounting_entity_id: invoice.accounting_entity_id,
+          // F8 · la tienda de la FACTURA, no la de la petición: en modo
+          // organización la resolución se elige por la tienda que emite.
+          store_id: invoice.store_id,
         });
       invoice = await this.prisma.invoices.update({
         where: { id },
@@ -4968,6 +5053,15 @@ export class InvoiceFlowService {
             include: INVOICE_INCLUDE,
           });
 
+      // Señal para los webhooks de /v1 (post-piloto F4): solo avisa, no cambia
+      // nada del documento. `emit` no espera a los listeners.
+      this.event_emitter.emit('invoice.dian_rejected', {
+        invoice_id: id,
+        store_id: invoice.store_id,
+        organization_id: invoice.organization_id,
+        invoice_type: invoice.invoice_type,
+      });
+
       // EL MOTIVO REAL, NO SOLO EL HECHO. La DIAN nombra la regla que se violó
       // («Valor del CUFE no está calculado correctamente») y esa frase es la única
       // que le dice al comerciante qué corregir. Viaja en `details.dian_errors`
@@ -5357,7 +5451,9 @@ export class InvoiceFlowService {
       await markContractFiscalAcceptance(this.prisma, invoice);
       return invoice;
     }
-    await this.assertInvoicingAreaActive(invoice);
+    // Q46 = B · DT-72: aceptar un documento ya emitido toca la DIAN y pide el
+    // plan; el documento no cambia de estado si el plan no lo incluye.
+    await this.assertInvoicingAreaActive(invoice, 'document_event');
     this.validateTransition(invoice.status, 'accepted');
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,
@@ -5452,6 +5548,16 @@ export class InvoiceFlowService {
 
   async reject(id: number) {
     const invoice = await this.getInvoice(id);
+    // Q46 = B · DT-72: rechazar un documento ya emitido pide el plan, igual que
+    // aceptarlo. Solo el plan: el área no se agrega aquí (F2-R14).
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      {
+        organization_id: invoice.organization_id,
+        store_id: invoice.store_id,
+      },
+      { document: 'document_event', document_number: invoice.invoice_number },
+    );
     this.validateTransition(invoice.status, 'rejected');
     await this.assertFiscalPeriodOpen(
       invoice.accounting_entity_id,

@@ -1,6 +1,7 @@
 import page from './received-documents-page.component.ts?source' with { loader: 'text' };
 import facade from './received-documents-inbox.facade.ts?source' with { loader: 'text' };
 import emailChild from './received-email-messages.component.ts?source' with { loader: 'text' };
+import emailService from './received-email-reception.service.ts?source' with { loader: 'text' };
 import emailTypes from './received-email-reception.interface.ts?source' with { loader: 'text' };
 import backendEmailTypes from '../../../../../../../../backend/src/domains/received-documents/interfaces/document-email-reception.interface.ts?source' with { loader: 'text' };
 import service from './received-documents.service.ts?source' with { loader: 'text' };
@@ -119,7 +120,8 @@ describe('email inbox area integration contracts (source guards, no runtime clai
   it('binds authenticated store context and independent permissions, actual store timezone and safe child outputs', () => {
     expect(page).toContain('[tenantKey]="tenantKey()" [contextReady]="scopeReady()"');
     expect(page).toContain('[canImport]="canImportInCurrentScope()" [canConfigure]="canConfigureEmail()" [canSync]="canSyncEmail()"');
-    expect(page).toContain("this.auth.hasPermission('invoicing:received:connections:sync')");
+    expect(page).toContain("this.auth.hasPermission(`${this.permissionPrefix}:connections:sync`)");
+    expect(page).toContain("private readonly permissionPrefix = this.scope === 'store' ? 'invoicing:received' : 'organization:invoicing:received'");
     expect(page).toContain('[timezone]="timezone()"');
     expect(page).toContain("readonly timezone = computed(() => this.storeSettings.settings()?.general?.timezone ?? 'America/Bogota')");
     expect(page).toContain('(documentRequested)="onEmailDocumentRequested($event)"');
@@ -157,6 +159,25 @@ describe('email inbox area integration contracts (source guards, no runtime clai
   });
 });
 
+
+describe('organization email reception (D-10, source guards)', () => {
+  it('enables the email tabs, history and wizard in the organization panel only with an establishment selected', () => {
+    expect(page).toContain('readonly emailAreaEnabled = computed(() => this.canRead() && (this.scope === \'store\' || this.emailStoreId() !== null))');
+    expect(page).toContain('@if (emailAreaEnabled()) {');
+    expect(page).not.toContain("@if (scope === 'store' && canRead())");
+    expect(page).toContain('[organizationStoreId]="emailStoreId()"');
+    expect(page).toContain('[allowConsolidated]="false"');
+  });
+  it('uses the organization permission names and keeps the store panel on its own', () => {
+    expect(page).toContain('this.auth.hasPermission(`${this.permissionPrefix}:connections:configure`)');
+    expect(page).toContain("this.scope === 'organization'\n    ? (this.requiresStoreSelector() ? (this.storeId() ?? null) : this.orgEmailStoreId()) : null");
+  });
+  it('points the email service to the organization endpoint with store_id only for an establishment', () => {
+    expect(emailService).toContain('/organization/invoicing/received-documents/email-reception');
+    expect(emailService).toContain("params.set('store_id', String(storeId))");
+    expect(emailService).toContain('storeId != null ? this.orgBase : this.base');
+  });
+});
 
 describe('email manual-import fallback selector (source contract, not browser QA)', () => {
   it('offers the three existing import paths without using the rejected email attachments', () => {

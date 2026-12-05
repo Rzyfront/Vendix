@@ -1741,3 +1741,72 @@ describe('RecipesService — firma de imágenes (recipe-profile-ui)', () => {
     );
   });
 });
+
+describe('RecipesService — getStats (tarjetas de la lista)', () => {
+  const buildStatsService = async (counts: {
+    total: number;
+    active: number;
+    items: number;
+  }) => {
+    const prisma = {
+      recipes: {
+        count: jest.fn().mockImplementation((args?: any) =>
+          Promise.resolve(
+            args?.where?.is_active === true ? counts.active : counts.total,
+          ),
+        ),
+      },
+      recipe_items: { count: jest.fn().mockResolvedValue(counts.items) },
+    };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        RecipesService,
+        { provide: StorePrismaService, useValue: prisma },
+        { provide: S3Service, useValue: {} },
+      ],
+    }).compile();
+    return { service: module.get(RecipesService), prisma };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('cuenta todas las recetas de la tienda, no solo una página', async () => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: 10,
+      is_super_admin: false,
+      is_owner: true,
+    } as RequestContext);
+    const { service, prisma } = await buildStatsService({
+      total: 20,
+      active: 16,
+      items: 64,
+    });
+
+    await expect(service.getStats()).resolves.toEqual({
+      total: 20,
+      active: 16,
+      inactive: 4,
+      total_items: 64,
+    });
+    // Sin skip/take: el conteo no depende de la paginación de la tabla.
+    expect(prisma.recipes.count).toHaveBeenCalledWith();
+    expect(prisma.recipes.count).toHaveBeenCalledWith({
+      where: { is_active: true },
+    });
+  });
+
+  it('exige contexto de tienda', async () => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue(undefined as unknown as RequestContext);
+    const { service } = await buildStatsService({
+      total: 0,
+      active: 0,
+      items: 0,
+    });
+
+    await expect(service.getStats()).rejects.toBeInstanceOf(
+      VendixHttpException,
+    );
+  });
+});

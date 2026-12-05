@@ -51,5 +51,7 @@ import { OrgPayrollReportsService } from './payroll/org-payroll-reports.service'
     OrgFinancialReportsService,
     OrgPayrollReportsService,
   ],
+  // F9-R6: the organization's consolidation reads these reports.
+  exports: [OrgFinancialReportsService],
 })
 export class OrgReportsModule {}

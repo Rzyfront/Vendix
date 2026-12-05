@@ -1,5 +1,6 @@
 import { ReportCategory, ReportCategoryId, ReportDefinition, ReportType } from '../interfaces/report.interface';
-import { formatPercentFromFraction } from './report-formatters';
+import { formatPaymentMethods, formatPercentFromFraction } from './report-formatters';
+import { acquisitionChannelLabel } from '../../analytics/utils/acquisition-channel.util';
 
 /** Etiquetas ES de los estados committed de una orden de compra. */
 const PURCHASE_ORDER_STATUS_LABELS: Record<string, string> = {
@@ -1095,6 +1096,79 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     exportEndpoint: 'store/analytics/inventory/ingredient-consumption/export',
   },
 
+  {
+    id: 'inventory-production-by-plant',
+    category: 'inventory',
+    title: 'Producción por planta',
+    description: 'Órdenes, cantidad y costos de producción separados por planta',
+    detailedDescription:
+      'Compara las plantas de la tienda en el período: órdenes producidas, cantidad producida, costo planificado de lo producido, costo real, variación y costo unitario promedio. Cada entrega cuenta en el período en que se produjo: una orden parcial reparte su producción entre los períodos de sus entregas.',
+    icon: 'factory',
+    route: '/admin/reports/inventory/inventory-production-by-plant',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'plant_id',
+    dataFilters: [
+      { key: 'plant_id', label: 'Planta', placeholder: 'Todas', optionsSource: 'plants' },
+    ],
+    columns: [
+      { key: 'plant_name', header: 'Planta', type: 'text' },
+      { key: 'orders_count', header: 'Órdenes producidas', type: 'number', footer: 'sum' },
+      // Sin pie de suma: cada planta produce en sus propias unidades.
+      { key: 'produced_qty', header: 'Cantidad producida', type: 'number' },
+      { key: 'standard_cost', header: 'Costo planificado', type: 'currency', footer: 'sum' },
+      { key: 'actual_cost', header: 'Costo real', type: 'currency', footer: 'sum' },
+      { key: 'cost_variance', header: 'Variación', type: 'currency', footer: 'sum' },
+      { key: 'avg_unit_cost', header: 'Costo unitario promedio', type: 'currency' },
+    ],
+    exportFilename: 'produccion_por_planta',
+    stats: [
+      { key: 'actual_cost', label: 'Costo real', type: 'currency', icon: 'dollar-sign' },
+      { key: 'cost_variance', label: 'Variación de costo', type: 'currency', icon: 'trending-up' },
+      { key: 'orders_count', label: 'Órdenes producidas', type: 'number', icon: 'clipboard-check' },
+      { key: 'plants_count', label: 'Plantas', type: 'number', icon: 'factory' },
+    ],
+    dataEndpoint: 'store/manufacturing/reports/production-by-plant',
+    exportEndpoint: 'store/manufacturing/reports/production-by-plant/export',
+  },
+
+  {
+    id: 'inventory-consumption-by-plant',
+    category: 'inventory',
+    title: 'Consumo de insumos por planta',
+    description: 'Insumos consumidos y su costo, por planta',
+    detailedDescription:
+      'Detalla qué insumos consumió cada planta en el período, con cantidad, unidad y costo. Usa las mismas entregas que el reporte de producción por planta, cada una en el período en que se produjo.',
+    icon: 'factory',
+    route: '/admin/reports/inventory/inventory-consumption-by-plant',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    // Clave compuesta `plant_id:product_id`: el mismo insumo sale en varias plantas.
+    trackKey: 'row_key',
+    dataFilters: [
+      { key: 'plant_id', label: 'Planta', placeholder: 'Todas', optionsSource: 'plants' },
+    ],
+    columns: [
+      { key: 'plant_name', header: 'Planta', type: 'text' },
+      { key: 'supply_name', header: 'Insumo', type: 'text' },
+      { key: 'sku', header: 'SKU', type: 'text' },
+      { key: 'unit', header: 'Unidad', type: 'text' },
+      // Sin pie de suma: g, kg y unidades no se suman entre sí.
+      { key: 'consumed_qty', header: 'Cantidad consumida', type: 'number' },
+      { key: 'total_cost', header: 'Costo', type: 'currency', footer: 'sum' },
+    ],
+    exportFilename: 'consumo_insumos_por_planta',
+    stats: [
+      { key: 'total_cost', label: 'Costo total insumos', type: 'currency', icon: 'dollar-sign' },
+      { key: 'consumed_lines', label: 'Insumos', type: 'number', icon: 'package' },
+      { key: 'plants_count', label: 'Plantas', type: 'number', icon: 'factory' },
+    ],
+    dataEndpoint: 'store/manufacturing/reports/consumption-by-plant',
+    exportEndpoint: 'store/manufacturing/reports/consumption-by-plant/export',
+  },
+
   // ─── PRODUCTOS (3) ────────────────────────────────────────────────────────────
 
   {
@@ -1233,27 +1307,40 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'customer-acquisition',
     category: 'customers',
-    title: 'Adquisicion',
-    description: 'Nuevos clientes y canales de adquisicion',
-    detailedDescription: 'Rastrea nuevos clientes e identifica cuales canales estan trayendo mas conversiones.',
+    title: 'Adquisición',
+    description: 'Nuevos clientes y canal de su primera compra',
+    // QUI-627: filas = `channels` del endpoint; stats = su `summary`.
+    detailedDescription:
+      'Clientes nuevos por vinculación a la tienda y canal de su primera compra consumada. ' +
+      'Canal de la primera compra (aproximación): no hay campo de origen del cliente. ' +
+      '«Sin compra» agrupa a los vinculados en el período que aún no compran.',
     icon: 'user-plus',
     route: '/admin/reports/customers/customer-acquisition',
     requiresDateRange: true,
     requiresFiscalPeriod: false,
     type: 'list' as ReportType,
     trackKey: 'channel',
+    rowsPath: 'channels',
     columns: [
-      { key: 'channel', header: 'Canal', type: 'text' },
-      { key: 'orders', header: 'Ordenes', type: 'number', footer: 'sum' },
+      {
+        key: 'channel',
+        header: 'Canal',
+        type: 'text',
+        transform: (value: string) => acquisitionChannelLabel(value),
+      },
+      { key: 'customers', header: 'Clientes', type: 'number', footer: 'sum' },
+      { key: 'customers_percentage', header: '% clientes', type: 'percentage' },
+      { key: 'orders', header: 'Órdenes', type: 'number', footer: 'sum' },
+      { key: 'orders_percentage', header: '% órdenes', type: 'percentage' },
       { key: 'revenue', header: 'Ingreso', type: 'currency', footer: 'sum' },
-      { key: 'percentage', header: 'Participacion', type: 'percentage' },
+      { key: 'revenue_percentage', header: '% ingreso', type: 'percentage' },
     ],
     exportFilename: 'adquisicion-clientes',
     stats: [
-      { key: 'total_new_customers', label: 'Clientes Nuevos', type: 'number', icon: 'user-plus' },
-      { key: 'total_revenue', label: 'Ingreso Total', type: 'currency', icon: 'dollar-sign' },
-      { key: 'total_orders', label: 'Total Ordenes', type: 'number', icon: 'shopping-cart' },
-      { key: '_count', label: 'Canales', type: 'number', icon: 'share-2' },
+      { key: 'total_new_customers', label: 'Clientes nuevos', type: 'number', icon: 'user-plus' },
+      { key: 'total_customers', label: 'Acumulado al cierre', type: 'number', icon: 'users' },
+      { key: 'total_orders', label: 'Órdenes de la cohorte', type: 'number', icon: 'shopping-cart' },
+      { key: 'total_revenue', label: 'Ingreso de la cohorte', type: 'currency', icon: 'dollar-sign' },
     ],
     dataEndpoint: 'store/analytics/customers/channels',
   },
@@ -1369,7 +1456,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     exportEndpoint: 'store/analytics/customers/receivable/export',
   },
 
-  // ─── CONTABILIDAD (11) ────────────────────────────────────────────────────────
+  // ─── CONTABILIDAD (12) ────────────────────────────────────────────────────────
 
   {
     id: 'trial-balance',
@@ -1392,8 +1479,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     columns: [
       { key: 'account_code', header: 'Codigo', type: 'text' },
       { key: 'account_name', header: 'Cuenta', type: 'text' },
-      { key: 'total_debit', header: 'Debito', type: 'currency', footer: 'sum' },
-      { key: 'total_credit', header: 'Credito', type: 'currency', footer: 'sum' },
+      { key: 'total_debit', header: 'Débito', type: 'currency', footer: 'sum' },
+      { key: 'total_credit', header: 'Crédito', type: 'currency', footer: 'sum' },
       { key: 'balance', header: 'Saldo', type: 'currency', footer: 'sum' },
     ],
     exportFilename: 'trial_balance',
@@ -1481,9 +1568,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     columns: [
       { key: 'entry_date', header: 'Fecha', type: 'date' },
       { key: 'entry_number', header: 'No. Asiento', type: 'text' },
-      { key: 'entry_description', header: 'Descripcion', type: 'text' },
-      { key: 'debit_amount', header: 'Debito', type: 'currency', footer: 'sum' },
-      { key: 'credit_amount', header: 'Credito', type: 'currency', footer: 'sum' },
+      { key: 'entry_description', header: 'Descripción', type: 'text' },
+      { key: 'debit_amount', header: 'Débito', type: 'currency', footer: 'sum' },
+      { key: 'credit_amount', header: 'Crédito', type: 'currency', footer: 'sum' },
       { key: 'running_balance', header: 'Saldo', type: 'currency' },
     ],
     exportFilename: 'general_ledger',
@@ -1495,6 +1582,39 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     ],
     dataEndpoint: 'store/accounting/reports/general-ledger',
     fullViewRoute: '/admin/accounting/reports/general-ledger',
+  },
+
+  {
+    // FT2 · RT4.1: libro auxiliar por cuenta y por tercero (pantalla propia,
+    // pide cuenta o tercero antes de consultar).
+    id: 'subsidiary-ledger',
+    category: 'accounting',
+    title: 'Libro Auxiliar',
+    description: 'Movimientos por cuenta y por tercero con saldo inicial y final',
+    detailedDescription:
+      'Elige una cuenta (con sus subcuentas), un tercero por NIT o nombre, o los dos. Muestra el saldo inicial, cada movimiento con su documento origen y el saldo final según la naturaleza de la cuenta.',
+    icon: 'book-open',
+    route: '/admin/reports/accounting/subsidiary-ledger',
+    requiresDateRange: true,
+    requiresFiscalPeriod: false,
+    type: 'list' as ReportType,
+    trackKey: 'entry_number',
+    columns: [
+      { key: 'entry_date', header: 'Fecha', type: 'date' },
+      { key: 'entry_number', header: 'No. Asiento', type: 'text' },
+      { key: 'source', header: 'Documento origen', type: 'text' },
+      { key: 'third_party_display', header: 'Tercero', type: 'text' },
+      { key: 'store_name', header: 'Tienda', type: 'text' },
+      { key: 'line_description', header: 'Descripción', type: 'text' },
+      { key: 'debit_amount', header: 'Débito', type: 'currency', footer: 'sum' },
+      { key: 'credit_amount', header: 'Crédito', type: 'currency', footer: 'sum' },
+      { key: 'running_balance', header: 'Saldo', type: 'currency' },
+    ],
+    exportFilename: 'subsidiary_ledger',
+    dataEndpoint: 'store/accounting/reports/auxiliary-ledger',
+    // Sin cuenta ni tercero el endpoint responde 400: solo lo consulta su pantalla.
+    ownScreen: true,
+    fullViewRoute: '/admin/accounting/reports/subsidiary-ledger',
   },
 
   // ─── FINANCIERO (5) ───────────────────────────────────────────────────────────
@@ -1577,7 +1697,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Arqueo de Caja',
     description: 'Sesiones de caja con apertura, cierre esperado, real y diferencia',
     detailedDescription:
-      'Detalle de cada sesión de caja: quién la abrió y cerró, monto de apertura, total de ventas y gastos, cierre esperado vs real, y la diferencia (descuadre). Útil para auditar cuadres diarios y detectar fugas.',
+      'Detalle de cada sesión de caja: quién la abrió y cerró, monto de apertura, ventas con su desglose por método de pago, salidas de caja, cierre esperado vs real, y la diferencia (descuadre). Útil para auditar cuadres diarios y detectar fugas. El archivo incluye la hoja «Detalle por método».',
     icon: 'cash',
     route: '/admin/reports/financial/cash-sessions',
     requiresDateRange: true,
@@ -1590,18 +1710,36 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'register_name', header: 'Caja', type: 'text' },
       { key: 'opened_by_name', header: 'Abrió', type: 'text' },
       { key: 'closed_by_name', header: 'Cerró', type: 'text' },
-      { key: 'opening_amount', header: 'Monto Apertura', type: 'currency' },
+      { key: 'opening_amount', header: 'Monto Apertura', type: 'currency', footer: 'sum' },
       { key: 'total_sales', header: 'Ventas', type: 'currency', footer: 'sum' },
-      { key: 'total_expenses', header: 'Gastos', type: 'currency', footer: 'sum' },
-      { key: 'expected_closing_amount', header: 'Cierre Esperado', type: 'currency' },
-      { key: 'actual_closing_amount', header: 'Cierre Real', type: 'currency' },
+      // QUI-543: desglose por método (misma fuente que el cierre de caja). En
+      // el XLSX va en la hoja «Detalle por método».
+      { key: 'payment_methods', header: 'Métodos', type: 'text', transform: formatPaymentMethods },
+      // Llave `total_expenses` conservada por contrato (Vexi / registry): suma
+      // los `cash_out` de la sesión, las salidas del cajón.
+      { key: 'total_expenses', header: 'Salidas de caja', type: 'currency', footer: 'sum' },
+      { key: 'expected_closing_amount', header: 'Cierre Esperado', type: 'currency', footer: 'sum' },
+      { key: 'actual_closing_amount', header: 'Cierre Real', type: 'currency', footer: 'sum' },
       { key: 'difference', header: 'Diferencia', type: 'currency', footer: 'sum' },
       { key: 'status', header: 'Estado', type: 'text' },
     ],
+    // QUI-543: preview reducido; el XLSX conserva todas las columnas.
+    previewColumns: [
+      'opened_at',
+      'register_name',
+      'opened_by_name',
+      'total_sales',
+      'payment_methods',
+      'expected_closing_amount',
+      'actual_closing_amount',
+      'difference',
+    ],
+    // Consulta pesada (sesiones + movimientos): 5 min de caché por página/rango.
+    cacheTtlMs: 5 * 60_000,
     exportFilename: 'arqueo_caja',
     stats: [
       { key: 'total_sales', label: 'Total Ventas', type: 'currency', icon: 'dollar-sign' },
-      { key: 'total_expenses', label: 'Total Gastos', type: 'currency', icon: 'trending-down' },
+      { key: 'total_expenses', label: 'Total Salidas de caja', type: 'currency', icon: 'trending-down' },
       { key: 'difference', label: 'Descuadre Total', type: 'currency', icon: 'alert-triangle' },
     ],
     dataEndpoint: 'store/analytics/financial/cash-sessions',
@@ -1689,6 +1827,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     columns: [
       { key: 'period', header: 'Período', type: 'text' },
       { key: 'payroll_number', header: 'No. Nómina', type: 'text' },
+      { key: 'status_label', header: 'Estado', type: 'text' },
+      { key: 'frequency_label', header: 'Frecuencia', type: 'text' },
+      { key: 'payment_date', header: 'Fecha de pago', type: 'text' },
       { key: 'employee_count', header: 'Empleados', type: 'number', footer: 'sum' },
       { key: 'total_earnings', header: 'Devengado', type: 'currency', footer: 'sum' },
       { key: 'total_deductions', header: 'Deducciones', type: 'currency', footer: 'sum' },
@@ -1703,6 +1844,16 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'net_pay', label: 'Total Neto', type: 'currency', icon: 'dollar-sign' },
     ],
     dataEndpoint: 'store/reports/payroll/summary',
+    exportEndpoint: 'store/reports/payroll/summary/export',
+    pdfEndpoint: 'store/reports/payroll/summary/export-pdf',
+    defaultRangeMonthsBack: 1,
+    rowAction: {
+      label: 'Ver nómina',
+      icon: 'eye',
+      route: '/admin/payroll/runs',
+      idKey: 'run_id',
+      queryParam: 'run',
+    },
   },
 
   {
@@ -1722,6 +1873,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'employee_name', header: 'Empleado', type: 'text' },
       { key: 'position', header: 'Cargo', type: 'text' },
       { key: 'department', header: 'Departamento', type: 'text' },
+      { key: 'payroll_period', header: 'Período', type: 'text' },
+      { key: 'worked_days', header: 'Días trabajados', type: 'number' },
       { key: 'base_salary', header: 'Salario Base', type: 'currency' },
       { key: 'earnings', header: 'Devengado', type: 'currency', footer: 'sum' },
       { key: 'deductions', header: 'Deducciones', type: 'currency', footer: 'sum' },
@@ -1735,6 +1888,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: '_count', label: 'Registros', type: 'number', icon: 'users' },
     ],
     dataEndpoint: 'store/reports/payroll/by-employee',
+    exportEndpoint: 'store/reports/payroll/by-employee/export',
+    pdfEndpoint: 'store/reports/payroll/by-employee/export-pdf',
+    defaultRangeMonthsBack: 1,
   },
 
   {
@@ -1767,6 +1923,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'total_provisions', label: 'Total Provisiones', type: 'currency', icon: 'dollar-sign' },
     ],
     dataEndpoint: 'store/reports/payroll/provisions',
+    exportEndpoint: 'store/reports/payroll/provisions/export',
+    pdfEndpoint: 'store/reports/payroll/provisions/export-pdf',
+    defaultRangeMonthsBack: 1,
   },
 
   // ─── DESPACHOS (3) ──────────────────────────────────────────────────────────

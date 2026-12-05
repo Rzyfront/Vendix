@@ -706,7 +706,11 @@ export class CreditNotesService {
     if (type === 'credit_note') {
       await this.credit_note_balance.assertCanCreate(related_invoice.id, recalculated.candidate);
     }
-    await this.emissionGate.assertAreaActive({ organization_id: context.organization_id, store_id: context.store_id });
+    // F2 (DT-4): plan → área → habilitación, con el texto de la nota.
+    await this.emissionGate.assertAreaActive(
+      { organization_id: context.organization_id, store_id: context.store_id },
+      type,
+    );
     const issue_date = dto.issue_date
       ? new Date(dto.issue_date)
       : new Date(localDateString(new Date(), await resolveStoreTimezone(this.prisma, context.store_id!)));

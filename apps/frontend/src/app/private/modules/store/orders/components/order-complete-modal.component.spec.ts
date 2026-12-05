@@ -71,4 +71,23 @@ describe('OrderCompleteModalComponent — retención practicada por el cliente (
     expect(component.settledPaymentTotal()).toBe(97500);
     expect(component.settledWithheldTotal()).toBe(0);
   });
+
+  it('QUI-920 H3: muestra «Cancelada» y «Reembolsada» en español', () => {
+    expect(setup({ state: 'cancelled' }).stateLabel()).toBe('Cancelada');
+    expect(setup({ state: 'refunded' }).stateLabel()).toBe('Reembolsada');
+  });
+
+  it('QUI-920 H2: resumen del proceso en singular con 1 y plural con el resto', () => {
+    const fixture = TestBed.createComponent(OrderCompleteModalComponent);
+    fixture.componentRef.setInput('completed', 1);
+    fixture.componentRef.setInput('failures', ['POS-1: falta pago']);
+    const component = fixture.componentInstance;
+    expect(component.completedSummaryText()).toBe('1 orden finalizada');
+    expect(component.failuresSummaryText()).toBe('1 orden quedó pendiente');
+
+    fixture.componentRef.setInput('completed', 2);
+    fixture.componentRef.setInput('failures', ['a', 'b']);
+    expect(component.completedSummaryText()).toBe('2 órdenes finalizadas');
+    expect(component.failuresSummaryText()).toBe('2 órdenes quedaron pendientes');
+  });
 });

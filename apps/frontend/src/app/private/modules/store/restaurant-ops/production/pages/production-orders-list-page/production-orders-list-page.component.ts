@@ -36,7 +36,8 @@ import {
 } from '../../interfaces';
 import { ProductionOrdersService, ProductionSseService } from '../../services';
 import { formatYieldQuantity } from '../../services/yield-unit.util';
-import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { formatStockWarningSummary } from '../../../../../../../core/utils/stock-shortage.util';
 
 type StatusFilter = 'all' | ProductionOrderStatus;
@@ -65,6 +66,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly sse = inject(ProductionSseService);
+  private readonly settings = inject(StoreSettingsFacade);
 
   readonly orders = signal<ProductionOrder[]>([]);
   readonly stats = signal<ProductionOrderStats>({
@@ -169,7 +171,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
       sortable: true,
       priority: 3,
       transform: (value: string | Date | null | undefined) =>
-        value ? formatDateOnlyUTC(value) : '—',
+        value ? this.storeDay(value) : '—',
     },
     {
       key: 'produced_at',
@@ -177,7 +179,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
       sortable: true,
       priority: 3,
       transform: (value: string | Date | null | undefined) =>
-        value ? formatDateOnlyUTC(value) : '—',
+        value ? this.storeDay(value) : '—',
     },
   ];
 
@@ -262,10 +264,23 @@ export class ProductionOrdersListPageComponent implements OnInit {
         label: 'Creada',
         icon: 'clock',
         transform: (v: string | Date | null | undefined) =>
-          v ? formatDateOnlyUTC(v) : '—',
+          v ? this.storeDay(v) : '—',
       },
     ],
   };
+
+  /**
+   * `created_at` / `produced_at` are instants: show the calendar day in the
+   * store's timezone (an order created 17/11 23:01 Bogotá is the 17th, not
+   * the UTC 18th).
+   */
+  private storeDay(value: string | Date): string {
+    return formatStoreDateTime(value, this.settings.timezone(), {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  }
 
   openCreateRecipe(order: ProductionOrder): void {
     if (!order.product_id) return;

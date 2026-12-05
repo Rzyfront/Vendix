@@ -13,6 +13,8 @@ import { ChartOfAccountsService } from '../../../domains/store/accounting/chart-
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { AccountMappingService } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../../domains/store/accounting/auto-entries/accounting-entry-failure.service';
+import { ErrorCodes } from '../../../common/errors';
+import { ENTRY_STATUS_LABELS } from '../../../domains/store/accounting/source-documents/source-document-registry';
 import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { CreateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/create-account.dto';
@@ -177,6 +179,11 @@ const ACCOUNT_TYPES = [
 const signedByNature = (nature: string, balance: number) =>
   nature === 'credit' ? -balance : balance;
 
+/** Estado del asiento en español (mismo catálogo de la pantalla, FT1). */
+function entryStatusLabel(status: string | null | undefined): string {
+  return (status && ENTRY_STATUS_LABELS[status]) || 'Otro';
+}
+
 const money = (value: unknown) => {
   const n = Number(value ?? 0);
   if (!Number.isFinite(n)) return 0;
@@ -188,6 +195,144 @@ const isoDate = (value: unknown) => {
   const d = value instanceof Date ? value : new Date(String(value));
   return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
 };
+
+/**
+ * R4 · DT-68: lo que Vex muestra de un fallo de contabilización no lleva ids
+ * (ni del fallo, ni de la tienda, ni del documento de origen). Se describe con
+ * el tipo de evento, el número de documento legible si el evento lo trae, la
+ * tienda por nombre y la fecha.
+ */
+const FAILURE_SOURCE_LABELS: Array<[string, string]> = [
+  ['credit_note', 'Nota crédito'],
+  ['credit_sale', 'Venta a crédito'],
+  ['purchase_order', 'Orden de compra'],
+  ['purchase_vat', 'IVA de compra'],
+  ['invoice', 'Factura'],
+  ['order', 'Venta'],
+  ['sale', 'Venta'],
+  ['payment', 'Pago'],
+  ['ap_', 'Cuenta por pagar'],
+  ['ar_', 'Cuenta por cobrar'],
+  ['installment', 'Cuota de crédito'],
+  ['layaway', 'Plan separe'],
+  ['refund', 'Devolución'],
+  ['return', 'Devolución'],
+  ['expense', 'Gasto'],
+  ['payroll', 'Nómina'],
+  ['inventory', 'Ajuste de inventario'],
+  ['dispatch', 'Remisión'],
+  ['cash_register', 'Caja'],
+  ['depreciation', 'Depreciación'],
+  ['disposal', 'Baja de activo'],
+  ['intercompany', 'Traslado entre empresas'],
+  ['lodging', 'Hospedaje'],
+  ['production', 'Producción'],
+  ['commission', 'Comisión'],
+  ['saas', 'Suscripción'],
+];
+
+const FAILURE_DOCUMENT_KEYS = [
+  'document_number',
+  'invoice_number',
+  'order_number',
+  'dispatch_number',
+  'credit_note_number',
+  'purchase_order_number',
+  'receipt_number',
+];
+
+function failureSourceLabel(source_type: unknown): string {
+  const type = typeof source_type === 'string' ? source_type : '';
+  const hit = FAILURE_SOURCE_LABELS.find(([prefix]) => type.startsWith(prefix));
+  return hit ? hit[1] : 'Evento contable';
+}
+
+function failureDocumentNumber(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  for (const key of FAILURE_DOCUMENT_KEYS) {
+    const value = (payload as Record<string, unknown>)[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+/** «Pago FV-1024 · Tienda Centro · 2026-09-15», sin ids. */
+function describeEntryFailure(
+  failure: any,
+  store_names: Map<number, string>,
+): { label: string; event: string; document: string | null; store: string; date: string | null } {
+  const event = failureSourceLabel(failure?.source_type);
+  const document = failureDocumentNumber(failure?.event_payload);
+  const store =
+    failure?.store_id != null
+      ? (store_names.get(failure.store_id) ?? 'Tienda de la organización')
+      : 'Organización (sin tienda)';
+  const date = isoDate(failure?.created_at);
+  const label = [document ? `${event} ${document}` : event, store, date]
+    .filter(Boolean)
+    .join(' · ');
+  return { label, event, document, store, date };
+}
+
+/**
+ * R4 · DT-68: el `error_message` crudo del fallo sale de excepciones internas
+ * («Accounting entity #3 does not belong to store #7», «Refund #812 …»,
+ * `store_id=7`). Antes de llegar a Vex o a la tarjeta de confirmación se
+ * cambian SOLO los identificadores por su etiqueta («Tu tienda», «el
+ * documento»); el resto del texto (montos, fechas, códigos PUC, periodo)
+ * se conserva porque es lo que explica el fallo.
+ */
+function sanitizeFailureMessage(
+  message: unknown,
+  store_name?: string | null,
+): string | null {
+  if (message == null) return null;
+  // Un `#id` cualquiera puede ser de otra entidad (contribución, asiento):
+  // siempre «el documento», nunca el número de documento del fallo.
+  const store = store_name ?? 'Tu tienda';
+  const document = 'el documento';
+  return (
+    String(message)
+      // UUIDs.
+      .replace(
+        /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+        document,
+      )
+      // Claves internas con valor: store_id=7, "organization_id": 3, order_id: 9.
+      .replace(
+        /["']?\b([a-z][a-z0-9]*(?:_[a-z0-9]+)*_id|id)\b["']?\s*[:=]\s*["']?\d+["']?/gi,
+        (_match, key: string) => idLabel(key, store, document),
+      )
+      // Entidad con número: «store #7», «organization 3», «tienda #7».
+      .replace(
+        /\b(stores?|tiendas?)\s*#?\s*\d+\b/gi,
+        store,
+      )
+      .replace(
+        /\b(organizations?|organizaci[oó]n(?:es)?)\s*#?\s*\d+\b/gi,
+        'tu organización',
+      )
+      // Fila o id con número: «row 12», «id 45», «ID #45».
+      .replace(/\b(rows?|filas?|ids?)\s*#?\s*\d+\b/gi, 'el registro')
+      // Listas de ids: «[4821, 4822]».
+      .replace(/\[\s*#?\d+(?:\s*,\s*#?\d+)*\s*\]/g, '(los documentos)')
+      // Cualquier «#123» restante: «Refund #812», «journal #45».
+      .replace(/#\s*\d+\b/g, document)
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+  );
+}
+
+function idLabel(key: string, store: string, document: string): string {
+  const k = key.toLowerCase();
+  if (k === 'store_id') return store;
+  if (k === 'organization_id') return 'tu organización';
+  return document;
+}
+
+/** Mensaje de `ACC_ENTRY_FAILURE_NOT_FOUND`: igual para ajeno e inexistente. */
+const ENTRY_FAILURE_NOT_FOUND_MESSAGE =
+  ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.devMessage;
 
 function describeError(error: any): string {
   const detail = error?.response?.message ?? error?.message ?? String(error);
@@ -562,6 +707,77 @@ export function createAccountingTools(
       );
     }
     return { ok: true, value: entry };
+  }
+
+  /** FV2 · TV2: asiento por su número tal como lo nombra la persona (DT-68). */
+  async function findEntryByNumber(entry_number: string): Promise<any | null> {
+    const wanted = entry_number.trim().toUpperCase();
+    const page: any = await deps.journalEntriesService.findAll({
+      search: entry_number.trim(),
+      limit: 20,
+      page: 1,
+    } as any);
+    const match = (page?.data ?? []).find(
+      (e: any) => String(e.entry_number ?? '').toUpperCase() === wanted,
+    );
+    return match ? deps.journalEntriesService.findOne(match.id) : null;
+  }
+
+  /**
+   * FV2 · TV2: valida la anulación igual en preview y handler — motivo,
+   * asiento contabilizado y período abierto. Lee el estado vigente siempre.
+   */
+  async function checkVoid(
+    args: Record<string, any>,
+  ): Promise<WriteResolution<{ entry: any; reason: string }>> {
+    const entry_number =
+      typeof args.entry_number === 'string' ? args.entry_number.trim() : '';
+    let entry: any = null;
+    if (entry_number && !toPositiveInt(args.entry_id)) {
+      try {
+        entry = await findEntryByNumber(entry_number);
+      } catch {
+        entry = null;
+      }
+      if (!entry) {
+        return writeFailure(
+          `Asiento ${entry_number}`,
+          `No encontré el asiento ${entry_number} en esta tienda.`,
+          'Búscalo con get_recent_journal_entries y repite con su número exacto.',
+        );
+      }
+    } else {
+      const resolved = await resolveEntryForFlow(args, 'anula');
+      if (!resolved.ok) return resolved;
+      entry = resolved.value;
+    }
+    const subject = entrySubject(entry);
+    const reason = typeof args.reason === 'string' ? args.reason.trim() : '';
+    if (reason.length < 5) {
+      return writeFailure(
+        subject,
+        'Para anular un asiento hace falta el motivo.',
+        'Pregúntale a la persona por qué lo anula y repite con reason.',
+      );
+    }
+    if (reason.length > 300) {
+      return writeFailure(subject, 'El motivo es muy largo: resúmelo en máximo 300 caracteres.');
+    }
+    if (entry.status !== 'posted') {
+      return writeFailure(
+        subject,
+        `El asiento está ${entryStatusLabel(entry.status).toLowerCase()}: solo se anulan asientos contabilizados. Un borrador se elimina desde el módulo, no se anula.`,
+      );
+    }
+    const period = entry.fiscal_period;
+    if (!period || period.status !== 'open') {
+      return writeFailure(
+        subject,
+        `El asiento ${entry.entry_number} es del período ${period?.name ?? 'sin período'}, que está cerrado. Desde Vex solo se anulan asientos de un período abierto.`,
+        'Dile a la persona que reabra el período o que el contador registre el ajuste desde Contabilidad › Asientos.',
+      );
+    }
+    return { ok: true, value: { entry, reason } };
   }
 
   function entrySubject(entry: any): string {
@@ -1367,7 +1583,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Lista los fallos de contabilización automática sin resolver: eventos de negocio (ventas, pagos, recepciones) cuyo asiento no pudo crearse y quedaron pendientes de reintento. Cada fallo cita el evento origen, el mensaje de error y cuántos intentos lleva. Úsala cuando la contabilidad parezca incompleta o antes de proponer un reintento (F-13): el reintento siempre cita un fallo visible de esta lista.',
+        'Lista los fallos de contabilización automática sin resolver: eventos de negocio (ventas, pagos, recepciones) cuyo asiento no pudo crearse y quedaron pendientes de reintento. Cada fallo cita el evento origen, el mensaje de error y cuántos intentos lleva. Úsala cuando la contabilidad parezca incompleta o antes de proponer un reintento (F-13): el reintento siempre cita un fallo visible de esta lista. Al usuario descríbelo con `label` (evento, documento, tienda y fecha); `failure_ref` es de uso interno para retry_entry_failure y nunca se muestra.',
       parameters: {
         type: 'object',
         properties: {
@@ -1391,6 +1607,11 @@ export function createAccountingTools(
           page,
           limit,
         );
+        const rows = result.data as any[];
+        const store_names =
+          await deps.entryFailureService.storeNamesForCurrentTenant(
+            rows.map((f) => f.store_id).filter((id) => id != null),
+          );
 
         return {
           accounting_entity: entity,
@@ -1398,24 +1619,31 @@ export function createAccountingTools(
             result.total === 0
               ? 'No hay fallos de contabilización pendientes: todos los eventos generaron su asiento.'
               : `${result.total} fallo(s) de contabilización sin resolver`,
-          failures: (result.data as any[]).map((f) => ({
-            id: f.id,
-            handler_key: f.handler_key,
-            source: f.source_type
-              ? { type: f.source_type, id: f.source_id ?? null }
-              : null,
-            store_id: f.store_id ?? null,
-            error_message: f.error_message,
-            attempt_count: f.attempt_count,
-            created_at: isoDate(f.created_at),
-          })),
+          // R4 · DT-68: sin id del fallo, de la tienda ni del documento.
+          // `failure_ref` es el manejador interno para retry_entry_failure.
+          failures: rows.map((f) => {
+            const shown = describeEntryFailure(f, store_names);
+            return {
+              failure_ref: f.id,
+              label: shown.label,
+              event: shown.event,
+              document: shown.document,
+              store: shown.store,
+              error_message: sanitizeFailureMessage(
+                f.error_message,
+                f.store_id != null ? store_names.get(f.store_id) : null,
+              ),
+              attempt_count: f.attempt_count,
+              created_at: shown.date,
+            };
+          }),
           page: result.page,
           limit: result.limit,
           total_unresolved: result.total,
           next_step:
             result.total === 0
               ? undefined
-              : 'Para reintentar un fallo usa retry_entry_failure (F-13) citando su id; si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
+              : 'Para reintentar un fallo usa retry_entry_failure (F-13) con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
         };
       }),
     },
@@ -1465,6 +1693,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_JOURNAL_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const resolved = await resolveJournalDraft(args ?? {});
         if (!resolved.ok) {
@@ -1556,6 +1785,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_JOURNAL_POST],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const resolved = await resolveEntryForFlow(args ?? {}, 'postea');
         if (!resolved.ok) {
@@ -1632,91 +1862,113 @@ export function createAccountingTools(
       }),
     },
 
-    // ─── 14. void_journal_entry (F-4, write) ─────────────────────────
+    // ─── 14. void_journal_entry (F-4, write · FV2 TV2) ───────────────
+    // FV2 · TV2 (R1 · RV1.1): exige motivo y período abierto. Un asiento de un
+    // período cerrado se rechaza con mensaje claro (Vex no decide dónde
+    // registrar la reversión de un mes cerrado: eso es del contador en la
+    // pantalla). Irreversible → nunca entra a un lote.
     {
       name: 'void_journal_entry',
       version: '1',
       domain: 'accounting',
       description:
-        'Anula un asiento POSTEADO creando su asiento de reversión (débito↔crédito invertidos): el original queda voided y el efecto neto en libros es cero, con trazabilidad completa. Cadena habilitante: get_journal_entry (F-1) en estado posted.',
+        'Anula un asiento CONTABILIZADO creando su asiento de reversión (débito↔crédito invertidos): el original queda anulado y el efecto neto en libros es cero, con trazabilidad completa. Exige el motivo que dio la persona (pregúntaselo si no lo dijo) y que el asiento sea de un período abierto: si el período está cerrado se rechaza. Identifica el asiento por su número (entry_number, p. ej. "AE-2026-000123") tal como lo nombra la persona, o por entry_id. No se puede deshacer y va siempre con su propia confirmación, nunca en un lote. Cadena habilitante: get_journal_entry (F-1) en estado contabilizado.',
       parameters: {
         type: 'object',
         properties: {
+          entry_number: {
+            type: 'string',
+            description:
+              'Número del asiento tal como lo ve la persona (p. ej. "AE-2026-000123").',
+          },
           entry_id: {
             type: 'number',
-            description: 'ID del asiento posteado a anular (get_journal_entry).',
+            description:
+              'ID interno del asiento (get_recent_journal_entries). Úsalo solo si no tienes el número.',
+          },
+          reason: {
+            type: 'string',
+            description:
+              'Motivo de la anulación, con las palabras de la persona (mínimo 5 caracteres). Queda en el asiento de reversión y en el registro de Vex.',
           },
         },
-        required: ['entry_id'],
+        required: ['reason'],
       },
       requiredPermissions: [PERM_JOURNAL_VOID],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args, _context) => {
-        const resolved = await resolveEntryForFlow(args ?? {}, 'anula');
-        if (!resolved.ok) {
-          return writePreviewError(
-            resolved.label,
-            `${resolved.message}${resolved.nextStep ? ` ${resolved.nextStep}` : ''}`,
-          );
+        const checked = await checkVoid(args ?? {});
+        if (!checked.ok) {
+          return writePreviewError(checked.label, checked.message);
         }
-        const entry = resolved.value;
-        if (entry.status !== 'posted') {
-          return writePreviewError(
-            entrySubject(entry),
-            `El asiento está ${entry.status}: solo se anulan asientos posteados (posted → voided). Un borrador se elimina desde el módulo, no se anula.`,
-          );
-        }
+        const { entry, reason } = checked.value;
         return {
           status: 'warning',
           target: entrySubject(entry),
           changes: [
             {
               field: 'status',
-              label: 'Estado del original',
-              from: 'posted',
-              to: 'voided',
+              label: 'Estado del asiento',
+              from: entryStatusLabel(entry.status),
+              to: entryStatusLabel('voided'),
             },
             {
               field: 'reversal',
               label: 'Asiento de reversión',
               from: null,
-              to: `Se crea invertido por ${money(entry.total_debit)} (efecto neto cero)`,
+              to: `Se crea invertido por ${money(entry.total_debit)} en ${entry.fiscal_period?.name ?? 'el mismo período'} (efecto neto cero)`,
+            },
+            {
+              field: 'reason',
+              label: 'Motivo',
+              from: null,
+              to: reason,
             },
           ],
           message:
-            'La anulación no borra: crea un asiento espejo. Ambos quedan en libros para auditoría.',
+            'La anulación no borra y no se puede deshacer: crea un asiento espejo. Ambos quedan en libros para auditoría.',
           domain: 'accounting',
         };
       },
       handler: guard(async (args, context) => {
-        const resolved = await resolveEntryForFlow(args ?? {}, 'anula');
-        if (!resolved.ok) {
+        const checked = await checkVoid(args ?? {});
+        if (!checked.ok) {
           return {
-            error: resolved.message,
-            ...(resolved.nextStep && { next_step: resolved.nextStep }),
+            error: `${checked.message} No se anuló nada.`,
+            ...(checked.nextStep && { next_step: checked.nextStep }),
           };
         }
-        const entry = resolved.value;
-        if (entry.status !== 'posted') {
-          return {
-            error: `El asiento ${entry.entry_number ?? entry.id} ya no está posteado (estado actual: ${entry.status}). No se anuló nada.`,
-            next_step:
-              'Revisa el estado vigente con get_journal_entry (F-1) antes de proponer de nuevo.',
-          };
-        }
+        const { entry, reason } = checked.value;
         try {
-          const result: any = await deps.entryFlowService.void(entry.id);
+          const result: any = await deps.entryFlowService.void(entry.id, {
+            reason,
+          });
           const entity = await describeFiscalEntity(context);
+          let reversal_entry_number: string | null = null;
+          try {
+            // La reversión enlaza al original (FT1 · M4); se lee por la lista.
+            const page: any = await deps.journalEntriesService.findAll({
+              search: entry.entry_number,
+              limit: 20,
+              page: 1,
+            } as any);
+            reversal_entry_number =
+              (page?.data ?? []).find(
+                (e: any) =>
+                  e.source?.reversal_of_entry_number === entry.entry_number,
+              )?.entry_number ?? null;
+          } catch {
+            reversal_entry_number = null;
+          }
           return {
             accounting_entity: entity,
             voided: {
-              id: result?.voided_entry?.id ?? entry.id,
-              entry_number:
-                result?.voided_entry?.entry_number ?? entry.entry_number,
-              status: 'voided',
-              reversal_entry_number:
-                result?.reversal_entry?.entry_number ?? null,
+              entry_number: result?.entry_number ?? entry.entry_number,
+              status: entryStatusLabel('voided'),
+              reason,
+              reversal_entry_number,
             },
           };
         } catch (error: any) {
@@ -1757,6 +2009,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_PERIODS_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const name = cleanString(args?.name) ?? '(sin nombre)';
         const validated = toValidatedDto(CreateFiscalPeriodDto, {
@@ -1862,6 +2115,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_PERIODS_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args, _context) => {
         const label = `Periodo fiscal #${args?.fiscal_period_id ?? '?'}`;
@@ -2006,6 +2260,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_CHART_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const code = cleanString(args?.code) ?? '(sin código)';
         const validated = toValidatedDto(CreateAccountDto, {
@@ -2157,6 +2412,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_CHART_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
         const label = `Cuenta PUC #${args?.account_id ?? '?'}`;
         const account_id = toPositiveInt(args?.account_id);
@@ -2364,6 +2620,7 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_MAPPINGS_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, context) => {
         const key = cleanString(args?.mapping_key) ?? '(sin clave)';
         const code = cleanString(args?.account_code) ?? '(sin cuenta)';
@@ -2519,6 +2776,8 @@ export function createAccountingTools(
       },
       requiredPermissions: [PERM_MAPPINGS_RESET],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
+      irreversible: true,
       preview: async (args, context) => {
         if (!context.organization_id) {
           return writePreviewError(
@@ -2619,46 +2878,52 @@ export function createAccountingTools(
         properties: {
           failure_id: {
             type: 'number',
-            description: 'ID del fallo sin resolver (list_entry_failures).',
+            description:
+              'failure_ref del fallo sin resolver (list_entry_failures). Uso interno: no lo muestres al usuario.',
           },
         },
         required: ['failure_id'],
       },
       requiredPermissions: [PERM_JOURNAL_UPDATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args, _context) => {
-        const label = `Fallo de contabilización #${args?.failure_id ?? '?'}`;
+        // R4 · DT-68: la tarjeta de confirmación no lleva números internos.
+        const label = 'Asiento automático pendiente';
         const failure_id = toPositiveInt(args?.failure_id);
         if (!failure_id) {
           return writePreviewError(
             label,
-            'failure_id inválido. Resuelve el fallo con list_entry_failures (F-12).',
+            'No identifiqué el asiento pendiente. Elige uno de la lista de list_entry_failures (F-12).',
           );
         }
         let failure: any;
         try {
-          failure = await deps.entryFailureService.findOne(failure_id);
+          // FQ1 · TQ1.1 (C-04): solo fallos del tenant de la conversación; un
+          // fallo ajeno lanza 404 y cae en «No existe el fallo».
+          failure =
+            await deps.entryFailureService.findOneForCurrentTenant(failure_id);
         } catch {
           failure = null;
         }
         if (!failure) {
-          return writePreviewError(
-            label,
-            `No existe el fallo ${failure_id}. Verifica el ID con list_entry_failures (F-12).`,
-          );
+          // Mismo mensaje para ajeno e inexistente (ACC_ENTRY_FAILURE_NOT_FOUND).
+          return writePreviewError(label, ENTRY_FAILURE_NOT_FOUND_MESSAGE);
         }
+        const store_names =
+          await deps.entryFailureService.storeNamesForCurrentTenant(
+            failure.store_id != null ? [failure.store_id] : [],
+          );
+        const shown = describeEntryFailure(failure, store_names);
         if (failure.resolved_at) {
           return writePreviewError(
-            label,
-            `El fallo ${failure_id} ya está resuelto: no hay nada que reintentar.`,
+            shown.label,
+            'Ese asiento automático ya quedó registrado: no hay nada que reintentar.',
           );
         }
-        const subject = failure.source_type
-          ? `${failure.handler_key} — ${failure.source_type}${failure.source_id ? ` #${failure.source_id}` : ''}`
-          : failure.handler_key;
         return {
           status: 'ok',
-          target: subject,
+          target: shown.label,
           changes: [
             {
               field: 'retry',
@@ -2667,7 +2932,14 @@ export function createAccountingTools(
               to: 'reintento encolado',
             },
           ],
-          message: `Último error: ${failure.error_message ?? 'sin detalle'}. Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.`,
+          message: `Último error: ${
+            sanitizeFailureMessage(
+              failure.error_message,
+              failure.store_id != null
+                ? store_names.get(failure.store_id)
+                : null,
+            ) ?? 'sin detalle'
+          }. Si menciona periodo cerrado o cuenta inexistente, resuelve eso primero o el reintento volverá a fallar.`,
           domain: 'accounting',
         };
       },
@@ -2675,25 +2947,36 @@ export function createAccountingTools(
         const failure_id = toPositiveInt(args?.failure_id);
         if (!failure_id) {
           return {
-            error: 'failure_id inválido.',
-            next_step: 'Resuelve el fallo con list_entry_failures (F-12).',
+            error: 'No identifiqué el asiento pendiente.',
+            next_step:
+              'Elige uno de la lista de list_entry_failures (F-12) y usa su failure_ref.',
           };
         }
         let failure: any;
         try {
-          failure = await deps.entryFailureService.findOne(failure_id);
+          // FQ1 · TQ1.1 (C-04): solo fallos del tenant de la conversación; un
+          // fallo ajeno lanza 404 y cae en «No existe el fallo».
+          failure =
+            await deps.entryFailureService.findOneForCurrentTenant(failure_id);
         } catch {
           failure = null;
         }
         if (!failure) {
           return {
-            error: `No existe el fallo ${failure_id}. No se encoló nada.`,
-            next_step: 'Verifica el ID con list_entry_failures (F-12).',
+            error: `${ENTRY_FAILURE_NOT_FOUND_MESSAGE} No se encoló nada.`,
+            error_code: ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.code,
+            next_step:
+              'Vuelve a listar con list_entry_failures (F-12) y elige uno de los que aparecen.',
           };
         }
+        const store_names =
+          await deps.entryFailureService.storeNamesForCurrentTenant(
+            failure.store_id != null ? [failure.store_id] : [],
+          );
+        const shown = describeEntryFailure(failure, store_names);
         if (failure.resolved_at) {
           return {
-            error: `El fallo ${failure_id} ya está resuelto. No se encoló nada.`,
+            error: `${shown.label}: ese asiento automático ya quedó registrado. No se encoló nada.`,
             next_step:
               'Lista los pendientes con list_entry_failures (F-12).',
           };
@@ -2703,19 +2986,24 @@ export function createAccountingTools(
           const entity = await describeFiscalEntity(context);
           return {
             accounting_entity: entity,
+            // R4 · DT-68: lo que se confirma va con nombres, sin ids.
             enqueued: {
-              failure_id,
-              handler_key: failure.handler_key,
-              source: failure.source_type
-                ? { type: failure.source_type, id: failure.source_id ?? null }
-                : null,
+              label: shown.label,
+              event: shown.event,
+              document: shown.document,
+              store: shown.store,
             },
             next_step:
               'Reintento encolado. Si vuelve a fallar, aparecerá de nuevo en list_entry_failures (F-12) con el error actualizado.',
           };
         } catch (error: any) {
           return {
-            error: describeError(error),
+            error: sanitizeFailureMessage(
+              describeError(error),
+              failure.store_id != null
+                ? store_names.get(failure.store_id)
+                : null,
+            ),
             next_step:
               'El reintento no se encoló. Verifica el fallo con list_entry_failures (F-12).',
           };

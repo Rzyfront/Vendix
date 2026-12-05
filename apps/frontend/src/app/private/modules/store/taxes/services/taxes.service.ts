@@ -8,7 +8,11 @@ import {
   TaxCategoryQuery,
   CreateTaxCategoryDto,
   UpdateTaxCategoryDto,
+  TaxCategoryStats,
 } from '../interfaces';
+import { toApiErrorView } from '../../../../../core/utils/api-error-view';
+import { TaxRequestError } from './tax-request-error';
+import { TAXES_API_CONFIG } from './taxes-api.token';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -49,7 +53,8 @@ interface PaginatedApiResponse<T> {
 @Injectable({ providedIn: 'root' })
 export class TaxesService {
   private readonly apiUrl = environment.apiUrl;
-  private readonly basePath = '/store/taxes';
+  /** `store/taxes` by default; the organization panel provides its own (F6). */
+  private readonly basePath = inject(TAXES_API_CONFIG).basePath;
   private http = inject(HttpClient);
 
   /** Lista paginada con envelope completo (la usa la página admin). */
@@ -60,6 +65,8 @@ export class TaxesService {
     if (query.page != null) params = params.set('page', String(query.page));
     if (query.limit != null) params = params.set('limit', String(query.limit));
     if (query.search) params = params.set('search', query.search);
+    if (query.status) params = params.set('status', query.status);
+    if (query.store_id != null) params = params.set('store_id', String(query.store_id));
 
     return this.http
       .get<PaginatedApiResponse<TaxCategory>>(
@@ -72,6 +79,18 @@ export class TaxesService {
   /** Lista plana (selectores y consumidores sin paginación). */
   list(query: TaxCategoryQuery = {}): Observable<TaxCategory[]> {
     return this.listPaginated(query).pipe(map((res) => res.data || []));
+  }
+
+  /** KPIs de todas las categorías de la tienda (no solo la página actual). */
+  getStats(storeId?: number): Observable<TaxCategoryStats> {
+    // F6: under fiscal_scope STORE the organization reads one store's KPIs.
+    const params = storeId != null ? new HttpParams().set('store_id', String(storeId)) : undefined;
+    return this.http
+      .get<ApiResponse<TaxCategoryStats>>(`${this.apiUrl}${this.basePath}/stats`, { params })
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
   }
 
   getById(id: number): Observable<TaxCategory> {
@@ -104,20 +123,35 @@ export class TaxesService {
       );
   }
 
+  /** «Archivar»: el backend marca la categoría como archivada, no la borra. */
   remove(id: number): Observable<void> {
     return this.http
       .delete<void>(`${this.apiUrl}${this.basePath}/${id}`)
       .pipe(catchError(this.handleError));
   }
 
+  /** Devuelve una categoría archivada al catálogo activo (FQ5 RQ5.8). */
+  restore(id: number): Observable<TaxCategory> {
+    return this.http
+      .post<ApiResponse<TaxCategory>>(
+        `${this.apiUrl}${this.basePath}/${id}/restore`,
+        {},
+      )
+      .pipe(
+        map((res) => res.data),
+        catchError(this.handleError),
+      );
+  }
+
   /**
    * Crea de una vez los impuestos estándar colombianos de la tienda
    * (`POST /store/taxes/seed-default`, permiso `store:taxes:create`).
    */
-  seedDefault(force = false): Observable<unknown> {
+  seedDefault(force = false, storeId?: number | null): Observable<unknown> {
     return this.http
       .post<ApiResponse<unknown>>(`${this.apiUrl}${this.basePath}/seed-default`, {
         force,
+        ...(storeId != null ? { store_id: storeId } : {}),
       })
       .pipe(
         map((res) => res.data),
@@ -128,26 +162,16 @@ export class TaxesService {
   private handleError(error: any): Observable<never> {
     // eslint-disable-next-line no-console
     console.error('TaxesService Error:', error);
-    let message = 'Error al procesar la solicitud';
-    const apiMessage = error?.error?.message;
-    if (apiMessage) {
-      message =
-        typeof apiMessage === 'string'
-          ? apiMessage
-          : Array.isArray(apiMessage)
-            ? apiMessage.join(', ')
-            : message;
-    } else if (error?.status === 401) {
-      message = 'No autorizado';
-    } else if (error?.status === 403) {
-      message = 'No tienes permisos suficientes';
-    } else if (error?.status === 404) {
-      message = 'Impuesto no encontrado';
-    } else if (error?.status === 409) {
-      message = 'Ya existe un impuesto con ese nombre';
-    } else if (typeof error?.status === 'number' && error.status >= 500) {
-      message = 'Error del servidor. Inténtalo más tarde';
-    }
-    return throwError(() => message);
+    // FQ2 (RQ2.3): el 4xx real del backend se entrega con su mensaje y acción.
+    const status = error?.status;
+    const fallback =
+      status === 401
+        ? 'No autorizado'
+        : status === 403
+          ? 'No tienes permisos suficientes'
+          : status === 404
+            ? 'Impuesto no encontrado'
+            : 'Error al procesar la solicitud';
+    return throwError(() => new TaxRequestError(toApiErrorView(error, fallback)));
   }
 }

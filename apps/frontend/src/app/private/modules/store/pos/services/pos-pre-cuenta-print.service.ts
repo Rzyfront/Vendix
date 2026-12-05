@@ -5,13 +5,19 @@ import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { computeSuggestedTip } from '../../../../../core/utils/tip-policy.util';
 import type { CartState } from './pos-cart.service';
+import { formatSaleQuantity, isSaleUnitLine } from '../utils/line-units.util';
 
 /** Modelo neutro de pre-cuenta (POS o mesa). */
 export interface PreCuentaDoc {
   title?: string;
   customerName?: string | null;
   customerDocument?: string | null;
-  lines: { qty: number; name: string; total: number }[];
+  /**
+   * `qty` es siempre numérico (la cantidad de la línea, sin tocar). QUI-1080 —
+   * `qtyLabel` es solo el texto a imprimir ("300 g"); cuando falta se imprime
+   * `qty`. No hacer cuentas con `qtyLabel`.
+   */
+  lines: { qty: number; qtyLabel?: string; name: string; total: number }[];
   subtotal: number;
   discount: number;
   taxAmount: number;
@@ -93,7 +99,9 @@ export class PosPreCuentaPrintService {
       customerName,
       customerDocument: customer?.document_number ?? null,
       lines: state.items.map((item) => ({
+        // QUI-1080 — "300 g" en vez de "300" cuando la línea se pesó.
         qty: item.quantity,
+        ...(isSaleUnitLine(item) ? { qtyLabel: formatSaleQuantity(item) } : {}),
         name:
           item.itemType === 'custom'
             ? (item.description ?? 'Ítem personalizado')
@@ -135,7 +143,7 @@ export class PosPreCuentaPrintService {
     const lines = doc.lines
       .map((line) => {
         return (
-          `<tr><td class="qty">${this.esc(String(line.qty))} x</td>` +
+          `<tr><td class="qty">${this.esc(line.qtyLabel ?? String(line.qty))} x</td>` +
           `<td>${this.esc(line.name)}</td>` +
           `<td class="amount">${this.esc(fmt(line.total))}</td></tr>`
         );

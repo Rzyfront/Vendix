@@ -8,4 +8,10 @@ export class ListOrgInvoiceResolutionsQueryDto extends ListResolutionsQueryDto {
   @Type(() => Number)
   @IsInt()
   store_id?: number;
+
+  /** F8 · Filtro por establecimiento asignado (modo ORGANIZATION). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  establishment_store_id?: number;
 }

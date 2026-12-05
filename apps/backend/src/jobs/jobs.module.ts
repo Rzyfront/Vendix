@@ -29,6 +29,7 @@ import { SubscriptionPaymentRetryJob } from './subscription-payment-retry.job';
 import { SubscriptionWebhookReconcilerJob } from './subscription-webhook-reconciler.job';
 import { SubscriptionWebhookReconcilerController } from './subscription-webhook-reconciler.controller';
 import { SubscriptionTrialNotifierJob } from './subscription-trial-notifier.job';
+import { ApiPlanExpiryNotifierJob } from './api-plan-expiry-notifier.job';
 import { PlanIntentReminderJob } from './plan-intent-reminder.job';
 import { SubscriptionArchivedPlanNotifierJob } from './subscription-archived-plan-notifier.job';
 import { PaymentMethodExpiryNotifierJob } from './payment-method-expiry-notifier.job';
@@ -125,6 +126,7 @@ import { OrderHistoryModule } from '../domains/store/orders/order-history/order-
     SubscriptionPaymentRetryJob,
     SubscriptionWebhookReconcilerJob,
     SubscriptionTrialNotifierJob,
+    ApiPlanExpiryNotifierJob,
     PlanIntentReminderJob,
     SubscriptionArchivedPlanNotifierJob,
     PaymentMethodExpiryNotifierJob,

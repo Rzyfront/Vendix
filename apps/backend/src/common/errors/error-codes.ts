@@ -2,6 +2,10 @@ export interface ErrorCodeEntry {
   code: string;
   httpStatus: number;
   devMessage: string;
+  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. */
+  suggested_action?: { label: string; route: string };
+  /** Campo del formulario al que apunta el error; viaja en `details.field`. */
+  field?: string;
 }
 
 export const ErrorCodes = {
@@ -56,6 +60,21 @@ export const ErrorCodes = {
   API_KEY_FORBIDDEN: { code: 'API_KEY_FORBIDDEN', httpStatus: 403, devMessage: 'Esta API key no tiene permiso para esta operación.' },
   API_KEY_ACTING_USER_INVALID: { code: 'API_KEY_ACTING_USER_INVALID', httpStatus: 400, devMessage: 'El usuario con el que actúa la API key no pertenece a esta tienda.' },
   API_KEY_RATE_LIMITED: { code: 'API_KEY_RATE_LIMITED', httpStatus: 429, devMessage: 'Demasiadas solicitudes con esta API key. Intenta de nuevo en un minuto.' },
+  API_KEY_ENVIRONMENT_INVALID: { code: 'API_KEY_ENVIRONMENT_INVALID', httpStatus: 400, devMessage: 'El ambiente de la API key debe ser test o live.' },
+  API_KEY_STORE_OFFBOARDED: { code: 'API_KEY_STORE_OFFBOARDED', httpStatus: 409, devMessage: 'Este comercio fue dado de baja: ya no se le pueden crear llaves.' },
+  API_KEY_PARTNER_PANEL_ONLY: { code: 'API_KEY_PARTNER_PANEL_ONLY', httpStatus: 403, devMessage: 'Las llaves fiscales y las llaves de prueba solo se administran desde el panel de aliado.' },
+  // API pública de facturación /api/v1 (factura y notas, F-B). Códigos estables: el contrato es público.
+  API_V1_VALIDATION: { code: 'API_V1_VALIDATION', httpStatus: 422, devMessage: 'La solicitud tiene campos inválidos. Revisa details.fields.' },
+  API_V1_IDEMPOTENCY_KEY_REQUIRED: { code: 'API_V1_IDEMPOTENCY_KEY_REQUIRED', httpStatus: 422, devMessage: 'Envía el header Idempotency-Key (1 a 80 caracteres) para crear documentos.' },
+  API_V1_IDEMPOTENCY_CONFLICT: { code: 'API_V1_IDEMPOTENCY_CONFLICT', httpStatus: 409, devMessage: 'Esta Idempotency-Key ya se usó con otro cuerpo. Usa una llave nueva para un documento distinto.' },
+  API_V1_IDEMPOTENCY_IN_PROGRESS: { code: 'API_V1_IDEMPOTENCY_IN_PROGRESS', httpStatus: 409, devMessage: 'Ya hay una solicitud en curso con esta Idempotency-Key. Consulta el documento en unos segundos.' },
+  API_V1_DOCUMENT_NOT_FOUND: { code: 'API_V1_DOCUMENT_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el documento.' },
+  API_V1_XML_NOT_AVAILABLE: { code: 'API_V1_XML_NOT_AVAILABLE', httpStatus: 409, devMessage: 'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.' },
+  API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG: { code: 'API_V1_LIVE_KEY_NO_PRODUCTION_CONFIG', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y este comercio no tiene configuración DIAN de producción. Una llave de producción nunca emite contra habilitación.' },
+  API_V1_LIVE_KEY_TEST_CONFIG_IN_USE: { code: 'API_V1_LIVE_KEY_TEST_CONFIG_IN_USE', httpStatus: 409, devMessage: 'Esta es una llave de producción (vdx_live_) y la configuración DIAN que usaría la emisión de este comercio es la de habilitación. Marca como predeterminada la configuración de producción: una llave de producción nunca emite contra habilitación.' },
+  API_V1_PAYROLL_INCONSISTENT: { code: 'API_V1_PAYROLL_INCONSISTENT', httpStatus: 400, devMessage: 'El documento de nómina no cuadra: revisa details.fields (totales, periodo y fechas).' },
+  API_V1_RECEIVED_DOCUMENT_CONFLICT: { code: 'API_V1_RECEIVED_DOCUMENT_CONFLICT', httpStatus: 409, devMessage: 'Ya se recibió un documento con el mismo CUFE (o el mismo NIT emisor, tipo, número y fecha) pero con datos fiscales diferentes.' },
+  API_V1_RECEIVED_DOCUMENT_OTHER_STORE: { code: 'API_V1_RECEIVED_DOCUMENT_OTHER_STORE', httpStatus: 409, devMessage: 'Esta factura ya fue recibida en otra tienda de la misma empresa.' },
   // Webhooks salientes de Flujos
   WEBHOOK_NOT_FOUND: { code: 'WEBHOOK_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró el webhook.' },
   WEBHOOK_URL_INVALID: { code: 'WEBHOOK_URL_INVALID', httpStatus: 400, devMessage: 'La URL del webhook no es válida o no está permitida (solo https público).' },
@@ -231,6 +250,98 @@ export const ErrorCodes = {
     code: 'SYS_NOT_FOUND_001',
     httpStatus: 404,
     devMessage: 'Resource not found',
+  },
+  /**
+   * FQ2 (RQ2.2) — el filtro global traduce Prisma P2002 (único repetido) a 409.
+   * El texto crudo de Prisma (tabla/columna) nunca viaja al cliente.
+   */
+  SYS_DUPLICATE_001: {
+    code: 'SYS_DUPLICATE_001',
+    httpStatus: 409,
+    devMessage:
+      'Ya existe un registro con ese valor. Cambia el dato repetido e inténtalo de nuevo.',
+  },
+  /**
+   * FQ2 (RQ2.2, fix P1-1) — Prisma P2025 escapado de un servicio a 404, con
+   * código propio: `SYS_NOT_FOUND_001` lo lanzan ~190 servicios a propósito, y
+   * el frontend necesita distinguir «el servicio dijo que no existe» de «la base
+   * no encontró un registro que la operación necesitaba».
+   */
+  SYS_RECORD_MISSING_001: {
+    code: 'SYS_RECORD_MISSING_001',
+    httpStatus: 404,
+    devMessage:
+      'No encontramos el registro que buscas. Puede que se haya eliminado.',
+  },
+  /** FQ2 (RQ2.2) — Prisma P2003 (llave foránea: otro registro lo usa) a 409. */
+  SYS_IN_USE_001: {
+    code: 'SYS_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'No se puede completar porque otro registro lo está usando.',
+  },
+  /**
+   * FQ2 (RQ2.5, R3) — el proceso fiscal no puede continuar porque falta algo.
+   * Contrato: `details.missing: [{ code, message, action_route }]`. Los guardas
+   * que lo lanzan llegan en F1a/F1b.
+   */
+  FISCAL_PROCESS_NOT_READY: {
+    code: 'FISCAL_PROCESS_NOT_READY',
+    httpStatus: 422,
+    devMessage:
+      'Falta completar la configuración fiscal para continuar. Revisa la lista de pendientes y complétalos.',
+    // FQ2 (P2-2 r2): el asistente existe en tienda y en organización con la
+    // misma ruta; cada pendiente de `details.missing` trae además la suya.
+    suggested_action: {
+      label: 'Completar la configuración fiscal',
+      route: '/admin/fiscal/wizard',
+    },
+  },
+  /**
+   * F1 · T1.4 (F1-R6, F1-R9) — la tienda ve en lectura lo que es de la
+   * organización (presupuestos, activos fijos, novedades) y no lo modifica.
+   * Cada servicio pasa su propio mensaje en español, sin identificadores.
+   */
+  ORG_RECORD_READ_ONLY: {
+    code: 'ORG_RECORD_READ_ONLY',
+    httpStatus: 403,
+    devMessage:
+      'Este registro es de la organización. Solo se puede consultar desde la tienda.',
+  },
+  /** FQ2 (RQ2.3) — eliminar una categoría de impuesto que usan productos. */
+  TAX_CATEGORY_IN_USE_001: {
+    code: 'TAX_CATEGORY_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'Este impuesto está en uso por productos. Quítalo de esos productos o desactívalo en lugar de eliminarlo.',
+    // FQ2 (P2-2 r2): ruta del panel de tienda, sin ids (DT-68). El panel de
+    // organización no tiene esa ruta: su servicio quita la acción al lanzar.
+    suggested_action: { label: 'Ver productos', route: '/admin/products' },
+  },
+  /** FQ2 (RQ2.3) — la organización administra los impuestos de todas sus tiendas. */
+  TAX_MANAGED_BY_ORGANIZATION_001: {
+    code: 'TAX_MANAGED_BY_ORGANIZATION_001',
+    httpStatus: 400,
+    devMessage:
+      'Los impuestos de esta organización se administran a nivel de la organización. Haz el cambio desde el panel de la organización.',
+    // Sin `suggested_action` a propósito (P2-2 r2): se lanza desde el panel de
+    // tienda y ninguna ruta de ese panel lleva al de la organización (pasar de
+    // uno a otro es un cambio de entorno, no una navegación).
+  },
+  /** FQ2 (RQ2.3) — falta indicar la tienda al trabajar impuestos por tienda. */
+  TAX_STORE_REQUIRED_001: {
+    code: 'TAX_STORE_REQUIRED_001',
+    httpStatus: 400,
+    devMessage:
+      'Elige la tienda a la que pertenece el impuesto e inténtalo de nuevo.',
+  },
+  /** FQ2 (RQ2.3) — la tienda indicada no es de esta organización. */
+  // F7-R1: a store of another organization is a 404 that does not reveal it exists.
+  TAX_STORE_NOT_IN_ORGANIZATION_001: {
+    code: 'TAX_STORE_NOT_IN_ORGANIZATION_001',
+    httpStatus: 404,
+    devMessage:
+      'La tienda elegida no pertenece a esta organización. Elige una de tus tiendas.',
   },
   SYS_FORBIDDEN_001: {
     code: 'SYS_FORBIDDEN_001',
@@ -751,6 +862,14 @@ export const ErrorCodes = {
     httpStatus: 401,
     devMessage: 'Invalid or expired token',
   },
+  // QUI-1044: password-reset link that does not exist, was already used or
+  // expired. 400 (not 401) so the frontend auth interceptor does not treat it
+  // as an expired session and sign out whoever opened the link.
+  AUTH_RESET_TOKEN_001: {
+    code: 'AUTH_RESET_TOKEN_001',
+    httpStatus: 400,
+    devMessage: 'El enlace no es válido o caducó. Pide uno nuevo.',
+  },
   AUTH_STREAM_TICKET_UNAVAILABLE: {
     code: 'AUTH_STREAM_TICKET_UNAVAILABLE',
     httpStatus: 503,
@@ -1037,6 +1156,50 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid user state for this operation',
   },
+  // La organización plataforma (`is_platform`) no pasa por el onboarding: el
+  // wizard reescribe su alcance y con él la entidad fiscal que emite las
+  // facturas de suscripción (incidente del 18-nov-2026).
+  ONBOARDING_PLATFORM_ORG_FORBIDDEN: {
+    code: 'ONBOARDING_PLATFORM_ORG_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'La organización plataforma de Vendix no pasa por el onboarding: su configuración (alcance fiscal, operación y tipo de cuenta) solo se cambia desde Súper Admin.',
+  },
+  // La organización plataforma tampoco cambia su alcance desde los ajustes de
+  // la organización (fiscal-scope/apply, operating-scope/apply, PATCH
+  // operating-scope, upgrade de tipo de cuenta, tool del agente).
+  ORG_PLATFORM_SCOPE_FORBIDDEN: {
+    code: 'ORG_PLATFORM_SCOPE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'El alcance de la organización plataforma de Vendix (alcance fiscal, operación y tipo de cuenta) no se puede cambiar desde los ajustes de la organización: emite las facturas de suscripción y debe quedar en ORGANIZATION / ORGANIZATION / MULTI_STORE_ORG.',
+  },
+  // Onboarding del aliado (plan Vendix Factura API): solo el dueño de una
+  // organización recién registrada, aún en onboarding y sin tiendas.
+  API_PARTNER_ONBOARDING_NOT_OWNER: {
+    code: 'API_PARTNER_ONBOARDING_NOT_OWNER',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño que creó la organización puede configurarla como aliado',
+  },
+  API_PARTNER_ONBOARDING_ORG_COMPLETED: {
+    code: 'API_PARTNER_ONBOARDING_ORG_COMPLETED',
+    httpStatus: 409,
+    devMessage:
+      'La organización ya terminó su configuración inicial y no puede convertirse en aliado',
+  },
+  API_PARTNER_ONBOARDING_ORG_HAS_STORES: {
+    code: 'API_PARTNER_ONBOARDING_ORG_HAS_STORES',
+    httpStatus: 409,
+    devMessage:
+      'La organización ya tiene tiendas y no puede convertirse en aliado',
+  },
+  API_PARTNER_ONBOARDING_INVALID_TAX_ID: {
+    code: 'API_PARTNER_ONBOARDING_INVALID_TAX_ID',
+    httpStatus: 400,
+    devMessage:
+      'El NIT no es válido. Escríbelo solo con números (por ejemplo 900123456 o 900123456-8)',
+  },
   // `users.username` is globally @unique. Surfaced explicitly (pre-check and
   // P2002 safety net) so panels never leak a Prisma P2002 as a 500.
   USER_USERNAME_TAKEN: {
@@ -1048,6 +1211,19 @@ export const ErrorCodes = {
     code: 'ORG_STORE_001',
     httpStatus: 404,
     devMessage: 'Store not found',
+  },
+  // `stores` es único por (organization_id, slug). Se valida antes de guardar
+  // (pre-check y red de seguridad P2002) para no filtrar un P2002 como 500.
+  STORE_SLUG_TAKEN: {
+    code: 'STORE_SLUG_TAKEN',
+    httpStatus: 409,
+    devMessage: 'Ese slug ya está en uso en otra tienda de la organización.',
+  },
+  STORE_SLUG_INVALID: {
+    code: 'STORE_SLUG_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'El slug solo admite minúsculas, números y guiones, sin guion al inicio ni al final (ej. tienda-central).',
   },
   ORG_ROLE_001: {
     code: 'ORG_ROLE_001',
@@ -1081,6 +1257,31 @@ export const ErrorCodes = {
     code: 'ORG_TAX_ID_CONFLICT_001',
     httpStatus: 409,
     devMessage: 'Another organization is already registered with this NIT',
+  },
+  // Comercios del aliado API (ODD vendix-factura-api, S4, I1, I2).
+  API_PARTNER_REQUIRED: {
+    code: 'API_PARTNER_REQUIRED',
+    httpStatus: 403,
+    devMessage: 'Esta sección es solo para cuentas de aliado.',
+  },
+  API_PARTNER_MERCHANT_OTHER_PARTNER: {
+    code: 'API_PARTNER_MERCHANT_OTHER_PARTNER',
+    httpStatus: 409,
+    devMessage:
+      'Este comercio ya está con otro aliado. El cambio lo hace soporte de Vendix.',
+  },
+  API_PARTNER_MERCHANT_DUPLICATE: {
+    code: 'API_PARTNER_MERCHANT_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'Ya tienes un comercio con este NIT.',
+  },
+  // Configurar DIAN del aliado (C2b): el rail solo administra tiendas que
+  // facturan con su propio NIT (`organizations.fiscal_scope = STORE`).
+  API_PARTNER_FISCAL_SCOPE_STORE_REQUIRED: {
+    code: 'API_PARTNER_FISCAL_SCOPE_STORE_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Tu organización factura con un NIT único: la configuración DIAN por comercio solo aplica a la operación fiscal por tienda.',
   },
 
   // Store
@@ -1709,6 +1910,18 @@ export const ErrorCodes = {
     code: 'INV_CONTEXT_001',
     httpStatus: 400,
     devMessage: 'Organization context required',
+  },
+  // QUI-575: release of a single reservation by id (product detail).
+  INV_RESERVATION_FIND_001: {
+    code: 'INV_RESERVATION_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Reservation not found in this store or no longer active',
+  },
+  INV_RESERVATION_RELEASE_001: {
+    code: 'INV_RESERVATION_RELEASE_001',
+    httpStatus: 409,
+    devMessage:
+      'Only order reservations can be released one by one; manage the others from their document',
   },
   INV_STOCK_001: {
     code: 'INV_STOCK_001',
@@ -2725,6 +2938,11 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Invoice not found',
   },
+  INVOICING_PDF_001: {
+    code: 'INVOICING_PDF_001',
+    httpStatus: 404,
+    devMessage: 'La factura todavía no tiene PDF generado.',
+  },
   INVOICING_FIND_002: {
     code: 'INVOICING_FIND_002',
     httpStatus: 404,
@@ -2840,6 +3058,21 @@ export const ErrorCodes = {
    * allá se activa el área fiscal, acá se termina el set de pruebas ante la
    * DIAN. Un solo código obligaría a un mensaje que no sirve para ninguno.
    */
+  /**
+   * F5-R8 (Q6 = A): the invoicing area was activated with pending items and
+   * one of them still blocks emission. Nothing goes to the DIAN until it is
+   * completed; `details.pending` lists what is missing.
+   */
+  INVOICING_PENDING_001: {
+    code: 'INVOICING_PENDING_001',
+    httpStatus: 403,
+    devMessage:
+      'Electronic emission is held until the pending fiscal setup items are completed',
+    suggested_action: {
+      label: 'Ver qué falta',
+      route: '/admin/fiscal',
+    },
+  },
   INVOICING_ENABLEMENT_001: {
     code: 'INVOICING_ENABLEMENT_001',
     httpStatus: 403,
@@ -3096,6 +3329,37 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Numbering range overlaps another resolution with the same issuer NIT, prefix and document type on the platform',
+  },
+  /** F8 · En modo fiscal STORE la resolución ya es de su tienda. */
+  INVOICING_RESOLUTION_ESTABLISHMENT_001: {
+    code: 'INVOICING_RESOLUTION_ESTABLISHMENT_001',
+    httpStatus: 400,
+    devMessage:
+      'Store fiscal scope: a resolution cannot be assigned to establishments other than its own store',
+  },
+  /**
+   * F8 · Modo ORGANIZATION: la tienda no tiene resolución asignada para este
+   * tipo de documento. Sin respaldo compartido (decisión de Rafael, Q11); no
+   * se consume consecutivo.
+   */
+  INVOICING_RESOLUTION_ESTABLISHMENT_002: {
+    code: 'INVOICING_RESOLUTION_ESTABLISHMENT_002',
+    httpStatus: 403,
+    devMessage:
+      'Organization fiscal scope: the store has no invoice resolution assigned for this document type',
+  },
+  /** F8 · La tienda asignada no pertenece a la organización de la resolución. */
+  INVOICING_RESOLUTION_ESTABLISHMENT_003: {
+    code: 'INVOICING_RESOLUTION_ESTABLISHMENT_003',
+    httpStatus: 400,
+    devMessage:
+      'Invalid establishment assignment (store outside the organization or document type without per-store numbering)',
+  },
+  /** F8 · Borrar una tienda con resolución asignada (FK RESTRICT). */
+  STORE_HAS_ASSIGNED_RESOLUTION: {
+    code: 'STORE_HAS_ASSIGNED_RESOLUTION',
+    httpStatus: 409,
+    devMessage: 'Store has an invoice resolution assigned; unassign it first',
   },
   INVOICING_DUP_001: {
     code: 'INVOICING_DUP_001',
@@ -4169,6 +4433,41 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Fiscal area is inactive for this tenant',
   },
+  /**
+   * FQ4 (RQ4.1) — generar obligaciones con IVA a cargo sin periodicidad
+   * declarada. Llega dentro del `PreflightResult` (no se crea nada) y como
+   * error cuando el llamador no lee la prevalidación.
+   */
+  FISCAL_OBLIGATION_NO_PERIODICITY: {
+    code: 'FISCAL_OBLIGATION_NO_PERIODICITY',
+    httpStatus: 422,
+    devMessage:
+      'Configura la periodicidad del IVA (bimestral o cuatrimestral) para generar tus obligaciones.',
+    suggested_action: {
+      label: 'Configurar en Identidad fiscal',
+      route: '/admin/fiscal/identity',
+    },
+    field: 'vat_periodicity',
+  },
+  /**
+   * FQ4 (RQ4.2) — la organización declara por tienda (`fiscal_scope` STORE) y
+   * la operación pide una sola entidad fiscal sin decir cuál tienda.
+   */
+  FISCAL_STORE_REQUIRED_001: {
+    code: 'FISCAL_STORE_REQUIRED_001',
+    httpStatus: 422,
+    devMessage:
+      'Elige una tienda: tu organización declara impuestos por tienda y esta operación se hace tienda por tienda.',
+    field: 'store_id',
+  },
+  /** FQ4 (RQ4.5) — presentar/aceptar una declaración sin archivo ni radicado. */
+  FISCAL_DECLARATION_EVIDENCE_REQUIRED: {
+    code: 'FISCAL_DECLARATION_EVIDENCE_REQUIRED',
+    httpStatus: 422,
+    devMessage:
+      'Adjunta el archivo de la declaración presentada o escribe el número de radicado para continuar.',
+    field: 'external_reference',
+  },
   FISCAL_SCOPE_INVALID: {
     code: 'FISCAL_SCOPE_INVALID',
     httpStatus: 400,
@@ -4279,169 +4578,257 @@ export const ErrorCodes = {
   PAYROLL_FIND_001: {
     code: 'PAYROLL_FIND_001',
     httpStatus: 404,
-    devMessage: 'Employee not found',
+    devMessage:
+      'No encontramos al empleado. Puede que se haya eliminado.',
   },
   PAYROLL_FIND_002: {
     code: 'PAYROLL_FIND_002',
     httpStatus: 404,
-    devMessage: 'Payroll run not found',
+    devMessage:
+      'No encontramos la nómina. Puede que se haya eliminado.',
   },
   PAYROLL_FIND_003: {
     code: 'PAYROLL_FIND_003',
     httpStatus: 404,
-    devMessage: 'Payroll item not found',
+    devMessage:
+      'No encontramos el detalle de ese empleado en la nómina.',
   },
   PAYROLL_CREATE_001: {
     code: 'PAYROLL_CREATE_001',
     httpStatus: 400,
-    devMessage: 'Error creating employee',
+    devMessage:
+      'No pudimos crear el empleado. Revisa los datos e inténtalo de nuevo.',
   },
   PAYROLL_CREATE_002: {
     code: 'PAYROLL_CREATE_002',
     httpStatus: 400,
-    devMessage: 'Error creating payroll run',
+    devMessage:
+      'No pudimos crear la nómina. Revisa los datos e inténtalo de nuevo.',
   },
   PAYROLL_DUP_001: {
     code: 'PAYROLL_DUP_001',
     httpStatus: 409,
-    devMessage: 'Employee code already exists',
+    devMessage:
+      'Ya existe un empleado con ese código. Usa otro código.',
   },
   PAYROLL_DUP_002: {
     code: 'PAYROLL_DUP_002',
     httpStatus: 409,
-    devMessage: 'Employee document already exists',
+    devMessage:
+      'Ya existe un empleado con ese documento.',
   },
   PAYROLL_DUP_003: {
     code: 'PAYROLL_DUP_003',
     httpStatus: 409,
-    devMessage: 'Payroll number already exists',
+    devMessage:
+      'Ya existe una nómina con ese número. Inténtalo de nuevo.',
+  },
+  // FV6 fix1: centros de costo de la tienda.
+  PAYROLL_COST_CENTER_FIND_001: {
+    code: 'PAYROLL_COST_CENTER_FIND_001',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese centro de costo en esta tienda.',
+  },
+  PAYROLL_COST_CENTER_DUP_001: {
+    code: 'PAYROLL_COST_CENTER_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ya existe un centro de costo con ese código o ese nombre en esta tienda.',
+  },
+  PAYROLL_COST_CENTER_IN_USE_001: {
+    code: 'PAYROLL_COST_CENTER_IN_USE_001',
+    httpStatus: 409,
+    devMessage:
+      'Este centro de costo tiene empleados activos. Pásalos a otro centro de costo antes de desactivarlo.',
+  },
+  PAYROLL_COST_CENTER_INACTIVE_001: {
+    code: 'PAYROLL_COST_CENTER_INACTIVE_001',
+    httpStatus: 409,
+    devMessage: 'Ese centro de costo está inactivo. Actívalo o elige otro.',
   },
   PAYROLL_CROSS_STORE_FISCAL_001: {
     code: 'PAYROLL_CROSS_STORE_FISCAL_001',
     httpStatus: 409,
     devMessage:
-      'Employee belongs to another store with a different fiscal entity (NIT). Cross-store association blocked under STORE fiscal_scope.',
+      'Este empleado pertenece a otra tienda con un NIT distinto, por eso no se puede asociar a esta tienda.',
   },
   PAYROLL_ASSOCIATE_CONFIRM_001: {
     code: 'PAYROLL_ASSOCIATE_CONFIRM_001',
     httpStatus: 409,
     devMessage:
-      'Employee already exists in the organization. Confirmation required to associate to the current store.',
+      'Este empleado ya existe en tu organización. Confirma si quieres asociarlo a esta tienda.',
   },
   PAYROLL_VALIDATE_001: {
     code: 'PAYROLL_VALIDATE_001',
     httpStatus: 400,
-    devMessage: 'Payroll validation failed',
+    devMessage:
+      'Revisa los datos de la nómina: hay información incompleta o inválida.',
   },
   PAYROLL_STATUS_001: {
     code: 'PAYROLL_STATUS_001',
     httpStatus: 409,
-    devMessage: 'Invalid payroll status transition',
+    devMessage:
+      'Esta nómina no puede pasar a ese estado desde el estado en que está.',
+  },
+  PAYROLL_PERIOD_DUP_001: {
+    code: 'PAYROLL_PERIOD_DUP_001',
+    httpStatus: 409,
+    devMessage:
+      'Uno o más empleados de esta nómina ya están en otra nómina del mismo periodo (aprobada, enviada o pagada). Quítalos de esta nómina o revierte la aprobación de la otra.',
+  },
+  // F7b · T7.3 (F7-R12): una sola nómina de la organización por periodo.
+  PAYROLL_ORG_PERIOD_DUP_001: {
+    code: 'PAYROLL_ORG_PERIOD_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ya existe la nómina de ese periodo de la organización.',
+  },
+  PAYROLL_REVERT_001: {
+    code: 'PAYROLL_REVERT_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta nómina ya no se puede revertir: solo se revierte una nómina aprobada que no se ha pagado ni transmitido a la DIAN.',
+  },
+  /** QUI-1125 · DT-88: run approved before withholding tracking, not regularized. */
+  PAYROLL_WHT_REG_001: {
+    code: 'PAYROLL_WHT_REG_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta nómina se aprobó antes de que Vendix registrara la retención en la fuente de la nómina. Antes de marcarla como pagada, tu contador debe usar «Regularizar retención» en el detalle de la nómina.',
+  },
+  /** QUI-1125 · DT-88: regularization requested on a run that does not need it. */
+  PAYROLL_WHT_REG_002: {
+    code: 'PAYROLL_WHT_REG_002',
+    httpStatus: 409,
+    devMessage:
+      'Esta nómina no necesita regularizar su retención: no tiene retención en la fuente pendiente de registrar (se aprobó después del cambio, la DIAN ya la aceptó, ya se regularizó o no tiene retención).',
+  },
+  /** QUI-1125 · DT-88: the withholding tracking cutoff cannot be read (fail closed). */
+  PAYROLL_WHT_REG_003: {
+    code: 'PAYROLL_WHT_REG_003',
+    httpStatus: 409,
+    devMessage:
+      'No se puede verificar el corte de retención; contacta a soporte. Mientras tanto esta nómina no se puede marcar como pagada ni regularizar su retención.',
   },
   PAYROLL_CALC_001: {
     code: 'PAYROLL_CALC_001',
     httpStatus: 400,
-    devMessage: 'Payroll calculation failed - no active employees found',
+    devMessage:
+      'No hay empleados activos para calcular la nómina. Agrega al menos uno.',
   },
   PAYROLL_PROVIDER_001: {
     code: 'PAYROLL_PROVIDER_001',
     httpStatus: 502,
-    devMessage: 'Payroll provider error',
+    devMessage:
+      'El proveedor de nómina electrónica no respondió bien. Inténtalo de nuevo en unos minutos.',
   },
   PAYROLL_PROVIDER_002: {
     code: 'PAYROLL_PROVIDER_002',
     httpStatus: 412,
-    devMessage: 'DIAN own-software payroll configuration is not enabled',
+    devMessage:
+      'Falta habilitar la nómina electrónica con la DIAN. Completa la configuración para poder enviarla.',
   },
   PAYROLL_PERM_001: {
     code: 'PAYROLL_PERM_001',
     httpStatus: 403,
-    devMessage: 'Access denied to payroll resource',
+    devMessage:
+      'No tienes permiso para ver o cambiar esta información de nómina.',
   },
   PAYROLL_BULK_001: {
     code: 'PAYROLL_BULK_001',
     httpStatus: 400,
-    devMessage: 'Bulk upload batch size exceeded',
+    devMessage:
+      'La carga masiva supera el máximo de empleados por archivo. Divide el archivo e inténtalo de nuevo.',
   },
   PAYROLL_BULK_002: {
     code: 'PAYROLL_BULK_002',
     httpStatus: 400,
-    devMessage: 'Bulk upload row validation failed',
+    devMessage:
+      'Hay filas del archivo con datos inválidos. Corrígelas e inténtalo de nuevo.',
   },
   PAYROLL_BULK_003: {
     code: 'PAYROLL_BULK_003',
     httpStatus: 400,
-    devMessage: 'Duplicate document in bulk upload batch',
+    devMessage:
+      'El archivo repite un mismo documento. Deja una sola fila por empleado.',
   },
   PAYROLL_BULK_004: {
     code: 'PAYROLL_BULK_004',
     httpStatus: 400,
-    devMessage: 'Email required when is_user is true',
+    devMessage:
+      'Falta el correo del empleado: es obligatorio cuando se le crea un usuario.',
   },
   PAYROLL_BULK_005: {
     code: 'PAYROLL_BULK_005',
     httpStatus: 409,
-    devMessage: 'User already linked to another employee',
+    devMessage:
+      'Ese usuario ya está vinculado a otro empleado.',
   },
   PAYROLL_BULK_006: {
     code: 'PAYROLL_BULK_006',
     httpStatus: 409,
-    devMessage: 'Username already exists for this organization',
+    devMessage:
+      'Ese nombre de usuario ya existe en tu organización. Usa otro.',
   },
   PAYROLL_BULK_007: {
     code: 'PAYROLL_BULK_007',
     httpStatus: 409,
-    devMessage: 'Email already exists for this organization',
+    devMessage:
+      'Ese correo ya existe en tu organización. Usa otro.',
   },
   PAYROLL_BULK_008: {
     code: 'PAYROLL_BULK_008',
     httpStatus: 400,
-    devMessage: 'Unexpected error processing employee in bulk upload',
+    devMessage:
+      'No pudimos procesar uno de los empleados del archivo. Inténtalo de nuevo.',
   },
   PAYROLL_VALIDATE_002: {
     code: 'PAYROLL_VALIDATE_002',
     httpStatus: 400,
-    devMessage: 'User with CUSTOMER role cannot be linked as employee',
+    devMessage:
+      'Un usuario con rol de cliente no puede vincularse como empleado.',
   },
   PAYROLL_FISCAL_PROFILE_001: {
     code: 'PAYROLL_FISCAL_PROFILE_001',
     httpStatus: 400,
     devMessage:
-      'fixed_retention_rate is required when retention_procedure is proc2',
+      'Indica la tasa fija de retención: es obligatoria cuando el procedimiento de retención es el 2.',
   },
   PAYROLL_FISCAL_PROFILE_002: {
     code: 'PAYROLL_FISCAL_PROFILE_002',
     httpStatus: 404,
-    devMessage: 'Employee fiscal profile not found',
+    devMessage:
+      'No encontramos el perfil fiscal del empleado.',
   },
   PAYROLL_FISCAL_PROFILE_003: {
     code: 'PAYROLL_FISCAL_PROFILE_003',
     httpStatus: 400,
     devMessage:
-      'No payroll income history found in the lookback window to calculate the fixed semester rate (art. 386 ET)',
+      'No hay historial de ingresos de nómina suficiente para calcular la tasa fija semestral (art. 386 ET).',
   },
 
   // Payroll novelties
   NOV_FIND_001: {
     code: 'NOV_FIND_001',
     httpStatus: 404,
-    devMessage: 'Payroll novelty not found',
+    devMessage:
+      'No encontramos la novedad de nómina. Puede que se haya eliminado.',
   },
   NOV_VALIDATE_001: {
     code: 'NOV_VALIDATE_001',
     httpStatus: 400,
-    devMessage: 'Employee not found or inactive for payroll novelty',
+    devMessage:
+      'El empleado no existe o está inactivo, por eso no se le puede registrar la novedad.',
   },
   NOV_VALIDATE_002: {
     code: 'NOV_VALIDATE_002',
     httpStatus: 400,
     devMessage:
-      'Payroll novelty is missing the required quantity (hours/days/amount) for its type',
+      'A la novedad le falta la cantidad (horas, días o valor) que exige su tipo.',
   },
   NOV_STATUS_001: {
     code: 'NOV_STATUS_001',
     httpStatus: 409,
-    devMessage: 'Only pending payroll novelties can be modified or deleted',
+    devMessage:
+      'Solo se pueden modificar o eliminar las novedades que están pendientes.',
   },
 
   // Accounting
@@ -4460,10 +4847,28 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'Fiscal period not found',
   },
+  ACC_ENTRY_FAILURE_NOT_FOUND: {
+    code: 'ACC_ENTRY_FAILURE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'No encontramos ese asiento automático pendiente en esta tienda. Vuelve a la lista de asientos pendientes y elige uno de los que aparecen.',
+  },
   ACC_VALIDATE_001: {
     code: 'ACC_VALIDATE_001',
     httpStatus: 400,
     devMessage: 'Accounting validation failed',
+  },
+  ACC_SOURCE_DOC_001: {
+    code: 'ACC_SOURCE_DOC_001',
+    httpStatus: 400,
+    devMessage:
+      'El documento origen elegido no existe o no pertenece a esta tienda. Elige un documento de la lista.',
+  },
+  ACC_SOURCE_DOC_002: {
+    code: 'ACC_SOURCE_DOC_002',
+    httpStatus: 404,
+    devMessage:
+      'No encontramos ese documento en esta tienda. Vuelve a la lista y ábrelo de nuevo.',
   },
   ACC_VALIDATE_002: {
     code: 'ACC_VALIDATE_002',
@@ -4520,6 +4925,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'The software PIN does not match the one of the existing DIAN enablement for this NIT and software',
+  },
+  DIAN_CONFIG_005: {
+    code: 'DIAN_CONFIG_005',
+    httpStatus: 400,
+    devMessage:
+      'A production DIAN configuration requires Software ID and TestSetId with the UUID shape issued by the DIAN portal',
   },
   DIAN_CERT_001: {
     code: 'DIAN_CERT_001',
@@ -4635,6 +5046,21 @@ export const ErrorCodes = {
    * la habilitación, así que enviar con otro emisor gasta el envío y la numeración
    * en documentos que no puede aceptar. Se detecta antes de reservar consecutivos.
    */
+  /**
+   * F5-R7: the test set was requested without what the DIAN needs (certificate,
+   * Software ID, PIN, TestSetId). Answered with `details.pending` and ZERO calls
+   * to the DIAN, so no consecutive is reserved.
+   */
+  DIAN_TEST_SET_010: {
+    code: 'DIAN_TEST_SET_010',
+    httpStatus: 412,
+    devMessage:
+      'The DIAN test set cannot run yet: required enablement data is missing (see details.pending)',
+    suggested_action: {
+      label: 'Completar la activación',
+      route: '/admin/invoicing/activation',
+    },
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,
@@ -5052,6 +5478,11 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Consolidation is only available for multi-store organizations',
   },
+  CONSOLIDATION_ORG_ONLY: {
+    code: 'CONSOLIDATION_ORG_ONLY',
+    httpStatus: 403,
+    devMessage: 'La consolidación se ve desde la organización.',
+  },
   CONSOLIDATION_SESSION_NOT_DRAFT: {
     code: 'CONSOLIDATION_SESSION_NOT_DRAFT',
     httpStatus: 400,
@@ -5113,7 +5544,8 @@ export const ErrorCodes = {
   ICA_INVALID_PERIOD: {
     code: 'ICA_INVALID_PERIOD',
     httpStatus: 422,
-    devMessage: 'Invalid period format. Use YYYY-QN or YYYY-MM',
+    devMessage:
+      'El periodo del ICA debe ser bimestral (AAAA-B1 a AAAA-B6) o anual (AAAA).',
   },
 
   // Withholding Tax (Retención en la Fuente)
@@ -5125,12 +5557,101 @@ export const ErrorCodes = {
   WHT_UVT_NOT_FOUND: {
     code: 'WHT_UVT_NOT_FOUND',
     httpStatus: 404,
-    devMessage: 'UVT value not found for the specified year',
+    devMessage:
+      'Aún no está disponible el valor de la UVT en Vendix. Tus retenciones de este periodo quedan pendientes y se calculan solas cuando se publique.',
+  },
+  // FQ5 (RQ5.5, RQ5.6): exógena del generador actual.
+  EXOGENOUS_FORMAT_UNAVAILABLE: {
+    code: 'EXOGENOUS_FORMAT_UNAVAILABLE',
+    httpStatus: 422,
+    devMessage:
+      'Este formato tiene errores conocidos; usa el auxiliar por tercero como soporte.',
+  },
+  // FF1 (RF2.1-RF2.3, RF4.1): configuración de formatos por año gravable.
+  EXOGENOUS_TEMPLATE_NOT_FOUND: {
+    code: 'EXOGENOUS_TEMPLATE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'Vendix aún no publica la plantilla de este formato para ese año gravable.',
+  },
+  EXOGENOUS_CONFIG_EXISTS: {
+    code: 'EXOGENOUS_CONFIG_EXISTS',
+    httpStatus: 409,
+    devMessage:
+      'Ya existe la configuración de este formato para ese año gravable.',
+  },
+  EXOGENOUS_CONFIG_NOT_FOUND: {
+    code: 'EXOGENOUS_CONFIG_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'No hay configuración de este formato para ese año gravable. Créala desde la plantilla de Vendix.',
+  },
+  EXOGENOUS_CONFIG_READ_ONLY: {
+    code: 'EXOGENOUS_CONFIG_READ_ONLY',
+    httpStatus: 403,
+    devMessage:
+      'La exógena la configura la organización; desde la tienda solo puedes consultarla.',
+  },
+  EXOGENOUS_CONCEPT_NOT_IN_TEMPLATE: {
+    code: 'EXOGENOUS_CONCEPT_NOT_IN_TEMPLATE',
+    httpStatus: 422,
+    devMessage: 'Ese concepto no pertenece a la plantilla del formato.',
+  },
+  EXOGENOUS_RULE_INVALID: {
+    code: 'EXOGENOUS_RULE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Una de las reglas del concepto no es válida.',
+  },
+  EXOGENOUS_FISCAL_ENTITY_MISSING: {
+    code: 'EXOGENOUS_FISCAL_ENTITY_MISSING',
+    httpStatus: 409,
+    devMessage:
+      'Tu empresa aún no tiene su entidad fiscal (NIT) configurada; configúrala antes de la exógena.',
+  },
+  // FF2 (RF3.1): detalle por celda de la vista previa.
+  EXOGENOUS_PREVIEW_CELL_NOT_FOUND: {
+    code: 'EXOGENOUS_PREVIEW_CELL_NOT_FOUND',
+    httpStatus: 404,
+    devMessage:
+      'Esa celda no tiene valor en la vista previa; vuelve a cargarla para ver los datos actuales.',
+  },
+  EXOGENOUS_REPORT_EXISTS: {
+    code: 'EXOGENOUS_REPORT_EXISTS',
+    httpStatus: 409,
+    devMessage:
+      'Otra tienda de tu organización ya generó este formato para el mismo año. Revisa el reporte existente en esa tienda.',
   },
   WHT_CONCEPT_DUPLICATE: {
     code: 'WHT_CONCEPT_DUPLICATE',
     httpStatus: 409,
     devMessage: 'Withholding concept code already exists',
+  },
+  WHT_LATE_NOT_FOUND: {
+    code: 'WHT_LATE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa retención pendiente.',
+  },
+  WHT_LATE_ALREADY_RESOLVED: {
+    code: 'WHT_LATE_ALREADY_RESOLVED',
+    httpStatus: 409,
+    devMessage: 'Esta retención pendiente ya se resolvió.',
+  },
+  WHT_LATE_PURCHASE_HAS_BALANCE: {
+    code: 'WHT_LATE_PURCHASE_HAS_BALANCE',
+    httpStatus: 409,
+    devMessage:
+      'La compra todavía tiene saldo por pagar: la retención se descontará sola en el próximo pago.',
+  },
+  WHT_LATE_NOTE_REQUIRED: {
+    code: 'WHT_LATE_NOTE_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Escribe por qué la retención no aplica.',
+  },
+  WHT_LATE_NOTHING_TO_WITHHOLD: {
+    code: 'WHT_LATE_NOTHING_TO_WITHHOLD',
+    httpStatus: 409,
+    devMessage:
+      'Con la UVT del año esta compra no genera retención. Márcala como «no aplica».',
   },
   WHT_CALCULATION_ERROR: {
     code: 'WHT_CALCULATION_ERROR',
@@ -6655,6 +7176,21 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Fiscal area cannot be activated with incomplete required steps',
   },
+  /**
+   * F5-R4 (A1 · DT-83): the same NIT is being configured for a second store of
+   * the organization in per-store fiscal mode. Applies only when a NIT is
+   * configured or changed (P-F5.1 = A); stores that already share it keep
+   * working.
+   */
+  FISCAL_NIT_DUPLICATE: {
+    code: 'FISCAL_NIT_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'This NIT is already configured for another store of the organization',
+    suggested_action: {
+      label: 'Configurar el modo fiscal de la organización',
+      route: '/admin/fiscal/wizard',
+    },
+  },
 
   // Multi-tarifa (Price Tiers)
   PRICE_TIER_FIND_001: {
@@ -6695,6 +7231,20 @@ export const ErrorCodes = {
     code: 'PLAN_MODULE_NOT_INCLUDED',
     httpStatus: 403,
     devMessage: 'Tu plan actual no incluye este módulo.',
+  },
+  // S16 (Vendix Factura API): una tienda de una organización API_PARTNER emite
+  // solo con su suscripción al plan de API `active` y vigente. Sin gracia.
+  API_PLAN_SUBSCRIPTION_REQUIRED: {
+    code: 'API_PLAN_SUBSCRIPTION_REQUIRED',
+    httpStatus: 403,
+    devMessage:
+      'La emisión de este comercio requiere su suscripción al plan Vendix Factura API pagada',
+  },
+  API_PLAN_SUBSCRIPTION_EXPIRED: {
+    code: 'API_PLAN_SUBSCRIPTION_EXPIRED',
+    httpStatus: 403,
+    devMessage:
+      'La suscripción de este comercio al plan Vendix Factura API venció. Renuévala para seguir emitiendo.',
   },
   // A store without the `hospitality` industry gets 403 even through curl:
   // the menu is UX only, LodgingIndustryGuard is the real boundary.
@@ -6904,6 +7454,7 @@ export const ErrorCodes = {
   SERVICE_PLAN_031: { code: 'SERVICE_PLAN_031', httpStatus: 400, devMessage: 'Los tramos de precio por tamaño de grupo se retiraron: el precio del plan es el del servicio, por persona o por paquete completo. Solo se puede enviar una lista vacía para borrar tramos viejos.' },
   SERVICE_PLAN_032: { code: 'SERVICE_PLAN_032', httpStatus: 400, devMessage: 'Este plan se paga en el checkout de la tienda con sus personas y fecha, no por el pedido de WhatsApp.' },
   SERVICE_BOOKING_END_DATE_001: { code: 'SERVICE_BOOKING_END_DATE_001', httpStatus: 400, devMessage: 'La fecha de fin no puede ser anterior a la fecha de inicio.' },
+  SERVICE_BOOKING_PAST_DATE_001: { code: 'SERVICE_BOOKING_PAST_DATE_001', httpStatus: 400, devMessage: 'La fecha de la reserva no puede ser anterior a hoy.' },
   // QUI-1090 (P2-6): un servicio que no se reserva por fecha necesita la hora de inicio.
   SERVICE_BOOKING_START_TIME_001: { code: 'SERVICE_BOOKING_START_TIME_001', httpStatus: 400, devMessage: 'Elige la hora de inicio.' },
   STATION_BOOKING_010: { code: 'STATION_BOOKING_010', httpStatus: 409, devMessage: 'Esta estación cobra anticipo: reserva desde el flujo de reservas, no desde el carrito.' },
@@ -7924,6 +8475,23 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Es la planta por defecto: marca otra planta como «Planta por defecto» antes de desactivarla',
+  },
+  // QUI-1013 fase 2 — personas con acceso a una planta.
+  MFG_PLANT_ACCESS_DENIED: {
+    code: 'MFG_PLANT_ACCESS_DENIED',
+    httpStatus: 403,
+    devMessage: 'No tienes acceso a esta planta: pide que te asignen a ella',
+  },
+  // QUI-1013 r1 — solo dueño/administrador asignan personas a una planta.
+  MFG_PLANT_USERS_FORBIDDEN: {
+    code: 'MFG_PLANT_USERS_FORBIDDEN',
+    httpStatus: 403,
+    devMessage: 'Solo el dueño o un administrador pueden asignar personas a una planta',
+  },
+  MFG_PLANT_INVALID_USER: {
+    code: 'MFG_PLANT_INVALID_USER',
+    httpStatus: 422,
+    devMessage: 'Solo puedes dar acceso a la planta a usuarios activos del equipo de la tienda',
   },
 
   // ── Kitchen Fire (Restaurant Suite Fase D) ─────────────────────────
@@ -9382,10 +9950,26 @@ export const FiscalScopeBlockerCodes = {
   PENDING_PAYROLL_RUNS: 'FISCAL_SCOPE_PENDING_PAYROLL_RUNS',
   PENDING_PAYROLL_SETTLEMENTS: 'FISCAL_SCOPE_PENDING_PAYROLL_SETTLEMENTS',
   PENDING_WITHHOLDINGS: 'FISCAL_SCOPE_PENDING_WITHHOLDINGS',
+  // F8 · DT-79 (Q42): el modo solo cambia al inicio de un periodo.
+  NOT_PERIOD_START: 'FISCAL_SCOPE_NOT_PERIOD_START',
+  PREVIOUS_PERIODS_OPEN: 'FISCAL_SCOPE_PREVIOUS_PERIODS_OPEN',
+  PENDING_ACCOUNTING_ENTRIES: 'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES',
+  ASSIGNED_RESOLUTIONS_IN_USE: 'FISCAL_SCOPE_ASSIGNED_RESOLUTIONS_IN_USE',
 } as const;
 
 export type FiscalScopeBlockerCode =
   (typeof FiscalScopeBlockerCodes)[keyof typeof FiscalScopeBlockerCodes];
+
+/**
+ * F8 · DT-79: bloqueos que `force` nunca salta. Cambiar de modo a mitad de
+ * periodo o con resoluciones asignadas con numeración usada deja la numeración
+ * DIAN partida entre dos emisores; ni el dueño puede forzarlo.
+ */
+export const NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS: readonly FiscalScopeBlockerCode[] = [
+  FiscalScopeBlockerCodes.INVALID_COMBINATION,
+  FiscalScopeBlockerCodes.NOT_PERIOD_START,
+  FiscalScopeBlockerCodes.ASSIGNED_RESOLUTIONS_IN_USE,
+];
 
 export type ErrorCodeKey = keyof typeof ErrorCodes;
 

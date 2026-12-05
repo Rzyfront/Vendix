@@ -14,6 +14,14 @@ import { SetupOrganizationWizardDto } from './dto/setup-organization-wizard.dto'
 import { SetupStoreWizardDto } from './dto/setup-store-wizard.dto';
 import { SetupAppConfigWizardDto } from './dto/setup-app-config-wizard.dto';
 import { SelectAppTypeDto } from './dto/select-app-type.dto';
+import { SetupApiPartnerWizardDto } from './dto/setup-api-partner-wizard.dto';
+import { hashTermsText } from '../../store/subscriptions/services/subscription-terms.service';
+import { normalizeNit } from '@common/utils/nit.util';
+import { VendixHttpException, ErrorCodes } from '@common/errors';
+import {
+  buildTenantFiscalColumns,
+  mergeFiscalData,
+} from '@common/helpers/organization-fiscal-columns.helper';
 import { DomainConfigService } from '@common/config/domain.config';
 import { DefaultPanelUIService } from '../../../common/services/default-panel-ui.service';
 import { StaffProvisioningService } from '../../../common/services/staff-provisioning.service';
@@ -37,6 +45,12 @@ import {
   normalizeFiscalStatusBlock,
   type FiscalStatusBlock,
 } from '@common/interfaces/fiscal-status.interface';
+
+/**
+ * Destino del panel de aliado tras el onboarding. La ruta real la define F-C
+ * (app del aliado); mientras tanto es solo una constante.
+ */
+export const API_PARTNER_PANEL_REDIRECT = '/partner';
 
 interface WizardValidation {
   isValid: boolean;
@@ -170,6 +184,8 @@ export class OnboardingWizardService {
     if (!user) {
       throw new BadRequestException('User not found');
     }
+
+    await this.assertNotPlatformOrganization(user.organization_id);
 
     // Map app_type to organization account_type
     const accountType =
@@ -409,6 +425,8 @@ export class OnboardingWizardService {
     if (!user?.organization_id) {
       throw new BadRequestException('User has no organization');
     }
+
+    await this.assertNotPlatformOrganization(user.organization_id);
 
     const organization = await this.prismaService.organizations.findUnique({
       where: { id: user.organization_id },
@@ -756,6 +774,8 @@ export class OnboardingWizardService {
     }
 
     const organization_id = user.organization_id;
+
+    await this.assertNotPlatformOrganization(organization_id);
 
     // Check if store already exists for this organization
     const existingStore = await this.prismaService.stores.findFirst({
@@ -1132,6 +1152,8 @@ export class OnboardingWizardService {
     if (!user?.organization_id) {
       throw new BadRequestException('User has no organization');
     }
+
+    await this.assertNotPlatformOrganization(user.organization_id);
 
     // Get the store to create its domain with branding config
     const store = await this.prismaService.stores.findFirst({
@@ -1711,37 +1733,14 @@ export class OnboardingWizardService {
    * Complete wizard and activate all entities
    */
   async completeWizard(userId: number) {
-    // ✅ NUEVO: Verificar términos OBLIGATORIOS antes de completar
-    const termsCheck = await this.globalPrisma.legal_documents.findMany({
-      where: {
-        is_system: true,
-        document_type: {
-          in: ['TERMS_OF_SERVICE', 'PRIVACY_POLICY'],
-        },
-        is_active: true,
-        organization_id: null,
-        store_id: null,
-      },
+    const owner = await this.prismaService.users.findUnique({
+      where: { id: userId },
+      select: { organization_id: true },
     });
+    await this.assertNotPlatformOrganization(owner?.organization_id);
 
-    // Verificar aceptaciones para cada documento requerido
-    for (const document of termsCheck) {
-      const acceptance = await this.globalPrisma.document_acceptances.findFirst(
-        {
-          where: {
-            user_id: userId,
-            document_id: document.id,
-            acceptance_version: document.version,
-          },
-        },
-      );
-
-      if (!acceptance) {
-        throw new BadRequestException(
-          `Debe aceptar los ${document.title} (versión ${document.version}) antes de completar la configuración`,
-        );
-      }
-    }
+    // Verificar términos OBLIGATORIOS de la plataforma antes de completar
+    await this.assertPlatformLegalAccepted(userId);
 
     // Validate completion
     const validation = await this.validateWizardCompletion(userId);
@@ -1813,6 +1812,365 @@ export class OnboardingWizardService {
       onboarding_completed: true,
       redirect_to: '/admin/dashboard',
     };
+  }
+
+  /**
+   * Guarda dura: la organización plataforma (`is_platform`) nunca pasa por el
+   * onboarding. Cada paso del wizard reescribe la organización del usuario
+   * (`account_type`, `operating_scope`, `fiscal_scope`, `onboarding`, tienda,
+   * dominio, marca); sobre la plataforma eso cambia la entidad fiscal que emite
+   * las facturas de suscripción. El 18-nov-2026 la cuenta de ventas recién
+   * creada entró al wizard, eligió «una tienda» y dejó la plataforma en
+   * STORE/STORE/SINGLE_STORE: la resolución de facturación dejó de resolverse
+   * y una venta de suscripción quedó sin factura electrónica.
+   *
+   * Va en el servicio (el punto de escritura), no solo en la UI: rechaza antes
+   * de cualquier escritura.
+   */
+  private async assertNotPlatformOrganization(
+    organizationId: number | null | undefined,
+  ): Promise<void> {
+    if (!organizationId) return;
+    const organization = await this.prismaService.organizations.findUnique({
+      where: { id: organizationId },
+      select: { is_platform: true },
+    });
+    if (organization?.is_platform === true) {
+      throw new VendixHttpException(
+        ErrorCodes.ONBOARDING_PLATFORM_ORG_FORBIDDEN,
+      );
+    }
+  }
+
+  /**
+   * Exige que el usuario haya aceptado los documentos legales OBLIGATORIOS de la
+   * plataforma (términos de servicio y política de privacidad vigentes). Lo usan
+   * `completeWizard` y `setupApiPartner`: una sola verificación para ambos.
+   */
+  private async assertPlatformLegalAccepted(userId: number): Promise<void> {
+    const termsCheck = await this.globalPrisma.legal_documents.findMany({
+      where: {
+        is_system: true,
+        document_type: {
+          in: ['TERMS_OF_SERVICE', 'PRIVACY_POLICY'],
+        },
+        is_active: true,
+        organization_id: null,
+        store_id: null,
+      },
+    });
+
+    // Verificar aceptaciones para cada documento requerido
+    for (const document of termsCheck) {
+      const acceptance = await this.globalPrisma.document_acceptances.findFirst(
+        {
+          where: {
+            user_id: userId,
+            document_id: document.id,
+            acceptance_version: document.version,
+          },
+        },
+      );
+
+      if (!acceptance) {
+        throw new BadRequestException(
+          `Debe aceptar los ${document.title} (versión ${document.version}) antes de completar la configuración`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Onboarding del aliado (plan Vendix Factura API; S3, K8, H8, D16, D17, P9 = A).
+   *
+   * Deja la organización que creó el registro como `API_PARTNER` con
+   * `fiscal_scope = STORE` y `operating_scope = STORE` (cada comercio opera y
+   * factura con su NIT; sin bodega central). NO crea tienda y NO crea prueba
+   * gratis (no llama a `SubscriptionTrialService`): el aliado entra a su panel
+   * sin pagar y paga cada comercio al agregarlo.
+   *
+   * La identidad fiscal del aliado pasa por el MISMO proyector que el resto del
+   * wizard (`mergeFiscalData` + `buildTenantFiscalColumns`); `organizations.tax_id`
+   * nunca se escribe a mano. No se usa `persistWizardFiscalData` porque con
+   * `fiscal_scope = STORE` y sin tiendas el servicio de ajustes exige `store_id`.
+   */
+  async setupApiPartner(userId: number, dto: SetupApiPartnerWizardDto) {
+    const user = await this.prismaService.users.findUnique({
+      where: { id: userId },
+      select: {
+        organization_id: true,
+        email_verified: true,
+        user_roles: { select: { roles: { select: { name: true } } } },
+      },
+    });
+    if (!user) {
+      throw new BadRequestException('No encontramos tu usuario. Vuelve a iniciar sesión.');
+    }
+    if (!user.organization_id) {
+      throw new BadRequestException('Tu usuario no tiene una organización asociada.');
+    }
+    const organizationId = user.organization_id;
+
+    await this.assertNotPlatformOrganization(organizationId);
+
+    // Solo el dueño que creó una organización aún en onboarding y sin tiendas.
+    // Sin esto, cualquier usuario de un comercio activo podría convertirlo en
+    // aliado (cambia identidad y alcance) y darse ORG_ADMIN.
+    await this.assertApiPartnerOnboardingAllowed(
+      userId,
+      organizationId,
+      user.user_roles,
+    );
+
+    if (!user.email_verified) {
+      throw new BadRequestException(
+        'Debes verificar tu correo antes de continuar',
+      );
+    }
+    const nit = this.parseApiPartnerNit(dto.tax_id);
+
+    const plan = await this.globalPrisma.subscription_plans.findUnique({
+      where: { id: dto.plan_id },
+      select: {
+        id: true,
+        state: true,
+        archived_at: true,
+        is_api_plan: true,
+        terms_text: true,
+        terms_version: true,
+      },
+    });
+    if (
+      !plan ||
+      plan.state !== 'active' ||
+      plan.archived_at ||
+      plan.is_api_plan !== true
+    ) {
+      throw new BadRequestException(
+        'El plan elegido no es un plan de API activo',
+      );
+    }
+
+    // Términos del plan: solo si el plan tiene texto propio.
+    const termsText = plan.terms_text?.trim() || null;
+    if (termsText) {
+      if (dto.terms_accepted !== true) {
+        throw new BadRequestException(
+          'Debes aceptar los términos y condiciones del plan',
+        );
+      }
+      if (dto.terms_version !== plan.terms_version) {
+        throw new BadRequestException(
+          'Los términos y condiciones del plan cambiaron. Recarga la página y acéptalos de nuevo',
+        );
+      }
+    }
+
+    // Documentos legales de plataforma, igual que `completeWizard`.
+    await this.assertPlatformLegalAccepted(userId);
+
+    // NIT ya usado por otra organización: 409, como `setupOrganization`.
+    const existingOrg = await this.prismaService.organizations.findFirst({
+      where: { tax_id: nit, id: { not: organizationId } },
+      select: { id: true },
+    });
+    if (existingOrg) {
+      throw new ConflictException(
+        `El identificador fiscal (tax_id) '${dto.tax_id}' ya está en uso por otra organización. Por favor verifica el NIT o utiliza uno diferente.`,
+      );
+    }
+
+    // Identidad fiscal del aliado por el proyector único.
+    const fiscalPatch: Record<string, unknown> = {
+      legal_name: dto.legal_name,
+      nit: dto.tax_id,
+    };
+
+    // Aceptación de los términos del plan. `subscription_terms_acceptances`
+    // exige `store_id` y el aliado aún no tiene tienda: va en
+    // `user_settings.config.api_plan_terms_acceptance`. Se registra siempre,
+    // con la versión del plan, aunque el plan no tenga texto propio.
+    const termsAcceptance = {
+      plan_id: plan.id,
+      terms_version: plan.terms_version,
+      terms_hash: termsText ? hashTermsText(termsText) : null,
+      accepted_at: new Date().toISOString(),
+      user_id: userId,
+    };
+
+    // Todas las escrituras en una transacción: un P2002 (NIT tomado por una
+    // carrera) o cualquier fallo no deja ajustes, organización, rol ni
+    // `user_settings` a medias. El `$transaction` usa el cliente base: cada
+    // escritura lleva su `organization_id` / `user_id` explícito.
+    try {
+      await this.prismaService.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          const existingSettings = await tx.organization_settings.findFirst({
+            where: { organization_id: organizationId },
+            select: { id: true, settings: true },
+          });
+          const currentSettings: Record<string, unknown> =
+            (existingSettings?.settings as Record<string, unknown> | null) ??
+            {};
+          const nextFiscalData = mergeFiscalData(
+            (currentSettings.fiscal_data ?? {}) as Record<string, unknown>,
+            fiscalPatch,
+          );
+          const nextSettings = this.withFiscalIdentitySignal({
+            ...currentSettings,
+            fiscal_data: nextFiscalData,
+          }) as Prisma.InputJsonValue;
+          if (existingSettings) {
+            await tx.organization_settings.update({
+              where: { id: existingSettings.id },
+              data: { settings: nextSettings, updated_at: new Date() },
+            });
+          } else {
+            await tx.organization_settings.create({
+              data: { organization_id: organizationId, settings: nextSettings },
+            });
+          }
+          const fiscalColumns = buildTenantFiscalColumns(
+            'organization',
+            fiscalPatch,
+            nextFiscalData,
+          );
+
+          // Condicionado a `onboarding = false`: si otra petición terminó el
+          // onboarding entre la verificación y aquí, no se pisa nada.
+          const { count } = await tx.organizations.updateMany({
+            where: { id: organizationId, onboarding: false },
+            data: {
+              name: dto.legal_name,
+              ...fiscalColumns,
+              account_type: 'API_PARTNER',
+              fiscal_scope: 'STORE',
+              operating_scope: 'STORE',
+              onboarding: true,
+              state: 'active',
+              updated_at: new Date(),
+            },
+          });
+          if (count !== 1) {
+            throw new VendixHttpException(
+              ErrorCodes.API_PARTNER_ONBOARDING_ORG_COMPLETED,
+            );
+          }
+
+          // Rol de administrador de la organización para el creador.
+          await this.createDefaultOrgAdminRole(organizationId, userId, tx);
+
+          const currentUserSettings = await tx.user_settings.findUnique({
+            where: { user_id: userId },
+            select: { config: true },
+          });
+          const nextConfig = {
+            ...((currentUserSettings?.config ?? {}) as Record<string, unknown>),
+            selected_app_type: 'API_PARTNER_ADMIN',
+            onboarding_completed: true,
+            api_plan_terms_acceptance: termsAcceptance,
+          } as Prisma.InputJsonValue;
+          await tx.user_settings.upsert({
+            where: { user_id: userId },
+            update: {
+              app_type: 'API_PARTNER_ADMIN',
+              config: nextConfig,
+              updated_at: new Date(),
+            },
+            create: {
+              user_id: userId,
+              app_type: 'API_PARTNER_ADMIN',
+              config: nextConfig,
+            },
+          });
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          `El identificador fiscal (tax_id) '${dto.tax_id}' ya está en uso. Por favor utiliza un NIT diferente o verifica la información.`,
+        );
+      }
+      throw error;
+    }
+
+    return {
+      onboarding_completed: true,
+      account_type: 'API_PARTNER',
+      app_type: 'API_PARTNER_ADMIN',
+      redirect_to: API_PARTNER_PANEL_REDIRECT,
+    };
+  }
+
+  /**
+   * Guardia del onboarding del aliado. Rechaza (4xx, sin escribir nada) si:
+   * - quien llama no es el dueño (`owner`) que creó la organización (primer
+   *   usuario de la organización);
+   * - la organización ya terminó su onboarding (`onboarding = true`), mismo
+   *   criterio que la protección de `selectAppType`;
+   * - la organización ya tiene tiendas.
+   */
+  private async assertApiPartnerOnboardingAllowed(
+    userId: number,
+    organizationId: number,
+    userRoles: Array<{ roles: { name: string } | null }>,
+  ): Promise<void> {
+    const isOwner = userRoles.some((ur) => ur.roles?.name === 'owner');
+    const creator = isOwner
+      ? await this.prismaService.users.findFirst({
+          where: { organization_id: organizationId },
+          orderBy: { id: 'asc' },
+          select: { id: true },
+        })
+      : null;
+    if (!isOwner || creator?.id !== userId) {
+      throw new VendixHttpException(
+        ErrorCodes.API_PARTNER_ONBOARDING_NOT_OWNER,
+      );
+    }
+
+    const organization = await this.prismaService.organizations.findUnique({
+      where: { id: organizationId },
+      select: { onboarding: true },
+    });
+    if (!organization || organization.onboarding !== false) {
+      throw new VendixHttpException(
+        ErrorCodes.API_PARTNER_ONBOARDING_ORG_COMPLETED,
+      );
+    }
+
+    const storeCount = await this.prismaService.stores.count({
+      where: { organization_id: organizationId },
+    });
+    if (storeCount > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.API_PARTNER_ONBOARDING_ORG_HAS_STORES,
+      );
+    }
+  }
+
+  /**
+   * NIT del aliado: solo dígitos (con puntos/espacios opcionales) y un DV
+   * opcional tras guion. El DV se deriva con `normalizeNit`; si el usuario lo
+   * escribió y no coincide, se rechaza. Devuelve el número sin DV.
+   */
+  private parseApiPartnerNit(raw: string): string {
+    const value = (raw ?? '').trim();
+    const { number, dv_mismatch } = normalizeNit(value);
+    if (
+      !/^\d[\d.\s]*(-\s*\d)?$/.test(value) ||
+      number.length < 5 ||
+      number.length > 15 ||
+      dv_mismatch
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.API_PARTNER_ONBOARDING_INVALID_TAX_ID,
+      );
+    }
+    return number;
   }
 
   /**
@@ -2421,9 +2779,12 @@ export class OnboardingWizardService {
   async createDefaultOrgAdminRole(
     organizationId: number,
     creatorUserId: number,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
+    // `tx` (opcional): cliente de una transacción en curso (`setupApiPartner`).
+    const db = tx ?? this.prismaService;
     // Check if role already exists
-    const existingRole = await this.prismaService.roles.findFirst({
+    const existingRole = await db.roles.findFirst({
       where: {
         name: 'ORG_ADMIN',
         organization_id: organizationId,
@@ -2432,14 +2793,14 @@ export class OnboardingWizardService {
 
     if (existingRole) {
       // Role already exists, just assign it to the user
-      await this.assignRoleToUser(creatorUserId, existingRole.id);
+      await this.assignRoleToUser(creatorUserId, existingRole.id, tx);
       return;
     }
 
     // Get all system permissions for org-level access.
     // Vendix Platform (candado 3): `platform:*` también es de sistema pero
     // pertenece solo a la org plataforma; ningún ORG_ADMIN nuevo lo recibe.
-    const allPermissions = await this.prismaService.permissions.findMany({
+    const allPermissions = await db.permissions.findMany({
       where: {
         is_system_permission: true,
         NOT: { name: { startsWith: PLATFORM_PERMISSION_PREFIX } },
@@ -2447,7 +2808,7 @@ export class OnboardingWizardService {
     });
 
     // Create the ORG_ADMIN role
-    const orgAdminRole = await this.prismaService.roles.create({
+    const orgAdminRole = await db.roles.create({
       data: {
         name: 'ORG_ADMIN',
         description: 'Administrador de Organización con permisos completos',
@@ -2458,7 +2819,7 @@ export class OnboardingWizardService {
 
     // Create role permissions for all system permissions
     if (allPermissions.length > 0) {
-      await this.prismaService.role_permissions.createMany({
+      await db.role_permissions.createMany({
         data: allPermissions.map((perm) => ({
           role_id: orgAdminRole.id,
           permission_id: perm.id,
@@ -2468,7 +2829,7 @@ export class OnboardingWizardService {
     }
 
     // Assign the role to the creator user
-    await this.assignRoleToUser(creatorUserId, orgAdminRole.id);
+    await this.assignRoleToUser(creatorUserId, orgAdminRole.id, tx);
   }
 
   /**
@@ -2489,11 +2850,15 @@ export class OnboardingWizardService {
   private async assignRoleToUser(
     userId: number,
     roleId: number,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
-    await this.userRoleAssignment.ensureAssignmentUnchecked({
-      user_id: userId,
-      role_id: roleId,
-      store_id: null,
-    });
+    await this.userRoleAssignment.ensureAssignmentUnchecked(
+      {
+        user_id: userId,
+        role_id: roleId,
+        store_id: null,
+      },
+      tx,
+    );
   }
 }

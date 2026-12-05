@@ -124,3 +124,57 @@ describe('ProductQueryDto.without_category / without_brand (ValidationPipe real)
     await expect(transform({ without_category: 'quizas' })).rejects.toBeDefined();
   });
 });
+
+/**
+ * QUI-742 — los 8 filtros booleanos de `GET /store/products` (y `/ids`).
+ *
+ * Con `@Type(() => Boolean)` + `enableImplicitConversion`, `?campo=false`
+ * llegaba como `true` (`Boolean('false') === true`): el filtro se invertía.
+ * Mismo pipe real que arriba; nunca `plainToInstance` aislado (da verde con
+ * el código roto).
+ */
+describe('ProductQueryDto — filtros booleanos de query (QUI-742, ValidationPipe real)', () => {
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transformOptions: { enableImplicitConversion: true },
+  });
+  const transform = (payload: Record<string, unknown>) =>
+    pipe.transform(payload, { type: 'query', metatype: ProductQueryDto });
+
+  // [campo, valor cuando el parámetro se omite (default del DTO)]
+  const fields: Array<[keyof ProductQueryDto, boolean | undefined]> = [
+    ['include_inactive', false],
+    ['include_stock', true],
+    ['include_variants', false],
+    ['pos_optimized', false],
+    ['track_inventory', undefined],
+    ['requires_booking', undefined],
+    ['is_sellable', undefined],
+    ['is_batch_produced', undefined],
+  ];
+
+  describe.each(fields)('%s', (field, omittedValue) => {
+    it("'false' llega como false (antes llegaba invertido)", async () => {
+      const result = await transform({ [field]: 'false' });
+      expect(result[field]).toBe(false);
+    });
+
+    it("'true' llega como true", async () => {
+      const result = await transform({ [field]: 'true' });
+      expect(result[field]).toBe(true);
+    });
+
+    it(`omitido usa su default (${String(omittedValue)})`, async () => {
+      const result = await transform({});
+      expect(result[field]).toBe(omittedValue);
+    });
+
+    it('rechaza un valor que no es true/false', async () => {
+      await expect(transform({ [field]: 'quizas' })).rejects.toMatchObject({
+        status: 400,
+      });
+    });
+  });
+});

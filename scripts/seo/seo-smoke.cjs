@@ -51,6 +51,8 @@ const KNOWN = [
   { path: '/sectores/restaurantes', index: true },
   { path: '/implementacion', index: true },
   { path: '/migracion', index: true },
+  // Comparativa publicada el 3-dic-2026 (SEO-OPS-30).
+  { path: '/comparativas/software-pos-colombia', index: true },
   // Guías piloto publicadas el 19-nov-2026 (SEO-OPS-36).
   { path: '/guias/comandas-restaurantes', index: true },
   { path: '/guias/ventas-mayoristas-al-detal', index: true },

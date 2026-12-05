@@ -162,6 +162,12 @@ export interface StandardPrintDataModel {
      * render específico sin alterar los otros formatos.
      */
     is_kitchen_ticket?: boolean;
+    /**
+     * Nota informal de la mesa (`table_sessions.informal_notes`, QUI-898).
+     * Solo la comanda de cocina la imprime, en el mismo bloque de notas que
+     * `notes`; nunca va a documentos del cliente.
+     */
+    table_note?: string;
     order_number?: string;
     daily_number?: number;
     customer_name?: string;
@@ -291,4 +297,10 @@ export interface StandardPrintDataModel {
 export interface DispatchTicketCustomVariables {
   ordered_qty_by_sku?: Record<string, number>;
   courier_name?: string;
+  /** QUI-1022 — conductor de la ruta activa (interno o externo). */
+  driver_name?: string;
+  /** QUI-1022 — número de la ruta activa. */
+  route_number?: string;
+  /** QUI-1022 — placa del vehículo de la ruta activa. */
+  vehicle_plate?: string;
 }

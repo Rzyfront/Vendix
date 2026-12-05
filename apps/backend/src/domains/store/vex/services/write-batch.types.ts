@@ -27,6 +27,7 @@
  *    {@link WRITE_BATCH_UNDO_WINDOW_MS}; everything else reads "no reversible
  *    desde Vex".
  */
+import type { FiscalResponsibility } from '../../../../ai-engine/tools/interfaces/tool.interface';
 
 /** D1: one approval covers at most this many steps. */
 export const WRITE_BATCH_MAX_STEPS = 25;
@@ -111,6 +112,8 @@ export interface WriteBatchStepPreview {
   changes: Array<{ field: string; label: string; from: unknown; to: unknown }>;
   message?: string;
   domain?: string;
+  /** FV0 (RV0.2): stamped by the registry; the card shows the notice. */
+  fiscalResponsibility?: FiscalResponsibility;
 }
 
 /** One step persisted in `ai_agent_write_batches.steps` (jsonb array). */

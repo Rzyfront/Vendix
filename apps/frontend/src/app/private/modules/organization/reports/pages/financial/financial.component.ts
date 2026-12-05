@@ -45,7 +45,7 @@ import { ApiErrorService } from '../../../../../../core/services/api-error.servi
       </header>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudo cargar el balance">
+        <app-alert-banner variant="danger" heading="No se pudo cargar el balance">
           {{ msg }}
         </app-alert-banner>
       }

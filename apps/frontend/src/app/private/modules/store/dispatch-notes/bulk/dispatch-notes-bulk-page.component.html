@@ -150,6 +150,16 @@
           ></app-textarea>
         }
 
+        @if (action.id === 'deliver' && hasShippingEligible()) {
+          <app-input
+            label="Domiciliario (opcional)"
+            placeholder="Ej. Juan Pérez"
+            [maxlength]="255"
+            helperText="Se aplica solo a las remisiones de envío. En las que van en ruta, el tiquete y los reportes muestran al conductor de la ruta."
+            (inputChange)="courierName.set($event)"
+          ></app-input>
+        }
+
         @if (plan().skipped.length > 0) {
           <div>
             <p class="mb-1 text-xs font-semibold text-text-secondary">Omitidas</p>

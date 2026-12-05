@@ -41,6 +41,9 @@ export const REPORT_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   // Insumos consumidos por receta: las industrias con ingredientes
   // (`INDUSTRIES_SUPPORTING_INGREDIENTS`).
   'inventory-ingredient-consumption': ['restaurant', 'manufacturing'],
+  // Producción y consumo por planta (QUI-1013): solo manufactura.
+  'inventory-production-by-plant': ['manufacturing'],
+  'inventory-consumption-by-plant': ['manufacturing'],
 };
 
 /** Regla efectiva de un reporte: la propia, si no la de su categoría, si no `'all'`. */

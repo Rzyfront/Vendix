@@ -2,19 +2,33 @@
   <!-- Sticky Header -->
   <app-sticky-header
     title="Impuestos"
-    subtitle="Gestiona las categorías de impuesto de tu tienda (IVA, INC, exentos)"
+    [subtitle]="
+      isOrganization
+        ? 'Categorías de impuesto (IVA, INC, exentos) del establecimiento o de la organización'
+        : 'Gestiona las categorías de impuesto de tu tienda (IVA, INC, exentos)'
+    "
     icon="receipt"
     variant="glass"
-    [actions]="[
-      {
-        id: 'create',
-        label: 'Nuevo Impuesto',
-        icon: 'plus',
-        variant: 'primary',
-      },
-    ]"
+    [actions]="headerActions()"
     (actionClicked)="onActionClick($event)"
   />
+
+  @if (isOrganization) {
+    <!-- F6: under fiscal_scope STORE always a store; under ORGANIZATION the NIT -->
+    <app-org-fiscal-scope-selector
+      [selectedStoreId]="selectedStoreId()"
+      [showHeader]="false"
+      [allowConsolidated]="false"
+      [entityLevel]="true"
+      (storeChange)="onFiscalStoreChange($event)"
+    />
+    <!-- F4-R9: setup band with the entity or the chosen store status. -->
+    <app-org-fiscal-setup-notice area="taxes" [storeId]="selectedStoreId()" />
+  } @else {
+    <!-- F4-R7 (DT-66): light band while the default taxes step is not done;
+         F5-R15: then what accounting still lacks. -->
+    <app-fiscal-module-notice kind="setup" area="taxes" scope="store" />
+  }
 
   <!-- Stats Grid -->
   <div
@@ -23,7 +37,7 @@
     <app-stats
       title="Total Impuestos"
       [value]="stats().total"
-      smallText="Categorías en la tienda"
+      [smallText]="isOrganization ? 'Categorías en la organización' : 'Categorías en la tienda'"
       iconName="receipt"
       iconBgColor="bg-blue-100"
       iconColor="text-blue-600"
@@ -102,16 +116,19 @@
     <!-- Empty State -->
     @if (!isLoading() && taxes().length === 0) {
       <app-empty-state
-        icon="receipt"
-        [title]="getEmptyStateTitle()"
-        [description]="getEmptyStateDescription()"
-        [actionButtonText]="hasFilters ? 'Limpiar Búsqueda' : 'Cargar Impuestos Base'"
-        [showActionButton]="true"
+        [mode]="emptyMode()"
+        [icon]="emptyMode() === 'error' ? 'alert-triangle' : 'receipt'"
+        [title]="emptyMode() === 'error' ? '' : getEmptyStateTitle()"
+        [description]="emptyMode() === 'error' ? (loadError()?.message ?? null) : getEmptyStateDescription()"
+        [requestId]="loadError()?.requestId ?? null"
+        [errorStatus]="loadError()?.status ?? null"
+        actionButtonText="Cargar Impuestos Base"
+        [showActionButton]="canCreate()"
         [showRefreshButton]="true"
-        [showClearFilters]="hasFilters"
-        (actionClick)="hasFilters ? clearFilters() : seedDefaults()"
+        (actionClick)="seedDefaults()"
         (refreshClick)="loadTaxes()"
-        (clearFiltersClick)="clearFilters()"
+        (retry)="loadTaxes()"
+        (clearFilters)="clearFilters()"
       />
     }
 
@@ -146,6 +163,7 @@
   <app-tax-form-modal
     [(isOpen)]="modalOpen"
     [tax]="editingTax()"
+    [storeId]="isOrganization ? selectedStoreId() : null"
     (saved)="onSaved()"
   />
 </div>

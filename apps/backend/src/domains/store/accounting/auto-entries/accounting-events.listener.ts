@@ -605,14 +605,18 @@ export class AccountingEventsListener {
     }
   }
 
-  // NOTA: no existe un handler @OnEvent('payroll.approved'). El evento
-  // EventEmitter2 `payroll.approved` NUNCA se emite — `PayrollFlowService.approve()`
-  // solo estampa `approved_by`/`approved_at` sin emitir (ver payroll-flow.service.spec).
-  // La causación fiscal entra por `payroll.dian_accepted` (ruta electrónica) y el
-  // pago por `payroll.paid`. Ojo: el string `payroll.approved` SÍ sigue vivo como
-  // `source_type` persistido y prefijo de mapping keys en auto-entry.service.ts /
-  // account-mapping.service.ts (naming histórico, igual que invoice.accepted vs
-  // source_type 'invoice.validated'); no confundir el nombre del evento con esos.
+  // `payroll.approved` (P-FQ3.1 = A): lo emite `PayrollFlowService.approve()`
+  // SOLO para tiendas que no transmiten nómina electrónica, así la causación
+  // (gasto + retención) nace al aprobar. La ruta electrónica entra por
+  // `payroll.dian_accepted`. Ambas llegan a `onPayrollApproved`, idempotente por
+  // corrida (`source_type` 'payroll.approved' + `source_id`=run id y
+  // `payroll_runs.accounting_entry_id`), de modo que una aceptación DIAN posterior
+  // no duplica el asiento. El pago entra por `payroll.paid`.
+  @OnEvent('payroll.approved')
+  async handlePayrollApproved(event: Parameters<AccountingEventsListener['handlePayrollDianAccepted']>[0]) {
+    await this.createPayrollAcceptedEntry(event);
+  }
+
   @OnEvent('payroll.dian_accepted')
   async handlePayrollDianAccepted(event: {
     payroll_run_id: number;
@@ -1212,6 +1216,8 @@ export class AccountingEventsListener {
     is_advance?: boolean;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** R9 · DT-76 — retención tardía descontada de este pago. */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     try {
       if (
@@ -1237,6 +1243,7 @@ export class AccountingEventsListener {
         is_advance: event.is_advance,
         user_id: event.user_id,
         supplier: event.supplier,
+        withholding_breakdown: event.withholding_breakdown,
       });
       if (entry) {
         this.logger.log(
@@ -2002,6 +2009,7 @@ export class AccountingEventsListener {
   async handleDepreciationPosted(event: {
     asset_id: number;
     asset_number: string;
+    depreciation_entry_id?: number;
     organization_id: number;
     store_id?: number;
     amount: number;
@@ -2020,6 +2028,7 @@ export class AccountingEventsListener {
       await this.auto_entry_service.onDepreciationPosted({
         asset_id: event.asset_id,
         asset_number: event.asset_number,
+        depreciation_entry_id: event.depreciation_entry_id,
         organization_id: event.organization_id,
         store_id: event.store_id,
         amount: Number(event.amount),
@@ -2048,6 +2057,7 @@ export class AccountingEventsListener {
     disposal_amount: number;
     book_value: number;
     gain_loss: number;
+    disposal_date?: Date | string | null;
     user_id?: number;
   }) {
     try {
@@ -2069,6 +2079,9 @@ export class AccountingEventsListener {
         disposal_amount: Number(event.disposal_amount),
         book_value: Number(event.book_value),
         gain_loss: Number(event.gain_loss),
+        disposal_date: event.disposal_date
+          ? new Date(event.disposal_date)
+          : undefined,
         user_id: event.user_id,
       });
       this.logger.log(
@@ -2083,6 +2096,43 @@ export class AccountingEventsListener {
   }
 
   // ===== WITHHOLDING TAX (Retención en la Fuente) =====
+
+  /** R9 · DT-76 — retención tardía asumida por la empresa (gasto). */
+  @OnEvent('withholding.late_absorbed')
+  async handleLateWithholdingAbsorbed(event: {
+    late_withholding_id: number;
+    purchase_order_id: number;
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+    amount: number;
+    withholding_breakdown: WithholdingLine[];
+    user_id?: number;
+    supplier?: { id: number; name?: string; tax_id?: string };
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'withholding',
+          event.organization_id,
+        ))
+      )
+        return;
+      await this.auto_entry_service.onLateWithholdingAbsorbed({
+        ...event,
+        amount: Number(event.amount),
+      });
+      this.logger.log(
+        `Auto-entry created for withholding.late_absorbed #${event.late_withholding_id}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for withholding.late_absorbed #${event.late_withholding_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
 
   @OnEvent('withholding.applied')
   async handleWithholdingApplied(event: {
@@ -2542,6 +2592,8 @@ export class AccountingEventsListener {
     payment_method?: string;
     document_number?: string;
     user_id: number;
+    /** R9 · DT-76 — retención tardía descontada de este pago. */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     try {
       if (
@@ -2561,6 +2613,7 @@ export class AccountingEventsListener {
         payment_method: event.payment_method,
         document_number: event.document_number,
         user_id: event.user_id,
+        withholding_breakdown: event.withholding_breakdown,
       });
       this.logger.log(
         `Auto-entry created for ap.payment_registered AP #${event.ap_id}`,

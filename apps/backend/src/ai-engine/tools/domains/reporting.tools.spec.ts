@@ -1,6 +1,9 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
   createReportingTools,
+  REPORT_CATALOG,
   ReportingToolDeps,
 } from './reporting.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
@@ -358,6 +361,30 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       expect(deps.s3.uploadFile).not.toHaveBeenCalled();
     });
 
+    it('FV2 · TV2: descarga los reportes de nómina con su exportación existente', async () => {
+      fetchMock.mockResolvedValueOnce(binaryResponse(Buffer.alloc(1024, 7)));
+      const { tools } = buildTools();
+
+      const answer = await run(tools, 'export_report', {
+        report_id: 'payroll-summary',
+        date_from: '2026-06-01',
+        date_to: '2026-06-30',
+      });
+
+      expect(answer.report).toBe('Resumen de nómina');
+      expect(String(fetchMock.mock.calls[0][0])).toContain(
+        'store/reports/payroll/summary/export?date_from=2026-06-01&date_to=2026-06-30',
+      );
+    });
+
+    it('FV2 · TV2: los contables sin exportación siguen guiando, sin archivo inventado', async () => {
+      const { deps, tools } = buildTools();
+      const answer = await run(tools, 'export_report', { report_id: 'trial-balance' });
+      expect(answer.error).toContain('no tiene descarga XLSX');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(deps.s3.uploadFile).not.toHaveBeenCalled();
+    });
+
     it('(a) sad: report_id desconocido → error y cero fetch', async () => {
       const { tools } = buildTools();
 
@@ -381,5 +408,47 @@ describe('reporting.tools · A-1 export_report / A-2 analyze_report', () => {
       expect(answer.next_step).toContain('otro periodo');
       expect(deps.s3.uploadFile).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * FV2 · TV2: `export_report` reusa el registro del frontend
+ * (`report-registry.ts`), no lo reinventa. Para los reportes contables,
+ * fiscales y de nómina, el catálogo del backend exporta exactamente lo que el
+ * registro declara: mismo endpoint cuando hay botón, ninguno cuando no.
+ */
+describe('reporting.tools · catálogo = report-registry (contable, fiscal y nómina)', () => {
+  const REGISTRY = join(
+    __dirname,
+    '../../../../../frontend/src/app/private/modules/store/reports/config/report-registry.ts',
+  );
+  const text = readFileSync(REGISTRY, 'utf8');
+
+  /** id → { category, exportEndpoint } de cada entrada del registro. */
+  function registryEntries() {
+    const entries = new Map<string, { category: string; exportEndpoint: string | null }>();
+    const blocks = text.split(/\n\s*id: '/).slice(1);
+    for (const block of blocks) {
+      const id = block.slice(0, block.indexOf("'"));
+      const category = /category: '([^']+)'/.exec(block)?.[1];
+      if (!category) continue;
+      const exportEndpoint = /exportEndpoint: '([^']+)'/.exec(block)?.[1] ?? null;
+      entries.set(id, { category, exportEndpoint });
+    }
+    return entries;
+  }
+
+  it('cada reporte contable, fiscal y de nómina del catálogo exporta lo mismo que el registro', () => {
+    const entries = registryEntries();
+    const checked = [...entries.entries()].filter(
+      ([id, e]) => ['accounting', 'financial', 'payroll'].includes(e.category) && id in REPORT_CATALOG,
+    );
+    expect(checked.map(([id]) => id)).toEqual(
+      expect.arrayContaining(['trial-balance', 'tax-summary', 'payroll-summary', 'payroll-by-employee', 'payroll-provisions']),
+    );
+    const mismatches = checked
+      .filter(([id, e]) => (REPORT_CATALOG[id].export ?? null) !== e.exportEndpoint)
+      .map(([id, e]) => `${id}: registro=${e.exportEndpoint} catálogo=${REPORT_CATALOG[id].export ?? null}`);
+    expect(mismatches).toEqual([]);
   });
 });

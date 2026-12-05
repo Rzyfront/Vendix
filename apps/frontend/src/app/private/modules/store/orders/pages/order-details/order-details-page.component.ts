@@ -31,11 +31,19 @@ import {
   buildOrderItemFallbackChip,
   buildOrderItemPriceRows,
   buildOrderItemStateChips,
+  bookingStatusLabel,
   resolveOrderItemBookings,
   OrderItemFallbackChip,
   OrderItemPriceRows,
   OrderItemStateChip,
 } from './order-item-row-summary.util';
+import {
+  isReadyForHandOff,
+  itemDeliveryControl,
+  ItemDeliveryControl,
+  orderItemsCountLabel,
+  pendingDeliveryItems,
+} from './order-delivery-summary.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -49,7 +57,7 @@ import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
-import { switchMap, finalize } from 'rxjs/operators';
+import { switchMap, finalize, catchError } from 'rxjs/operators';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -436,6 +444,41 @@ export const ORDER_DELIVERY_CONFIG: Record<
   other: { label: 'Otro', icon: 'box' },
 };
 
+/**
+ * Tarjeta «Dirección de entrega» sin dirección: solo un envío (domicilio u
+ * `other`) pide agregarla. Mostrador, recogida y mesa no llevan dirección,
+ * así que muestran un indicador corto sin acción. `null` = pedir dirección.
+ */
+export function addresslessDeliveryNotice(
+  deliveryType: string | null | undefined,
+): { label: string; icon: string } | null {
+  switch (deliveryType || 'direct_delivery') {
+    case 'direct_delivery':
+      return { label: 'Entrega en mostrador', icon: ORDER_DELIVERY_CONFIG.direct_delivery.icon };
+    case 'pickup':
+      return { label: ORDER_DELIVERY_CONFIG.pickup.label, icon: ORDER_DELIVERY_CONFIG.pickup.icon };
+    case 'dine_in':
+      return { label: ORDER_DELIVERY_CONFIG.dine_in.label, icon: ORDER_DELIVERY_CONFIG.dine_in.icon };
+    default:
+      return null;
+  }
+}
+
+/**
+ * «Despachar Orden» solo tiene sentido si la orden puede generar remisión o
+ * es envío a domicilio. Una orden de mostrador nunca genera remisión: el botón
+ * quedaba pintado y deshabilitado para siempre. La entrega en mano la cubren
+ * «Entregar» / «Entregar todo».
+ */
+export function hideDeadDispatchButton(
+  buttons: OrderActionConfig[],
+  canGenerateRemision: boolean,
+  isHomeDelivery: boolean,
+): OrderActionConfig[] {
+  if (canGenerateRemision || isHomeDelivery) return buttons;
+  return buttons.filter((b) => b.id !== 'dispatch-order');
+}
+
 /** Fila de ítem precalculada por `itemRows` (P3 de la ronda r2 del PR #1539). */
 interface OrderItemRowView {
   menu: OrderItemMenuAction[];
@@ -454,9 +497,18 @@ interface OrderItemRowView {
   price: OrderItemPriceRows | null;
   total: number;
   unitPrice: number;
+  /** Píldora «Reembolso»: orden cobrada, el plato se reembolsa (no se cancela). */
   refundHint: boolean;
+  /** Píldora «Sin receta»: va a producción sin receta vigente. */
   missingRecipe: boolean;
+  /** Motivo de la cancelación (va en el tooltip de su píldora) o null. */
+  cancelReason: string | null;
+  /** Hay alguna píldora de aviso en la línea. */
   hasNotices: boolean;
+  /** Control compacto de entrega (casilla / marcado). */
+  delivery: ItemDeliveryControl;
+  /** Tooltip del control de entrega. */
+  deliveryHint: string;
 }
 
 type PaymentReceiptPreviewKind = 'image' | 'pdf';
@@ -1225,11 +1277,12 @@ export interface InvoiceCardView {
 
 import { RecordDocumentsComponent } from '../../../../../../shared/components/record-documents/record-documents.component';
 import { OrderWithholdingCertificateComponent } from '../../components/order-withholding-certificate/order-withholding-certificate.component';
+import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [ProviderNamePipe, 
+  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, 
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -1591,6 +1644,10 @@ export class OrderDetailsPageComponent {
    * "Despacho / Remisiones" traceability card.
    */
   dispatchNotes = signal<DispatchNote[]>([]);
+  /** La carga de remisiones falló: la tarjeta muestra el aviso y «Reintentar». */
+  dispatchNotesError = signal(false);
+  /** Etiqueta en español del estado de una cita (no el valor crudo). */
+  readonly bookingStatusLabel = bookingStatusLabel;
   private rawTimeline = signal<any[]>([]);
   /**
    * order-truth-and-invoice-tz plan, Step 7 — mirrors
@@ -1601,7 +1658,7 @@ export class OrderDetailsPageComponent {
   private timelineLegacy = signal<boolean>(true);
   readonly isLegacyTimeline = computed<boolean>(() => this.timelineLegacy());
   isLoading = signal(false);
-  error: string | null = null;
+  error = signal<string | null>(null);
 
   // Role check
   isPrivilegedUser = signal(false);
@@ -2140,6 +2197,8 @@ export class OrderDetailsPageComponent {
 
   // Shipping method assignment
   shippingMethods = signal<StoreShippingMethod[]>([]);
+  /** La carga de métodos falló: se distingue de «no hay métodos activos». */
+  shippingMethodsError = signal(false);
   isLoadingShippingMethods = signal(false);
   showShippingMethodCard = signal(false);
   selectedShippingMethodId = signal<number | null>(null);
@@ -2496,6 +2555,11 @@ export class OrderDetailsPageComponent {
     );
   });
 
+  /** Indicador corto de la tarjeta de dirección cuando la entrega no la usa. */
+  readonly addresslessNotice = computed(() =>
+    addresslessDeliveryNotice(this.order()?.delivery_type),
+  );
+
   readonly blockedByMissingAddress = computed<boolean>(() => {
     const o = this.order();
     if (!o) return false;
@@ -2822,7 +2886,11 @@ export class OrderDetailsPageComponent {
       'cancel',
     ]);
     const invoiceLocked = this.invoiceLocked();
-    const buttons = buildOrderActionButtons(order).filter(
+    const buttons = hideDeadDispatchButton(
+      buildOrderActionButtons(order),
+      this.canGenerateRemision(),
+      this.requiresDispatchFlow(),
+    ).filter(
       (b) =>
         !(order.active_financial_split_id && SPLIT_HIDDEN_BUTTONS.has(b.id)) &&
         // Orden facturada: sin «Modificar Orden» (ORD_INVOICED_LOCKED_001).
@@ -3212,6 +3280,18 @@ export class OrderDetailsPageComponent {
       variant: 'outline',
       icon: 'package',
     },
+    // Entrega lo que cocina (KDS `ready`) o producción ya terminaron, con
+    // la misma llamada que la acción por ítem. Solo aparece si hay algo.
+    {
+      id: 'deliver-ready',
+      label: `Entregar (${this.readyToDeliverItems().length})`,
+      variant: 'primary',
+      icon: 'check-check',
+      loading: this.deliveringAll(),
+      disabled: this.deliveringAll(),
+      visible: this.readyToDeliverItems().length > 0,
+      title: 'Marca como entregados los platos listos en cocina o terminados en producción',
+    },
   ]);
 
   /**
@@ -3584,11 +3664,15 @@ export class OrderDetailsPageComponent {
     if (!this.orderId) return;
 
     this.isLoading.set(true);
-    this.error = null;
+    this.error.set(null);
 
     forkJoin({
       order: this.ordersService.getOrderById(this.orderId),
-      timeline: this.ordersService.getOrderTimeline(this.orderId),
+      // El historial es secundario: si falla, la orden se muestra igual
+      // con el historial vacío en vez de tumbar toda la vista.
+      timeline: this.ordersService
+        .getOrderTimeline(this.orderId)
+        .pipe(catchError(() => of(null))),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -3700,7 +3784,7 @@ export class OrderDetailsPageComponent {
         },
         error: (err) => {
           console.error('Error loading order data:', err);
-          this.error = 'No se pudo cargar la informacion de la orden.';
+          this.error.set('No se pudo cargar la orden.');
           this.isLoading.set(false);
         },
       });
@@ -5352,6 +5436,8 @@ export class OrderDetailsPageComponent {
       this.openPayModal();
     } else if (actionId === 'print-dispatch-ticket') {
       void this.printDispatchTicket();
+    } else if (actionId === 'deliver-ready') {
+      void this.deliverItems(this.readyToDeliverItems());
     }
   }
 
@@ -5677,19 +5763,24 @@ export class OrderDetailsPageComponent {
 
   /**
    * Load the dispatch notes (remisiones) for the current order. Failures are
-   * non-fatal: the card simply stays hidden. Called from `loadData()`.
+   * non-fatal: the card shows a short notice with «Reintentar». Called from
+   * `loadData()` and from that retry button.
    */
-  private loadDispatchNotes(): void {
+  loadDispatchNotes(): void {
     if (!this.orderId) return;
     const numericOrderId = Number(this.orderId);
     if (!Number.isFinite(numericOrderId)) return;
+    this.dispatchNotesError.set(false);
     this.dispatchNotesService
       .getByOrder(numericOrderId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (notes) =>
           this.dispatchNotes.set(Array.isArray(notes) ? notes : []),
-        error: () => this.dispatchNotes.set([]),
+        error: () => {
+          this.dispatchNotes.set([]);
+          this.dispatchNotesError.set(true);
+        },
       });
   }
 
@@ -5732,6 +5823,7 @@ export class OrderDetailsPageComponent {
     this.showShippingMethodCard.set(true);
     if (this.shippingMethods().length === 0) {
       this.isLoadingShippingMethods.set(true);
+      this.shippingMethodsError.set(false);
       this.shippingMethodsService
         .getStoreShippingMethods()
         .pipe(takeUntilDestroyed(this.destroyRef))
@@ -5742,6 +5834,7 @@ export class OrderDetailsPageComponent {
           },
           error: () => {
             this.shippingMethods.set([]);
+            this.shippingMethodsError.set(true);
             this.isLoadingShippingMethods.set(false);
           },
         });
@@ -7063,25 +7156,47 @@ export class OrderDetailsPageComponent {
       });
   }
 
-  /** Cocina fisica: items con estado de cocina no terminal, entregables a mano. */
-  readonly deliverableKitchenItems = computed<OrderItem[]>(() =>
-    (this.order()?.order_items ?? []).filter((it) => {
-      if (it.cancelled_at != null || it.delivered_at != null) return false;
-      const st = this.kitchenStateFor(it)?.status;
-      return st === 'pending' || st === 'in_preparation' || st === 'ready';
-    }),
+  /** Líneas activas sin entregar de una orden abierta (contador del card). */
+  readonly pendingDeliveryLines = computed<OrderItem[]>(() =>
+    pendingDeliveryItems(this.order()?.order_items ?? [], this.order()?.state),
+  );
+
+  /** «N productos» o «X productos sin entregar». */
+  readonly itemsCountLabel = computed(() =>
+    orderItemsCountLabel(
+      this.order()?.order_items?.length ?? 0,
+      this.pendingDeliveryLines().length,
+    ),
+  );
+
+  /**
+   * Pendientes que el backend deja entregar ya (`available_actions.deliver`,
+   * misma regla que la acción por ítem; incluye la cocina física con platos
+   * `pending`/`in_preparation`). Alimenta «Entregar todo».
+   */
+  readonly deliverableItems = computed<OrderItem[]>(() =>
+    this.pendingDeliveryLines().filter((it) => this.canDeliver(it)),
+  );
+
+  /** Entregables que cocina (KDS) o producción ya terminaron: botón del encabezado. */
+  readonly readyToDeliverItems = computed<OrderItem[]>(() =>
+    this.deliverableItems().filter((it) =>
+      isReadyForHandOff(
+        this.kitchenStateFor(it)?.status,
+        it.fulfillment_destination === 'production' ? it.production_order?.status : null,
+      ),
+    ),
   );
 
   readonly deliveringAll = signal(false);
 
   /**
-   * Cocina fisica: entrega en secuencia cada plato con estado de cocina no
-   * terminal, reutilizando `deliverOrderItem` (misma llamada que `deliverItem`).
-   * Para en el primer error; un solo toast de exito y un solo refreshOrder.
+   * Entrega en secuencia las líneas dadas reutilizando `deliverOrderItem`
+   * (misma llamada que `deliverItem`). Para en el primer error; un solo
+   * toast de éxito y un solo refreshOrder.
    */
-  async deliverAllKitchenItems(): Promise<void> {
+  async deliverItems(items: OrderItem[]): Promise<void> {
     const orderId = this.order()?.id;
-    const items = this.deliverableKitchenItems();
     if (!orderId || items.length === 0 || this.deliveringAll()) return;
     this.deliveringAll.set(true);
     let delivered = 0;
@@ -7093,13 +7208,11 @@ export class OrderDetailsPageComponent {
         delivered++;
       }
       this.toastService.success(
-        delivered === 1
-          ? '1 plato entregado'
-          : `${delivered} platos entregados`,
+        delivered === 1 ? '1 ítem entregado' : `${delivered} ítems entregados`,
       );
     } catch (err: unknown) {
       this.showDeliveryStockError(err, 'No se pudo marcar como entregado');
-      console.error('Deliver all failed', err);
+      console.error('Deliver items failed', err);
     } finally {
       this.deliveringAll.set(false);
       if (delivered > 0) this.refreshOrder();
@@ -7357,6 +7470,14 @@ export class OrderDetailsPageComponent {
       : null;
     const missingRecipe = this.hasMissingProductionRecipe(item);
     const refundHint = this.itemRefundHint(item);
+    const cancelReason =
+      item.cancelled_at && item.cancellation_reason ? item.cancellation_reason : null;
+    const delivery = itemDeliveryControl({
+      cancelled: !!item.cancelled_at,
+      delivered: !!item.delivered_at,
+      canDeliver: this.canDeliver(item),
+      orderState: this.order()?.state,
+    });
     const line = item.line_breakdown ?? null;
     return {
       menu: this.itemMenu(item),
@@ -7402,7 +7523,15 @@ export class OrderDetailsPageComponent {
       unitPrice: Number((item.final_unit_price ?? item.unit_price) || 0),
       refundHint,
       missingRecipe,
-      hasNotices: refundHint || missingRecipe || (!!item.cancelled_at && !!item.cancellation_reason),
+      cancelReason,
+      hasNotices: refundHint || missingRecipe || !!cancelReason,
+      delivery,
+      deliveryHint:
+        delivery === 'delivered'
+          ? 'Entregado'
+          : delivery === 'deliverable'
+            ? 'Marcar como entregado'
+            : 'Aún no está listo para entregar',
     };
   }
 
@@ -7938,7 +8067,14 @@ export class OrderDetailsPageComponent {
     const refund = (notice.suggested_refund_ids ?? [])
       .map((id) => this.orderRefunds().find((r) => r.id === id))
       .find((r) => r != null && candidates.has(r.id));
-    if (refund) this.startRefundNote(refund);
+    if (refund) {
+      this.startRefundNote(refund);
+      return;
+    }
+    // Sin reembolso con detalle mapeable: antes el clic no hacía nada.
+    this.toastService.info(
+      'No hay un reembolso con detalle listo para esta nota crédito.',
+    );
   }
 
   getAuditActionLabel(action: string): string {
@@ -8816,6 +8952,12 @@ export class OrderDetailsPageComponent {
     this.refundNoteState.set(null);
     this.refundSourceChoices.set({});
     this.refundShippingChoice.set(null);
+  }
+
+  /** Reintenta crear la nota cuando la creación falló (sin nota en borrador). */
+  retryRefundNote(refund: RefundRecord): void {
+    this.dismissRefundNote();
+    this.startRefundNote(refund);
   }
 
   onRefundNoteIssued(invoice: Invoice): void {

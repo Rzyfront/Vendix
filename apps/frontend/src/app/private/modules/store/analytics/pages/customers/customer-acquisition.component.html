@@ -1,6 +1,6 @@
 <div class="space-y-6 w-full max-w-[1600px] mx-auto py-4">
-  <!-- Stats Cards -->
-  @if (loading()) {
+  <!-- Stats Cards: las cuatro salen de GET /customers/channels (QUI-627) -->
+  @if (loadingChannels() && !summary()) {
     <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
       @for (i of [1, 2, 3, 4]; track i) {
         <div
@@ -16,39 +16,31 @@
       class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent"
     >
       <app-stats
-        title="Nuevos Clientes"
-        [value]="newCustomers()"
-        smallText="En el período seleccionado"
+        title="Nuevos"
+        [value]="summary()?.newCustomers ?? 0"
+        smallText="Vinculados a la tienda en el período"
         iconName="user-plus"
-        iconBgColor="bg-purple-100"
-        iconColor="text-purple-600"
       ></app-stats>
 
       <app-stats
-        title="Tasa de Conversión"
-        [value]="(conversionRate() | number:'1.1-1') + '%'"
-        smallText="Visitantes que se registran"
+        title="Acumulado al cierre"
+        [value]="summary()?.totalCustomersAtClose ?? 0"
+        smallText="Clientes vinculados al final del período"
+        iconName="users"
+      ></app-stats>
+
+      <app-stats
+        title="Canal dominante"
+        [value]="dominantChannelText()"
+        smallText="Canal de la primera compra (aprox.)"
+        iconName="share-2"
+      ></app-stats>
+
+      <app-stats
+        title="% vs período anterior"
+        [value]="growthValue()"
+        [smallText]="growthText()"
         iconName="percent"
-        iconBgColor="bg-emerald-100"
-        iconColor="text-emerald-600"
-      ></app-stats>
-
-      <app-stats
-        title="Costo de Adquisición"
-        [value]="acquisitionCost() | currency"
-        smallText="Promedio por cliente nuevo"
-        iconName="dollar-sign"
-        iconBgColor="bg-amber-100"
-        iconColor="text-amber-600"
-      ></app-stats>
-
-      <app-stats
-        title="Mejor Canal"
-        [value]="bestChannel()"
-        smallText="Mayor tasa de conversión"
-        iconName="trending-up"
-        iconBgColor="bg-blue-100"
-        iconColor="text-blue-600"
       ></app-stats>
     </div>
   }
@@ -77,7 +69,7 @@
 
   <!-- Charts -->
   <div class="grid grid-cols-1 gap-6 md:mt-4">
-    <!-- New Acquisitions Trend Chart -->
+    <!-- Nuevos por período (barras) + Acumulado (línea, eje secundario) -->
     <app-card
       shadow="none"
       [padding]="false"
@@ -86,10 +78,10 @@
     >
       <div slot="header" class="results-header flex flex-col">
         <span class="text-sm font-bold text-[var(--color-text-primary)]"
-          >Tendencia de Nuevas Adquisiciones</span
+          >Nuevos por período</span
         >
         <span class="text-xs text-[var(--color-text-secondary)]"
-          >Nuevos clientes registrados por período</span
+          >Clientes vinculados a la tienda por período y acumulado al cierre</span
         >
       </div>
       <div class="p-4">
@@ -102,9 +94,9 @@
         } @else {
           @defer (on viewport) {
             <app-chart
-              [options]="trendsChartOptions"
+              [options]="trendsChartOptions()"
               size="large"
-              [showLegend]="false"
+              [showLegend]="true"
             ></app-chart>
           } @placeholder {
             <div
@@ -115,7 +107,7 @@
       </div>
     </app-card>
 
-    <!-- Conversion Funnel Chart -->
+    <!-- Dona por canal de la primera compra -->
     <app-card
       shadow="none"
       [padding]="false"
@@ -127,7 +119,7 @@
           >Canales de Adquisición</span
         >
         <span class="text-xs text-[var(--color-text-secondary)]"
-          >Distribución de nuevos clientes por canal</span
+          >Canal de la primera compra de los clientes del período</span
         >
       </div>
       <div class="p-4">
@@ -138,17 +130,27 @@
             ></div>
           </div>
         } @else {
-          @defer (on viewport) {
-            <app-chart
-              [options]="channelsChartOptions"
-              size="large"
-              [showLegend]="true"
-            ></app-chart>
-          } @placeholder {
-            <div
-              class="h-64 bg-surface-secondary animate-pulse rounded-xl"
-            ></div>
+          @if (hasChannels()) {
+            @defer (on viewport) {
+              <app-chart
+                [options]="channelsChartOptions()"
+                size="large"
+                [showLegend]="true"
+              ></app-chart>
+            } @placeholder {
+              <div
+                class="h-64 bg-surface-secondary animate-pulse rounded-xl"
+              ></div>
+            }
+          } @else {
+            <div class="h-64 flex flex-col items-center justify-center gap-2 text-[var(--color-text-secondary)]">
+              <app-icon name="users" [size]="24"></app-icon>
+              <span class="text-sm">Sin clientes vinculados ni primeras compras en el período</span>
+            </div>
           }
+        }
+        @if (channelsNote()) {
+          <p class="mt-3 text-xs text-[var(--color-text-secondary)]">{{ channelsNote() }}</p>
         }
       </div>
     </app-card>

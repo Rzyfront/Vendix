@@ -207,6 +207,8 @@ export const payrollReducer = createReducer(
     PayrollActions.sendPayrollRun,
     PayrollActions.payPayrollRun,
     PayrollActions.cancelPayrollRun,
+    PayrollActions.revertPayrollRunApproval,
+    PayrollActions.regularizePayrollRunWithholdings,
     (state) => ({
       ...state,
       currentPayrollRunLoading: true,
@@ -219,6 +221,8 @@ export const payrollReducer = createReducer(
     PayrollActions.sendPayrollRunSuccess,
     PayrollActions.payPayrollRunSuccess,
     PayrollActions.cancelPayrollRunSuccess,
+    PayrollActions.revertPayrollRunApprovalSuccess,
+    PayrollActions.regularizePayrollRunWithholdingsSuccess,
     (state, { payrollRun }) => ({
       ...state,
       currentPayrollRun: payrollRun,
@@ -232,6 +236,8 @@ export const payrollReducer = createReducer(
     PayrollActions.sendPayrollRunFailure,
     PayrollActions.payPayrollRunFailure,
     PayrollActions.cancelPayrollRunFailure,
+    PayrollActions.revertPayrollRunApprovalFailure,
+    PayrollActions.regularizePayrollRunWithholdingsFailure,
     (state, { error }) => ({
       ...state,
       currentPayrollRunLoading: false,

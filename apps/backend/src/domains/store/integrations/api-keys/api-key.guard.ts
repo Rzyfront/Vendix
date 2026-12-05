@@ -18,7 +18,7 @@ const WRITE_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 /**
  * The ONLY authentication for `/api/v1/*` (routes are `@Public()` so the global
  * JWT guard steps aside; see `ApiKeyAuth`). Reads `Authorization: Bearer
- * vdx_live_…` or `X-Api-Key`, resolves the key, and exposes the acting user as
+ * vdx_live_…` / `vdx_test_…` or `X-Api-Key`, resolves the key, and exposes the acting user as
  * `req.user` so the shared `PermissionsGuard` and `RequestContextInterceptor`
  * work unchanged. `req.user.permissions` is already the effective set
  * (acting user ∩ key scopes).
@@ -97,6 +97,7 @@ export class ApiKeyGuard implements CanActivate {
       is_owner: false,
       auth_source: 'api_key',
       api_key_id: principal.api_key_id,
+      api_key_environment: principal.environment,
     };
     return true;
   }

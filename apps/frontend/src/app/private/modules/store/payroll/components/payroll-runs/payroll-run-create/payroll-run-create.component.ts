@@ -1,4 +1,5 @@
-import { Component, output, input, inject, signal } from '@angular/core';
+import { Component, output, input, signal, DestroyRef, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
   FormBuilder,
@@ -7,8 +8,13 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import { Store } from '@ngrx/store';
-import { Observable } from 'rxjs';
-import { createPayrollRun } from '../../../state/actions/payroll.actions';
+import { Actions, ofType } from '@ngrx/effects';
+import { Observable, firstValueFrom } from 'rxjs';
+import {
+  createPayrollRun,
+  createPayrollRunSuccess,
+  createPayrollRunFailure,
+} from '../../../state/actions/payroll.actions';
 import { selectPayrollRunsLoading } from '../../../state/selectors/payroll.selectors';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
@@ -113,6 +119,9 @@ export class PayrollRunCreateComponent {
     { label: 'Semanal', value: 'weekly' },
   ];
 
+  private readonly actions$ = inject(Actions);
+  private readonly destroyRef = inject(DestroyRef);
+
   constructor(
     private fb: FormBuilder,
     private store: Store,
@@ -135,14 +144,28 @@ export class PayrollRunCreateComponent {
     });
   }
 
-  onSubmit() {
+  /**
+   * The modal stays open (button loading) until the backend answers: it only
+   * closes on success, and on failure the user keeps the data they typed while
+   * the effect's toast explains what happened.
+   */
+  async onSubmit(): Promise<void> {
     if (this.payrollRunForm.invalid) {
       this.payrollRunForm.markAllAsTouched();
       return;
     }
+    if (this.submitting()) return;
 
     this.submitting.set(true);
     const formValue = this.payrollRunForm.value;
+
+    // Subscribe before dispatching so a fast response is never missed.
+    const response = firstValueFrom(
+      this.actions$.pipe(
+        ofType(createPayrollRunSuccess, createPayrollRunFailure),
+        takeUntilDestroyed(this.destroyRef),
+      ),
+    );
 
     this.store.dispatch(
       createPayrollRun({
@@ -155,9 +178,17 @@ export class PayrollRunCreateComponent {
       }),
     );
 
-    this.submitting.set(false);
-    this.resetForm();
-    this.onClose();
+    try {
+      const action = await response;
+      if (action.type === createPayrollRunSuccess.type) {
+        this.resetForm();
+        this.onClose();
+      }
+    } catch {
+      // Component destroyed while waiting: nothing to update.
+    } finally {
+      this.submitting.set(false);
+    }
   }
 
   private resetForm(): void {

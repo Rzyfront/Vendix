@@ -31,7 +31,9 @@ import {
   CreateReturnDispatchDto,
   CreatePurchaseReceiptDispatchDto,
   UpdateDispatchNoteAddressDto,
+  UpdateDispatchNoteCourierDto,
 } from './dto';
+import { isShippingDispatchNote } from './utils/dispatch-shipping.util';
 import {
   ScanReceiptResult,
   ScannedReceiptItem,
@@ -119,6 +121,8 @@ const DISPATCH_NOTE_INCLUDE = {
       id: true,
       order_number: true,
       state: true,
+      // QUI-1023: decides if the remisión is a shipment (courier field).
+      delivery_type: true,
       shipping_tax_amount: true,
       shipping_tax_name: true,
     },
@@ -3008,6 +3012,8 @@ export class DispatchNotesService {
               email: true,
             },
           },
+          // QUI-1023: the list decides if «Entregar» asks for the courier.
+          order: { select: { id: true, delivery_type: true } },
           // Reverse relation so the list view can show which planilla
           // the remisión is currently assigned to (or '—' if unassigned).
           dispatch_route_stops: {
@@ -3272,6 +3278,47 @@ export class DispatchNotesService {
         customer_address: snapshot,
         updated_at: new Date(),
       },
+      include: DISPATCH_NOTE_INCLUDE,
+    });
+  }
+
+  /**
+   * QUI-1023 — corrige el domiciliario de una remisión que ya salió.
+   * Solo `delivered` e `invoiced`: el nombre es dato operativo (no fiscal),
+   * así que una remisión ya facturada también se puede corregir. En
+   * borrador/confirmada se registra al entregar; anulada o recibida no aplica.
+   * No cambia el status ni dispara eventos (inventario/contabilidad intactos).
+   */
+  async updateCourierName(id: number, dto: UpdateDispatchNoteCourierDto) {
+    const dispatch_note = await this.findOne(id);
+
+    const editable: dispatch_note_status_enum[] = [
+      dispatch_note_status_enum.delivered,
+      dispatch_note_status_enum.invoiced,
+    ];
+    if (!editable.includes(dispatch_note.status)) {
+      throw new BadRequestException(
+        dispatch_note.status === dispatch_note_status_enum.voided
+          ? 'No se puede cambiar el domiciliario de una remisión anulada'
+          : 'Solo se puede corregir el domiciliario de una remisión entregada; regístralo al entregarla',
+      );
+    }
+
+    // QUI-1023 (34B): el domiciliario solo aplica a remisiones de envío.
+    if (!isShippingDispatchNote(dispatch_note)) {
+      throw new BadRequestException(
+        'Esta remisión no es de envío (el cliente la recoge o no tiene dirección de entrega): no lleva domiciliario',
+      );
+    }
+
+    const courier_name =
+      typeof dto.courier_name === 'string' && dto.courier_name.trim()
+        ? dto.courier_name.trim()
+        : null;
+
+    return this.prisma.dispatch_notes.update({
+      where: { id },
+      data: { courier_name, updated_at: new Date() },
       include: DISPATCH_NOTE_INCLUDE,
     });
   }

@@ -50,6 +50,8 @@ import {
   BankOption,
   BankDataValidationResult,
   ExportAchDto,
+  CostCenter,
+  CostCenterPayload,
 } from '../interfaces/payroll.interface';
 import {
   BulkEmployeeAnalysisResult,
@@ -100,6 +102,22 @@ export class PayrollService {
 
   getAvailableUsers(): Observable<ApiResponse<AvailableUser[]>> {
     return this.http.get<ApiResponse<AvailableUser[]>>(this.getApiUrl('employees/available-users'));
+  }
+
+  // ─── Cost centers (FV6 fix1) ─────────────────────────────
+
+  getCostCenters(includeInactive = false): Observable<ApiResponse<CostCenter[]>> {
+    return this.http.get<ApiResponse<CostCenter[]>>(this.getApiUrl('cost-centers'), {
+      params: includeInactive ? { include_inactive: 'true' } : {},
+    });
+  }
+
+  createCostCenter(dto: CostCenterPayload): Observable<ApiResponse<CostCenter>> {
+    return this.http.post<ApiResponse<CostCenter>>(this.getApiUrl('cost-centers'), dto);
+  }
+
+  updateCostCenter(id: number, dto: CostCenterPayload): Observable<ApiResponse<CostCenter>> {
+    return this.http.patch<ApiResponse<CostCenter>>(this.getApiUrl(`cost-centers/${id}`), dto);
   }
 
   // ─── Fiscal profile (art. 387 ET — deducciones retefuente laboral) ───
@@ -236,6 +254,20 @@ export class PayrollService {
     );
   }
 
+  /** FQ3 r2 · P2-2: «Revertir aprobación». */
+  revertPayrollRunApproval(id: number, reason?: string): Observable<ApiResponse<PayrollRun>> {
+    return this.http
+      .patch<ApiResponse<PayrollRun>>(this.getApiUrl(`runs/${id}/revert-approval`), reason ? { reason } : {})
+      .pipe(map((res) => ({ ...res, data: this.mapPayrollRun(res.data) })));
+  }
+
+  /** QUI-1125 · DT-88: «Regularizar retención» of a run approved before tracking. */
+  regularizePayrollRunWithholdings(id: number, note?: string): Observable<ApiResponse<PayrollRun>> {
+    return this.http
+      .patch<ApiResponse<PayrollRun>>(this.getApiUrl(`runs/${id}/regularize-withholdings`), note ? { note } : {})
+      .pipe(map((res) => ({ ...res, data: this.mapPayrollRun(res.data) })));
+  }
+
   getPayrollRunStats(): Observable<ApiResponse<PayrollStats>> {
     return this.http.get<ApiResponse<PayrollStats>>(this.getApiUrl('runs/stats'));
   }
@@ -298,7 +330,7 @@ export class PayrollService {
   }
 
   getSettlementPayslip(id: number): Observable<Blob> {
-    return this.http.get(this.getApiUrl(`settlements/${id}/payslip`), { responseType: 'blob' });
+    return this.http.get(this.getApiUrl(`settlements/${id}/payslip/pdf`), { responseType: 'blob' });
   }
 
   // ─── Advances ─────────────────────────────────────────
@@ -391,6 +423,14 @@ export class PayrollService {
     });
   }
 
+  /** Official PILA flat file (Res. 2388/2016), plain text download. */
+  downloadPilaFlatFile(year: number, month: number): Observable<Blob> {
+    return this.http.get(this.getApiUrl('pila/flat-file'), {
+      params: { year, month },
+      responseType: 'blob',
+    });
+  }
+
   getPilaSubmissions(
     query: QueryPilaSubmissionsDto = {},
   ): Observable<PilaSubmissionListResponse> {
@@ -404,7 +444,7 @@ export class PayrollService {
   // ─── Paystubs & ACH ───────────────────────────────────
 
   getPayslip(itemId: number): Observable<Blob> {
-    return this.http.get(this.getApiUrl(`items/${itemId}/payslip`), { responseType: 'blob' });
+    return this.http.get(this.getApiUrl(`items/${itemId}/payslip/pdf`), { responseType: 'blob' });
   }
 
   generateBulkPayslips(runId: number): Observable<ApiResponse<any>> {

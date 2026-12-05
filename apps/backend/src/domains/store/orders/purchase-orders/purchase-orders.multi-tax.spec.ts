@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { validateFreightAndTaxHeader } from './dto/create-purchase-order.dto';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
@@ -34,6 +35,19 @@ jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({
  * `resolvePurchaseLineTaxes`: create (filas hijas + columnas legacy), receive
  * O-48 (INC capitalizado, IVA descontable), emit_total y buildPurchaseTaxGroups.
  */
+
+/** R9 · DT-76 — sin retención tardía: el pago no descuenta nada. */
+const lateWithholdingProvider = () => ({
+  provide: LateWithholdingService,
+  useValue: {
+    applyOnPaymentInTx: jest.fn().mockResolvedValue({
+      withholding_amount: 0,
+      lines: [],
+      late_withholding_ids: [],
+    }),
+  },
+});
+
 describe('PurchaseOrdersService — multi-impuesto de compra (QUI-855)', () => {
   const ORG_ID = 1;
   const STORE_ID = 10;
@@ -83,6 +97,7 @@ describe('PurchaseOrdersService — multi-impuesto de compra (QUI-855)', () => {
       providers: [
         PurchaseOrdersService,
         { provide: PurchaseVatContributionService, useValue: purchaseVatContribution },
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: stockLevelManager },
         { provide: CostingService, useValue: costingService },

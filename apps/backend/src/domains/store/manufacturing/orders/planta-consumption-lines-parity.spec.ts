@@ -1,3 +1,4 @@
+import { outputLogTx } from '../../../../testing/production-output-log.mock';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ProductionOrdersService } from '../../production/production-orders.service';
@@ -73,6 +74,7 @@ function makeWorld(initialLines: any[], orderOver: Record<string, unknown> = {})
       update: orderUpdate,
       count: jest.fn(async () => 0),
     },
+    ...outputLogTx(),
     production_order_lines: lines,
     inventory_batches: { findFirst: jest.fn(async () => null), create: jest.fn(async () => ({ id: 1 })), update: jest.fn() },
   };
@@ -81,8 +83,11 @@ function makeWorld(initialLines: any[], orderOver: Record<string, unknown> = {})
       findFirst: jest.fn(async () => ({ ...order, lines: rows.filter((r) => r.order_id === 1).map((r) => ({ ...r, component_product: comp(r.component_product_id) })) })),
       update: orderUpdate,
     },
+    ...outputLogTx(),
     production_order_lines: lines,
     inventory_locations: { findFirst: jest.fn(async () => ({ id: 1 })) },
+    // QUI-1013 fase 2: no plant assigned to the user → sees every plant.
+    manufacturing_plant_users: { findMany: jest.fn(async () => []) },
     $transaction: jest.fn(async (cb: any) => cb(tx)),
   };
   const validator = {

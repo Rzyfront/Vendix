@@ -65,7 +65,7 @@ export interface TableSessionView {
   opened_at: Date;
   closed_at: Date | null;
   guest_count: number | null;
-  /** QUI-898 — notas informales del mesero; no afectan cuenta/inventario/KDS. */
+  /** QUI-898 — notas informales del mesero; no afectan cuenta/inventario/precios. Cocina las ve (KDS, Producción, Planta, comanda) desde 2026-12-04. */
   informal_notes: string | null;
   /** QUI-1032 — versión optimista de `informal_notes` (0 si nunca se guardó). */
   informal_notes_version: number;

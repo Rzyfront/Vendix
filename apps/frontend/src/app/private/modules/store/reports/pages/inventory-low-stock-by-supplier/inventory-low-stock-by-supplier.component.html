@@ -81,6 +81,7 @@
            the products-list pattern (filters first, then actions). -->
       <div class="flex items-end gap-2 flex-wrap shrink-0">
         <app-options-dropdown
+          [panelFit]="true"
           [filters]="filterConfigs()"
           [filterValues]="dropdownFilterValues()"
           [actions]="[]"
@@ -94,6 +95,7 @@
         ></app-options-dropdown>
 
         <app-options-dropdown
+          [panelFit]="true"
           [filters]="[]"
           [actions]="dropdownActions()"
           [showActions]="true"

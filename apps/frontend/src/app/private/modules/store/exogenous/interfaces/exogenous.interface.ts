@@ -48,3 +48,31 @@ export interface ExogenousStats {
   by_status: Record<string, number>;
   formats_generated: string[];
 }
+
+/** RQ5.6: aviso de borrador que acompaña a todo archivo del generador actual. */
+export interface ExogenousDraftNotice {
+  label: string;
+  reason: string;
+}
+
+export interface ExogenousSuggestedAction {
+  label: string;
+  route: string;
+}
+
+/** Texto de respaldo; refleja EXOGENOUS_DRAFT_NOTICE del backend. */
+export const EXOGENOUS_DRAFT_NOTICE_FALLBACK: ExogenousDraftNotice = {
+  label: 'Borrador no apto para presentar a la DIAN',
+  reason:
+    'El generador actual de Vendix será reemplazado por el nuevo motor de exógena; úsalo solo como borrador y apóyate en el auxiliar por tercero.',
+};
+
+/** Formatos con errores conocidos (espejo de BLOCKED_LEGACY_FORMATS del backend). */
+export const EXOGENOUS_BLOCKED_FORMATS: readonly string[] = ['1005', '1006', '1008', '1009'];
+
+export const EXOGENOUS_BLOCKED_NOTICE =
+  'Este formato tiene errores conocidos; usa el auxiliar por tercero como soporte.';
+
+export function isExogenousFormatBlocked(code: string | number | null | undefined): boolean {
+  return EXOGENOUS_BLOCKED_FORMATS.includes(String(code ?? ''));
+}

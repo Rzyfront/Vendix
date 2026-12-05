@@ -9,6 +9,7 @@ import {
   findDormantInternalSeries,
   isSingleActiveDocumentType,
 } from './resolution-selection.util';
+import { resolveEstablishmentFilter } from './establishment-resolution.util';
 import {
   buildInternalSeriesDefaults,
   internalSeriesValidTo,
@@ -133,9 +134,17 @@ export async function buildResolutionsInUse(
     accounting_entity_id: number;
     now: Date;
     sales_invoice_resolution_id?: number | null;
+    /**
+     * F8 · Tienda que emite. Con valor (o `null`), cada tipo con resolución
+     * DIAN usa la MISMA selección que el generador (solo las asignadas a esa
+     * tienda en modo ORGANIZATION). Omitido = vista de la entidad completa
+     * (panel de la organización sin tienda elegida).
+     */
+    store_id?: number | null;
   },
 ): Promise<ResolutionsInUseResponse> {
   const { accounting_entity_id, now } = params;
+  const by_store = params.store_id !== undefined;
   const restrict_sales = params.sales_invoice_resolution_id !== undefined;
 
   const items: ResolutionInUse[] = [];
@@ -143,12 +152,20 @@ export async function buildResolutionsInUse(
     const is_internal_series = internalSeriesPrefixFor(document_type) !== null;
     const single_active_enforced = isSingleActiveDocumentType(document_type);
     const restricted = restrict_sales && document_type === 'sales_invoice';
+    const establishment = by_store
+      ? await resolveEstablishmentFilter(client, {
+          accounting_entity_id,
+          document_type,
+          store_id: params.store_id,
+        })
+      : undefined;
 
     const active_count: number = await client.invoice_resolutions.count({
       where: activeResolutionWhere({
         accounting_entity_id,
         document_type,
         now,
+        establishment,
       }),
     });
 
@@ -178,6 +195,7 @@ export async function buildResolutionsInUse(
       document_type,
       now,
       resolution_id: restricted ? params.sales_invoice_resolution_id : null,
+      establishment,
     });
 
     if (row) {

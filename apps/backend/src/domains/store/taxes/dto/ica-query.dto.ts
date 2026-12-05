@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsNumber, Min } from 'class-validator';
+import { IsOptional, IsString, IsNumber, Min, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class IcaRatesQueryDto {
@@ -9,6 +9,11 @@ export class IcaRatesQueryDto {
   @IsOptional()
   @IsString()
   department_code?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
 
   @IsOptional()
   @Type(() => Number)
@@ -40,4 +45,9 @@ export class IcaCalculateDto {
 export class IcaReportQueryDto {
   @IsString()
   period: string;
+
+  /** F7-R19: keep only one municipality in the organization report. */
+  @IsOptional()
+  @IsString()
+  municipality_code?: string;
 }

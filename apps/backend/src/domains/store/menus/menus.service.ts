@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { StorefrontPriceService } from '../../ecommerce/shared/services/storefront-price.service';
 import {
   CreateMenuDto,
   UpdateMenuDto,
@@ -15,6 +16,7 @@ export class MenusService {
   constructor(
     private prisma: StorePrismaService,
     private readonly s3Service: S3Service,
+    private readonly storefrontPrice: StorefrontPriceService,
   ) {}
 
   private requireStoreId(): number {
@@ -108,6 +110,18 @@ export class MenusService {
                     is_combo: true,
                     state: true,
                     stock_unit: true,
+                    // QUI-862: insumos del precio final. Son los mismos que lee
+                    // la carta publica (`CatalogService.getPublicMenus`) para
+                    // cotizar `final_price`; solo se usan para cotizar y no
+                    // salen en la respuesta.
+                    sale_price: true,
+                    is_on_sale: true,
+                    track_inventory: true,
+                    product_tax_assignments: {
+                      include: {
+                        tax_categories: { include: { tax_rates: true } },
+                      },
+                    },
                     // La imagen vive en product_images (1:N), no en una columna.
                     // Traemos la principal (is_main) y, en su defecto, la de menor
                     // sort_order; luego la aplanamos a `image_url` para el builder.
@@ -135,6 +149,14 @@ export class MenusService {
     // defecto (QUI-643). `signUrl` es async, por eso los dos niveles de map
     // pasan por `Promise.all`: un await dentro de un `.map()` síncrono
     // devolvería `Promise[]` serializado como `{}`, no la URL.
+    //
+    // QUI-862: `final_price` es el precio que ve el cliente en la carta
+    // publica (con impuestos y oferta vigente). Sale del MISMO resolver que
+    // usa `CatalogService.getPublicMenus` (`resolveCatalogFinalPrice`, sin
+    // presentacion: la carta publica tampoco la hidrata), para que el builder
+    // y la vitrina nunca muestren cifras distintas del mismo plato. Los
+    // insumos de la cotizacion se quitan de la respuesta: el contrato del
+    // builder solo gana `final_price`.
     return {
       ...menu,
       sections: await Promise.all(
@@ -143,7 +165,14 @@ export class MenusService {
           items: await Promise.all(
             section.items.map(async (item) => {
               if (!item.product) return item;
-              const { product_images, ...productRest } = item.product;
+              const {
+                product_images,
+                product_tax_assignments,
+                sale_price,
+                is_on_sale,
+                track_inventory,
+                ...productRest
+              } = item.product;
               return {
                 ...item,
                 product: {
@@ -152,6 +181,9 @@ export class MenusService {
                     (await this.s3Service.signUrl(
                       product_images?.[0]?.image_url,
                     )) ?? null,
+                  final_price: this.storefrontPrice.resolveCatalogFinalPrice(
+                    item.product,
+                  ),
                 },
               };
             }),

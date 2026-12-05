@@ -52,6 +52,28 @@ export interface OrgInvoiceRow {
   } | null;
 }
 
+/** Full invoice from `GET organization/invoicing/invoices/:id` (F-08). */
+export interface OrgInvoiceDetail extends OrgInvoiceRow {
+  subtotal_amount?: string | number | null;
+  withholding_amount?: string | number | null;
+  cufe?: string | null;
+  pdf_url?: string | null;
+  xml_document?: string | null;
+  transmission_status?: string | null;
+  dian_status?: string | null;
+  send_status?: string | null;
+  accounting_status?: string | null;
+  notes?: string | null;
+  invoice_items?: Array<{
+    id: number;
+    description: string;
+    quantity: string | number;
+    unit_price: string | number;
+    tax_amount?: string | number | null;
+    total_amount: string | number;
+  }>;
+}
+
 export interface OrgResolutionRow {
   id: number;
   resolution_number: string;
@@ -72,6 +94,9 @@ export interface OrgResolutionRow {
   store_id?: number | null;
   store?: { id: number; name: string; slug: string } | null;
   _count?: { invoices: number };
+  /** F8 · Tiendas que emiten con esta resolución (modo organización). */
+  establishment_store_ids?: number[];
+  establishments?: Array<{ store_name: string }>;
 }
 
 export interface OrgResolutionPayload {
@@ -87,6 +112,8 @@ export interface OrgResolutionPayload {
   valid_to: string;
   is_active?: boolean;
   technical_key?: string | null;
+  /** F8 · Tiendas asignadas (solo factura, documento soporte y POS). */
+  establishment_store_ids?: number[];
 }
 
 export interface OrgDianConfigRow {
@@ -101,6 +128,41 @@ export interface OrgDianConfigRow {
   enablement_status: string;
   is_default: boolean;
   certificate_expiry?: string | null;
+}
+
+/** F7a · line of a document issued from the organization. */
+export interface OrgInvoiceLinePayload {
+  description: string;
+  quantity: number;
+  unit_price: number;
+}
+
+/**
+ * F7a · `POST organization/invoicing/invoices` and `/support-documents`: the
+ * store's create payload plus the issuing establishment (always one store).
+ */
+export interface OrgCreateInvoicePayload {
+  store_id: number;
+  invoice_type:
+    | 'sales_invoice'
+    | 'export_invoice'
+    | 'support_document'
+    | 'support_adjustment_note';
+  issue_date: string;
+  items: OrgInvoiceLinePayload[];
+  customer_name?: string;
+  customer_tax_id?: string;
+  customer_email?: string;
+  customer_document_type?: string;
+  supplier_id?: number;
+  notes?: string;
+  emit_immediately?: boolean;
+  client_request_id?: string;
+}
+
+/** F7a · body of a note created from an invoice (its store issues it). */
+export interface OrgNotePayload {
+  reason?: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -122,9 +184,23 @@ export class OrgInvoicingService {
     );
   }
 
-  getInvoice(id: number, query?: Record<string, any>): Observable<ApiResponse<OrgInvoiceRow>> {
-    return this.http.get<ApiResponse<OrgInvoiceRow>>(
+  getInvoice(id: number, query?: Record<string, any>): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.get<ApiResponse<OrgInvoiceDetail>>(
       `${this.apiUrl}/organization/invoicing/invoices/${id}`,
+      { params: this.toParams(query) },
+    );
+  }
+
+  /**
+   * P1-1: `pdf_url` holds the S3 key, not a URL; this returns a short-lived
+   * signed URL (`GET organization/invoicing/invoices/:id/pdf`).
+   */
+  getInvoicePdfUrl(
+    id: number,
+    query?: Record<string, any>,
+  ): Observable<ApiResponse<{ url: string }>> {
+    return this.http.get<ApiResponse<{ url: string }>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/pdf`,
       { params: this.toParams(query) },
     );
   }
@@ -190,5 +266,50 @@ export class OrgInvoicingService {
       }
     }
     return params;
+  }
+  // ── F7a · operating from the organization ────────────────────────────
+
+  createInvoice(payload: OrgCreateInvoicePayload): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices`,
+      payload,
+    );
+  }
+
+  createSupportDocument(
+    payload: OrgCreateInvoicePayload,
+  ): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/support-documents`,
+      payload,
+    );
+  }
+
+  sendInvoice(id: number): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/send`,
+      {},
+    );
+  }
+
+  createNote(
+    id: number,
+    kind: 'credit' | 'debit',
+    payload: OrgNotePayload,
+  ): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.post<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/${kind}-notes`,
+      payload,
+    );
+  }
+
+  respondInvoice(
+    id: number,
+    response: 'accept' | 'reject',
+  ): Observable<ApiResponse<OrgInvoiceDetail>> {
+    return this.http.patch<ApiResponse<OrgInvoiceDetail>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/${response}`,
+      {},
+    );
   }
 }

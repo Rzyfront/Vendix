@@ -186,4 +186,28 @@ describe('ReportsDataService real HTTP filters and complete exports', () => {
     expect(request.request.params.get('page')).toBe('2'); expect(request.request.params.get('limit')).toBe('5');
     request.flush({ data: [] });
   });
+
+  // QUI-543: consulta pesada → TTL por reporte (5 min) que respeta withCache.
+  it('QUI-543: cash-sessions conserva páginas en caché 5 min; el resto sigue con 30 s', () => {
+    const cash = getReportById('cash-sessions')!;
+    expect(cash.cacheTtlMs).toBe(5 * 60_000);
+    const page = (n: number) => service.fetchReportData(cash.dataEndpoint, cash, { dateRange: dates, page: n, limit: 10 });
+
+    page(1).subscribe(); http.expectOne(at(cash.dataEndpoint)).flush({ data: [] });
+    page(2).subscribe(); http.expectOne(at(cash.dataEndpoint)).flush({ data: [] });
+
+    // Otro reporte con TTL corto expira a los 30 s y su poda no se lleva la caché larga.
+    service.fetchReportData(report.dataEndpoint, report).subscribe();
+    http.expectOne(at(report.dataEndpoint)).flush({ data: [] });
+    jasmine.clock().tick(4 * 60_000);
+    service.fetchReportData(report.dataEndpoint, report).subscribe();
+    http.expectOne(at(report.dataEndpoint)).flush({ data: [] });
+
+    page(1).subscribe(); page(2).subscribe();
+    http.expectNone(at(cash.dataEndpoint));
+
+    jasmine.clock().tick(60_000);
+    page(1).subscribe();
+    http.expectOne(at(cash.dataEndpoint)).flush({ data: [] });
+  });
 });

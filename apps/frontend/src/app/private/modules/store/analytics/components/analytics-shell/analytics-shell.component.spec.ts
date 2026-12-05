@@ -156,10 +156,11 @@ describe('AnalyticsShellComponent — pestañas por industria (agenda unificada 
 
   afterEach(() => authStub.storeIndustries.set(['retail']));
 
-  it('una tienda solo retail no ve Consumo de insumos', () => {
+  it('una tienda solo retail no ve Consumo de insumos ni Producción por planta', () => {
     const tabs = tabsFor(['retail']);
     expect(tabs).not.toContain('inventory_ingredient_consumption');
-    expect(tabs.length).toBe(getViewsByCategory('inventory').length - 1);
+    expect(tabs).not.toContain('inventory_production_by_plant');
+    expect(tabs.length).toBe(getViewsByCategory('inventory').length - 2);
   });
 
   it('un restaurante sí ve Consumo de insumos', () => {

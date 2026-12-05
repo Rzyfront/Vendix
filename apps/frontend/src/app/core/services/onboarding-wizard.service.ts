@@ -118,6 +118,15 @@ export interface SetupAppConfigData {
   subdomain?: string;
 }
 
+/** Onboarding del aliado (plan Vendix Factura API; P9 = A). */
+export interface SetupApiPartnerData {
+  legal_name: string;
+  tax_id: string;
+  plan_id: number;
+  terms_accepted?: boolean;
+  terms_version?: number;
+}
+
 export interface WizardCompletionResult {
   onboarding_completed: boolean;
   redirect_to: string;
@@ -271,6 +280,14 @@ export class OnboardingWizardService {
         }
       }),
     );
+  }
+
+  /**
+   * Onboarding del aliado: deja la organización como aliado, sin tienda ni
+   * prueba. No avanza el paso: es el último y el modal cierra el flujo.
+   */
+  setupApiPartner(data: SetupApiPartnerData): Observable<any> {
+    return this.http.post(`${this.apiUrl}/setup-api-partner`, data);
   }
 
   /**

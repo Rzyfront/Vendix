@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { PublicPlansService } from './public-plans.service';
 
 describe('PublicPlansService', () => {
@@ -83,6 +84,27 @@ describe('PublicPlansService', () => {
       const args = prisma.subscription_plans.findMany.mock.calls[0][0];
       expect(args.select.is_ai_plan).toBe(true);
       expect(plan.is_ai_plan).toBe(true);
+    });
+
+    it('asks Postgres for is_api_plan and exposes it (P16 = B: el plan de API es público)', async () => {
+      prisma.subscription_plans.findMany.mockResolvedValue([
+        planRow({ code: 'vendix-factura-api', is_api_plan: true }),
+        planRow({ id: 2 }),
+      ]);
+
+      const [api, normal] = await service.findAll();
+
+      const args = prisma.subscription_plans.findMany.mock.calls[0][0];
+      expect(args.select.is_api_plan).toBe(true);
+      expect(api.is_api_plan).toBe(true);
+      expect(normal.is_api_plan).toBe(false);
+      // El filtro público no cambia: el plan de API sale si es activo y revendible.
+      expect(args.where).toEqual({
+        state: 'active',
+        archived_at: null,
+        resellable: true,
+        is_promotional: false,
+      });
     });
 
     it('keeps only the public AI feature keys', async () => {
@@ -276,6 +298,53 @@ describe('PublicPlansService', () => {
     it('returns [] for null / undefined feature_matrix', async () => {
       expect(await featuresOf(null)).toEqual([]);
       expect(await featuresOf(undefined)).toEqual([]);
+    });
+  });
+
+  describe('findTerms (términos del plan para el onboarding del aliado)', () => {
+    beforeEach(() => {
+      prisma.subscription_plans.findFirst = jest.fn();
+    });
+
+    it('devuelve texto y versión de un plan activo y público', async () => {
+      prisma.subscription_plans.findFirst.mockResolvedValue({
+        terms_text: 'Texto del plan',
+        terms_version: 4,
+      });
+
+      await expect(service.findTerms(9)).resolves.toEqual({
+        terms_text: 'Texto del plan',
+        terms_version: 4,
+      });
+      expect(prisma.subscription_plans.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: 9,
+            state: 'active',
+            archived_at: null,
+            resellable: true,
+            is_promotional: false,
+          }),
+        }),
+      );
+    });
+
+    it('plan sin texto -> terms_text null', async () => {
+      prisma.subscription_plans.findFirst.mockResolvedValue({
+        terms_text: '   ',
+        terms_version: 0,
+      });
+
+      await expect(service.findTerms(9)).resolves.toEqual({
+        terms_text: null,
+        terms_version: 0,
+      });
+    });
+
+    it('plan inexistente o no público -> 404', async () => {
+      prisma.subscription_plans.findFirst.mockResolvedValue(null);
+
+      await expect(service.findTerms(9)).rejects.toThrow(NotFoundException);
     });
   });
 });

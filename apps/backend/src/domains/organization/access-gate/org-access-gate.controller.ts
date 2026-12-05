@@ -29,6 +29,19 @@ export class OrgAccessGateController {
     return this.responseService.success(data, 'Estado de la compuerta');
   }
 
+  /**
+   * F6 (R9 · DT-73): plan switches of each active store of the organization in
+   * context, for the plan notice of the organization fiscal shells. Same access
+   * as `GET /` (read-only, the organization comes from the token).
+   */
+  @Get('stores')
+  async getStoresPlan(@Req() req: any) {
+    const data = await this.planAccess.storesPlanState(
+      req.user?.organization_id,
+    );
+    return this.responseService.success(data, 'Plan de cada tienda');
+  }
+
   @Post('audit')
   async audit(@Req() req: any, @Body() body: AccessAuditBatchDto) {
     const data = await this.accessGate.recordOrganizationEvents(req.user, body);

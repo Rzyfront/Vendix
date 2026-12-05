@@ -1,4 +1,4 @@
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsDateString,
@@ -12,15 +12,14 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
-const toBool = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value === 'true' : value;
 
 export class WorkflowInboxQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number = 1;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number = 20;
   @IsOptional() @IsIn(['open', 'claimed']) status?: 'open' | 'claimed';
-  @IsOptional() @Transform(toBool) @IsBoolean() overdue?: boolean;
+  @IsOptional() @QueryBoolean() @IsBoolean() overdue?: boolean;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) definition_id?: number;
 }
 
@@ -29,7 +28,7 @@ export class WorkflowBoardQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) cursor?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) limit?: number = 20;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) assignee_user_id?: number;
-  @IsOptional() @Transform(toBool) @IsBoolean() overdue?: boolean;
+  @IsOptional() @QueryBoolean() @IsBoolean() overdue?: boolean;
   @IsOptional() @IsDateString() from?: string;
   @IsOptional() @IsDateString() to?: string;
 }
@@ -45,7 +44,7 @@ export class WorkflowBoardAllQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) role_id?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) location_id?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) assignee_user_id?: number;
-  @IsOptional() @Transform(toBool) @IsBoolean() overdue?: boolean;
+  @IsOptional() @QueryBoolean() @IsBoolean() overdue?: boolean;
 }
 
 export class WorkflowCommentsQueryDto {

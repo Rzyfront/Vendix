@@ -31,6 +31,7 @@ function setup(
   const router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
   const service = { getDay: jasmine.createSpy('getDay').and.returnValue(of(EMPTY_DAY)) };
   const productionSession = {
+    useSite: jasmine.createSpy('useSite'),
     canProduce: () => sessionOpts.canProduce ?? true,
     start: jasmine
       .createSpy('start')

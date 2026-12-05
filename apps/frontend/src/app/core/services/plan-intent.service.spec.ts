@@ -93,7 +93,12 @@ describe('PlanIntentService', () => {
     service.capture({ plan: 'p1', cycle: 'annual' });
     const none = { get: () => null };
     expect(service.captureFromQuery(none)?.plan).toBe('p1');
-    expect(service.captureFromQuery(none, { always: true })?.source).toBe('trial');
+    // J12: sin plan ni intent es registro directo; J13: ?intent=trial es la prueba
+    expect(service.captureFromQuery(none, { always: true })?.source).toBe('direct');
+    const trial = { get: (k: string) => (k === 'intent' ? 'trial' : null) };
+    expect(service.captureFromQuery(trial, { always: true })).toEqual(
+      jasmine.objectContaining({ plan: null, source: 'trial' }),
+    );
     const withPlan = { get: (k: string) => ({ plan: 'p2', cycle: 'monthly' } as any)[k] ?? null };
     expect(service.captureFromQuery(withPlan)).toEqual(
       jasmine.objectContaining({ plan: 'p2', cycle: 'monthly', source: 'pricing' }),

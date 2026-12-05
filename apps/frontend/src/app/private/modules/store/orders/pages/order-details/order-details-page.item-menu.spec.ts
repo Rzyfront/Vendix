@@ -4,7 +4,7 @@ import {
   isOrderSplitLocked,
 } from './order-details-page.component';
 import { OrderItemMenuAction, OrderItemMenuCode } from './order-item-menu.util';
-import { Subject } from 'rxjs';
+import { Observable, Subject } from 'rxjs';
 
 /**
  * Puente componente → menú «…» (PR #1539). Corre los predicados REALES del
@@ -451,6 +451,91 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       self.runItemMenuAction(action('cancel', true), item);
       expect(self.closeItemMenu).not.toHaveBeenCalled();
       for (const h of handlers) expect(self[h]).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('entrega: control compacto por ítem, «Entregar todo» y «Entregar» del encabezado', () => {
+    const rowOf = (self: any, item: any) => self.buildItemRow(item);
+
+    it('pendiente entregable: casilla «Marcar como entregado»', () => {
+      const item = directItem({ available_actions: enabled('deliver') });
+      const row = rowOf(page({ items: [item] }), item);
+      expect(row.delivery).toBe('deliverable');
+      expect(row.deliveryHint).toBe('Marcar como entregado');
+    });
+
+    it('entregado: indicador marcado «Entregado»', () => {
+      const item = directItem({ delivered_at: '2026-12-01T15:00:00Z', available_actions: [] });
+      const row = rowOf(page({ items: [item] }), item);
+      expect(row.delivery).toBe('delivered');
+      expect(row.deliveryHint).toBe('Entregado');
+    });
+
+    it('cancelado: sin control y el motivo pasa a la píldora (tooltip), no a un párrafo', () => {
+      const item = directItem({
+        cancelled_at: '2026-12-01T16:00:00Z',
+        cancellation_reason: 'Cliente se arrepintió',
+        available_actions: [],
+      });
+      const row = rowOf(page({ items: [item] }), item);
+      expect(row.delivery).toBe('none');
+      expect(row.cancelReason).toBe('Cliente se arrepintió');
+      expect(row.hasNotices).toBeTrue();
+    });
+
+    function delivering(fail?: number) {
+      const a = directItem({ id: 1 });
+      const b = directItem({ id: 2 });
+      const self = page({ items: [a, b] });
+      let busy = false;
+      const calls: number[] = [];
+      Object.assign(self, {
+        deliveringAll: Object.assign(() => busy, { set: (v: boolean) => (busy = v) }),
+        ordersFlowService: {
+          deliverOrderItem: (_o: number, id: number) => {
+            calls.push(id);
+            return new Observable((sub) => {
+              if (id === fail) sub.error(new Error('boom'));
+              else {
+                sub.next({});
+                sub.complete();
+              }
+            });
+          },
+        },
+        toastService: jasmine.createSpyObj('ToastService', ['success', 'error']),
+        showDeliveryStockError: jasmine.createSpy('showDeliveryStockError'),
+        refreshOrder: jasmine.createSpy('refreshOrder'),
+      });
+      return { self, a, b, calls, busy: () => busy };
+    }
+
+    it('«Entregar todo»: entrega cada línea en orden, un solo toast y un solo refresco', async () => {
+      const t = delivering();
+      await t.self.deliverItems([t.a, t.b]);
+      expect(t.calls).toEqual([1, 2]);
+      expect(t.self.toastService.success).toHaveBeenCalledOnceWith('2 ítems entregados');
+      expect(t.self.refreshOrder).toHaveBeenCalledTimes(1);
+      expect(t.busy()).toBeFalse();
+    });
+
+    it('«Entregar todo»: para en el primer error y refresca lo que sí se entregó', async () => {
+      const t = delivering(2);
+      spyOn(console, 'error');
+      await t.self.deliverItems([t.a, t.b]);
+      expect(t.calls).toEqual([1, 2]);
+      expect(t.self.toastService.success).not.toHaveBeenCalled();
+      expect(t.self.showDeliveryStockError).toHaveBeenCalledTimes(1);
+      expect(t.self.refreshOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('«Entregar» del encabezado entrega solo lo listo en cocina o producción', () => {
+      const ready = [directItem({ id: 5 })];
+      const self = page({ items: ready });
+      self.readyToDeliverItems = () => ready;
+      self.deliverItems = jasmine.createSpy('deliverItems').and.resolveTo();
+      self.onHeaderAction('deliver-ready');
+      expect(self.deliverItems).toHaveBeenCalledOnceWith(ready);
     });
   });
 

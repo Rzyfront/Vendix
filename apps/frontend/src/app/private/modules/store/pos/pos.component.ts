@@ -162,6 +162,7 @@ import {
 } from './utils/customer-tier-prompt.util';
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
+import { formatPosDateTime } from './utils/pos-date-time.util';
 
 const DEFAULT_CART_SUMMARY: CartSummary = {
   subtotal: 0,
@@ -2212,6 +2213,10 @@ export class PosComponent {
         unit_price: it.unitPrice,
         total_price: it.totalPrice,
         variant_id: it.variant_id,
+        // QUI-994 — adiciones y sus notas para la vista previa del recibo.
+        option_ids: it.option_ids,
+        option_labels: it.option_labels,
+        option_notes: it.option_notes,
       })) ?? [],
     });
     this.showOrderConfirmation.set(true);
@@ -3134,6 +3139,13 @@ export class PosComponent {
             // la unidad mínima, que es lo que el backend persistió.
             sale_unit_code: item.sale_unit_code || undefined,
             sale_quantity: resolveSaleQuantity(item),
+            // QUI-1080 — unidad del PRECIO ("/kg" aunque se pesaran gramos):
+            // sin ella el cobro y el tiquete ponían "/g" junto a $25.000.
+            price_unit_code: item.price_unit_code || undefined,
+            // QUI-994 — adiciones y sus notas para la vista previa del recibo.
+            option_ids: item.option_ids,
+            option_labels: item.option_labels,
+            option_notes: item.option_notes,
           })),
         subtotal: paymentData.order?.subtotal || csm.subtotal,
         tax_amount: paymentData.order?.tax_amount || csm.taxAmount,
@@ -4157,6 +4169,13 @@ export class PosComponent {
             // la unidad mínima, que es lo que el backend persistió.
             sale_unit_code: item.sale_unit_code || undefined,
             sale_quantity: resolveSaleQuantity(item),
+            // QUI-1080 — unidad del PRECIO ("/kg" aunque se pesaran gramos):
+            // sin ella el cobro y el tiquete ponían "/g" junto a $25.000.
+            price_unit_code: item.price_unit_code || undefined,
+            // QUI-994 — adiciones y sus notas para la vista previa del recibo.
+            option_ids: item.option_ids,
+            option_labels: item.option_labels,
+            option_notes: item.option_notes,
           })),
         subtotal: shippingData.order?.subtotal || csm.subtotal,
         tax_amount: shippingData.order?.tax_amount || csm.taxAmount,
@@ -5207,9 +5226,8 @@ export class PosComponent {
     const data: DispatchTicketData = {
       orderId: order.id,
       orderNumber: order.order_number || order.number || 'N/A',
-      dateFormatted: order.created_at
-        ? new Date(order.created_at).toLocaleString('es-AR')
-        : new Date().toLocaleString('es-AR'),
+      // QUI-1070: mismo formato y zona de la tienda que el tiquete impreso.
+      dateFormatted: formatPosDateTime(order.created_at, this.storeTimezone()),
       storeName,
       customer: {
         name: customerName,

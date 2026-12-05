@@ -5,6 +5,8 @@ import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import type { TenantAgentStatus } from '../pages/agents/tenant-agent-status.interface';
 import type {
+  OrganizationStoreFiscalEntry,
+  OrganizationStores,
   TenantApiResponse,
   TenantDirectoryQuery,
   TenantDirectoryRow,
@@ -63,6 +65,31 @@ export class SuperadminTenantApiService {
   ): Observable<TenantApiResponse<TenantProfile>> {
     return this.http.get<TenantApiResponse<TenantProfile>>(
       `${this.base}/${scope}/${tenantId}/profile`,
+    );
+  }
+
+  /**
+   * Tiendas de una organización (pestaña «Tiendas»): NIT, suscripción y DIAN
+   * por tipo de documento, y si la organización es «Aliado API».
+   */
+  getOrganizationStores(
+    organizationId: number,
+  ): Observable<TenantApiResponse<OrganizationStores>> {
+    return this.http.get<TenantApiResponse<OrganizationStores>>(
+      `${environment.apiUrl}/superadmin/organizations/${organizationId}/stores`,
+    );
+  }
+
+  /**
+   * Resolves a store INSIDE the organization (404 when it belongs to another
+   * one) and where its fiscal configuration lives.
+   */
+  getOrganizationStoreFiscalEntry(
+    organizationId: number,
+    storeId: number,
+  ): Observable<TenantApiResponse<OrganizationStoreFiscalEntry>> {
+    return this.http.get<TenantApiResponse<OrganizationStoreFiscalEntry>>(
+      `${environment.apiUrl}/superadmin/organizations/${organizationId}/stores/${storeId}/fiscal-entry`,
     );
   }
 

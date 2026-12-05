@@ -46,6 +46,15 @@ describe('Flujos P1.1 producer: supplier_payment.registered (PurchaseOrdersServi
       {
         prisma,
         auditService: audit,
+        // R9 · DT-76 — no late withholding: the payment deducts nothing.
+        lateWithholdingService: {
+          applyOnPaymentInTx: jest.fn().mockResolvedValue({
+            withholding_amount: 0,
+            lines: [],
+            late_withholding_ids: [],
+          }),
+          auditPaymentDeduction: jest.fn().mockResolvedValue(undefined),
+        },
         logger: { error: jest.fn() },
         recalculatePaymentStatus: jest.fn().mockResolvedValue('partial'),
         emitPurchaseOrderPaymentEvent: jest.fn().mockResolvedValue(undefined),

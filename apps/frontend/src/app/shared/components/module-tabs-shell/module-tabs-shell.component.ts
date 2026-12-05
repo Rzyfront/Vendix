@@ -14,6 +14,24 @@ import {
   StickyHeaderTab,
 } from '../sticky-header/sticky-header.component';
 import { ModuleShellActionsService } from './module-shell-actions.service';
+import { ModuleTab, canOpenModuleTab } from './module-tab.model';
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import {
+  FiscalModuleNoticeComponent,
+  FiscalNoticeFamily,
+  FiscalSetupArea,
+} from '../fiscal-module-notice/fiscal-module-notice.component';
+
+/**
+ * Route `data.moduleFiscalNotice` (F4-R1, F4-R7): the plan notice and the setup
+ * band of a store fiscal module. `tabFamilies` overrides the plan family of a
+ * tab (`null` = no plan notice on that tab).
+ */
+export interface ModuleFiscalNotice {
+  family: FiscalNoticeFamily;
+  area: FiscalSetupArea;
+  tabFamilies?: Readonly<Record<string, FiscalNoticeFamily | null>>;
+}
 
 /**
  * Generic shell that renders a sticky-header with tabs + a `<router-outlet>`.
@@ -31,13 +49,17 @@ import { ModuleShellActionsService } from './module-shell-actions.service';
  *   de TODO módulo con este shell decía dos veces lo mismo, en una línea
  *   pensada para decir dónde estás dentro del módulo.
  * - `moduleIcon?: string`   — Lucide icon name (default 'box').
- * - `moduleTabs: StickyHeaderTab[]` — ordered tabs; each `route` is absolute.
+ * - `moduleTabs: ModuleTab[]` — ordered tabs; each `route` is absolute. A tab
+ *   with `permission` only shows for the owner or a role holding it (S8.3);
+ *   pair it with `moduleTabPermissionGuard` on the same route for the URL.
  * - `moduleBackRoute?: string` — back button target (default '/admin/fiscal').
+ * - `moduleFiscalNotice?: ModuleFiscalNotice` — plan notice and setup band
+ *   under the header (F4); none when absent.
  */
 @Component({
   selector: 'app-module-tabs-shell',
   standalone: true,
-  imports: [CommonModule, RouterOutlet, StickyHeaderComponent],
+  imports: [CommonModule, RouterOutlet, StickyHeaderComponent, FiscalModuleNoticeComponent],
   template: `
     <section class="module-shell">
       <app-sticky-header
@@ -54,6 +76,22 @@ import { ModuleShellActionsService } from './module-shell-actions.service';
         (tabChanged)="onTabChanged($event)"
         (actionClicked)="shellActions.run($event)"
       ></app-sticky-header>
+
+      @if (fiscalNotice(); as notice) {
+        <!-- F4-R13: plan notice on top, setup band under it. Neither can be
+             dismissed and neither hides the module (R1, R2, R8). -->
+        @if (noticeFamily(); as family) {
+          <!-- F4-R5 / Q46: Facturación also says that accepting or rejecting
+               before the DIAN needs the plan. -->
+          <app-fiscal-module-notice
+            kind="plan"
+            [family]="family"
+            [includesDianEvents]="family === 'invoicing'"
+          />
+        }
+        <!-- F5-R15: the same band shows what is still pending once active. -->
+        <app-fiscal-module-notice kind="setup" [area]="notice.area" scope="store" />
+      }
 
       <div class="module-shell__body">
         <router-outlet />
@@ -91,6 +129,7 @@ export class ModuleTabsShellComponent {
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly authFacade = inject(AuthFacade);
 
   private readonly data = toSignal(this.route.data, {
     initialValue: this.route.snapshot.data,
@@ -105,8 +144,13 @@ export class ModuleTabsShellComponent {
   readonly backRoute = computed<string>(
     () => (this.data()?.['moduleBackRoute'] as string) ?? '/admin/fiscal',
   );
-  readonly tabs = computed<StickyHeaderTab[]>(
-    () => (this.data()?.['moduleTabs'] as StickyHeaderTab[]) ?? [],
+  readonly fiscalNotice = computed<ModuleFiscalNotice | null>(
+    () => (this.data()?.['moduleFiscalNotice'] as ModuleFiscalNotice | undefined) ?? null,
+  );
+  readonly tabs = computed<StickyHeaderTab[]>(() =>
+    ((this.data()?.['moduleTabs'] as ModuleTab[] | undefined) ?? []).filter((tab) =>
+      canOpenModuleTab(tab, this.authFacade),
+    ),
   );
 
   private readonly currentUrl = toSignal(
@@ -153,6 +197,15 @@ export class ModuleTabsShellComponent {
 
     const active = this.tabs().find((tab) => tab.id === this.activeTabId());
     return active?.description ?? active?.label ?? '';
+  });
+
+  /** Plan family of the open tab; `null` paints no plan notice. */
+  readonly noticeFamily = computed<FiscalNoticeFamily | null>(() => {
+    const notice = this.fiscalNotice();
+    if (!notice) return null;
+    const byTab = notice.tabFamilies ?? {};
+    const tab = this.activeTabId();
+    return tab in byTab ? byTab[tab] : notice.family;
   });
 
   onTabChanged(tabId: string): void {

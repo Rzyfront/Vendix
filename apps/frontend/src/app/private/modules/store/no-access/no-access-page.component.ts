@@ -43,12 +43,35 @@ export class NoAccessPageComponent {
     return full || u.username || u.email || null;
   });
 
+  /**
+   * F3-R5: `panelUiGuard` sends here a Finanzas URL the role does not have,
+   * with the section name in the navigation state. The user keeps the rest of
+   * the panel, so the screen names the section and offers to go back instead
+   * of signing out.
+   */
+  readonly section: string | null = this.readSection();
+
   readonly storeName = computed<string | null>(() => {
     const u = this.authFacade.user();
     const org = (u as unknown as { organizations?: { name?: string } } | null)
       ?.organizations;
     return org?.name ?? null;
   });
+
+  /** Back to the first module the user can open (`firstActiveModuleRedirectGuard`). */
+  goHome(): void {
+    void this.router.navigateByUrl('/admin');
+  }
+
+  private readSection(): string | null {
+    const fromNavigation = this.router.getCurrentNavigation()?.extras.state?.['section'];
+    const fromHistory =
+      typeof history !== 'undefined'
+        ? (history.state as { section?: unknown } | null)?.section
+        : undefined;
+    const value = fromNavigation ?? fromHistory;
+    return typeof value === 'string' && value.trim() ? value : null;
+  }
 
   /** Cierra la sesión de manera controlada. `terminateSession` limpia tokens,
    *  dispara el toast y el `SessionService` redirige al login. */

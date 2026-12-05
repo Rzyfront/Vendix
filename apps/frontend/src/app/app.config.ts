@@ -24,6 +24,7 @@ import { authInterceptorFn } from './core/interceptors/auth.interceptor';
 import { subscriptionPaywallInterceptor } from './core/interceptors/subscription-paywall.interceptor';
 import { fiscalGateInterceptor } from './core/interceptors/fiscal-gate.interceptor';
 import { approvalGateInterceptor } from './core/interceptors/approval-gate.interceptor';
+import { errorSafetyInterceptor } from './core/interceptors/error-safety.interceptor';
 import { cacheBustingInterceptor } from './core/interceptors/cache-busting.interceptor';
 import { tenantStoreIdInterceptor } from './core/interceptors/tenant-store-id.interceptor';
 import { RouteManagerService } from './core/services/route-manager.service';
@@ -124,6 +125,8 @@ export const appConfig: ApplicationConfig = {
         fiscalGateInterceptor,
         // P1.3 — avisa (warning) cuando el candado de aprobación retiene una operación.
         approvalGateInterceptor,
+        // FQ2 — red de seguridad: normaliza 5xx, estado 0 y Blob con JSON; no muestra toasts.
+        errorSafetyInterceptor,
       ]),
     ),
 

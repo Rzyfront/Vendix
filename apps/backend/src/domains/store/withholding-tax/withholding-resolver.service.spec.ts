@@ -213,7 +213,7 @@ describe('WithholdingResolverService.evaluate (pure core)', () => {
         base: 1_000_000,
         uvtValue: UVT,
         concepts: [retefuente, reteiva],
-        tenant: { tax_regime: 'SIMPLIFICADO', is_self_withholder: false },
+        tenant: { tax_regime: 'SIMPLE', is_self_withholder: false },
         customer: agentCustomer,
       });
       // retefuente gated; reteiva still suffered
@@ -377,9 +377,7 @@ describe('WithholdingResolverService.evaluate (pure core)', () => {
       });
       expect(lines).toHaveLength(1);
       expect(lines[0].concept_code).toBe('RTE_COMPRAS');
-      expect(lines.some((l) => l.concept_code === 'RTE_HONOR_PN')).toBe(
-        false,
-      );
+      expect(lines.some((l) => l.concept_code === 'RTE_HONOR_PN')).toBe(false);
     });
 
     it('practiced NO cambia: supplier_type_filter sigue filtrando por el proveedor (decisión #3)', () => {
@@ -394,5 +392,60 @@ describe('WithholdingResolverService.evaluate (pure core)', () => {
       expect(lines).toHaveLength(1);
       expect(lines[0].concept_code).toBe('RTE_HONOR_PN');
     });
+  });
+});
+
+/**
+ * FQ5 R9 · P2-1 — una tienda que no es agente de retención no practica
+ * retenciones: `resolve` no debe consultar la UVT (sin UVT del año lanzaría
+ * WHT_UVT_NOT_FOUND y la compra nacería con una «Retención pendiente» falsa).
+ */
+describe('WithholdingResolverService.resolve — tienda que no retiene', () => {
+  const build = () => {
+    const calculator = {
+      getUvtValue: jest.fn().mockRejectedValue(new Error('WHT_UVT_NOT_FOUND')),
+    };
+    const prisma = {
+      withholding_concepts: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const resolver = new WithholdingResolverService(
+      prisma as any,
+      calculator as any,
+    );
+    return { resolver, calculator, prisma };
+  };
+
+  const supplier: SupplierFiscalProfile = {
+    tax_regime: 'COMUN',
+    person_type: 'JURIDICA',
+    is_self_withholder: false,
+  };
+
+  it('practiced sin agente de retención devuelve [] sin pedir la UVT', async () => {
+    const { resolver, calculator, prisma } = build();
+    const lines = await resolver.resolve({
+      role: 'practiced',
+      organization_id: 1,
+      base: 5_000_000,
+      tenant: { is_withholding_agent: false },
+      supplier,
+    });
+    expect(lines).toEqual([]);
+    expect(calculator.getUvtValue).not.toHaveBeenCalled();
+    expect(prisma.withholding_concepts.findMany).not.toHaveBeenCalled();
+  });
+
+  it('practiced con agente de retención sigue exigiendo la UVT (sin cambio)', async () => {
+    const { resolver, calculator } = build();
+    await expect(
+      resolver.resolve({
+        role: 'practiced',
+        organization_id: 1,
+        base: 5_000_000,
+        tenant: { is_withholding_agent: true },
+        supplier,
+      }),
+    ).rejects.toThrow('WHT_UVT_NOT_FOUND');
+    expect(calculator.getUvtValue).toHaveBeenCalledTimes(1);
   });
 });

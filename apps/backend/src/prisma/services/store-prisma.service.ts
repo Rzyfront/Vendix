@@ -1,4 +1,8 @@
 import {
+  storeVisibilityWhere,
+  type StoreVisibilityModel,
+} from '../../common/helpers/store-visibility.helper';
+import {
   Injectable,
   UnauthorizedException,
   ForbiddenException,
@@ -152,6 +156,8 @@ export class StorePrismaService extends BasePrismaService {
     // F4 T31: memoria de la tienda de Vex. `store_id` propio y NO nullable:
     // sin este registro un recuerdo sería legible por id desde otra tienda.
     'ai_agent_memories',
+    // FV6 fix1: centros de costo, `store_id` propio y NO nullable.
+    'cost_centers',
     'dispatch_notes',
     'employee_stores',
     'accounts_receivable',
@@ -243,6 +249,11 @@ export class StorePrismaService extends BasePrismaService {
     'store_sequences',
     // QUI-1013: production plants (direct store_id).
     'manufacturing_plants',
+    // QUI-1013 fase 2: people with access to a plant (direct store_id).
+    'manufacturing_plant_users',
+    // QUI-1013 fase 2: dated production deliveries (direct store_id).
+    'production_order_outputs',
+    'production_order_output_lines',
     // ===== Membership core (generalized) =====
     // Las 5 tablas de membresía llevan store_id directo → scoping directo por
     // tienda. membership_access_logs también scopea por store_id (bitácora).
@@ -283,6 +294,9 @@ export class StorePrismaService extends BasePrismaService {
     // Webhooks salientes de Flujos (bloque 13): ambas llevan `store_id` NOT NULL.
     'workflow_webhook_endpoints',
     'workflow_webhook_deliveries',
+    // Webhooks de Vendix Factura API (post-piloto F4): ambas con `store_id` NOT NULL.
+    'api_webhook_subscriptions',
+    'api_webhook_deliveries',
     // Candado de aprobación de Flujos (flujos-adm P1.3): `store_id` NOT NULL.
     'workflow_approval_gates',
     // Externos e inéditos de Flujos (flujos-adm P3): todas con `store_id` NOT NULL.
@@ -378,6 +392,35 @@ export class StorePrismaService extends BasePrismaService {
     'fiscal_close_sessions',
     'fiscal_operation_events',
   ];
+
+  /**
+   * FQ1 · TQ1.4 (K-07). Modelos de alcance organización con `store_id`
+   * opcional que, bajo `fiscal_scope` STORE, una tienda solo ve si son suyos
+   * o de la organización (`store_id null`: compras recibidas en la bodega
+   * central, gastos aprobados desde la organización). Nunca los de otra
+   * tienda. Antes se filtraban solo por `organization_id`, así que la tienda A
+   * listaba y pagaba cuentas por pagar de la tienda B.
+   *
+   * Clave = modelo consultado; valor = ruta de relaciones hasta el modelo que
+   * lleva `store_id` (`[]` si es el mismo). T1.4 (F1a) agrega aquí los demás
+   * modelos y el caso ORGANIZATION reutilizando `buildOrgModelStoreScope`.
+   */
+  private readonly org_models_store_filtered_in_store_scope: Record<
+    string,
+    string[]
+  > = {
+    accounts_payable: [],
+    ap_payments: ['accounts_payable'],
+    ap_payment_schedules: ['accounts_payable'],
+    // F1 · T1.4 (R10 · DT-80): presupuestos, activos fijos y novedades de
+    // nómina — lo de la tienda y lo de la organización, nunca otra tienda.
+    payroll_novelties: [],
+    fixed_assets: [],
+    budgets: [],
+    // R9 · DT-76 — la retención tardía es de la compra de UNA tienda: otra
+    // tienda de la organización no la ve ni la decide.
+    late_withholdings: [],
+  };
 
   private readonly fiscal_entity_models_with_store_id = [
     'invoice_resolutions',
@@ -577,6 +620,7 @@ export class StorePrismaService extends BasePrismaService {
       'agreement_installments', // Relational
       'wallet_transactions', // Relational
       'accounts_payable', // Org scoped
+      'late_withholdings', // Org scoped (R9 · DT-76)
       'ap_payments', // Relational
       'ap_payment_schedules', // Relational
       'data_collection_sections', // Relational
@@ -875,6 +919,7 @@ export class StorePrismaService extends BasePrismaService {
       'withholding_calculations',
       'uvt_values',
       'accounts_payable',
+      'late_withholdings',
       'accounting_entities',
     ];
 
@@ -930,6 +975,22 @@ export class StorePrismaService extends BasePrismaService {
       security_filter.organization_id = context.organization_id;
     }
 
+    const store_path = this.org_models_store_filtered_in_store_scope[model];
+    if (store_path && context.organization_id && context.store_id) {
+      const fiscal_scope = await this.resolveFiscalScope(
+        context.organization_id,
+      );
+      this.applyNestedFilter(
+        security_filter,
+        store_path,
+        this.buildOrgModelStoreScope(
+          fiscal_scope,
+          context.store_id,
+          (store_path[store_path.length - 1] ?? model) as StoreVisibilityModel,
+        ),
+      );
+    }
+
     if (Object.keys(security_filter).length > 0) {
       scoped_args.where = this.mergeScopedWhere(
         scoped_args.where,
@@ -951,23 +1012,8 @@ export class StorePrismaService extends BasePrismaService {
       return { id: null, fiscal_scope: 'STORE' };
     }
 
-    const organization = await this.baseClient.organizations.findUnique({
-      where: { id: context.organization_id },
-      select: {
-        fiscal_scope: true,
-        operating_scope: true,
-        account_type: true,
-      },
-    });
-
-    if (!organization) return { id: null, fiscal_scope: 'STORE' };
-
-    const fiscal_scope =
-      organization.fiscal_scope ||
-      organization.operating_scope ||
-      (organization.account_type === 'MULTI_STORE_ORG'
-        ? 'ORGANIZATION'
-        : 'STORE');
+    const fiscal_scope = await this.resolveFiscalScope(context.organization_id);
+    if (!fiscal_scope) return { id: null, fiscal_scope: 'STORE' };
 
     if (fiscal_scope === 'ORGANIZATION') {
       const entity = await this.baseClient.accounting_entities.findFirst({
@@ -1001,6 +1047,98 @@ export class StorePrismaService extends BasePrismaService {
     });
 
     return { id: entity?.id ?? null, fiscal_scope: 'STORE' };
+  }
+
+  /**
+   * FQ1 · P2-2: `fiscal_scope` memorizado por petición. La clave es el objeto
+   * del AsyncLocalStorage de esa petición (o de esa ejecución aislada de
+   * Vex), así que muere con ella y nunca se comparte entre peticiones. Se
+   * guarda la promesa para que los agregados en paralelo (`Promise.all` del
+   * resumen de cuentas por pagar) hagan una sola consulta.
+   */
+  private readonly fiscal_scope_by_request = new WeakMap<
+    object,
+    Map<number, Promise<'STORE' | 'ORGANIZATION' | null>>
+  >();
+
+  /**
+   * `fiscal_scope` efectivo de la organización (con el mismo respaldo de
+   * siempre: `operating_scope` y luego `account_type`). `null` si la
+   * organización no existe. Dentro de una petición se consulta una vez; sin
+   * AsyncLocalStorage (jobs, o el respaldo estático de `getContext()`, que
+   * es el contexto de la última petición) se consulta siempre, para no
+   * arrastrar un valor viejo.
+   */
+  private resolveFiscalScope(
+    organization_id: number,
+  ): Promise<'STORE' | 'ORGANIZATION' | null> {
+    const request_store = RequestContextService.asyncLocalStorage.getStore();
+    if (!request_store) return this.loadFiscalScope(organization_id);
+
+    let by_organization = this.fiscal_scope_by_request.get(request_store);
+    if (!by_organization) {
+      by_organization = new Map();
+      this.fiscal_scope_by_request.set(request_store, by_organization);
+    }
+    const cached = by_organization.get(organization_id);
+    if (cached) return cached;
+
+    const pending = this.loadFiscalScope(organization_id);
+    by_organization.set(organization_id, pending);
+    // Un fallo no queda memorizado: la siguiente consulta lo reintenta.
+    pending.catch(() => by_organization.delete(organization_id));
+    return pending;
+  }
+
+  private async loadFiscalScope(
+    organization_id: number,
+  ): Promise<'STORE' | 'ORGANIZATION' | null> {
+    const organization = await this.baseClient.organizations.findUnique({
+      where: { id: organization_id },
+      select: {
+        fiscal_scope: true,
+        operating_scope: true,
+        account_type: true,
+      },
+    });
+
+    if (!organization) return null;
+
+    return (organization.fiscal_scope ||
+      organization.operating_scope ||
+      (organization.account_type === 'MULTI_STORE_ORG'
+        ? 'ORGANIZATION'
+        : 'STORE')) as 'STORE' | 'ORGANIZATION';
+  }
+
+  /**
+   * FQ1 · TQ1.4 + F1 · T1.4 — predicado por tienda de un modelo de alcance
+   * organización con `store_id` opcional: lo de la tienda y lo de la
+   * organización (`store_id null`), en STORE y en ORGANIZATION (R10). Delega
+   * en `storeVisibilityWhere`, fuente única de las tablas A y B.
+   */
+  buildOrgModelStoreScope(
+    fiscal_scope: 'STORE' | 'ORGANIZATION' | null,
+    store_id: number,
+    model: StoreVisibilityModel = 'accounts_payable',
+  ): Record<string, unknown> | null {
+    const where = storeVisibilityWhere(model, { fiscal_scope, store_id });
+    return Object.keys(where).length > 0 ? where : null;
+  }
+
+  /** Mezcla `filter` dentro de `target` siguiendo la ruta de relaciones. */
+  private applyNestedFilter(
+    target: Record<string, any>,
+    path: string[],
+    filter: Record<string, unknown> | null,
+  ) {
+    if (!filter) return;
+    let node = target;
+    for (const relation of path) {
+      node[relation] = { ...(node[relation] ?? {}) };
+      node = node[relation];
+    }
+    Object.assign(node, filter);
   }
 
   private buildFiscalEntityDirectScope(
@@ -1569,6 +1707,10 @@ export class StorePrismaService extends BasePrismaService {
     return this.scoped_client.employees;
   }
 
+  get cost_centers() {
+    return this.scoped_client.cost_centers;
+  }
+
   get employee_stores() {
     return this.scoped_client.employee_stores;
   }
@@ -1748,30 +1890,78 @@ export class StorePrismaService extends BasePrismaService {
 
   // Service stations & service-session models (CP A.2). Child records are
   // relationally scoped through their service session/proposal.
-  get service_stations() { return this.scoped_client.service_stations; }
-  get service_station_services() { return this.scoped_client.service_station_services; }
-  get service_station_providers() { return this.scoped_client.service_station_providers; }
-  get service_station_schedules() { return this.scoped_client.service_station_schedules; }
-  get service_station_exceptions() { return this.scoped_client.service_station_exceptions; }
-  get service_allocations() { return this.scoped_client.service_allocations; }
-  get service_sessions() { return this.scoped_client.service_sessions; }
-  get service_subjects() { return this.scoped_client.service_subjects; }
-  get service_session_tokens() { return this.scoped_client.service_session_tokens; }
-  get service_progress_events() { return this.scoped_client.service_progress_events; }
-  get service_budgets() { return this.scoped_client.service_budgets; }
-  get service_deposits() { return this.scoped_client.service_deposits; }
-  get payment_requests() { return this.scoped_client.payment_requests; }
-  get service_station_rate_windows() { return this.scoped_client.service_station_rate_windows; }
-  get booking_series() { return this.scoped_client.booking_series; }
-  get service_plan_departures() { return this.scoped_client.service_plan_departures; }
-  get service_plan_pax_prices() { return this.scoped_client.service_plan_pax_prices; }
-  get service_plan_activities() { return this.scoped_client.service_plan_activities; }
-  get service_plan_booking_tasks() { return this.scoped_client.service_plan_booking_tasks; }
-  get service_change_proposals() { return this.scoped_client.service_change_proposals; }
-  get service_proposal_decisions() { return this.scoped_client.service_proposal_decisions; }
-  get service_contact_attempts() { return this.scoped_client.service_contact_attempts; }
-  get service_session_email_deliveries() { return this.scoped_client.service_session_email_deliveries; }
-  get service_reminder_logs() { return this.scoped_client.service_reminder_logs; }
+  get service_stations() {
+    return this.scoped_client.service_stations;
+  }
+  get service_station_services() {
+    return this.scoped_client.service_station_services;
+  }
+  get service_station_providers() {
+    return this.scoped_client.service_station_providers;
+  }
+  get service_station_schedules() {
+    return this.scoped_client.service_station_schedules;
+  }
+  get service_station_exceptions() {
+    return this.scoped_client.service_station_exceptions;
+  }
+  get service_allocations() {
+    return this.scoped_client.service_allocations;
+  }
+  get service_sessions() {
+    return this.scoped_client.service_sessions;
+  }
+  get service_subjects() {
+    return this.scoped_client.service_subjects;
+  }
+  get service_session_tokens() {
+    return this.scoped_client.service_session_tokens;
+  }
+  get service_progress_events() {
+    return this.scoped_client.service_progress_events;
+  }
+  get service_budgets() {
+    return this.scoped_client.service_budgets;
+  }
+  get service_deposits() {
+    return this.scoped_client.service_deposits;
+  }
+  get payment_requests() {
+    return this.scoped_client.payment_requests;
+  }
+  get service_station_rate_windows() {
+    return this.scoped_client.service_station_rate_windows;
+  }
+  get booking_series() {
+    return this.scoped_client.booking_series;
+  }
+  get service_plan_departures() {
+    return this.scoped_client.service_plan_departures;
+  }
+  get service_plan_pax_prices() {
+    return this.scoped_client.service_plan_pax_prices;
+  }
+  get service_plan_activities() {
+    return this.scoped_client.service_plan_activities;
+  }
+  get service_plan_booking_tasks() {
+    return this.scoped_client.service_plan_booking_tasks;
+  }
+  get service_change_proposals() {
+    return this.scoped_client.service_change_proposals;
+  }
+  get service_proposal_decisions() {
+    return this.scoped_client.service_proposal_decisions;
+  }
+  get service_contact_attempts() {
+    return this.scoped_client.service_contact_attempts;
+  }
+  get service_session_email_deliveries() {
+    return this.scoped_client.service_session_email_deliveries;
+  }
+  get service_reminder_logs() {
+    return this.scoped_client.service_reminder_logs;
+  }
 
   // Reviews models
   get reviews() {
@@ -1920,6 +2110,11 @@ export class StorePrismaService extends BasePrismaService {
   }
 
   // Accounts Payable models
+  /** R9 · DT-76 — retenciones tardías de compras (org scoped). */
+  get late_withholdings() {
+    return this.scoped_client.late_withholdings;
+  }
+
   get accounts_payable() {
     return this.scoped_client.accounts_payable;
   }
@@ -2085,6 +2280,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get workflow_webhook_deliveries() {
     return this.scoped_client.workflow_webhook_deliveries;
+  }
+
+  get api_webhook_subscriptions() {
+    return this.scoped_client.api_webhook_subscriptions;
+  }
+
+  get api_webhook_deliveries() {
+    return this.scoped_client.api_webhook_deliveries;
   }
 
   get workflow_inbound_hooks() {
@@ -2462,6 +2665,18 @@ export class StorePrismaService extends BasePrismaService {
 
   get manufacturing_plants() {
     return this.scoped_client.manufacturing_plants;
+  }
+
+  get manufacturing_plant_users() {
+    return this.scoped_client.manufacturing_plant_users;
+  }
+
+  get production_order_outputs() {
+    return this.scoped_client.production_order_outputs;
+  }
+
+  get production_order_output_lines() {
+    return this.scoped_client.production_order_output_lines;
   }
 
   // ===== Pedidos programados + adiciones =====

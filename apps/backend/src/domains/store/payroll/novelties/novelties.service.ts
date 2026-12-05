@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import {
+  ORGANIZATION_OWNED_LABEL,
+  isOrganizationOwnedForStore,
+} from '../../../../common/helpers/store-visibility.helper';
 import { CreateNoveltyDto, QueryNoveltyDto, UpdateNoveltyDto } from './dto';
 
 const NOVELTY_INCLUDE = {
@@ -60,6 +64,43 @@ export class NoveltiesService {
       throw new Error('No request context found');
     }
     return context;
+  }
+
+  /** `store_id` de la petición; `null` en peticiones de organización. */
+  private requestStoreId(): number | null {
+    const context = this.getContext();
+    return context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null);
+  }
+
+  private isOrganizationOwned(row: { store_id?: number | null }): boolean {
+    return (
+      row.store_id === null &&
+      isOrganizationOwnedForStore(row, {
+        fiscal_scope: null,
+        store_id: this.requestStoreId(),
+      })
+    );
+  }
+
+  /** F1-R6/F1-R9: rotula lo de la organización; lo de la tienda queda igual. */
+  private withOwnerLabel<T extends { store_id?: number | null }>(row: T) {
+    return this.isOrganizationOwned(row)
+      ? {
+          ...row,
+          owner_scope: 'organization' as const,
+          owner_label: ORGANIZATION_OWNED_LABEL,
+        }
+      : row;
+  }
+
+  /** F1-R6: la tienda no modifica lo de la organización (403). */
+  private assertNotOrganizationOwned(row: { store_id?: number | null }): void {
+    if (this.isOrganizationOwned(row)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORG_RECORD_READ_ONLY,
+        'Esta novedad es de la organización. Solo se puede consultar desde la tienda.',
+      );
+    }
   }
 
   /**
@@ -193,7 +234,7 @@ export class NoveltiesService {
     ]);
 
     return {
-      data,
+      data: data.map((row) => this.withOwnerLabel(row)),
       meta: {
         total,
         page,
@@ -213,11 +254,12 @@ export class NoveltiesService {
       throw new VendixHttpException(ErrorCodes.NOV_FIND_001);
     }
 
-    return novelty;
+    return this.withOwnerLabel(novelty);
   }
 
   async update(id: number, dto: UpdateNoveltyDto) {
     const novelty = await this.findOne(id);
+    this.assertNotOrganizationOwned(novelty);
 
     if (novelty.status !== 'pending') {
       throw new VendixHttpException(
@@ -238,7 +280,8 @@ export class NoveltiesService {
     // Validate the merged state (DTO overrides current values)
     this.validateQuantityForType({
       novelty_type: dto.novelty_type ?? novelty.novelty_type,
-      hours: dto.hours ?? (novelty.hours != null ? Number(novelty.hours) : null),
+      hours:
+        dto.hours ?? (novelty.hours != null ? Number(novelty.hours) : null),
       days: dto.days ?? (novelty.days != null ? Number(novelty.days) : null),
       amount:
         dto.amount ?? (novelty.amount != null ? Number(novelty.amount) : null),
@@ -280,6 +323,7 @@ export class NoveltiesService {
 
   async remove(id: number) {
     const novelty = await this.findOne(id);
+    this.assertNotOrganizationOwned(novelty);
 
     if (novelty.status !== 'pending') {
       throw new VendixHttpException(

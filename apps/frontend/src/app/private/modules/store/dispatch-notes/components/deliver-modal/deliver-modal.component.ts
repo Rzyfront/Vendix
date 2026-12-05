@@ -7,7 +7,7 @@ import {
   signal,
 } from '@angular/core';
 
-import { ReactiveFormsModule, FormGroup, FormBuilder } from '@angular/forms';
+import { ReactiveFormsModule, FormGroup, FormBuilder, Validators } from '@angular/forms';
 import {
   ModalComponent,
   ButtonComponent,
@@ -17,6 +17,17 @@ import {
 } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { DispatchNote } from '../../interfaces/dispatch-note.interface';
+import {
+  isShippingDispatchNote,
+  ROUTE_DRIVER_PREVAILS_HINT,
+} from '../../utils/dispatch-shipping.util';
+
+/** Body of `POST /store/dispatch-notes/:id/deliver` built by this modal. */
+export interface DeliverDispatchNotePayload {
+  actual_delivery_date: string;
+  notes?: string;
+  courier_name?: string;
+}
 
 @Component({
   selector: 'app-deliver-modal',
@@ -97,6 +108,17 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
             [control]="form.get('actual_delivery_date')"
           ></app-input>
 
+          @if (isShipping()) {
+            <app-input
+              label="Domiciliario (opcional)"
+              formControlName="courier_name"
+              placeholder="Ej. Juan Pérez"
+              [control]="form.get('courier_name')"
+              [maxlength]="255"
+              [helperText]="courierHint()"
+            ></app-input>
+          }
+
           <app-textarea
             label="Notas de entrega"
             formControlName="notes"
@@ -137,7 +159,7 @@ export class DeliverModalComponent {
   readonly isOpen = input<boolean>(false);
   readonly isOpenChange = output<boolean>();
   readonly dispatchNote = input.required<DispatchNote>();
-  readonly delivered = output<{ actual_delivery_date: string; notes?: string }>();
+  readonly delivered = output<DeliverDispatchNotePayload>();
 
   /**
    * True when the remisión is currently assigned to a dispatch route (a stop
@@ -151,9 +173,28 @@ export class DeliverModalComponent {
     ),
   );
 
+  /**
+   * QUI-1023: with a route, the route driver is who the reports credit
+   * (ADR-01); the free-text courier only applies to direct deliveries.
+   */
+  readonly courierHint = computed<string>(() =>
+    this.hasActiveRoute()
+      ? ROUTE_DRIVER_PREVAILS_HINT
+      : 'Quién lleva el despacho. Se imprime en el tiquete y en la remisión.',
+  );
+
+  /**
+   * QUI-1023 (34B): the courier field only exists for shipment remisiones
+   * (envío/domicilio). Pickup or no-shipping remisiones deliver as before.
+   */
+  readonly isShipping = computed<boolean>(() =>
+    isShippingDispatchNote(this.dispatchNote()),
+  );
+
   form: FormGroup = this.fb.group({
     actual_delivery_date: [this.getTodayDate()],
     notes: [''],
+    courier_name: ['', [Validators.maxLength(255)]],
   });
 
   private getTodayDate(): string {
@@ -169,12 +210,18 @@ export class DeliverModalComponent {
   }
 
   onConfirm(): void {
-    const { actual_delivery_date, notes } = this.form.value;
-    const payload: { actual_delivery_date: string; notes?: string } = {
+    const { actual_delivery_date, notes, courier_name } = this.form.value;
+    const payload: DeliverDispatchNotePayload = {
       actual_delivery_date,
     };
     if (notes?.trim()) {
       payload.notes = notes.trim();
+    }
+    // QUI-1023: empty courier = not sent (the backend keeps whatever it had);
+    // never sent for a remisión that is not a shipment.
+    const courier = (courier_name ?? '').trim();
+    if (courier && this.isShipping()) {
+      payload.courier_name = courier;
     }
     this.delivered.emit(payload);
   }
@@ -183,6 +230,7 @@ export class DeliverModalComponent {
     this.form.reset({
       actual_delivery_date: this.getTodayDate(),
       notes: '',
+      courier_name: '',
     });
     this.isOpenChange.emit(false);
   }

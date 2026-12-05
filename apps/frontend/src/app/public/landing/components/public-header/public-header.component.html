@@ -22,6 +22,7 @@
         </a>
         <a
           routerLink="/auth/register"
+          [queryParams]="{ intent: 'trial' }"
           class="bg-[var(--color-primary)] text-white px-6 py-2.5 rounded-xl hover:bg-[var(--color-secondary)] transition-all duration-200 shadow-md hover:shadow-lg font-medium"
         >
           Comenzar Gratis
@@ -56,6 +57,7 @@
           <a routerLink="/auth/login" (click)="closeMobileMenu()" class="px-4 py-3 rounded-lg hover:bg-gray-50 text-[var(--color-text-primary)] font-medium">Iniciar Sesión</a>
           <a
             routerLink="/auth/register"
+          [queryParams]="{ intent: 'trial' }"
             (click)="closeMobileMenu()"
             class="mt-4 bg-[var(--color-primary)] text-white px-4 py-3 rounded-xl text-center font-medium"
           >

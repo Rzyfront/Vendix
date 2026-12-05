@@ -1,9 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { normalizeNit } from '@common/utils/nit.util';
 import { PayrollRulesService } from '../calculation/payroll-rules.service';
+import { INTEGRAL_IBC_FACTOR } from '../calculation/colombian-rules';
 import {
   PilaCsvExport,
   PilaEmployeeContribution,
@@ -45,6 +48,9 @@ const IBC_CEILING_SMMLV = 25;
 const EXONERATION_THRESHOLD_SMMLV = 10;
 /** Días base de un mes de cotización PILA. */
 const PILA_DAYS_PER_MONTH = 30;
+
+/** Share of the 1 % FSP base that goes to the solidarity subaccount (50 %). */
+const FSP_SOLIDARITY_SHARE = 0.5;
 /**
  * Tipos de documento válidos para el cotizante en el archivo tipo 2
  * (Res. 2388/2016, campo 3 registro tipo 2).
@@ -89,6 +95,15 @@ export class PilaReportService {
     private readonly payrollRules: PayrollRulesService,
   ) {}
 
+  /** F1 · T1.3 (R7): bajo ORGANIZATION, la tienda solo suma sus corridas. */
+  private async visibleRuns(where: Record<string, any>) {
+    return withStoreVisibility(
+      where,
+      'payroll_runs',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
+  }
+
   private getContext() {
     const context = RequestContextService.getContext();
     if (!context) {
@@ -106,21 +121,30 @@ export class PilaReportService {
     const period_end = new Date(Date.UTC(year, month, 1));
 
     const runs = await this.prisma.payroll_runs.findMany({
-      where: {
+      where: await this.visibleRuns({
         period_start: { gte: period_start, lt: period_end },
         status: { notIn: ['draft', 'cancelled'] },
         ...(store_id ? { store_id } : {}),
-      },
+      }),
       select: { id: true },
     });
     const run_ids = runs.map((run: { id: number }) => run.id);
 
     if (run_ids.length === 0) {
-      return { year, month, employees: [], totals: this.emptyTotals() };
+      return {
+        year,
+        month,
+        employees: [],
+        totals: this.emptyTotals(),
+        warnings: [],
+      };
     }
 
     // SMMLV vigente del período: base para topes de IBC y umbral de exoneración.
     const minimum_wage = await this.resolveMinimumWage(year, store_id);
+
+    // Ubicación laboral por defecto: el establecimiento (la tienda) del run.
+    const default_location = await this.resolveEstablishmentLocation(store_id);
 
     const [items, novelties, prev_salaries] = await Promise.all([
       this.prisma.payroll_items.findMany({
@@ -137,6 +161,11 @@ export class PilaReportService {
               salary_type: true,
               hire_date: true,
               termination_date: true,
+              department_code: true,
+              city_code: true,
+              health_provider: true,
+              pension_fund: true,
+              compensation_fund: true,
             },
           },
         },
@@ -173,7 +202,11 @@ export class PilaReportService {
       const deductions = this.asRecord(item.deductions);
       const employer_costs = this.asRecord(item.employer_costs);
 
-      const ibc = this.calculateIbc(earnings, Number(item.base_salary));
+      const ibc = this.calculateIbc(
+        earnings,
+        Number(item.base_salary),
+        employee.salary_type,
+      );
 
       const meta = meta_by_employee.get(employee.id);
       const contribution: PilaEmployeeContribution = by_employee.get(
@@ -186,7 +219,8 @@ export class PilaReportService {
           `${employee.first_name ?? ''} ${employee.last_name ?? ''}`.trim(),
         first_name: employee.first_name ?? '',
         last_name: employee.last_name ?? '',
-        salary_type: employee.salary_type === 'integral' ? 'integral' : 'ordinary',
+        salary_type:
+          employee.salary_type === 'integral' ? 'integral' : 'ordinary',
         base_salary: Number(item.base_salary) || 0,
         ibc: 0,
         worked_days: 0,
@@ -199,6 +233,12 @@ export class PilaReportService {
         sena: 0,
         icbf: 0,
         compensation_fund: 0,
+        fsp_solidarity: 0,
+        fsp_subsistence: 0,
+        ...this.resolveWorkLocation(employee, default_location),
+        pension_admin_code: this.adminCode(employee.pension_fund),
+        health_admin_code: this.adminCode(employee.health_provider),
+        ccf_code: this.adminCode(employee.compensation_fund),
         exonerated: false,
         irl_days: meta?.irl_days ?? 0,
         novelty_flags: meta?.flags ?? this.emptyFlags(),
@@ -243,6 +283,13 @@ export class PilaReportService {
         contribution.compensation_fund +
           this.num(employer_costs.compensation_fund),
       );
+      const fsp = this.splitFsp(deductions);
+      contribution.fsp_solidarity = this.round(
+        contribution.fsp_solidarity + fsp.solidarity,
+      );
+      contribution.fsp_subsistence = this.round(
+        contribution.fsp_subsistence + fsp.subsistence,
+      );
       contribution.total = this.round(
         contribution.health_employee +
           contribution.health_employer +
@@ -251,7 +298,9 @@ export class PilaReportService {
           contribution.arl +
           contribution.sena +
           contribution.icbf +
-          contribution.compensation_fund,
+          contribution.compensation_fund +
+          contribution.fsp_solidarity +
+          contribution.fsp_subsistence,
       );
 
       by_employee.set(employee.id, contribution);
@@ -277,7 +326,13 @@ export class PilaReportService {
       a.full_name.localeCompare(b.full_name),
     );
 
-    return { year, month, employees, totals: this.buildTotals(employees) };
+    return {
+      year,
+      month,
+      employees,
+      totals: this.buildTotals(employees),
+      warnings: this.collectMissingDataWarnings(employees),
+    };
   }
 
   /**
@@ -436,7 +491,11 @@ export class PilaReportService {
     const [rows, total] = await Promise.all([
       client.pila_submissions.findMany({
         where,
-        orderBy: [{ period_year: 'desc' }, { period_month: 'desc' }, { id: 'desc' }],
+        orderBy: [
+          { period_year: 'desc' },
+          { period_month: 'desc' },
+          { id: 'desc' },
+        ],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -473,12 +532,11 @@ export class PilaReportService {
       return;
     }
 
-    const accounting_entity = await this.fiscalScope.resolveAccountingEntityForFiscal(
-      {
+    const accounting_entity =
+      await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: context.organization_id,
         store_id: params.store_id ?? context.store_id,
-      },
-    );
+      });
 
     const client = this.prisma.withoutScope();
     const now = new Date();
@@ -526,7 +584,7 @@ export class PilaReportService {
           },
           exported_at: params.status === 'exported' ? now : null,
           exported_by_user_id:
-            params.status === 'exported' ? context.user_id ?? null : null,
+            params.status === 'exported' ? (context.user_id ?? null) : null,
           created_by_user_id: context.user_id ?? null,
           created_at: now,
           updated_at: now,
@@ -544,9 +602,11 @@ export class PilaReportService {
       period_month: row.period_month,
       status: row.status,
       employees_count: row.employees_count,
-      total_earnings: row.total_earnings?.toString?.() ?? String(row.total_earnings),
+      total_earnings:
+        row.total_earnings?.toString?.() ?? String(row.total_earnings),
       total_contributions:
-        row.total_contributions?.toString?.() ?? String(row.total_contributions),
+        row.total_contributions?.toString?.() ??
+        String(row.total_contributions),
       metadata: row.metadata ?? null,
       exported_at: row.exported_at ? row.exported_at.toISOString() : null,
       exported_by_user_id: row.exported_by_user_id ?? null,
@@ -568,6 +628,7 @@ export class PilaReportService {
   private calculateIbc(
     earnings: Record<string, unknown>,
     base_salary_fallback: number,
+    salary_type?: string | null,
   ): number {
     let ibc = this.num(earnings.base_salary) || base_salary_fallback || 0;
 
@@ -589,7 +650,108 @@ export class PilaReportService {
       }
     }
 
+    // Salario integral: se cotiza sobre el 70 % (factor prestacional fuera,
+    // art. 132 CST / Ley 797/2003). El tope de 25 SMMLV se aplica después.
+    if (salary_type === 'integral') {
+      ibc *= INTEGRAL_IBC_FACTOR;
+    }
+
     return this.round(ibc);
+  }
+
+  /**
+   * FSP del item repartido en las subcuentas del archivo PILA (campos 51/52).
+   *
+   * FQ3 r1 · P2-4: el 1 % que pagan los afiliados desde 4 SMMLV se reparte
+   * 50 % solidaridad y 50 % subsistencia (Ley 100/1993 art. 27, modificado por
+   * la Ley 797/2003 art. 8; Decreto 3771/2007). El adicional desde 16 SMMLV
+   * (0,2 %–1 %) va solo a subsistencia. El motor guarda la «base» del 1 % en
+   * `solidarity_fund_amount` y el adicional en `subsistence_fund_amount`; aquí
+   * la mitad de esa base pasa a subsistencia. Items viejos con solo `fsp`
+   * (sin desglose) se reparten por mitades. El total por cotizante no cambia.
+   * Por confirmar con el contador.
+   */
+  private splitFsp(deductions: Record<string, unknown>): {
+    solidarity: number;
+    subsistence: number;
+  } {
+    const base = this.num(deductions.solidarity_fund_amount);
+    const additional = this.num(deductions.subsistence_fund_amount);
+    const total =
+      base === 0 && additional === 0 ? this.num(deductions.fsp) : base + additional;
+    const one_percent = base === 0 && additional === 0 ? total : base;
+    const solidarity = this.round(one_percent * FSP_SOLIDARITY_SHARE);
+    return { solidarity, subsistence: this.round(total - solidarity) };
+  }
+
+  /**
+   * Código de administradora PILA o '' si el dato no lo es. Los códigos
+   * llevan al menos un dígito y caben en 6 posiciones: «EPS010», «230301»,
+   * «25-14» (Colpensiones), «CCF22». Un nombre («SURA», «Nueva EPS») no es un
+   * código y el operador rechaza la planilla (FQ3 r1 · P2-3).
+   */
+  private adminCode(value: string | null | undefined): string {
+    const code = (value || '').trim().toUpperCase();
+    return /^(?=.*\d)[A-Z0-9-]{1,6}$/.test(code) ? code : '';
+  }
+
+  /**
+   * Departamento (2) y municipio (3) DANE de la ubicación laboral: los del
+   * empleado y, si faltan, los del establecimiento (la tienda).
+   */
+  private resolveWorkLocation(
+    employee: { department_code?: string | null; city_code?: string | null },
+    fallback: { department: string; municipality: string },
+  ): { work_department_code: string; work_municipality_code: string } {
+    const own = this.splitDane(employee.department_code, employee.city_code);
+    return {
+      work_department_code: own.department || fallback.department,
+      work_municipality_code: own.municipality || fallback.municipality,
+    };
+  }
+
+  /** DANE de 5 dígitos (depto 2 + municipio 3) o depto/municipio por separado. */
+  private splitDane(
+    department: string | null | undefined,
+    city: string | null | undefined,
+  ): { department: string; municipality: string } {
+    const dept = (department || '').replace(/\D/g, '');
+    const muni = (city || '').replace(/\D/g, '');
+    if (muni.length === 5) {
+      return { department: muni.slice(0, 2), municipality: muni.slice(2) };
+    }
+    if (dept.length >= 2 && muni.length >= 1) {
+      return {
+        department: dept.slice(0, 2),
+        municipality: muni.slice(-3).padStart(3, '0'),
+      };
+    }
+    return { department: '', municipality: '' };
+  }
+
+  /** Ubicación (DANE) del establecimiento: dirección principal de la tienda. */
+  private async resolveEstablishmentLocation(
+    store_id: number | null,
+  ): Promise<{ department: string; municipality: string }> {
+    const empty = { department: '', municipality: '' };
+    const effective_store_id = store_id ?? RequestContextService.getContext()?.store_id ?? null;
+    if (!effective_store_id) return empty;
+    try {
+      const address = await this.prisma.addresses.findFirst({
+        where: {
+          store_id: effective_store_id,
+          municipality_code: { not: null },
+        },
+        orderBy: { is_primary: 'desc' },
+        select: { municipality_code: true },
+      });
+      return this.splitDane(null, address?.municipality_code ?? null);
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo resolver la ubicación del establecimiento: ${(error as Error).message}`,
+      );
+      return empty;
+    }
   }
 
   private buildTotals(employees: PilaEmployeeContribution[]): PilaPeriodTotals {
@@ -614,6 +776,12 @@ export class PilaReportService {
       totals.compensation_fund = this.round(
         totals.compensation_fund + emp.compensation_fund,
       );
+      totals.fsp_solidarity = this.round(
+        totals.fsp_solidarity + emp.fsp_solidarity,
+      );
+      totals.fsp_subsistence = this.round(
+        totals.fsp_subsistence + emp.fsp_subsistence,
+      );
       totals.total = this.round(totals.total + emp.total);
     }
     return totals;
@@ -630,6 +798,8 @@ export class PilaReportService {
       sena: 0,
       icbf: 0,
       compensation_fund: 0,
+      fsp_solidarity: 0,
+      fsp_subsistence: 0,
       total: 0,
     };
   }
@@ -740,11 +910,11 @@ export class PilaReportService {
 
     const map = new Map<number, number>();
     const runs = await this.prisma.payroll_runs.findMany({
-      where: {
+      where: await this.visibleRuns({
         period_start: { gte: start, lt: end },
         status: { notIn: ['draft', 'cancelled'] },
         ...(store_id ? { store_id } : {}),
-      },
+      }),
       select: { id: true },
     });
     const run_ids = runs.map((run: { id: number }) => run.id);
@@ -838,11 +1008,7 @@ export class PilaReportService {
     period_end: Date,
     prev_salaries: Map<number, number>,
   ): void {
-    if (
-      hire_date &&
-      hire_date >= period_start &&
-      hire_date < period_end
-    ) {
+    if (hire_date && hire_date >= period_start && hire_date < period_end) {
       contribution.novelty_flags.ingreso = true;
       contribution.novelty_dates.ingreso = this.formatDateYmd(hire_date);
     }
@@ -913,7 +1079,43 @@ export class PilaReportService {
       report,
     });
 
-    return { filename, content, cotizantes: report.employees.length };
+    const warnings = this.collectMissingDataWarnings(report.employees);
+    if (warnings.length > 0) {
+      this.logger.warn(`PILA ${filename}: ${warnings.join(' | ')}`);
+    }
+
+    return {
+      filename,
+      content,
+      cotizantes: report.employees.length,
+      warnings,
+    };
+  }
+
+  /** Datos obligatorios del tipo 2 que el sistema no pudo completar. */
+  private collectMissingDataWarnings(
+    employees: PilaEmployeeContribution[],
+  ): string[] {
+    const warnings: string[] = [];
+    for (const emp of employees) {
+      const codes: string[] = [];
+      if (!emp.pension_admin_code) codes.push('fondo de pensiones (p. ej. «230301»)');
+      if (!emp.health_admin_code) codes.push('EPS (p. ej. «EPS010»)');
+      if (!emp.ccf_code) codes.push('caja de compensación (p. ej. «CCF22»)');
+      const parts: string[] = [];
+      if (codes.length > 0) {
+        parts.push(
+          `falta el código PILA de ${codes.join(', ')}: en la ficha del empleado va el código de la administradora, no su nombre`,
+        );
+      }
+      if (!emp.work_department_code || !emp.work_municipality_code) {
+        parts.push('falta la ubicación laboral (departamento y municipio)');
+      }
+      if (parts.length > 0) {
+        warnings.push(`${emp.full_name}: ${parts.join('; ')}`);
+      }
+    }
+    return warnings;
   }
 
   /**
@@ -1011,8 +1213,8 @@ export class PilaReportService {
       6: 0, // Subtipo de cotizante: 00 = ninguno
       7: '', // Extranjero no obligado a pensión
       8: '', // Colombiano en el exterior
-      9: '', // Depto ubicación laboral
-      10: '', // Municipio ubicación laboral
+      9: emp.work_department_code, // Depto ubicación laboral (DANE)
+      10: emp.work_municipality_code, // Municipio ubicación laboral (DANE)
       11: last.primer,
       12: last.segundo,
       13: first.primer,
@@ -1033,11 +1235,11 @@ export class PilaReportService {
       28: '', // AVP
       29: '', // VCT
       30: Math.min(emp.irl_days, PILA_DAYS_PER_MONTH), // IRL (días)
-      31: '', // Código admin pensiones (pertenece)
+      31: emp.pension_admin_code, // Código admin pensiones (pertenece)
       32: '', // Código admin pensiones (traslado)
-      33: '', // Código EPS (pertenece)
+      33: emp.health_admin_code, // Código EPS (pertenece)
       34: '', // Código EPS (traslado)
-      35: '', // Código CCF (pertenece)
+      35: emp.ccf_code, // Código CCF (pertenece)
       36: days, // Días cotizados pensión
       37: days, // Días cotizados salud
       38: days, // Días cotizados riesgos laborales
@@ -1053,8 +1255,8 @@ export class PilaReportService {
       48: 0, // Aporte voluntario afiliado
       49: 0, // Aporte voluntario aportante
       50: pension_total, // Total cotización pensiones (47+48+49)
-      51: 0, // FSP - subcuenta solidaridad
-      52: 0, // FSP - subcuenta subsistencia
+      51: Math.round(emp.fsp_solidarity), // FSP - subcuenta solidaridad
+      52: Math.round(emp.fsp_subsistence), // FSP - subcuenta subsistencia
       53: 0, // Valor no retenido aportes voluntarios
       54: this.computeTarifa(health_total, ibc), // Tarifa salud
       55: health_total, // Cotización obligatoria salud

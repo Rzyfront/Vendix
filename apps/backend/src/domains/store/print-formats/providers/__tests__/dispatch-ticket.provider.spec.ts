@@ -320,3 +320,143 @@ describe('DispatchTicketDataProvider — courier_name (domiciliario)', () => {
     expect(paths).toContain('custom_variables.courier_name');
   });
 });
+
+/**
+ * QUI-1022 — el tiquete de despacho nombra al conductor de la ruta con el
+ * MISMO resolvedor que la remisión (`resolveDispatchTransporter`).
+ */
+describe('DispatchTicketDataProvider — transportador de la ruta (QUI-1022)', () => {
+  const route = (over: Record<string, unknown> = {}) => ({
+    route_number: 'RUT-0007',
+    status: 'in_transit',
+    vehicle: { plate: 'XYZ987' },
+    driver_user: null,
+    external_driver_name: null,
+    ...over,
+  });
+
+  function orderWith(note: Record<string, unknown>): any {
+    return {
+      id: 2001,
+      order_number: 'ORD-2001',
+      state: 'shipped',
+      notes: null,
+      customer_alias: null,
+      stores: { name: 'Tienda', addresses: [], organizations: {} },
+      users: null,
+      order_items: [],
+      dispatch_notes: [{ id: 77, dispatch_note_items: [], ...note }],
+    };
+  }
+
+  async function fetch(note: Record<string, unknown>) {
+    const findFirst = jest.fn().mockResolvedValue(orderWith(note));
+    const prisma = {
+      orders: { findFirst },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    } as any;
+    const data = await new DispatchTicketDataProvider(prisma).fetchDocumentData(
+      10,
+      2001,
+    );
+    return { data, findFirst };
+  }
+
+  it('13. ruta con conductor interno → nombre, ruta y placa en el modelo', async () => {
+    const { data, findFirst } = await fetch({
+      courier_name: null,
+      dispatch_route_stops: [
+        {
+          status: 'pending',
+          route: route({
+            driver_user: { first_name: 'Carlos', last_name: 'Gómez' },
+          }),
+        },
+      ],
+    });
+
+    expect(data.custom_variables).toMatchObject({
+      courier_name: 'Carlos Gómez',
+      driver_name: 'Carlos Gómez',
+      route_number: 'RUT-0007',
+      vehicle_plate: 'XYZ987',
+    });
+    // Carga las paradas de la remisión para resolver el transportador.
+    const include = findFirst.mock.calls[0][0].include;
+    expect(include.dispatch_notes.include.dispatch_route_stops).toBeDefined();
+  });
+
+  it('14. ruta con conductor externo → el externo', async () => {
+    const { data } = await fetch({
+      courier_name: null,
+      dispatch_route_stops: [
+        { status: 'pending', route: route({ external_driver_name: 'Transportes Ruiz' }) },
+      ],
+    });
+    expect(data.custom_variables?.driver_name).toBe('Transportes Ruiz');
+    expect(data.custom_variables?.courier_name).toBe('Transportes Ruiz');
+  });
+
+  it('15. sin ruta → no rompe y mantiene el domiciliario escrito a mano', async () => {
+    const { data } = await fetch({
+      courier_name: ' Edga ',
+      dispatch_route_stops: [],
+    });
+    expect(data.custom_variables?.courier_name).toBe('Edga');
+    expect('driver_name' in (data.custom_variables ?? {})).toBe(false);
+    expect('route_number' in (data.custom_variables ?? {})).toBe(false);
+    expect('vehicle_plate' in (data.custom_variables ?? {})).toBe(false);
+  });
+
+  it('16. parada liberada o ruta anulada no cuentan; gana el domiciliario', async () => {
+    const { data } = await fetch({
+      courier_name: 'Edga',
+      dispatch_route_stops: [
+        { status: 'released', route: route({ external_driver_name: 'Viejo' }) },
+        { status: 'pending', route: route({ status: 'voided', external_driver_name: 'Anulado' }) },
+      ],
+    });
+    expect(data.custom_variables?.courier_name).toBe('Edga');
+    expect(data.custom_variables?.route_number).toBeUndefined();
+  });
+
+  it('17. ruta sin conductor → ruta y placa, y el domiciliario sigue', async () => {
+    const { data } = await fetch({
+      courier_name: 'Edga',
+      dispatch_route_stops: [{ status: 'pending', route: route() }],
+    });
+    expect(data.custom_variables).toMatchObject({
+      courier_name: 'Edga',
+      route_number: 'RUT-0007',
+      vehicle_plate: 'XYZ987',
+    });
+    expect(data.custom_variables?.driver_name).toBeUndefined();
+  });
+
+  it('18. orden sin remisión → no rompe y no publica transportador', async () => {
+    const findFirst = jest.fn().mockResolvedValue({
+      ...orderWith({}),
+      dispatch_notes: [],
+    });
+    const prisma = {
+      orders: { findFirst },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+    } as any;
+    const data = await new DispatchTicketDataProvider(prisma).fetchDocumentData(10, 2001);
+    expect(data.custom_variables?.courier_name).toBeUndefined();
+    expect(data.custom_variables?.route_number).toBeUndefined();
+  });
+
+  it('19. getAvailableTokens() expone conductor, ruta y placa', () => {
+    const paths = new DispatchTicketDataProvider(null as any)
+      .getAvailableTokens()
+      .map((t) => t.path);
+    expect(paths).toEqual(
+      expect.arrayContaining([
+        'custom_variables.driver_name',
+        'custom_variables.route_number',
+        'custom_variables.vehicle_plate',
+      ]),
+    );
+  });
+});

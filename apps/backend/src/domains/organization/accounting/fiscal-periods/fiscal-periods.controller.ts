@@ -16,11 +16,6 @@ import {
 
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-  SkipModuleFlowGuard,
-} from '../../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 
 import { OrgFiscalPeriodsService } from './fiscal-periods.service';
@@ -33,8 +28,7 @@ import { UpdateFiscalPeriodDto } from '../../../store/accounting/fiscal-periods/
  * with multiple stores).
  */
 @Controller('organization/accounting/fiscal-periods')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgFiscalPeriodsController {
   constructor(
     private readonly fiscalPeriods: OrgFiscalPeriodsService,
@@ -42,7 +36,6 @@ export class OrgFiscalPeriodsController {
   ) {}
 
   @Get()
-  @SkipModuleFlowGuard() // bootstrap: wizard loadInitial() lists fiscal periods while module still WIP
   @Permissions('organization:accounting:fiscal_periods:read')
   async findAll(@Query('store_id') storeIdRaw?: string) {
     const store_id = storeIdRaw ? +storeIdRaw : undefined;
@@ -62,7 +55,6 @@ export class OrgFiscalPeriodsController {
   }
 
   @Post()
-  @SkipModuleFlowGuard() // bootstrap: wizard creates the initial fiscal period to satisfy ACTIVE requirements
   @Permissions('organization:accounting:fiscal_periods:create')
   @HttpCode(HttpStatus.CREATED)
   async create(

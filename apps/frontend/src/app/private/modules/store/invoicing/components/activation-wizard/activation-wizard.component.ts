@@ -22,8 +22,10 @@ import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import type { DianConfig } from '../../interfaces/invoice.interface';
 import {
   activationOverallState,
+  activationStepPending,
   canEnterStep,
   isStepCompleted,
+  isStepPending,
   nextActivationStep,
   selectSalesInvoiceAxis,
 } from './activation-step.util';
@@ -126,6 +128,22 @@ const NO_WRITE_PERMISSION_REASON =
               Paso {{ currentIndex() + 1 }} de {{ steps.length }} · {{ currentMeta().description }}
             </p>
           </div>
+
+          @if (currentPending().length) {
+            <!-- F5-R14: lo que falta en este paso; informa, no bloquea. -->
+            <app-alert-banner
+              variant="warning"
+              icon="list-checks"
+              heading="Con pendientes"
+              data-testid="activation-step-pending"
+            >
+              <ul class="list-disc pl-4">
+                @for (item of currentPending(); track item) {
+                  <li>{{ item }}</li>
+                }
+              </ul>
+            </app-alert-banner>
+          }
 
           @if (completed()) {
             <app-alert-banner variant="success" icon="check-circle">
@@ -249,20 +267,36 @@ export class ActivationWizardComponent {
   );
   readonly currentMeta = computed(() => ACTIVATION_STEPS[this.currentIndex()]);
 
+  /**
+   * F5-R14: «Hecho» solo si el paso no tiene pendientes; los pasos que ya se
+   * visitaron (hasta el último avance real) y siguen incompletos dicen «Con
+   * pendientes». Todo derivado del backend (Regla 7), nada persistido.
+   */
   readonly stepItems = computed<StepsLineItem[]>(() => {
     const snapshot = this.snapshot();
-    return ACTIVATION_STEPS.map((step) => ({
-      label: step.label,
-      completed: isStepCompleted(step.id, snapshot),
-    }));
+    const current = this.currentIndex();
+    const furthest = Math.max(
+      current,
+      ACTIVATION_STEPS.findIndex((s) => s.id === nextActivationStep(snapshot)),
+    );
+    return ACTIVATION_STEPS.map((step, index) => {
+      const pending = isStepPending(step.id, snapshot);
+      return {
+        label: step.label,
+        completed: isStepCompleted(step.id, snapshot) && !pending,
+        pending: pending && index !== current && index <= furthest,
+      };
+    });
   });
 
-  readonly hasPrevious = computed(() => this.currentIndex() > 0);
-  readonly canGoNext = computed(
-    () =>
-      this.currentIndex() < ACTIVATION_STEPS.length - 1 &&
-      isStepCompleted(this.currentStep(), this.snapshot()),
+  /** Pendientes del paso visible. */
+  readonly currentPending = computed(() =>
+    activationStepPending(this.currentStep(), this.snapshot()),
   );
+
+  readonly hasPrevious = computed(() => this.currentIndex() > 0);
+  /** F5-R14: «Siguiente» siempre habilitado salvo en el último paso. */
+  readonly canGoNext = computed(() => this.currentIndex() < ACTIVATION_STEPS.length - 1);
 
   constructor() {
     if (!this.organizationDefersToStores()) {
@@ -315,7 +349,11 @@ export class ActivationWizardComponent {
     await this.reload();
     if (this.loadError()) return;
     const snapshot = this.snapshot();
-    if (isStepCompleted(this.currentStep(), snapshot)) {
+    // F5-R14: con pendientes se queda en el paso para que se vean.
+    if (
+      isStepCompleted(this.currentStep(), snapshot) &&
+      !isStepPending(this.currentStep(), snapshot)
+    ) {
       this.currentStep.set(nextActivationStep(snapshot));
     }
   }

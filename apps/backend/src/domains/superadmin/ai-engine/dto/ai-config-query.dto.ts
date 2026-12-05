@@ -6,9 +6,10 @@ import {
   IsIn,
   Min,
 } from 'class-validator';
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import { AIModelType } from '../../../../ai-engine/interfaces/ai-provider.interface';
 import { AI_MODEL_TYPES } from './create-ai-config.dto';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export class AIConfigQueryDto {
   @IsOptional()
@@ -38,7 +39,7 @@ export class AIConfigQueryDto {
   model_type?: AIModelType;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true')
+  @QueryBoolean()
   @IsBoolean()
   is_active?: boolean;
 

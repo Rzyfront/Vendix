@@ -397,7 +397,7 @@ describe('InvoiceFlowService support documents', () => {
     });
 
     it('Regla 90 + GetStatus rejected: sigue el camino de rechazo con la Regla 90 en el mensaje', async () => {
-      const { service, provider, fiscalLedger, prisma } = createService();
+      const { service, provider, fiscalLedger, prisma, eventEmitter } = createService();
       provider.sendSupportDocument.mockResolvedValue({
         success: false,
         tracking_id: 'track-1',
@@ -418,6 +418,11 @@ describe('InvoiceFlowService support documents', () => {
       expect(rejectedUpdate.data.provider_response.errors).toEqual([
         { code: '90', text: rule90.text },
       ]);
+      // Señal para los webhooks de /v1 (post-piloto F4).
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'invoice.dian_rejected',
+        expect.objectContaining({ invoice_id: 100 }),
+      );
     });
 
     it('timeout + GetStatus no accepted: sin contingencia 04, error reintentable', async () => {
@@ -792,9 +797,11 @@ describe('InvoiceFlowService support documents', () => {
         service.validate(100),
       );
 
+      // F8 · la tienda de la factura elige la resolución en modo organización.
       expect(numberGenerator.generateNextNumber).toHaveBeenCalledWith({
         document_type: 'sales_invoice',
         accounting_entity_id: 77,
+        store_id: numberlessDraft.store_id,
       });
       expect(prisma.invoices.update).toHaveBeenCalledWith({
         where: { id: 100 },
@@ -861,10 +868,11 @@ describe('InvoiceFlowService support documents', () => {
         RequestContextService.run(requestContext, () => service.validate(100)),
       ).rejects.toBe(planDenied);
 
-      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
-        organization_id: 1,
-        store_id: 2,
-      });
+      expect(assertIncludes).toHaveBeenCalledWith(
+        'invoicing',
+        { organization_id: 1, store_id: 2 },
+        { document: 'invoice' },
+      );
       expect(numberGenerator.generateNextNumber).not.toHaveBeenCalled();
       expect(prisma.invoices.update).not.toHaveBeenCalled();
     });
@@ -878,10 +886,11 @@ describe('InvoiceFlowService support documents', () => {
         RequestContextService.run(requestContext, () => service.send(100)),
       ).rejects.toBe(planDenied);
 
-      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
-        organization_id: 1,
-        store_id: 2,
-      });
+      expect(assertIncludes).toHaveBeenCalledWith(
+        'invoicing',
+        { organization_id: 1, store_id: 2 },
+        expect.objectContaining({ document: 'support_document' }),
+      );
       expect(resolver.resolve).not.toHaveBeenCalled();
       expect(provider.sendSupportDocument).not.toHaveBeenCalled();
     });
@@ -895,10 +904,11 @@ describe('InvoiceFlowService support documents', () => {
         RequestContextService.run(requestContext, () => service.accept(100)),
       ).rejects.toBe(planDenied);
 
-      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
-        organization_id: 1,
-        store_id: 2,
-      });
+      expect(assertIncludes).toHaveBeenCalledWith(
+        'invoicing',
+        { organization_id: 1, store_id: 2 },
+        expect.objectContaining({ document: 'document_event' }),
+      );
       expect(prisma.invoices.update).not.toHaveBeenCalled();
     });
 
@@ -909,11 +919,94 @@ describe('InvoiceFlowService support documents', () => {
 
       await RequestContextService.run(requestContext, () => service.send(100));
 
-      expect(assertIncludes).toHaveBeenCalledWith('invoicing', {
-        organization_id: 1,
-        store_id: 2,
-      });
+      expect(assertIncludes).toHaveBeenCalledWith(
+        'invoicing',
+        { organization_id: 1, store_id: 2 },
+        expect.objectContaining({ document: 'support_document' }),
+      );
       expect(provider.sendSupportDocument).toHaveBeenCalled();
+    });
+
+    // F2 (DT-4, F2-R8): plan → área, y el área habla con código.
+    it('F2: send() con plan sin FE y área inactiva ⇒ manda el plan; el área no se pregunta', async () => {
+      const { service, fiscalGate, provider } = createService({
+        fiscalGate: { isAreaEnabled: jest.fn().mockResolvedValue(false) },
+      });
+      withPlanGate(service, jest.fn().mockRejectedValue(planDenied));
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.send(100)),
+      ).rejects.toBe(planDenied);
+      expect(fiscalGate.isAreaEnabled).not.toHaveBeenCalled();
+      expect(provider.sendSupportDocument).not.toHaveBeenCalled();
+    });
+
+    it('F2-R8: send() con plan con FE y área inactiva ⇒ 403 INVOICING_AREA_001 (no ForbiddenException sin código)', async () => {
+      const { service, provider } = createService({
+        fiscalGate: { isAreaEnabled: jest.fn().mockResolvedValue(false) },
+      });
+      withPlanGate(service, jest.fn().mockResolvedValue(undefined));
+
+      const error: any = await RequestContextService.run(requestContext, () =>
+        service.send(100),
+      ).catch((e) => e);
+      expect(error.errorCode).toBe('INVOICING_AREA_001');
+      expect(error.getStatus()).toBe(403);
+      expect(error.message).toMatch(/^Así no va a funcionar la emisión: falta activar la facturación electrónica\./);
+      expect(error.getResponse().details.pending[0].action_route).toBe('/admin/fiscal/wizard');
+      expect(provider.sendSupportDocument).not.toHaveBeenCalled();
+    });
+
+    it('F2-R8: accept() con plan con FE y área inactiva ⇒ INVOICING_AREA_001 sin cambiar estado', async () => {
+      const { service, prisma } = createService({
+        fiscalGate: { isAreaEnabled: jest.fn().mockResolvedValue(false) },
+      });
+      withPlanGate(service, jest.fn().mockResolvedValue(undefined));
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.accept(100)),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_AREA_001' });
+      expect(prisma.invoices.update).not.toHaveBeenCalled();
+    });
+
+    // Q46 = B · DT-72: rechazar lo ya emitido también pide el plan.
+    it('F2-R3: reject() con plan sin FE ⇒ 403 de plan con el número, sin cambiar estado', async () => {
+      const sent = { ...supportDocument, status: 'sent', invoice_number: 'DS-77' };
+      const { service, prisma } = createService({
+        prisma: {
+          invoices: {
+            findFirst: jest.fn().mockResolvedValue(sent),
+            update: jest.fn(),
+          },
+        },
+      });
+      const assertIncludes = jest.fn().mockRejectedValue(planDenied);
+      withPlanGate(service, assertIncludes);
+
+      await expect(
+        RequestContextService.run(requestContext, () => service.reject(100)),
+      ).rejects.toBe(planDenied);
+      expect(assertIncludes).toHaveBeenCalledWith(
+        'invoicing',
+        { organization_id: 1, store_id: 2 },
+        { document: 'document_event', document_number: 'DS-77' },
+      );
+      expect(prisma.invoices.update).not.toHaveBeenCalled();
+    });
+
+    it('F2-R14: reject() con plan con FE ⇒ igual que antes (rechaza)', async () => {
+      const sent = { ...supportDocument, status: 'sent', invoice_number: 'DS-77' };
+      const update = jest.fn().mockImplementation(async ({ data }: any) => ({ ...sent, ...data }));
+      const { service } = createService({
+        prisma: { invoices: { findFirst: jest.fn().mockResolvedValue(sent), update } },
+      });
+      withPlanGate(service, jest.fn().mockResolvedValue(undefined));
+
+      const result: any = await RequestContextService.run(requestContext, () =>
+        service.reject(100),
+      );
+      expect(result.status).toBe('rejected');
+      expect(update).toHaveBeenCalledTimes(1);
     });
   });
 
