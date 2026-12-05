@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { BusinessHoursService } from '../business-hours/business-hours.service';
 import { windowSpan } from '../../../../common/utils/schedule-window.util';
 import { booking_status_enum, Prisma } from '@prisma/client';
+import { BOOKING_ORDER_NOT_CANCELLED } from '../booking-occupancy.util';
 
 export interface ProviderAvailabilityDay {
   date: string;
@@ -176,6 +177,8 @@ export class ProviderAvailabilityService {
         status: {
           notIn: [booking_status_enum.cancelled, booking_status_enum.no_show],
         },
+        // QUI-1151: a booking of a cancelled order is not workload either.
+        AND: [BOOKING_ORDER_NOT_CANCELLED],
       },
       select: {
         provider_id: true,

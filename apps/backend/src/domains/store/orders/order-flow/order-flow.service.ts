@@ -8189,6 +8189,9 @@ export class OrderFlowService {
         storeId: freshOrder.store_id,
         orderId,
         skipWithDeposit: true,
+        // QUI-1151: the bookings are cancelled with the order's own reason.
+        cancelReason: dto.reason,
+        orderNumber: freshOrder.order_number,
       });
       keptBookingsWithDeposit = bookingOutcome?.keptWithDeposit ?? [];
       if (options.autoReleaseReason && bookingOutcome?.cancelled.length) {

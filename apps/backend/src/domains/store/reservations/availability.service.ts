@@ -1,10 +1,15 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { stationChargesOnline } from '../service-stations/station-online-charge.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
-import { Prisma, booking_status_enum, booking_mode_enum } from '@prisma/client';
+import { Prisma, booking_mode_enum } from '@prisma/client';
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
 import { dayLongServiceMinutes } from './service-plans/service-plan-pricing.util';
+import {
+  ALLOCATION_OF_OCCUPYING_BOOKING,
+  allocationNotOfBooking,
+  occupyingBookingWhere,
+} from './booking-occupancy.util';
 import {
   resolveStoreTimezone,
   localCivil,
@@ -94,10 +99,12 @@ export class AvailabilityService {
       include_booked?: boolean;
       /** S10: online booking — with a provider chosen, offer only their preferred station where it is free. */
       prefer_provider_station?: boolean;
+      /** QUI-1100: the booking being rescheduled does not occupy its own time. */
+      exclude_booking_id?: number;
       prisma?: StorePrismaService;
     } = {},
   ): Promise<AvailabilitySlot[]> {
-    const { provider_id, product_variant_id, station_id, include_booked, prefer_provider_station } = options;
+    const { provider_id, product_variant_id, station_id, include_booked, prefer_provider_station, exclude_booking_id } = options;
     const queryPrisma = options.prisma ?? this.prisma;
     // 1. Obtener producto con duracion y booking_mode
     const product = await queryPrisma.products.findFirst({
@@ -169,6 +176,7 @@ export class AvailabilityService {
         station_id,
         include_booked,
         prefer_provider_station,
+        exclude_booking_id,
       }, queryPrisma, stationWorkingDays ?? [1, 2, 3, 4, 5]);
     }
 
@@ -242,9 +250,10 @@ export class AvailabilityService {
       },
     });
 
-    // 6. Obtener bookings existentes (no canceladas) en el rango.
+    // 6. Obtener bookings existentes en el rango que ocupan al profesional.
     // QUI-1060 — también las de varios días que empezaron antes y siguen
     // vigentes, y hasta el día al que llega un servicio que sale en `date_to`.
+    // QUI-1151 — una reserva cancelada o de una orden cancelada no ocupa.
     const existingBookings = await this.prisma.bookings.findMany({
       where: {
         product_id,
@@ -252,7 +261,8 @@ export class AvailabilityService {
           scanFrom,
           addDaysToDateString(date_to, daysReachedBy(duration)),
         ),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
+        ...(exclude_booking_id ? { id: { not: exclude_booking_id } } : {}),
       },
       select: {
         date: true,
@@ -528,11 +538,17 @@ export class AvailabilityService {
     dateTo: string,
     duration: number,
     buffer: number,
-    options: { provider_id?: number; station_id?: number; include_booked?: boolean; prefer_provider_station?: boolean },
+    options: {
+      provider_id?: number;
+      station_id?: number;
+      include_booked?: boolean;
+      prefer_provider_station?: boolean;
+      exclude_booking_id?: number;
+    },
     prisma: StorePrismaService = this.prisma,
     workingDays: number[] = [1, 2, 3, 4, 5],
   ): Promise<AvailabilitySlot[]> {
-    const { provider_id, station_id, include_booked, prefer_provider_station } = options;
+    const { provider_id, station_id, include_booked, prefer_provider_station, exclude_booking_id } = options;
     const stationServices = await prisma.service_station_services.findMany({
       where: { store_id: product.store_id, product_id: product.id },
       select: { station_id: true },
@@ -624,6 +640,10 @@ export class AvailabilityService {
         AND: [
           { OR: [{ station_id: { in: stationIds } }, { provider_id: { in: providerIds } }] },
           { OR: [{ expires_at: null }, { expires_at: { gt: now } }] },
+          // QUI-1151: the allocation of a cancelled booking (or of a cancelled order) is free.
+          ALLOCATION_OF_OCCUPYING_BOOKING,
+          // QUI-1100: the booking being rescheduled frees its own station time.
+          ...(exclude_booking_id ? [allocationNotOfBooking(exclude_booking_id)] : []),
         ],
       },
       select: { station_id: true, provider_id: true, start_at: true, end_at: true },
@@ -635,7 +655,8 @@ export class AvailabilityService {
         store_id: product.store_id,
         provider_id: { in: providerIds },
         ...bookingsOverlappingRangeWhere(scanFrom, addDaysToDateString(dateTo, daysReachedBy(duration))),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
+        ...(exclude_booking_id ? { id: { not: exclude_booking_id } } : {}),
       },
       select: { date: true, end_date: true, start_time: true, end_time: true, provider_id: true, expires_at: true },
     });
@@ -1167,7 +1188,7 @@ export class AvailabilityService {
           addDaysToDateString(dateStr, -1),
           addDaysToDateString(dateStr, Math.max(1, Math.ceil(slot.endMin / 1440))),
         ),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
         ...(exclude_booking_id ? { id: { not: exclude_booking_id } } : {}),
       },
       select: { date: true, end_date: true, start_time: true, end_time: true },
@@ -1446,9 +1467,7 @@ export class AvailabilityService {
     const bookingWhere: any = {
       provider_id: providerId,
       ...bookingsOverlappingRangeWhere(dateFrom, dateTo),
-      status: {
-        notIn: [booking_status_enum.cancelled],
-      },
+      ...occupyingBookingWhere(),
     };
     if (productId) {
       bookingWhere.product_id = productId;
@@ -1835,7 +1854,7 @@ export class AvailabilityService {
           addDaysToDateString(dateStr, -1),
           addDaysToDateString(dateStr, daysAhead),
         ),
-        status: { notIn: [booking_status_enum.cancelled] },
+        ...occupyingBookingWhere(),
       },
       select: { date: true, end_date: true, start_time: true, end_time: true, ...select },
     });
