@@ -754,7 +754,16 @@ export class OrdersService {
     return productType !== 'prepared';
   }
 
-  async create(createOrderDto: CreateOrderDto, creatingUser: any) {
+  async create(
+    createOrderDto: CreateOrderDto,
+    creatingUser: any,
+    /**
+     * QUI-1158 r2 (P2-2): `POST /store/orders` asks to check a declared edited price
+     * (`enforceDeclaredPriceOverrides`). Internal callers apply their own rule first
+     * (quotation conversion: the quoted price; Reservas: the POS price-override rule).
+     */
+    options: { enforcePriceOverridePermission?: boolean } = {},
+  ) {
     // Enforce store context
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -985,6 +994,16 @@ export class OrdersService {
         stationRentalRatesByIndex.get(index),
       ),
     );
+
+    if (options.enforcePriceOverridePermission) {
+      await this.enforceDeclaredPriceOverrides(
+        store_id,
+        createOrderDto.items,
+        plannedLines,
+        shelfByIndex,
+        lineTaxByProductId,
+      );
+    }
 
     // F4 — comercio no responsable de IVA no puede cobrar IVA en la venta. Se
     // evalúa sobre el impuesto que el SERVIDOR va a persistir, no sobre el que
@@ -3764,6 +3783,56 @@ export class OrdersService {
   }
 
   /**
+   * QUI-1158 r2 (P2-2): a line of `POST /store/orders` that declares an edited price
+   * (`is_price_overridden` or a reason) needs the same rule as the POS charge and
+   * `PUT /orders/:id/items`: the product allows editing its price in POS and the user holds
+   * `store:pos:price_override`. A declared price equal to the catalog (under 1 cent apart)
+   * is not an edit: the line is saved without the override mark, reason or author. Custom
+   * lines (no product) and plan lines (priced by the server) are not checked here.
+   */
+  private async enforceDeclaredPriceOverrides(
+    storeId: number,
+    items: Array<{
+      product_id?: number | null;
+      product_name?: string;
+      final_unit_price?: unknown;
+      is_price_overridden?: boolean;
+      price_override_reason?: string;
+    }>,
+    plannedLines: PlannedOrderLine[],
+    shelfByIndex: Map<number, number>,
+    ratesByProductId: Map<number, ResolvedLineTax[]>,
+  ): Promise<void> {
+    for (const [index, item] of items.entries()) {
+      const claimsOverride =
+        item.is_price_overridden === true || Boolean(item.price_override_reason);
+      if (!claimsOverride || item.product_id == null || planLineShelfPrice(item) != null) {
+        continue;
+      }
+      const submittedFinal =
+        item.final_unit_price != null &&
+        Number.isFinite(Number(item.final_unit_price)) &&
+        Number(item.final_unit_price) >= 0
+          ? roundMoney(Number(item.final_unit_price))
+          : roundMoney(plannedLines[index].final_unit_price);
+      const catalogFinal = this.resolveCatalogFinalFromShelf(
+        shelfByIndex.get(index),
+        ratesByProductId.get(Number(item.product_id)),
+      );
+      if (catalogFinal !== null && !differsByAtLeastCents(submittedFinal, catalogFinal, 1)) {
+        item.is_price_overridden = false;
+        item.price_override_reason = undefined;
+        continue;
+      }
+      await this.assertProductAllowsPriceOverride(
+        storeId,
+        Number(item.product_id),
+        item.product_name,
+      );
+    }
+  }
+
+  /**
    * Overrides price and name of the lines that schedule a group package with the server
    * resolution (`unit_price = total_price = package total`, one unit per booking). When an
    * authorized price override is explicitly requested (`is_price_overridden` + `final_unit_price`,
@@ -3843,6 +3912,96 @@ export class OrdersService {
   }
 
   /**
+   * QUI-1158 r2 (P2-1): a line that keeps its existing plan booking (`booking_id`, e.g. a
+   * reservation made from Reservas and opened in the POS) comes back without its schedule
+   * block and with the catalog name the cart knows. The server names it from the booking
+   * (people, price mode) at the price the line is charged, the same rule as a new plan line
+   * (`applyPlanLinePricing`), so order, ticket and invoice never show the old per-person
+   * price after an edit. Only the name changes. The line keeps the name it brought when it
+   * does not say the price it charges (`final_unit_price`, always sent by the POS adopted
+   * cart) or when today's plan rules cannot quote the booking (closed departure, store
+   * closed that day).
+   */
+  private async nameKeptPlanBookingLines(
+    storeId: number,
+    orderId: number,
+    items: Array<{
+      product_id?: number | null;
+      booking_id?: number;
+      booking?: OrderLineBookingBlock;
+      product_name?: string;
+      final_unit_price?: unknown;
+    }>,
+  ): Promise<void> {
+    if (!this.orderLineBookings) return;
+    const chargedGross = (item: { final_unit_price?: unknown }): number | null => {
+      if (item.final_unit_price == null || item.final_unit_price === '') return null;
+      const gross = Number(item.final_unit_price);
+      return Number.isFinite(gross) && gross >= 0 ? roundMoney(gross) : null;
+    };
+    const keptLines = items.filter(
+      (item) =>
+        typeof item.booking_id === 'number' &&
+        !item.booking &&
+        item.product_id &&
+        chargedGross(item) !== null,
+    );
+    if (keptLines.length === 0) return;
+    const bookings = await this.prisma.bookings.findMany({
+      where: {
+        id: { in: keptLines.map((item) => item.booking_id!) },
+        store_id: storeId,
+        order_id: orderId,
+        pax_adults: { not: null },
+      },
+      select: {
+        id: true,
+        product_id: true,
+        product_variant_id: true,
+        date: true,
+        departure_id: true,
+        pax_adults: true,
+        pax_children: true,
+      },
+    });
+    const bookingById = new Map(bookings.map((booking) => [booking.id, booking]));
+    for (const item of keptLines) {
+      const booking = bookingById.get(item.booking_id!);
+      if (!booking || booking.product_id !== item.product_id) continue;
+      let plan: Awaited<ReturnType<OrderLineBookingsService['quotePlanLine']>>;
+      try {
+        plan = await this.orderLineBookings.quotePlanLine(
+          this.prisma as unknown as Prisma.TransactionClient,
+          {
+            storeId,
+            productId: booking.product_id,
+            productVariantId: booking.product_variant_id,
+            block: {
+              date: booking.date.toISOString().slice(0, 10),
+              departure_id: booking.departure_id,
+              pax_adults: booking.pax_adults,
+              pax_children: booking.pax_children,
+            },
+          },
+        );
+      } catch (error: unknown) {
+        if (error instanceof VendixHttpException) continue;
+        throw error;
+      }
+      if (!plan) continue;
+      const rates = (await this.resolveLineTaxesForOrder([booking.product_id])).get(
+        booking.product_id,
+      );
+      const planCatalogFinal =
+        this.resolveCatalogFinalFromShelf(plan.price, rates) ?? roundMoney(plan.price);
+      item.product_name = planLineName(
+        plan.productName,
+        planResolutionAtEditedPrice(plan, chargedGross(item)!, planCatalogFinal),
+      );
+    }
+  }
+
+  /**
    * r2 P2-3: the order editor writes bookings directly (no group, departure, seats or
    * server plan price). A plan scheduled there is rejected before any write; plans are
    * sold from a POS sale, the store cart or the reservations panel. A plan booking the
@@ -3903,6 +4062,7 @@ export class OrdersService {
     // QUI-1060 modo Plan: a group package scheduled on a new line is priced by the
     // server (group size, departure, price mode); the client price never counts.
     await this.applyPlanLinePricing(order.store_id, dto.items);
+    await this.nameKeptPlanBookingLines(order.store_id, id, dto.items);
 
     // Multi-tarifa: revalida permission + recalcula snapshots si las nuevas
     // líneas traen applied_price_tier_id.
