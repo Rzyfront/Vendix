@@ -22,6 +22,13 @@ import { ServicePlansService, type PlanBookingResolution } from './service-plans
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
+import { toCents } from '../service-deposits/utils/service-deposit-math';
+import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import {
+  formatMoneyEs,
+  STATION_CHARGE_SELECT,
+  stationBookingCharge,
+} from '../service-stations/station-booking-charge.util';
 
 /**
  * QUI-1089 — schedule of a service line, configured in the POS cart and sent
@@ -47,6 +54,13 @@ export interface OrderLineBookingInput {
   productVariantId: number | null;
   booking: OrderLineBookingBlock;
 }
+
+/**
+ * QUI-1166 — what the sale settles now, for the station deposit rule of the cart: `full` (a cash sale pays
+ * the whole order), or cents (the initial payment of a credit sale, 0 for a saved draft). Absent: the
+ * settled payments the order already has (editing the items of an existing order).
+ */
+export type CartPaidNow = 'full' | number;
 
 export interface CancelOrderBookingsResult {
   /** Bookings cancelled (allocation released). */
@@ -184,6 +198,7 @@ export class OrderLineBookingsService {
       orderId: number;
       customerId: number | null | undefined;
       lines: OrderLineBookingInput[];
+      paidNow?: CartPaidNow;
     },
   ): Promise<number[]> {
     if (input.lines.length === 0) return [];
@@ -197,8 +212,10 @@ export class OrderLineBookingsService {
       const lockBlocks = await this.withAutoAssignCandidates(tx, input.storeId, input.lines);
       await this.lockProviderDays(tx, input.storeId, lockBlocks);
       const ids: number[] = [];
+      // QUI-1166: the station deposits of every line of the sale add up against what it pays now.
+      const charges = { requiredCents: 0 };
       for (const line of input.lines) {
-        ids.push(await this.createOne(tx, { ...input, customerId: input.customerId!, line }));
+        ids.push(await this.createOne(tx, { ...input, customerId: input.customerId!, line, charges }));
       }
       return ids;
     } catch (error: unknown) {
@@ -396,7 +413,14 @@ export class OrderLineBookingsService {
 
   async createOne(
     tx: Prisma.TransactionClient,
-    input: { storeId: number; orderId: number; customerId: number; line: OrderLineBookingInput },
+    input: {
+      storeId: number;
+      orderId: number;
+      customerId: number;
+      line: OrderLineBookingInput;
+      paidNow?: CartPaidNow;
+      charges?: { requiredCents: number };
+    },
   ): Promise<number> {
     const { storeId, orderId, customerId, line } = input;
     const b = { ...line.booking };
@@ -436,6 +460,17 @@ export class OrderLineBookingsService {
     if (product.requires_station && !b.station_id) {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
+    // QUI-1166: the cart applies the station deposit rule of the agenda and the online store.
+    const quotedCents = product.requires_station
+      ? await this.assertCartStationCharge(tx, {
+          storeId,
+          orderId,
+          stationId: b.station_id!,
+          orderItemId: line.orderItemId,
+          paidNow: input.paidNow,
+          charges: input.charges ?? { requiredCents: 0 },
+        })
+      : null;
     // QUI-1090 (B6, P1-1/P1-2): a service booked by date (one or more days, free
     // booking, no station) ignores the time the cart sends: it starts at the
     // service's arrival time (or 00:00) and lasts its duration, possibly several
@@ -507,6 +542,8 @@ export class OrderLineBookingsService {
         pax_children: plan?.paxChildren ?? null,
         channel: 'pos',
         status: 'confirmed',
+        // QUI-1166: a station that charges to reserve freezes the rental of the line, like the agenda.
+        ...(quotedCents != null ? { quoted_amount: new Prisma.Decimal(quotedCents).div(100) } : {}),
         booking_number: await this.nextBookingNumber(tx, storeId, b.date!),
       },
       select: { id: true, store_id: true, booking_number: true, customer_id: true, date: true, start_time: true },
@@ -546,6 +583,59 @@ export class OrderLineBookingsService {
       start_time: created.start_time,
     });
     return created.id;
+  }
+
+  /**
+   * QUI-1166 — the station deposit rule in the POS cart. A $0 rental with a consumable deposit is refused
+   * (the deposit is a customer credit, not a line of a sale: it is taken from Reservas or Estaciones). A
+   * rental with a minimum deposit needs the sale to pay at least the minimum of all its station lines.
+   * Returns the rental cents the booking freezes as its quote, or null when the station asks nothing.
+   */
+  private async assertCartStationCharge(
+    tx: Prisma.TransactionClient,
+    args: {
+      storeId: number;
+      orderId: number;
+      stationId: number;
+      orderItemId: number;
+      paidNow: CartPaidNow | undefined;
+      charges: { requiredCents: number };
+    },
+  ): Promise<number | null> {
+    const [station, item] = await Promise.all([
+      tx.service_stations.findFirst({ where: { id: args.stationId, store_id: args.storeId }, select: STATION_CHARGE_SELECT }),
+      tx.order_items.findFirst({ where: { id: args.orderItemId, order_id: args.orderId }, select: { final_unit_price: true, quantity: true } }),
+    ]);
+    const rentalCents = item ? toCents(item.final_unit_price) * Number(item.quantity ?? 1) : 0;
+    const charge = stationBookingCharge(station, rentalCents / 100);
+    if (charge.mode === 'none') return null;
+    if (charge.mode === 'consumable') {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_023,
+        `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} para agendarla: agéndala desde Reservas o ábrela desde Estaciones.`,
+        { stage: 'booking_validation' },
+      );
+    }
+    args.charges.requiredCents += charge.min_cents;
+    if (args.paidNow === 'full') return rentalCents;
+    const paidCents =
+      args.paidNow ??
+      toCents(
+        getSettledOrderAmount(
+          (await tx.orders.findFirst({
+            where: { id: args.orderId, store_id: args.storeId },
+            select: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          })) ?? { payments: [] },
+        ),
+      );
+    if (paidCents < args.charges.requiredCents) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_021,
+        `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} del alquiler: cobra la venta o registra un abono inicial de al menos ${formatMoneyEs(args.charges.requiredCents)}.`,
+        { stage: 'booking_validation' },
+      );
+    }
+    return rentalCents;
   }
 
   /**

@@ -7362,6 +7362,12 @@ export class PaymentsService {
               storeId: dtoStoreId,
               orderId: order.id,
               customerId: order.customer_id,
+              // QUI-1166: what this sale settles now, against the station deposit rule.
+              paidNow: dto.is_draft
+                ? 0
+                : dto.requires_payment !== false
+                  ? 'full'
+                  : Math.round(Number(dto.installment_terms?.initial_payment ?? 0) * 100),
               lines: matchLineBookingsToOrderItems(
                 // Lines whose booking is skipped (P2-1) still occupy their row.
                 items.map((item) => (lineBookingItems.includes(item) ? item : { ...item, booking: undefined })),

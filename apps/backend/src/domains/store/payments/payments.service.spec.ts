@@ -8170,6 +8170,15 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
 
   afterEach(() => jest.restoreAllMocks());
 
+  it.each([
+    ['venta a crédito: el abono inicial en centavos', { requires_payment: false, installment_terms: { initial_payment: 200000 } }, 20_000_000],
+    ['orden guardada sin cobrar: nada', { is_draft: true }, 0],
+  ])('QUI-1166 %s es lo que la venta paga contra el anticipo de la estación', async (_label, overrides, paidNow) => {
+    const { client } = inMemoryTx();
+    await service.createOrUpdateOrderFromPos(client, dto(overrides), user).catch(() => undefined);
+    expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ paidNow }));
+  });
+
   it('crea la reserva con estación en la misma transacción, pasa la puerta de estación y la liga a la orden', async () => {
     const { client, createdOrders, linkedBookings } = inMemoryTx();
 
@@ -8181,6 +8190,8 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
       storeId: STORE_ID,
       orderId: 900,
       customerId: 9,
+      // QUI-1166: a cash sale settles the whole order now (station deposit rule of the cart).
+      paidNow: 'full',
       lines: [{ orderItemId: 61, productId: 10, productVariantId: null, booking: stationBooking }],
     });
     expect(lineBookings.createForOrder.mock.invocationCallOrder[0]).toBeGreaterThan(
