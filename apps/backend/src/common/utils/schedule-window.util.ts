@@ -121,6 +121,47 @@ export function isMultiDaySpan(minutes: number): boolean {
   return minutes >= MULTI_DAY_MIN_MINUTES;
 }
 
+/**
+ * QUI-1155 — a service of 12 hours or more is "long": its entry hours follow the
+ * normal step of the agenda (not blocks the size of the service) and only its
+ * START has to fall inside the working window; it runs its whole duration from
+ * the entry, past the closing time and into the next days if needed. The whole
+ * span still has to be free (bookings, allocations, station exceptions). Every
+ * validator uses this same threshold so what availability offers is exactly what
+ * booking accepts. Multi-day services (QUI-1060/QUI-1123) are long services too.
+ */
+export const LONG_SERVICE_MIN_MINUTES = 720;
+
+export function isLongServiceSpan(minutes: number): boolean {
+  return minutes >= LONG_SERVICE_MIN_MINUTES;
+}
+
+/** QUI-1155 — normal step of the agenda between the entry hours of a long service. */
+export const AGENDA_ENTRY_STEP_MINUTES = 30;
+
+/**
+ * Entry spans of a service inside `window` (minutes from the window's start day).
+ * - Regular service (< 12 h): grid anchored at the window start, step
+ *   `duration + buffer`, every span fully inside the window (historic behavior).
+ * - Long service (>= 12 h, QUI-1155): an entry every `AGENDA_ENTRY_STEP_MINUTES`
+ *   from the window start while the entry is before the window end; each span
+ *   lasts exactly `duration` and may run past the window.
+ */
+export function entrySpans(window: Span, duration: number, buffer: number): Span[] {
+  const spans: Span[] = [];
+  if (duration <= 0) return spans;
+  if (isLongServiceSpan(duration)) {
+    for (let start = window.startMin; start < window.endMin; start += AGENDA_ENTRY_STEP_MINUTES) {
+      spans.push({ startMin: start, endMin: start + duration });
+    }
+    return spans;
+  }
+  for (let start = window.startMin; start + duration <= window.endMin; start += duration + buffer) {
+    spans.push({ startMin: start, endMin: start + duration });
+  }
+  return spans;
+}
+
 /** True when `startMin` falls inside a span of `spans` (the departure of a multi-day service). */
 export function startsWithinSpans(spans: Span[], startMin: number): boolean {
   return spans.some((s) => startMin >= s.startMin && startMin < s.endMin);

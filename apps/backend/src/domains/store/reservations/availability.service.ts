@@ -24,7 +24,10 @@ import {
   bookingsOverlappingRangeWhere,
   coverageForDate,
   daysReachedBy,
+  AGENDA_ENTRY_STEP_MINUTES,
+  entrySpans,
   intersectSpans,
+  isLongServiceSpan,
   isMultiDaySpan,
   isOvernight,
   spansOverlap,
@@ -358,13 +361,6 @@ export class AvailabilityService {
                 end_time: nextException?.custom_end_time || s.end_time,
               }));
 
-        // QUI-1060 — un servicio de 2+ días no cabe en la jornada de un día:
-        // la rejilla no produce nada y la pantalla decía "No hay horarios
-        // disponibles". Se cuenta lo producido para ofrecer UNA salida al
-        // inicio de la jornada cuando no cupo nada.
-        let producedThisProviderDay = 0;
-        let earliestClamp: number | null = null;
-
         // Process each block for this day
         for (const schedule of dayBlocks) {
           // Determinar horario efectivo (exception overrides entire day if set)
@@ -383,10 +379,8 @@ export class AvailabilityService {
           );
 
           for (const clamp of clamps) {
-            earliestClamp =
-              earliestClamp === null
-                ? clamp.startMin
-                : Math.min(earliestClamp, clamp.startMin);
+            // QUI-1155: a long service (>= 12 h) gets an entry every 30 min whose
+            // START is inside the clamp; it runs its whole duration from there.
             for (const slot of this.generateSlotSpans(clamp, duration, buffer)) {
               if (slot.startMin >= ownEnd) continue;
               const expanded = this.expandSlot(dateStr, slot);
@@ -432,37 +426,6 @@ export class AvailabilityService {
               const entry = slotMap.get(key)!;
               // QUI-1060 — un profesional libre deja el horario disponible aunque
               // otro profesional anterior lo tuviera ocupado.
-              entry.is_booked = false;
-              entry.providers.push({
-                id: provider.id,
-                display_name: provider.display_name || '',
-                avatar_url: provider.avatar_url,
-              });
-              producedThisProviderDay += 1;
-            }
-          }
-        }
-
-        // QUI-1060 — servicio de más de un día sin hueco en la rejilla: se
-        // ofrece la salida a la hora de apertura del profesional y se valida
-        // el tramo completo (el `end_date` lo calcula `expandSlot`).
-        if (producedThisProviderDay === 0 && isMultiDaySpan(duration) && earliestClamp !== null) {
-          const slot: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
-          const expanded = this.expandSlot(dateStr, slot);
-          const inRange = expanded.date >= date_from && expanded.date <= date_to;
-          const notPast = !(expanded.date === todayLocal && expanded.start_time < nowHHMM);
-          if (inRange && notPast) {
-            const providerBooked = existingBookings.some(
-              (b) =>
-                b.provider_id === provider.id &&
-                spansOverlap(bookingMinuteSpan(b, dateStr), slot),
-            );
-            const key = `${expanded.date}|${expanded.start_time}|${expanded.end_time}`;
-            if (!slotMap.has(key)) {
-              slotMap.set(key, { ...expanded, providers: [], is_booked: providerBooked });
-            }
-            if (!providerBooked) {
-              const entry = slotMap.get(key)!;
               entry.is_booked = false;
               entry.providers.push({
                 id: provider.id,
@@ -780,12 +743,6 @@ export class AvailabilityService {
         }
 
         for (const provider of compatibleProviders.get(station.id) ?? []) {
-          // QUI-1060 — un servicio de 2+ días (2880 min) no cabe en la ventana
-          // de un día, así que la rejilla normal no produce nada y la pantalla
-          // decía "No hay horarios disponibles". Se cuenta lo producido para
-          // ofrecer UNA salida al inicio de la jornada cuando no cupo nada.
-          let producedForProvider = 0;
-          let earliestStart: number | null = null;
           const providerBlocks = schedules.filter((row) => row.provider_id === provider.id && row.day_of_week === weekday);
           const providerException = providerExceptions.find((row) => row.provider_id === provider.id && this.formatDate(new Date(row.date)) === dateStr);
           if (!providerBlocks.length || providerException?.is_unavailable) continue;
@@ -817,10 +774,8 @@ export class AvailabilityService {
                   endMin: Math.min(stationWindow.endMin, providerWindow.endMin),
                 };
                 if (window.endMin <= window.startMin) continue;
-                earliestStart =
-                  earliestStart === null
-                    ? window.startMin
-                    : Math.min(earliestStart, window.startMin);
+                // QUI-1155: long services (>= 12 h, multi-day included) get an
+                // entry every 30 min; the whole span is checked for occupancy below.
                 for (const slot of this.generateSlotSpans(window, duration, buffer)) {
                   if (slot.startMin >= ownEnd) continue;
                   if (!inRange(slot)) continue;
@@ -831,40 +786,7 @@ export class AvailabilityService {
                   const busy = stationBusy || providerBusy;
                   if (busy && include_booked === false) continue;
                   emit(slot, provider, busy);
-                  producedForProvider += 1;
                 }
-              }
-            }
-          }
-
-          // QUI-1060 — servicio de más de un día: la rejilla no cabe en la
-          // jornada, así que se ofrece una salida a la hora de apertura del
-          // profesional y se valida el tramo completo (el `end_date` lo pone
-          // `expandSlot`). Solo cuando la rejilla no produjo nada.
-          if (producedForProvider === 0 && isMultiDaySpan(duration) && earliestStart !== null) {
-            const slot: Span = {
-              startMin: earliestStart,
-              endMin: earliestStart + duration,
-            };
-            if (inRange(slot)) {
-              const { slotStart, slotEnd, exceptionBlocked, stationBusy } =
-                stationBusyAt(slot);
-              const providerBusy =
-                allocations.some(
-                  (allocation) =>
-                    allocation.provider_id === provider.id &&
-                    allocation.start_at < slotEnd &&
-                    allocation.end_at > slotStart,
-                ) ||
-                existingBookings.some(
-                  (booking) =>
-                    booking.provider_id === provider.id &&
-                    (!booking.expires_at || booking.expires_at > now) &&
-                    spansOverlap(bookingMinuteSpan(booking, dateStr), slot),
-                );
-              const busy = stationBusy || providerBusy;
-              if (!exceptionBlocked && (!busy || include_booked !== false)) {
-                emit(slot, provider, busy);
               }
             }
           }
@@ -1171,15 +1093,16 @@ export class AvailabilityService {
     const insideStore = storeCoverage.some(
       (c) => slot.startMin >= c.startMin && slot.endMin <= c.endMin,
     );
-    // QUI-1060 — a service of a full day or more is offered by availability as
-    // ONE departure at the opening of the provider's working window (inside the
-    // store hours) and runs through the following days. Same criterion here:
-    // its START must fall inside both; the whole span only has to be free.
-    const multiDayDeparture =
-      isMultiDaySpan(slot.endMin - slot.startMin) &&
+    // QUI-1155 / QUI-1060 — a long service (12 h or more, multi-day included) is
+    // offered by availability with its START inside the provider's working window
+    // (inside the store hours) and runs its whole duration from there. Same
+    // criterion here: its START must fall inside both; the whole span only has
+    // to be free.
+    const longServiceEntry =
+      isLongServiceSpan(slot.endMin - slot.startMin) &&
       startsWithinSpans(candidates, slot.startMin) &&
       startsWithinSpans(storeCoverage, slot.startMin);
-    if (!(insideBlock && insideStore) && !multiDayDeparture) return false;
+    if (!(insideBlock && insideStore) && !longServiceEntry) return false;
 
     // Overlapping bookings of the provider, compared on their real interval.
     // QUI-1060: multi-day bookings that started earlier and the ones that start
@@ -1202,18 +1125,13 @@ export class AvailabilityService {
   }
 
   /**
-   * Slot grid inside a window, anchored at the window start (minutes from the
+   * Entry grid inside a window, anchored at the window start (minutes from the
    * start day 00:00; the end may exceed 1440 for blocks that cross midnight).
+   * Regular services fit the window in steps of `duration + buffer`; long
+   * services (>= 12 h, QUI-1155) get an entry every 30 min (`entrySpans`).
    */
   private generateSlotSpans(window: Span, duration: number, buffer: number): Span[] {
-    const slots: Span[] = [];
-    if (duration <= 0) return slots;
-    let current = window.startMin;
-    while (current + duration <= window.endMin) {
-      slots.push({ startMin: current, endMin: current + duration });
-      current += duration + buffer;
-    }
-    return slots;
+    return entrySpans(window, duration, buffer);
   }
 
   /**
@@ -1376,12 +1294,16 @@ export class AvailabilityService {
           (slot) => slot.startMin < ownEnd,
         );
       });
-      // Hotfix: a service longer than every open window of the day (multi-day tours)
-      // never fits the grid. Offer ONE departure per open day at opening time, ending
-      // `start + duration` (expandSlot sets `end_date`).
-      if (daySpans.length === 0 && duration > 0) {
+      // ONE departure per open day at opening time, ending `start + duration`
+      // (expandSlot sets `end_date`), for:
+      // - Hotfix: a service longer than every open window of the day (it never
+      //   fits the grid).
+      // - QUI-1090: a service of one day or more, booked by date — its start is
+      //   the arrival time (`applyTimelessStart`), not an entry hour, so the 30 min
+      //   entries of long services (QUI-1155) do not apply to it.
+      if ((daySpans.length === 0 || isMultiDaySpan(duration)) && duration > 0) {
         const openMin = Math.min(...blocks.map((block) => windowSpan(block).startMin));
-        daySpans.push({ startMin: openMin, endMin: openMin + duration });
+        daySpans.splice(0, daySpans.length, { startMin: openMin, endMin: openMin + duration });
       }
 
       for (const slot of daySpans) {
@@ -1808,10 +1730,10 @@ export class AvailabilityService {
       }
     }
 
-    // QUI-1060 — same rule as getAvailableSlots: a service of a full day or
-    // more gets ONE departure at the opening of the provider's working window,
-    // so the calendar paints the day with room instead of "no slots".
-    if (isMultiDaySpan(duration) && earliestClamp !== null) {
+    // QUI-1155 / QUI-1060 — a long service (12 h or more) starts inside the
+    // provider's working window and runs past it, so the calendar paints the day
+    // with room when its first entry (or a later one, today) is free.
+    if (isLongServiceSpan(duration) && earliestClamp !== null) {
       if (minStartTime && toMinutes(minStartTime) > earliestClamp) return 0;
       if (!isToday) return 1;
       const span: Span = { startMin: earliestClamp, endMin: earliestClamp + duration };
@@ -1922,10 +1844,13 @@ export class AvailabilityService {
       if (floor > cur) cur = floor;
     }
     if (duration <= 0 || window.endMin <= cur) return 0;
+    // QUI-1155: long services only need their START inside the window.
+    const long = isLongServiceSpan(duration);
+    const step = long ? AGENDA_ENTRY_STEP_MINUTES : duration + buffer;
     let count = 0;
-    while (cur + duration <= window.endMin && cur < 1440) {
+    while ((long ? cur < window.endMin : cur + duration <= window.endMin) && cur < 1440) {
       count++;
-      cur += duration + buffer;
+      cur += step;
     }
     return count;
   }
