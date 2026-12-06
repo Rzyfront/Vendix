@@ -157,13 +157,14 @@ import {
 } from '../../components/sale-unit-section/sale-unit-section.component';
 import { ServicePlanSectionComponent } from '../../components/service-plan-section/service-plan-section.component';
 import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
-import { packageDurationUnit, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
+import { planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
   durationInUnit,
   initialPlanPriceMode,
   isDayLongService,
   isPackageUnsaved,
-  packageDurationInDays,
+  variantDurationError,
+  DURATION_INTEGER_MESSAGE,
   perHourPriceFromTotal,
   perHourTotal,
   pricingTypeEffect,
@@ -1525,24 +1526,8 @@ export class ProductCreatePageComponent {
     return label;
   });
 
-  /**
-   * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
-   * shown and sent in days (48 h -> 2 days). Runs when the duration loses focus, when the
-   * pricing type changes and before saving; 36 h stays in hours.
-   */
-  showPackageDurationInDays(): void {
-    const control = this.productForm.get('service_duration_minutes');
-    const unitControl = this.productForm.get('service_duration_unit');
-    if (!control || !unitControl) return;
-    const days = packageDurationInDays(
-      control.value,
-      unitControl.value,
-      this.productForm.get('service_pricing_type')?.value,
-    );
-    if (!days) return;
-    control.setValue(days.amount);
-    unitControl.setValue(days.unit);
-  }
+  /** QUI-1122: inline error of a variant duration (empty = «Igual al servicio»). */
+  readonly variantDurationError = variantDurationError;
 
   /** F2: editing the total recalculates the price per hour (total ÷ hours, 2 decimals). */
   onPerHourTotalChange(value: unknown): void {
@@ -3490,13 +3475,8 @@ export class ProductCreatePageComponent {
         (product.pricing_type as any)?.value || product.pricing_type || 'unit',
       product_type: product.product_type || 'physical',
       ...(() => {
-        // #1510 (P3-2): a package of exact days saved in hours/minutes is shown in days.
-        const unit = packageDurationUnit({
-          service_pricing_type: product.service_pricing_type,
-          service_duration_minutes: product.service_duration_minutes,
-          service_duration_unit: product.service_duration_unit,
-        });
-        const shown = this.durationForDisplay(product.service_duration_minutes, unit);
+        // QUI-1122: every duration (packages included) reopens in the unit it was saved in.
+        const shown = this.durationForDisplay(product.service_duration_minutes, product.service_duration_unit);
         return { service_duration_minutes: shown.amount, service_duration_unit: shown.unit };
       })(),
       rental_pricing_mode: product.rental_pricing_mode || 'none',
@@ -5065,6 +5045,23 @@ export class ProductCreatePageComponent {
    * Es un colector puro: no dispara toasts ni efectos colaterales — lo consume
    * el modal de requisitos.
    */
+  /**
+   * QUI-1122: a typed variant duration must be a whole number >= 1; empty means the
+   * variant uses the service duration («Igual al servicio»). 0 or 1,5 blocks the save.
+   */
+  private variantDurationRequirement(): SaveRequirement | null {
+    if (!this.isService) return null;
+    const invalid = this.generatedVariants.find((v) => variantDurationError(v.duration_amount));
+    if (!invalid) return null;
+    return {
+      id: 'variant-duration-invalid',
+      label: 'Duración de variante inválida',
+      reason: `${DURATION_INTEGER_MESSAGE} (variante «${invalid.name || invalid.sku}»). Déjala vacía para usar la duración del servicio.`,
+      severity: 'required',
+      action: { label: 'Configurar variantes', kind: 'scroll', target: 'variants' },
+    };
+  }
+
   private collectSaveRequirements(): SaveRequirement[] {
     const requirements: SaveRequirement[] = [];
     const form = this.productForm;
@@ -5202,7 +5199,9 @@ export class ProductCreatePageComponent {
           id: `field:${controlName}`,
           label: FIELD_LABELS[controlName] ?? 'Un campo del formulario',
           reason:
-            'Este campo tiene un valor inválido. Revísalo antes de guardar.',
+            controlName === 'service_duration_minutes'
+              ? `${DURATION_INTEGER_MESSAGE}.`
+              : 'Este campo tiene un valor inválido. Revísalo antes de guardar.',
           severity: 'required',
           action: { label: 'Ir al campo', kind: 'focus', target: controlName },
         });
@@ -5339,6 +5338,9 @@ export class ProductCreatePageComponent {
         const regularPrice = Number(v.price || 0);
         return salePrice <= 0 || salePrice >= regularPrice;
       });
+      const durationRequirement = this.variantDurationRequirement();
+      if (durationRequirement) requirements.push(durationRequirement);
+
       if (invalidSaleVariant) {
         requirements.push({
           id: 'variant-sale-invalid',
@@ -5661,7 +5663,6 @@ export class ProductCreatePageComponent {
     // product, neutralize retail fields right here so the payload cannot leak
     // sale data even if a UI race left a value behind. Idempotent.
     this.applyIngredientRetailControls();
-    this.showPackageDurationInDays();
     this.isSubmitting.set(true);
     const formValue = this.productForm.getRawValue();
 
@@ -6190,6 +6191,10 @@ export class ProductCreatePageComponent {
     const field = this.productForm.get(fieldName);
     if (!field || !field.errors || !field.touched) return '';
     if (field.errors['required']) return 'Campo obligatorio';
+    // QUI-1122: the duration is a whole number >= 1 (decimals and 0 get the same message).
+    if (fieldName === 'service_duration_minutes' && (field.errors['min'] || field.errors['pattern'])) {
+      return DURATION_INTEGER_MESSAGE;
+    }
     if (field.errors['min']) return `Valor mínimo: ${field.errors['min'].min}`;
     if (field.errors['max']) return `Valor máximo: ${field.errors['max'].max}`;
     if (field.errors['pattern'] && fieldName === 'scale_code') return 'Debe ser un número entero';

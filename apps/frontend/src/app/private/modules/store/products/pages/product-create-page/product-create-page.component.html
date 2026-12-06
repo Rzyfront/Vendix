@@ -1873,7 +1873,7 @@
                   placeholder="Ej. 60"
                   tooltipText="Duración estimada del servicio. Define la franja horaria que bloquea al proveedor."
                   customWrapperClass="!mt-0"
-                  (inputBlur)="showPackageDurationInDays()"
+                  [error]="getErrorMessage('service_duration_minutes')"
                 ></app-input>
                 <app-selector
                   label="Unidad"
@@ -1902,7 +1902,6 @@
                 formControlName="service_pricing_type"
                 placeholder="Seleccionar tipo"
                 customWrapperClass="!mt-0"
-                (valueChange)="showPackageDurationInDays()"
               >
               </app-selector>
               <p class="text-xs text-text-secondary">{{ pricingEffectText() }}</p>
@@ -3628,7 +3627,8 @@
                               [ngModelOptions]="{ standalone: true }"
                               step="1"
                               min="1"
-                              placeholder="Hereda del producto"
+                              placeholder="Igual al servicio"
+                              [error]="variantDurationError(variant.duration_amount) ?? ''"
                               customWrapperClass="!mt-0"
                             ></app-input>
                             <app-selector
@@ -3971,7 +3971,8 @@
                               [ngModelOptions]="{ standalone: true }"
                               step="1"
                               min="1"
-                              placeholder="Hereda"
+                              placeholder="Igual al servicio"
+                              [error]="variantDurationError(variant.duration_amount) ?? ''"
                               customWrapperClass="!mt-0 w-20"
                             ></app-input>
                             <app-selector

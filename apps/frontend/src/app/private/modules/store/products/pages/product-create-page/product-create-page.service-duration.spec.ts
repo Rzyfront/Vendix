@@ -19,6 +19,8 @@ interface DurationFlow {
     duration_amount: number | null;
     duration_unit: string;
   };
+  variantDurationRequirement(): { id: string; reason: string } | null;
+  getErrorMessage(fieldName: string): string;
 }
 
 describe('ProductCreatePageComponent · duración del servicio (QUI-1122)', () => {
@@ -28,7 +30,9 @@ describe('ProductCreatePageComponent · duración del servicio (QUI-1122)', () =
       service_duration_minutes: new FormControl<number | null>(null, [Validators.min(1), Validators.pattern(/^\d+$/)]),
       service_duration_unit: new FormControl<string>('minute'),
     });
-    Object.assign(page, { productForm: form });
+    Object.assign(page, { productForm: form, generatedVariants: [] });
+    // `isService` reads the product type control; the duration flow only runs for services.
+    Object.defineProperty(page, 'isService', { value: true });
     return page as unknown as DurationFlow;
   };
 
@@ -122,6 +126,58 @@ describe('ProductCreatePageComponent · duración del servicio (QUI-1122)', () =
         duration_amount: 90,
         duration_unit: 'minute',
       });
+    });
+
+    it('1,5 + Horas, 0 or -1 block the save with a clear message', () => {
+      for (const amount of [1.5, 0, -1]) {
+        const page = build() as DurationFlow & { generatedVariants: unknown[] };
+        page.generatedVariants = [{ name: 'Sala grande', sku: 'SALA-G', duration_amount: amount, duration_unit: 'hour' }];
+        const requirement = page.variantDurationRequirement();
+        expect(requirement?.id).toBe('variant-duration-invalid');
+        expect(requirement?.reason).toContain('La duración debe ser un número entero mayor que 0');
+        expect(requirement?.reason).toContain('Sala grande');
+      }
+    });
+
+    it('an empty duration means «Igual al servicio» and saves without override', () => {
+      const page = build() as DurationFlow & { generatedVariants: unknown[] };
+      page.generatedVariants = [{ name: 'Sala', sku: 'S', duration_amount: null, duration_unit: 'minute' }];
+      expect(page.variantDurationRequirement()).toBeNull();
+      expect(page.durationToMinutes(null, 'minute')).toBeUndefined();
+    });
+
+    it('a whole duration is accepted', () => {
+      const page = build() as DurationFlow & { generatedVariants: unknown[] };
+      page.generatedVariants = [{ name: 'Sala', sku: 'S', duration_amount: 2, duration_unit: 'hour' }];
+      expect(page.variantDurationRequirement()).toBeNull();
+    });
+  });
+
+  it('decimals and 0 in the service duration show a clear message in Spanish', () => {
+    const page = build();
+    const control = page.productForm.get('service_duration_minutes')!;
+    control.markAsTouched();
+    control.setValue(1.5);
+    expect(page.getErrorMessage('service_duration_minutes')).toBe('La duración debe ser un número entero mayor que 0');
+    control.setValue(0);
+    expect(page.getErrorMessage('service_duration_minutes')).toBe('La duración debe ser un número entero mayor que 0');
+  });
+
+  describe('packages keep the typed unit (Rafael, opción B: sin conversión #1510)', () => {
+    it('24 + Horas saves 1440 min and reopens as 24 horas', () => {
+      const page = build();
+      page.productForm.get('service_duration_minutes')!.setValue(24);
+      pickUnit(page, 'hour');
+
+      expect(saveAndReload(page)).toEqual({ stored: 1440, shown: { amount: 24, unit: 'hour' } });
+    });
+
+    it('48 + Horas reopens as 48 horas, not 2 días', () => {
+      expect(build().durationForDisplay(2880, 'hour')).toEqual({ amount: 48, unit: 'hour' });
+    });
+
+    it('there is no automatic hours -> days conversion on blur or save', () => {
+      expect((ProductCreatePageComponent.prototype as unknown as Record<string, unknown>)['showPackageDurationInDays']).toBeUndefined();
     });
   });
 });

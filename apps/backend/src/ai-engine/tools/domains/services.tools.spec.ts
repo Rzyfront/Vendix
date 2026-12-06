@@ -347,7 +347,7 @@ describe('services.tools · manage_service', () => {
       );
     });
 
-    it('#1510 P3-2: paquete de 48 h se guarda en días (2 días); uno de 36 h sigue en horas', async () => {
+    it('QUI-1122: paquete de 48 h se guarda en horas (2 días); uno de 36 h sigue en horas', async () => {
       const { deps, run } = build();
       deps.productsService.create.mockResolvedValue({ id: 92 });
       const base = {
@@ -360,7 +360,7 @@ describe('services.tools · manage_service', () => {
       };
       await run({ ...base, duration: 48 });
       expect(deps.productsService.create).toHaveBeenLastCalledWith(
-        expect.objectContaining({ service_duration_minutes: 2880, service_duration_unit: 'day', plan_duration_days: 2 }),
+        expect.objectContaining({ service_duration_minutes: 2880, service_duration_unit: 'hour', plan_duration_days: 2 }),
       );
       await run({ ...base, duration: 36 });
       expect(deps.productsService.create).toHaveBeenLastCalledWith(

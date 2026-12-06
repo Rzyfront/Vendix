@@ -67,20 +67,6 @@ export interface PlanDurationFields {
   service_duration_unit?: string | null;
 }
 
-/**
- * Unit a package duration is saved with (#1510, P3-2). A package that lasts an exact
- * number of days (1440, 2880, 4320… minutes) is saved in «day», whatever unit it was
- * typed in (48 h → 2 days). Any other duration (36 h, 90 min) or non-package keeps
- * the given unit.
- */
-export function packageDurationUnit(service: PlanDurationFields | null | undefined): string | null {
-  const unit = service?.service_duration_unit ?? null;
-  if (service?.service_pricing_type !== 'package') return unit;
-  const minutes = finiteNumber(service.service_duration_minutes);
-  if (minutes >= MINUTES_PER_DAY && minutes % MINUTES_PER_DAY === 0) return 'day';
-  return unit;
-}
-
 function normalizedUnit(value: unknown): string {
   return value == null || value === '' ? 'minute' : String(value);
 }
