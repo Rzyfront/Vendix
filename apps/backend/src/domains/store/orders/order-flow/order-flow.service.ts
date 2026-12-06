@@ -9804,11 +9804,15 @@ export class OrderFlowService {
     }
 
     // QUI-1169 r1: a held station deposit pays part of the account before the abono.
-    // r2: applied only after the budget and the payment method were validated, so a
-    // rejected abono never leaves the anticipo applied.
-    if (order.service_session_id != null && (await this.applyServiceSessionHeldDeposit(orderId)) > 0) {
-      const refreshed = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { remaining_balance: true } });
-      remainingBalance = Number(refreshed?.remaining_balance ?? 0);
+    // r4: only PREVIEWED here (read-only); the amount is validated against the
+    // balance net of the deposit, and the deposit is applied after the cash and
+    // cash-session checks below, so a rejected abono never leaves it applied.
+    const heldDepositToApply =
+      order.service_session_id != null
+        ? await this.previewServiceSessionHeldDeposit(orderId)
+        : 0;
+    if (heldDepositToApply > 0) {
+      remainingBalance = Math.round((remainingBalance - heldDepositToApply) * 100) / 100;
       if (remainingBalance <= 0) {
         throw new BadRequestException('This order has no remaining balance');
       }
@@ -9839,6 +9843,18 @@ export class OrderFlowService {
     // Resolver la sesión fuera del tx es solo una lectura; recordSaleMovement
     // vuelve a validarla y toma el lock canónico dentro del tx antes de pagos.
     const cashSession = await this.resolveCashSessionForSale();
+
+    // QUI-1169 r4: every check that can reject this abono has passed; apply the
+    // previewed deposit now (its own transaction, capped by the ledger).
+    if (heldDepositToApply > 0) {
+      const appliedDeposit = await this.applyServiceSessionHeldDeposit(orderId);
+      if (Math.round(appliedDeposit * 100) !== Math.round(heldDepositToApply * 100)) {
+        throw new BadRequestException(
+          'El anticipo de la atención cambió durante el abono. Vuelve a intentarlo.',
+        );
+      }
+    }
+
     const transactionId = `credit_pay_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     let finished = false;
     let finishBlockedReason: string | undefined;

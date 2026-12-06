@@ -6336,7 +6336,11 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
               },
       );
       h.prismaMock.service_budgets = { findFirst: jest.fn(async () => ({ amount: 100, currency: 'COP', is_system: true })) };
-      const serviceSessions = { applyHeldDepositOnCharge: jest.fn(async () => ({ applied: 20 })) };
+      const serviceSessions = {
+        // r4: read-only preview first; applied only after amount, cash and cash session were validated.
+        previewHeldDepositOnCharge: jest.fn(async () => ({ applicable: 20 })),
+        applyHeldDepositOnCharge: jest.fn(async () => ({ applied: 20 })),
+      };
       const tableSessions = { projectOrderPaymentToTableSession: jest.fn(async () => undefined) };
       (h.service as any).moduleRef = {
         get: jest.fn((token: { name?: string }) => (token?.name === 'ServiceSessionsService' ? serviceSessions : tableSessions)),
@@ -6358,6 +6362,34 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
       await h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 });
       expect(serviceSessions.applyHeldDepositOnCharge).toHaveBeenCalledTimes(1);
       expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(20);
+    });
+
+    it('r4: un monto mayor al saldo neto del anticipo rechaza el abono sin aplicar el anticipo', async () => {
+      const { h, serviceSessions } = withSession();
+      // Saldo 60 - anticipo 20 = 40: abonar 50 excede lo que queda.
+      const error = await h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 50 }).catch((failure) => failure);
+      expect(String(error.message)).toContain('exceeds remaining balance (40)');
+      expect(serviceSessions.previewHeldDepositOnCharge).toHaveBeenCalledWith(1);
+      expect(serviceSessions.applyHeldDepositOnCharge).not.toHaveBeenCalled();
+      expect(h.prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('r4: con la caja cerrada el abono se rechaza y el anticipo NO queda aplicado', async () => {
+      const { h, serviceSessions } = withSession();
+      jest.spyOn(h.service as any, 'resolveCashSessionForSale').mockRejectedValue(
+        new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),
+      );
+      const error = await h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 }).catch((failure) => failure);
+      expect(error?.response?.error_code ?? error?.errorCode).toBe('CASH_SESSION_REQUIRED_001');
+      expect(serviceSessions.applyHeldDepositOnCharge).not.toHaveBeenCalled();
+      expect(h.prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('r4: sin monto, el abono por defecto es el saldo neto del anticipo', async () => {
+      const { h, serviceSessions } = withSession();
+      await h.service.registerCreditPayment(1, { store_payment_method_id: 5 } as any);
+      expect(serviceSessions.applyHeldDepositOnCharge).toHaveBeenCalledTimes(1);
+      expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(40);
     });
   });
 
