@@ -1444,6 +1444,38 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(orderCreate.mock.calls[0][0].data).toMatchObject({ channel: 'pos' });
     });
 
+    describe('QUI-1167 — estación sin servicio ni proveedor', () => {
+      it('una estación service_optional abre sin servicio: sesión sin producto, orden propia y sin línea de servicio', async () => {
+        stub({ id: 3, service_optional: true });
+        await expect(service.open({ station_id: 3 } as any)).resolves.toMatchObject({ id: 30, order_id: 200, status: 'open' });
+        expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ station_id: 3, product_id: null });
+        expect(prisma.products.findFirst).not.toHaveBeenCalled();
+        expect(tx.order_items.create).not.toHaveBeenCalled();
+        expect((service as any).allocationCoordinator.allocateSession).toHaveBeenCalledWith(tx, expect.objectContaining({ stationId: 3, providerId: null }));
+      });
+
+      it('una estación sin la marca sigue exigiendo el servicio (regla previa)', async () => {
+        stub({ id: 3 });
+        await expect(service.open({ station_id: 3 } as any)).rejects.toMatchObject({
+          response: expect.objectContaining({ error_code: 'STATION_001', message: 'El walk-in requiere un servicio.' }),
+        });
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('sin servicio no acepta una variante', async () => {
+        stub({ id: 3, service_optional: true });
+        await expect(service.open({ station_id: 3, product_variant_id: 77 } as any)).rejects.toMatchObject({ errorCode: 'STATION_009' });
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('no regresión: en una estación service_optional, elegir servicio abre con su línea como siempre', async () => {
+        stub({ id: 3, service_optional: true });
+        await expect(service.open({ station_id: 3, product_id: 10 } as any)).resolves.toMatchObject({ id: 30, order_id: 200 });
+        expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ product_id: 10 });
+        expect(tx.order_items.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ product_id: 10, item_type: 'service' }) }));
+      });
+    });
+
     it('sin anticipo en la estación (atención de siempre) abre sin tocar el libro de anticipos', async () => {
       stub({ id: 3 });
       await expect(service.open({ station_id: 3, product_id: 10 } as any)).resolves.toMatchObject({ id: 30, order_id: 200 });
