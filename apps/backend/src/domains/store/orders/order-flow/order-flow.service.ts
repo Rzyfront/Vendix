@@ -2270,6 +2270,14 @@ export class OrderFlowService {
       }
     }
 
+    // QUI-1169 r1: the consumable deposit still held for the station session is
+    // paid money. Apply it to the account before computing the balance, on
+    // every channel (session page, Órdenes, POS). Idempotent and a no-op for
+    // orders without a session or without a held deposit.
+    if (order.service_session_id != null && (await this.applyServiceSessionHeldDeposit(orderId)) > 0) {
+      order = await this.getOrder(orderId);
+    }
+
     // The winning state claim serializes flow/pay attempts. Re-read settled
     // payments AFTER it, before draft reservation or any new payment row.
     // m3 invariant (CP-REFUND-FLOW-REDESIGN step 2): `getOrder` carries no
@@ -3559,6 +3567,20 @@ export class OrderFlowService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1169 r1: applies the consumable deposit held for the order's station
+   * session (`ServiceSessionsService.applyHeldDepositOnCharge`, the single
+   * routine). Resolved lazily: ServiceSessionsService injects this service.
+   * Returns the amount applied (0 when nothing was held).
+   */
+  private async applyServiceSessionHeldDeposit(orderId: number): Promise<number> {
+    if (!this.moduleRef) return 0;
+    const { ServiceSessionsService: ServiceSessionsToken } = require('../../service-sessions/service-sessions.service') as typeof import('../../service-sessions/service-sessions.service');
+    const serviceSessions = this.moduleRef.get(ServiceSessionsToken, { strict: false });
+    const { applied } = await serviceSessions.applyHeldDepositOnCharge(orderId);
+    return applied;
   }
 
   /** A projection error is reported after the payment has committed; it must
@@ -9716,7 +9738,12 @@ export class OrderFlowService {
       throw new BadRequestException('This order is not a credit sale');
     }
 
-    const remainingBalance = Number(order.remaining_balance);
+    // QUI-1169 r1: a held station deposit pays part of the account before the abono.
+    let remainingBalance = Number(order.remaining_balance);
+    if (order.service_session_id != null && (await this.applyServiceSessionHeldDeposit(orderId)) > 0) {
+      const refreshed = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { remaining_balance: true } });
+      remainingBalance = Number(refreshed?.remaining_balance ?? 0);
+    }
     if (remainingBalance <= 0) {
       throw new BadRequestException('This order has no remaining balance');
     }

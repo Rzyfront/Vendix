@@ -849,6 +849,46 @@ describe('OrderFlowService.payOrder — reserva del draft tras el claim POS (E.2
     expect(assertLinesAvailable).not.toHaveBeenCalled();
     expect(stockLevelManager.reserveStock).not.toHaveBeenCalled();
   });
+
+  describe('anticipo retenido de la estación (QUI-1169 r1)', () => {
+    const sessionPay = (sessionId: number | null) => {
+      const h = harness();
+      let applied = 0;
+      (h.service as any).getOrder.mockImplementation(async () => ({
+        id: 1, state: h.getState(), store_id: 4, customer_id: 44, delivery_type: 'direct_delivery',
+        grand_total: 500, currency: 'COP', service_session_id: sessionId,
+        payments: applied ? [{ state: 'succeeded', amount: applied }] : [],
+      }));
+      h.prismaMock.service_budgets = { findFirst: jest.fn(async () => ({ amount: 500, currency: 'COP', is_system: true })) };
+      const serviceSessions = {
+        applyHeldDepositOnCharge: jest.fn(async () => {
+          applied = 200;
+          return { applied: 200 };
+        }),
+      };
+      // Lazy services resolved through ModuleRef: the station sessions (deposit) and the table projection (no-op).
+      const tableSessions = { projectOrderPaymentToTableSession: jest.fn(async () => undefined) };
+      (h.service as any).moduleRef = {
+        get: jest.fn((token: { name?: string }) => (token?.name === 'ServiceSessionsService' ? serviceSessions : tableSessions)),
+      };
+      return { h, serviceSessions };
+    };
+
+    it('la cuenta de una sesión con anticipo cobrada por flow/pay (Órdenes/POS) cobra solo el saldo', async () => {
+      const { h, serviceSessions } = sessionPay(77);
+      await h.service.payOrder(1, DTO);
+      expect(serviceSessions.applyHeldDepositOnCharge).toHaveBeenCalledWith(1);
+      expect(serviceSessions.applyHeldDepositOnCharge).toHaveBeenCalledTimes(1);
+      expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(300);
+    });
+
+    it('no regresión: una orden sin sesión cobra igual que antes y no toca el anticipo', async () => {
+      const { h, serviceSessions } = sessionPay(null);
+      await h.service.payOrder(1, DTO);
+      expect(serviceSessions.applyHeldDepositOnCharge).not.toHaveBeenCalled();
+      expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(500);
+    });
+  });
 });
 
 describe('OrderFlowService.confirmDelivery — platos pendientes (E.4)', () => {

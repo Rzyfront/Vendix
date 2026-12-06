@@ -87,7 +87,7 @@ describe('buildSessionCharge (QUI-1169)', () => {
 
   it('no regresión: sin anticipo ni pagos el saldo es lo que deben las órdenes', () => {
     const charge = buildSessionCharge({ openedAt: opened, totalCents: 50_000_000, owedCents: 50_000_000, payments: [], depositHeldCents: 0, depositMethods: [] });
-    expect(charge).toEqual({ total: 500000, paid: 0, deposit_held: 0, due: 500000, deposit_leftover: 0, lines: [] });
+    expect(charge).toEqual({ total: 500000, paid: 0, deposit_held: 0, due: 500000, deposit_leftover: 0, reservation_fee: 0, lines: [] });
   });
 
   it('ignora los pagos que no asentaron dinero (pendiente, fallido) y suma la retención sufrida', () => {
@@ -120,5 +120,33 @@ describe('paymentMethodLabel / isDepositApplication', () => {
     expect(isDepositApplication({ gateway_response: { service_deposit: { source: 'deposit' } } })).toBe(true);
     expect(isDepositApplication({ gateway_response: { wompi: {} } })).toBe(false);
     expect(isDepositApplication({ gateway_response: null })).toBe(false);
+  });
+});
+
+describe('buildSessionCharge con alquiler en otra orden (QUI-1169 r1 P2-2)', () => {
+  const base = {
+    openedAt: opened,
+    totalCents: 40_000_000,
+    // consumo pendiente $100.000 + alquiler pendiente $300.000
+    owedCents: 40_000_000,
+    depositCoverableCents: 10_000_000,
+    payments: [],
+    depositHeldCents: 20_000_000,
+    depositMethods: ['Efectivo'],
+  };
+
+  it('consumo $100.000, alquiler $300.000, anticipo $200.000: el saldo real es $300.000 y sobran $100.000', () => {
+    const charge = buildSessionCharge(base);
+    expect(charge).toMatchObject({ total: 400000, deposit_held: 200000, due: 300000, deposit_leftover: 100000, reservation_fee: 0 });
+  });
+
+  it('con consumo mínimo el sobrante sale como «Gastos de reserva», ya pagado por el anticipo', () => {
+    const charge = buildSessionCharge({ ...base, reservationFeeCents: 10_000_000 });
+    expect(charge).toMatchObject({ total: 500000, due: 300000, deposit_leftover: 0, reservation_fee: 100000 });
+  });
+
+  it('no regresión: sin orden de alquiler aparte el anticipo cubre todo lo pendiente', () => {
+    const charge = buildSessionCharge({ ...base, totalCents: 50_000_000, owedCents: 50_000_000, depositCoverableCents: undefined });
+    expect(charge).toMatchObject({ due: 300000, deposit_leftover: 0, reservation_fee: 0 });
   });
 });

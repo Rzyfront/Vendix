@@ -47,6 +47,11 @@ export interface SessionChargeSummary {
   due: number;
   /** Deposit left over when it covers the whole account (refunded or credited at settlement). */
   deposit_leftover: number;
+  /**
+   * "Gastos de reserva": under the minimum-spend policy the deposit left over is billed on the account instead
+   * of refunded (already paid by the deposit, so it never adds to `due`). 0 otherwise.
+   */
+  reservation_fee: number;
   lines: SessionChargeLine[];
 }
 
@@ -62,6 +67,16 @@ export interface SessionChargeInput {
   depositHeldCents: number;
   /** Labels of how the consumable deposit was received. */
   depositMethods: readonly string[];
+  /**
+   * What the session account (consumption order) still owes. The deposit is applied only to that account, never
+   * to the separate rental order, so it covers at most this. Defaults to `owedCents` (no separate rental order).
+   */
+  depositCoverableCents?: number;
+  /**
+   * "Gastos de reserva" of the minimum-spend policy (deposit received − consumption), billed instead of refunded.
+   * Capped at the deposit left over after it pays the session account. 0 or absent otherwise.
+   */
+  reservationFeeCents?: number;
 }
 
 /** Label of the payment method of a payment row: the store's name, else the system name, else the type. */
@@ -122,12 +137,18 @@ export function buildSessionCharge(input: SessionChargeInput): SessionChargeSumm
   }
   const paidCents = lines.filter((line) => !line.pending).reduce((sum, line) => sum + toCents(line.amount), 0);
   const owedCents = Math.max(0, input.owedCents);
+  // The deposit only pays the session account: a separate rental order is still collected in full (QUI-1169 r1).
+  const coverableCents = Math.min(owedCents, Math.max(0, input.depositCoverableCents ?? owedCents));
+  const appliedCents = Math.min(heldCents, coverableCents);
+  const leftoverCents = heldCents - appliedCents;
+  const feeCents = Math.min(leftoverCents, Math.max(0, input.reservationFeeCents ?? 0));
   return {
-    total: centsToAmount(Math.max(0, input.totalCents)),
+    total: centsToAmount(Math.max(0, input.totalCents) + feeCents),
     paid: centsToAmount(paidCents),
     deposit_held: centsToAmount(heldCents),
-    due: centsToAmount(Math.max(0, owedCents - heldCents)),
-    deposit_leftover: centsToAmount(Math.max(0, heldCents - owedCents)),
+    due: centsToAmount(owedCents - appliedCents),
+    deposit_leftover: centsToAmount(leftoverCents - feeCents),
+    reservation_fee: centsToAmount(feeCents),
     lines,
   };
 }
