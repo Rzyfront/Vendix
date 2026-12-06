@@ -94,7 +94,7 @@ describe('ERROR_MESSAGES — SUBSCRIPTION_011 (plan retired from catalog)', () =
     const copy = (ERROR_MESSAGES['SUBSCRIPTION_011'] ?? '').toLowerCase();
 
     expect(copy).toContain('retirado');
-    expect(copy).toContain('catalogo');
+    expect(copy).toContain('catálogo');
     expect(copy).toContain('vigente');
   });
 

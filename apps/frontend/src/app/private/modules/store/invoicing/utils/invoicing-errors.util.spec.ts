@@ -153,7 +153,7 @@ describe('describeApiFailure — copy curado de notas crédito/débito', () => {
     const failure = describeApiFailure(
       httpError({
         error_code: 'INVOICING_FIND_001',
-        message: 'No se encontro la factura.',
+        message: 'No se encontró la factura.',
       }),
     );
 
