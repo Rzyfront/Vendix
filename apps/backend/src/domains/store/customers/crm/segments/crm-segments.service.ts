@@ -54,6 +54,11 @@ export class CrmSegmentsService {
     return { count, sample, filter: segment.filter };
   }
 
+  /** Cities offered by the guided `city` condition. */
+  cities() {
+    return this.query.cities();
+  }
+
   async create(dto: CreateCrmSegmentDto) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_SEGMENT_002);
     const manual = dto.is_dynamic === false;

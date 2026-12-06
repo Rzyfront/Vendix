@@ -75,6 +75,47 @@ describe('segment filter compiler', () => {
       expect(sql.values).toEqual(['2026-08-02T15:00:00.000Z']);
     });
 
+    it('matches the city of any billing or shipping address, case-insensitive', () => {
+      const eq = compile(one('city', 'eq', '  Bogotá '));
+      expect(eq.text).toContain(
+        `EXISTS (SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping') AND lower(btrim(a."city")) = lower($1::text))`,
+      );
+      expect(eq.values).toEqual(['Bogotá']);
+      const list = compile(one('city', 'in', ['Riohacha', 'Maicao']));
+      expect(list.text).toContain('IN (SELECT lower(x) FROM unnest($1::text[]) x)');
+      expect(list.values).toEqual([['Riohacha', 'Maicao']]);
+      expect(compile(one('city', 'neq', 'Cali')).text).toContain('NOT EXISTS');
+    });
+
+    it('reads birthdays from the store member profile with store-local periods', () => {
+      // 2026-10-31 15:00 UTC is Oct 31 in Bogotá: this month 10, next month 11.
+      const sql = compile(one('birthday', 'in', ['today', 'this_month', 'next_month']));
+      expect(sql.text).toContain('FROM "membership_profiles" mp WHERE mp."store_id" = su."store_id" AND mp."customer_id" = su."user_id"');
+      expect(sql.values).toEqual([10, 31, 10, 11]);
+      const december = compile(
+        one('birthday', 'eq', 'next_month'),
+        ctx({ now: new Date('2026-12-20T12:00:00Z') }),
+      );
+      expect(december.values).toEqual([1]);
+    });
+
+    it('uses the store-local day for birthdays near midnight', () => {
+      // 2026-11-01 03:00 UTC is still Oct 31 in Bogotá.
+      const sql = compile(
+        one('birthday', 'eq', 'this_month'),
+        ctx({ now: new Date('2026-11-01T03:00:00Z') }),
+      );
+      expect(sql.values).toEqual([10]);
+    });
+
+    it('finds abandoned carts with the analytics definition', () => {
+      const sql = compile(one('abandoned_cart', 'within_days', 7));
+      expect(sql.text).toContain(`c."store_id" = su."store_id" AND c."user_id" = su."user_id" AND c."state" = 'active'`);
+      expect(sql.text).toContain('EXISTS (SELECT 1 FROM "cart_items" ci WHERE ci."cart_id" = c."id")');
+      expect(sql.values).toEqual(['2026-10-31T14:30:00.000Z', '2026-10-24T15:00:00.000Z']);
+      expect(compile(one('abandoned_cart', 'exists', false)).text).toContain('NOT EXISTS (SELECT 1 FROM "carts" c');
+    });
+
     it('binds RFM membership from the shared scorer as an id list', () => {
       const sql = compile(one('rfm', 'in', ['Campeones', 'En riesgo']));
       expect(sql.text).toBe('(su."user_id" = ANY($1::int[]))');
@@ -171,6 +212,11 @@ describe('segment filter compiler', () => {
       ['extra keys in a rule', { op: 'and', rules: [{ field: 'tag', cmp: 'eq', value: 1, sql: 'x' }] }, /Claves no permitidas/],
       ['extra keys in a group', { op: 'and', rules: [{ field: 'tag', cmp: 'eq', value: 1 }], raw: '1=1' }, /Claves no permitidas/],
       ['a non-object filter', 'tag = 1', /grupo/],
+      ['an empty city', one('city', 'eq', '   '), /texto/],
+      ['a birthday period outside the catalog', one('birthday', 'eq', 'last_year'), /Valor no permitido/],
+      ['a range on birthdays', one('birthday', 'between', ['2026-01-01', '2026-02-01']), /Operador no permitido/],
+      ['abandoned carts without days', one('abandoned_cart', 'within_days', 0), /entero/],
+      ['an exact count of abandoned carts', one('abandoned_cart', 'eq', 1), /Operador no permitido/],
     ])('rejects %s', (_name, raw, message) => rejects(raw, message));
 
     it('rejects more than the maximum number of rules', () => {

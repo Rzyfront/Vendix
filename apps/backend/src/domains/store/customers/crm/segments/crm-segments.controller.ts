@@ -36,6 +36,13 @@ export class CrmSegmentsController {
     return this.response.success(await this.service.list());
   }
 
+  /** Cities of the store customers, for the guided «Vive en» condition. */
+  @Get('options/cities')
+  @Permissions('store:customers:read')
+  async cities() {
+    return this.response.success(await this.service.cities());
+  }
+
   @Post('preview')
   @Permissions('store:customers:read')
   async preview(@Body() dto: PreviewCrmSegmentDto) {

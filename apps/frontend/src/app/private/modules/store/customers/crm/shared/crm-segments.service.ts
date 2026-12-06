@@ -73,6 +73,13 @@ export class CrmSegmentsService {
       .pipe(map((r) => r.data));
   }
 
+  /** Cities of the store customers, for the guided «Vive en» condition. */
+  segmentCities(): Observable<string[]> {
+    return this.http
+      .get<ApiResponse<string[]>>(`${this.segmentsUrl}/options/cities`)
+      .pipe(map((r) => r.data));
+  }
+
   previewSegment(filter: SegmentGroup): Observable<SegmentPreview> {
     return this.http
       .post<ApiResponse<SegmentPreview>>(`${this.segmentsUrl}/preview`, { filter })
