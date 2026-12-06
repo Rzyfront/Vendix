@@ -697,6 +697,14 @@ export class StoresService {
   }
 
   async getGlobalDashboard() {
+    // `stores` is not store-scoped in StorePrismaService: pin every store count
+    // to the store of the request context so a store user never sees totals
+    // of other tenants. A context without store matches nothing (id 0).
+    const context = RequestContextService.getContext();
+    const scope = context?.is_super_admin
+      ? {}
+      : { id: context?.store_id ?? 0 };
+
     // Get all stores counts by status
     const [
       totalStores,
@@ -709,21 +717,22 @@ export class StoresService {
       totalProducts,
     ] = await Promise.all([
       // Total stores count
-      this.prisma.stores.count(),
+      this.prisma.stores.count({ where: scope }),
 
       // Active stores count
       this.prisma.stores.count({
-        where: { is_active: true },
+        where: { ...scope, is_active: true },
       }),
 
       // Inactive stores count
       this.prisma.stores.count({
-        where: { is_active: false },
+        where: { ...scope, is_active: false },
       }),
 
       // Suspended stores (assuming suspended means inactive with specific conditions)
       this.prisma.stores.count({
         where: {
+          ...scope,
           is_active: false,
           // Add additional conditions if needed for suspended status
         },
@@ -732,6 +741,7 @@ export class StoresService {
       // Draft stores (assuming draft means recently created but not active)
       this.prisma.stores.count({
         where: {
+          ...scope,
           is_active: false,
           created_at: {
             gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), // Last 7 days

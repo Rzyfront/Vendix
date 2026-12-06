@@ -114,6 +114,33 @@ describe('Store StoresService — only the store of the request context', () => 
   });
 });
 
+describe('Store StoresService — stats only count the context store', () => {
+  it('store counts are pinned to the store of the request context', async () => {
+    const prisma = createPrismaMock({
+      stores: ['count'],
+      orders: ['count', 'aggregate'],
+      products: ['count'],
+    });
+    prisma.stores.count.mockResolvedValue(1);
+    prisma.orders.count.mockResolvedValue(0);
+    prisma.orders.aggregate.mockResolvedValue({ _sum: { grand_total: null } });
+    prisma.products.count.mockResolvedValue(0);
+    const service = new StoresService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await asStoreA(() => service.getGlobalDashboard());
+
+    expect(prisma.stores.count).toHaveBeenCalled();
+    for (const [args] of prisma.stores.count.mock.calls) {
+      expect(args?.where?.id).toBe(STORE_A);
+    }
+  });
+});
+
 describe('StoresController — a foreign store is a real 404', () => {
   it('rethrows not found as HTTP 404, same as a missing id', async () => {
     const { service } = build();
