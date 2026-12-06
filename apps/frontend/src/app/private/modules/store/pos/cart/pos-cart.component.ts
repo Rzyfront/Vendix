@@ -280,6 +280,17 @@ import {
                   [canApplyTier]="canApplyPricingTier()"
                   (apply)="applyCustomerTier.emit()"
                 />
+                @if (canEditCustomer()) {
+                  <button
+                    type="button"
+                    (click)="editCustomer.emit()"
+                    class="w-6 h-6 flex items-center justify-center text-slate-500 hover:text-primary hover:bg-white border border-transparent hover:border-slate-200 rounded-md transition-all cursor-pointer"
+                    title="Editar datos del cliente"
+                    [attr.aria-label]="'Editar datos de ' + customerDisplayName(customer)"
+                  >
+                    <app-icon name="square-pen" [size]="13"></app-icon>
+                  </button>
+                }
                 <button
                   type="button"
                   (click)="openCustomerModal.emit()"
@@ -1767,6 +1778,9 @@ private cartService = inject(PosCartService);
   readonly canApplyPricingTier = computed(() =>
     this.hasPermission('store:products:apply_pricing_tier'),
   );
+  readonly canEditCustomer = computed(() =>
+    this.hasPermission('store:customers:update'),
+  );
 
   /**
    * QUI-648 — por qué una línea no ofrece presentaciones, en lenguaje del
@@ -1846,6 +1860,8 @@ private cartService = inject(PosCartService);
    */
   readonly openCustomerModal = output<void>();
   readonly clearCustomer = output<void>();
+  /** QUI-1085 — edit the assigned customer's record from the POS. */
+  readonly editCustomer = output<void>();
   /** Tarifa del cliente aplicado (la resuelve el shell POS). */
   readonly customerTier = input<CustomerTierRef | null>(null);
   /** Aplicar la tarifa del cliente a la orden: lo resuelve el shell POS. */

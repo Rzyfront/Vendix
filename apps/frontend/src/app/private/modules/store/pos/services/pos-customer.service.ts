@@ -1,6 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 import { Observable, of, throwError } from 'rxjs';
-import { catchError, delay, map, tap } from 'rxjs/operators';
+import { catchError, map, tap } from 'rxjs/operators';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { environment } from '../../../../../../environments/environment';
@@ -290,7 +290,10 @@ export class PosCustomerService {
   }
 
   /**
-   * Update customer information
+   * QUI-1085 — persist a customer edit made from the POS
+   * (`PATCH /store/customers/:id`). The local list and the selected customer
+   * are refreshed from the server answer only; on error nothing local changes
+   * and the error propagates so the modal stays open with a toast.
    */
   updateCustomer(
     id: number,
@@ -298,38 +301,36 @@ export class PosCustomerService {
   ): Observable<PosCustomer> {
     this.loading.set(true);
 
-    return of(updates).pipe(
-      delay(250),
-      map((updates) => {
-        const currentCustomers = this.customers();
-        const customerIndex = currentCustomers.findIndex((c) => c.id === id);
-
-        if (customerIndex === -1) {
-          throw new Error('Customer not found');
-        }
-
-        const updatedCustomer = {
-          ...currentCustomers[customerIndex],
-          ...updates,
-          name:
-            updates.first_name || updates.last_name
-              ? `${updates.first_name || currentCustomers[customerIndex].first_name} ${updates.last_name || currentCustomers[customerIndex].last_name}`.trim()
-              : currentCustomers[customerIndex].name,
-          updated_at: new Date(),
-        };
-
-        currentCustomers[customerIndex] = updatedCustomer;
-        this.customers.set([...currentCustomers]);
-
-        // Update selected customer if it's the same
-        const selectedCustomer = this.selectedCustomer();
-        if (selectedCustomer?.id === id) {
-          this.selectedCustomer.set(updatedCustomer);
-        }
-
-        return updatedCustomer;
+    return this.http.patch<any>(`${this.apiUrl}/${id}`, updates).pipe(
+      map((response) => {
+        const fresh = this.mapApiCustomerToPosCustomer(
+          response?.data ?? response,
+        );
+        // Frontend-only fields (chosen establishment, queue link) are not
+        // part of the customer record: keep them from the local copy.
+        const local =
+          this.selectedCustomer()?.id === id
+            ? this.selectedCustomer()
+            : this.customers().find((c) => c.id === id);
+        return local
+          ? {
+              ...fresh,
+              preferred_address_id: local.preferred_address_id,
+              queueEntryId: local.queueEntryId,
+              fromQueue: local.fromQueue,
+            }
+          : fresh;
       }),
-      tap(() => this.loading.set(false)),
+      tap((updated) => {
+        const current = this.customers();
+        if (current.some((c) => c.id === id)) {
+          this.customers.set(current.map((c) => (c.id === id ? updated : c)));
+        }
+        if (this.selectedCustomer()?.id === id) {
+          this.selectedCustomer.set(updated);
+        }
+        this.loading.set(false);
+      }),
       catchError((error) => {
         this.loading.set(false);
         return throwError(() => error);
@@ -480,6 +481,10 @@ export class PosCustomerService {
       document_number: apiCustomer.document_number,
       legal_name: apiCustomer.legal_name ?? null,
       person_type: apiCustomer.person_type ?? null,
+      // QUI-1085 — the edit form reads these back; without them a save would
+      // send the regime empty and the withholding flag as false.
+      tax_regime: apiCustomer.tax_regime ?? null,
+      is_withholding_agent: apiCustomer.is_withholding_agent,
       addresses: (apiCustomer.addresses || []).map((addr: any) => ({
         id: addr.id,
         address_line1: addr.address_line1,
