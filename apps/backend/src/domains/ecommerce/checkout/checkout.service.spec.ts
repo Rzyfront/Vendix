@@ -1992,7 +1992,14 @@ describe('CheckoutService - promotions and coupons', () => {
 
           await service.checkout({
             ...guestDto,
-            guest_customer: { first_name: 'Otra', last_name: 'Persona', email: 'ana@example.com', phone: '311 000 0000' },
+            guest_customer: {
+              first_name: 'Otra',
+              last_name: 'Persona',
+              email: 'ana@example.com',
+              phone: '311 000 0000',
+              document_type: 'CC',
+              document_number: '1.098.765.432',
+            },
           } as any);
 
           const contact = {
@@ -2000,7 +2007,12 @@ describe('CheckoutService - promotions and coupons', () => {
             contact_phone: '3110000000',
             contact_email: 'ana@example.com',
           };
-          expect(prisma.orders.create.mock.calls[0][0].data).toMatchObject({ customer_id: 77, ...contact });
+          expect(prisma.orders.create.mock.calls[0][0].data).toMatchObject({
+            customer_id: 77,
+            ...contact,
+            contact_document_type: 'CC',
+            contact_document_number: '1098765432',
+          });
           expect(linkBookings).toHaveBeenCalledWith({
             where: { id: 55, store_id: 1, order_id: null },
             data: { order_id: 1, ...contact, updated_at: expect.any(Date) },
@@ -3386,13 +3398,32 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create.mock.calls[0][0].data).not.toHaveProperty('contact_name');
     });
 
+    it('checkout con sesión: la orden no guarda el documento escrito', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(5);
+      mockOrderCreate(10000);
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Juan', document_type: 'CC', document_number: '1098765432' },
+      } as any);
+      const data = prisma.orders.create.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('contact_document_type');
+      expect(data).not.toHaveProperty('contact_document_number');
+    });
+
     it('whatsappCheckout: el invitado deja su contacto en la orden', async () => {
       (service as any).customersService.resolveGuestCustomerForCheckout
         .mockResolvedValue({ customer_id: 77, was_created: false, was_updated: false });
       mockOrderCreate(10000);
       await service.whatsappCheckout({
         items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-        guest_customer: { first_name: 'María', email: 'maria@example.com', phone: '3001234567' },
+        guest_customer: {
+          first_name: 'María',
+          email: 'maria@example.com',
+          phone: '3001234567',
+          document_type: 'NIT',
+          document_number: '900123456-8',
+        },
       } as any);
 
       expect(prisma.orders.create.mock.calls[0][0].data).toMatchObject({
@@ -3400,6 +3431,8 @@ describe('CheckoutService - promotions and coupons', () => {
         contact_name: 'María',
         contact_phone: '3001234567',
         contact_email: 'maria@example.com',
+        contact_document_type: 'NIT',
+        contact_document_number: '900123456',
       });
     });
 

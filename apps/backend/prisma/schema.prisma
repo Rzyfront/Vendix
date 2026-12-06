@@ -1988,6 +1988,10 @@ model orders {
   contact_name                                    String?                    @db.VarChar(200)
   contact_phone                                   String?                    @db.VarChar(40)
   contact_email                                   String?                    @db.VarChar(255)
+  /// Document typed at a guest checkout. Used as the invoice acquirer only when
+  /// the linked customer profile has no document; never copied onto it.
+  contact_document_type                           String?                    @db.VarChar(10)
+  contact_document_number                         String?                    @db.VarChar(50)
   order_number                                    String                    @db.VarChar(50)
   shipping_address_id                             Int?
   billing_address_id                              Int?

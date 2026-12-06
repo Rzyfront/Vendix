@@ -160,6 +160,9 @@ export interface Order {
   contact_name?: string | null;
   contact_phone?: string | null;
   contact_email?: string | null;
+  /** Document typed by a guest at checkout; used on the invoice only when the profile has none. */
+  contact_document_type?: string | null;
+  contact_document_number?: string | null;
   store_id: number;
   order_number: string;
   state: OrderState;

@@ -1,4 +1,5 @@
 import { normalizeEmail } from './email.util';
+import { normalizeNit } from './nit.util';
 
 /** Contact columns of `orders` and `bookings` (see migration 20270222090000). */
 export interface GuestContactColumns {
@@ -38,4 +39,35 @@ export function toGuestContactColumns(
     : null;
   if (!name && !phone && !email) return null;
   return { contact_name: name, contact_phone: phone, contact_email: email };
+}
+
+/** Document columns of `orders` (see migration 20270223090000). */
+export interface GuestDocumentColumns {
+  contact_document_type: string | null;
+  contact_document_number: string | null;
+}
+
+/**
+ * Document a visitor typed at a guest checkout, shaped for the order row. It
+ * is never copied onto an existing customer's profile; invoicing uses it as
+ * the acquirer only when that profile has no document. A NIT keeps only its
+ * number (the DIAN derives the verification digit from it). Returns null when
+ * no number was typed.
+ */
+export function toGuestDocumentColumns(
+  guest:
+    | { document_type?: string | null; document_number?: string | null }
+    | null
+    | undefined,
+): GuestDocumentColumns | null {
+  if (!guest) return null;
+  const type = guest.document_type?.trim().toUpperCase().slice(0, 10) || null;
+  const raw = guest.document_number?.trim() ?? '';
+  const number =
+    (type === 'NIT' || type === '31'
+      ? normalizeNit(raw).number
+      : raw.toUpperCase().replace(/[\s\-.]/g, '')
+    ).slice(0, 50) || null;
+  if (!number) return null;
+  return { contact_document_type: type, contact_document_number: number };
 }

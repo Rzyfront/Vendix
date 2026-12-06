@@ -21,6 +21,9 @@ export interface OrderHolderSourceRows {
     last_name?: string | null;
     verification_digit?: string | null;
   } | null;
+  /** Document typed at a guest checkout (never copied onto the profile). */
+  contact_document_type?: string | null;
+  contact_document_number?: string | null;
   invoice_data_requests?: Array<{
     document_type?: string | null;
     document_number?: string | null;
@@ -34,6 +37,12 @@ export interface OrderHolderSourceRows {
  * identified customer, otherwise the newest guest invoice-data request — and
  * never fields mixed between the two (a mixed identity is the half-identity
  * defect `resolveAcquirerRail` exists to close).
+ *
+ * Guest checkout: a purchase without a session never rewrites the matched
+ * customer's profile, so the document the buyer typed lives on the order
+ * (`contact_document_*`). When the profile has NO document, that typed
+ * document (type and number together) completes the customer source; a
+ * profile that already has one always wins.
  */
 export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
   source: OrderHolderSource;
@@ -41,11 +50,15 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
 } {
   const users = order.users;
   if (users) {
+    const typed_number = trim(order.contact_document_number);
+    const use_typed = !trim(users.document_number) && Boolean(typed_number);
     return {
       source: 'customer',
       input: {
-        document_type: users.document_type,
-        document_number: users.document_number,
+        document_type: use_typed
+          ? trim(order.contact_document_type) || null
+          : users.document_type,
+        document_number: use_typed ? typed_number : users.document_number,
         legal_name: users.legal_name,
         first_name: users.first_name,
         last_name: users.last_name,

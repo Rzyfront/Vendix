@@ -268,6 +268,8 @@ export class OneShotEmissionService {
             verification_digit: true,
           },
         },
+        contact_document_type: true,
+        contact_document_number: true,
         invoice_data_requests: {
           orderBy: { created_at: 'desc' },
           take: 1,
@@ -406,6 +408,8 @@ export class OneShotEmissionService {
       grand_total?: unknown;
       payments?: Array<{ state: string; amount: unknown }>;
       users?: Parameters<typeof evaluateOrderHolder>[0]['users'];
+      contact_document_type?: string | null;
+      contact_document_number?: string | null;
       invoice_data_requests?: Parameters<typeof evaluateOrderHolder>[0]['invoice_data_requests'];
     },
     emit_options?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,

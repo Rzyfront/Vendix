@@ -3239,6 +3239,8 @@ export class InvoicingService {
   private buildOrderAcquirerSnapshot(
     order: {
       users?: any;
+      contact_document_type?: string | null;
+      contact_document_number?: string | null;
       invoice_data_requests?: any[] | null;
     },
     opts?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
@@ -3313,6 +3315,8 @@ export class InvoicingService {
             fiscal_responsibilities: true,
           },
         },
+        contact_document_type: true,
+        contact_document_number: true,
         invoice_data_requests: { orderBy: { created_at: 'desc' }, take: 1 },
       },
     });

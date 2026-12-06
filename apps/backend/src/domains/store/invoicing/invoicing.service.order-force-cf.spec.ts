@@ -89,7 +89,11 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
     is_withholding_agent: false,
   };
 
-  const draft = async (opts?: { force_final_consumer?: boolean }, users: any = customer) => {
+  const draft = async (
+    opts?: { force_final_consumer?: boolean },
+    users: any = customer,
+    order_extra: Record<string, unknown> = {},
+  ) => {
     const items = [
       buildOrderItem({
         quantity: 1,
@@ -101,7 +105,7 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
       }),
     ];
     prisma.orders.findFirst.mockResolvedValue(
-      buildOrder({ order_items: items, users, customer_id: users ? 5 : null }),
+      buildOrder({ order_items: items, users, customer_id: users ? 5 : null, ...order_extra }),
     );
     prisma.invoice_items.findMany.mockResolvedValue([{ id: 501 }]);
     await service.createFromOrder(ORDER_ID, opts);
@@ -121,6 +125,36 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
     expect(data.customer_tax_id).toBe('1020304050');
     expect(data.customer_name).toBe('Juan Pérez');
     expect(data.customer_document_type).toBe('CC');
+  });
+
+  describe('documento escrito en la compra sin sesión (orders.contact_document_*)', () => {
+    const typed = { contact_document_type: 'CC', contact_document_number: '1098765432' };
+    const profileWithoutDoc = {
+      ...customer,
+      last_name: 'Pérez',
+      document_type: null,
+      document_number: null,
+      verification_digit: null,
+    };
+
+    it('ficha sin documento: la factura usa el documento escrito en la orden', async () => {
+      const data = await draft(undefined, profileWithoutDoc, typed);
+      expect(data.customer_tax_id).toBe('1098765432');
+      expect(data.customer_document_type).toBe('CC');
+      expect(data.customer_name).toBe('Juan Pérez');
+      expect(data.customer_id).toBe(5);
+    });
+
+    it('ficha con documento: manda la ficha, no el escrito', async () => {
+      const data = await draft(undefined, { ...customer, last_name: 'Pérez' }, typed);
+      expect(data.customer_tax_id).toBe('1020304050');
+      expect(data.customer_document_type).toBe('CC');
+    });
+
+    it('force_final_consumer sigue saliendo a Consumidor final', async () => {
+      const data = await draft({ force_final_consumer: true }, profileWithoutDoc, typed);
+      expect(data.customer_tax_id).toBe('222222222222');
+    });
   });
 
   it('force_final_consumer: CF aunque el cliente esté completo, sin DV ni responsabilidades, conservando el vínculo', async () => {

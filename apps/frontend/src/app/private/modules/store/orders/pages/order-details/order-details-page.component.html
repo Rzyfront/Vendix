@@ -544,17 +544,39 @@
                     </div>
                   }
 
-                  @if (guestContactLine(orderData); as typed) {
-                    <app-tooltip size="sm" position="top" content="Datos escritos al comprar sin sesión. La ficha del cliente no se cambió.">
-                      <div class="customer-contact-line" tabindex="0">
+                  @if (guestContact(); as typed) {
+                    <div class="guest-contact-block" data-testid="guest-contact-block">
+                      <div class="guest-contact-head">
                         <span class="customer-contact-icon">
                           <app-icon name="user" size="13"></app-icon>
                         </span>
-                        <span class="customer-contact-copy">
-                          <strong>Escrito al comprar: {{ typed }}</strong>
-                        </span>
+                        <span class="guest-contact-title">Escrito al comprar</span>
+                        @if (typed.differences.length) {
+                          <app-tooltip size="sm" position="top" [content]="guestContactDiffTooltip()">
+                            <span class="guest-contact-pill" tabindex="0">Difiere de la ficha</span>
+                          </app-tooltip>
+                        }
                       </div>
-                    </app-tooltip>
+                      <div class="guest-contact-values">
+                        @if (typed.name) { <span>{{ typed.name }}</span> }
+                        @if (typed.phone) { <span>{{ typed.phone }}</span> }
+                        @if (typed.email) { <span>{{ typed.email }}</span> }
+                        @if (typed.document) {
+                          <span class="guest-contact-doc">
+                            {{ typed.document }}
+                            @if (typed.document_differs) {
+                              <app-tooltip size="sm" position="top" content="El documento escrito al comprar es distinto al de la ficha. La factura usa el documento de la ficha.">
+                                <span class="guest-contact-pill" tabindex="0" data-testid="guest-document-differs-pill">Documento distinto al de la ficha</span>
+                              </app-tooltip>
+                            } @else if (typed.document_used_for_invoice) {
+                              <app-tooltip size="sm" position="top" content="La ficha del cliente no tiene documento: la factura de esta orden usa el documento escrito al comprar.">
+                                <span class="guest-contact-pill is-info" tabindex="0">Se usa al facturar</span>
+                              </app-tooltip>
+                            }
+                          </span>
+                        }
+                      </div>
+                    </div>
                   }
                 </div>
               </section>
