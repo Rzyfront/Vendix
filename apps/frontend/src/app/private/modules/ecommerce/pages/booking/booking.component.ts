@@ -349,10 +349,10 @@ export class BookingComponent implements OnInit {
   freeBookingTime = signal<string | null>(null);
   freeBookingEndTime = signal<string | null>(null);
   /**
-   * QUI-1155 / QUI-1123 r2: a free booking has no professional, so the entry is free — like
-   * the backend, a service longer than an hour gets an entry every 30 min inside the window
-   * and runs its whole duration from it (the end time wraps past midnight); a service of
-   * 30 / 60 min keeps the grid of its own duration.
+   * QUI-1155 / QUI-1123 r3: a free booking has no professional, so the entry is free — like
+   * the backend, every service gets an entry every 30 min inside the window; one longer than
+   * an hour runs its whole duration from it (the end time wraps past midnight), one of an
+   * hour or less still ends inside the window.
    */
   readonly freeBookingSlots = computed(() => freeEntryClockSlots(this.durationSource().minutes || 60));
 

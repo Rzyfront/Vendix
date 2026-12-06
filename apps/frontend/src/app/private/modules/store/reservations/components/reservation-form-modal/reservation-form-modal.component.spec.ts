@@ -223,7 +223,8 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
     return component;
   };
 
-  for (const [minutes, rows] of [[720, 30], [2880, 30], [60, 60], [30, 30]] as const) {
+  // QUI-1123 r3: every service, 60 min included, uses the 30 min entry rows.
+  for (const [minutes, rows] of [[720, 30], [2880, 30], [60, 30], [30, 30]] as const) {
     it(`P1-1: ${minutes} min → filas de ${rows} min en la grilla del día`, () => {
       expect(create({ service_duration_minutes: minutes }).calendarSlotMinutes()).toBe(rows);
     });
@@ -379,11 +380,35 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
       expect(c.validateTimeAgainstProviderSchedule(SAT, '16:30', '18:30')).toContain('fuera del horario del proveedor');
     });
 
-    it('30 y 60 min conservan su rejilla; el buffer cuenta para pasar al paso de 30', () => {
-      expect(fresh({ service_duration_minutes: 30 }).usesEntryStep()).toBeFalse();
-      expect(fresh({ service_duration_minutes: 60 }).calendarSlotMinutes()).toBe(60);
-      expect(fresh({ service_duration_minutes: 45, buffer_minutes: 15 }).calendarSlotMinutes()).toBe(45);
-      expect(fresh({ service_duration_minutes: 60, buffer_minutes: 15 }).calendarSlotMinutes()).toBe(30);
+    // QUI-1123 r3 (Rafael): every service enters every 30 min; the buffer never changes the grid.
+    it('r3: todo servicio usa el paso de 30 min (30 y 60 min incluidos) y el buffer no cambia la rejilla', () => {
+      for (const service of [
+        { service_duration_minutes: 30 },
+        { service_duration_minutes: 60 },
+        { service_duration_minutes: 45, buffer_minutes: 15 },
+        { service_duration_minutes: 60, buffer_minutes: 15 },
+        { service_duration_minutes: 90 },
+      ]) {
+        const c = fresh(service);
+        expect(c.usesEntryStep()).withContext(JSON.stringify(service)).toBeTrue();
+        expect(c.calendarSlotMinutes()).withContext(JSON.stringify(service)).toBe(30);
+      }
+    });
+
+    it('r3: servicio de 60 min — la entrada que cruza una cita se reporta reservada y la libre pasa', () => {
+      const c = create({ service_duration_minutes: 60 });
+      availability.and.returnValue(
+        of([slot('08:00', '09:00', true), slot('08:30', '09:30', false), slot('09:00', '10:00', false), slot('10:00', '11:00', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '08:00', end: '08:30' },
+        { start: '10:00', end: '10:30' },
+      ]);
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '09:30')).toBe('Ese horario ya está reservado');
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:00', '09:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '17:30', '18:30')).toContain('fuera del horario del proveedor');
     });
 
     it('paquete de agenda libre entra cada 30 min; el de agenda fija solo a la hora de su salida', () => {

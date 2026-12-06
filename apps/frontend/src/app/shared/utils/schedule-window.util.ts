@@ -144,46 +144,37 @@ export function clockTimeOf(minutes: number): string {
 }
 
 /**
- * Agenda entry rule — mirror of the backend `schedule-window.util.ts` (QUI-1155, QUI-1123 r2):
- *  - a service whose duration + buffer fits in an hour (30 / 60 min) keeps the grid of its
- *    own duration, as before;
- *  - a longer one offers an entry every `AGENDA_ENTRY_STEP_MINUTES`;
+ * Agenda entry rule — mirror of the backend `schedule-window.util.ts` (QUI-1155, QUI-1123 r3):
+ *  - every service offers an entry every `AGENDA_ENTRY_STEP_MINUTES` (30 and 60 min services
+ *    included); the buffer never moves the grid, it only pads the occupancy;
  *  - the whole span must fit in the window (a professional's working hours), except a
- *    service of 12 h or more, and a free booking (no professional), which only need the
- *    ENTRY inside the window and run their whole duration from it, past the closing time.
+ *    service of 12 h or more, and a free booking (no professional) longer than an hour,
+ *    which only need the ENTRY inside the window and run their whole duration from it, past
+ *    the closing time.
  */
 export const LONG_SERVICE_MIN_MINUTES = 720;
 export const AGENDA_ENTRY_STEP_MINUTES = 30;
-export const OWN_GRID_MAX_MINUTES = 60;
+export const FREE_ENTRY_FIT_MAX_MINUTES = 60;
 
 export function isLongServiceSpan(minutes: number): boolean {
   return minutes >= LONG_SERVICE_MIN_MINUTES;
 }
 
-/** True when the service enters on the 30 min agenda step instead of its own grid. */
-export function entersOnAgendaStep(duration: number, buffer = 0): boolean {
-  return duration + Math.max(0, buffer) > OWN_GRID_MAX_MINUTES;
-}
-
-/** Minutes between two consecutive entries of the agenda. */
-export function entryStepMinutes(duration: number, buffer = 0): number {
-  return entersOnAgendaStep(duration, buffer)
-    ? AGENDA_ENTRY_STEP_MINUTES
-    : Math.max(1, duration + Math.max(0, buffer));
+/** True when a free booking (no professional) of `duration` may run past the window end. */
+export function freeEntryRunsPastWindow(duration: number): boolean {
+  return duration > FREE_ENTRY_FIT_MAX_MINUTES;
 }
 
 /** Entries of a service inside `window` (see the rule above). */
-export function entrySpans(
-  window: Span,
-  duration: number,
-  buffer = 0,
-  options: { freeEntry?: boolean } = {},
-): Span[] {
+export function entrySpans(window: Span, duration: number, options: { freeEntry?: boolean } = {}): Span[] {
   const spans: Span[] = [];
   if (duration <= 0) return spans;
-  const free = isLongServiceSpan(duration) || (options.freeEntry === true && entersOnAgendaStep(duration, buffer));
-  const step = entryStepMinutes(duration, buffer);
-  for (let start = window.startMin; free ? start < window.endMin : start + duration <= window.endMin; start += step) {
+  const free = isLongServiceSpan(duration) || (options.freeEntry === true && freeEntryRunsPastWindow(duration));
+  for (
+    let start = window.startMin;
+    free ? start < window.endMin : start + duration <= window.endMin;
+    start += AGENDA_ENTRY_STEP_MINUTES
+  ) {
     spans.push({ startMin: start, endMin: start + duration });
   }
   return spans;
@@ -196,11 +187,10 @@ export function entrySpans(
  */
 export function freeEntryClockSlots(
   duration: number,
-  buffer = 0,
   openMin = 480,
   closeMin = 1080,
 ): Array<{ time: string; endTime: string }> {
-  return entrySpans({ startMin: openMin, endMin: closeMin }, duration, buffer, { freeEntry: true }).map((s) => ({
+  return entrySpans({ startMin: openMin, endMin: closeMin }, duration, { freeEntry: true }).map((s) => ({
     time: clockTimeOf(s.startMin),
     endTime: clockTimeOf(s.endMin),
   }));

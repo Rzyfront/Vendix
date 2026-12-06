@@ -244,7 +244,7 @@ export class BookingSlotPickerComponent {
     this.errorLoading.set(false);
 
     if (this.bookingMode() === 'free_booking') {
-      // QUI-1123 r2: same free-entry grid as the booking page (every 30 min past an hour).
+      // QUI-1123 r3: same free-entry grid as the booking page (an entry every 30 min).
       this.freeBookingSlots.set(freeEntryClockSlots(this.serviceDuration() || 60));
       this.loading.set(false);
       const dates = this.availableDates();

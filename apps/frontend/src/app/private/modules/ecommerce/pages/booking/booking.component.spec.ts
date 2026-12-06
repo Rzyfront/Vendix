@@ -265,12 +265,14 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(slots[19]).toEqual({ time: '17:30', endTime: '03:30' });
   });
 
-  it('QUI-1155 P2-1: un servicio de 1 h conserva su rejilla de 08:00 a 18:00', () => {
+  // QUI-1123 r3 (Rafael): every service enters every 30 min, 60 min included.
+  it('QUI-1123 r3: un servicio de 1 h entra cada 30 min y sigue terminando a las 18:00', () => {
     const c = create({ id: 12603, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60 });
     const slots = c.freeBookingSlots();
-    expect(slots).toHaveSize(10);
+    expect(slots).toHaveSize(19);
     expect(slots[0]).toEqual({ time: '08:00', endTime: '09:00' });
-    expect(slots[9]).toEqual({ time: '17:00', endTime: '18:00' });
+    expect(slots[1]).toEqual({ time: '08:30', endTime: '09:30' });
+    expect(slots[18]).toEqual({ time: '17:00', endTime: '18:00' });
   });
 });
 

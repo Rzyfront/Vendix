@@ -33,7 +33,6 @@ import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/pl
 import { bookingPaymentUrl } from '../../utils/booking-display.util';
 import {
   AGENDA_ENTRY_STEP_MINUTES,
-  entersOnAgendaStep,
   isLongServiceSpan,
   windowSpan,
 } from '../../../../../../shared/utils/schedule-window.util';
@@ -400,25 +399,13 @@ export class ReservationFormModalComponent {
     return 0;
   });
 
-  /** Buffer after the service, same precedence as the backend availability (`variant ?? product`). */
-  private readonly serviceBufferMinutes = computed(() => {
-    for (const source of [this.selectedVariant(), this.selectedService()]) {
-      const value = Number(source?.buffer_minutes);
-      if (source?.buffer_minutes != null && Number.isFinite(value)) return Math.max(0, value);
-    }
-    return 0;
-  });
-
   /**
-   * QUI-1123 r2 (Rafael): a service longer than an hour (duration + buffer) gets an entry
-   * every 30 min, so its spans overlap; 30 / 60 min keep the grid of their own duration.
-   * A package on a free agenda follows the same rule; a package booked by date or on a
-   * fixed departure time has no time step.
+   * QUI-1123 r3 (Rafael): every service gets an entry every 30 min (30 and 60 min services
+   * included), so its spans may overlap; the buffer never moves the grid (the backend pads
+   * the occupancy with it). A package on a free agenda follows the same rule; a package
+   * booked by date or on a fixed departure time has no time step.
    */
-  readonly usesEntryStep = computed(
-    () =>
-      entersOnAgendaStep(this.serviceDurationMinutes(), this.serviceBufferMinutes()) && !this.planBooksByDate(),
-  );
+  readonly usesEntryStep = computed(() => !this.planBooksByDate());
 
   /**
    * QUI-1155: services of 12 h or more only need their ENTRY inside the professional's
@@ -429,8 +416,8 @@ export class ReservationFormModalComponent {
   );
 
   /**
-   * Row height of the day grid: the duration for 30 / 60 min services; the entry step for
-   * longer ones, whose rows would otherwise collapse the grid to a few rows.
+   * Row height of the day grid: the 30 min entry step; the duration only for a package
+   * booked by date or on a fixed departure time.
    */
   readonly calendarSlotMinutes = computed(() =>
     this.usesEntryStep() ? AGENDA_ENTRY_STEP_MINUTES : this.serviceDurationMinutes() || 30,
@@ -1586,7 +1573,7 @@ export class ReservationFormModalComponent {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
       if (this.isBookedSlot(slot)) continue;
       const start = String(slot.start_time).substring(0, 5);
-      // QUI-1155 / QUI-1123 r2: an entry on the 30 min step is only its START hour (the
+      // QUI-1155 / QUI-1123 r3: an entry on the 30 min step is only its START hour (the
       // spans overlap and may end on a later day), so the day grid paints the entry window.
       const end = this.usesEntryStep()
         ? this.minutesToTime(Math.min(this.timeToMinutes(start) + AGENDA_ENTRY_STEP_MINUTES, 1440))
@@ -1811,10 +1798,10 @@ export class ReservationFormModalComponent {
   }
 
   /**
-   * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: its whole
-   * span for a 30 / 60 min service (an overnight end counts on the next day); only its entry
-   * window for a service on the 30 min step (QUI-1155, QUI-1123 r2), whose span overlaps the
-   * next entries.
+   * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: only its entry
+   * window on the 30 min step (QUI-1155, QUI-1123 r3), whose span overlaps the next entries;
+   * its whole span for a package booked by date or on a fixed departure time (an overnight
+   * end counts on the next day).
    */
   private slotPickWindow(slot: AvailabilitySlot): { start: number; end: number } {
     const start = this.timeToMinutes(String(slot.start_time).substring(0, 5));

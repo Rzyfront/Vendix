@@ -2,8 +2,8 @@ import {
   bookingEndDateFor,
   clipBookingToDay,
   entrySpans,
-  entryStepMinutes,
   freeEntryClockSlots,
+  freeEntryRunsPastWindow,
   isOvernight,
   validateWeeklyBlocks,
   windowMinutes,
@@ -45,14 +45,14 @@ describe('schedule-window.util (frontend)', () => {
     expect(clipBookingToDay(booking, '2026-03-08')).toBeNull();
   });
 
-  it('QUI-1123 r2: 30 and 60 min keep their own grid; longer services enter every 30 min', () => {
-    expect(entryStepMinutes(30)).toBe(30);
-    expect(entryStepMinutes(60)).toBe(60);
-    expect(entryStepMinutes(45, 15)).toBe(60);
-    expect(entryStepMinutes(60, 15)).toBe(30);
-    expect(entryStepMinutes(90)).toBe(30);
-    expect(entryStepMinutes(600)).toBe(30);
-    // With a professional the whole span fits his hours: 10 h in 07:00–18:00.
+  it('QUI-1123 r3: every service enters every 30 min, 30 and 60 min included', () => {
+    const day = { startMin: 480, endMin: 600 };
+    expect(entrySpans(day, 30).map((s) => s.startMin)).toEqual([480, 510, 540, 570]);
+    expect(entrySpans(day, 60).map((s) => s.startMin)).toEqual([480, 510, 540]);
+    expect(entrySpans(day, 45).map((s) => s.startMin)).toEqual([480, 510, 540]);
+    expect(freeEntryRunsPastWindow(60)).toBeFalse();
+    expect(freeEntryRunsPastWindow(61)).toBeTrue();
+    // With a professional the whole span fits their hours: 10 h in 07:00–18:00.
     expect(entrySpans({ startMin: 420, endMin: 1080 }, 600).map((s) => s.startMin)).toEqual([420, 450, 480]);
   });
 
@@ -63,9 +63,10 @@ describe('schedule-window.util (frontend)', () => {
     expect(slots[19]).toEqual({ time: '17:30', endTime: '03:30' });
   });
 
-  it('QUI-1123 r2: a free booking of 60 min keeps its hourly grid 08:00–18:00', () => {
+  it('QUI-1123 r3: a free booking of 60 min enters every 30 min and still ends by 18:00', () => {
     const slots = freeEntryClockSlots(60);
-    expect(slots).toHaveSize(10);
-    expect(slots[9]).toEqual({ time: '17:00', endTime: '18:00' });
+    expect(slots).toHaveSize(19);
+    expect(slots[1]).toEqual({ time: '08:30', endTime: '09:30' });
+    expect(slots[18]).toEqual({ time: '17:00', endTime: '18:00' });
   });
 });
