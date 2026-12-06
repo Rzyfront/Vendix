@@ -499,6 +499,7 @@ describe('BookingSchedulerModalComponent — servicios que cruzan la medianoche 
     product: Record<string, unknown>,
     slots: Array<Record<string, unknown>>,
     existingBooking: Record<string, unknown> | null = null,
+    productVariantId: number | null = null,
   ) => {
     TestBed.configureTestingModule({
       imports: [BookingSchedulerModalComponent],
@@ -515,6 +516,7 @@ describe('BookingSchedulerModalComponent — servicios que cruzan la medianoche 
     }).overrideComponent(BookingSchedulerModalComponent, { set: { template: '' } });
     const fixture = TestBed.createComponent(BookingSchedulerModalComponent);
     fixture.componentRef.setInput('product', product);
+    if (productVariantId) fixture.componentRef.setInput('productVariantId', productVariantId);
     if (existingBooking) fixture.componentRef.setInput('existingBooking', existingBooking);
     fixture.detectChanges();
     TestBed.flushEffects();
@@ -615,6 +617,63 @@ describe('BookingSchedulerModalComponent — servicios que cruzan la medianoche 
 
     c.endTime.set('09:00');
     expect(c.isTimeSelected()).toBeFalse();
+  });
+
+  // QUI-1155 pulido (punto 2): the clamped default of a 12 h service (08:00) is usually past.
+  it('12 h en reserva libre: al abrir no queda una hora preseleccionada ni «100% Completo»', () => {
+    const c = create({ ...tour12h, booking_mode: 'free_booking' }, [slot('15:00', '03:00')]);
+    c.goToToday();
+    TestBed.flushEffects();
+
+    expect(c.startTime()).toBe('');
+    expect(c.isTimeSelected()).toBeFalse();
+    expect(c.step1ProgressPercent()).toBe(50);
+    expect(c.canAdvanceStep()).toBeFalse();
+  });
+
+  it('no regresión: un servicio de 60 min sigue abriendo con una hora preseleccionada', () => {
+    const c = create({ id: 7, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60 }, []);
+    c.goToToday();
+    expect(c.startTime()).toMatch(/^\d{2}:\d{2}$/);
+    expect(c.endTime()).toMatch(/^\d{2}:\d{2}$/);
+  });
+
+  // QUI-1155 pulido (punto 3): the end day is visible, like the panel.
+  it('dice el día de fin cuando la entrada termina otro día, y nada si termina el mismo día', () => {
+    const c = create(tour12h, [slot('07:00', '19:00'), slot('15:00', '03:00')]);
+    c.onSelectDate('2030-01-19');
+    TestBed.flushEffects();
+
+    expect(c.endDayLabel('15:00', '03:00')).toBe('termina el dom 3:00 a. m.');
+    expect(c.endDayLabel('07:00', '19:00')).toBeNull();
+  });
+
+  // QUI-1155 pulido (punto 4): the variant duration rules the end and the label.
+  it('una variante de 6 h de un servicio de 12 h termina a las 6 h y se rotula «6h»', () => {
+    const c = create(
+      { ...tour12h, product_variants: [{ id: 5, service_duration_minutes: 360 }] },
+      [slot('07:00', '13:00')],
+      null,
+      5,
+    );
+    c.onSelectDate('2030-01-19');
+    TestBed.flushEffects();
+    c.onSelectTimeSlot('07:00');
+
+    expect(c.durationMinutes()).toBe(360);
+    expect(c.formattedDuration()).toBe('6h');
+    expect(c.endTime()).toBe('13:00');
+  });
+
+  it('no regresión: sin variante (o variante sin duración propia) manda la duración del servicio', () => {
+    const c = create(
+      { ...tour12h, product_variants: [{ id: 6, service_duration_minutes: null }] },
+      [slot('07:00', '19:00')],
+      null,
+      6,
+    );
+    expect(c.durationMinutes()).toBe(720);
+    expect(c.formattedDuration()).toBe('12h');
   });
 });
 

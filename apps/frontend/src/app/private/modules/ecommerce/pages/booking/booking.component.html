@@ -263,6 +263,13 @@
                 <app-icon name="clock" [size]="16" />
                 Horarios disponibles
               </h3>
+              @if (freeBookingSlotsLoading()) {
+                <p class="selected-date-label" data-testid="booking-free-slots-loading">Cargando horarios...</p>
+              } @else if (visibleFreeBookingSlots().length === 0) {
+                <p class="selected-date-label" data-testid="booking-free-slots-empty">
+                  No hay horarios disponibles para esta fecha.
+                </p>
+              }
               <div class="slot-list">
                 @for (slot of visibleFreeBookingSlots(); track slot.time) {
                   <button
@@ -274,6 +281,9 @@
                     <span class="slot-availability">{{
                       formatTime(slot.endTime)
                     }}</span>
+                    @if (endsOnLabel(slot.time, slot.endTime); as endsOn) {
+                      <span class="slot-availability" data-testid="booking-slot-ends-on">{{ endsOn }}</span>
+                    }
                   </button>
                 }
               </div>
@@ -289,6 +299,7 @@
             <app-slot-grid
               [productId]="productId()"
               [providerId]="providerId()"
+              [productVariantId]="selectedVariantId()"
               [freeBooking]="isFreeBooking()"
               [date]="selectedDate()!"
               (slotSelected)="onSlotSelected($event)"
@@ -456,7 +467,15 @@
                       ? freeBookingEndTime()!
                       : selectedSlot()!.end_time
                   )
-                }}</span
+                }}
+                @if (
+                  usesSyntheticSlots()
+                    ? endsOnLabel(freeBookingTime(), freeBookingEndTime())
+                    : endsOnLabel(selectedSlot()!.start_time, selectedSlot()!.end_time, selectedSlot()!.end_date);
+                  as endsOn
+                ) {
+                  <span data-testid="booking-summary-ends-on">({{ endsOn }})</span>
+                }</span
               >
             </div>
             }

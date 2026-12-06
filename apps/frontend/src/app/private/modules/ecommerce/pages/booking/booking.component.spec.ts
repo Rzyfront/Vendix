@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { BookingComponent } from './booking.component';
 import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
 import { CatalogService } from '../../services/catalog.service';
@@ -285,6 +285,62 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
       expect(times).toContain(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
     }
     expect(c.freeBookingSlots()[c.freeBookingSlots().length - 1]).toEqual({ time: '17:40', endTime: '18:00' });
+  });
+
+  // QUI-1155 pulido (punto 1): the free booking entries follow the store hours from the server.
+  it('QUI-1155 pulido: reserva libre toma las entradas del servidor (horario real de la tienda), con la variante', () => {
+    const c = create({
+      id: 12606,
+      name: 'Tour 12 h',
+      booking_mode: 'free_booking',
+      service_duration_minutes: 720,
+      variants: [{ id: 41, service_duration_minutes: 720 }],
+    });
+    bookingService.getAvailability.and.returnValue(
+      of({
+        success: true,
+        data: [
+          { date: '2030-01-19', start_time: '07:00', end_time: '19:00', available: 1 },
+          { date: '2030-01-19', start_time: '07:30', end_time: '19:30', available: 1 },
+          { date: '2030-01-19', start_time: '15:00', end_time: '03:00', end_date: '2030-01-20', available: 1 },
+        ],
+      }) as any,
+    );
+
+    c.onDateSelected('2030-01-19');
+    TestBed.flushEffects();
+
+    expect(bookingService.getAvailability).toHaveBeenCalledWith(12606, '2030-01-19', '2030-01-19', 41);
+    expect(c.freeBookingSlots()).toEqual([
+      { time: '07:00', endTime: '19:00' },
+      { time: '07:30', endTime: '19:30' },
+      { time: '15:00', endTime: '03:00' },
+    ]);
+    // Punto 3: the end day is said, in a. m./p. m.
+    expect(c.endsOnLabel('15:00', '03:00')).toBe('termina el dom 3:00 a. m.');
+    expect(c.endsOnLabel('07:00', '19:00')).toBeNull();
+    expect(c.formatTime('15:00')).toBe('3:00 p. m.');
+  });
+
+  it('QUI-1155 pulido: un día cerrado no ofrece entradas; si el servidor falla queda la rejilla de antes', () => {
+    const c = create({ id: 12607, name: 'Tour 12 h', booking_mode: 'free_booking', service_duration_minutes: 720 });
+    bookingService.getAvailability.and.returnValue(of({ success: true, data: [] }) as any);
+    c.onDateSelected('2030-01-20');
+    TestBed.flushEffects();
+    expect(c.freeBookingSlots()).toEqual([]);
+
+    bookingService.getAvailability.and.returnValue(throwError(() => new Error('offline')));
+    c.onDateSelected('2030-01-21');
+    TestBed.flushEffects();
+    expect(c.freeBookingSlots()).toHaveSize(20);
+    expect(c.freeBookingSlots()[0]).toEqual({ time: '08:00', endTime: '20:00' });
+  });
+
+  it('no regresión: con profesional la página no pide entradas de reserva libre', () => {
+    const c = create({ id: 7, name: 'Corte', booking_mode: 'provider_required', service_duration_minutes: 60 });
+    c.onDateSelected('2030-01-19');
+    TestBed.flushEffects();
+    expect(bookingService.getAvailability).not.toHaveBeenCalled();
   });
 });
 

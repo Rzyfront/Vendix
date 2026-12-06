@@ -24,6 +24,7 @@ import { BadgeComponent } from '../badge/badge.component';
 import { ModalComponent as AppModalComponent } from '../modal/modal.component';
 import { ToastService } from '../toast/toast.service';
 import { toLocalDateString } from '../../utils/date.util';
+import { endsOnLaterDayLabel, entryEndDate, isLongServiceSpan } from '../../utils/schedule-window.util';
 import { environment } from '../../../../environments/environment';
 import { StepsLineComponent, StepsLineItem } from '../steps-line/steps-line.component';
 import {
@@ -154,6 +155,15 @@ function resolveDefaultCurrentSlot(durationMinutes: number = 30): { start: strin
   const start = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   const end = addMinutes(start, durationMinutes);
   return { start, end };
+}
+
+/**
+ * QUI-1155 pulido: default time when the scheduler opens or moves to today. A service of
+ * 12 h or more gets none — its clamped default (08:00) is usually past or not offered and
+ * would read «100% Completo»; the cashier picks one of the offered entries instead.
+ */
+function defaultSlotFor(durationMinutes: number): { start: string; end: string } {
+  return isLongServiceSpan(durationMinutes) ? { start: '', end: '' } : resolveDefaultCurrentSlot(durationMinutes);
 }
 
 const MONTH_NAMES = [
@@ -451,6 +461,14 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                         <span class="text-[10px]" [class.text-white/80]="startTime() === slot.start" [class.text-text-secondary]="startTime() !== slot.start">
                           hasta {{ slot.end }}
                         </span>
+                        @if (endDayLabel(slot.start, slot.end); as endsOn) {
+                          <span
+                            class="text-[10px] font-semibold"
+                            [class.text-white]="startTime() === slot.start"
+                            [class.text-amber-700]="startTime() !== slot.start"
+                            data-testid="scheduler-slot-ends-on"
+                          >{{ endsOn }}</span>
+                        }
                       </div>
 
                       <div class="flex items-center gap-1 text-[10px]">
@@ -498,6 +516,9 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                   } @else if (isTimeSelected()) {
                     <span class="text-text-secondary">•</span>
                     <span class="text-primary font-mono">{{ startTime() }} – {{ endTime() }}</span>
+                    @if (endDayLabel(startTime(), endTime()); as endsOn) {
+                      <span class="text-[10px] text-amber-700 font-semibold" data-testid="scheduler-ends-on">({{ endsOn }})</span>
+                    }
                     <span class="text-[10px] text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded font-semibold">({{ formattedDuration() }})</span>
                   }
                 </div>
@@ -855,6 +876,9 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                       }
                     } @else {
                       {{ formattedSelectedDate() }} | {{ startTime() }} – {{ endTime() }}
+                      @if (endDayLabel(startTime(), endTime()); as endsOn) {
+                        <span class="text-amber-700" data-testid="scheduler-confirm-ends-on">({{ endsOn }})</span>
+                      }
                     }
                   </p>
                 </div>
@@ -1145,12 +1169,19 @@ export class BookingSchedulerModalComponent {
    * Variant the sale carries (POS selection, cart line or booking being edited), with its
    * service overrides; null when the product has no variant.
    */
-  readonly selectedVariant = computed<{ service_pricing_type?: string | null } | null>(() => {
+  readonly selectedVariant = computed<{
+    service_pricing_type?: string | null;
+    service_duration_minutes?: number | string | null;
+  } | null>(() => {
     const product = this.resolvedProduct();
     if (product?.selected_variant) return product.selected_variant;
     const id = this.productVariantId() ?? this.cartItem()?.variant_id ?? this.existingBooking()?.product_variant_id ?? null;
     if (!id) return null;
-    const list: Array<{ id?: number | string; service_pricing_type?: string | null }> =
+    const list: Array<{
+      id?: number | string;
+      service_pricing_type?: string | null;
+      service_duration_minutes?: number | string | null;
+    }> =
       product?.product_variants ?? product?.variants ?? [];
     return list.find((v) => Number(v.id) === Number(id)) ?? this.existingBooking()?.product_variant ?? null;
   });
@@ -1197,6 +1228,13 @@ export class BookingSchedulerModalComponent {
     const n = Number(eb?.booking_id ?? eb?.id);
     return Number.isInteger(n) && n > 0 ? n : null;
   });
+
+  /** QUI-1155 pulido: «termina mañana 3:00 a. m.» when an entry ends on a later day; null otherwise. */
+  endDayLabel(start: string, end: string): string | null {
+    const date = this.date();
+    if (!date || !start || !end) return null;
+    return endsOnLaterDayLabel(date, entryEndDate(date, start, this.durationMinutes()), end);
+  }
 
   /** QUI-1100: the slot is the current time of the booking being rescheduled. */
   isCurrentTimeSlot(start: string): boolean {
@@ -1283,7 +1321,10 @@ export class BookingSchedulerModalComponent {
 
   readonly durationMinutes = computed<number>(() => {
     const p = this.resolvedProduct();
-    const dur = Number(p?.service_duration_minutes ?? p?.duration_minutes ?? 30);
+    // QUI-1155 pulido: a variant with its own duration rules the end and the label (as the server).
+    const dur = Number(
+      this.selectedVariant()?.service_duration_minutes ?? p?.service_duration_minutes ?? p?.duration_minutes ?? 30,
+    );
     return Number.isFinite(dur) && dur > 0 ? dur : 30;
   });
 
@@ -1791,7 +1832,7 @@ export class BookingSchedulerModalComponent {
         this.startTime.set(eb.start_time);
         this.endTime.set(eb.end_time || addMinutes(eb.start_time, dur));
       } else {
-        const def = resolveDefaultCurrentSlot(dur);
+        const def = defaultSlotFor(dur);
         this.startTime.set(def.start);
         this.endTime.set(def.end);
       }
@@ -2047,7 +2088,7 @@ export class BookingSchedulerModalComponent {
 
     const todayStr = toLocalDateString(new Date());
     if (dateStr === todayStr && !this.existingBooking()?.start_time) {
-      const def = resolveDefaultCurrentSlot(this.durationMinutes());
+      const def = defaultSlotFor(this.durationMinutes());
       this.startTime.set(def.start);
       this.endTime.set(def.end);
     }
@@ -2091,7 +2132,7 @@ export class BookingSchedulerModalComponent {
     this.cursorDate.set(today);
     this.date.set(toLocalDateString(today));
     if (!this.existingBooking()?.start_time) {
-      const def = resolveDefaultCurrentSlot(this.durationMinutes());
+      const def = defaultSlotFor(this.durationMinutes());
       this.startTime.set(def.start);
       this.endTime.set(def.end);
     }

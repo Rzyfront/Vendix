@@ -208,3 +208,36 @@ export function freeEntryClockSlots(
     endTime: clockTimeOf(s.endMin),
   }));
 }
+
+/** Day an entry of `duration` minutes starting at `startTime` on `date` ends (`YYYY-MM-DD`). */
+export function entryEndDate(date: string, startTime: string, duration: number): string {
+  const day = date.slice(0, 10);
+  if (!isClockTime(startTime) || !(duration > 0)) return day;
+  return addDaysToDateString(day, Math.floor((toMinutes(startTime) + duration) / DAY_MIN));
+}
+
+const SHORT_WEEKDAYS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+
+/**
+ * QUI-1155: what the customer or the cashier reads when an entry ends on a later day than it
+ * starts — «termina mañana 3:00 a. m.» (the end day is tomorrow), «termina el lun 9:00 a. m.»
+ * (within a week of the entry) or «termina el lun 14 9:00 a. m.». Null when it ends the same day.
+ */
+export function endsOnLaterDayLabel(
+  date: string,
+  endDate: string | null | undefined,
+  endTime: string,
+  today: Date = new Date(),
+): string | null {
+  const startDay = date.slice(0, 10);
+  const endDay = (endDate ?? '').slice(0, 10);
+  if (!endDay || endDay <= startDay || !isClockTime(endTime)) return null;
+  const [h, m] = endTime.split(':').map(Number);
+  const clock = `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'a. m.' : 'p. m.'}`;
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  if (endDay === addDaysToDateString(todayStr, 1)) return `termina mañana ${clock}`;
+  const end = new Date(`${endDay}T00:00:00.000Z`);
+  const weekday = SHORT_WEEKDAYS[end.getUTCDay()];
+  const daysLater = Math.round((end.getTime() - Date.parse(`${startDay}T00:00:00.000Z`)) / 86_400_000);
+  return `termina el ${weekday}${daysLater >= 7 ? ` ${end.getUTCDate()}` : ''} ${clock}`;
+}

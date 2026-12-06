@@ -1,6 +1,8 @@
 import {
   bookingEndDateFor,
   clipBookingToDay,
+  endsOnLaterDayLabel,
+  entryEndDate,
   entrySpans,
   freeEntryClockSlots,
   freeEntryRunsPastWindow,
@@ -112,6 +114,33 @@ describe('schedule-window.util (frontend)', () => {
       const spans = entrySpans({ startMin: 480, endMin: 720 }, 60, { buffer: 15 });
       expect(spans.map((s) => s.startMin)).toEqual([480, 510, 540, 555, 570, 600, 630, 660]);
       expect(spans.filter((s) => !s.stepOnly).map((s) => s.startMin)).toEqual([480, 555, 630]);
+    });
+  });
+
+  describe('QUI-1155 pulido — end day of an entry', () => {
+    // Saturday 2030-01-19 (local noon so the day never shifts with the timezone).
+    const today = new Date(2030, 0, 19, 12, 0);
+
+    it('a 12 h entry at 15:00 ends the next day; a 60 min one the same day', () => {
+      expect(entryEndDate('2030-01-19', '15:00', 720)).toBe('2030-01-20');
+      expect(entryEndDate('2030-01-19', '07:00', 720)).toBe('2030-01-19');
+      expect(entryEndDate('2030-01-19', '09:00', 2880)).toBe('2030-01-21');
+      expect(entryEndDate('2030-01-19T00:00:00.000Z', '12:00', 720)).toBe('2030-01-20');
+    });
+
+    it('says «termina mañana 3:00 a. m.» when the end day is tomorrow', () => {
+      expect(endsOnLaterDayLabel('2030-01-19', '2030-01-20', '03:00', today)).toBe('termina mañana 3:00 a. m.');
+    });
+
+    it('names the weekday of a later end («termina el lun 9:00 a. m.»), and its day a week or more later', () => {
+      expect(endsOnLaterDayLabel('2030-01-19', '2030-01-21', '09:00', today)).toBe('termina el lun 9:00 a. m.');
+      expect(endsOnLaterDayLabel('2030-01-20', '2030-01-21', '15:30', today)).toBe('termina el lun 3:30 p. m.');
+      expect(endsOnLaterDayLabel('2030-01-19', '2030-01-28', '09:00', today)).toBe('termina el lun 28 9:00 a. m.');
+    });
+
+    it('no label when the entry ends the same day (short services keep their text)', () => {
+      expect(endsOnLaterDayLabel('2030-01-19', '2030-01-19', '18:00', today)).toBeNull();
+      expect(endsOnLaterDayLabel('2030-01-19', null, '18:00', today)).toBeNull();
     });
   });
 });
