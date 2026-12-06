@@ -3669,6 +3669,10 @@ export class ProductsService {
             requires_batch_tracking: product.requires_batch_tracking,
             requires_booking: product.requires_booking,
             requires_station: product.requires_station,
+            // QUI-1160 pulido: la lista y el POS no rotulan «Sin costo» una
+            // estación con tarifa propia ni un servicio con variantes.
+            rental_pricing_mode: product.rental_pricing_mode ?? null,
+            variant_count: product._count?.product_variants ?? 0,
             booking_mode: product.booking_mode,
             buffer_minutes: product.buffer_minutes,
             is_recurring: product.is_recurring,
@@ -3904,6 +3908,10 @@ export class ProductsService {
           requires_batch_tracking: product.requires_batch_tracking,
           requires_booking: product.requires_booking,
           requires_station: product.requires_station,
+          // QUI-1160 pulido: la lista no rotula «Sin costo» una estación con
+          // tarifa propia ni un servicio con variantes (aun sin include_variants).
+          rental_pricing_mode: product.rental_pricing_mode ?? null,
+          variant_count: product._count?.product_variants ?? 0,
           booking_mode: product.booking_mode,
           buffer_minutes: product.buffer_minutes,
           is_recurring: product.is_recurring,

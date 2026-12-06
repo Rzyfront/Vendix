@@ -182,6 +182,10 @@ export interface Product {
   product_tax_assignments?: ProductTaxAssignment[]; // Updated
   product_images?: ProductImage[]; // Added
   product_variants?: ProductVariant[]; // Added
+  /** List flag (GET /store/products): the product sells variants. */
+  has_variants?: boolean;
+  /** QUI-1160 pulido — variant count from the list, even without `include_variants`. */
+  variant_count?: number;
   tax_assignments?: ProductTaxAssignment[];
   stock_levels?: StockLevel[];
   inventory_batches?: InventoryBatch[];

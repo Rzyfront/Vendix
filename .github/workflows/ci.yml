@@ -1024,6 +1024,8 @@ jobs:
           --include='**/reservations/utils/plan-tasks.util.spec.ts'
           --include='**/reservations/utils/scheduler-booking.util.spec.ts'
           --include='**/shared/utils/booking-price-edit.util.spec.ts'
+          --include='**/shared/utils/free-service.util.spec.ts'
+          --include='**/store/orders/components/order-complete-modal.component.spec.ts'
           --include='**/reservations/components/calendar/quick-book-from-slot-modal/quick-book-from-slot-modal.component.spec.ts'
           --include='**/shared/utils/plan-itinerary.util.spec.ts'
           --include='**/public/service-page/service-page.util.spec.ts'

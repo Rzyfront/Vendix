@@ -1,4 +1,8 @@
-import { isFreeService, isFreeServiceOnlyOrder } from './free-service.util';
+import {
+  isFreeService,
+  isFreeServiceOnlyOrder,
+  showsFreeServiceLabel,
+} from './free-service.util';
 
 describe('isFreeService (QUI-1160)', () => {
   it('un servicio de precio 0 es «Sin costo»', () => {
@@ -45,5 +49,58 @@ describe('isFreeServiceOnlyOrder (QUI-1160, PR #1683 P2-4)', () => {
     expect(isFreeServiceOnlyOrder(undefined, [service])).toBe(false);
     expect(isFreeServiceOnlyOrder(0, [])).toBe(false);
     expect(isFreeServiceOnlyOrder(0, null)).toBe(false);
+  });
+});
+
+describe('showsFreeServiceLabel (QUI-1160 pulido, r3 P2-A)', () => {
+  const freeService = { product_type: 'service', price: 0 };
+  const plan = {
+    ...freeService,
+    service_pricing_type: 'package',
+    requires_booking: true,
+  };
+
+  it('un servicio simple de $0 sigue rotulado «Sin costo» (no regresión)', () => {
+    expect(showsFreeServiceLabel(freeService)).toBe(true);
+    expect(
+      showsFreeServiceLabel({ ...freeService, has_variants: false, variant_count: 0, is_plan: false }),
+    ).toBe(true);
+    expect(
+      showsFreeServiceLabel({ ...freeService, requires_station: true, rental_pricing_mode: 'fixed_price' }),
+    ).toBe(true);
+    expect(
+      showsFreeServiceLabel({ ...freeService, service_pricing_type: 'package', requires_booking: false }),
+    ).toBe(true);
+  });
+
+  it('un plan/tour de base $0 (precio por evento) no es «Sin costo»', () => {
+    expect(showsFreeServiceLabel(plan)).toBe(false);
+    expect(showsFreeServiceLabel({ ...freeService, is_plan: true })).toBe(false);
+  });
+
+  it('un servicio con variantes de base $0 no es «Sin costo»', () => {
+    expect(showsFreeServiceLabel({ ...freeService, has_variants: true })).toBe(false);
+    expect(showsFreeServiceLabel({ ...freeService, variant_count: 2 })).toBe(false);
+  });
+
+  it('una estación con tarifa propia (station_rate) no es «Sin costo»', () => {
+    expect(
+      showsFreeServiceLabel({ ...freeService, requires_station: true, rental_pricing_mode: 'station_rate' }),
+    ).toBe(false);
+    expect(
+      showsFreeServiceLabel({ ...plan, requires_station: true, rental_pricing_mode: 'station_rate' }),
+    ).toBe(false);
+  });
+
+  it('un producto o un servicio con precio no es «Sin costo»', () => {
+    expect(showsFreeServiceLabel({ product_type: 'physical', price: 0 })).toBe(false);
+    expect(showsFreeServiceLabel({ product_type: 'service', price: 35000 })).toBe(false);
+    expect(showsFreeServiceLabel(null)).toBe(false);
+  });
+
+  it('la compuerta de venta isFreeService no cambia para planes, variantes ni estaciones', () => {
+    expect(isFreeService(plan)).toBe(true);
+    const withVariants = { ...freeService, has_variants: true };
+    expect(isFreeService(withVariants)).toBe(true);
   });
 });

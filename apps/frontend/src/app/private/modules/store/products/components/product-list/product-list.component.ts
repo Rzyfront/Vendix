@@ -45,7 +45,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import {
   FREE_SERVICE_LABEL,
-  isFreeService,
+  showsFreeServiceLabel,
 } from '../../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
@@ -645,7 +645,16 @@ export class ProductListComponent {
   formatListPrice(value: unknown, item?: Product): string {
     if (
       item &&
-      isFreeService({ product_type: item.product_type, price: item.base_price })
+      showsFreeServiceLabel({
+        product_type: item.product_type,
+        price: item.base_price,
+        service_pricing_type: item.service_pricing_type,
+        requires_booking: item.requires_booking,
+        requires_station: item.requires_station,
+        rental_pricing_mode: item.rental_pricing_mode,
+        has_variants: item.has_variants,
+        variant_count: item.variant_count,
+      })
     ) {
       return FREE_SERVICE_LABEL;
     }
