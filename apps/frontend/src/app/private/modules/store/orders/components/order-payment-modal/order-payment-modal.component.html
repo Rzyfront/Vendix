@@ -21,6 +21,18 @@
     </div>
   }
 
+  @if (paidLines().length) {
+    <div class="paid-lines" role="status">
+      <p class="paid-lines-title">Ya pagado</p>
+      @for (line of paidLines(); track $index) {
+        <div class="paid-line">
+          <span>{{ line.label }}@if (line.method) { · {{ line.method }} }</span>
+          <span class="paid-line-amount">-{{ line.amount | currency }}</span>
+        </div>
+      }
+    </div>
+  }
+
   <app-payment-collector
     #collector
     context="order"

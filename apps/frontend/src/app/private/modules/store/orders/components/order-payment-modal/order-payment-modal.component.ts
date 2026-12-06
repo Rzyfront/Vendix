@@ -44,6 +44,13 @@ export interface OrderPendingPaymentPreset {
 const CASH_SESSION_REQUIRED_CODE = 'CASH_SESSION_REQUIRED_001';
 const CASH_SESSION_REQUIRED_MESSAGE = 'Abre tu caja para registrar pagos.';
 
+/** One line of what was already paid, shown read-only in the modal (QUI-1169). */
+export interface OrderPaymentPaidLine {
+  label: string;
+  method?: string | null;
+  amount: number;
+}
+
 /**
  * Order payment / abono modal around the shared payment collector.
  *
@@ -101,6 +108,12 @@ export class OrderPaymentModalComponent {
    */
   readonly pendingPayment = input<OrderPendingPaymentPreset | null>(null);
   readonly remainingBalance = input<number>(0);
+  /**
+   * QUI-1169: what the customer already paid (anticipo, abonos) with its method,
+   * shown above the collector so the cashier sees why only the balance is charged.
+   * Display only: the charged amount still comes from the order balance.
+   */
+  readonly paidLines = input<OrderPaymentPaidLine[]>([]);
   readonly installments = input<any[]>([]);
   readonly creditType = input<string>('');
   readonly preSelectedInstallment = input<any>(null);

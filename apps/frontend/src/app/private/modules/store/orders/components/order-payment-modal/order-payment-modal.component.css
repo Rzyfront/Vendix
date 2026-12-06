@@ -371,3 +371,30 @@
   border: 1px solid var(--color-error);
   background: var(--color-surface);
 }
+
+/* QUI-1169: anticipo y abonos ya pagados, solo lectura. */
+.paid-lines {
+  margin: 0 0 0.75rem;
+  padding: 0.75rem;
+  border-radius: 8px;
+  background: var(--color-background);
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+}
+
+.paid-lines-title {
+  margin: 0 0 0.25rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.paid-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.paid-line-amount {
+  font-family: var(--font-mono, monospace);
+  white-space: nowrap;
+}

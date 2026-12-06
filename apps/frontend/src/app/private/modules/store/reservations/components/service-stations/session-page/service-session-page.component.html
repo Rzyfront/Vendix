@@ -512,6 +512,7 @@
       [paymentMethods]="payMethods()"
       [manualPaymentPending]="payHasPartial()"
       [remainingBalance]="payBalance()"
+      [paidLines]="payPaidLines()"
       [isProcessing]="paying()"
       [paymentError]="payError()"
       (isOpenChange)="$event ? showPayModal.set(true) : closePayModal()"
