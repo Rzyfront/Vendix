@@ -257,10 +257,18 @@ export class ReservationsService {
    * `options.checkoutPlanLine`: internal store-cart checkout only (never an HTTP body). Its
    * plan bookings join (`order_id`) or are linked to (`skip_order_creation`) an order line the
    * checkout already priced as a plan. Any other caller books a plan with its own order.
+   *
+   * `options.createCustomer` (QUI-1095, storefront guest without an account): creates the
+   * booking's customer. It runs only after every request and slot check passed, so a
+   * refused booking leaves no guest customer behind.
    */
   async create(
     input: CreateBookingDto,
-    options: { checkoutPlanLine?: boolean; storefrontDirect?: boolean } = {},
+    options: {
+      checkoutPlanLine?: boolean;
+      storefrontDirect?: boolean;
+      createCustomer?: () => Promise<number>;
+    } = {},
   ) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -460,6 +468,11 @@ export class ReservationsService {
         planHasDeparture: planBooking?.departureId != null,
       });
     const shouldSkipAvailability = !availabilityChecked;
+
+    // QUI-1095: the guest customer is created only now, once the slot passed.
+    if (dto.customer_id == null && options.createCustomer) {
+      dto.customer_id = await options.createCustomer();
+    }
 
     // 5. Generar numero de reserva (QUI-966: regenerated if a concurrent booking took it).
     let booking_number = await this.generateBookingNumber(store_id, dto.date);
@@ -1612,7 +1625,8 @@ export class ReservationsService {
   }
 
   async hold(dto: {
-    customer_id: number;
+    /** Absent only for a new storefront guest: `options.createCustomer` provides it (QUI-1095). */
+    customer_id?: number;
     product_id: number;
     product_variant_id?: number;
     date: string;
@@ -1629,7 +1643,7 @@ export class ReservationsService {
     departure_id?: number;
     /** QUI-1166: amount chosen to pay online, between the station's minimum and the whole rental. */
     prepay_amount?: number;
-  }) {
+  }, options: { createCustomer?: () => Promise<number> } = {}) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     if (!store_id) {
@@ -1749,6 +1763,11 @@ export class ReservationsService {
         throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
       }
     }
+    // QUI-1095: a new guest's customer is created only once the slot passed.
+    const holdCustomerId = dto.customer_id ?? (await options.createCustomer?.());
+    if (holdCustomerId == null) {
+      throw new BadRequestException('La reserva necesita un cliente.');
+    }
     const HOLD_DURATION_MINUTES = 15;
     const expiresAt = new Date();
     expiresAt.setMinutes(expiresAt.getMinutes() + HOLD_DURATION_MINUTES);
@@ -1765,7 +1784,7 @@ export class ReservationsService {
         const created = await tx.bookings.create({
           data: {
           store_id,
-          customer_id: dto.customer_id,
+          customer_id: holdCustomerId,
           product_id: dto.product_id,
           product_variant_id: dto.product_variant_id ?? null,
           booking_number,
@@ -1850,7 +1869,7 @@ export class ReservationsService {
             holdDeposit = await this.reservationDeposits.startHoldInTx(tx, {
               storeId: store_id,
               bookingId: created.id,
-              customerId: dto.customer_id,
+              customerId: holdCustomerId,
               stationId: allocated.station_id,
               userId: context?.user_id ?? null,
             });
