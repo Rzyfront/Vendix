@@ -23,6 +23,7 @@ import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/s
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { DispatchNoteDeliveredEvent } from '../types/dispatch-note-delivered-event.type';
 
 type DispatchNoteStatus = dispatch_note_status_enum;
 type DispatchNoteDirection = dispatch_note_direction_enum;
@@ -400,13 +401,17 @@ export class DispatchNoteFlowService {
       include: DISPATCH_NOTE_INCLUDE,
     });
 
-    this.eventEmitter.emit('dispatch_note.delivered', {
+    // Canonical emitter. The route-settle path emits the same event with
+    // origin 'route_settle'; see DispatchNoteDeliveredEvent (QUI-750).
+    const deliveredEvent: DispatchNoteDeliveredEvent = {
       dispatch_note_id: id,
       dispatch_number: updated.dispatch_number,
       store_id: updated.store_id,
       sales_order_id: updated.sales_order_id,
       order_id: updated.order_id,
-    });
+      origin: 'dispatch_note_flow',
+    };
+    this.eventEmitter.emit('dispatch_note.delivered', deliveredEvent);
 
     this.logger.log(`Dispatch note #${id} delivered`);
     return updated;
