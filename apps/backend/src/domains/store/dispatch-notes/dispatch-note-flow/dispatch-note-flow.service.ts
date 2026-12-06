@@ -24,6 +24,11 @@ import { InventorySerialNumbersService } from '../../inventory/serial-numbers/in
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { DispatchNoteDeliveredEvent } from '../types/dispatch-note-delivered-event.type';
+import {
+  ReleasedNoteStop,
+  releaseOpenStopsOfNoteInTx,
+} from '../../dispatch-routes/utils/release-note-stops';
+import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-route-guard';
 
 type DispatchNoteStatus = dispatch_note_status_enum;
 type DispatchNoteDirection = dispatch_note_direction_enum;
@@ -119,6 +124,27 @@ export class DispatchNoteFlowService {
     // `@Optional()` keeps the manual 4-arg constructions of older specs.
     @Optional() private readonly orderFlowService?: OrderFlowService,
   ) {}
+
+  /**
+   * QUI-1130 — post-commit notice to the carrier of each route that lost a
+   * stop, same notice `RouteFlowService.releaseStop` sends.
+   */
+  private notifyReleasedStops(store_id: number, released: ReleasedNoteStop[]) {
+    const seen = new Set<number>();
+    for (const { route } of released) {
+      if (seen.has(route.id)) continue;
+      seen.add(route.id);
+      emitCarrierRouteUpdated(
+        this.eventEmitter,
+        store_id,
+        route,
+        'stop_updated',
+      );
+      this.logger.log(
+        `Parada de la remisión liberada en la planilla ${route.route_number}`,
+      );
+    }
+  }
 
   private async getDispatchNote(id: number) {
     const dispatch_note = await this.prisma.dispatch_notes.findFirst({
@@ -379,27 +405,43 @@ export class DispatchNoteFlowService {
 
     const user_id = RequestContextService.getUserId();
 
-    const updated = await this.prisma.dispatch_notes.update({
-      where: { id },
-      data: {
-        status: 'delivered',
-        delivered_by_user_id: user_id,
-        delivered_at: new Date(),
-        actual_delivery_date: dto.actual_delivery_date
-          ? new Date(dto.actual_delivery_date)
-          : new Date(),
-        ...(dto.notes && { notes: dto.notes }),
-        // Domiciliario de la entrega rapida (plan despacho-rapido-domiciliario,
-        // paso 2): texto libre con trim. Solo-nombre por decision del usuario;
-        // delivered_by_user_id sigue siendo el usuario interno que registra.
-        // Sin el campo, el update es identico al anterior (flujo normal intacto).
-        ...(dto.courier_name !== undefined
-          ? { courier_name: dto.courier_name?.trim() || null }
-          : {}),
-        updated_at: new Date(),
+    // QUI-1130 — delivering the remisión here is an off-route delivery (the
+    // route path settles the stop instead): its still-open stop is released in
+    // the same transaction so it stops reserving the note and blocking the
+    // planilla's close.
+    const { updated, released_stops } = await this.prisma.$transaction(
+      async (tx) => {
+        const updated = await tx.dispatch_notes.update({
+          where: { id },
+          data: {
+            status: 'delivered',
+            delivered_by_user_id: user_id,
+            delivered_at: new Date(),
+            actual_delivery_date: dto.actual_delivery_date
+              ? new Date(dto.actual_delivery_date)
+              : new Date(),
+            ...(dto.notes && { notes: dto.notes }),
+            // Domiciliario de la entrega rapida (plan despacho-rapido-domiciliario,
+            // paso 2): texto libre con trim. Solo-nombre por decision del usuario;
+            // delivered_by_user_id sigue siendo el usuario interno que registra.
+            // Sin el campo, el update es identico al anterior (flujo normal intacto).
+            ...(dto.courier_name !== undefined
+              ? { courier_name: dto.courier_name?.trim() || null }
+              : {}),
+            updated_at: new Date(),
+          },
+          include: DISPATCH_NOTE_INCLUDE,
+        });
+        const released_stops = await releaseOpenStopsOfNoteInTx(tx, {
+          dispatch_note_id: id,
+          cause: 'note_delivered_off_route',
+          reason: `Remisión ${updated.dispatch_number} entregada por fuera de la ruta`,
+          user_id,
+        });
+        return { updated, released_stops };
       },
-      include: DISPATCH_NOTE_INCLUDE,
-    });
+    );
+    this.notifyReleasedStops(updated.store_id, released_stops);
 
     // Canonical emitter. The route-settle path emits the same event with
     // origin 'route_settle'; see DispatchNoteDeliveredEvent (QUI-750).
@@ -434,17 +476,31 @@ export class DispatchNoteFlowService {
 
     const user_id = RequestContextService.getUserId();
 
-    const updated = await this.prisma.dispatch_notes.update({
-      where: { id },
-      data: {
-        status: 'voided',
-        voided_by_user_id: user_id,
-        voided_at: new Date(),
-        void_reason: dto.void_reason,
-        updated_at: new Date(),
+    // QUI-1130 — a voided remisión can no longer be delivered by any route:
+    // its still-open stop is released in the same transaction.
+    const { updated, released_stops } = await this.prisma.$transaction(
+      async (tx) => {
+        const updated = await tx.dispatch_notes.update({
+          where: { id },
+          data: {
+            status: 'voided',
+            voided_by_user_id: user_id,
+            voided_at: new Date(),
+            void_reason: dto.void_reason,
+            updated_at: new Date(),
+          },
+          include: DISPATCH_NOTE_INCLUDE,
+        });
+        const released_stops = await releaseOpenStopsOfNoteInTx(tx, {
+          dispatch_note_id: id,
+          cause: 'note_voided',
+          reason: `Remisión ${updated.dispatch_number} anulada: ${dto.void_reason}`,
+          user_id,
+        });
+        return { updated, released_stops };
       },
-      include: DISPATCH_NOTE_INCLUDE,
-    });
+    );
+    this.notifyReleasedStops(updated.store_id, released_stops);
 
     this.eventEmitter.emit('dispatch_note.voided', {
       dispatch_note_id: id,
@@ -548,17 +604,20 @@ export class DispatchNoteFlowService {
     // El payload se arma con la nota PRE-update: el `data` de abajo solo toca
     // status / delivered_by_user_id / delivered_at / actual_delivery_date /
     // updated_at, ninguno de los campos que viajan acá.
-    const receivedResults = await this.eventEmitter.emitAsync('dispatch_note.received', {
-      dispatch_note_id: id,
-      dispatch_number: dispatch_note.dispatch_number,
-      store_id: dispatch_note.store_id,
-      direction: dispatch_note.direction,
-      subtype: dispatch_note.subtype,
-      supplier_id: dispatch_note.supplier_id,
-      related_dispatch_id: dispatch_note.related_dispatch_id,
-      from_location_id: dispatch_note.from_location_id,
-      to_location_id: dispatch_note.to_location_id,
-    });
+    const receivedResults = await this.eventEmitter.emitAsync(
+      'dispatch_note.received',
+      {
+        dispatch_note_id: id,
+        dispatch_number: dispatch_note.dispatch_number,
+        store_id: dispatch_note.store_id,
+        direction: dispatch_note.direction,
+        subtype: dispatch_note.subtype,
+        supplier_id: dispatch_note.supplier_id,
+        related_dispatch_id: dispatch_note.related_dispatch_id,
+        from_location_id: dispatch_note.from_location_id,
+        to_location_id: dispatch_note.to_location_id,
+      },
+    );
 
     const updated = await this.prisma.dispatch_notes.update({
       where: { id },
