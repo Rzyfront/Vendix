@@ -47,6 +47,7 @@ import {
   assertExpectedDriverInTx,
   emitCarrierRouteUpdated,
 } from '../utils/carrier-route-guard';
+import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
 
 /**
  * Stop read used by the settle validation: the dispatch note with its live
@@ -98,14 +99,12 @@ const SETTLE_STOP_INCLUDE = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type SettleStopRecord = any;
 
-/** Post-commit payload of `dispatch_note.delivered`. */
-type DeliveredNotePayload = {
-  dispatch_note_id: number;
-  dispatch_number: string;
-  store_id: number;
-  sales_order_id: number | null;
-  order_id: number | null;
-};
+/**
+ * Post-commit payload of `dispatch_note.delivered` emitted by the route settle
+ * (origin 'route_settle'). This path does NOT auto-print the dispatch ticket;
+ * see DispatchNoteDeliveredEvent for the asymmetry (QUI-750).
+ */
+type DeliveredNotePayload = DispatchNoteDeliveredEvent;
 
 /** A validated settle of ONE stop, ready to be written in a transaction. */
 interface PreparedStopSettle {
@@ -461,6 +460,11 @@ export class RouteFlowService {
    * `dispatch_note.delivered` AFTER the transaction commits — the listener
    * re-reads the note and must see status:'delivered' already persisted before
    * it fires the inventory primitive.
+   *
+   * Second emitter of `dispatch_note.delivered` (origin 'route_settle'). Unlike
+   * the post-sale path, settling a route stop does NOT auto-print the dispatch
+   * ticket and `print_dispatch_ticket_auto_on_postventa` does not apply here
+   * (QUI-750, see DispatchNoteDeliveredEvent).
    */
   private async markDispatchNoteDeliveredInTx(
     tx: Prisma.TransactionClient,
@@ -473,13 +477,7 @@ export class RouteFlowService {
     },
     store_id: number,
     user_id: number | undefined,
-  ): Promise<{
-    dispatch_note_id: number;
-    dispatch_number: string;
-    store_id: number;
-    sales_order_id: number | null;
-    order_id: number | null;
-  } | null> {
+  ): Promise<DeliveredNotePayload | null> {
     // Terminal / already-delivered states: no re-transition, no re-emit.
     if (
       note.status === 'delivered' ||
@@ -511,6 +509,7 @@ export class RouteFlowService {
       store_id,
       sales_order_id: note.sales_order_id,
       order_id: note.order_id,
+      origin: 'route_settle',
     };
   }
 
