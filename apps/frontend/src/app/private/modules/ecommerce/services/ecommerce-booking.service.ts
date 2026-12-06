@@ -25,6 +25,11 @@ export interface RentalQuote {
   blocks: number;
   block_minutes: number | null;
   pricing_mode: 'fixed_price' | 'station_rate';
+  /**
+   * QUI-1166: what reserving asks. `rental` = pay from `min_amount` (deposit) up to `max_amount` (whole rental);
+   * `consumable` = $0 rental, the deposit is deducted from what is consumed.
+   */
+  charge?: { mode: 'none' | 'rental' | 'consumable'; min_amount: number; max_amount: number | null };
 }
 
 /** Contact data of a visitor booking without a session (`allow_guest_booking`). */
@@ -325,6 +330,8 @@ export class EcommerceBookingService {
     pax_children?: number;
     departure_id?: number;
     guest?: GuestBookingContact;
+    /** QUI-1166: amount chosen to pay now, between the station's minimum and the whole rental. */
+    prepay_amount?: number;
   }): Observable<{ success: boolean; data: HoldResult }> {
     return this.http.post<{ success: boolean; data: HoldResult }>(
       `${this.api_url}/hold`,
