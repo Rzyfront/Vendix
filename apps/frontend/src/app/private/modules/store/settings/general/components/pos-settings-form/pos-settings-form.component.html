@@ -516,6 +516,28 @@
 
         <div class="setting-cell">
           <app-setting-toggle
+            [formControl]="showExpectedCashOnCloseControl"
+            label="Mostrar Efectivo Esperado al Cerrar"
+            description="Apagado, quien cierra cuenta el efectivo sin ver el resumen ni el valor esperado"
+            (changed)="onFieldChange()"
+          ></app-setting-toggle>
+          <div class="setting-cell__meta">
+            <app-tooltip
+              content="Arqueo ciego: con el ajuste apagado, el cierre solo pide el conteo real y las notas. El sistema calcula y guarda igual el esperado, lo contado y la diferencia, que se ven después en el resultado del cierre y en los reportes."
+              position="top"
+              size="sm"
+              color="default"
+            >
+              <span class="help-chip">
+                <app-icon name="help-circle" size="12"></app-icon>
+                Arqueo ciego
+              </span>
+            </app-tooltip>
+          </div>
+        </div>
+
+        <div class="setting-cell">
+          <app-setting-toggle
             [formControl]="allowMultipleSessionsControl"
             label="Múltiples Sesiones por Usuario"
             description="El mismo cajero puede tener dos cajas abiertas a la vez"
