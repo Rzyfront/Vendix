@@ -466,10 +466,12 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
         data: expect.objectContaining({ status: 'delivered' }),
       }),
     );
-    // The delivered event is emitted post-commit for the inventory primitive.
+    // The delivered event is emitted post-commit for the inventory primitive,
+    // tagged as the route-settle emitter (QUI-750) so listeners can tell it
+    // apart from the canonical DispatchNoteFlowService.deliver path.
     expect(eventEmitterMock.emit).toHaveBeenCalledWith(
       'dispatch_note.delivered',
-      expect.objectContaining({ dispatch_note_id: 900 }),
+      expect.objectContaining({ dispatch_note_id: 900, origin: 'route_settle' }),
     );
   });
 

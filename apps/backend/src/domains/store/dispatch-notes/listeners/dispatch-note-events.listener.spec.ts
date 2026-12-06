@@ -1040,6 +1040,27 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
     expect(orderFlowMock.reconcileKitchenAfterDispatch).toHaveBeenCalledWith(7777, 100);
   });
 
+  it.each(['dispatch_note_flow', 'route_settle'] as const)(
+    '(QUI-750) origin %s: ambos emisores sellan y reconcilian igual',
+    async (origin) => {
+      arrange([{ id: 11, product_id: 1, product_variant_id: null }], [{ status: 'delivered' }]);
+
+      await listener.handleDelivered({
+        dispatch_note_id: 900,
+        dispatch_number: 'REM-1',
+        store_id: 100,
+        sales_order_id: null,
+        order_id: 7777,
+        origin,
+      } as any);
+
+      expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(1);
+      expect(prismaMock.order_items.updateMany.mock.calls[0][0].where.id.in).toEqual([11]);
+      expect(orderFlowMock.reconcileKitchenAfterDispatch).toHaveBeenCalledWith(7777, 100);
+      expect(orderFlowMock.reconcileOrderFromDispatch).toHaveBeenCalled();
+    },
+  );
+
   it('(dispatch KDS) projects the stamped delivery before order-state reconciliation', async () => {
     arrange([{ id: 11, product_id: 1, product_variant_id: null }], [{ status: 'delivered' }]);
     const calls: string[] = [];
