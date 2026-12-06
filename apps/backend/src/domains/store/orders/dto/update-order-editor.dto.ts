@@ -245,7 +245,8 @@ export class UpdateOrderEditorItemDto {
  * atómica; nada más puede escribir `orders.state` (QUI-557).
  *
  * El DTO NO extiende `CreateOrderDto` ni `UpdateOrderDto` a propósito: ambos
- * reexponen `state` y `payment_status` vía `PartialType`, y el `whitelist`
+ * reexponen `state` vía `PartialType` (`payment_status` ya no existe en el
+ * DTO base desde QUI-577), y el `whitelist`
  * del ValidationPipe no puede filtrar un campo que el DTO declara. Construir
  * un DTO dedicado es la única forma de garantizar que esos campos no entren.
  */
