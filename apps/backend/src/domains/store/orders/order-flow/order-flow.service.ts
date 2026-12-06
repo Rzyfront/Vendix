@@ -44,6 +44,8 @@ import {
   describeKitchenHandoffBlocker,
   kitchenHandoffBlocker,
   getUnpaidBalanceForFinish,
+  isValuelessOrder,
+  isZeroTotalServiceOrder,
   OrderActionSnapshot,
 } from './order-action-policy.util';
 import {
@@ -819,6 +821,52 @@ export class OrderFlowService {
     if (!current) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     assertNoActiveFinancialSplit(current);
     return locked;
+  }
+
+  /**
+   * PR #1683 P2-1 (QUI-1160): the $0 fast-track promotes a draft only when no
+   * other flow owns it: a hotel folio, the bill of an open table or of a
+   * running service session keeps its own closing flow.
+   */
+  private async assertZeroTotalDraftIsFree(order: {
+    id: number;
+    store_id: number;
+    state: order_state_enum;
+    lodging_folio?: { id: number } | null;
+    service_session_id?: number | null;
+  }): Promise<void> {
+    if (order.state !== 'draft') return;
+    assertNotLodgingFolioOrder(order);
+    const table = await this.prisma.table_sessions.findFirst({
+      where: { order_id: order.id, store_id: order.store_id, closed_at: null },
+      select: { id: true },
+    });
+    if (table) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_FAST_TRACK_INVALID_STATE_001,
+        'Esta orden es la cuenta de una mesa abierta: ciérrala desde Mesas.',
+        { table_session_id: table.id },
+      );
+    }
+    const service = await this.prisma.service_sessions.findFirst({
+      where: {
+        store_id: order.store_id,
+        status: { in: ['open', 'paused'] },
+        OR: [
+          { order_id: order.id },
+          { rental_order_id: order.id },
+          ...(order.service_session_id != null ? [{ id: order.service_session_id }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    if (service) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_FAST_TRACK_INVALID_STATE_001,
+        'Esta orden es la cuenta de una sesión de servicio en curso: ciérrala desde la sesión.',
+        { service_session_id: service.id },
+      );
+    }
   }
 
   private async assertNoOpenTableForDraft(
@@ -10227,11 +10275,35 @@ export class OrderFlowService {
       stepsExecuted.push('pay');
     }
 
+    // QUI-1160: una orden de total $0 SOLO de servicios (servicio «Sin
+    // costo») no tiene cobro que registrar. Sin esto quedaba varada en
+    // `created`: `pay` la da por pagada (0 ≥ 0) y aquí ningún paso la movía.
+    // PR #1683 P2-4: una orden de $0 con algún producto (cupón del 100 %)
+    // sigue exactamente como antes.
+    const zeroTotalWithoutPayment =
+      !requiresPayment &&
+      !hasSuccessfulPayment &&
+      isZeroTotalServiceOrder(order);
+
     // Recuperacion de ordenes atascadas (mesa con reparto saldado en draft):
     // promover draft->created (idempotente; no re-consume lo consumido al fire)
-    // y avanzar a processing sin tocar pagos.
-    if (splitSettled) {
+    // y avanzar a processing sin tocar pagos. Igual para la orden de $0.
+    if (splitSettled || zeroTotalWithoutPayment) {
+      // Igual que `payOrder({ strictKitchenPending })`: sin esto, la orden de
+      // $0 con platos en cocina caería en `ship` y quedaría a medio entregar.
+      if (
+        zeroTotalWithoutPayment &&
+        !splitSettled &&
+        (await this.hasPendingKitchenItems(orderId))
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
+        );
+      }
       const stuck = await this.getOrder(orderId);
+      if (zeroTotalWithoutPayment && !splitSettled) {
+        await this.assertZeroTotalDraftIsFree(stuck);
+      }
       if (stuck.state === 'draft') {
         await this.promoteDraftToCreated(orderId, stuck.store_id);
         stepsExecuted.push('promote');
@@ -12065,6 +12137,8 @@ export class OrderFlowService {
           state: true,
           payment_form: true,
           grand_total: true,
+          subtotal_amount: true,
+          discount_amount: true,
           active_financial_split_id: true,
           payments: {
             select: {
@@ -12078,6 +12152,9 @@ export class OrderFlowService {
         },
       });
       if (!order) return;
+      // QUI-1160: una orden sin valor (servicio «Sin costo») no genera factura
+      // electrónica. El cupón del 100 % sí: trae subtotal y descuento.
+      if (isValuelessOrder(order)) return;
       const presential = isPresentialPosSale(order);
       const isDeliveryOrder =
         order.delivery_type === 'home_delivery' || !presential;

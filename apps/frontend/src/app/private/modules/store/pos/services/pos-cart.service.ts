@@ -78,6 +78,7 @@ import {
   PLAN_PAX_MIN_MESSAGE,
   canStepPlanLinePax,
 } from '../utils/plan-pax.util';
+import { isFreeService } from '../../../../../shared/utils/free-service.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   catalogInclusiveDefault,
@@ -3745,7 +3746,12 @@ export class PosCartService {
       });
     }
 
-    if (request.product && request.product.price <= 0) {
+    // QUI-1160: un servicio «Sin costo» ($0) se vende; un producto no.
+    if (
+      request.product &&
+      request.product.price <= 0 &&
+      !isFreeService(request.product)
+    ) {
       errors.push({
         field: 'price',
         message: 'El producto debe tener un precio mayor a 0',

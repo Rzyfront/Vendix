@@ -57,6 +57,29 @@ export class PaymentTimeoutCleanupJob {
           payments: {
             none: { state: 'succeeded' },
           },
+          // QUI-1160: un pedido de $0 SOLO de servicios (servicio «Sin
+          // costo») no tiene pago que esperar: nunca es un checkout
+          // abandonado. Sin esto se cancelaba a las 2 h y arrastraba su
+          // reserva. PR #1683 P2-4: un pedido de $0 con algún producto
+          // (cupón del 100 %) se sigue cancelando y liberando su stock como
+          // antes. Misma regla que `isZeroTotalServiceOrder`: alguna línea
+          // viva y toda línea viva es un servicio.
+          AND: [
+            {
+              NOT: {
+                grand_total: { lte: 0 },
+                order_items: {
+                  some: { cancelled_at: null },
+                  every: {
+                    OR: [
+                      { cancelled_at: { not: null } },
+                      { products: { product_type: 'service' } },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
           // por asignar (`pending_shipping_assignment`) se crean SIN fila de
           // `payments` a propósito — el comprador acordó el pago con la

@@ -72,6 +72,45 @@ describe('PaymentTimeoutCleanupJob', () => {
     return { job, prisma, tx, eventEmitter, orderHistory, bookingRows };
   }
 
+  describe('handlePendingPaymentTimeout — selección de pedidos vencidos', () => {
+    it('QUI-1160: un pedido de $0 solo de servicios nunca se toma como pago abandonado (no se cancela ni libera su reserva)', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toEqual([
+        {
+          NOT: {
+            grand_total: { lte: 0 },
+            order_items: {
+              some: { cancelled_at: null },
+              every: {
+                OR: [{ cancelled_at: { not: null } }, { products: { product_type: 'service' } }],
+              },
+            },
+          },
+        },
+      ]);
+      // Lo que ya filtraba sigue igual.
+      expect(where.state).toBe('pending_payment');
+      expect(where.channel).toEqual({ not: 'pos' });
+      expect(where.payments).toEqual({ none: { state: 'succeeded' } });
+      expect(where.NOT).toEqual({ delivery_type: 'other', shipping_method_id: null });
+    });
+
+    it('PR #1683 P2-4: un pedido de $0 con productos (cupón del 100 %) se sigue tomando como antes', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      // Sin filtro global por total: solo se excluye el $0 cuyas líneas vivas son todas servicios.
+      expect(where.grand_total).toBeUndefined();
+      expect(where.AND[0].NOT.order_items.every.OR).toContainEqual({ products: { product_type: 'service' } });
+    });
+  });
+
   describe('cancelStaleOrder', () => {
     it('registra state_changed con source job dentro de la misma tx que cancela la orden', async () => {
       const { job, tx, orderHistory } = buildJob();

@@ -877,6 +877,8 @@ export class PosCheckoutShellComponent {
     if (this.effectiveIntent() === 'delivery') return 'Finalizar venta';
     const step = this.paymentStep();
     if (!step) return 'Confirmar Pago';
+    // QUI-1160: a $0 sale has nothing to charge.
+    if (step.noCharge()) return 'Finalizar venta';
     if (step.mode() === 'credito') return 'Crear Venta a Crédito';
     if (step.isWompiSelected()) return 'Pagar con Wompi';
     const type = step.selectedMethodType();

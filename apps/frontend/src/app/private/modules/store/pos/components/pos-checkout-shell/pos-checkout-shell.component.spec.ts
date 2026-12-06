@@ -130,6 +130,8 @@ class PaymentStub {
   readonly selectedMethodType = signal<string | null>(null);
   readonly tipAmount = signal(0);
   readonly isWompiSelected = signal(false);
+  /** QUI-1160 — venta de $0: el collector no pide medio de pago. */
+  readonly noCharge = signal(false);
   readonly collectedIsProcessing = signal(false);
   /** QUI-576 — neto del cobro de contado (0 = cobra el bruto). */
   readonly withholdingToCollect = signal(0);
@@ -576,6 +578,19 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     component.onShellKeydown(keyEvent('Enter'));
     expect(flash).toHaveBeenCalledTimes(1);
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1160: la venta de $0 rotula el CTA «Finalizar venta»; con cobro conserva su rótulo', () => {
+    component.currentStep.set(2); // Cobro, último
+    payStub().selectedMethodType.set('cash');
+    fixture.detectChanges();
+    expect(component.confirmLabel()).toBe('Cobrar');
+    payStub().noCharge.set(true);
+    fixture.detectChanges();
+    expect(component.confirmLabel()).toBe('Finalizar venta');
+    payStub().noCharge.set(false);
+    fixture.detectChanges();
+    expect(component.confirmLabel()).toBe('Cobrar');
   });
 
   it('Enter en el buscador de Cliente no avanza (solo busca)', () => {

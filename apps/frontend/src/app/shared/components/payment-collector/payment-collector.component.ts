@@ -194,6 +194,12 @@ export class PaymentCollectorComponent implements OnInit {
   readonly allowMultiTenderIn = input<boolean | undefined>(undefined, { alias: 'allowMultiTender' });
   /** Incremented by parent shells to explicitly trigger a state reset (e.g. on intent flip) */
   readonly paymentResetKey = input<number>(0);
+  /**
+   * QUI-1160 (PR #1683 P1-2): the parent allows a sale with nothing to charge.
+   * While the total is $0 the collector asks for no method: one «Sin costo»
+   * step, and the submit carries `noCharge: true` with no payment method.
+   */
+  readonly allowNoCharge = input<boolean>(false);
 
   // ── Outputs ────────────────────────────────────────────────────────────
   readonly submit = output<PaymentSubmit>();
@@ -453,6 +459,15 @@ export class PaymentCollectorComponent implements OnInit {
     enabled: true,
   };
 
+  /** QUI-1160: synthetic method echoed back for a sale with nothing to charge. */
+  private readonly NO_CHARGE_METHOD: PaymentMethod = {
+    id: '',
+    type: 'no_charge',
+    name: 'Sin costo',
+    icon: 'gift',
+    enabled: true,
+  };
+
   // ── Effective config (context defaults merged with explicit overrides) ──
   readonly config = computed<PaymentCollectorConfig>(() => {
     const base = DEFAULT_CONFIG_BY_CONTEXT[this.context()] ?? DEFAULT_CONFIG_BY_CONTEXT.generic;
@@ -471,13 +486,25 @@ export class PaymentCollectorComponent implements OnInit {
   });
 
   // ── Stepped sub-wizard (presentation only; drives `layout==='stepped'`) ──
+  /**
+   * QUI-1160: nothing to charge (allowed by the parent and a $0 total, tip
+   * included). No mode, no method, no amount: a single «Sin costo» step.
+   */
+  readonly noChargeActive = computed<boolean>(
+    () => this.allowNoCharge() && this.effectiveTotal() <= 0,
+  );
   /** When credit is exposed, sub-step 0 is the "Forma de pago" (mode) picker. */
-  readonly hasModoStep = computed<boolean>(() => this.config().allowCredit);
+  readonly hasModoStep = computed<boolean>(
+    () => this.config().allowCredit && !this.noChargeActive(),
+  );
   /** Index of the first sub-step after the (optional) mode picker. */
   readonly modoOffset = computed<number>(() => (this.hasModoStep() ? 1 : 0));
-  /** Index of the "Monto" sub-step in contado mode. */
-  readonly montoIndex = computed<number>(() => this.modoOffset() + 1);
+  /** Index of the "Monto" sub-step in contado mode (the «Sin costo» step when nothing is charged). */
+  readonly montoIndex = computed<number>(() =>
+    this.noChargeActive() ? 0 : this.modoOffset() + 1,
+  );
   readonly subSteps = computed<StepsLineItem[]>(() => {
+    if (this.noChargeActive()) return [{ label: 'Sin costo' }];
     const modo: StepsLineItem[] = this.hasModoStep() ? [{ label: 'Forma de pago' }] : [];
     if (this.mode() === 'credito') return [...modo, { label: 'Plan de crédito' }];
     return [...modo, { label: 'Método' }, { label: 'Monto' }];
@@ -822,6 +849,11 @@ export class PaymentCollectorComponent implements OnInit {
     if (this.isProcessing()) return false;
     const cfg = this.config();
 
+    // QUI-1160: nothing to charge, so no method, cash or reference to check.
+    if (this.noChargeActive()) {
+      return !(requireCustomerCheck && cfg.requireCustomer && !this.customer());
+    }
+
     if (this.mode() === 'credito') {
       if (!cfg.allowCredit) return false;
       if (!this.customer()) return false; // credit always needs a customer
@@ -970,6 +1002,20 @@ export class PaymentCollectorComponent implements OnInit {
       const methodCount = this.directMethods().length;
       untracked(() => {
         if (this.legsForm.length === 0 && methodCount > 0) this.seedFirstLeg();
+      });
+    });
+
+    // QUI-1160: nothing to charge keeps the sale «contado» on its only step.
+    // Tracks the flag, the mode and the step so a reset cannot leave it on
+    // credit or past the «Sin costo» step; writes converge in one pass.
+    effect(() => {
+      const noCharge = this.noChargeActive();
+      const mode = this.mode();
+      const step = this.subStep();
+      if (!noCharge) return;
+      untracked(() => {
+        if (mode !== 'contado') this.mode.set('contado');
+        if (step !== 0) this.subStep.set(0);
       });
     });
 
@@ -1661,6 +1707,13 @@ export class PaymentCollectorComponent implements OnInit {
     // Cobro en curso: el gate está cerrado a propósito, no falta ningún dato.
     if (this.isProcessing()) return null;
 
+    // QUI-1160: sin nada que cobrar solo puede faltar el cliente obligatorio.
+    if (this.noChargeActive()) {
+      return this.config().requireCustomer && !this.customer()
+        ? { section: 'customer', message: 'Selecciona un cliente para continuar', requestCustomer: true }
+        : null;
+    }
+
     if (this.mode() === 'credito') {
       // Crédito no elige método; el plan se DERIVA del cliente, así que el
       // cliente es el primer faltante posible.
@@ -1894,6 +1947,19 @@ export class PaymentCollectorComponent implements OnInit {
   private buildSubmit(): PaymentSubmit {
     const base = this.effectiveBase();
     const customerId = this.customer()?.id ?? null;
+
+    // QUI-1160: a $0 sale finishes without a payment method.
+    if (this.noChargeActive()) {
+      return {
+        storePaymentMethodId: null,
+        methodType: 'no_charge',
+        amount: 0,
+        mode: 'contado',
+        customerId,
+        method: this.NO_CHARGE_METHOD,
+        noCharge: true,
+      };
+    }
 
     if (this.mode() === 'credito') {
       return {

@@ -323,6 +323,8 @@ interface OrderWorkflowStep {
                     DIAN, no es saldo por cobrar)
                   </span>
                 }
+              } @else if (isZeroTotal()) {
+                Orden sin costo: no requiere cobro.
               } @else {
                 El pago ya está registrado.
               }
@@ -578,6 +580,16 @@ export class OrderCompleteModalComponent {
     return remaining;
   });
   readonly grandTotal = computed(() => Number(this.order()?.grand_total ?? 0));
+  /**
+   * QUI-1160 — orden de $0 (servicio «Sin costo», cupón 100 %): se cierra sin
+   * medio de pago. Un total no cargado NO cuenta como $0.
+   */
+  readonly isZeroTotal = computed(() => {
+    const total = this.order()?.grand_total;
+    if (total === null || total === undefined || total === '') return false;
+    const value = Number(total);
+    return Number.isFinite(value) && Math.round(value * 100) === 0;
+  });
   /** QUI-576 / M1 — neto recibido (Σ amount) y retención del cliente. */
   readonly settlementSummary = computed(() =>
     summarizeOrderSettlement(this.order()?.payments),
@@ -712,13 +724,19 @@ export class OrderCompleteModalComponent {
     const paymentStatus = status('payment', !this.needsPayment());
     steps.push({
       key: 'payment',
-      label: this.needsPayment() ? 'Pago pendiente' : 'Pago registrado',
+      label: this.needsPayment()
+        ? 'Pago pendiente'
+        : this.isZeroTotal()
+          ? 'Sin costo'
+          : 'Pago registrado',
       shortLabel: 'Pago',
       detail: this.needsPayment()
         ? 'Registra el saldo pendiente para continuar'
         : this.order()?.payment_form === '2'
           ? 'Venta a crédito'
-          : 'El pago ya está registrado',
+          : this.isZeroTotal()
+            ? 'Orden de $0: no requiere cobro'
+            : 'El pago ya está registrado',
       icon: 'credit-card',
       status: paymentStatus,
       statusLabel: statusLabel(paymentStatus),

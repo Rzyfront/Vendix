@@ -61,6 +61,7 @@ import {
 import { StorefrontPriceService, type StorefrontLineProduct } from '../shared/services/storefront-price.service';
 import { Logger, BadRequestException, NotFoundException } from '@nestjs/common';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
+import { isValuelessOrder } from '../../store/orders/order-flow/order-action-policy.util';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { WompiProcessor } from '../../store/payments/processors/wompi/wompi.processor';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
@@ -1301,6 +1302,18 @@ export class CheckoutService {
         await this.fiscalStatusService.getStoreInvoicingState(store_id);
       if (state !== 'ACTIVE') return null;
     }
+
+    // QUI-1160: un pedido sin valor (servicio «Sin costo») no genera factura
+    // electrónica. El cupón del 100 % sí: trae subtotal y descuento.
+    const order_amounts = await this.store_prisma.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        grand_total: true,
+        subtotal_amount: true,
+        discount_amount: true,
+      },
+    });
+    if (order_amounts && isValuelessOrder(order_amounts)) return null;
 
     const existing = await this.store_prisma.invoices.findFirst({
       where: { order_id: orderId, invoice_type: 'sales_invoice' },

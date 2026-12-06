@@ -162,9 +162,22 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
       expect(resolvePlanPrice({ totalPax: 2, basePrice: 0 })).toEqual({ ok: false, reason: 'no_price' });
     });
 
-    it('r5 P3-3: un evento con precio especial 0 o negativo no vende el plan gratis (no_price)', () => {
-      expect(resolvePlanPrice({ totalPax: 2, basePrice: 500_000, departureOverride: 0 })).toEqual({ ok: false, reason: 'no_price' });
+    it('r5 P3-3: un evento con precio especial negativo no vende el plan (no_price)', () => {
       expect(resolvePlanPrice({ totalPax: 2, basePrice: 500_000, departureOverride: -1, priceMode: 'per_person' })).toEqual({ ok: false, reason: 'no_price' });
+    });
+
+    it('QUI-1160: un evento con precio especial $0 explícito se reserva «Sin costo» en $0', () => {
+      expect(resolvePlanPrice({ totalPax: 3, basePrice: 500_000, departureOverride: 0, priceMode: 'per_person' })).toEqual({
+        ok: true, price: 0, unitPrice: 0, source: 'departure_override', priceMode: 'per_person', totalPax: 3,
+      });
+      // También en un plan con base 0: el evento es quien fija el $0.
+      expect(resolvePlanPrice({ totalPax: 2, basePrice: 0, departureOverride: 0 })).toMatchObject({ ok: true, price: 0, source: 'departure_override' });
+      // El grupo sigue validándose aunque el evento no cueste.
+      expect(resolvePlanPrice({ totalPax: 1, minPax: 2, departureOverride: 0 })).toEqual({ ok: false, reason: 'below_min' });
+    });
+
+    it('QUI-1160: un evento sin precio especial en un plan con base 0 sigue sin precio (no_price)', () => {
+      expect(resolvePlanPrice({ totalPax: 2, basePrice: 0, departureOverride: null })).toEqual({ ok: false, reason: 'no_price' });
     });
 
     it('respeta el mínimo y máximo del plan, también con override', () => {

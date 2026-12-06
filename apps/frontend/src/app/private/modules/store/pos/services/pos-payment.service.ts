@@ -689,8 +689,11 @@ export class PosPaymentService {
       // que su preview (`resolvePosChargeRoute` → `pos_payments`). Sin la
       // bandera el backend cobra el bruto (contrato del POS móvil).
       collect_net_of_withholding: true,
+      // QUI-1160: a $0 sale with nothing of value sends no method at all.
       ...(hasMultiPayments
         ? { payments: multiPayments }
+        : paymentRequest.noCharge === true
+        ? {}
         : {
             store_payment_method_id: parseInt(paymentRequest.paymentMethod.id),
             // QUI-576 (P2-2) — sólo el efectivo informa lo recibido. Sin

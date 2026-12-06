@@ -1,6 +1,7 @@
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
 import { packagingStockUnits } from '../products/services/weight-stock-units.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
+import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
@@ -3489,6 +3490,20 @@ export class InvoicingService {
 
     assertNoActiveFinancialSplit(order);
     await this.assertNotAlreadyInvoiced({ order_id: order.id });
+
+    // QUI-1160 — single control point for every manual path (invoice-data
+    // link, «Facturar» from the order detail): an order with no value at all
+    // («Sin costo» services, $0 total and subtotal, no discount) never becomes
+    // an electronic invoice. Same refusal as the all-$0-lines gate below
+    // (QUI-1161), only earlier. A 100 % coupon carries subtotal and discount,
+    // so it is not valueless and keeps invoicing as before.
+    if (isValuelessOrder(order)) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_CREATE_004,
+        `La orden #${order.id} no tiene valor a facturar: es «Sin costo» ($0, sin descuento). No se creó la factura electrónica ni se usó ningún número.`,
+        { order_id: order.id, reason: 'valueless_order' },
+      );
+    }
 
     // A.1 CP-facturacion-fixes: numberless draft. The consecutive is assigned at
     // validate() time (after the cheap gates), so abandoned/unpaid orders consume

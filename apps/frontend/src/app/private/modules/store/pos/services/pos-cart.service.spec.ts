@@ -158,6 +158,19 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     expect((service as any).validateAddToCartRequest({ product, variant: trackedVariant, quantity: 1 })).toEqual([]);
   });
 
+  it('QUI-1160: un servicio «Sin costo» ($0) entra al carrito; un producto de $0 sigue bloqueado', () => {
+    const freeTour = { id: '14', name: 'Tour gratuito', sku: 'TOUR', price: 0, product_type: 'service', track_inventory: false } as any;
+    expect((service as any).validateAddToCartRequest({ product: freeTour, quantity: 1 })).toEqual([]);
+
+    const physical = { id: '15', name: 'Llavero', sku: 'LLA', price: 0, product_type: 'physical', track_inventory: false } as any;
+    expect((service as any).validateAddToCartRequest({ product: physical, quantity: 1 })).toEqual([
+      { field: 'price', message: 'El producto debe tener un precio mayor a 0' },
+    ]);
+
+    const negativeService = { ...freeTour, id: '16', price: -1 } as any;
+    expect((service as any).validateAddToCartRequest({ product: negativeService, quantity: 1 }).length).toBe(1);
+  });
+
   it('usa los productos embebidos y no dispara ningún GET por línea', (done) => {
     const order = buildOrder([
       buildItem(1, embeddedProduct(1)),

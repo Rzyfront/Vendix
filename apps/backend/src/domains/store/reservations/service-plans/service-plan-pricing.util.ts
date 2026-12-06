@@ -128,7 +128,9 @@ export type PlanPriceResolution =
  * máximo; el precio unitario es el del evento (si lo tiene) o el base del plan, y
  * el total es unitario × personas (`per_person`) o el unitario tal cual
  * (`per_group`, mismo valor de N a M personas). Sin tramos. Un base de 0 o vacío
- * no vende el plan gratis: `no_price`.
+ * no vende el plan gratis: `no_price`. QUI-1160: un evento con precio especial
+ * $0 explícito sí es «Sin costo» y se reserva en $0 (solo un precio negativo
+ * queda sin precio).
  */
 export function resolvePlanPrice(args: {
   totalPax: number;
@@ -146,9 +148,11 @@ export function resolvePlanPrice(args: {
   let unitPrice: number;
   let source: 'departure_override' | 'base';
   if (departureOverride != null && Number.isFinite(Number(departureOverride))) {
-    // r5 P3-3: an event priced at 0 (or less) has no price, like a base price of 0; the
-    // panel mirror (`plan-pricing.util.ts`) already answers no_price.
-    if (Number(departureOverride) <= 0) return { ok: false, reason: 'no_price' };
+    // QUI-1160: an event explicitly priced at $0 is a «Sin costo» event, booked at $0.
+    // The override is only stored when someone typed it (empty saves null), so a $0
+    // override is never an accident. Only a negative override has no price.
+    // The panel mirror (`plan-pricing.util.ts`) answers the same.
+    if (Number(departureOverride) < 0) return { ok: false, reason: 'no_price' };
     unitPrice = Number(departureOverride);
     source = 'departure_override';
   } else if (basePrice != null && Number.isFinite(Number(basePrice)) && Number(basePrice) > 0) {

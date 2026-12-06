@@ -270,6 +270,75 @@ export function canAssignShipping(order: OrderActionSnapshot): OrderActionResult
 }
 
 /**
+ * QUI-1160 — order whose total is exactly $0 (a "Sin costo" service, a 100 %
+ * coupon): there is nothing to collect, so it closes without a payment method.
+ * An unloaded `grand_total` is NOT zero: unknown never unlocks the free path.
+ */
+export function isZeroTotalOrder(order: {
+  grand_total?: Prisma.Decimal | number | string | null;
+}): boolean {
+  return isZeroAmount(order.grand_total);
+}
+
+/**
+ * QUI-1160 (PR #1683 P2-4) — every live line of the order is a service. An
+ * order with no live lines, a line without a product, or any product line
+ * (physical, prepared, manufactured…) is not service-only. Unloaded lines
+ * count as not service-only: unknown never unlocks the free path.
+ */
+export function isServiceOnlyOrder(order: {
+  order_items?: Array<{
+    cancelled_at?: Date | string | null;
+    products?: { product_type?: string | null } | null;
+  }> | null;
+}): boolean {
+  const live = (order.order_items ?? []).filter((item) => item.cancelled_at == null);
+  return live.length > 0 && live.every((item) => item.products?.product_type === 'service');
+}
+
+/**
+ * QUI-1160 (PR #1683 P2-4) — a $0 order made only of services («Sin costo»
+ * services, or a service with a 100 % coupon). Only these take the $0 paths
+ * («Procesar completa» without a method, no payment-timeout cancel). A $0
+ * order with a product (100 % coupon) keeps its previous behavior.
+ */
+export function isZeroTotalServiceOrder(order: {
+  grand_total?: Prisma.Decimal | number | string | null;
+  order_items?: Array<{
+    cancelled_at?: Date | string | null;
+    products?: { product_type?: string | null } | null;
+  }> | null;
+}): boolean {
+  return isZeroTotalOrder(order) && isServiceOnlyOrder(order);
+}
+
+/**
+ * QUI-1160 — order with no value at all (a "Sin costo" service): $0 total, $0
+ * subtotal and no discount. It produces no electronic invoice. A 100 % coupon
+ * is NOT valueless (it carries subtotal and discount) and keeps its invoice,
+ * as before. Any amount not loaded counts as value: unknown keeps the invoice.
+ */
+export function isValuelessOrder(order: {
+  grand_total?: Prisma.Decimal | number | string | null;
+  subtotal_amount?: Prisma.Decimal | number | string | null;
+  discount_amount?: Prisma.Decimal | number | string | null;
+}): boolean {
+  return (
+    isZeroAmount(order.grand_total) &&
+    isZeroAmount(order.subtotal_amount) &&
+    isZeroAmount(order.discount_amount)
+  );
+}
+
+function isZeroAmount(
+  value: Prisma.Decimal | number | string | null | undefined,
+): boolean {
+  if (value === undefined || value === null) return false;
+  const amount = Number(value);
+  return Number.isFinite(amount) && Math.round(amount * 100) === 0;
+}
+
+/**
  * Unpaid balance that blocks finishing an order (`ORD_FINISH_UNPAID_BALANCE_001`).
  * Single predicate shared by the write guard (`OrderFlowService.updateOrderState`)
  * and the read path (`canConfirmDelivery` / `getAvailableActions`).

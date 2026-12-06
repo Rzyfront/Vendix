@@ -74,6 +74,9 @@ export class AbandonedPlanBookingJob {
           {
             order: {
               state: { in: [...OPEN_ORDER_STATES] },
+              // QUI-1160: a $0 order («Sin costo» plan) has nothing to pay, so it
+              // is never abandoned; the store closes it with the full process.
+              grand_total: { gt: 0 },
               payments: {
                 // Only an order that started a payment can be abandoned: a WhatsApp
                 // checkout without assigned shipping has no payment row (paid outside).

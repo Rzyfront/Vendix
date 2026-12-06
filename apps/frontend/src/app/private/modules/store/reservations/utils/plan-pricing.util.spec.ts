@@ -72,6 +72,20 @@ describe('plan-pricing.util', () => {
       expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 0 })).toEqual({ ok: false, reason: 'no_price' });
     });
 
+    it('QUI-1160: a departure explicitly priced at $0 books at $0 («Sin costo»)', () => {
+      expect(resolvePlanPackagePrice({ adults: 2, children: 1, basePrice: 1000, departureOverride: 0, priceMode: 'per_person' })).toEqual({
+        ok: true, price: 0, unitPrice: 0, source: 'departure_override', priceMode: 'per_person', totalPax: 3,
+      });
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 0, departureOverride: 0 })).toEqual({
+        ok: true, price: 0, unitPrice: 0, source: 'departure_override', priceMode: 'per_group', totalPax: 2,
+      });
+    });
+
+    it('QUI-1160: a negative override, or no override on a $0 base, still has no price', () => {
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 1000, departureOverride: -1 })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 0, departureOverride: null })).toEqual({ ok: false, reason: 'no_price' });
+    });
+
     it('returns below_min and above_max against the plan limits', () => {
       expect(resolvePlanPackagePrice({ adults: 1, children: 0, minPax: 2, basePrice: 1 })).toEqual({
         ok: false,

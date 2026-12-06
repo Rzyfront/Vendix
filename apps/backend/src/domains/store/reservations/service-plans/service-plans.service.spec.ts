@@ -372,6 +372,24 @@ describe('ServicePlansService (QUI-1060)', () => {
       ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_009' });
     });
 
+    it('QUI-1160: un evento con precio especial $0 explícito se reserva en $0', async () => {
+      const { service, departures } = buildDb();
+      departures[1].price_override = 0;
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_price_mode: 'per_person' },
+        { date: '2099-02-10', departure_id: 2, pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ departureId: 2, totalPax: 2, price: 0, unitPrice: 0, priceSource: 'departure_override' });
+    });
+
+    it('QUI-1160: un evento sin precio especial en un plan con base 0 sigue en SERVICE_PLAN_009', async () => {
+      const { service, departures } = buildDb();
+      departures[1].price_override = null;
+      await expect(
+        service.resolveBooking({ ...planProduct, base_price: 0 }, { date: '2099-02-10', departure_id: 2, pax_adults: 2 }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_009' });
+    });
+
     it('el mínimo/máximo de personas se valida con el modo por paquete', async () => {
       const { service } = buildDb();
       await expectCode(
