@@ -1528,8 +1528,9 @@ export class ProductCreatePageComponent {
 
   /**
    * S10: the user picked another duration unit — convert the visible number so the duration
-   * stays the same (3 h -> 180 min, 2 days -> 48 h). Falls back to minutes when the new unit
-   * cannot express it exactly. Only user picks reach here (selector output), never form loads.
+   * stays the same (3 h -> 180 min, 2 days -> 48 h). When the new unit cannot express it
+   * exactly, the typed number is kept in the picked unit (1 + «Horas» = 1 h). Only user picks
+   * reach here (selector output), never form loads.
    */
   onServiceDurationUnitPicked(): void {
     const control = this.productForm.get('service_duration_minutes');
