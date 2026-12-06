@@ -160,6 +160,7 @@ import { ServiceConfigBlockComponent } from '../../components/service-config-blo
 import { packageDurationUnit, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
   convertDurationAmount,
+  durationInUnit,
   initialPlanPriceMode,
   isDayLongService,
   isPackageUnsaved,
@@ -1943,12 +1944,13 @@ export class ProductCreatePageComponent {
     return Math.round(value * (ProductCreatePageComponent.DURATION_UNIT_MINUTES[String(unit)] ?? 1));
   }
 
-  /** Stored minutes to the amount shown in its unit; falls back to minutes when the unit does not divide evenly. */
+  /**
+   * Stored minutes to the amount shown in its saved unit (QUI-1122): 90 min saved in hours
+   * reopens as 1.5 h, like the unit picker shows it before saving. Falls back to minutes only
+   * when the unit cannot express the minutes with 2 decimals.
+   */
   private durationForDisplay(minutes: number | null | undefined, unit: string | null | undefined): { amount: number | null; unit: string } {
-    if (!minutes) return { amount: null, unit: 'minute' };
-    const factor = ProductCreatePageComponent.DURATION_UNIT_MINUTES[unit ?? 'minute'] ?? 1;
-    if (factor > 1 && minutes % factor === 0) return { amount: minutes / factor, unit: unit as string };
-    return { amount: minutes, unit: 'minute' };
+    return durationInUnit(minutes, unit);
   }
 
   /** Loads a stored variant duration (minutes + unit) into the amount + unit shown in the form. */
