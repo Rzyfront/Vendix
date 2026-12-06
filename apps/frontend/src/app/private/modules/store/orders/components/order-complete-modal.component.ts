@@ -50,6 +50,8 @@ export interface OrderCompletionSummary {
   order_items?: Array<{
     delivered_at?: string | null;
     cancelled_at?: string | null;
+    /** QUI-1160 pulido — decides whether a $0 order is a «Sin costo» service order. */
+    products?: { product_type?: string | null } | null;
   }>;
   shipping_method_id?: number | null;
   shipping_cost?: number | string | null;
@@ -323,7 +325,7 @@ interface OrderWorkflowStep {
                     DIAN, no es saldo por cobrar)
                   </span>
                 }
-              } @else if (isZeroTotal()) {
+              } @else if (isFreeServiceOrder()) {
                 Orden sin costo: no requiere cobro.
               } @else {
                 El pago ya está registrado.
@@ -590,6 +592,22 @@ export class OrderCompleteModalComponent {
     const value = Number(total);
     return Number.isFinite(value) && Math.round(value * 100) === 0;
   });
+  /**
+   * QUI-1160 pulido (r3 P3-5) — «Sin costo» solo rotula una orden de $0 hecha
+   * solo de servicios (mismo criterio que `isZeroTotalServiceOrder` del backend).
+   * Una orden de producto con cupón del 100 % conserva el rótulo de antes. Líneas
+   * no cargadas no cuentan como servicio.
+   */
+  readonly isFreeServiceOrder = computed(() => {
+    if (!this.isZeroTotal()) return false;
+    const live = (this.order()?.order_items ?? []).filter(
+      (item) => item.cancelled_at == null,
+    );
+    return (
+      live.length > 0 &&
+      live.every((item) => item.products?.product_type === 'service')
+    );
+  });
   /** QUI-576 / M1 — neto recibido (Σ amount) y retención del cliente. */
   readonly settlementSummary = computed(() =>
     summarizeOrderSettlement(this.order()?.payments),
@@ -726,7 +744,7 @@ export class OrderCompleteModalComponent {
       key: 'payment',
       label: this.needsPayment()
         ? 'Pago pendiente'
-        : this.isZeroTotal()
+        : this.isFreeServiceOrder()
           ? 'Sin costo'
           : 'Pago registrado',
       shortLabel: 'Pago',
@@ -734,7 +752,7 @@ export class OrderCompleteModalComponent {
         ? 'Registra el saldo pendiente para continuar'
         : this.order()?.payment_form === '2'
           ? 'Venta a crédito'
-          : this.isZeroTotal()
+          : this.isFreeServiceOrder()
             ? 'Orden de $0: no requiere cobro'
             : 'El pago ya está registrado',
       icon: 'credit-card',
