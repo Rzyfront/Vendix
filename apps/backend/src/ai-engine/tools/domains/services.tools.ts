@@ -28,7 +28,13 @@ import {
   resolveServicePriceFactor,
   servicePricingFieldsOf,
 } from '../../../domains/store/products/services/price-resolver.service';
-import { isDayLongService, isMultiDayPlan, shouldDerivePlanDays } from '../../../common/utils/service-rules.util';
+import {
+  DURATION_INTEGER_MESSAGE,
+  isDayLongService,
+  isMultiDayPlan,
+  parseDurationAmount,
+  shouldDerivePlanDays,
+} from '../../../common/utils/service-rules.util';
 
 /**
  * Configuración de servicios reservables y del modo Plan de varios días desde
@@ -546,25 +552,29 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
       if (args.duration === undefined) {
         return fail('duration_unit viaja con duration (ej. duration: 3, duration_unit: "day").');
       }
-      const amount = Number(args.duration);
-      if (!Number.isFinite(amount) || amount <= 0) {
-        return fail(`La duración debe ser mayor que 0. Recibido: "${args.duration}".`);
+      const amount = parseDurationAmount(args.duration);
+      if (amount === null) {
+        return fail(
+          `${DURATION_INTEGER_MESSAGE} (recibido: "${args.duration}"). Escribe la duración como un número entero en su unidad (ej. 90 minutos o 2 horas, nunca 1.5 horas).`,
+          'Usa duration con un número entero y duration_unit minute, hour o day.',
+        );
       }
-      const minutes = Math.round(amount * DURATION_UNITS[unit]);
-      plain.service_duration_minutes = minutes;
+      // QUI-1122: número entero × factor de la unidad; la unidad elegida se guarda tal cual.
+      plain.service_duration_minutes = amount * DURATION_UNITS[unit];
       plain.service_duration_unit = unit;
     }
     if (args.duration_minutes !== undefined) {
       if (plain.service_duration_minutes !== undefined) {
         return fail('Envía duration_minutes o duration + duration_unit, no ambos.');
       }
-      const minutes = Number(args.duration_minutes);
-      if (!Number.isFinite(minutes) || minutes <= 0) {
+      const minutes = parseDurationAmount(args.duration_minutes);
+      if (minutes === null) {
         return fail(
-          `duration_minutes debe ser mayor que 0. Recibido: "${args.duration_minutes}".`,
+          `${DURATION_INTEGER_MESSAGE} (recibido duration_minutes: "${args.duration_minutes}"). Los minutos van enteros, sin redondeo.`,
+          'Usa duration_minutes con un número entero de minutos, o duration + duration_unit.',
         );
       }
-      plain.service_duration_minutes = Math.round(minutes);
+      plain.service_duration_minutes = minutes;
       // La unidad es solo presentación: minutos directos se muestran en minutos
       // (solo se toca si la guardada es otra; null ya se lee como minutos).
       if (current?.service_duration_unit && current.service_duration_unit !== 'minute') {
@@ -1200,9 +1210,9 @@ export function createServiceTools(deps: ServiceToolDeps): RegisteredTool[] {
           sale_price: { type: 'number', description: 'Precio de oferta sin impuestos.' },
           available_for_ecommerce: { type: 'boolean', description: 'Visible en la tienda en línea.' },
           is_featured: { type: 'boolean', description: 'Destacado.' },
-          duration_minutes: { type: 'number', description: 'Duración en minutos (> 0). En per_hour multiplica el precio; en package fija los días del paquete.' },
-          duration: { type: 'number', description: 'Duración en la unidad de duration_unit (alternativa a duration_minutes). Un paquete de 3 días: duration 3 + duration_unit "day".' },
-          duration_unit: { type: 'string', enum: Object.keys(DURATION_UNITS), description: 'minute, hour o day (se guarda en minutos).' },
+          duration_minutes: { type: 'number', description: 'Duración en minutos, número entero ≥ 1 (sin decimales). En per_hour multiplica el precio; en package fija los días del paquete.' },
+          duration: { type: 'number', description: 'Duración en la unidad de duration_unit, número entero ≥ 1 sin decimales (alternativa a duration_minutes): 90 minutos, no 1.5 horas. Un paquete de 3 días: duration 3 + duration_unit "day".' },
+          duration_unit: { type: 'string', enum: Object.keys(DURATION_UNITS), description: 'minute, hour o day: la unidad elegida se guarda y el servicio reabre en ella (minutos = duration × factor).' },
           booking_mode: { type: 'string', enum: BOOKING_MODES, description: 'provider_required = se reserva con un prestador (necesita provider_ids); free_booking = reserva libre: sin validar disponibilidad ni cupo y la reserva puede quedar sin responsable.' },
           service_pricing_type: { type: 'string', enum: PRICING_TYPES, description: 'per_hour = base_price × horas de la duración; per_session = base_price por sesión; package = paquete/plan (eventos; plan.price_mode por paquete o por persona); subscription = base_price por periodo.' },
           service_arrival_time: { type: 'string', description: 'Hora de llegada HH:mm (24 h) que se informa al cliente en servicios de varios días; null la quita.' },

@@ -7642,6 +7642,7 @@ export class ProductsService {
         stock_quantity: true,
         track_inventory_override: true,
         service_duration_minutes: true,
+        service_duration_unit: true,
         service_pricing_type: true,
         buffer_minutes: true,
         preparation_time_minutes: true,

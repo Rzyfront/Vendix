@@ -41,6 +41,40 @@ function finiteNumber(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/**
+ * QUI-1122 — the admin types the duration as a WHOLE number and picks its unit;
+ * it is saved as `amount × factor` minutes plus that unit, and reopens exactly so.
+ */
+export const DURATION_UNIT_MINUTES: Readonly<Record<'minute' | 'hour' | 'day', number>> = {
+  minute: 1,
+  hour: 60,
+  day: MINUTES_PER_DAY,
+};
+
+export type DurationUnitKey = keyof typeof DURATION_UNIT_MINUTES;
+
+/** QUI-1122 — the one message for a duration that is not a whole number ≥ 1. */
+export const DURATION_INTEGER_MESSAGE = 'La duración debe ser un número entero mayor que 0';
+
+/** True for `minute`, `hour` or `day`. */
+export function isDurationUnit(value: unknown): value is DurationUnitKey {
+  return value === 'minute' || value === 'hour' || value === 'day';
+}
+
+/**
+ * QUI-1122 — a typed duration amount: a whole number ≥ 1, never rounded.
+ * Accepts a number or a digits-only string (" 12 "). Decimals in any notation
+ * ("1,5", "1.5", 1.5), 0, negatives, empty and text → null.
+ */
+export function parseDurationAmount(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isInteger(raw) && raw >= 1 ? raw : null;
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!/^\d+$/.test(text)) return null;
+  const n = Number(text);
+  return Number.isSafeInteger(n) && n >= 1 ? n : null;
+}
+
 /** True when the duration is in days: unit «day» or at least 1440 minutes. */
 export function isDayLongDuration(service: ServiceRuleFields | null | undefined): boolean {
   if (!service) return false;

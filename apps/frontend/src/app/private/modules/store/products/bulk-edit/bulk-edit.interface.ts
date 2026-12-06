@@ -218,6 +218,8 @@ export interface BulkEditableChanges {
 
   // ===== Servicio =====
   service_duration_minutes?: number;
+  /** QUI-1122 — unidad en que se escribió la duración; viaja con `service_duration_minutes`. */
+  service_duration_unit?: 'minute' | 'hour' | 'day';
   service_modality?: BulkEditServiceModalityValue;
   service_pricing_type?: BulkEditServicePricingTypeValue;
   requires_booking?: boolean;
@@ -446,7 +448,7 @@ export interface BulkArchiveResult {
  */
 export type BulkEditableFieldKey = Exclude<
   keyof BulkEditableChanges,
-  'price_adjustments'
+  'price_adjustments' | 'service_duration_unit'
 >;
 
 /**
@@ -477,6 +479,7 @@ export type BulkEditControlType =
   | 'text'
   | 'textarea'
   | 'dimensions'
+  | 'duration'
   | 'tax-action'
   | 'price-tier-action'
   | 'category-action'

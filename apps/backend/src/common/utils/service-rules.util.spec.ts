@@ -3,7 +3,10 @@ import { join } from 'path';
 import {
   applyServicePriceFactor,
   dayLongServiceMinutes,
+  DURATION_INTEGER_MESSAGE,
+  DURATION_UNIT_MINUTES,
   derivePlanDurationDays,
+  isDurationUnit,
   isDateOnlyBooking,
   isDayLongService,
   isGroupPackage,
@@ -11,6 +14,7 @@ import {
   isMultiDayPlanSale,
   isPlanProduct,
   isPlanSale,
+  parseDurationAmount,
   planDaysOf,
   resolveServicePriceFactor,
   shouldDerivePlanDays,
@@ -53,6 +57,31 @@ describe('service-rules (QUI-1090)', () => {
       expect(derivePlanDurationDays(c.service)).toBe(c.days);
       expect(planDaysOf(c.service)).toBe(c.days);
     });
+  });
+});
+
+describe('duration amount (QUI-1122: whole number ≥ 1 + unit)', () => {
+  it.each([
+    [1, 1],
+    [750, 750],
+    ['24', 24],
+    [' 12 ', 12],
+  ])('accepts %p as %p', (raw, expected) => {
+    expect(parseDurationAmount(raw)).toBe(expected);
+  });
+
+  it.each([1.5, '1,5', '1.5', 0, '0', -1, '-1', '', '  ', 'abc', null, undefined, Number.NaN, '1e3'])(
+    'rejects %p (never rounds)',
+    (raw) => {
+      expect(parseDurationAmount(raw)).toBeNull();
+    },
+  );
+
+  it('maps each unit to its minutes factor and names the message', () => {
+    expect(DURATION_UNIT_MINUTES).toEqual({ minute: 1, hour: 60, day: 1440 });
+    expect(isDurationUnit('hour')).toBe(true);
+    expect(isDurationUnit('week')).toBe(false);
+    expect(DURATION_INTEGER_MESSAGE).toBe('La duración debe ser un número entero mayor que 0');
   });
 });
 

@@ -24,7 +24,7 @@ interface DurationFlow {
 }
 
 describe('ProductCreatePageComponent · duración del servicio (QUI-1122)', () => {
-  const build = (): DurationFlow => {
+  const build = (durationVisible = true): DurationFlow => {
     const page = Object.create(ProductCreatePageComponent.prototype) as Record<string, unknown>;
     const form = new FormGroup({
       service_duration_minutes: new FormControl<number | null>(null, [Validators.min(1), Validators.pattern(/^\d+$/)]),
@@ -33,6 +33,8 @@ describe('ProductCreatePageComponent · duración del servicio (QUI-1122)', () =
     Object.assign(page, { productForm: form, generatedVariants: [] });
     // `isService` reads the product type control; the duration flow only runs for services.
     Object.defineProperty(page, 'isService', { value: true });
+    // QUI-1162: the duration block can be hidden (e.g. a service without booking).
+    Object.assign(page, { serviceAgenda: () => ({ duration: durationVisible }) });
     return page as unknown as DurationFlow;
   };
 
@@ -161,6 +163,24 @@ describe('ProductCreatePageComponent · duración del servicio (QUI-1122)', () =
     expect(page.getErrorMessage('service_duration_minutes')).toBe('La duración debe ser un número entero mayor que 0');
     control.setValue(0);
     expect(page.getErrorMessage('service_duration_minutes')).toBe('La duración debe ser un número entero mayor que 0');
+  });
+
+  it('P3-4: «1,5» typed as text (what the browser gives) shows the error and is never saved', () => {
+    const page = build();
+    const control = page.productForm.get('service_duration_minutes')!;
+    control.markAsTouched();
+    control.setValue('1,5' as unknown as number);
+    expect(page.getErrorMessage('service_duration_minutes')).toBe('La duración debe ser un número entero mayor que 0');
+    expect(page.durationToMinutes('1,5', 'hour')).toBeUndefined();
+    expect(page.durationToMinutes('1.5', 'hour')).toBeUndefined();
+    expect(page.durationToMinutes(1.5, 'hour')).toBeUndefined();
+    expect(page.durationToMinutes('2', 'hour')).toBe(120);
+  });
+
+  it('P3-3: with the duration block hidden, a variant duration does not block the save', () => {
+    const page = build(false) as DurationFlow & { generatedVariants: unknown[] };
+    page.generatedVariants = [{ name: 'Sala', sku: 'S', duration_amount: 1.5, duration_unit: 'hour' }];
+    expect(page.variantDurationRequirement()).toBeNull();
   });
 
   describe('packages keep the typed unit (Rafael, opción B: sin conversión #1510)', () => {

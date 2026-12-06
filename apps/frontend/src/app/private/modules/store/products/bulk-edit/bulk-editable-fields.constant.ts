@@ -39,6 +39,13 @@ import {
   type StoreIndustry,
 } from '../../../../../shared/constants/industry-modules.constant';
 import {
+  DURATION_INTEGER_MESSAGE,
+  DURATION_UNIT_MINUTES,
+  isDurationUnit,
+  parseDurationAmount,
+  type DurationUnitKey,
+} from '../../../../../shared/utils/service-rules.util';
+import {
   PricingType,
   ProductState,
   ServiceModality,
@@ -132,6 +139,40 @@ const PRICING_TYPE_OPTIONS: readonly BulkEditFieldOption[] = [
   { value: PricingType.UNIT, label: 'Venta por unidad' },
   { value: PricingType.WEIGHT, label: 'Venta por peso (kg)' },
 ];
+
+/** QUI-1122 — unidades de la duración, iguales al formulario individual. */
+export const BULK_DURATION_UNIT_LABELS: Readonly<Record<string, string>> = {
+  minute: 'Minutos',
+  hour: 'Horas',
+  day: 'Días',
+};
+
+export const BULK_DURATION_UNIT_OPTIONS: readonly BulkEditFieldOption[] = [
+  { value: 'minute', label: 'Minutos' },
+  { value: 'hour', label: 'Horas' },
+  { value: 'day', label: 'Días' },
+];
+
+/** QUI-1122 — mismo texto que el formulario individual. */
+export const BULK_DURATION_INVALID_MESSAGE = DURATION_INTEGER_MESSAGE;
+
+/**
+ * QUI-1122 — `{ amount, unit }` del control de duración → minutos + unidad.
+ * `null` si el número no es un entero ≥ 1 («1,5», 0, vacío): nunca se redondea.
+ */
+export function resolveBulkDuration(
+  raw: unknown,
+): { service_duration_minutes: number; service_duration_unit: DurationUnitKey } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { amount, unit } = raw as { amount?: unknown; unit?: unknown };
+  const value = parseDurationAmount(amount);
+  if (value === null) return null;
+  const picked: DurationUnitKey = isDurationUnit(unit) ? unit : 'minute';
+  return {
+    service_duration_minutes: value * DURATION_UNIT_MINUTES[picked],
+    service_duration_unit: picked,
+  };
+}
 
 /** `product-create-page.component.ts:862-866` (`serviceModalityOptions`). */
 const SERVICE_MODALITY_OPTIONS: readonly BulkEditFieldOption[] = [
@@ -703,12 +744,13 @@ export const BULK_EDITABLE_FIELDS = [
   // ═══ service (`@if (isService)`) ══════════════════════════════════════════
   {
     // html:1439-1446. `@Min(1)` en el DTO (`bulk-edit-products.dto.ts:191`).
+    // QUI-1122: número entero ≥ 1 + unidad; viaja como minutos + `service_duration_unit`.
     key: 'service_duration_minutes',
-    label: 'Duración (minutos)',
+    label: 'Duración',
     description:
-      'Duración estimada del servicio en minutos. Define la franja horaria que bloquea al proveedor.',
+      'Duración estimada del servicio: número entero y su unidad (minutos, horas o días). Define la franja horaria que bloquea al proveedor.',
     group: 'service',
-    control: 'number',
+    control: 'duration',
     productTypes: SERVICE_ONLY,
     suffix: 'min',
     min: 1,

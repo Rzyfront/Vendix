@@ -157,7 +157,7 @@ import {
 } from '../../components/sale-unit-section/sale-unit-section.component';
 import { ServicePlanSectionComponent } from '../../components/service-plan-section/service-plan-section.component';
 import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
-import { planDaysOf } from '../../../../../../shared/utils/service-rules.util';
+import { parseDurationAmount, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
   durationInUnit,
   initialPlanPriceMode,
@@ -1900,9 +1900,15 @@ export class ProductCreatePageComponent {
 
   /** Shown amount (in the chosen unit) to stored minutes. */
   private durationToMinutes(amount: unknown, unit: unknown): number | undefined {
-    const value = Number(amount);
-    if (!amount || !Number.isFinite(value) || value <= 0) return undefined;
-    return Math.round(value * (ProductCreatePageComponent.DURATION_UNIT_MINUTES[String(unit)] ?? 1));
+    // QUI-1122: only a whole number >= 1 (the typed text, "1,5" included, never rounds).
+    const value = parseDurationAmount(typeof amount === 'string' ? amount : Number(amount ?? NaN));
+    if (value === null) return undefined;
+    return value * (ProductCreatePageComponent.DURATION_UNIT_MINUTES[String(unit)] ?? 1);
+  }
+
+  /** True when the duration block is on screen (QUI-1122 P3-3: hidden fields never block a save). */
+  private isDurationVisible(): boolean {
+    return this.isService && this.serviceAgenda().duration;
   }
 
   /**
@@ -5050,7 +5056,7 @@ export class ProductCreatePageComponent {
    * variant uses the service duration («Igual al servicio»). 0 or 1,5 blocks the save.
    */
   private variantDurationRequirement(): SaveRequirement | null {
-    if (!this.isService) return null;
+    if (!this.isDurationVisible()) return null;
     const invalid = this.generatedVariants.find((v) => variantDurationError(v.duration_amount));
     if (!invalid) return null;
     return {
@@ -5193,6 +5199,8 @@ export class ProductCreatePageComponent {
     const handledControls = new Set(['name', 'base_price']);
     Object.keys(form.controls).forEach((controlName) => {
       if (handledControls.has(controlName)) return;
+      // QUI-1122 P3-3: the duration is only validated while its block is on screen.
+      if (controlName === 'service_duration_minutes' && !this.isDurationVisible()) return;
       const control = form.get(controlName);
       if (control && control.invalid) {
         requirements.push({
@@ -5806,9 +5814,10 @@ export class ProductCreatePageComponent {
           formValue.service_duration_minutes,
           formValue.service_duration_unit,
         ),
-        service_duration_unit: formValue.service_duration_minutes
-          ? formValue.service_duration_unit || 'minute'
-          : undefined,
+        service_duration_unit:
+          this.durationToMinutes(formValue.service_duration_minutes, formValue.service_duration_unit) !== undefined
+            ? formValue.service_duration_unit || 'minute'
+            : undefined,
         rental_pricing_mode:
           formValue.requires_station && formValue.rental_pricing_mode && formValue.rental_pricing_mode !== 'none'
             ? formValue.rental_pricing_mode
@@ -5947,6 +5956,9 @@ export class ProductCreatePageComponent {
           ...(this.isService
             ? (() => {
                 const minutes = this.durationToMinutes(v.duration_amount, v.duration_unit);
+                // An invalid amount can only reach here with the block hidden (P3-3):
+                // leave the variant's duration untouched instead of clearing it.
+                if (minutes === undefined && variantDurationError(v.duration_amount)) return {};
                 return {
                   service_duration_minutes: minutes ?? null,
                   service_duration_unit: minutes

@@ -22,9 +22,11 @@ import {
   coerceBulkEditValue,
   countChangedConfigurations,
   extractPriceAdjustments,
+  extractServiceDuration,
   findInvalidPriceAdjustments,
   findInvalidRoundTo,
   hasMissingBulkBrand,
+  hasInvalidBulkDuration,
   hasMissingBulkCategories,
 } from './products-bulk-edit-page.component';
 import { describeBulkFailure } from './bulk-confirm-modal.component';
@@ -860,5 +862,78 @@ describe('QUI-754 — lote de aplicación caído', () => {
     expect(received?.results[0]).toEqual(
       jasmine.objectContaining({ name: 'P1', message: BULK_APPLY_UNCONFIRMED_MESSAGE }),
     );
+  });
+});
+
+// QUI-1122 — regla de Rafael: duración = número ENTERO ≥ 1 + unidad, sin conversiones.
+describe('QUI-1122 — duración en la edición masiva', () => {
+  const durationField = () =>
+    findBulkEditableField('service_duration_minutes') as BulkEditableField;
+
+  it('el campo pide número + unidad y el formulario arranca en minutos', () => {
+    expect(durationField().control).toBe('duration');
+    expect(buildChangesForm().get('service_duration_minutes')!.value).toEqual({
+      amount: null,
+      unit: 'minute',
+    });
+  });
+
+  it('2 + Horas viaja como 120 minutos con la unidad hour', () => {
+    const payload: Record<string, unknown> = {
+      service_duration_minutes: coerceBulkEditValue(durationField(), {
+        amount: '2',
+        unit: 'hour',
+      }),
+    };
+    extractServiceDuration(payload);
+    expect(payload).toEqual({
+      service_duration_minutes: 120,
+      service_duration_unit: 'hour',
+    });
+  });
+
+  it('«1,5», 1.5, 0 o vacío no viajan ni se redondean y bloquean «Aplicar»', () => {
+    const all = new Set(['service_duration_minutes']);
+    for (const amount of ['1,5', '1.5', 1.5, '0', '', null]) {
+      const raw = { amount, unit: 'hour' };
+      expect(coerceBulkEditValue(durationField(), raw)).toBeUndefined();
+      expect(
+        hasInvalidBulkDuration(all, all, { service_duration_minutes: raw }),
+      ).toBeTrue();
+    }
+    expect(
+      hasInvalidBulkDuration(all, all, {
+        service_duration_minutes: { amount: '3', unit: 'day' },
+      }),
+    ).toBeFalse();
+    // Sin activar el campo (o sin aplicar al tipo) no bloquea.
+    expect(
+      hasInvalidBulkDuration(new Set(), all, {
+        service_duration_minutes: { amount: '1,5', unit: 'hour' },
+      }),
+    ).toBeFalse();
+  });
+
+  it('el control muestra el mensaje en español bajo el número', () => {
+    const form = buildChangesForm();
+    TestBed.configureTestingModule({ imports: [BulkEditFieldControlComponent] });
+    TestBed.overrideComponent(BulkEditFieldControlComponent, {
+      set: { template: '', imports: [] },
+    });
+    const fixture = TestBed.createComponent(BulkEditFieldControlComponent);
+    fixture.componentRef.setInput('field', durationField());
+    fixture.componentRef.setInput('form', form);
+    fixture.componentRef.setInput('active', true);
+    fixture.detectChanges();
+    const component = fixture.componentInstance;
+
+    expect(component.durationError()).toBe('');
+    form.get(['service_duration_minutes', 'amount'])!.setValue('1,5');
+    expect(component.durationError()).toBe(
+      'La duración debe ser un número entero mayor que 0',
+    );
+    form.get(['service_duration_minutes', 'amount'])!.setValue('90');
+    expect(component.durationError()).toBe('');
+    fixture.destroy();
   });
 });

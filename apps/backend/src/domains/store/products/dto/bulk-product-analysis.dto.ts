@@ -47,6 +47,7 @@ export class BulkProductAnalysisItemDto {
   warnings: (string | BulkValidationMessage)[];
   errors: (string | BulkValidationMessage)[];
   service_duration_minutes?: number;
+  service_duration_unit?: string;
   service_modality?: string;
   service_pricing_type?: string;
   requires_booking?: boolean;

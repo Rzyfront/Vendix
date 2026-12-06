@@ -102,6 +102,7 @@ import {
 import {
   BULK_BRAND_REQUIRED_MESSAGE,
   BULK_CATEGORIES_REQUIRED_MESSAGE,
+  BULK_DURATION_INVALID_MESSAGE,
   BULK_EDITABLE_FIELDS,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
@@ -110,6 +111,7 @@ import {
   isMissingBulkCategories,
   isValidOptionalRoundTo,
   isValidRelativeAdjustmentValue,
+  resolveBulkDuration,
   getBulkEditProductTypeOptions,
   getVisibleBulkEditFields,
   getVisibleBulkEditGroups,
@@ -372,6 +374,8 @@ export class ProductsBulkEditPageComponent {
     // QUI-754 — los precios con operación relativa viajan como instrucción
     // en `price_adjustments`, nunca como valor calculado en el navegador.
     extractPriceAdjustments(payload, value['price_adjustments']);
+    // QUI-1122 — la duración viaja en minutos con la unidad en que se escribió.
+    extractServiceDuration(payload);
 
     return payload as BulkEditableChanges;
   });
@@ -503,10 +507,20 @@ export class ProductsBulkEditPageComponent {
     ),
   );
 
+  /** QUI-1122 — «Duración» activa con un número que no es entero ≥ 1 («1,5», 0, vacío). */
+  readonly durationInvalid = computed<boolean>(() =>
+    hasInvalidBulkDuration(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
   readonly canApply = computed<boolean>(
     () =>
       this.selectedCount() > 0 &&
       this.changedFieldKeys().length > 0 &&
+      !this.durationInvalid() &&
       this.invalidAdjustmentFields().length === 0 &&
       this.invalidRoundToFields().length === 0 &&
       !this.brandMissing() &&
@@ -541,6 +555,9 @@ export class ProductsBulkEditPageComponent {
         .map((key) => findBulkEditableField(key)?.label ?? key)
         .join(', ');
       return `${BULK_ROUND_TO_INVALID_MESSAGE} en ${labels}`;
+    }
+    if (this.durationInvalid()) {
+      return `${BULK_DURATION_INVALID_MESSAGE} en Duración`;
     }
     if (this.brandMissing()) {
       const label = findBulkEditableField('brand_action')?.label ?? 'Marca';
@@ -992,6 +1009,8 @@ function buildChangesFormDefaults(): Record<string, unknown> {
   for (const field of BULK_EDITABLE_FIELDS) {
     if (field.control === 'dimensions') {
       defaults[field.key] = { length: null, width: null, height: null };
+    } else if (field.control === 'duration') {
+      defaults[field.key] = { amount: null, unit: 'minute' };
     } else if (
       field.control === 'tax-action' ||
       field.control === 'price-tier-action' ||
@@ -1028,6 +1047,14 @@ export function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }
         length: new FormControl<number | null>(null),
         width: new FormControl<number | null>(null),
         height: new FormControl<number | null>(null),
+      });
+      continue;
+    }
+    if (field.control === 'duration') {
+      // QUI-1122: el número como texto crudo («1,5» llega tal cual y se rechaza).
+      controls[field.key] = new FormGroup({
+        amount: new FormControl<string | number | null>(null),
+        unit: new FormControl<string>('minute', { nonNullable: true }),
       });
       continue;
     }
@@ -1231,6 +1258,33 @@ export function findInvalidRoundTo(
 }
 
 /**
+ * QUI-1122 — «Duración» activa y disponible con un número que no es entero ≥ 1.
+ * `coerceBulkEditValue` la omitiría del payload; la página avisa y bloquea en
+ * vez de aplicar el resto en silencio (ni redondea «1,5»).
+ */
+export function hasInvalidBulkDuration(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): boolean {
+  const key = 'service_duration_minutes';
+  if (!active.has(key) || !available.has(key)) return false;
+  return resolveBulkDuration(formValue[key]) === null;
+}
+
+/**
+ * QUI-1122 — `coerceBulkEditValue` deja `{ service_duration_minutes, service_duration_unit }`
+ * bajo la clave de la duración; aquí se aplana a las dos claves del contrato.
+ */
+export function extractServiceDuration(payload: Record<string, unknown>): void {
+  const value = payload['service_duration_minutes'];
+  if (!value || typeof value !== 'object') return;
+  const resolved = value as { service_duration_minutes: number; service_duration_unit: string };
+  payload['service_duration_minutes'] = resolved.service_duration_minutes;
+  payload['service_duration_unit'] = resolved.service_duration_unit;
+}
+
+/**
  * QUI-753 (review r6 P3-4) — «Marca» activa y disponible con «Asignar» sin
  * marca elegida. `coerceBulkBrandAction` la omitiría del payload, así que la
  * página avisa y bloquea la aplicación en vez de aplicar el resto en silencio.
@@ -1383,6 +1437,9 @@ export function coerceBulkEditValue(
       const parsed = Number(raw);
       return Number.isFinite(parsed) ? parsed : undefined;
     }
+
+    case 'duration':
+      return resolveBulkDuration(raw) ?? undefined;
 
     case 'dimensions': {
       if (!raw || typeof raw !== 'object') {

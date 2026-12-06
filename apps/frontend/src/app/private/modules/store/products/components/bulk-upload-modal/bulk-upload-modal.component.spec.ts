@@ -472,4 +472,10 @@ describe('BulkUploadModalComponent — carga durable (QUI-1009)', () => {
     expect(text()).toContain('Preparando el primer lote…');
     expect(text()).not.toContain('Procesando lote');
   });
+
+  it('QUI-1122: la vista previa muestra la duración en la unidad del archivo', () => {
+    expect(component.durationLabel({ service_duration_minutes: 120, service_duration_unit: 'hour' })).toBe('2 horas');
+    expect(component.durationLabel({ service_duration_minutes: 1080000, service_duration_unit: 'day' })).toBe('750 días');
+    expect(component.durationLabel({ service_duration_minutes: 90, service_duration_unit: 'minute' })).toBe('90 min');
+  });
 });

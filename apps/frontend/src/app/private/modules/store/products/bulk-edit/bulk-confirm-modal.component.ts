@@ -64,6 +64,7 @@ import {
   mapBackendErrorToRequirements,
 } from '../utils/product-save-requirements';
 import {
+  BULK_DURATION_UNIT_LABELS,
   BULK_EDIT_PRODUCT_TYPE_LABELS,
   findBulkEditableField,
 } from './bulk-editable-fields.constant';
@@ -267,6 +268,9 @@ export class BulkConfirmModalComponent {
     if (key === 'price_adjustments') {
       return 'Ajustes de precio';
     }
+    if (key === 'service_duration_unit') {
+      return 'Unidad de la duración';
+    }
     return (
       findBulkEditableField(key as BulkEditableFieldKey)?.label ?? key
     );
@@ -331,6 +335,10 @@ export class BulkConfirmModalComponent {
 
   /** Formatea un valor del diff según el tipo de control de su campo. */
   private describeValue(field: string, value: unknown): string {
+    // QUI-1122 — la duración viaja en minutos con la unidad en que se escribió.
+    if (field === 'service_duration_unit') {
+      return BULK_DURATION_UNIT_LABELS[String(value)] ?? '—';
+    }
     if (field === 'min_stock_level') {
       if (value === null || value === undefined || value === '' || Number(value) === 0) {
         return 'Por defecto (tienda)';

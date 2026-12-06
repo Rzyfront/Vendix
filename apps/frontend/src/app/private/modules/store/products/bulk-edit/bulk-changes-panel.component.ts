@@ -367,6 +367,8 @@ export class BulkChangesPanelComponent {
     if (control instanceof FormGroup) {
       if (key === 'dimensions') {
         control.reset({ length: null, width: null, height: null });
+      } else if (key === 'service_duration_minutes') {
+        control.reset({ amount: null, unit: 'minute' });
       } else if (
         key === 'tax_category_action' ||
         key === 'price_tier_action' ||
