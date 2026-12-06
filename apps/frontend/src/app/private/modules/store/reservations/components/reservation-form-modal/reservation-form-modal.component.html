@@ -88,23 +88,18 @@
             [options]="stationOnlyStationOptions()"
             placeholder="Seleccionar estación"
           ></app-selector>
-          <p class="text-xs text-text-secondary mt-1">Solo se aparta el espacio, sin servicio. Se cobra cuando empiece el uso.</p>
+          <p class="text-xs text-text-secondary mt-1">
+            Usa el espacio desde ahora, sin servicio. Se cobra cuando empiece el uso. Para agendar a futuro, elige un servicio.
+          </p>
         </div>
 
         <div class="date-channel-row">
           <div class="form-section">
             <div class="section-header">
               <div class="section-icon-badge schedule-badge"><app-icon name="calendar" [size]="14"></app-icon></div>
-              <span class="section-title"><span class="title-text">Fecha</span><span class="title-required">*</span></span>
+              <span class="section-title"><span class="title-text">Fecha</span></span>
             </div>
-            <app-input
-              type="date"
-              [ngModel]="selectedDate()"
-              (ngModelChange)="selectedDate.set($event)"
-              [min]="todayString"
-              placeholder="Selecciona fecha"
-              [required]="true"
-            ></app-input>
+            <p class="text-sm text-text-primary">Hoy, desde ahora</p>
           </div>
           <div class="form-section">
             <div class="section-header">
@@ -181,7 +176,7 @@
             (click)="enterStationOnly()"
           >
             <app-icon name="map-pin" [size]="16"></app-icon>
-            Sin servicio (solo la estación)
+            Usar una estación ahora (sin servicio)
           </button>
         }
         @if (loadingServices()) {

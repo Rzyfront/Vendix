@@ -194,7 +194,8 @@ export class ReservationFormModalComponent {
   // Agenda directa (sin proveedor ni horario específico)
   directBooking = signal(false);
 
-  // QUI-1167: station-only path («Sin servicio»): reserves the space of a station marked «Usar sin servicio».
+  // QUI-1167: station-only path («Sin servicio»): uses a station marked «Usar sin servicio» from now on.
+  // Never a future booking: scheduling ahead always needs a service (Rafael, 6-dic).
   readonly stationOnly = signal(false);
   private readonly allStations = signal<ServiceStation[]>([]);
   readonly stationOnlyStationId = signal<number | null>(null);
@@ -246,8 +247,7 @@ export class ReservationFormModalComponent {
   readonly stationOnlyCanContinue = computed(
     () =>
       !!this.stationOnlyStation() &&
-      !!this.selectedDate() &&
-      this.selectedDate() >= this.todayString &&
+      this.selectedDate() === this.todayString &&
       !!this.startTime() &&
       !!this.endTime() &&
       this.stationOnlyBlockError() === null &&
@@ -1391,7 +1391,33 @@ export class ReservationFormModalComponent {
     this.providers.set([]);
     this.stationOnlyStationId.set(null);
     this.stationOnlyProviderId.set('');
+    // Rafael (6-dic): without a service the station is only used from now on (like opening a
+    // table); a future booking always needs a service. Date is today and the start is now.
+    this.selectedDate.set(this.todayString);
+    this.startTime.set(this.nowHHmm());
+    this.endTime.set('');
     this.stationOnly.set(true);
+  }
+
+  /** Minutes of tolerance for «now» in the station-only path (mirror of the backend rule). */
+  private static readonly STATION_ONLY_START_TOLERANCE_MINUTES = 15;
+
+  private nowHHmm(): string {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  }
+
+  /** True when the station-only start is today and no later than the tolerance from now. */
+  private stationOnlyStartsNow(): boolean {
+    if (this.selectedDate() !== this.todayString || !this.startTime()) return false;
+    const toMinutes = (value: string) => {
+      const [h = '0', m = '0'] = value.split(':');
+      return Number(h) * 60 + Number(m);
+    };
+    return (
+      toMinutes(this.startTime()) <=
+      toMinutes(this.nowHHmm()) + ReservationFormModalComponent.STATION_ONLY_START_TOLERANCE_MINUTES
+    );
   }
 
   exitStationOnly(): void {
@@ -1465,15 +1491,11 @@ export class ReservationFormModalComponent {
     const step = this.currentStep();
 
     if (this.stationOnly()) {
-      if (step === 0) {
-        if (this.selectedDate() < this.todayString) {
-          this.toastService.warning('No puedes agendar en una fecha que ya pasó. Elige hoy o una fecha futura.');
-          return;
-        }
-        if (this.isPastTime(this.selectedDate(), this.startTime())) {
-          this.toastService.warning(`La hora ${this.formatTime12h(this.startTime())} ya pasó.`);
-          return;
-        }
+      if (step === 0 && !this.stationOnlyStartsNow()) {
+        this.toastService.warning(
+          'Sin servicio solo puedes usar la estación desde ahora. Para agendar a futuro, elige un servicio.',
+        );
+        return;
       }
       this.currentStep.set(step + 1);
       return;

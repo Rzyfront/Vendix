@@ -32,7 +32,7 @@ import {
 } from './dto';
 import { AvailabilityService, type AvailableProvider } from './availability.service';
 import { OrdersService } from '../orders/orders.service';
-import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
+import { resolveStoreTimezone, localDateString, localTimeString } from '@common/utils/store-timezone.util';
 import { S3Service } from '@common/services/s3.service';
 import {
   PriceResolverService,
@@ -67,7 +67,12 @@ import {
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
 import { occupyingBookingWhere } from './booking-occupancy.util';
-import { isStationOnlyBooking, STATION_ONLY_BOOKING_UNSUPPORTED } from './station-only-booking.util';
+import {
+  isStationOnlyBooking,
+  STATION_ONLY_BOOKING_UNSUPPORTED,
+  STATION_ONLY_FUTURE_BOOKING,
+  stationOnlyStartsNow,
+} from './station-only-booking.util';
 import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 import { BOOKING_STATUS_LABELS } from './reservations-export.service';
@@ -938,6 +943,12 @@ export class ReservationsService {
   /**
    * QUI-1167: staff booking of a station marked «Usar sin servicio», for its space only.
    *
+   * Immediate start only (Rafael, 6-dic): this is flow A, «open the station now» from the agenda.
+   * It must start today, within `STATION_ONLY_START_TOLERANCE_MINUTES` of the store's current time;
+   * a future booking (flow B) always needs a scheduling service and is refused with a 400.
+   * The usual way to start a station without a service is the walk-in (`ServiceSessionsService.open`),
+   * which opens the session itself with no booking at all.
+   *
    * The station is mandatory and the coordinator checks the rest of its rule (marked
    * service-optional, its schedule and occupancy, the free-duration blocks, the responsible
    * person when the station demands one and a provider that attends simultaneous services).
@@ -960,10 +971,19 @@ export class ReservationsService {
     }
     if (!dto.end_time) throw new BadRequestException('Elige la hora de inicio y de fin.');
     if (!this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
-    const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, store_id));
+    const now = new Date();
+    const storeTz = await resolveStoreTimezone(this.prisma, store_id);
+    const storeToday = localDateString(now, storeTz);
     if (dto.date.slice(0, 10) < storeToday) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
     }
+    // Rafael's rule (6-dic): a future booking always needs a service. Without one, this path
+    // only starts using the station now (immediate start), never schedules it ahead.
+    if (!stationOnlyStartsNow(dto, storeToday, localTimeString(now, storeTz).slice(0, 5))) {
+      throw new BadRequestException(STATION_ONLY_FUTURE_BOOKING);
+    }
+    // QUI-966: the customer and table must belong to this store (same check as a booking with a service).
+    await this.assertBookingRefsInStore(dto, store_id);
     if (dto.end_date && dto.end_date.slice(0, 10) < dto.date.slice(0, 10)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_END_DATE_001);
     }
@@ -980,58 +1000,62 @@ export class ReservationsService {
     if (dto.customer_id) {
       await this.availabilityService.validateNoOverlapForCustomer(dto.customer_id, dto.date, dto.start_time, dto.end_time);
     }
-    const booking_number = await this.generateBookingNumber(store_id, dto.date);
-
-    const booking = await this.prisma.$transaction(
-      async (tx) => {
-        const created = await tx.bookings.create({
-          data: {
-            store_id,
-            customer_id: dto.customer_id,
-            product_id: null,
-            booking_number,
-            date: new Date(dto.date),
-            start_time: dto.start_time,
-            end_time: dto.end_time,
-            end_date: endDateValue ? new Date(endDateValue) : null,
-            is_open_ended: false,
-            status: booking_status_enum.pending,
-            channel: dto.channel || 'pos',
-            cart_item_id: dto.cart_item_id ?? null,
-            notes: dto.notes,
-            order_id: null,
-            table_id: dto.table_id ?? null,
-            provider_id: dto.provider_id ?? null,
-            created_by_user_id: userId ?? undefined,
-            service_location_type: 'shop',
-            updated_at: new Date(),
-          },
-          include: this.BOOKING_INCLUDE,
-        });
-        await this.allocationCoordinator!.allocateBooking(tx, {
-          storeId: store_id,
-          bookingId: created.id,
-          productId: null,
-          stationId: station.id,
-          providerId: dto.provider_id ?? null,
-          date: dto.date.slice(0, 10),
-          startTime: dto.start_time,
-          endTime: dto.end_time,
-          endDate: endDateValue,
-          excludeBookingId: created.id,
-        });
-        await recordTriggerEvent(tx, 'booking.created', {
-          store_id: created.store_id,
-          booking_id: created.id,
-          booking_number: created.booking_number,
-          customer_id: created.customer_id,
-          date: created.date,
-          start_time: created.start_time,
-        });
-        return this.mapBooking(created);
-      },
-      { isolationLevel: 'Serializable' },
-    );
+    // QUI-966: a simultaneous booking may take the same number or abort this one: re-run with a fresh number.
+    const booking = await this.withBookingWriteRetry(async () => {
+      const booking_number = await this.generateBookingNumber(store_id, dto.date);
+      return this.prisma.$transaction(
+        async (tx) => {
+          const created = await tx.bookings.create({
+            data: {
+              store_id,
+              customer_id: dto.customer_id,
+              product_id: null,
+              booking_number,
+              date: new Date(dto.date),
+              start_time: dto.start_time,
+              end_time: dto.end_time,
+              end_date: endDateValue ? new Date(endDateValue) : null,
+              is_open_ended: false,
+              status: booking_status_enum.pending,
+              channel: dto.channel || 'pos',
+              cart_item_id: dto.cart_item_id ?? null,
+              notes: dto.notes,
+              order_id: null,
+              table_id: dto.table_id ?? null,
+              provider_id: dto.provider_id ?? null,
+              created_by_user_id: userId ?? undefined,
+              service_location_type: 'shop',
+              updated_at: new Date(),
+            },
+            include: this.BOOKING_INCLUDE,
+          });
+          await this.allocationCoordinator!.allocateBooking(tx, {
+            storeId: store_id,
+            bookingId: created.id,
+            productId: null,
+            stationId: station.id,
+            providerId: dto.provider_id ?? null,
+            date: dto.date.slice(0, 10),
+            startTime: dto.start_time,
+            endTime: dto.end_time,
+            endDate: endDateValue,
+            excludeBookingId: created.id,
+          });
+          await recordTriggerEvent(tx, 'booking.created', {
+            store_id: created.store_id,
+            booking_id: created.id,
+            booking_number: created.booking_number,
+            customer_id: created.customer_id,
+            date: created.date,
+            start_time: created.start_time,
+          });
+          return this.mapBooking(created);
+        },
+        { isolationLevel: 'Serializable' },
+      );
+    }).catch((err: unknown) => {
+      throw this.asBookingConflict(err);
+    });
 
     this.eventEmitter.emit('booking.created', {
       store_id,
@@ -1239,6 +1263,11 @@ export class ReservationsService {
         await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 60)));
       }
     }
+  }
+
+  /** QUI-966: a write still racing after the retries becomes a clear 409, never a 500. */
+  private asBookingConflict(err: unknown): unknown {
+    return this.isBookingWriteRace(err) ? new VendixHttpException(ErrorCodes.SERVICE_BOOKING_CONCURRENCY_001) : err;
   }
 
   /** QUI-966: a serializable conflict or a repeated `bookings.booking_number`. */
@@ -1854,110 +1883,117 @@ export class ReservationsService {
     const expiresAt = new Date();
     expiresAt.setMinutes(expiresAt.getMinutes() + HOLD_DURATION_MINUTES);
 
-    const booking_number = await this.generateBookingNumber(store_id, dto.date);
-
     let holdDeposit: Awaited<ReturnType<ReservationDepositsService['startHoldInTx']>> = null;
     let holdPrepay: Awaited<ReturnType<RentalPrepayService['startHoldInTx']>> = null;
-    const booking = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.bookings.create({
-        data: {
-        store_id,
-        customer_id: dto.customer_id,
-        product_id: dto.product_id,
-        product_variant_id: dto.product_variant_id ?? null,
-        booking_number,
-        date: new Date(dto.date),
-        start_time: dto.start_time,
-        end_time: dto.end_time,
-        end_date: holdEndDate ? new Date(holdEndDate) : null,
-        status: booking_status_enum.pending,
-        channel: 'ecommerce',
-        // CP-POS-SVC-PERF-001 — cart-line anchor surfaced by the POS
-        // scheduler so future re-orders can reattach the same booking
-        // to its original cart row. Optional and persisted verbatim.
-        cart_item_id: dto.cart_item_id ?? null,
-        order_id: dto.order_id ?? null,
-        provider_id: dto.provider_id ?? null,
-        notes: dto.notes,
-        expires_at: expiresAt,
-        created_by_user_id: context?.user_id,
-        departure_id: planBooking?.departureId ?? null,
-        pax_adults: planBooking?.paxAdults ?? null,
-        pax_children: planBooking?.paxChildren ?? null,
-        updated_at: new Date(),
-        },
-        include: this.BOOKING_INCLUDE,
+    // QUI-966 (P3-1): simultaneous holds may take the same max+1 booking number; the write is
+    // re-run with a fresh number (and a clean payment step) instead of answering a 500.
+    const booking = await this.withBookingWriteRetry(async () => {
+      holdDeposit = null;
+      holdPrepay = null;
+      const booking_number = await this.generateBookingNumber(store_id, dto.date);
+      return this.prisma.$transaction(async (tx) => {
+        const created = await tx.bookings.create({
+          data: {
+          store_id,
+          customer_id: dto.customer_id,
+          product_id: dto.product_id,
+          product_variant_id: dto.product_variant_id ?? null,
+          booking_number,
+          date: new Date(dto.date),
+          start_time: dto.start_time,
+          end_time: dto.end_time,
+          end_date: holdEndDate ? new Date(holdEndDate) : null,
+          status: booking_status_enum.pending,
+          channel: 'ecommerce',
+          // CP-POS-SVC-PERF-001 — cart-line anchor surfaced by the POS
+          // scheduler so future re-orders can reattach the same booking
+          // to its original cart row. Optional and persisted verbatim.
+          cart_item_id: dto.cart_item_id ?? null,
+          order_id: dto.order_id ?? null,
+          provider_id: dto.provider_id ?? null,
+          notes: dto.notes,
+          expires_at: expiresAt,
+          created_by_user_id: context?.user_id,
+          departure_id: planBooking?.departureId ?? null,
+          pax_adults: planBooking?.paxAdults ?? null,
+          pax_children: planBooking?.paxChildren ?? null,
+          updated_at: new Date(),
+          },
+          include: this.BOOKING_INCLUDE,
+        });
+        // Seats are taken in the same transaction as the hold; a cancel returns them.
+        if (planBooking?.departureId != null) {
+          await this.servicePlans!.reserveSeatsInTx(tx, {
+            storeId: store_id,
+            productId: dto.product_id,
+            departureId: planBooking.departureId,
+            pax: planBooking.totalPax,
+          });
+        }
+        if (product.requires_station) {
+          const allocated = await this.allocationCoordinator!.allocateBooking(tx, {
+            storeId: store_id,
+            bookingId: created.id,
+            productId: dto.product_id,
+            productVariantId: dto.product_variant_id,
+            stationId: dto.station_id,
+            providerId: dto.provider_id,
+            date: dto.date,
+            startTime: dto.start_time,
+            endTime: dto.end_time,
+            endDate: holdEndDate,
+            expiresAt,
+            state: 'held',
+            excludeBookingId: created.id,
+          });
+          await this.quoteBookingInTx(tx, {
+            bookingId: created.id,
+            productId: dto.product_id,
+            variantId: dto.product_variant_id,
+            allocated,
+            date: dto.date,
+            startTime: dto.start_time,
+            endTime: dto.end_time,
+          });
+          // r2 P1-1: a plan is charged at the server plan price (people, mode, departure
+          // override), the same as the panel; the prepay and the rental order read it.
+          if (planBooking) {
+            await tx.bookings.update({
+              where: { id: created.id },
+              data: { quoted_amount: planBooking.price, updated_at: new Date() },
+            });
+          }
+          // QUI-1166: one rule for every channel. With a rental price the deposit is the minimum payment of the
+          // rental and it is paid on the booking's order (the "cobro para reservar" path); with a $0 rental the
+          // deposit is consumable and goes through the deposit hold below (A12).
+          if (this.rentalPrepay && allocated?.station_id != null) {
+            holdPrepay = await this.rentalPrepay.startHoldInTx(tx, {
+              storeId: store_id,
+              bookingId: created.id,
+              stationId: allocated.station_id,
+              userId: context?.user_id ?? null,
+              amount: dto.prepay_amount ?? null,
+            });
+          }
+          // A station that requires a deposit holds the slot as `payment_pending` behind a payment page (A12).
+          if (!holdPrepay && this.reservationDeposits && allocated?.station_id != null) {
+            holdDeposit = await this.reservationDeposits.startHoldInTx(tx, {
+              storeId: store_id,
+              bookingId: created.id,
+              customerId: dto.customer_id,
+              stationId: allocated.station_id,
+              userId: context?.user_id ?? null,
+            });
+          }
+        }
+        // A plan hold that got no payment step takes no seats: roll the whole hold back.
+        if (planBooking && !holdPrepay && !holdDeposit) {
+          throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_029);
+        }
+        return created;
       });
-      // Seats are taken in the same transaction as the hold; a cancel returns them.
-      if (planBooking?.departureId != null) {
-        await this.servicePlans!.reserveSeatsInTx(tx, {
-          storeId: store_id,
-          productId: dto.product_id,
-          departureId: planBooking.departureId,
-          pax: planBooking.totalPax,
-        });
-      }
-      if (product.requires_station) {
-        const allocated = await this.allocationCoordinator!.allocateBooking(tx, {
-          storeId: store_id,
-          bookingId: created.id,
-          productId: dto.product_id,
-          productVariantId: dto.product_variant_id,
-          stationId: dto.station_id,
-          providerId: dto.provider_id,
-          date: dto.date,
-          startTime: dto.start_time,
-          endTime: dto.end_time,
-          endDate: holdEndDate,
-          expiresAt,
-          state: 'held',
-          excludeBookingId: created.id,
-        });
-        await this.quoteBookingInTx(tx, {
-          bookingId: created.id,
-          productId: dto.product_id,
-          variantId: dto.product_variant_id,
-          allocated,
-          date: dto.date,
-          startTime: dto.start_time,
-          endTime: dto.end_time,
-        });
-        // r2 P1-1: a plan is charged at the server plan price (people, mode, departure
-        // override), the same as the panel; the prepay and the rental order read it.
-        if (planBooking) {
-          await tx.bookings.update({
-            where: { id: created.id },
-            data: { quoted_amount: planBooking.price, updated_at: new Date() },
-          });
-        }
-        // QUI-1166: one rule for every channel. With a rental price the deposit is the minimum payment of the
-        // rental and it is paid on the booking's order (the "cobro para reservar" path); with a $0 rental the
-        // deposit is consumable and goes through the deposit hold below (A12).
-        if (this.rentalPrepay && allocated?.station_id != null) {
-          holdPrepay = await this.rentalPrepay.startHoldInTx(tx, {
-            storeId: store_id,
-            bookingId: created.id,
-            stationId: allocated.station_id,
-            userId: context?.user_id ?? null,
-            amount: dto.prepay_amount ?? null,
-          });
-        }
-        // A station that requires a deposit holds the slot as `payment_pending` behind a payment page (A12).
-        if (!holdPrepay && this.reservationDeposits && allocated?.station_id != null) {
-          holdDeposit = await this.reservationDeposits.startHoldInTx(tx, {
-            storeId: store_id,
-            bookingId: created.id,
-            customerId: dto.customer_id,
-            stationId: allocated.station_id,
-            userId: context?.user_id ?? null,
-          });
-        }
-      }
-      // A plan hold that got no payment step takes no seats: roll the whole hold back.
-      if (planBooking && !holdPrepay && !holdDeposit) {
-        throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_029);
-      }
-      return created;
+    }).catch((err: unknown) => {
+      throw this.asBookingConflict(err);
     });
 
     const mapped = await this.mapBooking(booking);
@@ -3026,9 +3062,10 @@ export class ReservationsService {
       booking.status !== booking_status_enum.confirmed
     ) {
       const statusLabel = BOOKING_STATUS_LABELS[booking.status] ?? booking.status;
-      // The request can never apply anymore: close it so it leaves the pending queue.
-      await this.prisma.booking_reschedule_requests.update({
-        where: { id: requestId },
+      // The request can never apply anymore: close it so it leaves the pending queue. Only while
+      // still pending (P3-2): a decision taken at the same time by someone else is not overwritten.
+      await this.prisma.booking_reschedule_requests.updateMany({
+        where: { id: requestId, status: 'pending' },
         data: {
           status: 'cancelled',
           decided_by_user_id: ctx.decidedByUserId,
@@ -3089,10 +3126,15 @@ export class ReservationsService {
           excludeBookingId: booking.id,
         });
       }
-      await tx.booking_reschedule_requests.update({
-        where: { id: requestId },
+      // QUI-966 (P3-2): approve only a request still pending; if someone decided it at the same
+      // time, roll the move back instead of overwriting that decision.
+      const { count } = await tx.booking_reschedule_requests.updateMany({
+        where: { id: requestId, status: 'pending' },
         data: { status: 'approved', decided_by_user_id: ctx.decidedByUserId, decided_at: new Date(), decision_reason: ctx.decisionReason ?? null },
       });
+      if (count !== 1) {
+        throw new ConflictException('Otra persona ya decidió esta solicitud de reprogramación. Actualiza la lista.');
+      }
       return this.mapBooking(saved);
     });
 

@@ -271,21 +271,51 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       const { service, prisma } = build({
         booking_reschedule_requests: {
           findUnique: jest.fn().mockResolvedValue({ id: 9, booking_id: 7, status: 'pending' }),
-          update: jest.fn().mockResolvedValue({}),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         },
       });
       jest.spyOn(service, 'findOne').mockResolvedValue({ id: 7, store_id: 3, status: 'cancelled' });
       await expect(
         service.approveRescheduleRequest(9, { decidedByUserId: 1 }),
       ).rejects.toThrow('No se puede aprobar la reprogramación de una reserva en estado «Cancelada»');
-      expect(prisma.booking_reschedule_requests.update).toHaveBeenCalledWith({
-        where: { id: 9 },
+      expect(prisma.booking_reschedule_requests.updateMany).toHaveBeenCalledWith({
+        where: { id: 9, status: 'pending' },
         data: expect.objectContaining({
           status: 'cancelled',
           decided_by_user_id: 1,
           decision_reason: 'La reserva está en estado «Cancelada»',
         }),
       });
+    });
+
+    it('P3-2: si otra persona ya decidió la solicitud, aprobarla no pisa esa decisión y no mueve la reserva', async () => {
+      const ahead = ymd(5);
+      const tx: any = {
+        bookings: { update: jest.fn().mockResolvedValue({ id: 7, store_id: 3 }) },
+        booking_reschedule_requests: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      };
+      const { service, prisma } = build({
+        booking_reschedule_requests: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 9, booking_id: 7, status: 'pending',
+            requested_date: new Date(`${ahead}T00:00:00.000Z`), requested_start_time: '10:00', requested_end_time: '11:00',
+          }),
+        },
+        products: { findFirst: jest.fn().mockResolvedValue({ requires_station: false }) },
+        $transaction: jest.fn(async (cb: any) => cb(tx)),
+      });
+      service.availabilityService = { isSlotAvailable: jest.fn().mockResolvedValue(true) };
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 7, store_id: 3, status: 'confirmed', product_id: 1 });
+      jest.spyOn(service, 'rescheduleEnd').mockResolvedValue({ endDate: null, endTime: '11:00' });
+      const emit = service.eventEmitter.emit;
+      await expect(service.approveRescheduleRequest(9, { decidedByUserId: 1 })).rejects.toThrow(
+        'Otra persona ya decidió esta solicitud de reprogramación. Actualiza la lista.',
+      );
+      expect(tx.booking_reschedule_requests.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 9, status: 'pending' }, data: expect.objectContaining({ status: 'approved' }) }),
+      );
+      expect(emit).not.toHaveBeenCalled();
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
     it('rechaza aprobar una solicitud cuyo día ya pasó en la tienda y la deja pendiente', async () => {
@@ -295,7 +325,7 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
             id: 9, booking_id: 7, status: 'pending',
             requested_date: new Date(`${ymd(-3)}T00:00:00.000Z`), requested_start_time: '10:00', requested_end_time: '11:00',
           }),
-          update: jest.fn(),
+          updateMany: jest.fn(),
         },
       });
       jest.spyOn(service, 'findOne').mockResolvedValue({ id: 7, store_id: 3, status: 'confirmed', product_id: 1 });
@@ -304,7 +334,7 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
         service.approveRescheduleRequest(9, { decidedByUserId: 1 }),
       ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
       expect(end).not.toHaveBeenCalled();
-      expect(prisma.booking_reschedule_requests.update).not.toHaveBeenCalled();
+      expect(prisma.booking_reschedule_requests.updateMany).not.toHaveBeenCalled();
     });
   });
 });
