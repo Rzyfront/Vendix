@@ -95,9 +95,11 @@ describe('Service booking order (QUI-1063)', () => {
 
       await service.cancel(12);
 
-      const [, dto] = ordersService.update.mock.calls[0];
-      expect(dto.reason).toBe('Reserva cancelada');
-      expect(dto.reason).not.toBe('Cancelada desde el listado de órdenes');
+      expect(ordersService.update).toHaveBeenCalledWith(300, expect.objectContaining({ reason: 'Reserva cancelada' }));
+      expect(ordersService.update).not.toHaveBeenCalledWith(
+        300,
+        expect.objectContaining({ reason: 'Cancelada desde el listado de órdenes' }),
+      );
     });
 
     it('a no-show (desk or job) never cancels its order, whatever the payment method: only the appointment is marked', async () => {
