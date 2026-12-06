@@ -116,6 +116,8 @@ export interface PosOpenSessionPayload {
   /** Walk-in only: the backend rejects it together with `booking_id` (STATION_009). */
   product_variant_id?: number;
   customer_id?: number;
+  /** Responsible person, when the station is opened without a service and demands one. */
+  provider_id?: number;
   deposit?: SessionDepositInput;
   /** Answers of the intake form (`entity_metadata_fields.id` -> value). */
   intake_values?: Array<{ field_id: number; value: string | number | boolean | null }>;

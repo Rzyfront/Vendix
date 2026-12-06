@@ -18,6 +18,11 @@ describe('station usage rules (QUI-1167)', () => {
     expect(resolveStationUsageRules({ service_optional: true }, { hasActiveProviders: false }).service_required).toBe(false);
   });
 
+  it('una estación sin servicios vinculados no exige servicio; con servicios y sin marca sí (no regresión)', () => {
+    expect(resolveStationUsageRules({}, { hasActiveProviders: false, hasServices: false }).service_required).toBe(false);
+    expect(resolveStationUsageRules({}, { hasActiveProviders: false, hasServices: true }).service_required).toBe(true);
+  });
+
   it('provider_optional deja usarla sin proveedor, salvo que el servicio elegido lo exija', () => {
     const rules = resolveStationUsageRules({ provider_optional: true }, { hasActiveProviders: true });
     expect(rules.provider_required).toBe(false);

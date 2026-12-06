@@ -163,6 +163,7 @@ export class ServiceStationsService {
       // QUI-1167: one usage rule per station, read the same way by every channel.
       usage_rules: resolveStationUsageRules(station, {
         hasActiveProviders: providers.some((provider) => provider.is_active),
+        hasServices: services.length > 0,
       }),
     };
   }

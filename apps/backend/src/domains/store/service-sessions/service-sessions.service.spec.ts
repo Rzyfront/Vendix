@@ -1738,6 +1738,54 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         expect(prisma.$transaction).not.toHaveBeenCalled();
       });
 
+      describe('walk-in POS con anticipo en una estación sin servicios vinculados (bug prod 6-dic)', () => {
+        // Cava Nova 11: sin servicios, anticipo obligatorio de $400.000 y sin la marca service_optional.
+        const CAVA = { ...RULES, id: 12, service_optional: false, provider_optional: false };
+        const payload = {
+          station_id: 12, customer_id: 5,
+          deposit: { amount: 400000, method: 'cash', store_payment_method_id: 195, request_id: 'req-walkin-1' },
+          subject: { subject_type: 'person', label: 'Cliente' },
+        };
+
+        it('abre sin servicio y recibe el anticipo como pago (método, caja y cuenta topada)', async () => {
+          const { budgets } = stub(CAVA);
+          tx.service_subjects = { create: jest.fn() };
+          prisma.service_station_services = { findFirst: jest.fn().mockResolvedValue(null) }; // sin servicios
+          prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue(null) }; // sin personal
+          deposits.balanceOfInTx.mockResolvedValue(balance(400000));
+          await expect(service.open(payload as any)).resolves.toMatchObject({ id: 30, order_id: 200, status: 'open' });
+          expect(prisma.service_station_services.findFirst).toHaveBeenCalledWith({ where: { store_id: 1, station_id: 12 }, select: { id: true } });
+          expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ station_id: 12, product_id: null, deposit_policy: 'required' });
+          expect(cashGate.assertSessionForSales).toHaveBeenCalledWith(9);
+          expect(deposits.receiveInTx).toHaveBeenCalledWith(tx, expect.objectContaining({
+            session_id: 30, customer_id: 5, amount: 400000, method: 'cash', store_payment_method_id: 195, request_id: 'req-walkin-1', user_id: 9,
+          }));
+          expect(deposits.announceReceived).toHaveBeenCalledWith({ deposit_id: 1 });
+          expect(Number(budgets[budgets.length - 1].amount)).toBe(400000);
+          expect(tx.service_subjects.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ session_id: 30, label: 'Cliente' }) }));
+        });
+
+        it('sin el anticipo obligatorio no abre y nombra el mínimo', async () => {
+          stub(CAVA);
+          prisma.service_station_services = { findFirst: jest.fn().mockResolvedValue(null) };
+          prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue(null) };
+          await expect(service.open({ station_id: 12, customer_id: 5 } as any)).rejects.toMatchObject({
+            response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_008', message: expect.stringContaining('$400.000') }),
+          });
+          expect(prisma.$transaction).not.toHaveBeenCalled();
+        });
+
+        it('con personal activo y sin responsable da el mensaje del responsable, no «requiere un servicio»', async () => {
+          stub(CAVA);
+          prisma.service_station_services = { findFirst: jest.fn().mockResolvedValue(null) };
+          prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+          await expect(service.open(payload as any)).rejects.toMatchObject({
+            response: expect.objectContaining({ error_code: 'STATION_001', message: 'Esta estación exige un responsable. Elige quién la atiende.' }),
+          });
+          expect(deposits.receiveInTx).not.toHaveBeenCalled();
+        });
+      });
+
       it('sin servicio no acepta una variante', async () => {
         stub({ id: 3, service_optional: true });
         await expect(service.open({ station_id: 3, product_variant_id: 77 } as any)).rejects.toMatchObject({ errorCode: 'STATION_009' });

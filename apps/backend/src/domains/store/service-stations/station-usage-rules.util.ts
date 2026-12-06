@@ -2,7 +2,9 @@
  * QUI-1167 — single usage rule of a service station, shared by every channel
  * (Asignar / data collection, agenda, POS and online store).
  *
- * - Service: required unless the station is marked `service_optional`.
+ * - Service: required unless the station is marked `service_optional`, or it has no linked
+ *   service at all (it cannot demand a service it does not offer; such a station is only
+ *   ever used for its space).
  * - Provider: required only when the station has active staff AND either the station
  *   does not allow working without a provider, or the chosen service itself demands one
  *   (`booking_mode = provider_required`). A station without staff never asks for one
@@ -24,10 +26,11 @@ export interface StationUsageFlags {
 
 export function resolveStationUsageRules(
   station: StationUsageFlags,
-  context: { hasActiveProviders: boolean },
+  context: { hasActiveProviders: boolean; hasServices?: boolean },
 ): StationUsageRules {
   return {
-    service_required: !station.service_optional,
+    // `hasServices` omitted = unknown: keep the flag rule (behavior of QUI-1167).
+    service_required: !station.service_optional && context.hasServices !== false,
     provider_required: context.hasActiveProviders && !station.provider_optional,
     has_active_providers: context.hasActiveProviders,
   };
