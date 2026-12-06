@@ -36,6 +36,7 @@ import { SchedulingRecordHostComponent } from '../../components/scheduling-recor
 import {
   ProviderDayAvailability,
   SchedulingEvent,
+  SchedulingQuery,
   SchedulingSources,
 } from '../../interfaces/scheduling.interface';
 import { SchedulingApiService } from '../../services/scheduling-api.service';
@@ -58,6 +59,15 @@ import type { DropdownAction } from '../../../../../../shared/components/options
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ModuleShellActionsService } from '../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import { agendaUrl } from '../../scheduling-tabs';
+import {
+  SHOW_CANCELLED_KEY,
+  cancelledHidden,
+  cancelledOnlyQuery,
+  hiddenCancelledLabel,
+  isShowCancelled,
+  withCancelledVisibility,
+} from '../../utils/cancelled-visibility.util';
+import { AgendaCancelledPreferenceService } from '../../services/agenda-cancelled-preference.service';
 
 /** Key of the mobile view switch inside the filters dropdown (not a data filter). */
 const VIEW_FILTER_KEY = 'vista';
@@ -177,6 +187,13 @@ function utc(ymd: string): Date {
             }
           </div>
         </div>
+        @if (hiddenCancelled() > 0) {
+          <div class="flex items-center gap-2 px-2 pt-2 text-xs text-text-secondary md:px-4" data-testid="hidden-cancelled-hint">
+            <app-icon name="eye-off" [size]="14" />
+            <span>{{ hiddenCancelledText() }}</span>
+            <app-button variant="ghost" size="sm" (clicked)="showCancelled()">Mostrarlas</app-button>
+          </div>
+        }
         @if (availability().length || truncated()) {
           <div class="flex flex-col gap-1 px-2 pt-2 md:px-4">
             @if (availability().length) {
@@ -238,7 +255,9 @@ export class SchedulingAgendaPageComponent {
   private readonly shellActions = inject(ModuleShellActionsService);
   private readonly sse = inject(ProductionSseService);
   private readonly reschedules = inject(RescheduleRequestsCounterService);
+  private readonly cancelledPref = inject(AgendaCancelledPreferenceService);
   private loadSub: Subscription | null = null;
+  private hiddenSub: Subscription | null = null;
 
   /** Montada como pestaña Calendario de Agenda: sin cabecera propia. */
   readonly embedded = input(false);
@@ -250,7 +269,13 @@ export class SchedulingAgendaPageComponent {
   readonly loading = signal(false);
   readonly truncated = signal(false);
   readonly search = signal('');
-  readonly filterValues = signal<FilterValues>({});
+  /** Canceladas ocultas por defecto; la casilla se recuerda por usuario. */
+  readonly filterValues = signal<FilterValues>(
+    this.cancelledPref.showCancelled('calendario') ? { [SHOW_CANCELLED_KEY]: 'true' } : {},
+  );
+  /** Canceladas que coinciden con la búsqueda pero están ocultas. */
+  readonly hiddenCancelled = signal(0);
+  readonly hiddenCancelledText = computed(() => hiddenCancelledLabel(this.hiddenCancelled()));
   readonly today = signal(storeToday(this.settings.timezone()));
   /** Zona de la tienda para la línea de «ahora» (la de `sources` manda). */
   readonly timezone = computed(() => this.sources()?.timezone || this.settings.timezone());
@@ -385,15 +410,27 @@ export class SchedulingAgendaPageComponent {
     const range = rangeForView(this.effectiveView(), this.anchor());
     // El rango lo pone la vista del calendario, no el filtro.
     const query = filterValuesToQuery(this.filterValues());
-    const filters = {
-      types: query.types,
-      status_groups: query.status_groups,
-      staff_ids: query.staff_ids,
-      assignee_ids: query.assignee_ids,
-    };
+    const showCancelled = isShowCancelled(this.filterValues());
+    const filters = withCancelledVisibility(
+      {
+        types: query.types,
+        status_groups: query.status_groups,
+        staff_ids: query.staff_ids,
+        assignee_ids: query.assignee_ids,
+        search: this.search() || undefined,
+        ...range,
+      },
+      this.sources()?.status_groups.map((s) => s.value) ?? [],
+      showCancelled,
+    );
+    this.loadHiddenCancelled(
+      cancelledHidden(query.status_groups, showCancelled) && !!this.search()
+        ? cancelledOnlyQuery(filters)
+        : null,
+    );
     if (!silent) this.loading.set(true);
     this.loadSub = this.api
-      .getCalendar({ ...filters, search: this.search() || undefined, ...range })
+      .getCalendar(filters)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.loading.set(false)),
@@ -408,6 +445,28 @@ export class SchedulingAgendaPageComponent {
           if (!silent) this.toast.error('No se pudo cargar la agenda');
         },
       });
+  }
+
+  /**
+   * Al buscar con las canceladas ocultas, cuenta las que coinciden para avisar
+   * «Hay N canceladas ocultas». Sin búsqueda no se consulta nada extra.
+   */
+  private loadHiddenCancelled(query: (SchedulingQuery & { from: string; to: string }) | null): void {
+    this.hiddenSub?.unsubscribe();
+    this.hiddenCancelled.set(0);
+    if (!query) return;
+    this.hiddenSub = this.api
+      .getCalendar(query)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.hiddenCancelled.set(res.data.length),
+        error: () => this.hiddenCancelled.set(0),
+      });
+  }
+
+  /** «Mostrarlas» del aviso: marca la casilla y recarga. */
+  showCancelled(): void {
+    this.onFilterChange({ ...this.dropdownValues(), [SHOW_CANCELLED_KEY]: 'true' });
   }
 
   /** Tiempo real de pedidos (SSE de producción) y conteo de reagendas. */
@@ -463,11 +522,14 @@ export class SchedulingAgendaPageComponent {
     const { [VIEW_FILTER_KEY]: view, ...filters } = values;
     if (typeof view === 'string' && view !== this.effectiveView()) this.view.set(view as AgendaView);
     this.filterValues.set({ ...filters });
+    this.cancelledPref.save('calendario', isShowCancelled(filters));
     this.load();
   }
 
   clearFilters(): void {
-    this.filterValues.set({});
+    // «Mostrar canceladas» es una preferencia, no un filtro: se conserva.
+    const show = this.filterValues()[SHOW_CANCELLED_KEY];
+    this.filterValues.set(show ? { [SHOW_CANCELLED_KEY]: show } : {});
     this.search.set('');
     this.load();
   }
