@@ -48,6 +48,10 @@
     <p class="credit-cap" role="alert" data-testid="deposit-lookup-failed">
       No se pudo consultar el anticipo de la atención. Cierra y vuelve a abrir el cobro para no cobrar el total.
     </p>
+  } @else if (sessionChargeStatus() === 'forbidden') {
+    <p class="credit-cap" role="status" data-testid="deposit-lookup-forbidden">
+      Sin permiso para ver el anticipo de la atención: el total no lo descuenta en pantalla.
+    </p>
   }
 
   <div [class.hidden]="depositCoversAll()">
@@ -77,15 +81,15 @@
 
   @if (isCreditOrder()) {
     <p class="credit-cap" role="status">
-      Saldo pendiente máximo: <strong>{{ remainingBalance() | currency }}</strong>
+      Saldo pendiente máximo: <strong>{{ creditBalance() | currency }}</strong>
     </p>
     @if (creditAmountExceedsBalance(collector.effectiveTotal())) {
       <p class="credit-cap-error" role="alert">
         El abono de {{ collector.effectiveTotal() | currency }} supera el saldo
-        pendiente de {{ remainingBalance() | currency }}. Reduce el importe en
-        {{ collector.effectiveTotal() - remainingBalance() | currency }} para continuar.
+        pendiente de {{ creditBalance() | currency }}. Reduce el importe en
+        {{ collector.effectiveTotal() - creditBalance() | currency }} para continuar.
       </p>
-    } @else if (remainingBalance() <= 0) {
+    } @else if (creditBalance() <= 0 && !depositCoversAll()) {
       <p class="credit-cap-error" role="alert">
         Esta venta a crédito ya no tiene saldo pendiente por cobrar.
       </p>
@@ -117,7 +121,7 @@
       variant="primary"
       [fullWidth]="true"
       [loading]="isProcessing()"
-      [disabled]="isProcessing() || isApplyingCoupon() || depositLookupBlocks() || depositCoversAll() || !collector.canSubmit() || creditAmountExceedsBalance(collector.effectiveTotal()) || manualAmountExceedsBalance(collector.effectiveBase()) || (isCreditOrder() && remainingBalance() <= 0)"
+      [disabled]="isProcessing() || isApplyingCoupon() || depositLookupBlocks() || depositCoversAll() || !collector.canSubmit() || creditAmountExceedsBalance(collector.effectiveTotal()) || manualAmountExceedsBalance(collector.effectiveBase()) || (isCreditOrder() && creditBalance() <= 0)"
       (clicked)="collector.triggerSubmit()"
     >
       <app-icon slot="icon" name="check-circle" [size]="18" />

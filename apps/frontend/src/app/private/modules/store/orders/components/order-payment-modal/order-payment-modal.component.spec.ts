@@ -350,6 +350,38 @@ describe('OrderPaymentModalComponent — QUI-1169 r2 held anticipo', () => {
     fixture.destroy();
   });
 
+  it('r4: a role without access to the session (403) can still charge, with a notice and no discount', () => {
+    const denied = new Subject<unknown>();
+    stations.getSession.and.returnValue(denied);
+    const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
+    const c = fixture.componentInstance;
+    const emitted: unknown[] = [];
+    c.paymentSubmitted.subscribe((v) => emitted.push(v));
+    denied.error({ status: 403 });
+    expect(c.sessionChargeStatus()).toBe('forbidden');
+    expect(c.depositLookupBlocks()).toBeFalse();
+    expect(c.chargeAmount()).toBe(500000);
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(1);
+    fixture.destroy();
+  });
+
+  it('r4: a credit abono of a session order defaults to the balance net of the anticipo', () => {
+    stations.getSession.and.returnValue(of({ order_id: 9, settled_at: null, charge: { deposit_held: 20000, lines: [] } }));
+    const fixture = create({
+      isOpen: true,
+      isCreditOrder: true,
+      remainingBalance: 60000,
+      order: { id: 9, service_session_id: 30, grand_total: 100000, payments: [] },
+    });
+    const c = fixture.componentInstance;
+    expect(stations.getSession).toHaveBeenCalledOnceWith(30);
+    expect(c.chargeAmount()).toBe(40000);
+    expect(c.collectorRemaining()).toBe(40000);
+    expect(c.creditAmountExceedsBalance(50000)).toBeTrue();
+    fixture.destroy();
+  });
+
   it('no regression: the separate rental order of the session is charged in full', () => {
     stations.getSession.and.returnValue(of({ order_id: 10, settled_at: null, charge: { deposit_held: 200000, lines: [] } }));
     const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
