@@ -157,9 +157,21 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
       });
     });
 
-    it('sin precio base (o en 0) responde no_price; nunca no_tier', () => {
+    it('sin precio base (vacío o negativo) responde no_price; nunca no_tier', () => {
       expect(resolvePlanPrice({ totalPax: 2 })).toEqual({ ok: false, reason: 'no_price' });
-      expect(resolvePlanPrice({ totalPax: 2, basePrice: 0 })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPrice({ totalPax: 2, basePrice: null })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPrice({ totalPax: 2, basePrice: -1 })).toEqual({ ok: false, reason: 'no_price' });
+    });
+
+    it('QUI-1160: un precio base de $0 explícito es un plan «Sin costo» que se reserva en $0', () => {
+      expect(resolvePlanPrice({ totalPax: 4, basePrice: 0, priceMode: 'per_person' })).toEqual({
+        ok: true, price: 0, unitPrice: 0, source: 'base', priceMode: 'per_person', totalPax: 4,
+      });
+      expect(resolvePlanPrice({ totalPax: 3, basePrice: 0, minPax: 2, maxPax: 6 })).toMatchObject({
+        ok: true, price: 0, priceMode: 'per_group',
+      });
+      // El grupo sigue validándose aunque el plan no cueste.
+      expect(resolvePlanPrice({ totalPax: 1, basePrice: 0, minPax: 2 })).toEqual({ ok: false, reason: 'below_min' });
     });
 
     it('r5 P3-3: un evento con precio especial 0 o negativo no vende el plan gratis (no_price)', () => {

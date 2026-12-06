@@ -63,8 +63,16 @@ export function resolvePlanPackagePrice(input: PlanPriceInput): PlanPriceResult 
 
   const priceMode: PlanPriceMode = input.priceMode === 'per_person' ? 'per_person' : 'per_group';
   const hasOverride = input.departureOverride != null && Number.isFinite(Number(input.departureOverride));
+  if (hasOverride) {
+    // r5 P3-3: an event priced at 0 (or less) has no price.
+    if (Number(input.departureOverride) <= 0) return { ok: false, reason: 'no_price' };
+  } else if (input.basePrice == null || String(input.basePrice).trim() === '') {
+    // No base price at all: nothing to book (`Number(null)` would read as $0).
+    return { ok: false, reason: 'no_price' };
+  }
   const unitPrice = hasOverride ? Number(input.departureOverride) : Number(input.basePrice);
-  if (!Number.isFinite(unitPrice) || unitPrice <= 0) return { ok: false, reason: 'no_price' };
+  // QUI-1160: an explicit $0 base is a «Sin costo» plan, booked at $0.
+  if (!Number.isFinite(unitPrice) || unitPrice < 0) return { ok: false, reason: 'no_price' };
 
   return {
     ok: true,

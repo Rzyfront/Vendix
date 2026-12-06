@@ -69,7 +69,24 @@ describe('plan-pricing.util', () => {
 
     it('returns no_price without base price or override (never a tier reason)', () => {
       expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: null })).toEqual({ ok: false, reason: 'no_price' });
-      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 0 })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: undefined })).toEqual({ ok: false, reason: 'no_price' });
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: '' })).toEqual({ ok: false, reason: 'no_price' });
+    });
+
+    it('QUI-1160: an explicit $0 base price is a «Sin costo» plan booked at $0', () => {
+      expect(resolvePlanPackagePrice({ adults: 2, children: 1, basePrice: 0, priceMode: 'per_person' })).toEqual({
+        ok: true, price: 0, unitPrice: 0, source: 'base', priceMode: 'per_person', totalPax: 3,
+      });
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: '0.00' })).toEqual({
+        ok: true, price: 0, unitPrice: 0, source: 'base', priceMode: 'per_group', totalPax: 2,
+      });
+    });
+
+    it('an event priced at $0 still has no price (r5 P3-3)', () => {
+      expect(resolvePlanPackagePrice({ adults: 2, children: 0, basePrice: 1000, departureOverride: 0 })).toEqual({
+        ok: false,
+        reason: 'no_price',
+      });
     });
 
     it('returns below_min and above_max against the plan limits', () => {
