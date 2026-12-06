@@ -150,20 +150,28 @@ export class BookingComponent implements OnInit {
         const slot = this.selectedSlot();
         const date = this.selectedDate();
         const stationId = slot?.station_id;
-        if (!this.isStationRate() || !slot || !date || !stationId) return null;
+        // QUI-1166: a slot that charges to reserve is quoted too, so the amount shows before paying.
+        if (!(this.isStationRate() || this.chargesOnline()) || !slot || !date || !stationId) return null;
         const variantId = this.selectedVariantId();
-        return `${this.productId()}|${stationId}|${date.split('T')[0]}|${slot.start_time}|${variantId ?? ''}`;
+        // QUI-1166 (P2-9): a plan is charged on its package price for the chosen group and event,
+        // so the quote carries the same selection the hold sends.
+        const plan = this.isPlan()
+          ? `${toPaxCount(this.paxAdults())}:${toPaxCount(this.paxChildren())}:${this.departureId() ?? ''}`
+          : '';
+        return `${this.productId()}|${stationId}|${date.split('T')[0]}|${slot.start_time}|${variantId ?? ''}|${plan}`;
       }),
     )
       .pipe(
         distinctUntilChanged(),
         switchMap((key) => {
           this.rentalQuote.set(null);
+          this.payFullRental.set(false);
           if (!key) {
             this.rentalQuoting.set(false);
             return EMPTY;
           }
-          const [productId, stationId, date, startTime, variantId] = key.split('|');
+          const [productId, stationId, date, startTime, variantId, plan] = key.split('|');
+          const [adults, children, departure] = plan ? plan.split(':') : [];
           this.rentalQuoting.set(true);
           return this.bookingService
             .getRentalQuote(
@@ -172,6 +180,13 @@ export class BookingComponent implements OnInit {
               date,
               startTime,
               variantId ? Number(variantId) : undefined,
+              plan
+                ? {
+                    pax_adults: Number(adults),
+                    pax_children: Number(children),
+                    ...(departure ? { departure_id: Number(departure) } : {}),
+                  }
+                : undefined,
             )
             .pipe(catchError(() => of(null)));
         }),
@@ -389,6 +404,18 @@ export class BookingComponent implements OnInit {
   readonly chargesOnline = computed(
     () => !this.usesSyntheticSlots() && this.selectedSlot()?.charges_online === true,
   );
+
+  /** QUI-1166: what reserving the chosen slot asks, shown before «Reservar y pagar». */
+  readonly onlineCharge = computed(() => {
+    const charge = this.chargesOnline() ? this.rentalQuote()?.charge : null;
+    return charge && charge.mode !== 'none' ? charge : null;
+  });
+  /** With a rental price the customer pays the deposit (minimum) or the whole rental now. */
+  readonly canPayFullRental = computed(() => {
+    const charge = this.onlineCharge();
+    return charge?.mode === 'rental' && charge.max_amount != null && charge.max_amount > charge.min_amount;
+  });
+  readonly payFullRental = signal(false);
   freeBookingTime = signal<string | null>(null);
   freeBookingEndTime = signal<string | null>(null);
   /**
@@ -954,6 +981,9 @@ export class BookingComponent implements OnInit {
         ...(this.isPlan() ? this.planSelectionFields() : {}),
         notes: this.bookingNotes().trim() || undefined,
         guest: this.guestContact(),
+        ...(this.canPayFullRental() && this.payFullRental()
+          ? { prepay_amount: this.onlineCharge()!.max_amount as number }
+          : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

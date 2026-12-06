@@ -10,15 +10,8 @@ import { buildSessionTaxedLine, NON_CONSUMPTION_LINE_KINDS } from './session-ord
 
 export type SessionLeftoverPolicy = 'refund_or_credit' | 'minimum_spend';
 
-/** "$1.250.000" / "$35.000,50": no ICU dependency, so the text is the same on every host. */
-export function formatMoneyEs(cents: number): string {
-  const abs = Math.abs(cents);
-  const whole = Math.floor(abs / 100)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  const rest = abs % 100;
-  return `${cents < 0 ? '-' : ''}$${whole}${rest ? `,${rest.toString().padStart(2, '0')}` : ''}`;
-}
+// Lives next to the station charge rule (QUI-1166) so the reservation services phrase money the same way.
+export { formatMoneyEs } from '../../service-stations/station-booking-charge.util';
 
 /** Gross (what the customer pays) of one order line, in cents. */
 export function lineGrossCents(line: { final_unit_price: unknown; quantity: unknown }): number {

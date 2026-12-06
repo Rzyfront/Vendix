@@ -82,6 +82,22 @@ export interface StationRateWindow {
   block_price: number;
 }
 
+/**
+ * QUI-1166: what reserving a station asks. `rental` = the deposit is the minimum payment of the rental
+ * (pay from `min_amount` up to `max_amount`); `consumable` = $0 rental, the deposit is credit for what is consumed.
+ */
+export interface StationBookingCharge {
+  mode: 'none' | 'rental' | 'consumable';
+  min_amount: number;
+  max_amount: number | null;
+}
+
+/** `GET store/service-stations/:id/rental-quote`: the rental of a start and what reserving it asks. */
+export interface StationRentalQuote {
+  amount: number;
+  charge: StationBookingCharge;
+}
+
 /** Method + payment method row used by every deposit request (open, recharge, refund). */
 export interface DepositPaymentInput {
   amount: number;
@@ -384,6 +400,34 @@ export class ServiceStationsService {
     return this.http
       .get<{ data?: StationRateWindow[] } | StationRateWindow[]>(`${this.base}/${id}/rate-windows`)
       .pipe(map((r) => this.unwrap(r).map((w) => ({ ...w, block_price: Number(w.block_price) }))));
+  }
+
+  /** QUI-1166: rental of a booking starting at `date` + `start_time` (store wall clock) and its charge to reserve. */
+  getRentalQuote(
+    id: number,
+    query: { product_id: number; variant_id?: number | null; date: string; start_time: string },
+  ): Observable<StationRentalQuote> {
+    let params = new HttpParams()
+      .set('product_id', String(query.product_id))
+      .set('date', query.date)
+      .set('start_time', query.start_time.slice(0, 5));
+    if (query.variant_id) params = params.set('variant_id', String(query.variant_id));
+    return this.http
+      .get<{ data?: StationRentalQuote } | StationRentalQuote>(`${this.base}/${id}/rental-quote`, { params })
+      .pipe(
+        map((r) => {
+          const quote = this.unwrap(r) as StationRentalQuote;
+          const charge = quote.charge ?? { mode: 'none', min_amount: 0, max_amount: null };
+          return {
+            amount: Number(quote.amount ?? 0),
+            charge: {
+              mode: charge.mode,
+              min_amount: Number(charge.min_amount ?? 0),
+              max_amount: charge.max_amount != null ? Number(charge.max_amount) : null,
+            },
+          };
+        }),
+      );
   }
 
   /** Replaces every window of the station. */

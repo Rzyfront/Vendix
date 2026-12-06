@@ -91,6 +91,10 @@ export interface BookingPrepay {
   paid_amount: number;
   order_total: number;
   remaining: number;
+  /** QUI-1166: least the booking must have paid (the station's deposit or "cobro para reservar"). */
+  min_amount?: number;
+  /** QUI-1166: most that can be paid now (what the order still owes of the rental); 0 when nothing is payable. */
+  payable_max?: number;
   pending_request: {
     payment_request_id: number;
     amount: number;
@@ -107,6 +111,16 @@ export interface RegisterPrepayPaymentInput {
   reference?: string;
   /** One per dialog open: a double submit registers a single payment. */
   request_id?: string;
+}
+
+/** Body of `POST :id/deposit-payment` (QUI-1166 «Registrar anticipo»): the consumable deposit received in person. */
+export interface RegisterBookingDepositInput {
+  amount: number;
+  /** Canonical method type of the chosen store payment method (cash, card, bank_transfer...). */
+  method?: string;
+  store_payment_method_id?: number;
+  /** One per dialog open: a double submit registers a single deposit. */
+  request_id: string;
 }
 
 export type CancelLeftoverAction = 'refund' | 'credit' | 'retain';

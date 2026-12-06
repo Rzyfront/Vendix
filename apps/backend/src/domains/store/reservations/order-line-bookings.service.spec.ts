@@ -24,6 +24,10 @@ function memoryDb(opts: {
   allocations?: Row[];
   deposits?: Row[];
   departures?: Row[];
+  /** QUI-1166: station charge rules, the order lines (rental gross) and the payments already on the order. */
+  stations?: Row[];
+  items?: Row[];
+  payments?: Row[];
 }) {
   const state = {
     orders: [] as Row[],
@@ -40,6 +44,15 @@ function memoryDb(opts: {
         s.orders.push(row);
         return row;
       }),
+      findFirst: jest.fn(async () => ({ payments: opts.payments ?? [] })),
+    },
+    service_stations: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        (opts.stations ?? []).find((st) => st.id === where.id && st.store_id === where.store_id) ?? null,
+      ),
+    },
+    order_items: {
+      findFirst: jest.fn(async ({ where }: any) => (opts.items ?? []).find((i) => i.id === where.id) ?? null),
     },
     products: {
       findFirst: jest.fn(async ({ where }: any) =>
@@ -203,6 +216,61 @@ const plainLine = {
 };
 
 describe('OrderLineBookingsService (QUI-1089)', () => {
+  describe('QUI-1166: anticipo de estación en el carrito del POS', () => {
+    const rentalStation = { id: 7, store_id: STORE, deposit_policy: 'required', deposit_amount: 200000, booking_prepay_mode: 'none' };
+    const rentalItem = { id: 1, final_unit_price: 400000, quantity: 1 };
+    const sell = (db: ReturnType<typeof memoryDb>, service: any, paidNow?: 'full' | number) =>
+      db.$transaction(async (tx) => {
+        const order = await tx.orders.create({ data: { store_id: STORE } });
+        return service.createForOrder(tx, { storeId: STORE, orderId: order.id, customerId: 9, lines: [stationLine], paidNow });
+      });
+
+    it('alquiler $400.000 + anticipo $200.000: una venta de contado agenda y congela el alquiler como cotización', async () => {
+      const db = memoryDb({ products, providerServices, stations: [rentalStation], items: [rentalItem] });
+      const { service } = build();
+      await sell(db, service, 'full');
+      expect(db.state.bookings).toHaveLength(1);
+      expect(Number(db.state.bookings[0].quoted_amount)).toBe(400000);
+    });
+
+    it('a crédito con abono inicial de $200.000 (el mínimo) agenda; con $150.000 rechaza STATION_BOOKING_021 y no deja nada', async () => {
+      const ok = memoryDb({ products, providerServices, stations: [rentalStation], items: [rentalItem] });
+      await sell(ok, build().service, 20_000_000);
+      expect(ok.state.bookings).toHaveLength(1);
+
+      const short = memoryDb({ products, providerServices, stations: [rentalStation], items: [rentalItem] });
+      await expect(sell(short, build().service, 15_000_000)).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_021' });
+      expect(short.state.bookings).toHaveLength(0);
+      expect(short.state.orders).toHaveLength(0);
+    });
+
+    it('guardar la orden sin cobrar (borrador) no puede agendar una estación que exige anticipo', async () => {
+      const db = memoryDb({ products, providerServices, stations: [rentalStation], items: [rentalItem] });
+      await expect(sell(db, build().service, 0)).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_021' });
+    });
+
+    it('editar los ítems de una orden ya creada cuenta lo que esa orden tiene pagado', async () => {
+      const paid = memoryDb({ products, providerServices, stations: [rentalStation], items: [rentalItem], payments: [{ amount: 200000, withheld_amount: 0, state: 'succeeded' }] });
+      await sell(paid, build().service);
+      expect(paid.state.bookings).toHaveLength(1);
+      const unpaid = memoryDb({ products, providerServices, stations: [rentalStation], items: [rentalItem] });
+      await expect(sell(unpaid, build().service)).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_021' });
+    });
+
+    it('alquiler $0 con anticipo consumible: el carrito no la agenda (STATION_BOOKING_023)', async () => {
+      const db = memoryDb({ products, providerServices, stations: [{ ...rentalStation, deposit_amount: 300000 }], items: [{ ...rentalItem, final_unit_price: 0 }] });
+      await expect(sell(db, build().service, 'full')).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_023' });
+      expect(db.state.bookings).toHaveLength(0);
+    });
+
+    it('regresión: una estación sin anticipo agenda como siempre, aun sin pago, y sin cotización congelada', async () => {
+      const db = memoryDb({ products, providerServices, stations: [{ ...rentalStation, deposit_policy: 'none' }], items: [rentalItem] });
+      await sell(db, build().service, 0);
+      expect(db.state.bookings).toHaveLength(1);
+      expect(db.state.bookings[0]).not.toHaveProperty('quoted_amount');
+    });
+  });
+
   it('crea las dos reservas (una con estación) ligadas a la orden y a sus líneas', async () => {
     const db = memoryDb({ products, providerServices });
     const { service, coordinator } = build();

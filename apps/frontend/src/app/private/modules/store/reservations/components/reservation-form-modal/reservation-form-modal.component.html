@@ -788,6 +788,10 @@
             }
             . Si no se paga a tiempo, se libera.
           </p>
+        } @else if (linkedPrepayAmount() != null) {
+          <p class="deposit-panel-hint">
+            Esperando el anticipo de {{ linkedPrepayAmount() | currency }}. La reserva queda pendiente hasta que se pague.
+          </p>
         }
         @if (paymentUrl(); as url) {
           <input class="deposit-link-input" readonly [value]="url" (focus)="$any($event.target).select()" aria-label="Enlace de pago" />
@@ -1001,12 +1005,33 @@
                   [options]="prepayAccountOptions()"
                 ></app-selector>
               }
-              <p class="deposit-panel-hint">Se crea la reserva y se registra el cobro con el valor pendiente de la estación.</p>
+              @if (rentalCharge(); as charge) {
+                <app-input
+                  label="Valor a cobrar"
+                  [currency]="true"
+                  [ngModel]="prepayAmount()"
+                  (ngModelChange)="prepayAmount.set($event)"
+                  [required]="true"
+                ></app-input>
+                <p class="deposit-panel-hint">
+                  Entre {{ charge.min_amount | currency }} (anticipo) y {{ charge.max_amount | currency }} (alquiler). Lo que no se pague queda pendiente en la orden.
+                </p>
+              } @else {
+                <p class="deposit-panel-hint">Se crea la reserva y se registra el cobro con el valor pendiente de la estación.</p>
+              }
+            } @else if (rentalCharge(); as charge) {
+              <p class="deposit-panel-hint">
+                @if (rentalSendsLink()) {
+                  Al crear la reserva recibes el enlace de pago del anticipo de {{ charge.min_amount | currency }}. La reserva queda pendiente hasta que se pague.
+                } @else {
+                  La reserva queda pendiente: cobra el anticipo de {{ charge.min_amount | currency }} desde su detalle antes de confirmarla.
+                }
+              </p>
             }
           </div>
         }
 
-        @if (requiresStation() && selectedStation() && depositPolicy() !== 'none') {
+        @if (requiresStation() && selectedStation() && depositPolicy() !== 'none' && !rentalCharge()) {
           <div class="deposit-panel">
             <div class="deposit-panel-title">
               <app-icon name="wallet" [size]="16"></app-icon>

@@ -1,5 +1,6 @@
 import {
   IsInt,
+  IsNumber,
   IsDateString,
   IsString,
   IsOptional,
@@ -81,6 +82,16 @@ export class HoldBookingDto {
   @IsInt()
   @Min(1)
   departure_id?: number;
+
+  /**
+   * QUI-1166: what the customer chose to pay for a station with a rental price, between the
+   * station's minimum (the deposit) and the whole rental. Omitted = the minimum.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  prepay_amount?: number;
 
   /** Contact data when the visitor books without a session (switch `allow_guest_booking`). */
   @IsOptional()

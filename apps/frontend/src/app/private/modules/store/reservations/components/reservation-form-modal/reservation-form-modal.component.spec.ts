@@ -856,3 +856,75 @@ describe('ReservationFormModalComponent — aviso de choque al agendar sin verif
     expect(createReservation).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * QUI-1166 — the deposit of a station with a rental price is the minimum payment of that rental: the agenda
+ * charges it on the booking's order («Cobrar ahora» between the minimum and the whole rental, or a payment link),
+ * never as a consumable deposit (the backend answers STATION_BOOKING_022 to that). A $0 rental keeps the deposit panel.
+ */
+describe('ReservationFormModalComponent — anticipo de estación (QUI-1166)', () => {
+  let quote: jasmine.Spy;
+
+  const create = (station: Record<string, unknown>, charge: Record<string, unknown>) => {
+    quote = jasmine.createSpy('getRentalQuote').and.returnValue(of({ amount: 400000, charge }));
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        { provide: ReservationsService, useValue: { getAvailability: () => of([]), getCalendar: () => of({}) } },
+        {
+          provide: ServiceStationsService,
+          useValue: { getAvailability: () => of([]), list: () => of({ data: [] }), getRentalQuote: quote },
+        },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const c = TestBed.createComponent(ReservationFormModalComponent).componentInstance;
+    c.selectedService.set({ id: 9, requires_station: true });
+    c.selectedDate.set('2026-12-12');
+    c.startTime.set('19:00');
+    c.selectedStation.set({ id: 3, name: 'Cancha', capacity: 1, ...station } as any);
+    TestBed.tick();
+    return c;
+  };
+
+  it('alquiler $400.000 + anticipo $200.000: cobra del mínimo al total, sin panel de anticipo consumible', () => {
+    const c = create({ deposit_policy: 'required', deposit_amount: 200000 }, { mode: 'rental', min_amount: 200000, max_amount: 400000 });
+    expect(quote).toHaveBeenCalledWith(3, { product_id: 9, variant_id: null, date: '2026-12-12', start_time: '19:00' });
+    expect(c.rentalCharge()).toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 } as any);
+    expect(c.stationCharges()).toBeTrue();
+    expect(c.depositInvalid()).toBeFalse();
+    expect(c.prepayAmount()).toBe(200000);
+    expect(c.rentalSendsLink()).toBeTrue();
+
+    c.chargeNow.set(true);
+    c.prepayMethodId.set(5);
+    c.prepayAmount.set(150000);
+    expect(c.chargeNowInvalid()).toBeTrue();
+    c.prepayAmount.set(450000);
+    expect(c.chargeNowInvalid()).toBeTrue();
+    c.prepayAmount.set(300000);
+    expect(c.chargeNowInvalid()).toBeFalse();
+    expect(c.rentalSendsLink()).toBeFalse();
+  });
+
+  it('alquiler $0 + anticipo: sigue el panel de anticipo consumible como antes', () => {
+    const c = create({ deposit_policy: 'required', deposit_amount: 300000 }, { mode: 'consumable', min_amount: 300000, max_amount: null });
+    expect(c.rentalCharge()).toBeNull();
+    expect(c.stationCharges()).toBeFalse();
+    c.depositMode.set('link');
+    c.depositAmount.set(100000);
+    expect(c.depositInvalid()).toBeTrue();
+    c.depositAmount.set(300000);
+    expect(c.depositInvalid()).toBeFalse();
+  });
+
+  it('no regresión: una estación sin anticipo ni cobro no se cotiza ni cambia el formulario', () => {
+    const c = create({ deposit_policy: 'none', booking_prepay_mode: 'none' }, { mode: 'none', min_amount: 0, max_amount: null });
+    expect(quote).not.toHaveBeenCalled();
+    expect(c.rentalCharge()).toBeNull();
+    expect(c.stationCharges()).toBeFalse();
+    expect(c.depositInvalid()).toBeFalse();
+  });
+});

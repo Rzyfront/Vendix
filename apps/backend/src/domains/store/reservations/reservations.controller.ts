@@ -37,6 +37,7 @@ import {
   CancelBookingDto,
   DepositDecisionDto,
   RegisterPrepayPaymentDto,
+  RegisterBookingDepositDto,
   StartBookingDto,
   AssignBookingProviderDto,
   FreeProvidersQueryDto,
@@ -662,6 +663,17 @@ export class ReservationsController {
   ) {
     const result = await this.rentalPrepay.registerInPerson(id, dto);
     return this.responseService.success(result, 'Pago registrado');
+  }
+
+  /** QUI-1166 «Registrar anticipo»: the consumable deposit received in person after the booking was created. */
+  @Post(':id/deposit-payment')
+  @Permissions('store:reservations:update')
+  async depositPayment(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RegisterBookingDepositDto,
+  ) {
+    const result = await this.reservationDeposits.receiveInPerson(id, dto);
+    return this.responseService.success(result, 'Anticipo registrado');
   }
 
   /** What happens with the deposit of a booking that did not show up (S17). */

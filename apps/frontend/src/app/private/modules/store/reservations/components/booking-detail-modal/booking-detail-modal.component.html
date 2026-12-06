@@ -314,6 +314,12 @@
             @if (dep.decision_due_at && hasDepositBalance()) {
               <p class="deposit-hint warn">El cliente no llegó: decide qué pasa con el anticipo.</p>
             }
+            @if (canRegisterDeposit()) {
+              <button class="btn-ghost-sm" (click)="openRegisterCharge('deposit')">
+                <app-icon name="banknote" [size]="14"></app-icon>
+                Registrar anticipo
+              </button>
+            }
             @if (canDecideDeposit()) {
               <button class="btn-ghost-sm" (click)="depositDialog.set('decide')">
                 <app-icon name="wallet" [size]="14"></app-icon>
@@ -391,7 +397,7 @@
         }
 
         <!-- Prepay ("cobro para reservar"): paid amount, link and in-person payment -->
-        @if (canRequestPrepay() || hasPrepayPaid()) {
+        @if (canRequestPrepay() || hasPrepayPaid() || canRegisterPrepay()) {
           <div class="deposit-block">
             <div class="deposit-head">
               <span class="info-label">
@@ -403,11 +409,18 @@
               }
             </div>
             @if (prepay(); as block) {
-              @if (block.paid_amount > 0) {
+              @if (block.paid_amount > 0 || (block.min_amount ?? 0) > 0) {
                 <div class="deposit-figures">
-                  <span>Pagado <strong>{{ block.paid_amount | currency }}</strong></span>
+                  @if ((block.min_amount ?? 0) > 0) {
+                    <span>Anticipo mínimo <strong>{{ block.min_amount | currency }}</strong></span>
+                  }
+                  @if (block.paid_amount > 0) {
+                    <span>Pagado <strong>{{ block.paid_amount | currency }}</strong></span>
+                  }
                   @if (block.remaining > 0) {
                     <span>Por cobrar <strong>{{ block.remaining | currency }}</strong></span>
+                  } @else if ((block.payable_max ?? 0) > 0) {
+                    <span>Saldo del alquiler <strong>{{ block.payable_max | currency }}</strong></span>
                   }
                 </div>
               }
@@ -427,12 +440,12 @@
                 <app-icon name="link" [size]="14"></app-icon>
                 {{ prepayLinkUrl() ? 'Generar nuevo enlace' : 'Cobrar para reservar' }}
               </button>
-              @if (prepay() && prepayHasRemaining()) {
-                <button class="btn-ghost-sm" (click)="registerPaymentOpen.set(true)">
-                  <app-icon name="banknote" [size]="14"></app-icon>
-                  Registrar pago
-                </button>
-              }
+            }
+            @if (canRegisterPrepay()) {
+              <button class="btn-ghost-sm" (click)="openRegisterCharge('prepay')">
+                <app-icon name="banknote" [size]="14"></app-icon>
+                Registrar pago
+              </button>
             }
           </div>
         }
@@ -758,6 +771,8 @@
     [bookingId]="booking()?.id ?? null"
     [bookingNumber]="booking()?.booking_number ?? ''"
     [prepay]="prepay()"
+    [kind]="registerKind()"
+    [deposit]="deposit()"
     (closed)="registerPaymentOpen.set(false)"
     (done)="onPrepayPaymentRegistered()"
   ></app-register-prepay-dialog>

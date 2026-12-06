@@ -43,6 +43,17 @@ describe('RentalQuoteService', () => {
 
   const run = <T>(fn: () => Promise<T>) => RequestContextService.runIsolated(context, fn);
 
+  it('QUI-1166: the agenda wall clock (date + HH:mm) is read in the store timezone', async () => {
+    const start = await run(() => service.wallClockStart('2026-11-07', '20:00'));
+    expect(start.toISOString()).toBe(startAt.toISOString());
+  });
+
+  it('QUI-1166: bookingCharge answers the minimum and the cap of the station for that quote', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ deposit_policy: 'required', deposit_amount: 200000, booking_prepay_mode: 'none' });
+    await expect(run(() => service.bookingCharge(5, 400000))).resolves.toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 });
+    await expect(run(() => service.bookingCharge(5, 0))).resolves.toEqual({ mode: 'consumable', min_amount: 200000, max_amount: null });
+  });
+
   it('fixed_price returns the catalog price and ignores windows (A15)', async () => {
     prisma.products.findFirst.mockResolvedValue(product({ rental_pricing_mode: 'fixed_price', base_price: 70000 }));
     const q = await run(() => service.quote({ productId: 1, stationId: 5, startAt }));

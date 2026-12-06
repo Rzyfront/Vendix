@@ -7496,6 +7496,10 @@ export const ErrorCodes = {
   STATION_BOOKING_018: { code: 'STATION_BOOKING_018', httpStatus: 400, devMessage: 'Lo pagado se devuelve por el mismo medio con que pagó el cliente: no elijas un medio de devolución.' },
   STATION_BOOKING_019: { code: 'STATION_BOOKING_019', httpStatus: 409, devMessage: 'La cancelación de esta reserva ya empezó con otra opción: repítela con la misma opción.' },
   STATION_BOOKING_020: { code: 'STATION_BOOKING_020', httpStatus: 409, devMessage: 'Esta reserva ya está pagada: para cancelarla, comunícate con la tienda.' },
+  // QUI-1166: the station's charge to reserve applies the same in every channel.
+  STATION_BOOKING_021: { code: 'STATION_BOOKING_021', httpStatus: 409, devMessage: 'La reserva aún no tiene el anticipo que exige la estación: regístralo antes de confirmarla o iniciarla.' },
+  STATION_BOOKING_022: { code: 'STATION_BOOKING_022', httpStatus: 400, devMessage: 'El pago debe estar entre el anticipo mínimo y el valor del alquiler.' },
+  STATION_BOOKING_023: { code: 'STATION_BOOKING_023', httpStatus: 409, devMessage: 'Esta estación exige un anticipo para agendarla: agéndala desde Reservas o ábrela desde Estaciones.' },
   // Station rental "cobro para reservar" (T15, S1)
   RENTAL_PREPAY_001: { code: 'RENTAL_PREPAY_001', httpStatus: 400, devMessage: 'Esta estación no cobra para reservar.' },
   RENTAL_PREPAY_002: { code: 'RENTAL_PREPAY_002', httpStatus: 400, devMessage: 'La reserva no tiene un valor cotizado para calcular el cobro.' },

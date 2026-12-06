@@ -10,6 +10,7 @@ import {
   AddBookingChargeDto,
   CancelBookingInput,
   RegisterPrepayPaymentInput,
+  RegisterBookingDepositInput,
   DepositDecisionAction,
   DepositDecisionInput,
   RescheduleBookingDto,
@@ -339,6 +340,13 @@ export class ReservationsService {
   registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean }> {
     return this.http
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
+      .pipe(map((response) => response.data || response));
+  }
+
+  /** QUI-1166 «Registrar anticipo»: the consumable deposit ($0 rental) received in person; answers the `deposit` block. */
+  registerBookingDeposit(id: number, body: RegisterBookingDepositInput): Observable<unknown> {
+    return this.http
+      .post<any>(`${this.apiUrl}/${id}/deposit-payment`, body)
       .pipe(map((response) => response.data || response));
   }
 

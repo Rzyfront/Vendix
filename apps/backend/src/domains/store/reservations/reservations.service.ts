@@ -904,6 +904,62 @@ export class ReservationsService {
   }
 
   /**
+   * QUI-1166 (P2-9) — the amount a storefront hold of this product freezes as `quoted_amount` when it
+   * is sold as a plan (group size, price mode, departure override): the same `resolvePlanBooking` the
+   * hold runs, so the public rental quote shows exactly what the prepay will charge. Null when the
+   * product (or the chosen variant) is not a plan sale: the caller keeps the station-rate quote.
+   * Read-only; validation errors of the plan (group size, departure) propagate to the caller.
+   */
+  async planHoldQuotedAmount(args: {
+    product_id: number;
+    product_variant_id?: number | null;
+    date: string;
+    departure_id?: number | null;
+    pax_adults?: number | null;
+    pax_children?: number | null;
+  }): Promise<number | null> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: args.product_id },
+      select: {
+        id: true,
+        requires_booking: true,
+        requires_station: true,
+        rental_pricing_mode: true,
+        service_duration_minutes: true,
+        service_duration_unit: true,
+        service_pricing_type: true,
+        plan_duration_days: true,
+        plan_departure_mode: true,
+        plan_min_pax: true,
+        plan_max_pax: true,
+        plan_price_mode: true,
+        base_price: true,
+        is_on_sale: true,
+        sale_price: true,
+      },
+    });
+    if (!product) return null;
+    const variant = args.product_variant_id
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: args.product_variant_id, product_id: args.product_id },
+          select: { id: true, service_pricing_type: true, price_override: true, is_on_sale: true, sale_price: true },
+        })
+      : null;
+    if (!isPlanSale(product, variant)) return null;
+    const plan = await this.resolvePlanBooking(
+      product,
+      {
+        date: args.date,
+        departure_id: args.departure_id ?? null,
+        pax_adults: args.pax_adults ?? null,
+        pax_children: args.pax_children ?? null,
+      },
+      variant,
+    );
+    return plan.price;
+  }
+
+  /**
    * QUI-1060 modo Plan: validates the plan booking (departure mode, open departure,
    * group size, package price, return date). Seats are taken later, inside the
    * booking transaction. A multi-day plan is never a station, open-ended or deposit
@@ -1344,6 +1400,8 @@ export class ReservationsService {
     pax_adults?: number;
     pax_children?: number;
     departure_id?: number;
+    /** QUI-1166: amount chosen to pay online, between the station's minimum and the whole rental. */
+    prepay_amount?: number;
   }) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -1539,13 +1597,16 @@ export class ReservationsService {
             data: { quoted_amount: planBooking.price, updated_at: new Date() },
           });
         }
-        // One charge online (A17): the station's "cobro para reservar" wins; without it the deposit applies (A12).
+        // QUI-1166: one rule for every channel. With a rental price the deposit is the minimum payment of the
+        // rental and it is paid on the booking's order (the "cobro para reservar" path); with a $0 rental the
+        // deposit is consumable and goes through the deposit hold below (A12).
         if (this.rentalPrepay && allocated?.station_id != null) {
           holdPrepay = await this.rentalPrepay.startHoldInTx(tx, {
             storeId: store_id,
             bookingId: created.id,
             stationId: allocated.station_id,
             userId: context?.user_id ?? null,
+            amount: dto.prepay_amount ?? null,
           });
         }
         // A station that requires a deposit holds the slot as `payment_pending` behind a payment page (A12).
@@ -1845,6 +1906,8 @@ export class ReservationsService {
    * Confirma una reserva (pending -> confirmed)
    */
   async confirm(id: number) {
+    // QUI-1166: «Confirmar» never reserves a station booking without the deposit its station asks.
+    await this.reservationDeposits?.assertChargeMet(id, 'confirmar');
     const booking = await this.transition(id, 'confirmed');
     this.eventEmitter.emit('booking.confirmed', {
       store_id: booking.store_id,

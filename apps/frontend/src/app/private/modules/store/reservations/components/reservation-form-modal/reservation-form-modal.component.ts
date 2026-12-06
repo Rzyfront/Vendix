@@ -30,7 +30,7 @@ import {
 import { SeriesBase, SeriesFormComponent, seriesSummary } from './series-form/series-form.component';
 import { BookingSeriesResult } from '../../services/reservations.service';
 import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, RegisterPrepayPaymentInput } from '../../interfaces/reservation.interface';
-import { ServiceStationsService, ServiceStation } from '../service-stations/service-stations.service';
+import { ServiceStationsService, ServiceStation, StationBookingCharge, StationRentalQuote } from '../service-stations/service-stations.service';
 import { CalendarDayViewComponent, FreeSlot } from '../calendar/calendar-day-view/calendar-day-view.component';
 import { bookingDaySpan } from '../calendar/booking-day-span.util';
 import { environment } from '../../../../../../../environments/environment';
@@ -201,7 +201,7 @@ export class ReservationFormModalComponent {
 
   // "Cobro para reservar" of the chosen station: "Cobrar ahora" creates the booking, then registers the payment.
   readonly stationCharges = computed(
-    () => this.requiresStation() && (this.selectedStation()?.booking_prepay_mode ?? 'none') !== 'none',
+    () => this.requiresStation() && ((this.selectedStation()?.booking_prepay_mode ?? 'none') !== 'none' || !!this.rentalCharge()),
   );
   readonly chargeNow = signal(false);
   readonly prepayChoices = signal<DepositMethodChoice[]>([]);
@@ -221,8 +221,55 @@ export class ReservationFormModalComponent {
   readonly chargeNowInvalid = computed(
     () =>
       this.chargeNow() &&
-      (this.prepayMethodId() == null || (this.prepayAccountOptions().length > 0 && this.prepayAccountId() == null)),
+      (this.prepayMethodId() == null ||
+        (this.prepayAccountOptions().length > 0 && this.prepayAccountId() == null) ||
+        this.prepayAmountInvalid()),
   );
+
+  /**
+   * QUI-1166: rental of the chosen start and what reserving it asks. With a rental price (`rental`) the deposit is
+   * the minimum payment of that rental, charged on the booking's order: «Cobrar ahora» (from the minimum up to the
+   * whole rental) or a payment link, never as a consumable deposit. Other modes keep the deposit panel as before.
+   */
+  readonly stationQuote = signal<StationRentalQuote | null>(null);
+  readonly rentalCharge = computed<StationBookingCharge | null>(() => {
+    const charge = this.stationQuote()?.charge;
+    return this.requiresStation() && charge?.mode === 'rental' ? charge : null;
+  });
+  /** Amount of «Cobrar ahora» on a rental charge. */
+  readonly prepayAmount = signal<number | null>(null);
+  readonly prepayAmountInvalid = computed(() => {
+    const charge = this.rentalCharge();
+    if (!charge || !this.chargeNow()) return false;
+    const amount = Number(this.prepayAmount());
+    return !(amount > 0) || amount < charge.min_amount || (charge.max_amount != null && amount > charge.max_amount);
+  });
+  /** A required deposit that is the rental minimum and is not charged now: the booking hands over the payment link. */
+  readonly rentalSendsLink = computed(() => !!this.rentalCharge() && !this.chargeNow() && this.depositPolicy() === 'required');
+  /** Payment link of the rental charge handed over after creating (amount of the link). */
+  readonly linkedPrepayAmount = signal<number | null>(null);
+
+  /** Only stations that charge to reserve are quoted; a failed quote keeps the previous behaviour. */
+  private readonly stationQuoteLoader = effect((onCleanup) => {
+    const station = this.selectedStation();
+    const productId = Number(this.selectedService()?.id ?? 0);
+    const variantId = this.selectedVariant()?.id ?? null;
+    const date = this.selectedDate().slice(0, 10);
+    const start = this.startTime();
+    const charges = station?.deposit_policy === 'required' || (station?.booking_prepay_mode ?? 'none') !== 'none';
+    untracked(() => this.stationQuote.set(null));
+    if (!this.requiresStation() || !station?.id || !charges || !(productId > 0) || !date || !start) return;
+    const sub = this.serviceStationsService
+      .getRentalQuote(station.id, { product_id: productId, variant_id: variantId, date, start_time: start })
+      .subscribe({
+        next: (quote) => {
+          this.stationQuote.set(quote);
+          if (quote.charge.mode === 'rental') this.prepayAmount.set(quote.charge.min_amount);
+        },
+        error: () => this.stationQuote.set(null),
+      });
+    onCleanup(() => sub.unsubscribe());
+  });
 
   // ---- Plan / paquete (QUI-1060) ----
   readonly planDetail = signal<ServicePlan | null>(null);
@@ -589,6 +636,8 @@ export class ReservationFormModalComponent {
   readonly holdExpiresAt = computed(() => this.linkedBooking()?.deposit?.pending_request?.expires_at ?? null);
 
   readonly depositInvalid = computed(() => {
+    // QUI-1166: with a rental price the deposit is the rental minimum («Cobro para reservar»), not this panel.
+    if (this.rentalCharge()) return false;
     if (!this.requiresStation() || this.depositMode() === 'none') return this.depositPolicy() === 'required';
     const amount = this.depositAmount();
     return !(amount > 0) || amount < this.depositMinimum();
@@ -1046,6 +1095,8 @@ export class ReservationFormModalComponent {
     this.submitting.set(false);
     this.linkedBooking.set(null);
     this.paymentUrl.set(null);
+    this.linkedPrepayAmount.set(null);
+    this.prepayAmount.set(null);
     this.depositMode.set('none');
     this.depositAmount.set(0);
     this.depositMethod.set('cash');
@@ -1095,8 +1146,11 @@ export class ReservationFormModalComponent {
     const booking = this.linkedBooking();
     if (!booking || this.rotatingLink()) return;
     this.rotatingLink.set(true);
-    this.reservationsService
-      .rotateDepositLink(booking.id)
+    // QUI-1166: the link of a rental minimum is the "cobro para reservar" link, not a deposit request.
+    const link$ = this.linkedPrepayAmount() != null
+      ? this.reservationsService.openPrepayLink(booking.id)
+      : this.reservationsService.rotateDepositLink(booking.id);
+    link$
       .pipe(finalize(() => this.rotatingLink.set(false)), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -2007,7 +2061,7 @@ export class ReservationFormModalComponent {
       dto.end_date = this.endDate();
     }
 
-    if (this.requiresStation() && this.depositMode() !== 'none') {
+    if (this.requiresStation() && this.depositMode() !== 'none' && !this.rentalCharge()) {
       const deposit: BookingDepositInput = {
         amount: this.depositAmount(),
         mode: this.depositMode() as 'desk' | 'link',
@@ -2030,18 +2084,20 @@ export class ReservationFormModalComponent {
       ? {
           store_payment_method_id: this.prepayMethodId() as number,
           ...(this.prepayAccountId() != null ? { bank_account_id: this.prepayAccountId() as number } : {}),
+          ...(this.rentalCharge() ? { amount: Number(this.prepayAmount()) } : {}),
           request_id: crypto.randomUUID(),
         }
       : null;
+    const sendPrepayLink = !payment && this.rentalSendsLink();
 
     // QUI-1123 pulido: saving without checking the agenda keeps its permission to
     // overlap, but first says who the booking collides with (no collision, no warning).
     if (!this.skipAvailabilityCheck() || !dto.provider_id || this.isPlan()) {
-      this.saveReservation(dto, payment);
+      this.saveReservation(dto, payment, sendPrepayLink);
       return;
     }
     this.confirmProviderConflicts(dto, dto.provider_id).then((save) => {
-      if (save) this.saveReservation(dto, payment);
+      if (save) this.saveReservation(dto, payment, sendPrepayLink);
       else this.submitting.set(false);
     });
   }
@@ -2072,7 +2128,7 @@ export class ReservationFormModalComponent {
     });
   }
 
-  private saveReservation(dto: CreateBookingDto, payment: RegisterPrepayPaymentInput | null): void {
+  private saveReservation(dto: CreateBookingDto, payment: RegisterPrepayPaymentInput | null, sendPrepayLink: boolean): void {
     this.reservationsService.createReservation(dto).subscribe({
       next: (booking) => {
         // A payment link has to be handed to the customer before the modal closes (S15).
@@ -2101,6 +2157,10 @@ export class ReservationFormModalComponent {
             });
           return;
         }
+        if (sendPrepayLink && booking?.id) {
+          this.handOverPrepayLink(booking);
+          return;
+        }
         this.submitting.set(false);
         this.toastService.success('Reserva creada exitosamente');
         this.emitCreated(booking);
@@ -2110,6 +2170,27 @@ export class ReservationFormModalComponent {
         this.submitting.set(false);
       },
     });
+  }
+
+  /** QUI-1166: the booking waits for its rental minimum; the modal stays open to hand the payment link over. */
+  private handOverPrepayLink(booking: Booking): void {
+    this.reservationsService
+      .openPrepayLink(booking.id)
+      .pipe(finalize(() => this.submitting.set(false)), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.linkedPrepayAmount.set(result.amount ?? null);
+          this.linkedBooking.set(booking);
+          this.paymentUrl.set(bookingPaymentUrl(result));
+        },
+        // The booking exists: say so, and leave the link for its detail.
+        error: (err) => {
+          this.toastService.warning(
+            `Reserva creada, pero no se generó el enlace de pago: ${extractApiErrorMessage(err)}. Genéralo desde el detalle de la reserva.`,
+          );
+          this.emitCreated(booking);
+        },
+      });
   }
 
   private emitCreated(booking: Booking): void {

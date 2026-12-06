@@ -312,6 +312,8 @@ export class BookingDetailModalComponent {
   /** `prepay` block of the detail endpoint: what was paid and what is left to collect. */
   prepay = signal<BookingPrepay | null>(null);
   registerPaymentOpen = signal(false);
+  /** QUI-1166: which in-person charge the dialog registers: the rental prepay or the consumable deposit. */
+  registerKind = signal<'prepay' | 'deposit'>('prepay');
 
   /** The charge has money on it: show "Pagado" and ask what happens with it when cancelling. */
   hasPrepayPaid = computed(() => (this.prepay()?.paid_amount ?? 0) > 0);
@@ -333,6 +335,30 @@ export class BookingDetailModalComponent {
     if (!this.prepayHasRemaining()) return false;
     return !this.pendingDepositRequest();
   });
+
+  /**
+   * QUI-1166 «Registrar pago»: a pending, confirmed or «En sala» (arriving) booking whose order still owes part
+   * of the rental. The minimum is required (also to «Iniciar»); once met, the rest can still be paid here (up to `payable_max`).
+   */
+  canRegisterPrepay = computed(() => {
+    const b = this.booking();
+    const block = this.prepay();
+    if (!b || !block || !['pending', 'confirmed', 'arriving'].includes(b.status)) return false;
+    return Math.max(block.payable_max ?? 0, block.remaining) > 0;
+  });
+
+  /** QUI-1166 «Registrar anticipo»: the consumable deposit ($0 rental) the station asks and is not fully received. */
+  canRegisterDeposit = computed(() => {
+    const b = this.booking();
+    const dep = this.deposit();
+    if (!b || !dep || dep.required == null || dep.received >= dep.required) return false;
+    return ['pending', 'confirmed', 'arriving', 'attending'].includes(b.status);
+  });
+
+  openRegisterCharge(kind: 'prepay' | 'deposit'): void {
+    this.registerKind.set(kind);
+    this.registerPaymentOpen.set(true);
+  }
 
   /** Money is on the booking: cancelling it or a no-show needs an explicit decision. */
   hasDepositBalance = computed(() => (this.deposit()?.balance ?? 0) > 0);
@@ -869,7 +895,10 @@ export class BookingDetailModalComponent {
             }
             this.started.emit(b);
           },
-          error: (error) => this.toastService.error(error?.error?.message || 'No se pudo iniciar la atención. Verifica que la reserva tenga estación asignada.'),
+          error: (error) => {
+            this.toastService.error(error?.error?.message || 'No se pudo iniciar la atención. Verifica que la reserva tenga estación asignada.');
+            this.offerMissingCharge(error?.error?.error_code);
+          },
         });
       return;
     }
@@ -885,6 +914,16 @@ export class BookingDetailModalComponent {
           this.toastService.error('Error al iniciar el servicio');
         },
       });
+  }
+
+  /**
+   * QUI-1166: «Iniciar» refused because the station's deposit is missing; open the in-person charge so the
+   * cashier registers it right there (rental minimum → «Registrar pago», $0 rental → «Registrar anticipo»).
+   */
+  private offerMissingCharge(code: string | undefined): void {
+    if (code !== 'STATION_BOOKING_021' && code !== 'SERVICE_DEPOSIT_008') return;
+    if (this.canRegisterPrepay() && (this.prepay()?.remaining ?? 0) > 0) this.openRegisterCharge('prepay');
+    else if (this.canRegisterDeposit()) this.openRegisterCharge('deposit');
   }
 
   /** Complete the booking service from the detail modal. */
