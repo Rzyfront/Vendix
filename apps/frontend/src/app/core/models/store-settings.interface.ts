@@ -785,6 +785,8 @@ export interface CashRegisterSettings {
   auto_create_default_register: boolean;
   require_closing_count: boolean;
   track_non_cash_payments: boolean;
+  /** QUI-1171 — mostrar el efectivo esperado al cerrar caja. Ausente = true. */
+  show_expected_cash_on_close?: boolean;
 }
 
 export type VariableBarcodePreset =

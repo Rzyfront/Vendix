@@ -1,5 +1,6 @@
-import {Component, input, output, effect, untracked, inject, signal, DestroyRef} from '@angular/core';
+import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { finalize } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import {
   BadgeComponent,
@@ -18,6 +19,8 @@ import {
 import { CashSessionReportComponent } from './cash-session-report.component';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
 
 @Component({
   selector: 'app-pos-session-detail-modal',
@@ -82,6 +85,18 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
           </div>
         </div>
 
+        @if (settingsPending() && session()?.status !== 'closed') {
+          <div class="sd-loading">
+            <app-icon name="loader" [size]="20" class="sd-spin"></app-icon>
+            Cargando detalle...
+          </div>
+        } @else if (blindCount()) {
+          <!-- QUI-1171: arqueo ciego, sin cifras que permitan deducir el esperado -->
+          <div class="sd-blind" data-testid="blind-count-detail-notice">
+            <app-icon name="info" [size]="16"></app-icon>
+            <span>La caja sigue abierta y la tienda usa arqueo ciego. Las ventas, los movimientos y el resumen se muestran después del cierre.</span>
+          </div>
+        } @else {
         <!-- Summary Cards -->
         <div class="sd-cards">
           <div class="sd-card sd-card-open">
@@ -207,6 +222,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
             </div>
           </div>
         }
+        }
       </div>
 
       <!-- Footer -->
@@ -215,7 +231,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
           variant="outline"
           size="md"
           (clicked)="printReport()"
-          [disabled]="!report() || printing()"
+          [disabled]="blindCount() || settingsPending() || !report() || printing()"
         >
           <app-icon name="printer" [size]="16" slot="icon"></app-icon>
           Imprimir
@@ -569,6 +585,18 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
       padding: 16px;
       text-align: center;
     }
+    .sd-blind {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--color-border);
+      border-radius: 12px;
+      background: var(--color-surface-secondary);
+      color: var(--color-text-secondary);
+      font-size: 13px;
+      line-height: 1.4;
+    }
     .session-header-details {
       padding: 8px 12px;
       background: var(--color-bg-secondary, #f9fafb);
@@ -596,12 +624,61 @@ export class PosSessionDetailModalComponent {
   private cashRegisterService = inject(PosCashRegisterService);
   private reportPrint = inject(CashSessionReportPrintService);
   private toastService = inject(ToastService);
+  private settingsFacade = inject(StoreSettingsFacade);
+  private storeSettingsService = inject(StoreSettingsService);
+
+  /**
+   * QUI-1171 — arqueo ciego (`pos.cash_register.show_expected_cash_on_close`
+   * en false): mientras la sesión no esté cerrada, el detalle no carga ni
+   * muestra ventas, reembolsos, movimientos ni el reporte (con «Debe tener»),
+   * porque con ellos se deduce el esperado antes del conteo. Ausente = mostrar.
+   */
+  readonly blindCount = computed(
+    () =>
+      !!this.session() &&
+      this.session()?.status !== 'closed' &&
+      this.settingsFacade.pos()?.cash_register?.show_expected_cash_on_close ===
+        false,
+  );
+
+  /** True mientras se releen los ajustes al abrir (sesión no cerrada). */
+  readonly settingsPending = signal(false);
 
   constructor() {
     effect(() => {
       if (this.isOpen() && this.session()) {
         untracked(() => {
+          this.movements.set([]);
+          this.report.set(null);
+          this.totalSales.set(0);
+          this.totalRefunds.set(0);
           this.renderedAiSummary.set(markdownToHtml(this.session()?.ai_summary || ''));
+          // El snapshot de ajustes es del login: releerlo para respetar un
+          // cambio reciente del dueño (best-effort).
+          // Una sesión abierta espera la relectura para no cargar cifras que
+          // el arqueo ciego oculta.
+          this.settingsPending.set(this.session()?.status !== 'closed');
+          this.storeSettingsService
+            .getSettings({ forceRefresh: true })
+            .pipe(
+              finalize(() => this.settingsPending.set(false)),
+              takeUntilDestroyed(this.destroyRef),
+            )
+            .subscribe({ error: () => undefined });
+        });
+      }
+    });
+
+    // Carga los datos solo cuando el arqueo ciego no aplica; si el ajuste
+    // cambia tras el refresco, el efecto reacciona.
+    effect(() => {
+      if (
+        this.isOpen() &&
+        this.session() &&
+        !this.settingsPending() &&
+        !this.blindCount()
+      ) {
+        untracked(() => {
           this.loadMovements();
           this.loadReport();
         });
@@ -611,7 +688,7 @@ export class PosSessionDetailModalComponent {
 
   loadReport(): void {
     const session = this.session();
-    if (!session) return;
+    if (!session || this.blindCount()) return;
     const id = session.id;
     this.report.set(null);
     this.reportLoading.set(true);
@@ -634,7 +711,7 @@ export class PosSessionDetailModalComponent {
 
   async printReport(): Promise<void> {
     const report = this.report();
-    if (!report || this.printing()) return;
+    if (!report || this.printing() || this.blindCount()) return;
     this.printing.set(true);
     try {
       await this.reportPrint.print(report);
@@ -646,7 +723,7 @@ export class PosSessionDetailModalComponent {
   }
 
   private loadMovements(): void {
-    if (!this.session()) return;
+    if (!this.session() || this.blindCount()) return;
     this.loading.set(true);
 
     this.cashRegisterService.getMovements(this.session()!.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
