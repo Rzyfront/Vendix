@@ -4,6 +4,7 @@ import { of, throwError } from 'rxjs';
 import { QuickBookFromSlotModalComponent } from './quick-book-from-slot-modal.component';
 import { ReservationsService } from '../../../services/reservations.service';
 import { ToastService } from '../../../../../../../shared/components';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 
 /**
  * QUI-1157 pulido — quick booking from the Reservations calendar.
@@ -34,6 +35,8 @@ describe('QuickBookFromSlotModalComponent — solo profesionales libres a esa ho
           },
         },
         { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined, success: () => undefined } },
+        // QUI-1165: the modal reads the POS price-edit permission; nobody holds it here.
+        { provide: AuthFacade, useValue: { userPermissions: () => [], userRoles: () => [] } },
       ],
     }).overrideComponent(QuickBookFromSlotModalComponent, { set: { template: '' } });
     const fixture = TestBed.createComponent(QuickBookFromSlotModalComponent);

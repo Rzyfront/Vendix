@@ -150,7 +150,11 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
   let quoteBodies: any[];
   let plan: Record<string, unknown>;
 
-  const create = (product: Record<string, unknown>, existingBooking: Record<string, unknown> | null = null) => {
+  const create = (
+    product: Record<string, unknown>,
+    existingBooking: Record<string, unknown> | null = null,
+    inputs: Record<string, unknown> = {},
+  ) => {
     quoteBodies = [];
     TestBed.configureTestingModule({
       imports: [BookingSchedulerModalComponent],
@@ -182,6 +186,7 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
     const fixture = TestBed.createComponent(BookingSchedulerModalComponent);
     fixture.componentRef.setInput('product', product);
     if (existingBooking) fixture.componentRef.setInput('existingBooking', existingBooking);
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
     fixture.detectChanges();
     TestBed.flushEffects();
     return fixture.componentInstance;
@@ -381,6 +386,83 @@ describe('BookingSchedulerModalComponent — paquetes de grupo con personas y co
     expect(emitted.pax_children).toBe(1);
     expect(emitted.quoted_price).toBe(3400000);
     expect(emitted.quoted_label).toBe('4 personas × $850.000');
+  });
+
+  /** QUI-1165: the agenda (host with `priceEditable`) edits the package price; the POS does not. */
+  const groupPackage = {
+    id: 55,
+    name: 'Pasa día',
+    service_pricing_type: 'package',
+    requires_booking: true,
+    booking_mode: 'free_booking',
+    service_duration_minutes: 480,
+    service_duration_unit: 'hour',
+    allow_pos_price_override: true,
+  };
+  const scheduleGroup = (c: BookingSchedulerModalComponent) => {
+    c.onSelectDate('2030-01-15');
+    c.onSelectTimeSlot('09:00');
+    c.setPaxAdults(3);
+    c.setPaxChildren(1);
+    TestBed.flushEffects();
+  };
+
+  it('QUI-1165: con edición permitida por la agenda, el precio editado del paquete viaja al confirmar', () => {
+    const c = create(groupPackage, null, { priceEditable: true });
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    scheduleGroup(c);
+
+    expect(c.canEditPrice()).toBeTrue();
+    expect(c.quotedFinalPrice()).toBe(3400000);
+    c.onPriceEdit({ final_unit_price: 3000000, price_override_reason: 'Grupo frecuente' });
+    c.onFinalConfirm();
+
+    expect(emitted.final_unit_price).toBe(3000000);
+    expect(emitted.price_override_reason).toBe('Grupo frecuente');
+    expect(emitted.pax_adults).toBe(3);
+    expect(emitted.pax_children).toBe(1);
+  });
+
+  it('QUI-1165: sin edición el paquete confirma sin precio, aunque la agenda la permita', () => {
+    const c = create(groupPackage, null, { priceEditable: true });
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    scheduleGroup(c);
+
+    c.onFinalConfirm();
+
+    expect('final_unit_price' in emitted).toBeFalse();
+    expect('price_override_reason' in emitted).toBeFalse();
+  });
+
+  it('QUI-1165: cambiar las personas recotiza y descarta la edición hecha sobre el precio anterior', () => {
+    const c = create(groupPackage, null, { priceEditable: true });
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    scheduleGroup(c);
+    c.onPriceEdit({ final_unit_price: 3000000 });
+
+    c.setPaxAdults(4);
+    TestBed.flushEffects();
+
+    expect(c.priceEdit()).toBeNull();
+    c.onFinalConfirm();
+    expect('final_unit_price' in emitted).toBeFalse();
+  });
+
+  it('no regresión POS: sin priceEditable no se ofrece editar y nunca viaja un precio', () => {
+    const c = create(groupPackage);
+    let emitted: any = null;
+    c.scheduled.subscribe((payload) => (emitted = payload));
+    scheduleGroup(c);
+
+    expect(c.canEditPrice()).toBeFalse();
+    c.onPriceEdit({ final_unit_price: 1 });
+    c.onFinalConfirm();
+
+    expect('final_unit_price' in emitted).toBeFalse();
+    expect(emitted.quoted_price).toBe(3400000);
   });
 
   it('un servicio que no es paquete no pide personas ni cotiza', () => {

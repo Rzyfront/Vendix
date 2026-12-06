@@ -275,6 +275,8 @@ export interface CreateBookingDto {
   notes?: string;
   provider_id?: number;
   station_id?: number;
+  /** QUI-1165: where the service happens, as the POS configurator chose it. */
+  service_location_type?: 'home' | 'shop';
   /** QUI-1060 plan booking: chosen departure and group size. */
   departure_id?: number;
   pax_adults?: number;
@@ -282,6 +284,13 @@ export interface CreateBookingDto {
   skip_availability_check?: boolean;
   skip_order_creation?: boolean;
   deposit?: BookingDepositInput;
+  /**
+   * QUI-1158/QUI-1165: authorized edited final price of the booking's order (taxes
+   * included). Same rule as the POS line: `allow_pos_price_override` +
+   * `store:pos:price_override`; the server checks it again.
+   */
+  final_unit_price?: number;
+  price_override_reason?: string;
 }
 
 export interface RescheduleBookingDto {

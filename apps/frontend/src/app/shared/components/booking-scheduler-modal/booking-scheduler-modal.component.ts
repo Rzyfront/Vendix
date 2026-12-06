@@ -45,6 +45,8 @@ import {
   PlanDeparture,
   ServicePlansService,
 } from '../../../private/modules/store/products/services/service-plans.service';
+import { BookingPriceEditComponent } from './booking-price-edit.component';
+import { bookingPriceEditFields, type BookingPriceEdit } from '../../utils/booking-price-edit.util';
 
 export type SchedulerWizardStep = 'date_time' | 'provider' | 'customer' | 'confirm';
 export type CalendarViewMode = 'day' | 'week' | 'month';
@@ -173,6 +175,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
     AppModalComponent,
     StepsLineComponent,
     InputsearchComponent,
+    BookingPriceEditComponent,
   ],
   template: `
     <app-modal
@@ -891,6 +894,16 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     @if (quote(); as q) {
                       <p class="text-text-secondary mt-0.5">{{ q.label }}</p>
                     }
+                    <!-- QUI-1165: the agenda may edit the package price (POS rule, off in the POS itself). -->
+                    @if (canEditPrice()) {
+                      <div class="mt-2 pt-2 border-t border-border/50">
+                        <app-booking-price-edit
+                          [price]="quotedFinalPrice() ?? 0"
+                          [edit]="priceEdit()"
+                          (editChange)="onPriceEdit($event)"
+                        />
+                      </div>
+                    }
                   </div>
                 }
 
@@ -986,6 +999,12 @@ export class BookingSchedulerModalComponent {
   readonly confirmBusy = input<boolean>(false);
   readonly modalTitleOverride = input<string | null>(null);
   readonly posCustomer = input<any>(null);
+  /**
+   * QUI-1165: the host lets the user edit the package price (same rule as the POS cart
+   * line: `allow_pos_price_override` + `store:pos:price_override`). Off by default: the POS
+   * edits the price on its cart line, so its payload never carries an edit from here.
+   */
+  readonly priceEditable = input<boolean>(false);
 
   // ── Outputs ──
   readonly scheduled = output<any>();
@@ -1070,6 +1089,29 @@ export class BookingSchedulerModalComponent {
   readonly quote = signal<PlanQuote | null>(null);
   readonly quoteLoading = signal<boolean>(false);
   readonly quoteError = signal<string | null>(null);
+  /** Price edit and the quote it was made on (QUI-1165). */
+  private readonly priceEditState = signal<{ edit: BookingPriceEdit; quoted: number } | null>(null);
+  /** What the package charges without an edit (taxes included), as the quote shows it. */
+  readonly quotedFinalPrice = computed<number | null>(() => {
+    const q = this.quote();
+    if (!q) return null;
+    const price = Number(q.final_price ?? q.price);
+    return Number.isFinite(price) ? price : null;
+  });
+  /** A new package booking whose host allows the edit and that the server already quoted. */
+  readonly canEditPrice = computed<boolean>(
+    () =>
+      this.priceEditable() &&
+      this.isPackage() &&
+      !this.isPlanReschedule() &&
+      this.quotedFinalPrice() !== null,
+  );
+  /** The edit holds for the quote it was made on: other people, date or event drop it. */
+  readonly priceEdit = computed<BookingPriceEdit | null>(() => {
+    const state = this.priceEditState();
+    if (!state || !this.canEditPrice()) return null;
+    return state.quoted === this.quotedFinalPrice() ? state.edit : null;
+  });
   private planLoadedFor: number | null = null;
   readonly planDepartureMode = signal<string | null>(null);
 
@@ -2114,6 +2156,12 @@ export class BookingSchedulerModalComponent {
     };
   }
 
+  /** QUI-1165: price edited in the confirm step; null goes back to the quoted price. */
+  onPriceEdit(edit: BookingPriceEdit | null): void {
+    const quoted = this.quotedFinalPrice();
+    this.priceEditState.set(edit && quoted !== null ? { edit, quoted } : null);
+  }
+
   onCancel(): void {
     // QUI-649 (r4 P1-1) — while "Agendando" the booking and its order are
     // being saved: closing now would leave the adoption half done.
@@ -2151,6 +2199,8 @@ export class BookingSchedulerModalComponent {
       customer_id: this.selectedCustomer()?.id ?? undefined,
       customer: this.selectedCustomer() ?? undefined,
       ...this.planPayload(),
+      // QUI-1165: only a host with `priceEditable` gets here with an edit.
+      ...bookingPriceEditFields(this.priceEdit()),
     };
 
     if (this.selectedCustomer()) {
