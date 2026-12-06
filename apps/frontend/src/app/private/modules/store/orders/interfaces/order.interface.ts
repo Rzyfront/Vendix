@@ -1270,6 +1270,14 @@ export type OrderEventType =
   | 'kitchen_fired'
   // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).
   | 'bookings_auto_released'
+  // Historial de auditoría inmutable: creación (trigger de base), cambio
+  // manual/forzado de estado y ediciones de campos e ítems.
+  | 'order_created'
+  | 'state_forced'
+  | 'order_updated'
+  | 'item_added'
+  | 'item_removed'
+  | 'item_updated'
   // QUI-1063 — pasos sintéticos de solo lectura derivados del libro de
   // anticipos de la reserva (nunca filas de `order_events`).
   | 'lodging_deposit_received'
