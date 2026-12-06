@@ -45,6 +45,7 @@ import {
   orderItemsCountLabel,
   pendingDeliveryItems,
 } from './order-delivery-summary.util';
+import { forcedTransitionTooltip } from './order-forced-transition.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -3276,6 +3277,18 @@ export class OrderDetailsPageComponent {
     const order = this.order();
     return order ? this.formatStatus(order.state) : '';
   });
+
+  /**
+   * QUI-578 — tooltip of the "Estado forzado" indicator; null hides it. Only
+   * changes that skipped the state machine (`forced === true`) are flagged.
+   */
+  readonly forcedTransitionHint = computed(() =>
+    forcedTransitionTooltip(
+      this.order()?.forced_transition,
+      (state) => this.formatStatus(state),
+      (iso) => this.formatDate(iso),
+    ),
+  );
 
   readonly headerBadgeColor = computed<StickyHeaderBadgeColor>(() => {
     const order = this.order();

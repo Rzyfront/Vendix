@@ -94,6 +94,7 @@ import {
   getOrderCancellationPolicy,
   SETTLED_PAYMENT_STATES,
 } from './order-flow/order-cancellation-policy.util';
+import { getOrderForcedTransition } from './order-flow/order-forced-transition.util';
 import {
   canPay,
   canCancelPaymentAsRole,
@@ -2475,9 +2476,12 @@ export class OrdersService {
       ? await this.loadServiceSessionSummary((order as any).store_id, (order as any).service_session_id)
       : null;
 
+    const forced_transition = await this.loadForcedTransition(order.internal_notes);
+
     return {
       ...order,
       service_session,
+      forced_transition,
       payments: (order.payments ?? []).map((p: any) => ({
         ...p,
         financial_account_id: p.financial_account_id ?? null,
@@ -2503,6 +2507,26 @@ export class OrdersService {
         : null,
       available_actions,
     };
+  }
+
+  /**
+   * QUI-578 — última transición del carril forzado (`forceOrderState`), tipada
+   * para que el detalle no interprete `internal_notes`. Suma el nombre de quien
+   * la hizo; si el usuario ya no existe, `user_name` queda en null.
+   */
+  private async loadForcedTransition(internalNotes: string | null) {
+    const trace = getOrderForcedTransition(internalNotes);
+    if (!trace) return null;
+    const user = trace.user_id
+      ? await this.prisma.users.findUnique({
+          where: { id: trace.user_id },
+          select: { first_name: true, last_name: true },
+        })
+      : null;
+    const user_name = user
+      ? [user.first_name, user.last_name].filter(Boolean).join(' ').trim() || null
+      : null;
+    return { ...trace, user_name };
   }
 
   /**

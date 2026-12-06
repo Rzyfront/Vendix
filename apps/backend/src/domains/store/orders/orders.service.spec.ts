@@ -1067,6 +1067,47 @@ describe('OrdersService', () => {
       });
       expect(result.payments).toMatchObject(payments);
     });
+
+    it('QUI-578: expone la transición forzada tipada con el nombre de quien la hizo', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 11, state: 'shipped', order_items: [], payments: [],
+        internal_notes: JSON.stringify({
+          notes: '',
+          _flow_metadata: {
+            forced_transition: {
+              from: 'processing', to: 'shipped', forced: true,
+              reason: 'Transición manual desde la gestión de órdenes',
+              user_id: 42, at: '2026-07-30T10:00:00.000Z',
+            },
+          },
+        }),
+      });
+      mockPrismaService.users.findUnique.mockResolvedValueOnce({ first_name: 'Ana', last_name: 'Lopez' });
+
+      const result = await service.findOne(11);
+
+      expect(result.forced_transition).toEqual({
+        from: 'processing', to: 'shipped', forced: true,
+        reason: 'Transición manual desde la gestión de órdenes',
+        user_id: 42, user_name: 'Ana Lopez', at: '2026-07-30T10:00:00.000Z',
+      });
+      expect(mockPrismaService.users.findUnique).toHaveBeenCalledWith({
+        where: { id: 42 }, select: { first_name: true, last_name: true },
+      });
+    });
+
+    it('QUI-578: forced_transition es null sin traza y no consulta usuarios', async () => {
+      mockPrismaService.users.findUnique.mockClear();
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 12, state: 'processing', order_items: [], payments: [],
+        internal_notes: 'Nota escrita a mano',
+      });
+
+      const result = await service.findOne(12);
+
+      expect(result.forced_transition).toBeNull();
+      expect(mockPrismaService.users.findUnique).not.toHaveBeenCalled();
+    });
   });
 
   describe('findOne — retención sufrida (M1)', () => {
