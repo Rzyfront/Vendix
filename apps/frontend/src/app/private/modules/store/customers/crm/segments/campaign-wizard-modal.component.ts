@@ -1,16 +1,22 @@
 import { Component, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
   ButtonComponent,
   IconComponent,
   InputComponent,
   ModalComponent,
+  SelectorComponent,
+  SpinnerComponent,
   TextareaComponent,
   ToastService,
 } from '../../../../../../shared/components';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
+import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
+import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
+import { WhatsappTemplatePreviewComponent } from '../whatsapp-templates/whatsapp-template-preview.component';
 import {
   CampaignChannel,
   CampaignContentInput,
@@ -29,7 +35,6 @@ import {
 type WizardStep = 'content' | 'review';
 
 const CHANNELS: CampaignChannel[] = ['whatsapp', 'sms', 'email'];
-const MAX_VARIABLES = 10;
 const SMS_MAX = 1000;
 
 /**
@@ -52,7 +57,11 @@ const SMS_MAX = 1000;
     IconComponent,
     InputComponent,
     ModalComponent,
+    RouterLink,
+    SelectorComponent,
+    SpinnerComponent,
     TextareaComponent,
+    WhatsappTemplatePreviewComponent,
   ],
   template: `
     <app-modal
@@ -113,59 +122,49 @@ const SMS_MAX = 1000;
               @case ('whatsapp') {
                 <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
                   <p class="text-xs text-[var(--color-text-secondary)]">
-                    WhatsApp solo permite plantillas de marketing aprobadas en tu cuenta de Meta, y solo
-                    a clientes que aceptaron recibirlas.
+                    WhatsApp solo permite plantillas de marketing aprobadas por Meta, y solo
+                    a clientes que aceptaron recibirlas. Meta cobra cada mensaje de plantilla que se envía.
                   </p>
-                  <div class="grid gap-3 sm:grid-cols-3">
-                    <div class="sm:col-span-2">
-                      <app-input
-                        label="Nombre de la plantilla"
-                        placeholder="oferta_noviembre"
-                        [maxlength]="120"
-                        [ngModel]="templateName()"
-                        (ngModelChange)="templateName.set($event)"
-                      ></app-input>
+                  @if (templatesLoading()) {
+                    <div class="flex justify-center py-4"><app-spinner></app-spinner></div>
+                  } @else if (templatesError()) {
+                    <p class="text-sm text-[var(--color-error)]" role="alert">{{ templatesError() }}</p>
+                  } @else if (!templates().length) {
+                    <div class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]">
+                      <p>Aún no tienes plantillas de marketing aprobadas por Meta.</p>
+                      <a
+                        class="mt-1 inline-block font-medium text-primary underline"
+                        routerLink="/admin/customers/whatsapp-templates"
+                        (click)="isOpen.set(false)"
+                      >
+                        Crear o revisar tus plantillas
+                      </a>
                     </div>
-                    <app-input
-                      label="Idioma"
-                      placeholder="es"
-                      [maxlength]="10"
-                      [ngModel]="templateLanguage()"
-                      (ngModelChange)="templateLanguage.set($event)"
-                    ></app-input>
-                  </div>
+                  } @else {
+                    <app-selector
+                      label="Plantilla aprobada"
+                      placeholder="Elige una plantilla"
+                      [options]="templateOptions()"
+                      [value]="selectedTemplateId()"
+                      (valueChange)="selectTemplate($event)"
+                    ></app-selector>
+                    @if (selectedTemplate(); as picked) {
+                      <app-wa-template-preview [design]="picked.design"></app-wa-template-preview>
+                    }
+                  }
                   @for (variable of variables(); track $index) {
                     <div class="flex items-end gap-2">
                       <div class="flex-1">
                         <app-input
-                          [label]="'Variable ' + ($index + 1)"
+                          [label]="'Variable ' + ($index + 1) + ' de la plantilla'"
                           placeholder="Ej.: {first_name}"
                           [maxlength]="200"
                           [ngModel]="variable"
                           (ngModelChange)="setVariable($index, $event)"
                         ></app-input>
                       </div>
-                      <button
-                        type="button"
-                        class="mb-1 inline-flex h-9 w-9 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-border)]"
-                        [attr.aria-label]="'Quitar variable ' + ($index + 1)"
-                        (click)="removeVariable($index)"
-                      >
-                        <app-icon name="x" [size]="16"></app-icon>
-                      </button>
                     </div>
                   }
-                  <div>
-                    <app-button
-                      variant="outline"
-                      size="sm"
-                      [disabled]="variables().length >= maxVariables"
-                      (clicked)="addVariable()"
-                    >
-                      <app-icon name="plus" [size]="14" slot="icon"></app-icon>
-                      Agregar variable
-                    </app-button>
-                  </div>
                 </div>
               }
               @case ('sms') {
@@ -274,6 +273,11 @@ const SMS_MAX = 1000;
                   El costo supera lo que queda del tope mensual de SMS. Sube el tope en Integraciones → Canales o reduce el segmento.
                 </p>
               }
+              @if (est.channel === 'whatsapp') {
+                <p class="rounded-xl bg-[var(--color-surface-muted)] p-3 text-sm text-[var(--color-text-secondary)]">
+                  Meta cobra por cada mensaje de plantilla enviado. Revisa el costo estimado antes de confirmar el envío.
+                </p>
+              }
               @if (est.channel === 'whatsapp' && est.template_verified === null) {
                 <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]">
                   No pudimos verificar la plantilla en tu cuenta; Meta la validará al enviar.
@@ -354,6 +358,7 @@ const SMS_MAX = 1000;
 })
 export class CampaignWizardModalComponent {
   private readonly api = inject(CrmSegmentsService);
+  private readonly templatesApi = inject(WhatsappTemplatesService);
   private readonly toast = inject(ToastService);
 
   readonly isOpen = model(false);
@@ -366,7 +371,6 @@ export class CampaignWizardModalComponent {
   protected readonly labels = CAMPAIGN_CHANNEL_LABELS;
   protected readonly icons = CAMPAIGN_CHANNEL_ICONS;
   protected readonly placeholders = CAMPAIGN_PLACEHOLDERS;
-  protected readonly maxVariables = MAX_VARIABLES;
   protected readonly smsMax = SMS_MAX;
   protected readonly usd = formatUsd;
 
@@ -377,6 +381,17 @@ export class CampaignWizardModalComponent {
   protected readonly templateName = signal('');
   protected readonly templateLanguage = signal('es');
   protected readonly variables = signal<string[]>([]);
+  /** Approved marketing templates of the store; the only ones a campaign can use. */
+  protected readonly templates = signal<WaTemplateRow[]>([]);
+  protected readonly templatesLoading = signal(false);
+  protected readonly templatesError = signal<string | null>(null);
+  protected readonly selectedTemplateId = signal<number | null>(null);
+  protected readonly selectedTemplate = computed(
+    () => this.templates().find((t) => t.id === this.selectedTemplateId()) ?? null,
+  );
+  protected readonly templateOptions = computed(() =>
+    this.templates().map((t) => ({ value: t.id, label: `${t.name} (${t.language})` })),
+  );
   protected readonly body = signal('');
   protected readonly subject = signal('');
   protected readonly scheduledAt = signal('');
@@ -402,7 +417,11 @@ export class CampaignWizardModalComponent {
     if (!this.name().trim() || this.scheduleError()) return false;
     switch (this.channel()) {
       case 'whatsapp':
-        return /^[a-z0-9_]+$/.test(this.templateName().trim()) && !!this.templateLanguage().trim();
+        return (
+          !!this.selectedTemplate() &&
+          /^[a-z0-9_]+$/.test(this.templateName().trim()) &&
+          !!this.templateLanguage().trim()
+        );
       case 'sms':
         return !!this.body().trim();
       case 'email':
@@ -422,6 +441,11 @@ export class CampaignWizardModalComponent {
       this.segment();
       untracked(() => this.reset());
     });
+    // Approved templates are fetched once per open, when the WhatsApp channel is shown.
+    effect(() => {
+      if (!this.isOpen() || this.channel() !== 'whatsapp') return;
+      untracked(() => void this.loadTemplates());
+    });
     // A previous error does not apply to another channel.
     effect(() => {
       this.channel();
@@ -429,16 +453,44 @@ export class CampaignWizardModalComponent {
     });
   }
 
+  private templatesLoadedFor = false;
+
+  private async loadTemplates(): Promise<void> {
+    if (this.templatesLoadedFor || this.templatesLoading()) return;
+    this.templatesLoadedFor = true;
+    this.templatesLoading.set(true);
+    this.templatesError.set(null);
+    try {
+      this.templates.set(
+        await firstValueFrom(this.templatesApi.list({ status: 'APPROVED', category: 'MARKETING' })),
+      );
+    } catch (error) {
+      this.templatesLoadedFor = false;
+      this.templatesError.set(parseApiError(error).userMessage);
+    } finally {
+      this.templatesLoading.set(false);
+    }
+  }
+
+  /**
+   * Picks a template: sets its name and language and prefills one variable per
+   * body variable with the binding token ({first_name}...) when it has one, or
+   * with the example as fixed text. The owner can still edit each value.
+   */
+  protected selectTemplate(value: string | number | null): void {
+    const row = this.templates().find((t) => t.id === Number(value)) ?? null;
+    this.selectedTemplateId.set(row?.id ?? null);
+    this.templateName.set(row?.name ?? '');
+    this.templateLanguage.set(row?.language ?? 'es');
+    this.variables.set(
+      row
+        ? row.design.body.examples.map((example, i) => row.variable_bindings[i] || example || '')
+        : [],
+    );
+  }
+
   protected setVariable(index: number, value: string): void {
     this.variables.update((list) => list.map((item, i) => (i === index ? value : item)));
-  }
-
-  protected addVariable(): void {
-    this.variables.update((list) => (list.length < MAX_VARIABLES ? [...list, ''] : list));
-  }
-
-  protected removeVariable(index: number): void {
-    this.variables.update((list) => list.filter((_, i) => i !== index));
   }
 
   protected setBody(value: string): void {
@@ -615,6 +667,8 @@ export class CampaignWizardModalComponent {
     this.templateName.set('');
     this.templateLanguage.set('es');
     this.variables.set([]);
+    this.selectedTemplateId.set(null);
+    this.templatesLoadedFor = false;
     this.body.set('');
     this.subject.set('');
     this.scheduledAt.set('');

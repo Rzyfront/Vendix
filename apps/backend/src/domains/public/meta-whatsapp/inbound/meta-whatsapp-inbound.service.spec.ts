@@ -1121,6 +1121,114 @@ describe('MetaWhatsappInboundService', () => {
       });
     });
 
+    describe('message_template_status_update', () => {
+      const wrapTemplate = (value: unknown) => ({
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            id: ECHO_WABA,
+            changes: [{ field: 'message_template_status_update', value }],
+          },
+        ],
+      });
+      const rejected = {
+        event: 'REJECTED',
+        message_template_id: 1234567890,
+        message_template_name: 'promo_verano',
+        message_template_language: 'es',
+        reason: 'INVALID_FORMAT',
+      };
+
+      function withTemplates(value: unknown) {
+        const ctx = setupWith(wrapTemplate(value));
+        const prisma = ctx.prisma as unknown as Record<string, any>;
+        prisma.social_channels.findMany.mockResolvedValue([
+          { id: 5, store_id: 10 },
+        ]);
+        prisma.crm_message_templates = {
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        };
+        return { ...ctx, templates: prisma.crm_message_templates };
+      }
+
+      it('stores REJECTED and the reason on the template matched by Meta id', async () => {
+        const { service, prisma, templates } = withTemplates(rejected);
+
+        const outcome = await service.processEvent(99, defaults);
+
+        expect(outcome.status).toBe('processed');
+        expect(prisma.social_channels.findMany).toHaveBeenCalledWith({
+          where: {
+            provider: 'meta_cloud',
+            channel_type: 'whatsapp',
+            waba_id: ECHO_WABA,
+          },
+          select: { id: true, store_id: true },
+        });
+        expect(templates.updateMany).toHaveBeenCalledTimes(1);
+        expect(templates.updateMany).toHaveBeenCalledWith({
+          where: {
+            store_id: 10,
+            social_channel_id: 5,
+            meta_template_id: '1234567890',
+          },
+          data: {
+            status: 'REJECTED',
+            rejection_reason: 'INVALID_FORMAT',
+            synced_at: expect.any(Date),
+          },
+        });
+      });
+
+      it('falls back to name and language and clears the reason on approval', async () => {
+        const { service, templates } = withTemplates({
+          ...rejected,
+          event: 'APPROVED',
+          reason: 'NONE',
+        });
+        templates.updateMany
+          .mockResolvedValueOnce({ count: 0 })
+          .mockResolvedValueOnce({ count: 1 });
+
+        await service.processEvent(99, defaults);
+
+        expect(templates.updateMany).toHaveBeenCalledTimes(2);
+        expect(templates.updateMany.mock.calls[1][0]).toEqual({
+          where: {
+            store_id: 10,
+            social_channel_id: 5,
+            name: 'promo_verano',
+            language: 'es',
+          },
+          data: {
+            status: 'APPROVED',
+            rejection_reason: null,
+            synced_at: expect.any(Date),
+            meta_template_id: '1234567890',
+          },
+        });
+      });
+
+      it('closes the event as processed when the template is unknown', async () => {
+        const { service, templates } = withTemplates(rejected);
+        templates.updateMany.mockResolvedValue({ count: 0 });
+
+        const outcome = await service.processEvent(99, defaults);
+
+        expect(outcome.status).toBe('processed');
+      });
+
+      it('ignores the event when no channel owns the WABA', async () => {
+        const { service, prisma, templates } = withTemplates(rejected);
+        prisma.social_channels.findMany.mockResolvedValue([]);
+
+        const outcome = await service.processEvent(99, defaults);
+
+        expect(outcome.status).toBe('ignored');
+        expect(templates.updateMany).not.toHaveBeenCalled();
+      });
+    });
+
     it('still handles messages and echoes of the same event', async () => {
       const mixed = fixture('message-text');
       const echo = fixture('smb-message-echo-text');

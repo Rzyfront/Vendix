@@ -38,6 +38,9 @@ import { CrmCampaignsService } from './campaigns/crm-campaigns.service';
 import { CrmCampaignDispatcher } from './campaigns/crm-campaign.dispatcher';
 import { CrmUnsubscribeController } from './campaigns/crm-unsubscribe.controller';
 import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
+import { WhatsappTemplatesController } from './templates/whatsapp-templates.controller';
+import { WhatsappTemplatesService } from './templates/whatsapp-templates.service';
+import { WhatsappTemplatesGraphClient } from './templates/whatsapp-templates-graph.client';
 
 /**
  * Customer 360, tags, tasks, sales pipeline, segments and campaigns of the
@@ -65,6 +68,7 @@ import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
     CrmMembershipsController,
     CrmCampaignsController,
     CrmUnsubscribeController,
+    WhatsappTemplatesController,
   ],
   providers: [
     CustomerCrmService,
@@ -83,6 +87,8 @@ import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
     CrmCampaignsService,
     CrmCampaignDispatcher,
     CrmUnsubscribeService,
+    WhatsappTemplatesService,
+    WhatsappTemplatesGraphClient,
     StoreBootstrapHelper,
   ],
   // Flujos (bloque 13): la acción `vendix.crm_task.create` crea tareas por aquí.

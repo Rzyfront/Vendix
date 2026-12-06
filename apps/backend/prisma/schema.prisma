@@ -17173,15 +17173,25 @@ model crm_message_templates {
   language          String    @db.VarChar(10)
   /// MARKETING | UTILITY | AUTHENTICATION
   category          String    @db.VarChar(30)
-  /// APPROVED | PENDING | REJECTED
+  /// DRAFT | PENDING | APPROVED | REJECTED | PAUSED | DISABLED
   status            String    @db.VarChar(20)
+  /// Meta-format components (toWaTemplateComponents)
   components        Json
+  /// Template id returned by Meta once submitted
+  meta_template_id  String?   @db.VarChar(64)
+  rejection_reason  String?   @db.Text
+  /// One entry per body variable: '' (fixed text) or a WA_TEMPLATE_BINDINGS token
+  variable_bindings Json      @default("[]")
+  submitted_at      DateTime? @db.Timestamp(6)
   synced_at         DateTime? @db.Timestamp(6)
+  created_at        DateTime  @default(now()) @db.Timestamp(6)
+  updated_at        DateTime  @default(now()) @updatedAt @db.Timestamp(6)
 
   store          stores          @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   social_channel social_channels @relation(fields: [social_channel_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([social_channel_id, name, language])
+  @@index([store_id, status])
 }
 
 

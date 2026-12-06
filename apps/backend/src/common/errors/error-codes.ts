@@ -9808,6 +9808,49 @@ export const ErrorCodes = {
     devMessage: 'Elige al menos un segmento para la campaña.',
   },
 
+  // Plantillas de WhatsApp (QUI-1132).
+  CRM_WA_TEMPLATE_001: {
+    code: 'CRM_WA_TEMPLATE_001',
+    httpStatus: 404,
+    devMessage: 'La plantilla no existe.',
+  },
+  CRM_WA_TEMPLATE_002: {
+    code: 'CRM_WA_TEMPLATE_002',
+    httpStatus: 422,
+    devMessage: 'Conecta el canal de WhatsApp de la tienda para crear plantillas.',
+  },
+  CRM_WA_TEMPLATE_003: {
+    code: 'CRM_WA_TEMPLATE_003',
+    httpStatus: 409,
+    devMessage: 'Ya existe una plantilla con ese nombre e idioma.',
+  },
+  CRM_WA_TEMPLATE_004: {
+    code: 'CRM_WA_TEMPLATE_004',
+    httpStatus: 409,
+    devMessage: 'La plantilla no está en un estado que permita esta acción.',
+  },
+  // `details.issues` lleva la lista de `WaTemplateIssue`.
+  CRM_WA_TEMPLATE_005: {
+    code: 'CRM_WA_TEMPLATE_005',
+    httpStatus: 400,
+    devMessage: 'La plantilla no cumple los límites de Meta.',
+  },
+  CRM_WA_TEMPLATE_006: {
+    code: 'CRM_WA_TEMPLATE_006',
+    httpStatus: 400,
+    devMessage: 'Meta rechazó la plantilla.',
+  },
+  CRM_WA_TEMPLATE_007: {
+    code: 'CRM_WA_TEMPLATE_007',
+    httpStatus: 400,
+    devMessage: 'Los datos de la plantilla no son válidos.',
+  },
+  CRM_WA_TEMPLATE_008: {
+    code: 'CRM_WA_TEMPLATE_008',
+    httpStatus: 502,
+    devMessage: 'No se pudo comunicar con Meta. Intenta de nuevo.',
+  },
+
   // CRM Landing (QUI-719): fallo al encolar el job en BullMQ.
   // 500: Redis/caída del queue — la fila queda `failed` con mensaje y el
   // usuario puede reintentar desde el panel.

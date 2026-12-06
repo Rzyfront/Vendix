@@ -161,6 +161,7 @@ const CRM_PERMISSION_ROUTES = new Set([
   '/admin/customers/pipeline',
   '/admin/customers/tasks',
   '/admin/customers/segments',
+  '/admin/customers/whatsapp-templates',
 ]);
 
 export const APPS_CATALOG_ROUTE = '/admin/apps';
@@ -1633,6 +1634,9 @@ export class MenuFilterService {
       return false;
     }
     if (item.route === '/admin/customers/segments' && !this.canUseCrm('store:customers:read')) {
+      return false;
+    }
+    if (item.route === '/admin/customers/whatsapp-templates' && !this.canUseCrm('store:social_sales:read')) {
       return false;
     }
     if (item.route === APPS_CATALOG_ROUTE && !this.canOpenAppsCatalog()) {
