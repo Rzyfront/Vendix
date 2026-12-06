@@ -110,7 +110,7 @@ describe('LayawayDetailPageComponent — cancel errors (QUI-893)', () => {
 
     expect(component.showCancelModal()).toBeTrue();
     expect(component.cancelError()).toBe(
-      'No se puede realizar esta accion en el estado actual del plan.',
+      'No se puede realizar esta acción en el estado actual del plan.',
     );
     expect(toast.success).not.toHaveBeenCalled();
   });
