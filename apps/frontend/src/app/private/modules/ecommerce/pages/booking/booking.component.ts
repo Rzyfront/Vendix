@@ -50,10 +50,11 @@ import {
   planPaxRangeText,
   toPaxCount,
 } from '../../../../../shared/utils/plan-quote.util';
-import { formatItineraryDate } from '../../../../../shared/utils/plan-itinerary.util';
+import { formatItineraryDate, formatPlanEnd } from '../../../../../shared/utils/plan-itinerary.util';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
 import {
   bookingTimes,
+  arrivalTimeLabel,
   formatArrivalTime,
   isDateOnlyBookingService,
 } from '../../../store/reservations/utils/service-duration.util';
@@ -694,6 +695,14 @@ export class BookingComponent implements OnInit {
 
   formatPlanDate(date: string): string {
     return formatItineraryDate(date);
+  }
+
+  /**
+   * Ticket A: end of a package of N days, N × 24 h after its entry: the service arrival
+   * time, else 00:00 (the backend books it that way), so «Termina» shows date and time.
+   */
+  formatPlanEnd(date: string): string {
+    return formatPlanEnd(date, arrivalTimeLabel(this.product()) ?? '00:00');
   }
 
   /** Picking an event fixes its date (and its start time when it has one). */

@@ -490,8 +490,8 @@
               @if (planQuote(); as quote) {
                 @if (quote.return_date) {
                   <div class="summary-row" data-testid="booking-summary-return">
-                    <span class="summary-label">Regreso</span>
-                    <span class="summary-value">{{ formatPlanDate(quote.return_date) }}</span>
+                    <span class="summary-label">Termina</span>
+                    <span class="summary-value">{{ formatPlanEnd(quote.return_date) }}</span>
                   </div>
                 }
               }

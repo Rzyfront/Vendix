@@ -2209,10 +2209,15 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     ...plan, id: 400, name: 'Spa 2 horas', plan_duration_days: null, plan_departure_mode: 'on_demand',
     service_duration_minutes: 120, service_duration_unit: 'hour',
   };
+  // Ticket A: «Tour 2 días», a package of 2 days by its duration in days, at a free date.
+  const twoDayPackage = {
+    ...plan, id: 500, name: 'Tour 2 días', plan_duration_days: 2, plan_departure_mode: 'on_demand',
+    service_duration_minutes: 2880, service_duration_unit: 'day',
+  };
 
   function build(options: { reserveSeats?: jest.Mock; prepay?: boolean } = {}) {
     const bookings: any[] = [];
-    const products = [hourly, plan, stationPlan, stationRatePackage, freeHourlyPackage];
+    const products = [hourly, plan, stationPlan, stationRatePackage, freeHourlyPackage, twoDayPackage];
     const executeRaw = jest.fn().mockResolvedValue(1);
     const bookingsDelegate = {
       create: jest.fn(({ data }: any) => {
@@ -2861,12 +2866,51 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings).toHaveLength(1);
   });
 
-  it('una reserva de plan de varios días no se reagenda', async () => {
-    const { service, bookings } = build();
-    bookings.push({ id: 10, store_id: 1, product_id: 200, status: 'confirmed', departure_id: null, pax_adults: 2, pax_children: 0, product: {} });
-    await expect(
-      service.reschedule(10, { date: '2099-03-01', start_time: '08:00', end_time: '18:00' } as any),
-    ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_016' });
+  describe('Ticket A: un paquete de varios días a fecha libre se reprograma con sus N × 24 h', () => {
+    const dayBooking = (productId: number) => ({
+      id: 12, store_id: 1, product_id: productId, customer_id: 1, provider_id: 5, status: 'confirmed', departure_id: null,
+      pax_adults: 2, pax_children: 0, quoted_amount: 900_000, date: new Date('2099-12-10T00:00:00Z'),
+      start_time: '09:00', end_time: '09:00', end_date: new Date('2099-12-12T00:00:00Z'), product: {},
+    });
+
+    it('reprogramar al 15 a las 14:00 lo deja del 15 14:00 al 17 14:00 y conserva personas y precio', async () => {
+      const { service, bookings } = build();
+      bookings.push(dayBooking(500));
+      await service.reschedule(12, { date: '2099-12-15', start_time: '14:00', end_time: '23:59' } as any);
+      expect(bookings[0]).toMatchObject({ start_time: '14:00', end_time: '14:00', pax_adults: 2, quoted_amount: 900_000 });
+      expect(bookings[0].date.toISOString().slice(0, 10)).toBe('2099-12-15');
+      expect(bookings[0].end_date.toISOString().slice(0, 10)).toBe('2099-12-17');
+    });
+
+    it('un paquete antiguo sin duración en minutos usa plan_duration_days (3 días)', async () => {
+      const { service, bookings } = build();
+      bookings.push(dayBooking(200));
+      await service.reschedule(12, { date: '2099-12-15', start_time: '14:00', end_time: '15:00' } as any);
+      expect(bookings[0]).toMatchObject({ start_time: '14:00', end_time: '14:00' });
+      expect(bookings[0].end_date.toISOString().slice(0, 10)).toBe('2099-12-18');
+    });
+
+    it('revisa la agenda del profesional con el fin real (día y hora) y rechaza el choque sin mover la reserva', async () => {
+      const { service, bookings } = build();
+      bookings.push(dayBooking(500));
+      const availability = (service as any).availabilityService;
+      availability.isSlotAvailable.mockResolvedValueOnce(false);
+      await expect(
+        service.reschedule(12, { date: '2099-12-15', start_time: '14:00', end_time: '14:00' } as any),
+      ).rejects.toThrow('El nuevo horario solicitado no está disponible');
+      expect(availability.isSlotAvailable).toHaveBeenCalledWith(500, '2099-12-15', '14:00', '14:00', 5, 12, '2099-12-17');
+      expect(bookings[0].date.toISOString().slice(0, 10)).toBe('2099-12-10');
+    });
+
+    it('tienda: la solicitud de reagenda guarda el fin a la hora de entrada', async () => {
+      const { service, bookings, prisma } = build();
+      bookings.push(dayBooking(500));
+      const booking = await service.findOne(12);
+      await service.requestReschedule(booking, { date: '2099-12-15', start_time: '14:00', end_time: '23:59' }, { requestedByCustomerId: 1 });
+      expect(prisma.booking_reschedule_requests.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ requested_start_time: '14:00', requested_end_time: '14:00' }) }),
+      );
+    });
   });
 
   describe('r5 P1-1: paquete por horas a fecha libre se reagenda como en develop', () => {

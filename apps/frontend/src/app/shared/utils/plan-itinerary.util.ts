@@ -90,6 +90,26 @@ export function formatItineraryDate(date: string | null | undefined): string {
   });
 }
 
+/** «9:00 a. m.» from `HH:mm` (seconds ignored); empty when the time is not valid. */
+export function formatClockTime(time: string | null | undefined): string {
+  const match = /^(\d{1,2}):(\d{2})/.exec(time ?? '');
+  if (!match) return '';
+  const hours = Number(match[1]);
+  if (hours > 23) return '';
+  return `${hours % 12 || 12}:${match[2]} ${hours >= 12 ? 'p. m.' : 'a. m.'}`;
+}
+
+/**
+ * Ticket A — when a package ends: «vie, 12 dic 2099 · 9:00 a. m.». A package of N days
+ * ends N × 24 h after its entry, so the date alone reads as one more full day.
+ * Without a valid time it shows only the date.
+ */
+export function formatPlanEnd(date: string | null | undefined, time: string | null | undefined): string {
+  const day = formatItineraryDate(date);
+  const clock = formatClockTime(time);
+  return day && clock ? `${day} · ${clock}` : day;
+}
+
 /** «3 días / 2 noches», «1 día». */
 export function formatPlanDuration(days: number | null | undefined, nights?: number | null): string {
   if (!days) return '';

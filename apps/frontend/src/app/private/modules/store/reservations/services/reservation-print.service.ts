@@ -217,7 +217,7 @@ export class ReservationPrintService {
       <p style="margin: 0; font-size: 14px; font-weight: 600; color: #111827;">Uso de la estación</p>
     </div>`}
 
-${plan ? planReceiptHtml(plan) : ''}    <!-- Profesional -->
+${plan ? planReceiptHtml(plan, booking.end_time) : ''}    <!-- Profesional -->
     ${providerName ? `
     <div style="border-radius: 8px; padding: 16px; margin-bottom: 24px; border: 1px solid #e5e7eb;">
       <h3 style="margin: 0 0 8px; font-size: 11px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: 0.5px;">Profesional</h3>

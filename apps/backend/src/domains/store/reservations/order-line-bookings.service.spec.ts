@@ -5,6 +5,7 @@ import {
   pairLinesToOrderItems,
 } from './order-line-bookings.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
+import { planEndDate } from './service-plans/service-plan-pricing.util';
 
 /**
  * QUI-1089 — the POS schedules in the cart and the bookings are born with the
@@ -511,9 +512,10 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
         productVariantId: null,
         booking: { date: '2030-01-10', pax_adults: 3, pax_children: 1, departure_id: 8 },
       };
+      // Ticket A: a package of 2 days ends on departure + 2 (the rule `resolveBooking` applies).
       const resolution = {
         date: '2030-01-10',
-        endDate: '2030-01-11',
+        endDate: planEndDate('2030-01-10', 2),
         departureId: 8,
         paxAdults: 3,
         paxChildren: 1,
@@ -543,7 +545,9 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
             order_id: 1,
             channel: 'pos',
             date: new Date('2030-01-10'),
-            end_date: new Date('2030-01-11'),
+            end_date: new Date('2030-01-12'),
+            start_time: '00:00',
+            end_time: '00:00',
             departure_id: 8,
             pax_adults: 3,
             pax_children: 1,
@@ -553,6 +557,25 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
           expect.anything(),
           { storeId: STORE, productId: 30, departureId: 8, pax: 4 },
         );
+      });
+
+      it('Ticket A: un paquete de 2 días vendido en el POS el 10 entra a la hora de llegada y termina el 12 a esa misma hora', async () => {
+        const withArrival = { ...plan, service_arrival_time: '09:00' };
+        const db = memoryDb({ products: [withArrival], providerServices });
+        const { service } = build({ resolveBooking: jest.fn().mockResolvedValue(resolution) });
+
+        await db.$transaction((tx) =>
+          service.createForOrder(tx, {
+            storeId: STORE,
+            orderId: 1,
+            customerId: 9,
+            // The cart sends a same-day span; the server keeps the full N × 24 h.
+            lines: [{ ...planLine, booking: { ...planLine.booking, start_time: '07:00', end_time: '23:59' } }],
+          }),
+        );
+
+        expect(db.state.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00', date: new Date('2030-01-10') });
+        expect(dayOf(db.state.bookings[0].end_date)).toBe('2030-01-12');
       });
 
       it('sin personas en el bloque usa el mínimo del plan y 0 niños', async () => {

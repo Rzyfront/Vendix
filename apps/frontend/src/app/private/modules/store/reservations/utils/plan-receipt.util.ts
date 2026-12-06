@@ -1,5 +1,5 @@
 import type { PlanBookingItinerary } from '../../products/services/service-plans.service';
-import { formatItineraryDate, formatPlanDuration } from '../../../../../shared/utils/plan-itinerary.util';
+import { formatItineraryDate, formatPlanDuration, formatPlanEnd } from '../../../../../shared/utils/plan-itinerary.util';
 
 /** Marca de una reserva de plan (F1): evento elegido o tamaño del grupo guardado. */
 export function isPlanBooking(booking: { departure_id?: number | null; pax_adults?: number | null }): boolean {
@@ -29,7 +29,7 @@ function paxText(adults: number | null, children: number | null): string {
  * libre), ida y regreso, grupo e itinerario público por día con fechas reales.
  * Solo trae lo que el servidor marcó como público: nunca costo ni proveedor.
  */
-export function planReceiptHtml(plan: PlanBookingItinerary): string {
+export function planReceiptHtml(plan: PlanBookingItinerary, endTime?: string | null): string {
   const pax = paxText(plan.pax_adults, plan.pax_children);
   const days = plan.itinerary
     .map((day) => {
@@ -58,7 +58,7 @@ export function planReceiptHtml(plan: PlanBookingItinerary): string {
       <h3 style="${LABEL_STYLE}">Plan</h3>
       <div class="vx-flex-row" style="font-size: 13px; color: #374151;">
         <p style="margin: 0;"><span style="font-weight: 600;">${plan.departure_id != null ? 'Evento' : 'Fecha de inicio'}:</span> ${escapeHtml(formatItineraryDate(plan.start_date))}</p>
-        <p style="margin: 0;"><span style="font-weight: 600;">Regreso:</span> ${escapeHtml(formatItineraryDate(plan.end_date))}</p>
+        <p style="margin: 0;"><span style="font-weight: 600;">Termina:</span> ${escapeHtml(formatPlanEnd(plan.end_date, endTime))}</p>
         <p style="margin: 0;"><span style="font-weight: 600;">Duración:</span> ${escapeHtml(formatPlanDuration(plan.duration_days, plan.duration_nights))}</p>
         ${pax ? `<p style="margin: 0;"><span style="font-weight: 600;">Personas:</span> ${escapeHtml(pax)}</p>` : ''}
       </div>

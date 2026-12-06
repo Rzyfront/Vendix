@@ -346,7 +346,7 @@
               <p class="deposit-hint" data-test="plan-pax">Personas: {{ planPaxLabel() }}</p>
             }
             @if (planReturnDate(); as returnDate) {
-              <p class="deposit-hint" data-test="plan-return">Regreso: {{ itineraryDate(returnDate) }}</p>
+              <p class="deposit-hint" data-test="plan-return">Termina: {{ planEnd(returnDate, booking()?.end_time) }}</p>
             }
             @if (planItinerary(); as plan) {
               @for (day of plan.itinerary; track day.day_number) {

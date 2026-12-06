@@ -29,7 +29,7 @@ import {
   sortPlanTasks,
 } from '../../utils/plan-tasks.util';
 import { windowMinutes } from '../../../../../../shared/utils/schedule-window.util';
-import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
+import { formatItineraryDate, formatPlanEnd } from '../../../../../../shared/utils/plan-itinerary.util';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -437,6 +437,7 @@ export class BookingDetailModalComponent {
   /** S15: group, return date and public itinerary of a plan booking; null hides the section. */
   readonly planItinerary = signal<PlanBookingItinerary | null>(null);
   protected readonly itineraryDate = formatItineraryDate;
+  protected readonly planEnd = formatPlanEnd;
   /** «4 adultos y 2 niños»; empty when the booking has no group. */
   readonly planPaxLabel = computed(() => {
     const b = this.booking();
