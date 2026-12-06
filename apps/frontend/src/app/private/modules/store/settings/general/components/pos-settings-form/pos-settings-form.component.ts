@@ -144,16 +144,14 @@ export class PosSettingsForm implements OnInit {
                 formats: current.barcode_scanner?.variable_barcodes?.formats ?? [],
               },
             },
-            // QUI-1171 — una tienda sin la clave conserva lo de hoy: se muestra.
-            ...(current.cash_register
-              ? {
-                  cash_register: {
-                    ...current.cash_register,
-                    show_expected_cash_on_close:
-                      current.cash_register.show_expected_cash_on_close ?? true,
-                  },
-                }
-              : {}),
+            // QUI-1171 — una tienda sin la clave (o sin el bloque) conserva lo
+            // de hoy: se muestra. `patchValue` ignora las claves ausentes del
+            // bloque, así que solo se completa esta.
+            cash_register: {
+              ...(current.cash_register ?? {}),
+              show_expected_cash_on_close:
+                current.cash_register?.show_expected_cash_on_close ?? true,
+            },
             tips: {
               enabled: current.tips?.enabled ?? this.authFacade.isRestaurant(),
               suggested_enabled: current.tips?.suggested_enabled ?? false,
