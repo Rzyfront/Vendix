@@ -434,7 +434,7 @@ export class ShippingDashboardComponent implements OnInit {
         error: (error: any) => {
           this.toastService.show({
             variant: 'error',
-            description: 'Error al cargar metodos de envio: ' + error.message});
+            description: 'Error al cargar métodos de envío: ' + error.message});
           this.shipping_methods.set([]);
           this.is_loading.set(false);
         }});
@@ -451,7 +451,7 @@ export class ShippingDashboardComponent implements OnInit {
         error: (error: any) => {
           this.toastService.show({
             variant: 'error',
-            description: 'Error al cargar estadisticas: ' + error.message});
+            description: 'Error al cargar estadísticas: ' + error.message});
           this.method_stats.set(null);
         }});
   }
@@ -465,7 +465,7 @@ export class ShippingDashboardComponent implements OnInit {
         error: () =>
           this.toastService.show({
             variant: 'error',
-            description: 'Error al cargar estadisticas de zonas'})});
+            description: 'Error al cargar estadísticas de zonas'})});
   }
 
   loadStoreZones(): void {
@@ -496,7 +496,7 @@ export class ShippingDashboardComponent implements OnInit {
           this.toastService.show({
             variant: 'error',
             description:
-              'Error al cargar metodos disponibles: ' + error.message});
+              'Error al cargar métodos disponibles: ' + error.message});
           this.available_methods.set([]);
         }});
   }
@@ -506,8 +506,8 @@ export class ShippingDashboardComponent implements OnInit {
   enableShippingMethod(method: SystemShippingMethod): void {
     this.dialogService
       .confirm({
-        title: 'Activar Metodo de Envio',
-        message: `Al activar "${method.name}", se copiaran automaticamente las zonas y tarifas preconfiguradas del sistema. Continuar?`,
+        title: 'Activar Método de Envío',
+        message: `Al activar "${method.name}", se copiaran automáticamente las zonas y tarifas preconfiguradas del sistema. Continuar?`,
         confirmText: 'Activar',
         cancelText: 'Cancelar',
         confirmVariant: 'primary'})
@@ -521,12 +521,12 @@ export class ShippingDashboardComponent implements OnInit {
               next: (result: any) => {
                 const data = result.data || result;
                 const copyStats = data._copy_stats;
-                let message = 'Metodo de envio activado correctamente';
+                let message = 'Método de envío activado correctamente';
                 if (
                   copyStats &&
                   (copyStats.zones_copied > 0 || copyStats.rates_copied > 0)
                 ) {
-                  message = `Metodo activado con ${copyStats.zones_copied} zonas y ${copyStats.rates_copied} tarifas copiadas`;
+                  message = `Método activado con ${copyStats.zones_copied} zonas y ${copyStats.rates_copied} tarifas copiadas`;
                 }
                 this.toastService.show({
                   variant: 'success',
@@ -549,7 +549,7 @@ export class ShippingDashboardComponent implements OnInit {
                 this.toastService.show({
                   variant: 'error',
                   description:
-                    'Error al activar metodo de envio: ' + error.message});
+                    'Error al activar método de envío: ' + error.message});
                 this.is_enabling.set(false);
               }});
         }
@@ -565,14 +565,14 @@ export class ShippingDashboardComponent implements OnInit {
           next: () => {
             this.toastService.show({
               variant: 'success',
-              description: 'Metodo de envio desactivado'});
+              description: 'Método de envío desactivado'});
             this.loadShippingMethods();
             this.loadShippingMethodStats();
           },
           error: (error: any) => {
             this.toastService.show({
               variant: 'error',
-              description: 'Error al desactivar metodo: ' + error.message});
+              description: 'Error al desactivar método: ' + error.message});
           }});
     } else {
       this.shippingService
@@ -582,14 +582,14 @@ export class ShippingDashboardComponent implements OnInit {
           next: () => {
             this.toastService.show({
               variant: 'success',
-              description: 'Metodo de envio activado'});
+              description: 'Método de envío activado'});
             this.loadShippingMethods();
             this.loadShippingMethodStats();
           },
           error: (error: any) => {
             this.toastService.show({
               variant: 'error',
-              description: 'Error al activar metodo: ' + error.message});
+              description: 'Error al activar método: ' + error.message});
           }});
     }
   }
@@ -597,8 +597,8 @@ export class ShippingDashboardComponent implements OnInit {
   confirmDeleteShippingMethod(method: StoreShippingMethod): void {
     this.dialogService
       .confirm({
-        title: 'Eliminar Metodo de Envio',
-        message: `Estas seguro de eliminar "${method.name}"? Se eliminaran tambien todas sus zonas y tarifas.`,
+        title: 'Eliminar Método de Envío',
+        message: `Estás seguro de eliminar "${method.name}"? Se eliminaran también todas sus zonas y tarifas.`,
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger'})
@@ -611,7 +611,7 @@ export class ShippingDashboardComponent implements OnInit {
               next: () => {
                 this.toastService.show({
                   variant: 'success',
-                  description: 'Metodo de envio eliminado correctamente'});
+                  description: 'Método de envío eliminado correctamente'});
                 this.method_zones_cache.set(new Map());
                 this.loadShippingMethods();
                 this.loadShippingMethodStats();
@@ -622,7 +622,7 @@ export class ShippingDashboardComponent implements OnInit {
               error: (error: any) => {
                 this.toastService.show({
                   variant: 'error',
-                  description: 'Error al eliminar metodo: ' + error.message});
+                  description: 'Error al eliminar método: ' + error.message});
               }});
         }
       });
@@ -715,7 +715,7 @@ export class ShippingDashboardComponent implements OnInit {
       .confirm({
         title: 'Eliminar Tarifa',
         message:
-          'Estas seguro de eliminar esta tarifa? Esta accion no se puede deshacer.',
+          'Estás seguro de eliminar esta tarifa? Esta acción no se puede deshacer.',
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger'})

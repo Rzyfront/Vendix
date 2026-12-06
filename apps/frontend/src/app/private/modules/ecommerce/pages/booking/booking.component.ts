@@ -833,7 +833,7 @@ export class BookingComponent implements OnInit {
   confirmBooking(): void {
     const isGuest = this.guestBookingEnabled();
     if (!this.isLoggedIn() && !isGuest) {
-      this.errorMessage.set('Debes iniciar sesion para reservar');
+      this.errorMessage.set('Debes iniciar sesión para reservar');
       return;
     }
     if (isGuest) {

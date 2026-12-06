@@ -313,7 +313,7 @@ export class DispatchNoteDetailComponent {
         date: this.formatDateTime(dn.confirmed_at),
       });
     } else if (dn.status === 'draft') {
-      steps.push({ key: 'confirmed', label: 'Confirmacion', status: 'current' });
+      steps.push({ key: 'confirmed', label: 'Confirmación', status: 'current' });
     }
 
     if (dn.delivered_at) {

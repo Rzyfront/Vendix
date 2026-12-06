@@ -44,7 +44,7 @@ import {
       @if (is_loading()) {
         <div class="p-8 text-center">
           <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          <p class="mt-2 text-text-secondary">Cargando remision...</p>
+          <p class="mt-2 text-text-secondary">Cargando remisión...</p>
         </div>
       }
 
@@ -66,7 +66,7 @@ import {
       <!-- Not Found State -->
       @if (!is_loading() && !dispatch_note()) {
         <div class="p-8 text-center">
-          <p class="text-text-secondary">No se encontro la remision.</p>
+          <p class="text-text-secondary">No se encontró la remisión.</p>
         </div>
       }
 
@@ -179,7 +179,7 @@ export class DispatchNoteDetailPageComponent {
           this.is_loading.set(false);
         },
         error: () => {
-          this.toastService.error('Error al cargar la remision');
+          this.toastService.error('Error al cargar la remisión');
           this.is_loading.set(false);
         },
       });
@@ -197,8 +197,8 @@ export class DispatchNoteDetailPageComponent {
     }
 
     const confirmed = await this.dialogService.confirm({
-      title: 'Confirmar Remision',
-      message: `Confirmar la remision ${dn.dispatch_number}?`,
+      title: 'Confirmar Remisión',
+      message: `Confirmar la remisión ${dn.dispatch_number}?`,
       confirmText: 'Confirmar',
       cancelText: 'Volver',
     });
@@ -224,11 +224,11 @@ export class DispatchNoteDetailPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision confirmada');
+          this.toastService.success('Remisión confirmada');
           this.loadDispatchNote(id);
         },
         error: (err: Error) =>
-          this.toastService.error(extractApiError(err).message || 'Error al confirmar la remision'),
+          this.toastService.error(extractApiError(err).message || 'Error al confirmar la remisión'),
       });
   }
 
@@ -281,10 +281,10 @@ export class DispatchNoteDetailPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision marcada como entregada');
+          this.toastService.success('Remisión marcada como entregada');
           this.loadDispatchNote(dn.id);
         },
-        error: () => this.toastService.error('Error al entregar la remision'),
+        error: () => this.toastService.error('Error al entregar la remisión'),
       });
   }
 
@@ -322,10 +322,10 @@ export class DispatchNoteDetailPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision anulada');
+          this.toastService.success('Remisión anulada');
           this.loadDispatchNote(dn.id);
         },
-        error: () => this.toastService.error('Error al anular la remision'),
+        error: () => this.toastService.error('Error al anular la remisión'),
       });
   }
 
@@ -343,7 +343,7 @@ export class DispatchNoteDetailPageComponent {
         },
         // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.
         error: (err) =>
-          this.toastService.error(extractApiError(err).message || 'Error al facturar la remision'),
+          this.toastService.error(extractApiError(err).message || 'Error al facturar la remisión'),
       });
   }
 

@@ -221,7 +221,7 @@ interface RefundItemState {
 
         <!-- ═══ STEP 2: Inventory Actions ═══ -->
         @if (currentStep() === 1) {
-          <h4 class="text-sm font-bold text-gray-900">Accion de inventario por item</h4>
+          <h4 class="text-sm font-bold text-gray-900">Acción de inventario por item</h4>
           <p class="text-xs text-gray-500 -mt-2">Define que hacer con el producto devuelto.</p>
 
           <div class="space-y-3">
@@ -377,8 +377,8 @@ interface RefundItemState {
             <!-- Shipping toggle -->
             <div class="flex items-center justify-between p-3 bg-[var(--color-surface)] rounded-xl border border-border">
               <div>
-                <p class="text-sm font-medium text-gray-700">Incluir envio proporcional</p>
-                <p class="text-[10px] text-gray-400">Envio original: {{ order()?.shipping_cost || 0 | currency }}</p>
+                <p class="text-sm font-medium text-gray-700">Incluir envío proporcional</p>
+                <p class="text-[10px] text-gray-400">Envío original: {{ order()?.shipping_cost || 0 | currency }}</p>
               </div>
               <button
                 (click)="toggleShipping()"
@@ -394,7 +394,7 @@ interface RefundItemState {
 
             <!-- Refund method -->
             <div>
-              <label class="block text-xs font-bold text-gray-700 mb-2">Metodo de reembolso</label>
+              <label class="block text-xs font-bold text-gray-700 mb-2">Método de reembolso</label>
               <div class="grid grid-cols-2 gap-1.5">
                 @for (method of refundMethods; track method.value) {
                   <button
@@ -451,7 +451,7 @@ interface RefundItemState {
               </div>
               @if (preview()!.shipping_refund > 0) {
                 <div class="flex justify-between text-sm">
-                  <span class="text-orange-700">Envio</span>
+                  <span class="text-orange-700">Envío</span>
                   <span class="font-semibold text-orange-900">{{ preview()!.shipping_refund | currency }}</span>
                 </div>
               }
@@ -503,7 +503,7 @@ interface RefundItemState {
           @if (currentStep() > 0) {
             <app-button variant="outline" (clicked)="prevStep()">
               <app-icon slot="icon" name="arrow-left" size="14"></app-icon>
-              Atras
+              Atrás
             </app-button>
           }
         </div>

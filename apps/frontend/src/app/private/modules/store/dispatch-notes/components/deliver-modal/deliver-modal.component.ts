@@ -58,7 +58,7 @@ export interface DeliverDispatchNotePayload {
         <!-- Summary Card -->
         <div class="rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] p-4 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-[var(--fs-sm)] text-[var(--color-text-secondary)]">Remision</span>
+            <span class="text-[var(--fs-sm)] text-[var(--color-text-secondary)]">Remisión</span>
             <span class="text-[var(--fs-base)] font-[var(--fw-semibold)] text-[var(--color-text-primary)]">
               {{ dispatchNote().dispatch_number }}
             </span>
@@ -130,7 +130,7 @@ export interface DeliverDispatchNotePayload {
         <!-- Info text -->
         <p class="text-[var(--fs-xs)] text-[var(--color-text-secondary)] flex items-center gap-1.5">
           <app-icon name="user" [size]="14" class="text-[var(--color-text-muted)]"></app-icon>
-          La entrega sera registrada a nombre del usuario actual.
+          La entrega será registrada a nombre del usuario actual.
         </p>
       </div>
 
