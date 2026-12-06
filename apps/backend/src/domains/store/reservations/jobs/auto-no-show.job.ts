@@ -110,6 +110,8 @@ export class AutoNoShowJob {
       cutoff.getMinutes() - AutoNoShowJob.GRACE_MINUTES,
     );
 
+    const todayLocal = new Date(Date.UTC(nowLocal.year, nowLocal.month - 1, nowLocal.day));
+
     // Booking "vencida" = `end_time` < cutoff. Comparamos por `end_time`
     // directamente (es una columna TIME, e.g. "14:30") concatenado con
     // `date` (DATE, e.g. "2026-07-29"). Para que el WHERE use índice
@@ -122,13 +124,13 @@ export class AutoNoShowJob {
         },
         // A booking already waiting for a deposit decision is not picked up again.
         deposit_decision_due_at: null,
-        // Solo fechas pasadas — `date < cutoff_date` (sin time para
-        // evitar perder bookings del día actual que ya vencieron).
-        date: {
-          lt: new Date(
-            Date.UTC(nowLocal.year, nowLocal.month - 1, nowLocal.day),
-          ),
-        },
+        // QUI-966: past days plus TODAY (store day); the grace check below
+        // decides per booking. Today's open-ended bookings have no end yet,
+        // so they keep waiting for the day to pass, as before.
+        OR: [
+          { date: { lt: todayLocal } },
+          { date: todayLocal, is_open_ended: false },
+        ],
       },
       select: {
         id: true,
@@ -138,6 +140,8 @@ export class AutoNoShowJob {
         end_time: true,
         status: true,
       },
+      // Oldest first, so today's not-yet-due bookings never crowd out the overdue ones.
+      orderBy: [{ date: 'asc' }, { end_time: 'asc' }],
       take: 100, // safety cap por tick
     });
 

@@ -18,7 +18,7 @@ export class RescheduleBookingDto {
   @Type(() => Number)
   provider_id?: number;
 
-  @IsDateString()
+  @IsDateString({ strict: true }, { message: 'date debe ser una fecha real (AAAA-MM-DD)' })
   date: string;
 
   @IsString()

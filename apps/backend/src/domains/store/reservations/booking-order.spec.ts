@@ -40,9 +40,14 @@ function build(
   let bookingStatus = 'confirmed';
   const prisma = {
     bookings: {
-      findFirst: jest.fn(async () => ({ order_id: 300, status: bookingStatus, product_id: 50 })),
+      // QUI-966: a past appointment, so the desk may mark it as no-show.
+      findFirst: jest.fn(async () => ({
+        order_id: 300, status: bookingStatus, product_id: 50, store_id: 1,
+        date: new Date('2020-01-10T00:00:00.000Z'), end_date: null, start_time: '10:00', end_time: '11:00',
+      })),
       count: jest.fn(async () => options.sharedWith ?? 0),
     },
+    store_settings: { findFirst: jest.fn(async () => null) },
     orders: {
       findFirst: jest.fn(async () => order),
       update: jest.fn(async ({ data }: any) => Object.assign(order, data)),
