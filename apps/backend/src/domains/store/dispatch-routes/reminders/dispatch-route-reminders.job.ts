@@ -3,8 +3,11 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { readStoreReminderSettings } from '../../notifications/reminders/reminder-settings';
 import { digestInstantFor } from '../../notifications/reminders/reminder-scheduler.service';
+import { industryAllowsKey } from '../../../../common/access/module-industries';
 import {
   DISPATCH_ROUTE_OVERDUE_KIND,
+  DISPATCH_ROUTE_OVERDUE_MAX_AGE_DAYS,
+  DISPATCH_ROUTES_INDUSTRY_MODULE,
   DISPATCH_ROUTE_OVERDUE_SOURCE,
   OPEN_DISPATCH_ROUTE_STATUSES,
   startOfStoreToday,
@@ -23,7 +26,9 @@ export interface DispatchRouteReminderPlanRun {
  * cierre. Cada hora, solo en el worker (la API desmonta los `@Cron`):
  *
  * 1. Busca las rutas abiertas (Borrador, Despachada, En ruta) cuya fecha
- *    planeada es de un día anterior al de hoy en la zona de su tienda.
+ *    planeada es de un día anterior al de hoy en la zona de su tienda y de
+ *    como máximo `DISPATCH_ROUTE_OVERDUE_MAX_AGE_DAYS` días atrás, solo en
+ *    tiendas cuya industria tiene el módulo de Rutas.
  * 2. Por cada una asegura UNA fila de `scheduled_reminders` para hoy, a la
  *    hora del resumen diario de la tienda (`notifications.daily_digest_hour`,
  *    7:00 por defecto). Si ya existe una fila de esa ruta para hoy (aunque la
@@ -61,13 +66,25 @@ export class DispatchRouteRemindersJob {
   async run(now: Date): Promise<DispatchRouteReminderPlanRun> {
     const result: DispatchRouteReminderPlanRun = { stores: 0, overdue: 0, scheduled: 0 };
     // Prefiltro barato: el inicio del día local nunca es posterior a `now`.
-    const candidates = await this.prisma.dispatch_routes.findMany({
+    // Tope de antigüedad: un día de margen extra por la zona horaria.
+    const oldest = new Date(now.getTime() - (DISPATCH_ROUTE_OVERDUE_MAX_AGE_DAYS + 1) * DAY_MS);
+    const found = await this.prisma.dispatch_routes.findMany({
       where: {
         status: { in: OPEN_DISPATCH_ROUTE_STATUSES },
-        planned_date: { lt: now },
+        planned_date: { lt: now, gte: oldest },
       },
-      select: { id: true, store_id: true, planned_date: true },
+      select: {
+        id: true,
+        store_id: true,
+        planned_date: true,
+        store: { select: { industries: true } },
+      },
     });
+    // Tiendas cuya industria no tiene el módulo de Rutas: no se programa nada
+    // (la fila terminaría `skipped` en la fuente y solo haría crecer la tabla).
+    const candidates = found.filter((route) =>
+      industryAllowsKey(DISPATCH_ROUTES_INDUSTRY_MODULE, route.store?.industries),
+    );
     if (candidates.length === 0) return result;
 
     const byStore = new Map<number, typeof candidates>();
@@ -97,7 +114,11 @@ export class DispatchRouteRemindersJob {
   ): Promise<number> {
     const settings = await readStoreReminderSettings(this.prisma, store_id);
     const today = startOfStoreToday(now, settings.timezone);
-    const overdue = routes.filter((route) => route.planned_date.getTime() < today.getTime());
+    const oldest = today.getTime() - DISPATCH_ROUTE_OVERDUE_MAX_AGE_DAYS * DAY_MS;
+    const overdue = routes.filter(
+      (route) =>
+        route.planned_date.getTime() < today.getTime() && route.planned_date.getTime() >= oldest,
+    );
     if (overdue.length === 0) return 0;
     result.stores++;
     result.overdue += overdue.length;

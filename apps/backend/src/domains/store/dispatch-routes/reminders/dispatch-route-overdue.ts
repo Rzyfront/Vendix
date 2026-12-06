@@ -29,6 +29,14 @@ export const DISPATCH_ROUTES_READ_PERMISSION = 'store:dispatch_routes:read';
 /** Llave del módulo por industria (misma que `@IndustryModule` del controlador). */
 export const DISPATCH_ROUTES_INDUSTRY_MODULE = 'orders_dispatch_routes';
 
+/**
+ * Antigüedad máxima (días desde la fecha planeada) para seguir enviando el
+ * aviso diario. Una ruta abierta más vieja se considera abandonada: deja de
+ * llegar a la campana (evita ruido con borradores históricos), pero sigue
+ * contando en el banner y el filtro "pendientes de cierre" del listado.
+ */
+export const DISPATCH_ROUTE_OVERDUE_MAX_AGE_DAYS = 30;
+
 /** Detalle de la ruta en el panel admin. */
 export function dispatchRouteDetailUrl(route_id: number): string {
   return `/admin/orders/rutas/${route_id}`;

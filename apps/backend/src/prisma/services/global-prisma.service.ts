@@ -392,6 +392,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.notification_deliveries;
   }
 
+  // QUI-1124: el recordatorio de rutas pendientes corre sin contexto y
+  // filtra siempre por `store_id` explícito.
+  get dispatch_routes() {
+    return this.baseClient.dispatch_routes;
+  }
+
   get scheduled_reminders() {
     return this.baseClient.scheduled_reminders;
   }
