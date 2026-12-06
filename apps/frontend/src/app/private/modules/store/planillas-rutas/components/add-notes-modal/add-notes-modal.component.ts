@@ -28,6 +28,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.p
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrdersService } from '../../../orders/services/orders.service';
 import { Order } from '../../../orders/interfaces/order.interface';
+import { DispatchableOrdersPicker } from '../../utils/dispatchable-orders-picker';
 import {
   DispatchNotesService,
   CreateFromOrdersBatchDto,
@@ -309,7 +310,7 @@ interface AvailableNote {
         >
           <p class="text-sm text-[var(--color-text-secondary)]">
             <strong class="text-[var(--color-text-primary)]">{{
-              availableOrdersForPicking().length
+              ordersTotal()
             }}</strong>
             disponibles ·
             <strong class="text-[var(--color-text-primary)]">{{
@@ -333,7 +334,7 @@ interface AvailableNote {
         <app-inputsearch
           placeholder="Buscar orden por número o cliente..."
           [debounceTime]="250"
-          (searchChange)="orderSearch.set($event)"
+          (searchChange)="ordersPicker.onSearch($event)"
         ></app-inputsearch>
 
         <!-- Órdenes despachables -->
@@ -341,7 +342,7 @@ interface AvailableNote {
           <h3
             class="text-sm font-semibold text-[var(--color-text-primary)] mb-2"
           >
-            Órdenes despachables ({{ availableOrdersForPicking().length }})
+            Órdenes despachables ({{ ordersTotal() }})
           </h3>
           <div
             class="max-h-64 overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 space-y-1"
@@ -424,6 +425,16 @@ interface AvailableNote {
               }
             }
           </div>
+          <!-- QUI-1130: paginador estándar (se oculta solo con una página). -->
+          <app-pagination
+            class="mt-2"
+            [currentPage]="ordersPicker.page()"
+            [totalPages]="ordersPicker.totalPages()"
+            [total]="ordersTotal()"
+            [limit]="ordersPicker.pageSize"
+            infoStyle="range"
+            (pageChange)="ordersPicker.onPageChange($event)"
+          />
           <p class="mt-2 text-xs text-[var(--color-text-muted)]">
             Se crearán las remisiones (en borrador) de las órdenes seleccionadas
             y se agregarán como paradas de esta ruta.
@@ -536,13 +547,19 @@ export class AddNotesModalComponent {
   ]);
 
   // --- Estado del picker de órdenes despachables (Modo B) ---
-  readonly orders = signal<Order[]>([]);
-  readonly ordersLoading = signal(false);
-  readonly ordersError = signal<string | null>(null);
-  /** Guard: solo se cargan las órdenes la primera vez que se entra al Modo B. */
-  private ordersRequested = false;
-  /** Término de búsqueda para filtrar órdenes despachables en el Modo B. */
-  readonly orderSearch = signal('');
+  // QUI-1130: búsqueda y paginación en el servidor con el total real (antes
+  // una sola página de 50 filtrada en memoria).
+  readonly ordersPicker = new DispatchableOrdersPicker(
+    this.ordersService,
+    this.destroyRef,
+    (message) => this.toast.error(message),
+  );
+  readonly orders = this.ordersPicker.orders;
+  readonly ordersLoading = this.ordersPicker.loading;
+  readonly ordersError = this.ordersPicker.error;
+  readonly orderSearch = this.ordersPicker.search;
+  /** Total real de órdenes despachables para la búsqueda actual. */
+  readonly ordersTotal = this.ordersPicker.total;
   /** Ids de órdenes seleccionadas para crear remisiones (Modo B). */
   readonly selectedOrderIds = signal<number[]>([]);
 
@@ -572,24 +589,16 @@ export class AddNotesModalComponent {
     this.selectedNotes().reduce((sum, n) => sum + Number(n.grand_total || 0), 0),
   );
 
-  /** Órdenes visibles en el Modo B, filtradas por el término de búsqueda. */
-  readonly availableOrdersForPicking = computed<Order[]>(() => {
-    const term = this.orderSearch().trim().toLowerCase();
-    return this.orders().filter((order) => {
-      if (!term) return true;
-      const haystack =
-        `${order.order_number} ${this.orderCustomerName(order)}`.toLowerCase();
-      return haystack.includes(term);
-    });
-  });
+  /** Órdenes de la página actual (el servidor ya filtró por la búsqueda). */
+  readonly availableOrdersForPicking = this.ordersPicker.orders;
 
-  /** Suma del grand_total de las órdenes seleccionadas (vista previa Modo B). */
-  readonly selectedOrdersTotal = computed<number>(() => {
-    const set = this.selectedOrderIdSet();
-    return this.orders()
-      .filter((o) => set.has(o.id))
-      .reduce((sum, o) => sum + Number(o.grand_total || 0), 0);
-  });
+  /**
+   * Suma del grand_total de las órdenes seleccionadas (vista previa Modo B),
+   * aunque estén en otra página o búsqueda.
+   */
+  readonly selectedOrdersTotal = computed<number>(() =>
+    this.ordersPicker.totalOf(this.selectedOrderIds()),
+  );
 
   /** Habilita el botón de confirmar según el modo activo. */
   readonly canConfirm = computed<boolean>(() => {
@@ -720,7 +729,7 @@ export class AddNotesModalComponent {
     if (value === 'orders') {
       if (!this.canCreateFromOrders()) return;
       this.mode.set('orders');
-      if (!this.ordersRequested) this.loadDispatchableOrders();
+      this.ordersPicker.ensureLoaded();
       return;
     }
     this.mode.set('notes');
@@ -731,30 +740,7 @@ export class AddNotesModalComponent {
    * Modo B. Reintentable desde el empty-state de error.
    */
   loadDispatchableOrders(): void {
-    this.ordersRequested = true;
-    this.ordersLoading.set(true);
-    this.ordersError.set(null);
-    this.ordersService
-      .getOrders({ dispatchable: true, page: 1, limit: 50 })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res: any) => {
-          // OrdersService.getOrders ya desenvuelve el envelope → { data, pagination }.
-          const list = Array.isArray(res?.data)
-            ? res.data
-            : Array.isArray(res)
-              ? res
-              : [];
-          this.orders.set(list as Order[]);
-          this.ordersLoading.set(false);
-        },
-        error: (e) => {
-          this.ordersError.set(
-            e?.message ?? 'No se pudieron cargar las órdenes despachables.',
-          );
-          this.ordersLoading.set(false);
-        },
-      });
+    this.ordersPicker.reload();
   }
 
   /** Nombre legible del cliente de una orden (fallback a "Cliente #id"). */
