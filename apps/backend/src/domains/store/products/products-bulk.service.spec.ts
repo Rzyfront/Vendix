@@ -2549,6 +2549,155 @@ describe('ProductsBulkService', () => {
         );
       });
 
+      describe('código de barras de variantes (QUI-1118)', () => {
+        const BC_HEADER =
+          'Nombre,SKU,Precio Venta,SKU Padre,Atributo 1,Valor 1,Código de barras';
+        // BOM: sin él SheetJS no lee la tilde de «Código de barras».
+        const analyzeBc = (rows: string[]) =>
+          service.analyzeProducts(
+            Buffer.from('\uFEFF' + [BC_HEADER, ...rows].join('\n'), 'utf-8'),
+            1,
+          );
+        const variantErr = (result: any, p: number, v: number) =>
+          (result.products[p].variants[v].errors as any[]).find(
+            (e) => e.field === 'barcode',
+          );
+
+        it('código de una variante en uso por otro producto de la tienda => BARCODE_IN_USE y el padre en error', async () => {
+          mockPrismaService.products.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [{ id: 50, barcode: '770111', name: 'Gaseosa' }]
+                : [],
+          );
+          const result = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          expect(variantErr(result, 0, 0)).toEqual({
+            code: 'BARCODE_IN_USE',
+            message:
+              'El código de barras 770111 ya está en uso por el producto "Gaseosa" de esta tienda',
+            field: 'barcode',
+          });
+          expect(result.products[0].variants![0].status).toBe('error');
+          expect(result.products[0].status).toBe('error');
+          expect(result.with_errors).toBe(1);
+          // Una sola consulta por tabla con los códigos de productos y variantes.
+          const barcodeQuery = mockPrismaService.products.findMany.mock.calls
+            .map((c: any) => c[0].where)
+            .filter((w: any) => w.barcode);
+          expect(barcodeQuery).toEqual([
+            { store_id: 1, barcode: { in: ['770111'] }, state: { not: 'archived' } },
+          ]);
+        });
+
+        it('código en uso por una variante de otro producto o por una presentación => BARCODE_IN_USE', async () => {
+          mockPrismaService.product_variants.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [
+                    {
+                      product_id: 60,
+                      sku: 'OTRA-1',
+                      barcode: '222',
+                      products: { name: 'Pantalón' },
+                    },
+                  ]
+                : [],
+          );
+          mockPrismaService.product_price_tier_assignments.findMany.mockResolvedValue(
+            [{ product_id: 61, barcode: '333', product: { name: 'Caja', state: 'active' } }],
+          );
+          const result = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,222',
+            ',CAM-R,,CAM,Color,Rojo,333',
+          ]);
+          expect(variantErr(result, 0, 0).message).toBe(
+            'El código de barras 222 ya está en uso por una variante del producto "Pantalón" de esta tienda',
+          );
+          expect(variantErr(result, 0, 1).message).toBe(
+            'El código de barras 333 ya está en uso por una presentación de venta del producto "Caja" de esta tienda',
+          );
+        });
+
+        it('repetido dentro del archivo (contra otro producto, otra variante o su propio padre) => DUPLICATE_BARCODE_IN_BATCH', async () => {
+          const result = await analyzeBc([
+            'Gaseosa,GAS,3000,,,,111',
+            'Camiseta,CAM,45000,,,,555',
+            ',CAM-N,,CAM,Color,Negro,111',
+            ',CAM-R,,CAM,Color,Rojo,444',
+            ',CAM-A,,CAM,Color,Azul,444',
+            ',CAM-V,,CAM,Color,Verde,555',
+          ]);
+          const camiseta: any = result.products[1];
+          expect(camiseta.variants.map((v: any) => v.errors.map((e: any) => e.code))).toEqual([
+            ['DUPLICATE_BARCODE_IN_BATCH'],
+            [],
+            ['DUPLICATE_BARCODE_IN_BATCH'],
+            ['DUPLICATE_BARCODE_IN_BATCH'],
+          ]);
+          expect(variantErr(result, 1, 0).message).toBe(
+            'Código de barras 111 duplicado en el archivo (primera aparición en fila 2)',
+          );
+          expect(camiseta.status).toBe('error');
+          expect(result.products[0].status).not.toBe('error');
+        });
+
+        it('mismo SKU = OK: la variante existente del padre que ya tiene ese código no es conflicto, aunque haya un duplicado viejo', async () => {
+          mockPrismaService.products.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [{ id: 50, barcode: '770111', name: 'Gaseosa' }]
+                : [{ id: 7, sku: 'CAM', name: 'Camiseta', slug: 'camiseta', state: 'active' }],
+          );
+          mockPrismaService.product_variants.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [
+                    {
+                      product_id: 7,
+                      sku: 'CAM-N',
+                      barcode: '770111',
+                      products: { name: 'Camiseta' },
+                    },
+                  ]
+                : [{ sku: 'CAM-N', product_id: 7, products: { name: 'Camiseta' } }],
+          );
+          const result = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          const item: any = result.products[0];
+          expect(item.variants[0].action).toBe('update');
+          expect(item.variants[0].errors).toEqual([]);
+          expect(item.status).not.toBe('error');
+        });
+
+        it('el código del padre existente pasa a una variante cuando el archivo le cambia el código al padre', async () => {
+          mockPrismaService.products.findMany.mockImplementation(
+            async (args: any) =>
+              args?.where?.barcode
+                ? [{ id: 7, barcode: '770111', name: 'Camiseta' }]
+                : [{ id: 7, sku: 'CAM', name: 'Camiseta', slug: 'camiseta', state: 'active' }],
+          );
+          const moved = await analyzeBc([
+            'Camiseta,CAM,45000,,,,770999',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          expect(moved.products[0].variants![0].errors).toEqual([]);
+
+          const kept = await analyzeBc([
+            'Camiseta,CAM,45000,,,,',
+            ',CAM-N,,CAM,Color,Negro,770111',
+          ]);
+          expect(variantErr(kept, 0, 0).message).toBe(
+            'El código de barras 770111 ya está en uso por el producto "Camiseta" de esta tienda',
+          );
+        });
+      });
+
       it('una variante con warning deja al padre en warning', async () => {
         const result = await analyze([
           'Camiseta,CAM,45000,,,,,,,',
@@ -2832,6 +2981,119 @@ describe('ProductsBulkService', () => {
           ]);
           expect(result.results[0]).toMatchObject({ status: 'success', action: 'update' });
           expect(mockProductsService.updateVariant).toHaveBeenCalledTimes(1);
+        });
+
+        describe('código de barras de variantes (QUI-1118)', () => {
+          const BC_HEADER =
+            'Nombre,SKU,Precio Venta,SKU Padre,Atributo 1,Valor 1,Código de barras';
+          const parse = (rows: string[]) =>
+            service.parseFile(
+              Buffer.from('\uFEFF' + [BC_HEADER, ...rows].join('\n'), 'utf-8'),
+            );
+
+          it('update: una variante con código de otro producto rechaza la fila ANTES de actualizar el padre', async () => {
+            mockPrismaService.products.findFirst.mockResolvedValue({
+              id: 7,
+              sku: 'CAM',
+              state: 'active',
+            });
+            mockPrismaService.products.findMany.mockResolvedValue([
+              { id: 7, sku: 'CAM', state: 'active' },
+            ]);
+            mockPrismaService.product_variants.findMany.mockImplementation(
+              async (args: any) => {
+                if (args?.where?.sku?.in)
+                  return [{ sku: 'CAM-N', product_id: 7, products: { name: 'Camiseta' } }];
+                if (args?.where?.barcode)
+                  return [
+                    {
+                      product_id: 99,
+                      sku: 'GAS-1',
+                      barcode: '770111',
+                      products: { name: 'Gaseosa' },
+                    },
+                  ];
+                return [{ id: 70, sku: 'CAM-N' }];
+              },
+            );
+            const result = await service.uploadProducts(
+              {
+                products: parse([
+                  'Camiseta,CAM,45000,,,,',
+                  ',CAM-N,,CAM,Color,Negro,',
+                  ',CAM-R,,CAM,Color,Rojo,770111',
+                ]),
+              },
+              mockUser,
+            );
+            expect(result.results[0]).toMatchObject({ status: 'error', row_number: 2 });
+            expect(result.results[0].message).toBe(
+              'Variante fila 4: El código de barras 770111 ya está en uso por una variante del producto "Gaseosa" de esta tienda',
+            );
+            // Nada a medias: ni el padre ni la variante anterior se escribieron.
+            expect(mockProductsService.update).not.toHaveBeenCalled();
+            expect(mockProductsService.updateVariant).not.toHaveBeenCalled();
+            expect(mockProductsService.createVariant).not.toHaveBeenCalled();
+          });
+
+          it('código repetido entre filas del lote: rechaza al segundo producto sin crearlo; el primero sí', async () => {
+            const result = await service.uploadProducts(
+              {
+                products: parse([
+                  'Gaseosa,GAS,3000,,,,111',
+                  'Camiseta,CAM,45000,,,,',
+                  ',CAM-N,,CAM,Color,Negro,111',
+                ]),
+              },
+              mockUser,
+            );
+            expect(result.results.map((r) => r.status)).toEqual([
+              'success',
+              'error',
+            ]);
+            expect(result.results[1].message).toBe(
+              'Variante fila 4: Código de barras 111 duplicado en el archivo (primera aparición en fila 2)',
+            );
+            expect(
+              mockProductsService.create.mock.calls.map((c) => c[0].sku),
+            ).toEqual(['GAS']);
+          });
+
+          it('variante existente con su mismo código: no es conflicto y se actualiza', async () => {
+            mockPrismaService.products.findFirst.mockResolvedValue({
+              id: 7,
+              sku: 'CAM',
+              state: 'active',
+            });
+            mockPrismaService.products.findMany.mockResolvedValue([
+              { id: 7, sku: 'CAM', state: 'active' },
+            ]);
+            mockPrismaService.product_variants.findMany.mockImplementation(
+              async (args: any) => {
+                if (args?.where?.sku?.in)
+                  return [{ sku: 'CAM-N', product_id: 7, products: { name: 'Camiseta' } }];
+                if (args?.where?.barcode)
+                  return [
+                    { product_id: 7, sku: 'CAM-N', barcode: '770111', products: { name: 'Camiseta' } },
+                  ];
+                return [{ id: 70, sku: 'CAM-N' }];
+              },
+            );
+            const result = await service.uploadProducts(
+              {
+                products: parse([
+                  'Camiseta,CAM,45000,,,,',
+                  ',CAM-N,,CAM,Color,Negro,770111',
+                ]),
+              },
+              mockUser,
+            );
+            expect(result.results[0]).toMatchObject({ status: 'success', action: 'update' });
+            expect(mockProductsService.updateVariant).toHaveBeenCalledWith(
+              70,
+              expect.objectContaining({ barcode: '770111' }),
+            );
+          });
         });
 
         it('update con variantes nuevas y Estado inactivo: error de fila sin llamar update', async () => {

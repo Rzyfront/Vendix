@@ -415,3 +415,64 @@ describe('POS agenda un servicio desde la grilla (QUI-1089)', () => {
     expect([...component.cartBookingsFromChild().keys()]).toEqual(['new']);
   });
 });
+
+describe('POS escáner con código repetido (QUI-1118)', () => {
+  const destroyRef = { onDestroy: () => () => undefined };
+  const harness = (result: any) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const child = {
+      blockedWithoutRegister: () => false,
+      onAddToCart: jasmine.createSpy('onAddToCart'),
+      onVariantSelected: jasmine.createSpy('onVariantSelected'),
+    };
+    const visible = { showScannedProduct: jasmine.createSpy('showScannedProduct') };
+    const productService = {
+      lookupProductByBarcode: jasmine.createSpy('lookupProductByBarcode').and.returnValue(of(result)),
+    };
+    const cartService = {
+      addToCart: jasmine.createSpy('addToCart'),
+      addItem: jasmine.createSpy('addItem'),
+    };
+    Object.assign(component, {
+      barcodeService: { enabled: () => true },
+      productSelectionList: () => [child],
+      visibleProductSelection: () => visible,
+      productService,
+      cartService,
+      tryVariableBarcodeFallback: jasmine.createSpy('tryVariableBarcodeFallback'),
+      toastService: { error: jasmine.createSpy('error'), success: jasmine.createSpy('success') },
+      destroyRef,
+    });
+    return { component, child, visible, cartService };
+  };
+
+  it('muestra el error con los productos en conflicto y no toca el carrito', () => {
+    const { component, child, visible, cartService } = harness({
+      status: 'duplicated',
+      matches: ['Gaseosa (GAS-1)', 'Camiseta / Negro (CAM-N)'],
+    });
+
+    component.handleBarcodeScan('7700000000001');
+
+    expect(component.toastService.error).toHaveBeenCalledOnceWith(
+      'El código 7700000000001 está repetido en: Gaseosa (GAS-1), Camiseta / Negro (CAM-N). ' +
+        'Búscalo por nombre para agregar el correcto y corrige el código en Productos.',
+    );
+    expect(child.onAddToCart).not.toHaveBeenCalled();
+    expect(child.onVariantSelected).not.toHaveBeenCalled();
+    expect(visible.showScannedProduct).not.toHaveBeenCalled();
+    expect(cartService.addToCart).not.toHaveBeenCalled();
+    expect(cartService.addItem).not.toHaveBeenCalled();
+    expect(component.tryVariableBarcodeFallback).not.toHaveBeenCalled();
+  });
+
+  it('un código único de producto simple se sigue agregando', () => {
+    const product = { id: 5, name: 'Gaseosa', product_variants: [] };
+    const { component, child } = harness({ status: 'found', product });
+
+    component.handleBarcodeScan('7700000000002');
+
+    expect(component.toastService.error).not.toHaveBeenCalled();
+    expect(child.onAddToCart).toHaveBeenCalledTimes(1);
+  });
+});
