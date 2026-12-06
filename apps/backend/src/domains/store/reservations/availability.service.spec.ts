@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
-import { AvailabilityService } from './availability.service';
+import { AvailabilityService, AvailabilitySlot } from './availability.service';
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
 
@@ -838,6 +838,45 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       // 10:15, the entry develop offered (grid 120 + 15), keeps its previous check (QUI-1123 r4).
       expect(free).toEqual(['10:15', '10:30', '11:00', '11:30', '12:00']);
       expect(slots.filter((s) => s.is_booked).map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00']);
+    });
+  });
+
+  // QUI-1168 — proveedor que atiende servicios simultáneos (opt-in en su disponibilidad).
+  describe('QUI-1168 — proveedor con servicios simultáneos', () => {
+    const MONDAY = '2026-11-16';
+    const busyAt8 = [{ provider_id: 5, date: new Date(`${MONDAY}T00:00:00.000Z`), end_date: null, start_time: '08:00', end_time: '10:00' }];
+    const build = (providers: any[]) =>
+      buildService({
+        product: { service_duration_minutes: 120 },
+        storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '12:00' }],
+        providers,
+        schedules: [{ provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '12:00', is_active: true }],
+        bookings: busyAt8,
+      });
+
+    it('encendido: se ofrece a la misma hora aunque ya tenga una cita, y la creación lo acepta', async () => {
+      const { service } = build([{ ...ana[0], allows_concurrent_services: true }]);
+      const slots = await service.getAvailableSlots(10, MONDAY, MONDAY);
+      expect(slots.find((s) => s.start_time === '08:00')).toMatchObject({ is_booked: false, total_available: 1 });
+      expect(slots.every((s) => !s.is_booked)).toBe(true);
+      await expect(service.isSlotAvailable(10, MONDAY, '08:00', '10:00', 5)).resolves.toBe(true);
+    });
+
+    it('encendido: sigue respetando su horario', async () => {
+      const { service } = build([{ ...ana[0], allows_concurrent_services: true }]);
+      const slots = await service.getAvailableSlots(10, MONDAY, MONDAY);
+      expect(slots.map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00']);
+      await expect(service.isSlotAvailable(10, MONDAY, '11:00', '13:00', 5)).resolves.toBe(false);
+    });
+
+    it('apagado (por defecto): se sigue rechazando el cruce (no regresión)', async () => {
+      for (const providers of [ana, [{ ...ana[0], allows_concurrent_services: false }]]) {
+        const { service } = build(providers);
+        const slots = await service.getAvailableSlots(10, MONDAY, MONDAY);
+        expect(slots.find((s) => s.start_time === '08:00')).toMatchObject({ is_booked: true, total_available: 0 });
+        await expect(service.isSlotAvailable(10, MONDAY, '08:00', '10:00', 5)).resolves.toBe(false);
+        await expect(service.isSlotAvailable(10, MONDAY, '10:00', '12:00', 5)).resolves.toBe(true);
+      }
     });
   });
 
@@ -1756,6 +1795,26 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
         const { service } = build([], ana);
         const slots = await service.getAvailableSlots(10, FRIDAY, FRIDAY, { provider_id: 5, prefer_provider_station: true });
         expect(at2300(slots)).toEqual([3, 4]);
+      });
+
+      // QUI-1168: the provider busy in station 3 at 23:00 still serves station 4 when it
+      // attends simultaneous services; station 3 stays taken (its capacity).
+      it('QUI-1168: a provider with simultaneous services stays free in another station, the busy station stays taken', async () => {
+        const inStation3 = {
+          station_id: 3,
+          provider_id: 5,
+          start_at: new Date('2026-11-14T04:00:00.000Z'), // 23:00 Bogota Friday
+          end_at: new Date('2026-11-14T05:00:00.000Z'),
+        };
+        const at2300Busy = (slots: AvailabilitySlot[]) =>
+          slots.filter((s) => s.start_time === '23:00').map((s) => [s.station_id, s.is_booked]);
+
+        const concurrent = await build([inStation3], [{ ...ana[0], allows_concurrent_services: true }])
+          .service.getAvailableSlots(10, FRIDAY, FRIDAY, { provider_id: 5 });
+        expect(at2300Busy(concurrent)).toEqual([[3, true], [4, false]]);
+
+        const exclusive = await build([inStation3], ana).service.getAvailableSlots(10, FRIDAY, FRIDAY, { provider_id: 5 });
+        expect(at2300Busy(exclusive)).toEqual([[3, true], [4, true]]);
       });
 
       it('keeps every station without the option (admin agenda stays editable)', async () => {

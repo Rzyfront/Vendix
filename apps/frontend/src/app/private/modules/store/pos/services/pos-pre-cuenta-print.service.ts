@@ -24,6 +24,13 @@ export interface PreCuentaDoc {
   withholding: number;
   total: number;
   tipAlreadyCharged?: boolean;
+  /**
+   * QUI-1169 — lo ya pagado (anticipo, abonos) con su método de pago. Sin
+   * pagos ni `due` la pre-cuenta se imprime igual que siempre (POS y mesa).
+   */
+  payments?: { label: string; method?: string | null; amount: number }[];
+  /** QUI-1169 — saldo por pagar; 0 imprime «PAGADO». Por defecto: total − pagos. */
+  due?: number;
 }
 
 /**
@@ -198,9 +205,32 @@ export class PosPreCuentaPrintService {
       `<tr class="total-row"><td colspan="2">${hasTip ? 'Total sin propina' : 'TOTAL'}</td><td class="amount">${this.esc(fmt(total))}</td></tr>` +
       tipRows +
       `</table>` +
+      this.buildPaymentsBlock(doc, fmt) +
       `<div class="foot">Cuenta abierta sujeta a cambios.<br>No constituye factura ni comprobante fiscal.</div>` +
       `</div>`
     );
+  }
+
+  /**
+   * QUI-1169 — bloque de lo pagado y el saldo: una fila por anticipo/abono con
+   * su método, y «SALDO POR PAGAR» o «PAGADO». Vacío sin pagos ni saldo.
+   */
+  private buildPaymentsBlock(doc: PreCuentaDoc, fmt: (n: number | null | undefined) => string): string {
+    const payments = (doc.payments ?? []).filter((p) => (Number(p.amount) || 0) > 0);
+    if (!payments.length && doc.due == null) return '';
+    const paidCents = payments.reduce((sum, p) => sum + Math.round((Number(p.amount) || 0) * 100), 0);
+    const due = doc.due ?? Math.max(0, Math.round(doc.total * 100) - paidCents) / 100;
+    const rows = payments
+      .map((p) => {
+        const label = p.method?.trim() ? `${p.label} (${p.method.trim()})` : p.label;
+        return `<tr><td colspan="2">${this.esc(label)}</td><td class="amount">-${this.esc(fmt(p.amount))}</td></tr>`;
+      })
+      .join('');
+    const balanceRow =
+      Math.round(due * 100) > 0
+        ? `<tr class="total-row"><td colspan="2">SALDO POR PAGAR</td><td class="amount">${this.esc(fmt(due))}</td></tr>`
+        : `<tr class="total-row"><td colspan="3">PAGADO</td></tr>`;
+    return `<table class="totals">${rows}${balanceRow}</table>`;
   }
 
   private esc(value: string): string {

@@ -303,6 +303,10 @@ export class ProvidersService {
         ...(dto.is_active !== undefined && { is_active: dto.is_active }),
         ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
         ...(dto.uses_store_hours !== undefined && { uses_store_hours: dto.uses_store_hours }),
+        // QUI-1168: opt-in simultaneous services; existing providers stay false.
+        ...(dto.allows_concurrent_services !== undefined && {
+          allows_concurrent_services: dto.allows_concurrent_services,
+        }),
         updated_at: new Date(),
       } as Prisma.service_providersUncheckedUpdateInput,
       include: this.PROVIDER_INCLUDE,
@@ -310,7 +314,16 @@ export class ProvidersService {
   }
 
   async assignService(providerId: number, productId: number) {
-    await this.findOne(providerId);
+    const provider = await this.findOne(providerId);
+
+    // Inactive providers cannot take bookings, so assigning them would only
+    // hide them from the service list (getProvidersForService filters them out).
+    if (provider.is_active === false) {
+      throw new VendixHttpException(
+        ErrorCodes.PROVIDER_INACTIVE_001,
+        'Ese profesional está inactivo. Actívalo en Profesionales para asignarlo.',
+      );
+    }
 
     // Verify product exists in the store.
     // Intentionally do NOT require `requires_booking = true`: provider assignment is
@@ -356,11 +369,19 @@ export class ProvidersService {
     });
   }
 
-  async getProvidersForService(productId: number) {
+  /**
+   * Providers assigned to a service. Booking flows only see active ones; the
+   * product form passes `includeInactive` so an assigned provider that was
+   * later deactivated stays visible (labelled) and can be removed.
+   */
+  async getProvidersForService(
+    productId: number,
+    options: { includeInactive?: boolean } = {},
+  ) {
     return this.prisma.service_providers.findMany({
       where: {
         store_id: this.storeId,
-        is_active: true,
+        ...(options.includeInactive ? {} : { is_active: true }),
         services: { some: { product_id: productId } },
       },
       include: {

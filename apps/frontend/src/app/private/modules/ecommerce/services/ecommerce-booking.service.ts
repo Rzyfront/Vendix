@@ -75,7 +75,8 @@ export interface HoldResult {
 export interface CustomerBooking {
   id: number;
   booking_number: string;
-  product_id: number;
+  /** null for a station-only booking (QUI-1167): there is no service to reschedule against. */
+  product_id: number | null;
   product_name: string;
   date: string;
   start_time: string;

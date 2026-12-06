@@ -106,7 +106,7 @@
                   <span class="status-pill" [class]="'status-pill--' + req.status">{{ statusLabel(req.status) }}</span>
                   <strong>{{ fullName(req) }}</strong>
                   <span class="muted">·</span>
-                  <span class="muted">{{ req.booking.product.name }}</span>
+                  <span class="muted">{{ req.booking.product?.name ?? 'Uso de la estación' }}</span>
                   @if (req.booking.provider) {
                     <span class="muted">·</span>
                     <span class="muted provider">{{ req.booking.provider.display_name }}</span>

@@ -54,9 +54,12 @@ describe('service-config.util (QUI-1090)', () => {
       expect(convertDurationAmount(90, 'minute', 'hour')).toEqual({ amount: 1.5, unit: 'hour' });
     });
 
-    it('falls back to minutes when the value is not exact in the new unit', () => {
-      expect(convertDurationAmount(20, 'minute', 'hour')).toEqual({ amount: 20, unit: 'minute' });
-      expect(convertDurationAmount(7, 'minute', 'day')).toEqual({ amount: 7, unit: 'minute' });
+    // Hotfix 6-dic: typing «1» (unit Minutos by default) and then picking «Horas» saved 1 minute.
+    it('keeps the typed number in the picked unit when it is not exact in that unit', () => {
+      expect(convertDurationAmount(1, 'minute', 'hour')).toEqual({ amount: 1, unit: 'hour' });
+      expect(convertDurationAmount(20, 'minute', 'hour')).toEqual({ amount: 20, unit: 'hour' });
+      expect(convertDurationAmount(7, 'minute', 'day')).toEqual({ amount: 7, unit: 'day' });
+      expect(convertDurationAmount(1, 'hour', 'day')).toEqual({ amount: 1, unit: 'day' });
     });
 
     it('keeps an empty amount as is', () => {

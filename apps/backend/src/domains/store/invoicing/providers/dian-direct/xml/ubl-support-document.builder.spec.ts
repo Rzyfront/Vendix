@@ -138,6 +138,70 @@ describe('UblSupportDocumentBuilder', () => {
    * obligado), but the builder must accept both branches to round out the
    * customer-side coverage.
    */
+  describe('DianExtensions — Res. 000167/2021 DSAB04–DSAB12, DSAB19, DSAB36', () => {
+    const control = {
+      invoice_authorization: '18764000001234',
+      authorization_start_date: '2026-01-01',
+      authorization_end_date: '2027-01-01',
+      prefix: 'DS',
+      range_from: '1',
+      range_to: '5000',
+    };
+    const between = (xml: string, tag: string) =>
+      xml.slice(xml.indexOf(`<${tag}`), xml.indexOf(`</${tag}>`));
+
+    it('declares the authorized numbering, the issuer as ProviderID and the QR on the support document', () => {
+      const xml = UblSupportDocumentBuilder.buildDocument({
+        support_document_data: { ...baseDocument, control },
+        buyer,
+        seller,
+        software_security,
+        cuds: 'cuds-hash',
+        environment: 'test',
+      });
+
+      const invoice_control = between(xml, 'sts:InvoiceControl');
+      expect(invoice_control).toContain(
+        '<sts:InvoiceAuthorization>18764000001234</sts:InvoiceAuthorization>',
+      );
+      expect(invoice_control).toContain('<cbc:StartDate>2026-01-01</cbc:StartDate>');
+      expect(invoice_control).toContain('<cbc:EndDate>2027-01-01</cbc:EndDate>');
+      expect(invoice_control).toContain('<sts:Prefix>DS</sts:Prefix>');
+      expect(invoice_control).toContain('<sts:From>1</sts:From>');
+      expect(invoice_control).toContain('<sts:To>5000</sts:To>');
+      expect(between(xml, 'sts:ProviderID')).toContain('schemeID="7"');
+      expect(xml).toMatch(/<sts:ProviderID[^>]*>900123456<\/sts:ProviderID>/);
+      expect(xml).toContain(
+        '<sts:QRCode>https://catalogo-vpfe-hab.dian.gov.co/document/searchqr?documentkey=cuds-hash</sts:QRCode>',
+      );
+    });
+
+    it('omits InvoiceControl on the adjustment note but keeps ProviderID and QR', () => {
+      const xml = UblSupportDocumentBuilder.buildAdjustmentNote({
+        support_adjustment_data: {
+          ...baseDocument,
+          invoice_number: 'NASVS1',
+          invoice_type: 'support_adjustment_note',
+          control,
+        },
+        buyer,
+        seller,
+        software_security,
+        cuds: 'nas-cuds',
+        environment: 'production',
+        original_support_document_number: 'DS100',
+        original_support_document_cuds: 'cuds-original',
+        original_support_document_date: '2026-03-10',
+      });
+
+      expect(xml).not.toContain('sts:InvoiceControl');
+      expect(xml).toMatch(/<sts:ProviderID[^>]*>900123456<\/sts:ProviderID>/);
+      expect(xml).toContain(
+        '<sts:QRCode>https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=nas-cuds</sts:QRCode>',
+      );
+    });
+  });
+
   describe('buildCustomerParty — Anexo 19 customer branch (buyer)', () => {
     it('persona jurídica buyer → cac:PartyLegalEntity + CompanyID@schemeID=NIT', () => {
       const xml = UblSupportDocumentBuilder.buildDocument({

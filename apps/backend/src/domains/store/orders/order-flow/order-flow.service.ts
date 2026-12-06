@@ -2270,6 +2270,17 @@ export class OrderFlowService {
       }
     }
 
+    // QUI-1169 r1: the consumable deposit still held for the station session is
+    // paid money, discounted from the balance on every channel (session page,
+    // Órdenes, POS). r3: here it is only PREVIEWED (read-only; same
+    // SERVICE_DEPOSIT_010/002 rejections); it is applied right before the
+    // tenders are created, after the cash session, tenders and amounts were
+    // validated, so a rejected charge never leaves the deposit applied.
+    const heldDepositToApply =
+      order.service_session_id != null
+        ? await this.previewServiceSessionHeldDeposit(orderId)
+        : 0;
+
     // The winning state claim serializes flow/pay attempts. Re-read settled
     // payments AFTER it, before draft reservation or any new payment row.
     // m3 invariant (CP-REFUND-FLOW-REDESIGN step 2): `getOrder` carries no
@@ -2277,7 +2288,7 @@ export class OrderFlowService {
     // this claim only admits pre-fulfillment states
     // (draft/created/shipped/pending_payment), which can never hold a
     // completed refund (REFUNDABLE_STATES = delivered/finished).
-    const settledAmount = getSettledOrderAmount(order);
+    const settledAmount = getSettledOrderAmount(order).plus(heldDepositToApply);
     if (isOrderFullyPaid(order, settledAmount)) {
       if (preClaimState && preClaimState !== 'draft') {
         await this.prisma.orders.updateMany({
@@ -2891,6 +2902,26 @@ export class OrderFlowService {
     // "Registrar pago" sigue disponible para el saldo (paso 6).
     Object.assign(paymentHistoryCtx.paymentMethodTypes, legMethodTypes);
     Object.assign(paymentHistoryCtx.paymentMethodModes, legMethodModes);
+
+    // QUI-1169 r3: every validation that can reject this charge has passed.
+    // The tenders resolve the open cash session inside their transaction, so it
+    // is checked here first with the same rule; only then is the previewed
+    // deposit applied (its own transaction) and the order reloaded.
+    if (heldDepositToApply > 0) {
+      if (!confirmInPlaceMarker && legs.some((leg) => Number(leg.amount) > 0)) {
+        await this.resolveCashSessionForSale();
+      }
+      const appliedDeposit = await this.applyServiceSessionHeldDeposit(orderId);
+      if (Math.round(appliedDeposit * 100) !== Math.round(heldDepositToApply * 100)) {
+        throw this.wrapPaymentFailure('service_deposit_changed', {
+          message: 'El anticipo de la atención cambió durante el cobro. Vuelve a intentarlo.',
+          order_id: orderId,
+          expected: heldDepositToApply,
+          applied: appliedDeposit,
+        });
+      }
+      order = await this.getOrder(orderId);
+    }
 
     if (isPartialCharge) {
       const legPayments = await this.createLegPayments(
@@ -3559,6 +3590,29 @@ export class OrderFlowService {
       }
       throw error;
     }
+  }
+
+  /**
+   * QUI-1169 r1: applies the consumable deposit held for the order's station
+   * session (`ServiceSessionsService.applyHeldDepositOnCharge`, the single
+   * routine). Resolved lazily: ServiceSessionsService injects this service.
+   * Returns the amount applied (0 when nothing was held).
+   */
+  /** QUI-1169 r3: read-only amount `applyServiceSessionHeldDeposit` would apply now. */
+  private async previewServiceSessionHeldDeposit(orderId: number): Promise<number> {
+    if (!this.moduleRef) return 0;
+    const { ServiceSessionsService: ServiceSessionsToken } = require('../../service-sessions/service-sessions.service') as typeof import('../../service-sessions/service-sessions.service');
+    const serviceSessions = this.moduleRef.get(ServiceSessionsToken, { strict: false });
+    const { applicable } = await serviceSessions.previewHeldDepositOnCharge(orderId);
+    return applicable;
+  }
+
+  private async applyServiceSessionHeldDeposit(orderId: number): Promise<number> {
+    if (!this.moduleRef) return 0;
+    const { ServiceSessionsService: ServiceSessionsToken } = require('../../service-sessions/service-sessions.service') as typeof import('../../service-sessions/service-sessions.service');
+    const serviceSessions = this.moduleRef.get(ServiceSessionsToken, { strict: false });
+    const { applied } = await serviceSessions.applyHeldDepositOnCharge(orderId);
+    return applied;
   }
 
   /** A projection error is reported after the payment has committed; it must
@@ -9716,17 +9770,9 @@ export class OrderFlowService {
       throw new BadRequestException('This order is not a credit sale');
     }
 
-    const remainingBalance = Number(order.remaining_balance);
+    let remainingBalance = Number(order.remaining_balance);
     if (remainingBalance <= 0) {
       throw new BadRequestException('This order has no remaining balance');
-    }
-
-    // Determine payment amount
-    const paymentAmount = dto.amount || remainingBalance;
-    if (paymentAmount > remainingBalance + 0.01) {
-      throw new BadRequestException(
-        `Payment amount (${paymentAmount}) exceeds remaining balance (${remainingBalance})`,
-      );
     }
 
     if (order.service_session_id != null) {
@@ -9757,6 +9803,29 @@ export class OrderFlowService {
       throw new NotFoundException('Payment method not found');
     }
 
+    // QUI-1169 r1: a held station deposit pays part of the account before the abono.
+    // r4: only PREVIEWED here (read-only); the amount is validated against the
+    // balance net of the deposit, and the deposit is applied after the cash and
+    // cash-session checks below, so a rejected abono never leaves it applied.
+    const heldDepositToApply =
+      order.service_session_id != null
+        ? await this.previewServiceSessionHeldDeposit(orderId)
+        : 0;
+    if (heldDepositToApply > 0) {
+      remainingBalance = Math.round((remainingBalance - heldDepositToApply) * 100) / 100;
+      if (remainingBalance <= 0) {
+        throw new BadRequestException('This order has no remaining balance');
+      }
+    }
+
+    // Determine payment amount
+    const paymentAmount = dto.amount || remainingBalance;
+    if (paymentAmount > remainingBalance + 0.01) {
+      throw new BadRequestException(
+        `Payment amount (${paymentAmount}) exceeds remaining balance (${remainingBalance})`,
+      );
+    }
+
     // Calculate change for cash
     let change = 0;
     if (
@@ -9774,6 +9843,18 @@ export class OrderFlowService {
     // Resolver la sesión fuera del tx es solo una lectura; recordSaleMovement
     // vuelve a validarla y toma el lock canónico dentro del tx antes de pagos.
     const cashSession = await this.resolveCashSessionForSale();
+
+    // QUI-1169 r4: every check that can reject this abono has passed; apply the
+    // previewed deposit now (its own transaction, capped by the ledger).
+    if (heldDepositToApply > 0) {
+      const appliedDeposit = await this.applyServiceSessionHeldDeposit(orderId);
+      if (Math.round(appliedDeposit * 100) !== Math.round(heldDepositToApply * 100)) {
+        throw new BadRequestException(
+          'El anticipo de la atención cambió durante el abono. Vuelve a intentarlo.',
+        );
+      }
+    }
+
     const transactionId = `credit_pay_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     let finished = false;
     let finishBlockedReason: string | undefined;

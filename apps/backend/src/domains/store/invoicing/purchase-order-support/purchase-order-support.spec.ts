@@ -99,7 +99,13 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
       .mockResolvedValue({ invoice: { id: 901 }, replayed: false });
     getConfigs = jest
       .fn()
-      .mockResolvedValue([{ is_default: true, enablement_status: 'enabled' }]);
+      .mockResolvedValue([
+        {
+          is_default: true,
+          enablement_status: 'enabled',
+          configuration_type: 'support_document',
+        },
+      ]);
     jest
       .spyOn(RequestContextService, 'getContext')
       .mockReturnValue({ store_id: STORE_ID, organization_id: 3 } as any);
@@ -509,17 +515,46 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
       getConfigs.mockResolvedValue([]);
       expect((await service.getContextForPurchaseOrder(40)).enabled).toBe(false);
       getConfigs.mockResolvedValue([
-        { is_default: true, enablement_status: 'not_started' },
+        {
+          is_default: true,
+          enablement_status: 'not_started',
+          configuration_type: 'support_document',
+        },
       ]);
       expect((await service.getContextForPurchaseOrder(40)).enabled).toBe(false);
       getConfigs.mockResolvedValue([
         {
           is_default: true,
           enablement_status: 'enabled',
+          configuration_type: 'support_document',
           certificate_expiry: new Date('2020-01-01'),
         },
       ]);
       expect((await service.getContextForPurchaseOrder(40)).enabled).toBe(false);
+    });
+
+    it('la habilitación de facturación de venta NO habilita el documento soporte', async () => {
+      getConfigs.mockResolvedValue([
+        { is_default: true, enablement_status: 'enabled', configuration_type: 'invoicing' },
+        {
+          is_default: true,
+          enablement_status: 'not_started',
+          configuration_type: 'support_document',
+        },
+      ]);
+      expect((await service.getContextForPurchaseOrder(40)).enabled).toBe(false);
+      getConfigs.mockResolvedValue([
+        { is_default: true, enablement_status: 'enabled', configuration_type: 'invoicing' },
+      ]);
+      expect((await service.getContextForPurchaseOrder(40)).enabled).toBe(false);
+    });
+
+    it('un documento soporte habilitado basta aunque la factura de venta no lo esté', async () => {
+      getConfigs.mockResolvedValue([
+        { is_default: true, enablement_status: 'not_started', configuration_type: 'invoicing' },
+        { is_default: true, enablement_status: 'enabled', configuration_type: 'support_document' },
+      ]);
+      expect((await service.getContextForPurchaseOrder(40)).enabled).toBe(true);
     });
   });
 

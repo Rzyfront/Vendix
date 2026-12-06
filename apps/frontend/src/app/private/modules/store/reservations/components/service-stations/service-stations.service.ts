@@ -189,6 +189,32 @@ export interface SessionAccountPart {
   remaining: number;
 }
 
+/** QUI-1169: one line of what the customer already paid (or holds as consumable deposit). */
+export interface SessionChargeLine {
+  payment_id: number | null;
+  order_id: number | null;
+  kind: 'deposit' | 'payment';
+  /** "Anticipo" or "Abono". */
+  label: string;
+  method: string | null;
+  amount: number;
+  paid_at: string | null;
+  /** Consumable deposit still held: it is applied to the account when it is charged. */
+  pending: boolean;
+}
+
+/** QUI-1169: consumption + rental − deposit − payments, as `GET /service-sessions/:id` returns it. */
+export interface SessionCharge {
+  total: number;
+  paid: number;
+  deposit_held: number;
+  due: number;
+  deposit_leftover: number;
+  /** "Gastos de reserva" of the minimum-spend policy, already paid by the anticipo (QUI-1169 r1). */
+  reservation_fee?: number;
+  lines: SessionChargeLine[];
+}
+
 export interface ServiceStation {
   id: number;
   name: string;
@@ -221,13 +247,19 @@ export interface ServiceStation {
   booking_prepay_mode?: BookingPrepayMode;
   booking_prepay_percent?: number | string | null;
   booking_prepay_amount?: number | string | null;
+  /** QUI-1167: true = se usa sin servicio (solo el espacio y sus consumos). */
+  service_optional?: boolean;
+  /** QUI-1167: true = se usa sin proveedor aunque tenga personal (salvo que el servicio elegido lo exija). */
+  provider_optional?: boolean;
+  /** QUI-1167: regla única de uso calculada por el backend. */
+  usage_rules?: { service_required: boolean; provider_required: boolean; has_active_providers: boolean };
   status: 'active' | 'inactive';
   /** Present when the station is occupied; the page falls back to the sessions list when absent. */
   active_session?: StationActiveSession | null;
   next_reservation?: StationNextReservation | null;
   public_id: string | null;
   qr_status: 'ready' | 'unavailable';
-  services: Array<{ product_id: number; product: { id: number; name: string; base_price?: number | string; service_duration_minutes: number | null } | null }>;
+  services: Array<{ product_id: number; product: { id: number; name: string; base_price?: number | string; service_duration_minutes: number | null; booking_mode?: 'provider_required' | 'free_booking' | null } | null }>;
   providers: Array<{ provider_id: number; provider: { id: number; display_name: string; is_active: boolean } | null }>;
 }
 
@@ -364,11 +396,11 @@ export class ServiceStationsService {
       .pipe(map((response) => this.unwrap(response)));
   }
 
-  create(body: { name: string; capacity: number; station_type?: StationType; track_time?: boolean; target_minutes?: number | null; intake_template_id?: number | null; rental_tax_category_id?: number | null; rental_tax_is_inclusive?: boolean } & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
+  create(body: { name: string; capacity: number; station_type?: StationType; track_time?: boolean; service_optional?: boolean; provider_optional?: boolean; target_minutes?: number | null; intake_template_id?: number | null; rental_tax_category_id?: number | null; rental_tax_is_inclusive?: boolean } & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
     return this.http.post<{ data?: ServiceStation } | ServiceStation>(this.base, body).pipe(map((r) => this.unwrap(r)));
   }
 
-  update(id: number, body: Partial<Pick<ServiceStation, 'name' | 'capacity' | 'status' | 'station_type' | 'track_time' | 'target_minutes' | 'intake_template_id' | 'rental_tax_category_id' | 'rental_tax_is_inclusive'>> & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
+  update(id: number, body: Partial<Pick<ServiceStation, 'name' | 'capacity' | 'status' | 'station_type' | 'track_time' | 'service_optional' | 'provider_optional' | 'target_minutes' | 'intake_template_id' | 'rental_tax_category_id' | 'rental_tax_is_inclusive'>> & Partial<StationRules> & Partial<StationRentalRules>): Observable<ServiceStation> {
     return this.http.patch<{ data?: ServiceStation } | ServiceStation>(`${this.base}/${id}`, body).pipe(map((r) => this.unwrap(r)));
   }
 
@@ -565,7 +597,7 @@ export class ServiceStationsService {
     );
   }
 
-  addItem(sessionId: number, body: { product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string }): Observable<any> {
+  addItem(sessionId: number, body: { product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string; notes?: string }): Observable<any> {
     return this.http.post<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items`, body).pipe(
       map((r) => this.unwrap(r)),
     );
@@ -574,7 +606,7 @@ export class ServiceStationsService {
   /** Varias líneas en una sola transacción (todo o nada). */
   addItemsBulk(
     sessionId: number,
-    items: Array<{ product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string }>,
+    items: Array<{ product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string; notes?: string }>,
   ): Observable<any> {
     return this.http
       .post<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items/bulk`, { items })

@@ -161,7 +161,8 @@ export class ServiceRemindersService {
       const order = orderMap.get(session.order_id!);
       if (!order || (VOID_ORDER_STATES as readonly string[]).includes(order.state)) continue;
       const customerId = order.customer_id ?? (session.booking_id ? bookingMap.get(session.booking_id)?.customer_id ?? null : null);
-      const productIds = new Set<number>([session.product_id, ...(extraByOrder.get(order.id) ?? [])]);
+      // QUI-1167: a session without a service only reminds of its extra products.
+      const productIds = new Set<number>([...(session.product_id ? [session.product_id] : []), ...(extraByOrder.get(order.id) ?? [])]);
       for (const productId of productIds) {
         entries.push({
           source: 'station',

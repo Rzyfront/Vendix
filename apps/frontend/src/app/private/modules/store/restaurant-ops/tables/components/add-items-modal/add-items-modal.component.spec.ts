@@ -214,6 +214,32 @@ describe('AddItemsModalComponent — precio con promo y total', () => {
     expect(c.variantPromoPrice(variant, pincho({ active_promotion: tiered }))).toBeNull();
   });
 
+  it('QUI-1170 no regresión: por defecto es la mesa, sin filtro y con sus textos de siempre', () => {
+    const c = fixture.componentInstance;
+    const rows: any[] = [pincho(), { id: 5, name: 'Lavado', product_type: 'service' }];
+    c.currentProducts.set(rows);
+    expect(c.context()).toBe('table');
+    expect(c.isStation()).toBeFalse();
+    expect(c.visibleProducts()).toEqual(rows);
+    expect(c.subtitleText()).toBe('Selecciona los productos y cantidades para esta mesa');
+    expect(c.searchPlaceholder()).toBe('Buscar plato…');
+  });
+
+  it('QUI-1170: en una estación aplica el filtro del dueño y cambia los textos a la atención', () => {
+    const c = fixture.componentInstance;
+    fixture.componentRef.setInput('context', 'station');
+    fixture.componentRef.setInput('productFilter', (row: any) => row.product_type !== 'service' || row.id === 5);
+    c.currentProducts.set([
+      pincho(),
+      { id: 5, name: 'Lavado', product_type: 'service' },
+      { id: 6, name: 'Pulido', product_type: 'service' },
+    ] as any[]);
+    expect(c.isStation()).toBeTrue();
+    expect(c.visibleProducts().map((row) => row.id)).toEqual([4273, 5]);
+    expect(c.subtitleText()).toBe('Selecciona los productos o servicios para esta atención');
+    expect(c.searchPlaceholder()).toBe('Buscar producto o servicio…');
+  });
+
   it('producto sin promo queda con su precio de lista', () => {
     const c = fixture.componentInstance;
     const row = pincho({ id: 4274, name: 'Pinchos de pollo - cerdo', active_promotion: null });

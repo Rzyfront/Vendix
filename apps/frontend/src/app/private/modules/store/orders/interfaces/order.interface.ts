@@ -331,6 +331,8 @@ export interface Order {
   } | null;
   /** Table session if order was placed at a restaurant table */
   table_sessions?: OrderTableSession[];
+  /** QUI-1169 r2: station session the order belongs to (scalar of the order row). */
+  service_session_id?: number | null;
   /** Atención de estación (listado la trae con id de sesión + nombre de estación) */
   service_session?: {
     id: number;

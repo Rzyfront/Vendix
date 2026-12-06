@@ -7,6 +7,7 @@ import {
   BookingStats,
   BookingQuery,
   CreateBookingDto,
+  CreateStationOnlyBookingDto,
   AddBookingChargeDto,
   CancelBookingInput,
   RegisterPrepayPaymentInput,
@@ -286,7 +287,7 @@ export class ReservationsService {
       .pipe(map((response) => response.data || response));
   }
 
-  createReservation(dto: CreateBookingDto): Observable<Booking> {
+  createReservation(dto: CreateBookingDto | CreateStationOnlyBookingDto): Observable<Booking> {
     return this.http.post<any>(this.apiUrl, dto).pipe(
       map((response) => response.data || response),
     );
@@ -771,7 +772,7 @@ export class ReservationsService {
     );
   }
 
-  updateProvider(id: number, dto: { display_name?: string; avatar_url?: string; bio?: string; is_active?: boolean; sort_order?: number; default_station_id?: number | null; uses_store_hours?: boolean }): Observable<ServiceProvider> {
+  updateProvider(id: number, dto: { display_name?: string; avatar_url?: string; bio?: string; is_active?: boolean; sort_order?: number; default_station_id?: number | null; uses_store_hours?: boolean; allows_concurrent_services?: boolean }): Observable<ServiceProvider> {
     return this.http.patch<any>(`${this.apiUrl}/providers/${id}`, dto).pipe(
       map((response) => response.data || response),
     );
@@ -783,8 +784,17 @@ export class ReservationsService {
     );
   }
 
-  getProvidersForService(productId: number): Observable<ServiceProvider[]> {
-    return this.http.get<any>(`${this.apiUrl}/providers/for-service/${productId}`).pipe(
+  /**
+   * Providers assigned to a service. Active only by default (booking flows);
+   * `includeInactive` is for the product form, so a deactivated provider can
+   * still be seen and removed.
+   */
+  getProvidersForService(
+    productId: number,
+    options: { includeInactive?: boolean } = {},
+  ): Observable<ServiceProvider[]> {
+    const query = options.includeInactive ? '?include_inactive=true' : '';
+    return this.http.get<any>(`${this.apiUrl}/providers/for-service/${productId}${query}`).pipe(
       map((response) => response.data || response),
     );
   }

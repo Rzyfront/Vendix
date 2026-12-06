@@ -70,9 +70,12 @@ export class ProvidersController {
   @Permissions('store:reservations:read')
   async getProvidersForService(
     @Param('productId', ParseIntPipe) productId: number,
+    @Query('include_inactive') includeInactive?: string,
   ) {
-    const result =
-      await this.providersService.getProvidersForService(productId);
+    const result = await this.providersService.getProvidersForService(
+      productId,
+      { includeInactive: includeInactive === 'true' },
+    );
     return this.responseService.success(
       result,
       'Proveedores del servicio obtenidos exitosamente',

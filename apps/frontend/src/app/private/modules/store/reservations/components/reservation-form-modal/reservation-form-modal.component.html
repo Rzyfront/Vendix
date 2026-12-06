@@ -71,8 +71,119 @@
         </div>
       }
 
+      <!-- QUI-1167: station-only path -->
+      @if (stationOnly()) {
+        <button type="button" class="services-hint underline" (click)="exitStationOnly()">
+          &larr; Volver a elegir un servicio
+        </button>
+
+        <div class="form-section mt-4">
+          <div class="section-header">
+            <div class="section-icon-badge schedule-badge"><app-icon name="map-pin" [size]="14"></app-icon></div>
+            <span class="section-title"><span class="title-text">Estación</span><span class="title-required">*</span></span>
+          </div>
+          <app-selector
+            [ngModel]="stationOnlyStationId()"
+            (ngModelChange)="onStationOnlyStationChange($event)"
+            [options]="stationOnlyStationOptions()"
+            placeholder="Seleccionar estación"
+          ></app-selector>
+          <p class="text-xs text-text-secondary mt-1">Solo se aparta el espacio, sin servicio. Se cobra cuando empiece el uso.</p>
+        </div>
+
+        <div class="date-channel-row">
+          <div class="form-section">
+            <div class="section-header">
+              <div class="section-icon-badge schedule-badge"><app-icon name="calendar" [size]="14"></app-icon></div>
+              <span class="section-title"><span class="title-text">Fecha</span><span class="title-required">*</span></span>
+            </div>
+            <app-input
+              type="date"
+              [ngModel]="selectedDate()"
+              (ngModelChange)="selectedDate.set($event)"
+              [min]="todayString"
+              placeholder="Selecciona fecha"
+              [required]="true"
+            ></app-input>
+          </div>
+          <div class="form-section">
+            <div class="section-header">
+              <div class="section-icon-badge channel-badge-icon"><app-icon name="circle" [size]="14"></app-icon></div>
+              <span class="section-title"><span class="title-text">Canal</span></span>
+            </div>
+            <app-selector
+              [ngModel]="selectedChannel()"
+              (ngModelChange)="selectedChannel.set($event)"
+              [options]="channelOptions"
+              placeholder="Canal"
+            ></app-selector>
+          </div>
+        </div>
+
+        <div class="time-inputs-row mt-4">
+          <app-input
+            type="time"
+            label="Hora inicio"
+            [ngModel]="startTime()"
+            (ngModelChange)="startTime.set($event)"
+            placeholder="HH:mm"
+            [required]="true"
+          ></app-input>
+          <app-input
+            type="time"
+            label="Hora fin"
+            [ngModel]="endTime()"
+            (ngModelChange)="endTime.set($event)"
+            placeholder="HH:mm"
+            [required]="true"
+          ></app-input>
+        </div>
+        @if (stationOnlyBlockError(); as blockError) {
+          <p class="text-xs text-error mt-1" role="alert">{{ blockError }}</p>
+        }
+
+        @if (stationOnlyStation()) {
+          <div class="form-section mt-4">
+            <div class="section-header">
+              <div class="section-icon-badge"><app-icon name="user" [size]="14"></app-icon></div>
+              <span class="section-title">
+                <span class="title-text">Responsable</span>
+                @if (stationOnlyProviderRequired()) {
+                  <span class="title-required">*</span>
+                } @else {
+                  <span class="title-optional">(opcional)</span>
+                }
+              </span>
+            </div>
+            @if (stationOnlyProviderOptions().length === 0) {
+              <p class="services-hint">Esta estación no tiene personal asignado.</p>
+            } @else {
+              <app-selector
+                [ngModel]="stationOnlyProviderId()"
+                (ngModelChange)="stationOnlyProviderId.set($event == null ? '' : '' + $event)"
+                [options]="stationOnlyProviderOptions()"
+                [placeholder]="stationOnlyProviderRequired() ? 'Elige quién la atiende' : 'Sin asignar'"
+              ></app-selector>
+            }
+            @if (stationOnlyProviderRequired() && !stationOnlyProviderId()) {
+              <p class="text-xs text-text-secondary mt-1">Esta estación exige un responsable. Elige quién la atiende.</p>
+            }
+          </div>
+        }
+      }
+
       <!-- Service search (hidden when product is pre-selected) -->
-      @if (!initialProduct()) {
+      @if (!initialProduct() && !stationOnly()) {
+        @if (serviceOptionalStations().length > 0) {
+          <button
+            type="button"
+            class="w-full flex items-center justify-center gap-2 px-4 py-3 mb-3 rounded-lg border border-border bg-surface hover:border-primary/40 hover:bg-primary/5 transition-all text-sm font-medium text-text-secondary hover:text-primary"
+            (click)="enterStationOnly()"
+          >
+            <app-icon name="map-pin" [size]="16"></app-icon>
+            Sin servicio (solo la estación)
+          </button>
+        }
         @if (loadingServices()) {
           <div class="loading-state">
             <app-spinner size="md" color="primary"></app-spinner>
@@ -158,7 +269,7 @@
       }
 
       <!-- Date + Channel (always visible when service is selected) -->
-      @if (selectedService()) {
+      @if (selectedService() && !stationOnly()) {
         @if (!posMode() && !isFreeBooking() && !isPlan()) {
           <app-booking-series-form
             [base]="seriesBase()"
@@ -625,7 +736,11 @@
           </div>
           <div class="section-title">
             <span class="title-text">Cliente</span>
-            <span class="title-required">*</span>
+            @if (stationOnly()) {
+              <span class="title-optional">(opcional)</span>
+            } @else {
+              <span class="title-required">*</span>
+            }
           </div>
         </div>
 
@@ -815,7 +930,64 @@
   }
 
   <!-- Confirmation Step -->
-  @if (currentStep() === confirmStep() && !linkedBooking()) {
+  @if (currentStep() === confirmStep() && !linkedBooking() && stationOnly()) {
+    <div class="step-content fade-in">
+      <div class="confirmation-summary">
+        <div class="confirm-section">
+          <div class="confirm-label">
+            <app-icon name="map-pin" [size]="14"></app-icon>
+            Estación
+          </div>
+          <div class="confirm-value">{{ stationOnlyStation()?.name }}</div>
+          <div class="confirm-meta">
+            <span class="summary-chip">Sin servicio: solo el espacio</span>
+          </div>
+        </div>
+        <div class="confirm-section">
+          <div class="confirm-label">
+            <app-icon name="calendar" [size]="14"></app-icon>
+            Fecha y Hora
+          </div>
+          <div class="confirm-value">
+            {{ formatDate(selectedDate()) }} &middot; {{ formatTime(startTime()) }} &rarr; {{ formatTime(endTime()) }}
+          </div>
+        </div>
+        <div class="confirm-section">
+          <div class="confirm-label">
+            <app-icon name="user" [size]="14"></app-icon>
+            Cliente
+          </div>
+          <div class="confirm-value">
+            @if (selectedCustomer(); as customer) {
+              {{ customer.first_name }} {{ customer.last_name }}
+            } @else {
+              Sin cliente
+            }
+          </div>
+        </div>
+        @if (stationOnlyProviderId()) {
+          <div class="confirm-section">
+            <div class="confirm-label">
+              <app-icon name="users" [size]="14"></app-icon>
+              Responsable
+            </div>
+            <div class="confirm-value">{{ stationOnlyProviderLabel() }}</div>
+          </div>
+        }
+        @if (notes()) {
+          <div class="confirm-section">
+            <div class="confirm-label">
+              <app-icon name="file-text" [size]="14"></app-icon>
+              Notas
+            </div>
+            <div class="confirm-value">{{ notes() }}</div>
+          </div>
+        }
+      </div>
+    </div>
+  }
+
+  @if (currentStep() === confirmStep() && !linkedBooking() && !stationOnly()) {
     <div class="step-content fade-in">
       <div class="confirmation-summary">
         <!-- Service -->

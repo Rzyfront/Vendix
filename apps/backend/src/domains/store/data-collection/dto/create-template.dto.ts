@@ -146,7 +146,7 @@ export class CreateTemplateDto {
 
   /**
    * Bloques fijos de la recepción (Asignar) que la plantilla muestra.
-   * Servicio y técnico van siempre; presupuesto, productos y notas los puede
+   * Servicio y técnico van siempre (obligatorios según la estación, QUI-1167); presupuesto, productos y notas los puede
    * quitar el administrador por plantilla. Sin valor: visibles.
    */
   @IsOptional()

@@ -812,14 +812,24 @@ span {
 }
 
 /* Control compacto de entrega: casilla de 20px; verde cuando se entregó. */
+/* Entrega del ítem: botón pequeño de icono al inicio del detalle del producto
+   (paquete para marcar; caja con check cuando ya se entregó). */
+.oi-desk-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+}
+
 .oi-deliver {
   display: inline-flex;
-  height: 1.25rem;
-  width: 1.25rem;
+  height: 1.5rem;
+  width: 1.5rem;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  border-radius: 0.375rem;
-  border: 2px solid var(--color-success);
+  border-radius: 9999px;
+  border: 1px solid var(--color-success);
   background: var(--color-surface);
   color: var(--color-success);
   cursor: pointer;
@@ -838,12 +848,12 @@ span {
   background: var(--color-success);
   color: var(--color-surface);
   cursor: default;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-success) 20%, transparent);
 }
 
 .oi-deliver--waiting {
   border-style: dashed;
   border-color: var(--color-border);
+  color: var(--color-text-secondary);
   cursor: not-allowed;
 }
 
@@ -855,6 +865,13 @@ span {
 .oi-focus:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
+}
+
+/* Acción deshabilitada con motivo: el host de app-tooltip es inline-block y
+   encogía el botón al ancho de su texto; aquí ocupa la sección como las demás. */
+app-tooltip.od-action-tip {
+  display: block;
+  width: 100%;
 }
 
 .oi-disabled-wrap app-button {

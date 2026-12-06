@@ -7,6 +7,7 @@ import { booking_status_enum } from '@prisma/client';
 import { AvailabilityService } from './availability.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
+import { isStationOnlyBooking } from './station-only-booking.util';
 
 /** Statuses a confirm/cancel link can still act on; any later state is final for the link. */
 const TOKEN_ACTIONABLE_STATUSES: booking_status_enum[] = ['pending', 'confirmed'];
@@ -115,9 +116,11 @@ export class BookingConfirmationService {
         : String(booking.date).split('T')[0];
     const customerName = `${booking.customer?.first_name ?? ''} ${booking.customer?.last_name ?? ''}`.trim();
     const serviceName = booking.product?.name ?? 'Servicio';
+    // QUI-1167: a booking without a service is always a station booking.
+    const holdsStation = isStationOnlyBooking(booking) || booking.product?.requires_station === true;
 
     if (tokenRecord.action === 'confirm') {
-      if (booking.product?.requires_station && !this.allocationCoordinator) {
+      if (holdsStation && !this.allocationCoordinator) {
         throw new VendixHttpException(ErrorCodes.STATION_012);
       }
       await this.prisma.withoutScope().$transaction(async (tx) => {
@@ -126,7 +129,7 @@ export class BookingConfirmationService {
           data: { used: true, used_at: new Date() },
         });
         if (tokenClaim.count !== 1) throw new VendixHttpException(ErrorCodes.BOOK_CONFIRM_002);
-        if (booking.product?.requires_station) {
+        if (holdsStation) {
           const allocation = await tx.service_allocations.findFirst({
             where: { store_id: booking.store_id, booking_id: booking.id, state: { in: ['held', 'payment_pending', 'confirmed'] }, OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }] },
             select: { id: true },
@@ -151,7 +154,8 @@ export class BookingConfirmationService {
       // The customer already has the token; rejecting would be a worse
       // experience than flagging the conflict for the staff to resolve.
       let slotAvailable = true;
-      try {
+      // A booking without a service already holds its confirmed allocation (checked above).
+      if (booking.product_id !== null) try {
         slotAvailable = await this.availabilityService.isSlotAvailable(
           booking.product_id,
           dateStr,
@@ -192,7 +196,7 @@ export class BookingConfirmationService {
         });
       }
     } else if (tokenRecord.action === 'cancel') {
-      if (booking.product?.requires_station && !this.allocationCoordinator) {
+      if (holdsStation && !this.allocationCoordinator) {
         throw new VendixHttpException(ErrorCodes.STATION_012);
       }
       await this.prisma.withoutScope().$transaction(async (tx) => {
@@ -209,7 +213,7 @@ export class BookingConfirmationService {
           data: { status: 'cancelled', updated_at: new Date() },
         });
         if (statusClaim.count !== 1) throw new VendixHttpException(ErrorCodes.BOOK_CONFIRM_003);
-        if (booking.product?.requires_station) {
+        if (holdsStation) {
           await this.allocationCoordinator!.releaseBooking(tx, booking.store_id, booking.id, 'cancelled');
         }
         await releasePlanSeatsForBookingInTx(tx, booking.id);

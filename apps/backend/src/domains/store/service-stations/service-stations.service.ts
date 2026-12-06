@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
+import { resolveStationUsageRules } from './station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ALLOCATION_OF_OCCUPYING_BOOKING } from '../reservations/booking-occupancy.util';
@@ -131,7 +132,8 @@ export class ServiceStationsService {
       services.length
         ? this.prisma.products.findMany({
             where: { store_id: this.storeId, id: { in: services.map((item) => item.product_id) } },
-            select: { id: true, name: true, base_price: true, service_duration_minutes: true },
+            // booking_mode: a service that demands a provider keeps asking for one (QUI-1167).
+            select: { id: true, name: true, base_price: true, service_duration_minutes: true, booking_mode: true },
           })
         : [],
       assignments.length
@@ -158,6 +160,11 @@ export class ServiceStationsService {
       qr_status: station.public_id ? 'ready' : 'unavailable',
       services: services.map((item) => ({ ...item, product: productById.get(item.product_id) ?? null })),
       providers: assignments.map((item) => ({ ...item, provider: providerById.get(item.provider_id) ?? null })),
+      // QUI-1167: one usage rule per station, read the same way by every channel.
+      usage_rules: resolveStationUsageRules(station, {
+        hasActiveProviders: providers.some((provider) => provider.is_active),
+        hasServices: services.length > 0,
+      }),
     };
   }
 
@@ -238,6 +245,8 @@ export class ServiceStationsService {
           rental_tax_category_id: dto.rental_tax_category_id ?? null,
           rental_tax_is_inclusive: dto.rental_tax_is_inclusive ?? true,
           intake_template_id: dto.intake_template_id ?? null,
+          service_optional: dto.service_optional ?? false,
+          provider_optional: dto.provider_optional ?? false,
           ...this.depositRulesData(dto),
           // A new station books free-length by default; an explicit value wins.
           booking_duration_mode: dto.booking_duration_mode ?? 'free',
@@ -289,6 +298,8 @@ export class ServiceStationsService {
           ...(dto.rental_tax_category_id !== undefined && { rental_tax_category_id: dto.rental_tax_category_id }),
           ...(dto.rental_tax_is_inclusive !== undefined && { rental_tax_is_inclusive: dto.rental_tax_is_inclusive }),
           ...(dto.intake_template_id !== undefined && { intake_template_id: dto.intake_template_id }),
+          ...(dto.service_optional !== undefined && { service_optional: dto.service_optional }),
+          ...(dto.provider_optional !== undefined && { provider_optional: dto.provider_optional }),
           ...this.depositRulesData(dto),
           updated_at: new Date(),
         },

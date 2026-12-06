@@ -21,6 +21,7 @@ import {
   StickyHeaderBadgeColor,
   StickyHeaderComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../../shared/components';
 import type { PaymentSubmit } from '../../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -30,7 +31,9 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils/api-erro
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { environment } from '../../../../../../../../environments/environment';
-import { OrderPaymentModalComponent } from '../../../../orders/components/order-payment-modal/order-payment-modal.component';
+import { OrderPaymentModalComponent, type OrderPaymentPaidLine } from '../../../../orders/components/order-payment-modal/order-payment-modal.component';
+import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { buildSessionPreBill, heldDepositApplicable, sessionPaidLines } from './utils/session-pre-bill.util';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import type { Order, PayOrderDto } from '../../../../orders/interfaces/order.interface';
 import { PaymentMethodsService } from '../../../../settings/payments/services/payment-methods.service';
@@ -44,6 +47,7 @@ import {
   ServiceStation,
   ServiceStationsService,
   SessionAccountPart,
+  SessionCharge,
   SessionDeposit,
   StationServiceOption,
 } from '../service-stations.service';
@@ -58,6 +62,10 @@ import {
   shouldWarnNextReservation,
 } from '../station-clock.util';
 import { stationTypeLabel } from '../station-type-labels';
+import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
+import type { AddItemsProductFilter } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
+import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/interfaces';
+import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
 
@@ -71,6 +79,8 @@ interface SessionOrderItem {
   final_unit_price?: number | string | null;
   tax_rate?: number | string | null;
   item_type?: string;
+  /** QUI-1170: line note, shown as a pill with a tooltip. */
+  notes?: string | null;
 }
 
 interface SessionOrder {
@@ -84,6 +94,10 @@ interface SessionOrder {
   customer?: { id?: number } | null;
   customer_id?: number | null;
   order_items?: SessionOrderItem[];
+  /** QUI-1170: order note, always visible on the items panel. */
+  notes?: string | null;
+  /** QUI-1170: payments of the account (method and amount) for the summary panel. */
+  payments?: SessionOrderPayment[];
 }
 
 type SessionDetail = ServiceSessionRow & {
@@ -99,6 +113,8 @@ type SessionDetail = ServiceSessionRow & {
   consumption?: SessionAccountPart | null;
   /** S11: what is still to collect across the rental and the consumption orders. */
   to_collect?: number;
+  /** QUI-1169: what was already paid (anticipo, abonos, with method) and the balance to collect. */
+  charge?: SessionCharge | null;
   order_id?: number | null;
   settled_at?: string | null;
   /** Copy of the station rental rate taken when the session opened (S10); null billing mode = legacy session. */
@@ -178,6 +194,8 @@ function toCents(value: number | string | null | undefined): number {
     CustomerSelectComponent,
     OrderPaymentModalComponent,
     DepositPanelComponent,
+    AddItemsModalComponent,
+    TooltipComponent,
   ],
   templateUrl: './service-session-page.component.html',
 })
@@ -195,6 +213,7 @@ export class ServiceSessionPageComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly currencyService = inject(CurrencyFormatService);
+  private readonly preCuentaPrint = inject(PosPreCuentaPrintService);
 
   protected readonly Number = Number;
   readonly currencyCode = this.currencyService.currencyCode;
@@ -236,6 +255,10 @@ export class ServiceSessionPageComponent {
   readonly addUnitPrice = signal<number | null>(null);
   readonly addPriceEdited = signal(false);
   readonly addingItem = signal(false);
+  /** QUI-1170: the table products modal (search, categories, quantities, notes). */
+  readonly showAddItemsModal = signal(false);
+  /** QUI-1170: the old inline form stays for a manual unit price, folded by default. */
+  readonly showManualPriceForm = signal(false);
 
   // Extend
   readonly showExtendModal = signal(false);
@@ -337,13 +360,26 @@ export class ServiceSessionPageComponent {
 
   /** Order the pay modal collects: the rental order while collecting the rental, else the session account. */
   private readonly payTarget = computed(() => this.rentalPayOrder() ?? this.order());
-  readonly payBalance = computed(() => {
+  /** Order balance before the held anticipo (what the order itself still owes). */
+  private readonly payOrderBalance = computed(() => {
     const target = this.payTarget();
     return target ? toCents(target.remaining_balance ?? target.grand_total) / 100 : 0;
   });
+  /**
+   * QUI-1169 r1: part of the held anticipo that pays the session account. Shown and discounted here, applied by
+   * the backend only when the payment is confirmed. Never on the separate rental order.
+   */
+  readonly payHeldDeposit = computed(() =>
+    this.rentalPayOrder() ? 0 : heldDepositApplicable(this.session()?.charge, this.payOrderBalance()),
+  );
+  readonly payBalance = computed(() => Math.max(0, toCents(this.payOrderBalance()) - toCents(this.payHeldDeposit())) / 100);
+  /**
+   * Abonos already settled on the order. QUI-1169 r2: measured on the order balance WITHOUT the held anticipo,
+   * so the anticipo alone never turns the modal into an editable abono (the modal discounts it via `heldDeposit`).
+   */
   readonly payHasPartial = computed(() => {
     const target = this.payTarget();
-    const balanceCents = Math.round(this.payBalance() * 100);
+    const balanceCents = toCents(this.payOrderBalance());
     return !!target && balanceCents > 0 && balanceCents < toCents(target.grand_total);
   });
 
@@ -364,6 +400,7 @@ export class ServiceSessionPageComponent {
       this.isPaused()
         ? { id: 'resume', label: 'Reanudar', variant: 'outline', icon: 'play', loading: this.saving() }
         : { id: 'pause', label: 'Pausar', variant: 'outline', icon: 'pause', loading: this.saving() },
+      { id: 'precuenta', label: 'Imprimir precuenta', variant: 'outline', icon: 'printer' },
       { id: 'charge', label: 'Cobrar', variant: 'primary', icon: 'credit-card', loading: this.preparingCharge() },
       { id: 'close', label: 'Cerrar', variant: 'danger', icon: 'check-circle', loading: this.saving() },
     ];
@@ -371,18 +408,22 @@ export class ServiceSessionPageComponent {
 
   readonly linkedServiceIds = computed<number[]>(() => this.station()?.services?.map((s) => s.product_id) ?? []);
 
+  /** QUI-1170: the products modal offers what the old selector offered (same rule, same helper). */
+  readonly stationProductFilter = computed<AddItemsProductFilter>(() => {
+    const linked = this.linkedServiceIds();
+    return (row) => isStationCatalogRow(row, linked);
+  });
+
+  /** QUI-1170: payments of the account with their method, for the summary panel. */
+  readonly paymentLines = computed(() => sessionPaymentLines(this.order()?.payments));
+
   readonly catalogOptions = computed<SelectorOption[]>(() => {
     const linked = this.linkedServiceIds();
     const byId = new Map(this.catalog().map((p) => [p.id, p]));
     const max = this.catalogSearchTerm().trim() ? CATALOG_SEARCH_LIMIT : CATALOG_INITIAL_LIMIT;
     return this.catalogSearchIds()
       .map((id) => byId.get(id))
-      .filter((prod): prod is SellableProduct => {
-        if (!prod) return false;
-        if (prod.is_ingredient === true || prod.is_sellable === false) return false;
-        if (prod.product_type === 'service' && linked.length) return linked.includes(prod.id);
-        return true;
-      })
+      .filter((prod): prod is SellableProduct => !!prod && isStationCatalogRow(prod, linked))
       .slice(0, max)
       .map((prod) => ({
         value: prod.id,
@@ -633,6 +674,9 @@ export class ServiceSessionPageComponent {
       case 'charge':
         this.openCharge();
         break;
+      case 'precuenta':
+        this.printPreCuenta();
+        break;
       case 'close':
         void this.requestClose();
         break;
@@ -784,6 +828,40 @@ export class ServiceSessionPageComponent {
         error: (error: unknown) => {
           this.addingItem.set(false);
           this.toast.error(this.errorText(error, 'No fue posible agregar el ítem a la cuenta.'));
+        },
+      });
+  }
+
+  /**
+   * QUI-1170: lines picked in the products modal go to the session account in one
+   * all-or-nothing call (same endpoint the walk-in uses). Catalog price; the note
+   * of each line travels with it. The modal stays open on error so nothing is lost.
+   */
+  onModalAddItems(items: TableSessionAddItem[]): void {
+    const current = this.session();
+    if (!current || !items.length || this.addingItem()) return;
+    this.addingItem.set(true);
+    this.api
+      .addItemsBulk(
+        current.id,
+        items.map((item) => ({
+          product_id: item.product_id,
+          product_variant_id: item.product_variant_id,
+          quantity: item.quantity,
+          notes: item.notes,
+        })),
+      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.addingItem.set(false);
+          this.showAddItemsModal.set(false);
+          this.toast.success(items.length === 1 ? 'Ítem agregado a la cuenta de la estación.' : `${items.length} ítems agregados a la cuenta de la estación.`);
+          this.refreshSession();
+        },
+        error: (error: unknown) => {
+          this.addingItem.set(false);
+          this.toast.error(this.errorText(error, 'No fue posible agregar los ítems a la cuenta.'));
         },
       });
   }
@@ -1100,6 +1178,49 @@ export class ServiceSessionPageComponent {
   /** The order modal reads totals, number and payments; the session order carries them. */
   readonly payOrder = computed(() => this.payTarget() as unknown as Order | null);
 
+  /** QUI-1169: anticipo and abonos already settled on the order being charged, with their method. */
+  readonly payPaidLines = computed<OrderPaymentPaidLine[]>(() => sessionPaidLines(this.session()?.charge, this.payTarget()?.id, this.payHeldDeposit()));
+
+  // ---------- Pre-bill (QUI-1169) ----------
+
+  /**
+   * Prints the pre-bill with the POS ticket format and printer: what was consumed, the
+   * anticipo with its payment method, the abonos and the balance (or «PAGADO»).
+   */
+  printPreCuenta(): void {
+    const current = this.session();
+    if (!current) return;
+    // Reload first: another user may have added items or payments since this screen loaded.
+    this.api
+      .getSession(current.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (full: SessionDetail | null) => {
+          if (full) this.applySession(full);
+          this.printLoadedPreCuenta();
+        },
+        error: () => this.printLoadedPreCuenta(),
+      });
+  }
+
+  private printLoadedPreCuenta(): void {
+    const current = this.session();
+    const order = this.order();
+    if (!current || !order) {
+      this.toast.info('La atención aún no tiene consumos para la precuenta.');
+      return;
+    }
+    void this.preCuentaPrint.printPreCuentaDoc(
+      buildSessionPreBill({
+        order,
+        rental: current.rental,
+        charge: current.charge,
+        customerName: this.customerName(),
+        fallbackDue: this.accountDue(),
+      }),
+    );
+  }
+
   onPaymentSubmitted(submit: PaymentSubmit): void {
     const order = this.payTarget();
     if (!order) return;
@@ -1124,6 +1245,12 @@ export class ServiceSessionPageComponent {
         ...(leg.reference ? { payment_reference: leg.reference } : {}),
         ...(leg.bankAccountId != null ? { bank_account_id: leg.bankAccountId } : {}),
       }));
+    }
+    // QUI-1169 r2: a `draft` session account is always charged for its whole balance (flow/pay ignores
+    // `amount` there), so a smaller typed amount would be recorded as the full balance: refuse it.
+    if (order.state === 'draft' && toCents(submit.amount) < toCents(this.payBalance())) {
+      this.toast.error('La cuenta de la atención se cobra por el saldo completo: no admite abonos parciales desde este cobro.');
+      return;
     }
     // A partly paid account is charged by the typed amount, not by the full total.
     if (this.payHasPartial()) dto.amount = submit.amount;

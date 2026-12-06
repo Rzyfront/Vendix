@@ -50,7 +50,7 @@
               }
             </p>
             <p class="text-xs text-[var(--color-text-secondary)] truncate">
-              {{ booking.product?.name }}
+              {{ booking.product?.name ?? 'Uso de la estación' }}
               @if (booking.product?.service_duration_minutes) {
                 · {{ booking.product?.service_duration_minutes }}min
               }

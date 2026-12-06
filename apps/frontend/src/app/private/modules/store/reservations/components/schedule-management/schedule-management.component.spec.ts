@@ -69,6 +69,21 @@ describe('ScheduleManagementComponent — horario de la tienda / horario propio'
     expect(component.usesStoreHours()).toBeFalse();
   });
 
+  it('QUI-1168: el interruptor «Puede atender servicios simultáneos» arranca apagado y se guarda en el proveedor', () => {
+    const { component, service } = setup({ has_own_schedule: true });
+    expect(component.selectedProvider()?.allows_concurrent_services).toBeFalsy();
+    component.setAllowsConcurrentServices(true);
+    expect(service.updateProvider).toHaveBeenCalledWith(7, { allows_concurrent_services: true });
+    expect(component.selectedProvider()?.allows_concurrent_services).toBeTrue();
+    // Apagarlo de nuevo también se guarda; repetir el mismo valor no llama al servidor.
+    component.setAllowsConcurrentServices(true);
+    expect(service.updateProvider).toHaveBeenCalledTimes(1);
+    component.setAllowsConcurrentServices(false);
+    expect(service.updateProvider).toHaveBeenCalledWith(7, { allows_concurrent_services: false });
+    expect(component.selectedProvider()?.allows_concurrent_services).toBeFalse();
+    expect(component.selectedProvider()?.has_own_schedule).toBeTrue();
+  });
+
   it('editar nombre, bio o estado activo conserva has_own_schedule en memoria', () => {
     const { component, service } = setup({
       id: 7,

@@ -55,8 +55,12 @@
         <!-- Service card -->
         <div class="info-card">
           <div class="info-card-icon">
-            @if (b.product?.image_url && !imageErrors()[b.product!.id]) {
-              <img [src]="b.product?.image_url" [alt]="b.product?.name" class="service-img" (error)="onImageError(b.product!.id)">
+            @if (b.product; as product) {
+              @if (product.image_url && !imageErrors()[product.id]) {
+                <img [src]="product.image_url" [alt]="product.name" class="service-img" (error)="onImageError(product.id)">
+              } @else {
+                <app-icon name="briefcase" [size]="18"></app-icon>
+              }
             } @else {
               <app-icon name="briefcase" [size]="18"></app-icon>
             }
@@ -66,7 +70,7 @@
               Servicio
               <app-tooltip size="sm" position="top">Detalles del servicio reservado</app-tooltip>
             </span>
-            <span class="info-value">{{ b.product?.name }}</span>
+            <span class="info-value">{{ b.product?.name ?? 'Uso de la estación' }}</span>
             <span class="info-meta">
               @if (b.product?.service_duration_minutes) { {{ b.product?.service_duration_minutes }} min }
               @if (b.product?.service_duration_minutes && b.product?.base_price) { · }
@@ -528,7 +532,7 @@
           <app-icon name="calendar-clock" [size]="18" class="text-[var(--color-primary)]"></app-icon>
           <div>
             <h4 class="reschedule-title">Reagendar reserva</h4>
-            <p class="reschedule-subtitle">{{ b.product?.name }} · {{ b.customer?.first_name }} {{ b.customer?.last_name }}</p>
+            <p class="reschedule-subtitle">{{ b.product?.name ?? 'Uso de la estación' }} · {{ b.customer?.first_name }} {{ b.customer?.last_name }}</p>
           </div>
         </div>
 

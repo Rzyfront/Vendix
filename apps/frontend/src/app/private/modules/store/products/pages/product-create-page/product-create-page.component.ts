@@ -1,5 +1,5 @@
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
-import { providerDisplayName, providerSubtitle } from '../../../../../../shared/utils/provider-display-name';
+import { providerDisplayName } from '../../../../../../shared/utils/provider-display-name';
 import {
   afterNextRender,
   Component,
@@ -78,6 +78,10 @@ import { BrandsService } from '../../services/brands.service';
 import { TaxesService } from '../../services/taxes.service';
 import { ReservationsService } from '../../../reservations/services/reservations.service';
 import { ServiceProvider } from '../../../reservations/interfaces/reservation.interface';
+import {
+  buildServiceProviderOptions,
+  serviceProviderErrorMessage,
+} from '../../utils/service-provider-options.util';
 import { CategoryQuickCreateComponent } from '../../components/category-quick-create.component';
 import { BrandQuickCreateComponent } from '../../components/brand-quick-create.component';
 import { TaxQuickCreateComponent } from '../../components/tax-quick-create.component';
@@ -1321,14 +1325,10 @@ export class ProductCreatePageComponent {
     this.assignedProviders().map((p) => p.id),
   );
 
+  // Only active providers can be picked; assigned ones that were deactivated
+  // stay listed (marked "Inactivo") so they can be removed.
   readonly providerSelectorOptions = computed<MultiSelectorOption[]>(() =>
-    this.allProviders().map((p) => {
-      return {
-        value: p.id,
-        label: providerDisplayName(p) || `Proveedor #${p.id}`,
-        description: providerSubtitle(p) || undefined,
-      };
-    }),
+    buildServiceProviderOptions(this.allProviders(), this.assignedProviders()),
   );
 
   // Promotions
@@ -1528,8 +1528,9 @@ export class ProductCreatePageComponent {
 
   /**
    * S10: the user picked another duration unit — convert the visible number so the duration
-   * stays the same (3 h -> 180 min, 2 days -> 48 h). Falls back to minutes when the new unit
-   * cannot express it exactly. Only user picks reach here (selector output), never form loads.
+   * stays the same (3 h -> 180 min, 2 days -> 48 h). When the new unit cannot express it
+   * exactly, the typed number is kept in the picked unit (1 + «Horas» = 1 h). Only user picks
+   * reach here (selector output), never form loads.
    */
   onServiceDurationUnitPicked(): void {
     const control = this.productForm.get('service_duration_minutes');
@@ -6370,15 +6371,17 @@ export class ProductCreatePageComponent {
 
   loadProviders(productId: number): void {
     this.loadingProviders.set(true);
-    this.reservationsService.getProvidersForService(productId).subscribe({
-      next: (providers) => {
-        this.assignedProviders.set(providers);
-        this.loadingProviders.set(false);
-      },
-      error: () => {
-        this.loadingProviders.set(false);
-      },
-    });
+    this.reservationsService
+      .getProvidersForService(productId, { includeInactive: true })
+      .subscribe({
+        next: (providers) => {
+          this.assignedProviders.set(providers);
+          this.loadingProviders.set(false);
+        },
+        error: () => {
+          this.loadingProviders.set(false);
+        },
+      });
   }
 
   loadAllProviders(): void {
@@ -6413,8 +6416,12 @@ export class ProductCreatePageComponent {
           this.toastService.success('Proveedor asignado al servicio');
           this.loadProviders(this.productId!);
         },
-        error: () => {
-          this.toastService.error('Error al asignar proveedor');
+        error: (err) => {
+          this.toastService.error(
+            serviceProviderErrorMessage(err, 'No se pudo asignar el profesional al servicio'),
+          );
+          // Re-sync the selector with what is really assigned.
+          this.loadProviders(this.productId!);
         },
       });
   }
@@ -6428,8 +6435,10 @@ export class ProductCreatePageComponent {
           this.toastService.success('Proveedor removido del servicio');
           this.loadProviders(this.productId!);
         },
-        error: () => {
-          this.toastService.error('Error al remover proveedor');
+        error: (err) => {
+          this.toastService.error(
+            serviceProviderErrorMessage(err, 'No se pudo quitar el profesional del servicio'),
+          );
         },
       });
   }

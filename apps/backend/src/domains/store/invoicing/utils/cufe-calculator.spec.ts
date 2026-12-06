@@ -662,4 +662,94 @@ describe('CufeCalculator', () => {
       ).toBe(CufeCalculator.generate({ ...base, issuer_nit: '900123456' }));
     });
   });
+  describe('generateSupportDocumentCuds (Res. 000167/2021 v1.1 §14.1.1.2)', () => {
+    // Vector publicado por el propio anexo técnico del documento soporte.
+    const annex = {
+      document_number: '0000000001',
+      issue_date: '2020-10-24',
+      issue_time: '14:04:35-05:00',
+      total_before_tax: '15000.00',
+      tax_iva: '19.00',
+      total_amount: '16350.00',
+      seller_id: '900373076',
+      seller_document_type: '31',
+      buyer_nit: '8355990',
+      software_pin: '12345',
+      environment: '1',
+    };
+
+    it('reproduces the CUDS published by the annex', () => {
+      expect(CufeCalculator.generateSupportDocumentCuds(annex)).toBe(
+        'bf4bb6920d5054ac065ddb7e6df0398e63e3ba2ff29cb341edd7d46ee8f2ea1802f84aaca91a19a24623e5e3baff3a71',
+      );
+    });
+
+    it('hashes a single IVA pair, then seller (SNO) before buyer (ABS)', () => {
+      const expected = createHash('sha384')
+        .update(
+          '0000000001' +
+            '2020-10-24' +
+            '14:04:35-05:00' +
+            '15000.00' +
+            '01' +
+            '19.00' +
+            '16350.00' +
+            '900373076' +
+            '8355990' +
+            '12345' +
+            '1',
+        )
+        .digest('hex');
+      expect(CufeCalculator.generateSupportDocumentCuds(annex)).toBe(expected);
+    });
+
+    it('is not the 15-field CUFE shape', () => {
+      const cufe_shape = CufeCalculator.generate({
+        invoice_number: annex.document_number,
+        issue_date: annex.issue_date,
+        issue_time: annex.issue_time,
+        total_before_tax: annex.total_before_tax,
+        tax_iva: annex.tax_iva,
+        total_amount: annex.total_amount,
+        issuer_nit: annex.buyer_nit,
+        customer_nit: annex.seller_id,
+        customer_document_type: '31',
+        technical_key: annex.software_pin,
+        environment: annex.environment,
+      });
+      expect(CufeCalculator.generateSupportDocumentCuds(annex)).not.toBe(
+        cufe_shape,
+      );
+    });
+
+    it('normalizes amounts and strips the DV of NIT parties', () => {
+      expect(
+        CufeCalculator.generateSupportDocumentCuds({
+          ...annex,
+          total_before_tax: '15000',
+          tax_iva: '19',
+          total_amount: '16350',
+          seller_id: '900373076-5',
+          buyer_nit: '8355990-1',
+        }),
+      ).toBe(CufeCalculator.generateSupportDocumentCuds(annex));
+    });
+
+    it('keeps a non-NIT seller id whole (cédula has no DV)', () => {
+      const with_cc = CufeCalculator.generateSupportDocumentCuds({
+        ...annex,
+        seller_id: '10203040',
+        seller_document_type: '13',
+      });
+      const expected = createHash('sha384')
+        .update(
+          '00000000012020-10-2414:04:35-05:0015000.000119.0016350.00' +
+            '10203040' +
+            '8355990' +
+            '123451',
+        )
+        .digest('hex');
+      expect(with_cc).toBe(expected);
+    });
+  });
 });

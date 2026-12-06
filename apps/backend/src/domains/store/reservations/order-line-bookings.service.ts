@@ -694,7 +694,8 @@ export class OrderLineBookingsService {
     let toCancel = active
       .filter((booking) => {
         if (keep.has(booking.id)) return false;
-        if (booking.product?.requires_station) return true;
+        // QUI-1167: a booking without a service is a station booking.
+        if (booking.product_id === null || booking.product?.requires_station) return true;
         const at = claims.findIndex(
           (line) =>
             line.product_id === booking.product_id &&
@@ -874,6 +875,12 @@ export class OrderLineBookingsService {
       day,
     );
     if (span.endMin <= span.startMin) return false;
+    // QUI-1168: a provider that attends simultaneous services never conflicts.
+    const provider = await tx.service_providers.findFirst({
+      where: { id: b.provider_id!, store_id: storeId },
+      select: { allows_concurrent_services: true },
+    });
+    if (provider?.allows_concurrent_services === true) return false;
     const scanTo = endDate ?? bookingEndDateFor(day, b.start_time!, b.end_time!) ?? day;
     const candidates = await tx.bookings.findMany({
       where: {
