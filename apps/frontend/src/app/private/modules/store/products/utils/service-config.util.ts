@@ -63,11 +63,10 @@ export function perHourPriceFromTotal(total: unknown, hours: number | null): num
 }
 
 /**
- * QUI-1122: stored minutes shown in their saved unit, with the same rule the unit picker
- * uses (`convertDurationAmount`): the unit is kept when the minutes can be written with up
- * to 2 decimals that are exactly the same minutes (90 min in hours -> 1.5, 720 min in
- * days -> 0.5). Otherwise (or without a duration) it falls back to minutes, so the stored
- * duration never changes just by showing it.
+ * QUI-1122 (Rafael 6-dic): stored minutes shown in their saved unit as a whole number
+ * (750 days -> 1 080 000 min -> 750 days). The duration is always an integer in its unit,
+ * so legacy data that is not an exact multiple of its unit (90 min saved in hours) falls
+ * back to minutes. Showing it never changes the stored minutes.
  */
 export function durationInUnit(
   minutes: number | null | undefined,
@@ -76,31 +75,8 @@ export function durationInUnit(
   if (!minutes || minutes <= 0) return { amount: null, unit: 'minute' };
   const target: ServiceDurationUnit = unit === 'hour' || unit === 'day' ? unit : 'minute';
   const factor = UNIT_MINUTES[target];
-  const amount = Math.round((minutes / factor) * 100) / 100;
-  if (Math.abs(amount * factor - minutes) < 1e-6) return { amount, unit: target };
-  return { amount: minutes, unit: 'minute' };
-}
-
-/**
- * Converts the visible duration number when the unit changes (S10): 3 h -> 180 min,
- * 2 days -> 48 h, 90 min -> 1.5 h, when the value is exact in the new unit (up to 2
- * decimals that round-trip to the same minutes). Otherwise the typed number is kept in the
- * unit the user picked (1 min -> «Horas» = 1 h): the picked unit always wins, so the form
- * never jumps back to minutes and saves 1 minute when the user meant 1 hour (hotfix 6-dic).
- * Empty or non-positive amounts are returned as typed.
- */
-export function convertDurationAmount(
-  amount: unknown,
-  fromUnit: unknown,
-  toUnit: unknown,
-): { amount: number | null; unit: ServiceDurationUnit } {
-  const target: ServiceDurationUnit = toUnit === 'hour' || toUnit === 'day' ? toUnit : 'minute';
-  const minutes = serviceDurationMinutes(amount, fromUnit);
-  if (minutes == null) return { amount: toFiniteNumber(amount), unit: target };
-  const factor = UNIT_MINUTES[target];
-  const converted = Math.round((minutes / factor) * 100) / 100;
-  if (Math.abs(converted * factor - minutes) < 1e-6) return { amount: converted, unit: target };
-  return { amount: toFiniteNumber(amount), unit: target };
+  if (Number.isInteger(minutes / factor)) return { amount: minutes / factor, unit: target };
+  return { amount: Math.round(minutes), unit: 'minute' };
 }
 
 /**

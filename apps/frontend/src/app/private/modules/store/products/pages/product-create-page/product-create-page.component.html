@@ -1868,6 +1868,8 @@
                   label="Duración"
                   type="number"
                   formControlName="service_duration_minutes"
+                  step="1"
+                  min="1"
                   placeholder="Ej. 60"
                   tooltipText="Duración estimada del servicio. Define la franja horaria que bloquea al proveedor."
                   customWrapperClass="!mt-0"
@@ -1877,7 +1879,6 @@
                   label="Unidad"
                   [options]="serviceDurationUnitOptions"
                   formControlName="service_duration_unit"
-                  (valueChange)="onServiceDurationUnitPicked()"
                   customWrapperClass="!mt-0 w-28 sm:w-32"
                 ></app-selector>
               </div>
@@ -3625,6 +3626,8 @@
                               size="sm"
                               [(ngModel)]="variant.duration_amount"
                               [ngModelOptions]="{ standalone: true }"
+                              step="1"
+                              min="1"
                               placeholder="Hereda del producto"
                               customWrapperClass="!mt-0"
                             ></app-input>
@@ -3966,6 +3969,8 @@
                               size="sm"
                               [(ngModel)]="variant.duration_amount"
                               [ngModelOptions]="{ standalone: true }"
+                              step="1"
+                              min="1"
                               placeholder="Hereda"
                               customWrapperClass="!mt-0 w-20"
                             ></app-input>

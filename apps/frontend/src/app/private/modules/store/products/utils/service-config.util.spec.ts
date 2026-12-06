@@ -1,5 +1,4 @@
 import {
-  convertDurationAmount,
   groupPricePreview,
   initialPlanPriceMode,
   isDayLongService,
@@ -37,34 +36,6 @@ describe('service-config.util (QUI-1090)', () => {
       expect(perHourTotal(50000, null)).toBeNull();
       expect(perHourTotal('', 3)).toBeNull();
       expect(perHourPriceFromTotal(1000, null)).toBeNull();
-    });
-  });
-
-  describe('unit conversion (S10)', () => {
-    it('3 hours to minutes is 180', () => {
-      expect(convertDurationAmount(3, 'hour', 'minute')).toEqual({ amount: 180, unit: 'minute' });
-    });
-
-    it('2 days to hours is 48 and back', () => {
-      expect(convertDurationAmount(2, 'day', 'hour')).toEqual({ amount: 48, unit: 'hour' });
-      expect(convertDurationAmount(48, 'hour', 'day')).toEqual({ amount: 2, unit: 'day' });
-    });
-
-    it('90 minutes to hours is 1.5', () => {
-      expect(convertDurationAmount(90, 'minute', 'hour')).toEqual({ amount: 1.5, unit: 'hour' });
-    });
-
-    // Hotfix 6-dic: typing «1» (unit Minutos by default) and then picking «Horas» saved 1 minute.
-    it('keeps the typed number in the picked unit when it is not exact in that unit', () => {
-      expect(convertDurationAmount(1, 'minute', 'hour')).toEqual({ amount: 1, unit: 'hour' });
-      expect(convertDurationAmount(20, 'minute', 'hour')).toEqual({ amount: 20, unit: 'hour' });
-      expect(convertDurationAmount(7, 'minute', 'day')).toEqual({ amount: 7, unit: 'day' });
-      expect(convertDurationAmount(1, 'hour', 'day')).toEqual({ amount: 1, unit: 'day' });
-    });
-
-    it('keeps an empty amount as is', () => {
-      expect(convertDurationAmount(null, 'hour', 'minute')).toEqual({ amount: null, unit: 'minute' });
-      expect(convertDurationAmount('', 'hour', 'day')).toEqual({ amount: null, unit: 'day' });
     });
   });
 

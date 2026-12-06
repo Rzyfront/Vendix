@@ -159,7 +159,6 @@ import { ServicePlanSectionComponent } from '../../components/service-plan-secti
 import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
 import { packageDurationUnit, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
-  convertDurationAmount,
   durationInUnit,
   initialPlanPriceMode,
   isDayLongService,
@@ -1526,29 +1525,6 @@ export class ProductCreatePageComponent {
     return label;
   });
 
-  private currentDurationUnit = 'minute';
-  private previousDurationUnit = 'minute';
-
-  /**
-   * S10: the user picked another duration unit — convert the visible number so the duration
-   * stays the same (3 h -> 180 min, 2 days -> 48 h). When the new unit cannot express it
-   * exactly, the typed number is kept in the picked unit (1 + «Horas» = 1 h). Only user picks
-   * reach here (selector output), never form loads.
-   */
-  onServiceDurationUnitPicked(): void {
-    const control = this.productForm.get('service_duration_minutes');
-    const unitControl = this.productForm.get('service_duration_unit');
-    if (!control || !unitControl) return;
-    const converted = convertDurationAmount(
-      control.value,
-      this.previousDurationUnit,
-      unitControl.value,
-    );
-    if (converted.amount == null) return;
-    control.setValue(converted.amount);
-    if (converted.unit !== unitControl.value) unitControl.setValue(converted.unit);
-  }
-
   /**
    * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
    * shown and sent in days (48 h -> 2 days). Runs when the duration loses focus, when the
@@ -1945,9 +1921,9 @@ export class ProductCreatePageComponent {
   }
 
   /**
-   * Stored minutes to the amount shown in its saved unit (QUI-1122): 90 min saved in hours
-   * reopens as 1.5 h, like the unit picker shows it before saving. Falls back to minutes only
-   * when the unit cannot express the minutes with 2 decimals.
+   * Stored minutes to the whole number shown in its saved unit (QUI-1122): 1 080 000 min
+   * saved in days reopens as 750 days. Legacy data that is not an exact multiple of its unit
+   * reopens in minutes.
    */
   private durationForDisplay(minutes: number | null | undefined, unit: string | null | undefined): { amount: number | null; unit: string } {
     return durationInUnit(minutes, unit);
@@ -2397,15 +2373,6 @@ export class ProductCreatePageComponent {
   }
 
   constructor() {
-    // S10: the unit selector tracks the unit currently shown; the previous one is what the
-    // typed number is expressed in when the user picks another unit.
-    this.productForm
-      .get('service_duration_unit')
-      ?.valueChanges.pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((unit) => {
-        this.previousDurationUnit = this.currentDurationUnit;
-        this.currentDurationUnit = (unit as string | null) ?? 'minute';
-      });
     // Hidrata la sección "Unidad de venta" en cuanto hay catálogo y producto.
     effect(() => {
       const source = this.saleUnitSource();
@@ -3144,7 +3111,8 @@ export class ProductCreatePageComponent {
         state: [ProductState.ACTIVE],
         pricing_type: ['unit' as const],
         product_type: ['physical' as const],
-        service_duration_minutes: [null],
+        // QUI-1122: whole number (>= 1) in the picked unit; picking a unit never converts it.
+        service_duration_minutes: [null as number | null, [Validators.min(1), Validators.pattern(/^\d+$/)]],
         service_duration_unit: ['minute'],
         rental_pricing_mode: ['none'],
         service_modality: [null],
