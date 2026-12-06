@@ -1880,6 +1880,98 @@ describe('ProductsService', () => {
       });
     });
 
+    // QUI-1119 — borrar el SKU y guardar decía "guardado" pero no lo borraba.
+    describe('borrar el SKU (QUI-1119)', () => {
+      const existing = {
+        id: 1,
+        store_id: 1,
+        name: 'Camisa',
+        sku: 'ABC-001',
+        base_price: 99.99,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+
+      beforeEach(() => {
+        mockPrismaService.$transaction.mockImplementation((callback) =>
+          callback(mockPrismaService),
+        );
+        mockPrismaService.products.findFirst.mockResolvedValue(existing);
+        mockPrismaService.products.update.mockResolvedValue({
+          ...existing,
+          sku: null,
+        });
+      });
+
+      it("sku '' sin variantes: guarda null (no '') y no busca duplicados", async () => {
+        mockPrismaService.product_variants.count.mockResolvedValue(0);
+
+        await service.update(1, { sku: '' } as UpdateProductDto);
+
+        expect(mockPrismaService.products.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: expect.objectContaining({ sku: null }),
+        });
+        const skuLookups = mockPrismaService.products.findFirst.mock.calls
+          .map(([args]) => args?.where)
+          .filter((where) => where && 'sku' in where);
+        expect(skuLookups).toHaveLength(0);
+      });
+
+      it('sku solo espacios: también se guarda null', async () => {
+        mockPrismaService.product_variants.count.mockResolvedValue(0);
+
+        await service.update(1, { sku: '   ' } as UpdateProductDto);
+
+        expect(mockPrismaService.products.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: expect.objectContaining({ sku: null }),
+        });
+      });
+
+      it('con variantes existentes: rechaza con PROD_VALIDATE_002 y no guarda', async () => {
+        mockPrismaService.product_variants.count.mockResolvedValue(2);
+
+        await expect(
+          service.update(1, { sku: '' } as UpdateProductDto),
+        ).rejects.toMatchObject({ errorCode: 'PROD_VALIDATE_002' });
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
+
+      it('con variantes en el payload: rechaza aunque el producto tenía SKU', async () => {
+        await expect(
+          service.update(1, {
+            sku: '',
+            variants: [{ sku: 'ABC-001-R', price_override: 10 }],
+          } as unknown as UpdateProductDto),
+        ).rejects.toMatchObject({ errorCode: 'PROD_VALIDATE_002' });
+        expect(mockPrismaService.products.update).not.toHaveBeenCalled();
+      });
+
+      it('sin sku en el payload: no toca el SKU guardado', async () => {
+        await service.update(1, { name: 'Camisa azul' } as UpdateProductDto);
+
+        const data = mockPrismaService.products.update.mock.calls[0][0].data;
+        expect(data).not.toHaveProperty('sku');
+      });
+
+      it('cambiar el SKU por otro valor sigue guardándolo', async () => {
+        mockPrismaService.products.findFirst.mockImplementation(({ where }) =>
+          Promise.resolve(where?.sku ? null : existing),
+        );
+
+        await service.update(1, { sku: 'XYZ-002' } as UpdateProductDto);
+
+        expect(mockPrismaService.products.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: expect.objectContaining({ sku: 'XYZ-002' }),
+        });
+      });
+    });
+
     // QUI-1069 — archivar desde Editar respondía 404 PROD_FIND_001 aunque el
     // archivado quedaba guardado: la relectura final usaba findOne(), que
     // oculta los archivados.
