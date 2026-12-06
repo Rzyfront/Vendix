@@ -74,4 +74,47 @@ describe('ProductCreatePageComponent · duración del servicio (hotfix 6-dic)', 
   it('a service already stored as 120 min in hours still loads as 2 horas', () => {
     expect(build().durationForDisplay(120, 'hour')).toEqual({ amount: 2, unit: 'hour' });
   });
+
+  // QUI-1122: picking another unit and saving showed the old minutes when reopening.
+  describe('QUI-1122 · the picked unit survives save and reopen', () => {
+    it('90 minutos -> Horas, saves 90 min and reopens as 1,5 horas', () => {
+      const page = build();
+      page.productForm.get('service_duration_minutes')!.setValue(90);
+      pickUnit(page, 'hour');
+
+      expect(saveAndReload(page)).toEqual({ stored: 90, shown: { amount: 1.5, unit: 'hour' } });
+    });
+
+    it('720 minutos -> Días, saves 720 min and reopens as 0,5 días', () => {
+      const page = build();
+      page.productForm.get('service_duration_minutes')!.setValue(720);
+      pickUnit(page, 'day');
+
+      expect(saveAndReload(page)).toEqual({ stored: 720, shown: { amount: 0.5, unit: 'day' } });
+    });
+
+    it('exact durations keep working: 60 min -> 1 hora, 2880 min -> 2 días', () => {
+      const page = build();
+      expect(page.durationForDisplay(60, 'hour')).toEqual({ amount: 1, unit: 'hour' });
+      expect(page.durationForDisplay(2880, 'day')).toEqual({ amount: 2, unit: 'day' });
+    });
+
+    it('a value that is not exact with 2 decimals in its unit still loads in minutos', () => {
+      expect(build().durationForDisplay(100, 'hour')).toEqual({ amount: 100, unit: 'minute' });
+      expect(build().durationForDisplay(1, 'hour')).toEqual({ amount: 1, unit: 'minute' });
+    });
+
+    it('a variant with its own duration reopens in its unit (90 min in horas -> 1,5 horas)', () => {
+      const page = build() as unknown as {
+        variantDurationFields(v: { service_duration_minutes?: number | null; service_duration_unit?: string | null }): {
+          duration_amount: number | null;
+          duration_unit: string;
+        };
+      };
+      expect(page.variantDurationFields({ service_duration_minutes: 90, service_duration_unit: 'hour' })).toEqual({
+        duration_amount: 1.5,
+        duration_unit: 'hour',
+      });
+    });
+  });
 });
