@@ -456,6 +456,20 @@ describe('RentalPrepayService', () => {
       expect(orderFlow.invoicePaidBookingRentalOrder).not.toHaveBeenCalled();
     });
 
+    it('QUI-1166 P2-10: la orden de la reserva que una atención abierta tomó como cuenta (draft) no se factura a mitad: una sola factura al cerrar, con sus consumos', async () => {
+      const { service, prisma, tx, orderFlow } = build({ order: { grand_total: '75000', state: 'draft', service_session_id: 30 } });
+      await service.settlePaidRequest(paidEvent());
+      expect(tx.payments.create).toHaveBeenCalled();
+      expect(prisma.orders.findFirst).toHaveBeenCalledWith({ where: { id: 555 }, select: { state: true, service_session_id: true } });
+      expect(orderFlow.invoicePaidBookingRentalOrder).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1166 (no regresión): la orden de la reserva fuera de una atención (created, sin sesión) se factura al quedar pagada', async () => {
+      const { service, orderFlow } = build({ order: { grand_total: '75000', state: 'created', service_session_id: null } });
+      await service.settlePaidRequest(paidEvent());
+      expect(orderFlow.invoicePaidBookingRentalOrder).toHaveBeenCalledWith(555);
+    });
+
     it('un fallo del emisor no deshace el pago registrado', async () => {
       const { service, tx, orderFlow } = build({ order: { grand_total: '75000' } });
       orderFlow.invoicePaidBookingRentalOrder.mockRejectedValueOnce(new Error('dian down'));

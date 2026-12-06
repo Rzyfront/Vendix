@@ -1044,6 +1044,10 @@ export class RentalPrepayService {
    */
   private async invoiceRentalOrder(orderId: number): Promise<void> {
     try {
+      // QUI-1166: a booking order a station session took as its open account (`draft`) is invoiced when the
+      // session is settled, with its consumption: never half-way through the session.
+      const order = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { state: true, service_session_id: true } });
+      if (order?.service_session_id != null && order.state === 'draft') return;
       await this.moduleRef?.get(OrderFlowService, { strict: false })?.invoicePaidBookingRentalOrder(orderId);
     } catch (error) {
       this.logger.error(`[rental prepay invoice] order=${orderId}: ${(error as Error).message}`);
