@@ -81,6 +81,16 @@ describe('AutoNoShowJob.archiveStore', () => {
     await expect(run(job)).resolves.toBe(pastGrace ? 1 : 0);
   });
 
+  it('QUI-966: only picks up confirmed bookings, so overdue pending ones never fill the batch', async () => {
+    const { job, prisma } = build([]);
+    await run(job);
+    expect(prisma.bookings.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'confirmed' }),
+      }),
+    );
+  });
+
   it('never picks up a booking that already waits for a deposit decision', async () => {
     const { job, prisma } = build([]);
     await run(job);

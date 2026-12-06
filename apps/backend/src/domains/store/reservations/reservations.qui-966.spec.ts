@@ -66,7 +66,7 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       for (const cls of [CreateBookingDto, RescheduleBookingDto]) {
         const errors = await dateErrors(cls, '2026-02-30');
         expect(errors).toHaveLength(1);
-        expect(Object.values(errors[0].constraints ?? {})).toContain('date debe ser una fecha real (AAAA-MM-DD)');
+        expect(Object.values(errors[0].constraints ?? {})).toContain('La fecha debe ser real (AAAA-MM-DD)');
       }
     });
 
@@ -76,7 +76,7 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       );
       const dateErrors = errors.filter((e) => e.property === 'date');
       expect(dateErrors).toHaveLength(1);
-      expect(Object.values(dateErrors[0].constraints ?? {})).toContain('date debe ser una fecha real (AAAA-MM-DD)');
+      expect(Object.values(dateErrors[0].constraints ?? {})).toContain('La fecha debe ser real (AAAA-MM-DD)');
       const ok = await validate(
         plainToInstance(CheckoutBookingDto, { product_id: 1, date: '2028-02-29', start_time: '10:00', end_time: '11:00' }),
       );
@@ -128,13 +128,28 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       ).resolves.toBeUndefined();
     });
 
-    it('no revisa el cliente del ecommerce (sale de la sesión o del invitado)', async () => {
+    it('no revisa el cliente del storefront ni del checkout (sale de la sesión o del invitado)', async () => {
       const { service, prisma } = build({
         store_users: { findFirst: jest.fn() },
         tables: { findFirst: jest.fn() },
       });
-      await service.assertBookingRefsInStore({ customer_id: 5, channel: 'ecommerce' }, 3);
+      await service.assertBookingRefsInStore({ customer_id: 5 }, 3, { storefrontDirect: true });
+      await service.assertBookingRefsInStore({ customer_id: 5 }, 3, { checkoutPlanLine: true });
       expect(prisma.store_users.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('rechaza (404) el cliente ajeno aunque el staff mande channel "ecommerce"', async () => {
+      const { service, prisma } = build({
+        store_users: { findFirst: jest.fn().mockResolvedValue(null) },
+        tables: { findFirst: jest.fn() },
+      });
+      await expect(
+        service.assertBookingRefsInStore({ customer_id: 99, channel: 'ecommerce' }, 3),
+      ).rejects.toThrow(NotFoundException);
+      expect(prisma.store_users.findFirst).toHaveBeenCalledWith({
+        where: { store_id: 3, user_id: 99 },
+        select: { id: true },
+      });
     });
   });
 
@@ -235,6 +250,19 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       const direct = jest.spyOn(service, 'rescheduleDirectPath');
       await expect(
         service.reschedule(7, { date: ymd(-3), start_time: '10:00', end_time: '11:00' }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
+      expect(direct).not.toHaveBeenCalled();
+    });
+
+    it('rechaza mover a un día anterior a hoy al decidir el anticipo de un no-show', async () => {
+      const { service, deposits } = build();
+      deposits.summary = jest.fn().mockResolvedValue({ balance: 50_000 });
+      jest.spyOn(service, 'findOne').mockResolvedValue({
+        id: 7, store_id: 3, status: 'confirmed', deposit_decision_due_at: null,
+      });
+      const direct = jest.spyOn(service, 'rescheduleDirectPath');
+      await expect(
+        service.decideDeposit(7, { action: 'reschedule', new_date: ymd(-3), new_start_time: '10:00', new_end_time: '11:00' }),
       ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
       expect(direct).not.toHaveBeenCalled();
     });
