@@ -62,12 +62,55 @@ export function groupBookingsBySpan(
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-/** "First Last" or 'Sin cliente' when the booking has no customer. */
-export function bookingCustomerName(booking: Booking | null | undefined): string {
+/** "First Last" of the customer's profile, or '' without a customer. */
+export function bookingProfileName(booking: Booking | null | undefined): string {
   const first = booking?.customer?.first_name?.trim() ?? '';
   const last = booking?.customer?.last_name?.trim() ?? '';
-  const full = `${first} ${last}`.trim();
-  return full || 'Sin cliente';
+  return `${first} ${last}`.trim();
+}
+
+/**
+ * Name shown for the booking: the one typed at a guest booking first, then the
+ * customer's profile, or 'Sin cliente'.
+ */
+export function bookingCustomerName(booking: Booking | null | undefined): string {
+  return bookingDisplayName(booking) || 'Sin cliente';
+}
+
+/** Same as `bookingCustomerName` but '' instead of 'Sin cliente'. */
+export function bookingDisplayName(booking: Booking | null | undefined): string {
+  return booking?.contact_name?.trim() || bookingProfileName(booking);
+}
+
+/** Phone typed at a guest booking first, then the profile's; '' when none. */
+export function bookingCustomerPhone(booking: Booking | null | undefined): string {
+  return booking?.contact_phone?.trim() || booking?.customer?.phone?.trim() || '';
+}
+
+const sameText = (a?: string | null, b?: string | null) =>
+  (a ?? '').toLowerCase().replace(/\s+/g, ' ').trim() === (b ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+const samePhone = (a?: string | null, b?: string | null) =>
+  (a ?? '').replace(/\D/g, '') === (b ?? '').replace(/\D/g, '');
+
+/**
+ * Profile data that differs from what was typed at the guest booking, as
+ * "Label: profile value" lines (empty when it matches or nothing was typed).
+ * The admin reviews it and updates the profile by hand if needed.
+ */
+export function bookingContactDifferences(booking: Booking | null | undefined): string[] {
+  const customer = booking?.customer;
+  if (!booking || !customer) return [];
+  const diffs: string[] = [];
+  if (booking.contact_name?.trim() && !sameText(booking.contact_name, bookingProfileName(booking))) {
+    diffs.push(`Nombre en la ficha: ${bookingProfileName(booking) || 'sin nombre'}`);
+  }
+  if (booking.contact_phone?.trim() && !samePhone(booking.contact_phone, customer.phone)) {
+    diffs.push(`Teléfono en la ficha: ${customer.phone?.trim() || 'sin teléfono'}`);
+  }
+  if (booking.contact_email?.trim() && !sameText(booking.contact_email, customer.email)) {
+    diffs.push(`Correo en la ficha: ${customer.email?.trim() || 'sin correo'}`);
+  }
+  return diffs;
 }
 
 /** Provider display name, or '' when the booking has no provider. */

@@ -28,6 +28,10 @@ export interface Booking {
   created_at: string;
   updated_at: string;
   customer?: { id: number; first_name: string; last_name: string; email: string; phone?: string };
+  /** Contact typed at a guest booking (no session); shown before the profile's data, never copied onto it. */
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
   /** null/absent for a station-only booking (QUI-1167). */
   product?: null | { id: number; name: string; service_duration_minutes?: number; image_url?: string; base_price?: number; is_consultation?: boolean; requires_station?: boolean; booking_mode?: string };
   product_variant?: { id: number; name?: string; sku?: string };

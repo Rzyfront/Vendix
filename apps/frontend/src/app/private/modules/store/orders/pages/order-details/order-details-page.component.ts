@@ -109,6 +109,7 @@ import {
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
+import { orderGuestContactLine } from '../../utils/order-guest-contact.util';
 import {
   Order,
   OrderItem,
@@ -1361,6 +1362,8 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
   styleUrls: ['./order-details-page.component.css'],
 })
 export class OrderDetailsPageComponent {
+  /** Guest checkout: contact typed at purchase when it differs from the profile. */
+  protected readonly guestContactLine = orderGuestContactLine;
   private destroyRef = inject(DestroyRef);
   private injector = inject(Injector);
   private vexiHosts = inject(VexiUiHostRegistry);

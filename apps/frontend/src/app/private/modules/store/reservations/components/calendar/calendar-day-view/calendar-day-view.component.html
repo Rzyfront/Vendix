@@ -106,7 +106,7 @@
           <span class="booking-time">{{ formatTimeRange(booking.start_time, booking.end_time) }}</span>
           <span class="booking-title">{{ booking.product?.name ?? 'Uso de la estación' }}</span>
           <span class="booking-customer">
-            {{ booking.customer?.first_name }} {{ booking.customer?.last_name }}
+            {{ displayName(booking) }}
           </span>
           @if (booking.provider) {
             <span class="booking-provider">

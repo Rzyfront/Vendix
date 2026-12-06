@@ -1977,6 +1977,36 @@ describe('CheckoutService - promotions and coupons', () => {
           expect(prisma.orders.create).not.toHaveBeenCalled();
         });
 
+        it('cliente existente por correo: la orden y la cita guardan el contacto escrito', async () => {
+          jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+          mockServiceProducts();
+          const { reservations, linkBookings } = mockBookingLinking();
+          reservations.create.mockResolvedValue({ id: 55 });
+          mockOrderCreate(10000);
+          enableGuestBooking();
+          (service as any).customersService.resolveGuestCustomerForCheckout.mockResolvedValue({
+            customer_id: 77,
+            was_created: false,
+            was_updated: false,
+          });
+
+          await service.checkout({
+            ...guestDto,
+            guest_customer: { first_name: 'Otra', last_name: 'Persona', email: 'ana@example.com', phone: '311 000 0000' },
+          } as any);
+
+          const contact = {
+            contact_name: 'Otra Persona',
+            contact_phone: '3110000000',
+            contact_email: 'ana@example.com',
+          };
+          expect(prisma.orders.create.mock.calls[0][0].data).toMatchObject({ customer_id: 77, ...contact });
+          expect(linkBookings).toHaveBeenCalledWith({
+            where: { id: 55, store_id: 1, order_id: null },
+            data: { order_id: 1, ...contact, updated_at: expect.any(Date) },
+          });
+        });
+
         it('si el cliente invitado no se resuelve, rechaza en vez de crear la reserva sin cliente', async () => {
           mockServiceProducts();
           const { reservations } = mockBookingLinking();
@@ -3343,6 +3373,34 @@ describe('CheckoutService - promotions and coupons', () => {
         expect.objectContaining({ email: 'juan@example.com', phone: '3001234567' }),
         undefined,
       );
+    });
+
+    it('checkout con sesión: la orden no lleva contacto de invitado', async () => {
+      jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(5);
+      mockOrderCreate(10000);
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Juan', email: 'juan@example.com' },
+      } as any);
+      expect(prisma.orders.create.mock.calls[0][0].data).not.toHaveProperty('contact_name');
+    });
+
+    it('whatsappCheckout: el invitado deja su contacto en la orden', async () => {
+      (service as any).customersService.resolveGuestCustomerForCheckout
+        .mockResolvedValue({ customer_id: 77, was_created: false, was_updated: false });
+      mockOrderCreate(10000);
+      await service.whatsappCheckout({
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'María', email: 'maria@example.com', phone: '3001234567' },
+      } as any);
+
+      expect(prisma.orders.create.mock.calls[0][0].data).toMatchObject({
+        customer_id: 77,
+        contact_name: 'María',
+        contact_phone: '3001234567',
+        contact_email: 'maria@example.com',
+      });
     });
 
     it('whatsappCheckout: guest solo-nombre también persiste el alias', async () => {

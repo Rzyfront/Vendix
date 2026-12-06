@@ -41,6 +41,7 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
         findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
       },
+      bookings: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     customers = {
       resolveGuestCustomerForCheckout: jest
@@ -81,6 +82,7 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
 
     expect(reservations.create).toHaveBeenCalledWith(
       expect.objectContaining({ customer_id: 12, product_id: 9, channel: 'ecommerce' }),
+      { storefrontDirect: true },
     );
     expect(res).toEqual({ success: true, data: rawBooking });
     expect(globalPrisma.store_settings.findFirst).not.toHaveBeenCalled();
@@ -134,6 +136,7 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
 
     expect(reservations.create).toHaveBeenCalledWith(
       expect.objectContaining({ customer_id: 41, channel: 'ecommerce' }),
+      { storefrontDirect: true },
     );
     // lookup scoped to the domain's store, customers only
     const where = globalPrisma.users.findFirst.mock.calls[0][0].where;
@@ -168,8 +171,41 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
     });
     expect(reservations.create).toHaveBeenCalledWith(
       expect.objectContaining({ customer_id: 88 }),
+      { storefrontDirect: true },
     );
     expect(res.data.booking_number).toBe('BK-70');
+  });
+
+  it('invitado con correo existente: la cita guarda el nombre, teléfono y correo escritos', async () => {
+    globalPrisma.users.findFirst.mockResolvedValue({ id: 41 });
+
+    await controller.createBooking({ store_id: 5 }, guestDto());
+
+    expect(globalPrisma.bookings.updateMany).toHaveBeenCalledWith({
+      where: { id: 70, store_id: 5 },
+      data: {
+        contact_name: 'Ana Maria Pérez',
+        contact_phone: '3001112233',
+        contact_email: 'ana@mail.com',
+      },
+    });
+    expect(globalPrisma.users.update).not.toHaveBeenCalled();
+  });
+
+  it('reserva con pago (hold) sin sesión también guarda el contacto escrito', async () => {
+    await controller.holdBooking({ store_id: 5 }, guestDto());
+
+    expect(globalPrisma.bookings.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 70, store_id: 5 },
+        data: expect.objectContaining({ contact_phone: '3001112233' }),
+      }),
+    );
+  });
+
+  it('con sesión no se escribe contacto en la cita', async () => {
+    await controller.createBooking({ user: { id: 12 }, store_id: 5 }, guestDto({ guest: undefined }));
+    expect(globalPrisma.bookings.updateMany).not.toHaveBeenCalled();
   });
 
   it('ignora el customer_id, store_id y service_address_id que mande el invitado', async () => {

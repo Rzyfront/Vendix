@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { user_state_enum } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
+import { toGuestContactColumns } from '@common/utils/guest-contact.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { CustomersService } from '../../store/customers/customers.service';
@@ -75,6 +76,21 @@ export class GuestBookingService {
       });
     }
     return resolved.customer_id;
+  }
+
+  /**
+   * Keeps what the visitor typed (name, phone, email) on the booking, so the
+   * agenda shows it even when the booking belongs to an existing customer
+   * whose profile is never rewritten by an anonymous caller.
+   */
+  async recordContact(bookingId: number, guest?: GuestBookingDto | null): Promise<void> {
+    const storeId = RequestContextService.getContext()?.store_id;
+    const data = toGuestContactColumns(guest);
+    if (!storeId || !data) return;
+    await this.globalPrisma.bookings.updateMany({
+      where: { id: bookingId, store_id: storeId },
+      data,
+    });
   }
 
   private async isAllowed(storeId: number): Promise<boolean> {

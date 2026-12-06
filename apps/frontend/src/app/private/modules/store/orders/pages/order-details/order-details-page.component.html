@@ -543,6 +543,19 @@
                       </span>
                     </div>
                   }
+
+                  @if (guestContactLine(orderData); as typed) {
+                    <app-tooltip size="sm" position="top" content="Datos escritos al comprar sin sesión. La ficha del cliente no se cambió.">
+                      <div class="customer-contact-line" tabindex="0">
+                        <span class="customer-contact-icon">
+                          <app-icon name="user" size="13"></app-icon>
+                        </span>
+                        <span class="customer-contact-copy">
+                          <strong>Escrito al comprar: {{ typed }}</strong>
+                        </span>
+                      </div>
+                    </app-tooltip>
+                  }
                 </div>
               </section>
 

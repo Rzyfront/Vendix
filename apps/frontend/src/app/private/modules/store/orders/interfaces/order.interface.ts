@@ -156,6 +156,10 @@ export interface Order {
   // El operador lo ve en lugar del nombre del cliente y conserva la
   // marca "CF" al lado para no perder que sigue siendo consumidor final.
   customer_alias?: string | null;
+  /** Contact typed by a guest at checkout; the customer profile is never overwritten with it. */
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
   store_id: number;
   order_number: string;
   state: OrderState;

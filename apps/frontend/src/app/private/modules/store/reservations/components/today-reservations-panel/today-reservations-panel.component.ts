@@ -15,6 +15,7 @@ import { BadgeComponent, EmptyStateComponent, IconComponent, TooltipComponent, T
 import { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import { Booking, BookingStatus } from '../../interfaces/reservation.interface';
 import { isBookingExpired } from '../calendar/booking-expired.util';
+import { bookingCustomerName } from '../calendar/booking-stack.util';
 import {
   ORDER_CANCELLED_LABEL,
   isBookingOfCancelledOrder,
@@ -187,6 +188,11 @@ export class TodayReservationsPanelComponent {
    */
   isOrderCancelled(booking: Booking): boolean {
     return isBookingOfCancelledOrder(booking);
+  }
+
+  /** Typed guest name first, then the profile's, or 'Sin cliente'. */
+  customerName(booking: Booking): string {
+    return bookingCustomerName(booking);
   }
 
   /**

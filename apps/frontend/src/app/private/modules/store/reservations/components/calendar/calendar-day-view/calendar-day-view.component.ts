@@ -24,6 +24,7 @@ import {
   PlacedBookingGroup,
   StackMetrics,
   bookingCustomerName,
+  bookingDisplayName,
   bookingProviderName,
   groupBookingsBySpan,
   placeBookingGroups,
@@ -363,6 +364,11 @@ export class CalendarDayViewComponent {
 
   customerName(booking: Booking): string {
     return bookingCustomerName(booking);
+  }
+
+  /** Typed guest name first, then the profile's; '' without a customer. */
+  displayName(booking: Booking): string {
+    return bookingDisplayName(booking);
   }
 
   providerName(booking: Booking): string {
