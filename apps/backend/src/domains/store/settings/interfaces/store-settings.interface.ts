@@ -818,6 +818,13 @@ export interface CashRegisterSettings {
   auto_create_default_register: boolean;
   require_closing_count: boolean;
   track_non_cash_payments: boolean;
+  /**
+   * QUI-1171 — «Cierre de caja ciego». Activo: quien cierra solo escribe el
+   * efectivo contado; el servidor calcula el esperado y la diferencia, no los
+   * devuelve al navegador y envía el detalle del cierre al correo del dueño.
+   * Ausente = `false` (cierre normal).
+   */
+  blind_close?: boolean;
 }
 
 export interface TipsSettings {

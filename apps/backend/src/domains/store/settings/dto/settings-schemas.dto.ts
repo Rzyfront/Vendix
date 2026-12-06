@@ -419,6 +419,15 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   track_non_cash_payments?: boolean;
+
+  /**
+   * QUI-1171 — «Cierre de caja ciego»: el cajero solo escribe el efectivo
+   * contado; el detalle va a Cajas registradoras y al correo del dueño.
+   */
+  @ApiProperty({ example: false, required: false })
+  @IsOptional()
+  @IsBoolean()
+  blind_close?: boolean;
 }
 
 /**

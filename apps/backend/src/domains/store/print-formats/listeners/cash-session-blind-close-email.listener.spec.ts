@@ -1,0 +1,353 @@
+// Dependencias reales del listener que el test sustituye: el proveedor SMTP/SES
+// y el Print Gateway (su grafo completo no hace falta para el contrato).
+jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
+jest.mock('../services/print-gateway.service', () => ({ PrintGatewayService: class {} }));
+
+import { CashSessionBlindCloseEmailListener } from './cash-session-blind-close-email.listener';
+import { buildBlindCloseEmail } from '../../cash-registers/sessions/blind-close-email.template';
+import type { CashSessionCloseReport } from '../../cash-registers/sessions/interfaces/cash-session-close-report.interface';
+import type { CashRegisterClosedEvent } from '../../cash-registers/sessions/sessions.service';
+
+/**
+ * QUI-1171 — «Cierre de caja ciego»: al cerrar con el flag activo, el dueño
+ * recibe por correo el detalle del ticket de cierre. El envío nunca hace fallar
+ * el cierre.
+ */
+const REPORT: CashSessionCloseReport = {
+  session: {
+    id: 77,
+    status: 'closed',
+    register: { id: 3, name: 'Caja Principal', code: 'C1' },
+    opened_by: { id: 15, name: 'Ana Torres' },
+    closed_by: { id: 15, name: 'Ana Torres' },
+    opened_at: '2026-12-06T13:00:00.000Z',
+    closed_at: '2026-12-06T23:30:00.000Z',
+    closing_notes: 'Turno sin novedades',
+  },
+  currency: { code: 'COP', symbol: '$' },
+  cash: {
+    opening: 100000,
+    cash_sales: 850000,
+    cash_in: { count: 1, total: 20000 },
+    cash_out: { count: 1, total: 50000 },
+    cash_refunds: { count: 1, total: 10000 },
+    expected: 910000,
+    declared: 905000,
+    difference: -5000,
+  },
+  payment_methods: [
+    { method: 'cash', count: 24, total: 850000 },
+    { method: 'card', count: 11, total: 430000 },
+  ],
+  consolidated: { rows: [], totals: { entered: 0, exited: 0, expected: 0 } },
+  cash_breakdown: {
+    opening: 100000,
+    sales: 850000,
+    cash_in: 20000,
+    refunds: 10000,
+    cancellations: 0,
+    withdrawals: 50000,
+    expected: 910000,
+    counted: 905000,
+    difference: -5000,
+  },
+  outflows: [
+    {
+      id: 1,
+      at: '2026-12-06T18:00:00.000Z',
+      kind: 'withdrawal',
+      order_id: null,
+      order_number: null,
+      payment_method: 'cash',
+      amount: 50000,
+      reason: 'Pago a proveedor',
+      reference: null,
+      notes: 'Pago a proveedor',
+      user_name: 'Ana Torres',
+    },
+    {
+      id: 2,
+      at: '2026-12-06T19:00:00.000Z',
+      kind: 'refund',
+      order_id: 9,
+      order_number: 'POS-0009',
+      payment_method: 'cash',
+      amount: 10000,
+      reason: null,
+      reference: null,
+      notes: null,
+      user_name: 'Ana Torres',
+    },
+  ],
+  inflows: [
+    {
+      id: 3,
+      at: '2026-12-06T15:00:00.000Z',
+      amount: 20000,
+      reference: 'Base extra',
+      notes: null,
+      user_name: 'Ana Torres',
+      payment_method: 'cash',
+    },
+  ],
+  sales_summary: {
+    orders_count: 35,
+    payments_count: 35,
+    subtotal: 1075630,
+    discounts: 20000,
+    product_taxes: 204370,
+    shipping_taxes: 0,
+    taxes: 204370,
+    shipping: 0,
+    tips: 0,
+    grand_total: 1280000,
+    orders_grand_total: 1280000,
+    average_ticket: 36571.43,
+    cancelled: { count: 2, total: 64000 },
+  },
+  integrity: { sales_match: true, notes: [] },
+  sales: {
+    orders_count: 35,
+    payments_count: 35,
+    subtotal: 1075630,
+    discounts: 20000,
+    product_taxes: 204370,
+    shipping_taxes: 0,
+    taxes: 204370,
+    shipping: 0,
+    tips: 0,
+    grand_total: 1280000,
+    average_ticket: 36571.43,
+  },
+  refunds: {
+    count: 1,
+    total: 10000,
+    by_method: [],
+    payment_cancellations: { count: 1, total: 15000 },
+  },
+  returns: {
+    refunds_count: 1,
+    refunds_total: 10000,
+    refunds_tax: 1597,
+    payments_cancelled_count: 1,
+    payments_cancelled_total: 15000,
+  },
+  net: { net_sales: 1270000, net_taxes: 202773 },
+  pending_collection: { count: 0, total: 0 },
+  discounts: {
+    orders_with_discount: 0,
+    total: 0,
+    promotions: [],
+    coupons: [],
+    other: { count: 0, total: 0 },
+  },
+  generated_at: '2026-12-06T23:30:00.000Z',
+};
+
+const EVENT: CashRegisterClosedEvent = {
+  session_id: 77,
+  store_id: 10,
+  organization_id: 6,
+  expected_amount: 910000,
+  actual_amount: 905000,
+  difference: -5000,
+  user_id: 15,
+  blind_close: true,
+};
+
+describe('buildBlindCloseEmail — detalle del ticket de cierre (QUI-1171)', () => {
+  const email = buildBlindCloseEmail({
+    report: REPORT,
+    storeName: 'Tienda Centro',
+    openedAt: '06/12/2026 08:00 a. m.',
+    closedAt: '06/12/2026 06:30 p. m.',
+  });
+
+  it('el asunto nombra el cierre ciego, la caja, la tienda y la hora de cierre', () => {
+    expect(email.subject).toBe(
+      'Cierre de caja ciego · Caja Principal · Tienda Centro · 06/12/2026 06:30 p. m.',
+    );
+  });
+
+  it('incluye contado, esperado, diferencia, cajero, caja y horas en la zona de la tienda', () => {
+    expect(email.text).toContain('Caja: Caja Principal');
+    expect(email.text).toContain('Cajero: Ana Torres');
+    expect(email.text).toContain('Apertura: 06/12/2026 08:00 a. m.');
+    expect(email.text).toContain('Cierre: 06/12/2026 06:30 p. m.');
+    expect(email.text).toContain('Efectivo contado: $905.000');
+    expect(email.text).toContain('Efectivo esperado: $910.000');
+    expect(email.text).toContain('Faltante: $5.000');
+  });
+
+  it('incluye ventas en efectivo, cada método de pago, impuestos, devoluciones, cancelaciones y movimientos', () => {
+    expect(email.text).toContain('Ventas en efectivo: $850.000');
+    expect(email.text).toContain('Efectivo (24): $850.000');
+    expect(email.text).toContain('Tarjeta (11): $430.000');
+    expect(email.text).toContain('Impuestos: $204.370');
+    expect(email.text).toContain('Devoluciones (1): $10.000');
+    expect(email.text).toContain('Pagos anulados (1): $15.000');
+    expect(email.text).toContain('Órdenes canceladas (2): $64.000');
+    expect(email.text).toContain('Entrada $20.000 · Ana Torres · Base extra');
+    expect(email.text).toContain('Retiro $50.000 (Efectivo) · Ana Torres');
+    expect(email.text).toContain('Reembolso $10.000 (Efectivo) · Orden POS-0009 · Ana Torres');
+    expect(email.text).toContain('Notas del cierre: Turno sin novedades');
+  });
+});
+
+describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
+  const setup = (overrides: {
+    owners?: { email: string | null }[];
+    store?: { name: string; organization_id: number } | null;
+    render?: jest.Mock;
+    send?: jest.Mock;
+  } = {}) => {
+    const sendEmail =
+      overrides.send ?? jest.fn().mockResolvedValue({ success: true });
+    const renderDocument =
+      overrides.render ??
+      jest.fn().mockResolvedValue({ html: '<html>TICKET DE CIERRE</html>' });
+    const usersFindMany = jest
+      .fn()
+      .mockResolvedValue(overrides.owners ?? [{ email: 'Dueno@Tienda.co' }]);
+    const getCloseReport = jest.fn().mockResolvedValue(REPORT);
+    const globalPrisma = {
+      users: { findMany: usersFindMany },
+      stores: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(
+            overrides.store === undefined
+              ? { name: 'Tienda Centro', organization_id: 6 }
+              : overrides.store,
+          ),
+      },
+    };
+    const storePrisma = {
+      store_settings: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
+      },
+    };
+    const storeContext = {
+      runInStoreContext: jest.fn((_id: number, cb: () => Promise<unknown>) => cb()),
+    };
+    const moduleRef = { get: jest.fn().mockReturnValue({ getCloseReport }) };
+    const listener = new CashSessionBlindCloseEmailListener(
+      { sendEmail } as any,
+      globalPrisma as any,
+      storePrisma as any,
+      storeContext as any,
+      moduleRef as any,
+      { renderDocument } as any,
+    );
+    return { listener, sendEmail, renderDocument, usersFindMany, getCloseReport, storeContext };
+  };
+
+  it('envía al dueño el ticket de cierre (HTML del Print Gateway) y el detalle en texto', async () => {
+    const { listener, sendEmail, renderDocument, usersFindMany, storeContext } = setup();
+
+    await listener.handle(EVENT);
+
+    expect(storeContext.runInStoreContext).toHaveBeenCalledWith(10, expect.any(Function));
+    expect(usersFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organization_id: 6,
+          state: 'active',
+          user_roles: {
+            some: {
+              roles: {
+                name: 'owner',
+                OR: [{ organization_id: null }, { organization_id: 6 }],
+              },
+            },
+          },
+        }),
+      }),
+    );
+    expect(renderDocument).toHaveBeenCalledWith(10, 'cash_session_close', 77);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const [to, subject, html, text] = sendEmail.mock.calls[0];
+    expect(to).toBe('dueno@tienda.co');
+    expect(subject).toContain('Cierre de caja ciego · Caja Principal · Tienda Centro');
+    expect(html).toBe('<html>TICKET DE CIERRE</html>');
+    expect(text).toContain('Efectivo esperado: $910.000');
+    expect(text).toContain('Efectivo contado: $905.000');
+  });
+
+  it('el HTML del correo sale sin el <script> del diseñador de plantillas', async () => {
+    const render = jest.fn().mockResolvedValue({
+      html:
+        '<html><body><div>TICKET DE CIERRE</div>' +
+        "<script>document.addEventListener('click', function(e){ parent.postMessage({}, '*'); });</script>" +
+        '<SCRIPT type="text/javascript" src="x.js"></SCRIPT></body></html>',
+    });
+    const { listener, sendEmail } = setup({ render });
+
+    await listener.handle(EVENT);
+
+    const html = sendEmail.mock.calls[0][2] as string;
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toContain('postMessage');
+    expect(html).toBe('<html><body><div>TICKET DE CIERRE</div></body></html>');
+  });
+
+  it('flag apagado (cierre normal): no envía correo', async () => {
+    const { listener, sendEmail, getCloseReport } = setup();
+    await listener.handle({ ...EVENT, blind_close: false });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(getCloseReport).not.toHaveBeenCalled();
+  });
+
+  it('si el ticket no se puede renderizar, el correo sale con el detalle en texto', async () => {
+    const { listener, sendEmail } = setup({
+      render: jest.fn().mockRejectedValue(new Error('gateway caído')),
+    });
+    await listener.handle(EVENT);
+    const html = sendEmail.mock.calls[0][2] as string;
+    expect(html).toContain('Efectivo esperado: $910.000');
+    expect(html).toContain('Faltante: $5.000');
+  });
+
+  it('un fallo del envío no se propaga (el cierre no falla)', async () => {
+    const { listener } = setup({
+      send: jest.fn().mockRejectedValue(new Error('SMTP caído')),
+    });
+    await expect(listener.handle(EVENT)).resolves.toBeUndefined();
+  });
+
+  it('sin dueño con correo no envía nada y no falla', async () => {
+    const { listener, sendEmail } = setup({ owners: [] });
+    await expect(listener.handle(EVENT)).resolves.toBeUndefined();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('toma los dueños de la organización de la tienda, no la del evento', async () => {
+    const { listener, usersFindMany } = setup({
+      store: { name: 'Tienda Centro', organization_id: 9 },
+    });
+    await listener.handle({ ...EVENT, organization_id: 6 });
+    const where = usersFindMany.mock.calls[0][0].where;
+    expect(where.organization_id).toBe(9);
+    expect(where.user_roles.some.roles).toEqual({
+      name: 'owner',
+      OR: [{ organization_id: null }, { organization_id: 9 }],
+    });
+  });
+
+  it('si la tienda no existe no busca dueños ni envía', async () => {
+    const { listener, sendEmail, usersFindMany } = setup({ store: null });
+    await expect(listener.handle(EVENT)).resolves.toBeUndefined();
+    expect(usersFindMany).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('no repite el correo a un mismo dueño', async () => {
+    const { listener, sendEmail } = setup({
+      owners: [{ email: 'a@x.co' }, { email: 'A@X.co ' }, { email: 'b@x.co' }],
+    });
+    await listener.handle(EVENT);
+    expect(sendEmail.mock.calls.map((c) => c[0])).toEqual(['a@x.co', 'b@x.co']);
+  });
+});

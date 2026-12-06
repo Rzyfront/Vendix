@@ -177,6 +177,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         auto_create_default_register: true,
         require_closing_count: true,
         track_non_cash_payments: true,
+        blind_close: false,
       },
       // `enabled` se OMITE a propósito: sin valor la tienda resuelve por
       // industria (restaurante=true, resto=false). Un `enabled` aquí lo

@@ -1,5 +1,6 @@
-import {Component, input, output, effect, untracked, inject, signal, DestroyRef} from '@angular/core';
+import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { finalize } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import {
   BadgeComponent,
@@ -18,6 +19,14 @@ import {
 import { CashSessionReportComponent } from './cash-session-report.component';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
+import { extractApiError } from '../../../../../shared/utils/http-error.util';
+
+/** QUI-1171 — 403 de `close-report` de una caja abierta con cierre ciego. */
+const BLIND_CLOSE_CODE = 'CASH_SESSION_BLIND_CLOSE_001';
+export const BLIND_CLOSE_OPEN_NOTICE =
+  'No disponible mientras la caja esté abierta: cierre de caja ciego activo';
 
 @Component({
   selector: 'app-pos-session-detail-modal',
@@ -70,6 +79,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
             <span class="sd-meta-label">Cierre:</span>
             <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | date : 'short') : '—' }}</span>
           </div>
+          @if (!blindView()) {
           <div>
             <span class="sd-meta-label">Diferencia:</span>
             @if (session()?.difference != null) {
@@ -80,8 +90,21 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
               <span class="sd-meta-empty">—</span>
             }
           </div>
+          }
         </div>
 
+        @if (settingsPending()) {
+          <div class="sd-loading">
+            <app-icon name="loader" [size]="20" class="sd-spin"></app-icon>
+            Cargando detalle...
+          </div>
+        } @else if (blindView()) {
+          <!-- QUI-1171: cierre de caja ciego, el POS no muestra montos ni historial -->
+          <div class="sd-blind" data-testid="blind-close-detail-notice">
+            <app-icon name="info" [size]="16"></app-icon>
+            <span>Cierre de caja ciego activo: el detalle de la caja lo ve el administrador en Cajas registradoras.</span>
+          </div>
+        } @else {
         <!-- Summary Cards -->
         <div class="sd-cards">
           <div class="sd-card sd-card-open">
@@ -90,6 +113,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
               {{ session()?.opening_amount | currency:0 }}
             </p>
           </div>
+          @if (salesCardsVisible()) {
           <div class="sd-card sd-card-sales">
             <p class="sd-card-label">Ventas</p>
             <p class="sd-card-amount">
@@ -102,6 +126,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
               {{ totalRefunds() | currency:0 }}
             </p>
           </div>
+          }
           <div class="sd-card sd-card-movs">
             <p class="sd-card-label">Movimientos</p>
             <p class="sd-card-amount">
@@ -133,6 +158,11 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
           </div>
         } @else if (report(); as rep) {
           <app-cash-session-report [report]="rep"></app-cash-session-report>
+        } @else if (blindOpenNotice()) {
+          <div class="sd-empty" data-testid="blind-open-notice">
+            <app-icon name="lock" [size]="24" class="sd-empty-icon"></app-icon>
+            <p class="sd-empty-text">{{ blindOpenNoticeText }}</p>
+          </div>
         } @else {
           <div class="sd-empty">
             <p class="sd-empty-text">No pudimos cargar el resumen de la sesión</p>
@@ -207,19 +237,22 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
             </div>
           </div>
         }
+        }
       </div>
 
       <!-- Footer -->
       <div slot="footer" class="sd-footer">
-        <app-button
-          variant="outline"
-          size="md"
-          (clicked)="printReport()"
-          [disabled]="!report() || printing()"
-        >
-          <app-icon name="printer" [size]="16" slot="icon"></app-icon>
-          Imprimir
-        </app-button>
+        @if (!blindView() && !settingsPending()) {
+          <app-button
+            variant="outline"
+            size="md"
+            (clicked)="printReport()"
+            [disabled]="!report() || printing()"
+          >
+            <app-icon name="printer" [size]="16" slot="icon"></app-icon>
+            Imprimir
+          </app-button>
+        }
         <app-button variant="secondary" size="md" (clicked)="onClose()">
           Cerrar
         </app-button>
@@ -381,6 +414,19 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
       font-size: 14px;
       color: var(--color-neutral-600);
       margin: 0;
+    }
+
+    .sd-blind {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--color-border);
+      border-radius: 12px;
+      background: var(--color-surface-secondary);
+      color: var(--color-text-secondary);
+      font-size: 13px;
+      line-height: 1.4;
     }
 
     .sd-loading {
@@ -589,6 +635,22 @@ export class PosSessionDetailModalComponent {
   readonly report = signal<CashSessionCloseReport | null>(null);
   readonly reportLoading = signal(false);
   readonly printing = signal(false);
+  /**
+   * QUI-1171 — Cajas registradoras pidió el reporte de una caja abierta con
+   * «Cierre de caja ciego» activo (403): se avisa en vez de un reporte vacío.
+   * El backend además solo entrega los movimientos manuales de esa caja.
+   */
+  readonly blindOpenNotice = signal(false);
+  readonly blindOpenNoticeText = BLIND_CLOSE_OPEN_NOTICE;
+  /**
+   * QUI-1171 — Ventas y Reembolsos de una caja no cerrada esperan al reporte:
+   * así no parpadean en $0 antes de que llegue el 403 del cierre ciego.
+   */
+  readonly salesCardsVisible = computed(
+    () =>
+      !this.blindOpenNotice() &&
+      !(this.reportLoading() && this.session()?.status !== 'closed'),
+  );
 
   readonly totalSales = signal(0);
   readonly totalRefunds = signal(0);
@@ -596,12 +658,59 @@ export class PosSessionDetailModalComponent {
   private cashRegisterService = inject(PosCashRegisterService);
   private reportPrint = inject(CashSessionReportPrintService);
   private toastService = inject(ToastService);
+  private settingsFacade = inject(StoreSettingsFacade);
+  private storeSettingsService = inject(StoreSettingsService);
+
+  /**
+   * QUI-1171 — el POS pasa `true`: con «Cierre de caja ciego» activo el cajero
+   * no ve montos, reportes ni historial. Cajas registradoras no lo pasa y
+   * sigue mostrando el detalle completo (lo gobiernan los permisos del módulo).
+   */
+  readonly applyBlindClose = input<boolean>(false);
+
+  readonly blindView = computed(
+    () =>
+      this.applyBlindClose() &&
+      this.settingsFacade.pos()?.cash_register?.blind_close === true,
+  );
+
+  /** True mientras el POS relee los ajustes al abrir: no se pinta ni carga nada. */
+  readonly settingsPending = signal(false);
 
   constructor() {
     effect(() => {
       if (this.isOpen() && this.session()) {
         untracked(() => {
+          this.movements.set([]);
+          this.report.set(null);
+          this.blindOpenNotice.set(false);
+          this.totalSales.set(0);
+          this.totalRefunds.set(0);
           this.renderedAiSummary.set(markdownToHtml(this.session()?.ai_summary || ''));
+          if (!this.applyBlindClose()) return;
+          // El snapshot de ajustes es del login: releerlo para respetar un
+          // cambio reciente del dueño antes de pedir cifras (best-effort).
+          this.settingsPending.set(true);
+          this.storeSettingsService
+            .getSettings({ forceRefresh: true })
+            .pipe(
+              finalize(() => this.settingsPending.set(false)),
+              takeUntilDestroyed(this.destroyRef),
+            )
+            .subscribe({ error: () => undefined });
+        });
+      }
+    });
+
+    // Carga movimientos y reporte solo cuando el cierre ciego no aplica.
+    effect(() => {
+      if (
+        this.isOpen() &&
+        this.session() &&
+        !this.settingsPending() &&
+        !this.blindView()
+      ) {
+        untracked(() => {
           this.loadMovements();
           this.loadReport();
         });
@@ -611,9 +720,10 @@ export class PosSessionDetailModalComponent {
 
   loadReport(): void {
     const session = this.session();
-    if (!session) return;
+    if (!session || this.blindView()) return;
     const id = session.id;
     this.report.set(null);
+    this.blindOpenNotice.set(false);
     this.reportLoading.set(true);
     this.cashRegisterService
       .getCloseReport(id)
@@ -624,9 +734,12 @@ export class PosSessionDetailModalComponent {
           this.report.set(report);
           this.reportLoading.set(false);
         },
-        error: () => {
+        error: (err: unknown) => {
           if (this.session()?.id !== id) return;
           this.report.set(null);
+          this.blindOpenNotice.set(
+            extractApiError(err).code === BLIND_CLOSE_CODE,
+          );
           this.reportLoading.set(false);
         },
       });
@@ -634,7 +747,7 @@ export class PosSessionDetailModalComponent {
 
   async printReport(): Promise<void> {
     const report = this.report();
-    if (!report || this.printing()) return;
+    if (!report || this.printing() || this.blindView()) return;
     this.printing.set(true);
     try {
       await this.reportPrint.print(report);
@@ -646,7 +759,7 @@ export class PosSessionDetailModalComponent {
   }
 
   private loadMovements(): void {
-    if (!this.session()) return;
+    if (!this.session() || this.blindView()) return;
     this.loading.set(true);
 
     this.cashRegisterService.getMovements(this.session()!.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({

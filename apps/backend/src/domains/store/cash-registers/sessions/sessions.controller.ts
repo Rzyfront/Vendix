@@ -78,7 +78,12 @@ export class SessionsController {
   @Permissions('store:cash_registers:read')
   async findOne(@Param('id') id: string) {
     const session = await this.sessions_service.findOne(+id);
-    return this.response_service.success(session);
+    // QUI-1171 — caja abierta con cierre ciego: solo movimientos manuales.
+    const movements = await this.sessions_service.visibleMovements(
+      session.status,
+      session.movements,
+    );
+    return this.response_service.success({ ...session, movements });
   }
 
   @Get(':id/report')
@@ -91,6 +96,8 @@ export class SessionsController {
   @Get(':id/cash-summary')
   @Permissions('store:cash_registers:read')
   async getCashSummary(@Param('id') id: string) {
+    // QUI-1171 — con «Cierre de caja ciego» el esperado no viaja al navegador.
+    await this.sessions_service.assertCashSummaryAvailable();
     const summary = await this.sessions_service.getCashSummary(+id);
     return this.response_service.success(summary);
   }
@@ -116,9 +123,16 @@ export class SessionsController {
   @Permissions('store:cash_registers:close_session')
   @HttpCode(HttpStatus.OK)
   async closeSession(@Param('id') id: string, @Body() dto: CloseSessionDto) {
-    const session = await this.sessions_service.closeSession(+id, dto);
+    // QUI-1171 — cierre ciego: la respuesta confirma el cierre sin montos.
+    const blind_close = await this.sessions_service.isBlindClose();
+    const session = await this.sessions_service.closeSession(+id, dto, {
+      blind_close,
+    });
+    const body = blind_close
+      ? this.sessions_service.toBlindCloseResult(session)
+      : session;
     return this.response_service.success(
-      session,
+      body,
       'Session closed successfully',
     );
   }
@@ -139,7 +153,12 @@ export class SessionsController {
   @Get(':sessionId/movements')
   @Permissions('store:cash_registers:movements')
   async getMovements(@Param('sessionId') sessionId: string) {
-    const movements = await this.movements_service.findBySession(+sessionId);
+    // QUI-1171 — caja abierta con cierre ciego: solo movimientos manuales.
+    const status = await this.sessions_service.getSessionStatus(+sessionId);
+    const movements = await this.sessions_service.visibleMovements(
+      status,
+      await this.movements_service.findBySession(+sessionId),
+    );
     return this.response_service.success(movements);
   }
 

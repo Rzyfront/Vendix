@@ -516,6 +516,28 @@
 
         <div class="setting-cell">
           <app-setting-toggle
+            [formControl]="blindCloseControl"
+            label="Cierre de caja ciego"
+            description="El cajero solo escribe el efectivo contado; no ve montos, reportes ni historial. El detalle lo ve el administrador en Cajas registradoras y le llega al dueño por correo."
+            (changed)="onFieldChange()"
+          ></app-setting-toggle>
+          <div class="setting-cell__meta">
+            <app-tooltip
+              content="Aplica a todos los usuarios de la tienda en el POS web. Con este ajuste activo, la app móvil no puede cerrar caja hasta que se actualice; cierra desde el panel web."
+              position="top"
+              size="sm"
+              color="default"
+            >
+              <span class="help-chip">
+                <app-icon name="help-circle" size="12"></app-icon>
+                Solo POS web
+              </span>
+            </app-tooltip>
+          </div>
+        </div>
+
+        <div class="setting-cell">
+          <app-setting-toggle
             [formControl]="allowMultipleSessionsControl"
             label="Múltiples Sesiones por Usuario"
             description="El mismo cajero puede tener dos cajas abiertas a la vez"
