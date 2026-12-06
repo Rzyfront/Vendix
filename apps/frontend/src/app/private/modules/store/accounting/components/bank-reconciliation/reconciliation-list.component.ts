@@ -118,7 +118,7 @@ import {
                   (clicked)="openCreateModal()"
                 >
                   <app-icon name="plus" [size]="16" slot="icon" ></app-icon>
-                  <span class="hidden sm:inline">Nueva Conciliacion</span>
+                  <span class="hidden sm:inline">Nueva Conciliación</span>
                   <span class="sm:hidden">Nueva</span>
                 </app-button>
               }
@@ -158,7 +158,7 @@ import {
             >
               <app-icon name="git-merge" [size]="48"></app-icon>
               <p class="mt-4 text-base">No se encontraron conciliaciones</p>
-              <p class="text-sm">Crea tu primera conciliacion para comenzar.</p>
+              <p class="text-sm">Crea tu primera conciliación para comenzar.</p>
             </div>
           } @else {
             <div class="divide-y divide-border">
@@ -463,7 +463,7 @@ export class ReconciliationListComponent {
         next: (res) => {
           this.creating.set(false);
           this.isCreateModalOpen.set(false);
-          this.toastService.success('Conciliacion creada');
+          this.toastService.success('Conciliación creada');
           this.router.navigate([
             '/store/accounting/bank-reconciliation/reconciliations',
             res.data.id,
@@ -471,7 +471,7 @@ export class ReconciliationListComponent {
         },
         error: () => {
           this.creating.set(false);
-          this.toastService.error('Error al crear la conciliacion');
+          this.toastService.error('Error al crear la conciliación');
         },
       });
   }
@@ -488,8 +488,8 @@ export class ReconciliationListComponent {
     if (!this.canDeleteReconciliation(rec)) return;
     this.dialogService
       .confirm({
-        title: 'Eliminar Conciliacion',
-        message: '¿Estas seguro de que deseas eliminar esta conciliacion?',
+        title: 'Eliminar Conciliación',
+        message: '¿Estás seguro de que deseas eliminar esta conciliación?',
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
       })
@@ -497,7 +497,7 @@ export class ReconciliationListComponent {
         if (!confirmed) return;
         this.reconciliationService.deleteReconciliation(rec.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
           next: () => {
-            this.toastService.success('Conciliacion eliminada');
+            this.toastService.success('Conciliación eliminada');
             this.loadData();
           },
           error: () => this.toastService.error('Error al eliminar'),

@@ -280,8 +280,8 @@ export class PayrollRunListComponent {
 
   getEmptyStateTitle(): string {
     return this.hasFilters
-      ? 'Ninguna nomina coincide con sus filtros'
-      : 'No hay nominas registradas';
+      ? 'Ninguna nómina coincide con sus filtros'
+      : 'No hay nóminas registradas';
   }
 
   getEmptyStateDescription(): string {

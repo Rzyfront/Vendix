@@ -200,7 +200,7 @@ import type {
                 <p class="text-sm">{{ d.supplier?.email || '—' }}</p>
               </div>
               <div>
-                <p class="text-xs text-text-secondary">Telefono</p>
+                <p class="text-xs text-text-secondary">Teléfono</p>
                 <p class="text-sm">{{ d.supplier?.phone || '—' }}</p>
               </div>
               <div>
@@ -217,7 +217,7 @@ import type {
                 {{ getPriorityLabel(d.priority) }}
               </span>
               @if (d.days_overdue > 0) {
-                <span class="text-xs text-error font-medium">{{ d.days_overdue }} dias vencido</span>
+                <span class="text-xs text-error font-medium">{{ d.days_overdue }} días vencido</span>
               }
             </div>
 
@@ -276,7 +276,7 @@ import type {
             <div>
               <h4 class="text-sm font-semibold text-text-primary mb-3 flex items-center gap-2">
                 <app-icon name="calendar-clock" [size]="16"></app-icon>
-                Programacion de Pagos
+                Programación de Pagos
               </h4>
               @if (d.ap_payment_schedules && d.ap_payment_schedules.length > 0) {
                 <div class="space-y-2">
@@ -714,19 +714,19 @@ export class OrgPayablesComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Programacion cancelada');
+          this.toastService.success('Programación cancelada');
           const current = this.selected_payable();
           if (current) this.openDetailModal(current);
           this.reload();
         },
-        error: () => this.toastService.error('Error al cancelar la programacion'),
+        error: () => this.toastService.error('Error al cancelar la programación'),
       });
   }
 
   async confirmWriteOff(payable: AccountPayable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Pagar',
-      message: `Esta seguro que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta accion no se puede deshacer.`,
+      message: `Está seguro que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

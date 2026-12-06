@@ -304,7 +304,7 @@ interface PersistedTestResult {
             <h2 class="text-base font-semibold text-text-primary">Credenciales DIAN</h2>
           </div>
           <p class="text-sm text-text-secondary mb-4">
-            Ingrese los datos de su empresa y credenciales del software de facturacion electronica.
+            Ingrese los datos de su empresa y credenciales del software de facturación electrónica.
           </p>
           <form [formGroup]="credentialsForm" class="space-y-4">
             <!--
@@ -334,9 +334,9 @@ interface PersistedTestResult {
                     {{ configurationTypeLabel() }}
                   </p>
                   <p class="text-[11px] text-text-secondary">
-                    La habilitacion no se cambia: mover una configuracion de eje
-                    la sacaria de la habilitacion que la DIAN aprobo, junto con
-                    su set de pruebas y su numeracion.
+                    La habilitación no se cambia: mover una configuración de eje
+                    la sacaria de la habilitación que la DIAN aprobo, junto con
+                    su set de pruebas y su numeración.
                   </p>
                 </div>
               </div>
@@ -534,7 +534,7 @@ interface PersistedTestResult {
                     @if (selectedFile()) {
                       <span class="break-all">{{ selectedFile()!.name }}</span>
                     } @else {
-                      Haga clic o arrastre su archivo .p12 aqui
+                      Haga clic o arrastre su archivo .p12 aquí
                     }
                   </p>
                   @if (!selectedFile()) {
@@ -608,7 +608,7 @@ interface PersistedTestResult {
             <h2 class="text-base font-semibold text-text-primary">Ambiente</h2>
           </div>
           <div class="flex items-center gap-2 text-sm text-text-secondary mb-4">
-            <span>Seleccione el ambiente de facturacion electronica.</span>
+            <span>Seleccione el ambiente de facturación electrónica.</span>
             <app-tooltip content="Pruebas se usa durante la habilitación; producción envía documentos reales a la DIAN." position="top">
               <button type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-text-secondary hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-ring)]" aria-label="Ayuda sobre el ambiente DIAN">
                 <app-icon name="info" [size]="16"></app-icon>
@@ -651,7 +651,7 @@ interface PersistedTestResult {
                     <span class="text-sm font-medium text-text-primary">Pruebas (Habilitacion)</span>
                   </div>
                   <p class="text-xs text-text-secondary pl-6">
-                    Envia facturas al ambiente de pruebas de la DIAN. Use este modo durante la habilitacion.
+                    Envía facturas al ambiente de pruebas de la DIAN. Use este modo durante la habilitación.
                   </p>
                 </button>
                 <button
@@ -680,7 +680,7 @@ interface PersistedTestResult {
                     <span class="text-sm font-medium text-text-primary">Producción</span>
                   </div>
                   <p class="text-xs text-text-secondary pl-6">
-                    Envia facturas reales a la DIAN. Solo active despues de completar la habilitacion.
+                    Envía facturas reales a la DIAN. Solo active después de completar la habilitación.
                   </p>
                   @if (!testSetPassed()) {
                     <p class="text-xs text-warning pl-6 mt-2 flex items-start gap-1">
@@ -692,7 +692,7 @@ interface PersistedTestResult {
               </div>
               <div class="p-3 rounded-lg bg-[var(--color-surface-secondary)] border border-border text-sm">
                 <div class="flex items-center justify-between">
-                  <span class="text-text-secondary">Estado de habilitacion:</span>
+                  <span class="text-text-secondary">Estado de habilitación:</span>
                   <span class="px-2 py-0.5 rounded-full text-xs font-medium"
                     [ngClass]="getEnablementStatusClass(selectedConfig()!.enablement_status)"
                   >
@@ -877,10 +877,10 @@ interface PersistedTestResult {
           </div>
           <div class="flex items-center gap-2 mb-2">
             <app-icon name="zap" [size]="18" class="text-primary"></app-icon>
-            <h2 class="text-base font-semibold text-text-primary">Probar Conexion</h2>
+            <h2 class="text-base font-semibold text-text-primary">Probar Conexión</h2>
           </div>
           <p class="text-sm text-text-secondary mb-4">
-            Verifique la conexion con la DIAN y ejecute el set de pruebas de habilitacion.
+            Verifique la conexión con la DIAN y ejecute el set de pruebas de habilitación.
           </p>
           @if (!selectedConfig()) {
             <div class="p-3 rounded-lg bg-warning-light border border-warning text-warning text-sm">
@@ -924,7 +924,7 @@ interface PersistedTestResult {
                   [loading]="testingConnection()"
                 >
                   <app-icon slot="icon" name="wifi" [size]="14"></app-icon>
-                  Probar Conexion
+                  Probar Conexión
                 </app-button>
                 <app-button
                   variant="primary"
@@ -1074,8 +1074,8 @@ interface PersistedTestResult {
                           <p class="text-xs text-text-secondary">{{ notePhase()!.reason }}</p>
                           @if (deferredConsecutivesLabel()) {
                             <p class="text-xs text-text-secondary">
-                              Numeracion reservada y sin usar: {{ deferredConsecutivesLabel() }}.
-                              Se conservan firmadas, asi que reenviarlas no exige regenerarlas.
+                              Numeración reservada y sin usar: {{ deferredConsecutivesLabel() }}.
+                              Se conservan firmadas, así que reenviarlas no exige regenerarlas.
                             </p>
                           }
                         </div>
@@ -1241,11 +1241,11 @@ interface PersistedTestResult {
                       <div class="text-lg font-semibold text-text-primary">{{ testSetResult()!.invoices_count }}</div>
                     </div>
                     <div class="p-2 bg-[var(--color-surface)] rounded border border-border text-center">
-                      <div class="text-text-secondary">Notas Debito</div>
+                      <div class="text-text-secondary">Notas Débito</div>
                       <div class="text-lg font-semibold text-text-primary">{{ testSetResult()!.debit_notes_count }}</div>
                     </div>
                     <div class="p-2 bg-[var(--color-surface)] rounded border border-border text-center">
-                      <div class="text-text-secondary">Notas Credito</div>
+                      <div class="text-text-secondary">Notas Crédito</div>
                       <div class="text-lg font-semibold text-text-primary">{{ testSetResult()!.credit_notes_count }}</div>
                     </div>
                   </div>
@@ -1341,7 +1341,7 @@ interface PersistedTestResult {
             <h2 class="text-base font-semibold text-text-primary">Registro de Operaciones</h2>
           </div>
           <p class="text-sm text-text-secondary mb-4">
-            Historial de operaciones realizadas con esta configuracion DIAN.
+            Historial de operaciones realizadas con esta configuración DIAN.
           </p>
           <div class="flex items-center justify-end mb-3">
             <app-button
@@ -1576,8 +1576,8 @@ export class DianConfigWizardComponent {
 
   readonly nitTypeOptions: SelectorOption[] = [
     { value: 'NIT', label: 'NIT' },
-    { value: 'CC', label: 'Cedula de Ciudadania (CC)' },
-    { value: 'CE', label: 'Cedula de Extranjeria (CE)' },
+    { value: 'CC', label: 'Cédula de Ciudadanía (CC)' },
+    { value: 'CE', label: 'Cédula de Extranjería (CE)' },
     { value: 'TI', label: 'Tarjeta de Identidad (TI)' },
     { value: 'PP', label: 'Pasaporte (PP)' },
     { value: 'NIT_EXTRANJERIA', label: 'NIT Extranjeria' },
@@ -2665,9 +2665,9 @@ export class DianConfigWizardComponent {
           this.testResult.set(result);
           this.testingConnection.set(false);
           if (result?.success) {
-            this.toast.success('Conexion exitosa con la DIAN');
+            this.toast.success('Conexión exitosa con la DIAN');
           } else {
-            this.toast.error('Fallo la conexion con la DIAN');
+            this.toast.error('Falló la conexión con la DIAN');
           }
         },
         error: (err: any) => {
@@ -2676,9 +2676,9 @@ export class DianConfigWizardComponent {
             success: false,
             environment: cfg.environment || 'test',
             response_time_ms: 0,
-            message: extractApiErrorMessage(err) || 'Error al probar conexion',
+            message: extractApiErrorMessage(err) || 'Error al probar conexión',
           });
-          this.toast.error('Error al probar conexion');
+          this.toast.error('Error al probar conexión');
         },
       });
   }

@@ -39,7 +39,7 @@ import {
         @if (categories().length === 0 && !show_form) {
           <div class="flex flex-col items-center justify-center py-8 text-text-secondary">
             <app-icon name="tag" [size]="40"></app-icon>
-            <p class="mt-3 text-sm">No hay categorias creadas</p>
+            <p class="mt-3 text-sm">No hay categorías creadas</p>
           </div>
         } @else {
           <div class="divide-y divide-border">
@@ -133,7 +133,7 @@ import {
           @if (!show_form) {
             <app-button variant="primary" size="sm" (clicked)="showCreateForm()">
               <app-icon name="plus" [size]="14" slot="icon" ></app-icon>
-              Nueva Categoria
+              Nueva Categoría
             </app-button>
           } @else {
             <div></div>
@@ -160,7 +160,7 @@ export class FixedAssetCategoriesModalComponent {
   is_submitting = signal(false);
 
   method_options = [
-    { value: 'straight_line', label: 'Linea Recta' },
+    { value: 'straight_line', label: 'Línea Recta' },
     { value: 'declining_balance', label: 'Saldo Decreciente' },
   ];
 
@@ -218,7 +218,7 @@ export class FixedAssetCategoriesModalComponent {
       next: () => {
         this.toast_service.show({
           variant: 'success',
-          description: this.editing_category ? 'Categoria actualizada' : 'Categoria creada',
+          description: this.editing_category ? 'Categoría actualizada' : 'Categoría creada',
         });
         this.is_submitting.set(false);
         this.show_form = false;
@@ -226,22 +226,22 @@ export class FixedAssetCategoriesModalComponent {
         this.categoriesChanged.emit();
       },
       error: () => {
-        this.toast_service.show({ variant: 'error', description: 'Error al guardar la categoria' });
+        this.toast_service.show({ variant: 'error', description: 'Error al guardar la categoría' });
         this.is_submitting.set(false);
       },
     });
   }
 
   deleteCategory(cat: FixedAssetCategory): void {
-    if (!confirm(`¿Eliminar la categoria "${cat.name}"? Los activos asociados no seran eliminados.`)) return;
+    if (!confirm(`¿Eliminar la categoría "${cat.name}"? Los activos asociados no serán eliminados.`)) return;
 
     this.accounting_service.deleteFixedAssetCategory(cat.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => {
-        this.toast_service.show({ variant: 'success', description: 'Categoria eliminada' });
+        this.toast_service.show({ variant: 'success', description: 'Categoría eliminada' });
         this.categoriesChanged.emit();
       },
       error: () => {
-        this.toast_service.show({ variant: 'error', description: 'Error al eliminar la categoria' });
+        this.toast_service.show({ variant: 'error', description: 'Error al eliminar la categoría' });
       },
     });
   }

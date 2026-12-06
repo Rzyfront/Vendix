@@ -158,7 +158,7 @@ describe('describeApiFailure — copy curado de notas crédito/débito', () => {
     );
 
     expect(failure.errorCode).toBe('INVOICING_FIND_001');
-    expect(failure.message).toBe('No se encontro la factura.');
+    expect(failure.message).toBe('No se encontró la factura.');
   });
 });
 

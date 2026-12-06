@@ -48,11 +48,11 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
           <!-- Asset Info -->
           <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
-              <p class="text-xs text-text-secondary">Numero</p>
+              <p class="text-xs text-text-secondary">Número</p>
               <p class="text-sm font-mono font-semibold">{{ asset()?.asset_number }}</p>
             </div>
             <div>
-              <p class="text-xs text-text-secondary">Categoria</p>
+              <p class="text-xs text-text-secondary">Categoría</p>
               <p class="text-sm font-medium">{{ asset()?.category?.name || '—' }}</p>
             </div>
             <div>
@@ -66,7 +66,7 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
               }
             </div>
             <div>
-              <p class="text-xs text-text-secondary">Metodo</p>
+              <p class="text-xs text-text-secondary">Método</p>
               <p class="text-sm">{{ asset()?.depreciation_method === 'straight_line' ? 'Linea Recta' : 'Saldo Decreciente' }}</p>
             </div>
           </div>
@@ -74,7 +74,7 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
           <!-- Financial Summary -->
           <div class="grid grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-[var(--color-surface-secondary)] rounded-lg">
             <div>
-              <p class="text-xs text-text-secondary">Costo Adquisicion</p>
+              <p class="text-xs text-text-secondary">Costo Adquisición</p>
               <p class="text-sm font-semibold font-mono">{{ num(asset()?.acquisition_cost) | currency }}</p>
             </div>
             <div>
@@ -94,20 +94,20 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
           <!-- Dates -->
           <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
-              <p class="text-xs text-text-secondary">Fecha Adquisicion</p>
+              <p class="text-xs text-text-secondary">Fecha Adquisición</p>
               <p class="text-sm">{{ asset()?.acquisition_date | date:'dd/MM/yyyy':'UTC' }}</p>
             </div>
             <div>
-              <p class="text-xs text-text-secondary">Inicio Depreciacion</p>
+              <p class="text-xs text-text-secondary">Inicio Depreciación</p>
               <p class="text-sm">{{ asset()?.depreciation_start_date ? (asset()?.depreciation_start_date | date:'dd/MM/yyyy':'UTC') : '—' }}</p>
             </div>
             <div>
-              <p class="text-xs text-text-secondary">Vida Util</p>
+              <p class="text-xs text-text-secondary">Vida Útil</p>
               <p class="text-sm">{{ asset()?.useful_life_months }} meses</p>
             </div>
             @if (asset()?.description) {
               <div>
-                <p class="text-xs text-text-secondary">Descripcion</p>
+                <p class="text-xs text-text-secondary">Descripción</p>
                 <p class="text-sm">{{ asset()?.description }}</p>
               </div>
             }
@@ -128,7 +128,7 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
                 [class]="active_tab() === 'schedule' ? 'border-[var(--color-primary)] text-[var(--color-primary)]' : 'border-transparent text-text-secondary hover:text-text-primary'"
                 (click)="active_tab.set('schedule')"
               >
-                Depreciacion Proyectada
+                Depreciación Proyectada
               </button>
               <button
                 class="py-2 px-1 text-sm font-medium border-b-2 transition-colors"
@@ -155,7 +155,7 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
                     <tr class="text-xs text-text-secondary uppercase bg-[var(--color-surface-secondary)]">
                       <th class="px-3 py-2 text-left">Mes</th>
                       <th class="px-3 py-2 text-left">Periodo</th>
-                      <th class="px-3 py-2 text-right">Depreciacion</th>
+                      <th class="px-3 py-2 text-right">Depreciación</th>
                       <th class="px-3 py-2 text-right">Acumulada</th>
                       <th class="px-3 py-2 text-right">Valor Libros</th>
                     </tr>
@@ -356,7 +356,7 @@ export class FixedAssetDetailModalComponent {
 
   async onRetire(): Promise<void> {
     if (!this.asset()) return;
-    if (!confirm('¿Estas seguro de retirar este activo? Esta accion no se puede deshacer.')) return;
+    if (!confirm('¿Estás seguro de retirar este activo? Esta acción no se puede deshacer.')) return;
 
     try {
       await firstValueFrom(this.accounting_service.retireAsset(this.asset()!.id));

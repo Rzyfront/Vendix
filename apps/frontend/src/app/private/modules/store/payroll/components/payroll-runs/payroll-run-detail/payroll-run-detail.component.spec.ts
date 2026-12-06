@@ -139,9 +139,9 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
 
   it('«Cancelar esta nomina» only appears in states that can be cancelled', async () => {
     await setup('sent', true);
-    expect(text()).not.toContain('Cancelar esta nomina');
+    expect(text()).not.toContain('Cancelar esta nómina');
     await setup('approved', true);
-    expect(text()).toContain('Cancelar esta nomina');
+    expect(text()).toContain('Cancelar esta nómina');
   });
 
   describe('FQ3 r1 · P1-2: «no transmite» = plan bloqueado || habilitación inactiva (criterio del backend)', () => {

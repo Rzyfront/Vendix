@@ -167,7 +167,7 @@ export class FixedAssetCreateModalComponent {
   is_submitting = signal(false);
 
   depreciation_method_options = [
-    { value: 'straight_line', label: 'Linea Recta' },
+    { value: 'straight_line', label: 'Línea Recta' },
     { value: 'declining_balance', label: 'Saldo Decreciente' },
   ];
 
@@ -176,7 +176,7 @@ export class FixedAssetCreateModalComponent {
   // «Sin categoria» keeps the null value the form sends; SelectorOption types
   // value as string | number, hence the cast on that one option.
   readonly category_options = computed((): SelectorOption[] => [
-    { value: null as unknown as SelectorOption['value'], label: 'Sin categoria' },
+    { value: null as unknown as SelectorOption['value'], label: 'Sin categoría' },
     ...this.categories()
       .filter((c) => c.is_active)
       .map((c) => ({ value: c.id, label: c.name })),

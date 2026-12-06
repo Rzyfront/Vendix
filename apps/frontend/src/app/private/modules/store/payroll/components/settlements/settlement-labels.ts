@@ -51,7 +51,7 @@ export const SETTLEMENT_REASON_LABELS: Record<string, string> = {
 export const SETTLEMENT_CONTRACT_LABELS: Record<string, string> = {
   indefinite: 'Indefinido',
   fixed_term: 'Termino Fijo',
-  service: 'Prestacion de Servicios',
+  service: 'Prestación de Servicios',
   apprentice: 'Aprendizaje',
 };
 

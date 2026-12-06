@@ -133,7 +133,7 @@ private carteraService = inject(CarteraService);
       transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—')},
     {
       key: 'days_overdue',
-      label: 'Dias Vencido',
+      label: 'Días Vencido',
       align: 'center',
       priority: 2,
       transform: (val: any) => (Number(val) > 0 ? `${val} dias` : '—')},
@@ -177,9 +177,9 @@ private carteraService = inject(CarteraService);
           val ? formatDateOnlyUTC(val) : '—'},
       {
         key: 'days_overdue',
-        label: 'Dias Vencido',
+        label: 'Días Vencido',
         icon: 'alert-triangle',
-        transform: (val: any) => (Number(val) > 0 ? `${val} dias` : 'Al dia')},
+        transform: (val: any) => (Number(val) > 0 ? `${val} dias` : 'Al día')},
     ],
     footerKey: 'balance',
     footerLabel: 'Saldo',
@@ -302,7 +302,7 @@ loadReceivables(): void {
   async confirmWriteOff(receivable: AccountReceivable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Cobrar',
-      message: `Esta seguro que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta accion no se puede deshacer.`,
+      message: `Está seguro que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger'});

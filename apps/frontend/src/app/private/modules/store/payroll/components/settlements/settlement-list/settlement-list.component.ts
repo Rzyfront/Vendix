@@ -111,7 +111,7 @@ export class SettlementListComponent {
     },
     {
       key: 'termination_date',
-      label: 'Fecha Terminacion',
+      label: 'Fecha Terminación',
       transform: (val: string) => (val ? formatDateOnlyUTC(val) : '-'),
     },
     {

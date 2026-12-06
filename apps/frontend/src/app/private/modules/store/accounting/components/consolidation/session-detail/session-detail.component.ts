@@ -231,17 +231,17 @@ private route = inject(ActivatedRoute);
       transform: (val: any) => this.getAdjTypeLabel(val)},
     {
       key: 'debit_amount',
-      label: 'Debito',
+      label: 'Débito',
       align: 'right',
       priority: 1,
       transform: (val: any) => this.formatCurrency(val)},
     {
       key: 'credit_amount',
-      label: 'Credito',
+      label: 'Crédito',
       align: 'right',
       priority: 1,
       transform: (val: any) => this.formatCurrency(val)},
-    { key: 'description', label: 'Descripcion', priority: 2 },
+    { key: 'description', label: 'Descripción', priority: 2 },
   ];
 
   adj_card_config: ItemListCardConfig = {
@@ -258,12 +258,12 @@ private route = inject(ActivatedRoute);
     detailKeys: [
       {
         key: 'debit_amount',
-        label: 'Debito',
+        label: 'Débito',
         icon: 'arrow-up',
         transform: (val: any) => this.formatCurrency(val)},
       {
         key: 'credit_amount',
-        label: 'Credito',
+        label: 'Crédito',
         icon: 'arrow-down',
         transform: (val: any) => this.formatCurrency(val)},
     ]};
@@ -286,8 +286,8 @@ private route = inject(ActivatedRoute);
     description: ['', [Validators.required]]});
 
   adjustment_type_options: SelectorOption[] = [
-    { value: 'elimination', label: 'Eliminacion' },
-    { value: 'reclassification', label: 'Reclasificacion' },
+    { value: 'elimination', label: 'Eliminación' },
+    { value: 'reclassification', label: 'Reclasificación' },
     { value: 'adjustment', label: 'Ajuste' },
   ];
 
@@ -319,7 +319,7 @@ private route = inject(ActivatedRoute);
         error: () =>
           this.toast_service.show({
             variant: 'error',
-            description: 'Error cargando sesion'})});
+            description: 'Error cargando sesión'})});
   }
 
   private loadICTransactions(session_id: number): void {
@@ -420,13 +420,13 @@ private route = inject(ActivatedRoute);
           this.action_loading.set(false);
           this.toast_service.show({
             variant: 'success',
-            description: 'Sesion iniciada'});
+            description: 'Sesión iniciada'});
         },
         error: () => {
           this.action_loading.set(false);
           this.toast_service.show({
             variant: 'error',
-            description: 'Error iniciando sesion'});
+            description: 'Error iniciando sesión'});
         }});
   }
 
@@ -443,13 +443,13 @@ private route = inject(ActivatedRoute);
           this.action_loading.set(false);
           this.toast_service.show({
             variant: 'success',
-            description: 'Sesion completada'});
+            description: 'Sesión completada'});
         },
         error: () => {
           this.action_loading.set(false);
           this.toast_service.show({
             variant: 'error',
-            description: 'Error completando sesion'});
+            description: 'Error completando sesión'});
         }});
   }
 
@@ -466,13 +466,13 @@ private route = inject(ActivatedRoute);
           this.action_loading.set(false);
           this.toast_service.show({
             variant: 'success',
-            description: 'Sesion cancelada'});
+            description: 'Sesión cancelada'});
         },
         error: () => {
           this.action_loading.set(false);
           this.toast_service.show({
             variant: 'error',
-            description: 'Error cancelando sesion'});
+            description: 'Error cancelando sesión'});
         }});
   }
 
@@ -490,7 +490,7 @@ private route = inject(ActivatedRoute);
           this.ic_loading.set(false);
           this.toast_service.show({
             variant: 'success',
-            description: 'Deteccion completada'});
+            description: 'Detección completada'});
         },
         error: () => {
           this.ic_loading.set(false);
@@ -533,13 +533,13 @@ private route = inject(ActivatedRoute);
           if (session_id) this.loadICTransactions(session_id);
           this.toast_service.show({
             variant: 'success',
-            description: 'Transaccion eliminada'});
+            description: 'Transacción eliminada'});
         },
         error: () => {
           this.ic_loading.set(false);
           this.toast_service.show({
             variant: 'error',
-            description: 'Error eliminando transaccion'});
+            description: 'Error eliminando transacción'});
         }});
   }
 

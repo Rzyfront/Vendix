@@ -271,7 +271,7 @@ export class EmployeeListComponent {
 
   getEmptyStateTitle(): string {
     return this.hasFilters
-      ? 'Ningun empleado coincide con sus filtros'
+      ? 'Ningún empleado coincide con sus filtros'
       : 'No hay empleados registrados';
   }
 

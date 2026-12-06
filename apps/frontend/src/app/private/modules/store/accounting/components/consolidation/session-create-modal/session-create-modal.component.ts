@@ -76,7 +76,7 @@ import {
             (clicked)="onSubmit()"
             [disabled]="form.invalid || is_submitting()"
             [loading]="is_submitting()">
-            Crear Sesion
+            Crear Sesión
           </app-button>
         </div>
       </div>

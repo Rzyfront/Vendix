@@ -361,7 +361,7 @@ export class ReconciliationWorkspaceComponent {
         this.loadAccountingEntries(data);
       },
       error: () => {
-        this.toastService.error('Error al cargar la conciliacion');
+        this.toastService.error('Error al cargar la conciliación');
         this.loading.set(false);
       },
     });
@@ -403,7 +403,7 @@ export class ReconciliationWorkspaceComponent {
     this.reconciliationService.runAutoMatch(rec.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
         this.autoMatching.set(false);
-        this.toastService.success(`${res.data.total_matched} partidas conciliadas automaticamente`);
+        this.toastService.success(`${res.data.total_matched} partidas conciliadas automáticamente`);
         this.loadReconciliation(rec.id);
       },
       error: () => {
@@ -439,15 +439,15 @@ export class ReconciliationWorkspaceComponent {
     const rec = this.reconciliation();
     if (!rec) return;
     this.dialogService.confirm({
-      title: 'Deshacer Conciliacion',
-      message: '¿Deseas deshacer esta conciliacion?',
+      title: 'Deshacer Conciliación',
+      message: '¿Deseas deshacer esta conciliación?',
       confirmText: 'Deshacer',
       cancelText: 'Cancelar',
     }).then((confirmed) => {
       if (!confirmed) return;
       this.reconciliationService.unmatch(rec.id, match.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => {
-          this.toastService.success('Conciliacion deshecha');
+          this.toastService.success('Conciliación deshecha');
           this.loadReconciliation(rec.id);
         },
         error: () => this.toastService.error('Error al deshacer'),
@@ -459,15 +459,15 @@ export class ReconciliationWorkspaceComponent {
     const rec = this.reconciliation();
     if (!rec) return;
     this.dialogService.confirm({
-      title: 'Completar Conciliacion',
-      message: '¿Deseas marcar esta conciliacion como completada? Esta accion no se puede deshacer.',
+      title: 'Completar Conciliación',
+      message: '¿Deseas marcar esta conciliación como completada? Esta acción no se puede deshacer.',
       confirmText: 'Completar',
       cancelText: 'Cancelar',
     }).then((confirmed) => {
       if (!confirmed) return;
       this.reconciliationService.completeReconciliation(rec.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => {
-          this.toastService.success('Conciliacion completada');
+          this.toastService.success('Conciliación completada');
           this.loadReconciliation(rec.id);
         },
         error: () => this.toastService.error('Error al completar'),

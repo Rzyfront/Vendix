@@ -109,7 +109,7 @@ const EMPTY_DERIVED: DerivedEntries = {
             <p class="font-medium">{{ getCostCenterLabel(item()!.employee?.cost_center) }}</p>
           </div>
           <div>
-            <span class="text-[var(--color-text-secondary)]">Dias Trabajados</span>
+            <span class="text-[var(--color-text-secondary)]">Días Trabajados</span>
             <p class="font-medium">{{ item()!.worked_days }}/30</p>
           </div>
         </div>
@@ -139,7 +139,7 @@ const EMPTY_DERIVED: DerivedEntries = {
           <div class="mb-4 p-3 rounded-lg bg-[var(--color-background)] border border-[var(--color-border)]">
             <div class="flex items-center justify-between gap-2 mb-2">
               <span class="text-[11px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)]">
-                Nomina Electronica DIAN
+                Nómina Electrónica DIAN
               </span>
               @if (itemDianBadge(); as badge) {
                 <app-badge [variant]="badge.variant" size="xs">{{ badge.label }}</app-badge>
@@ -187,7 +187,7 @@ const EMPTY_DERIVED: DerivedEntries = {
                            class="w-full px-2 py-1.5 text-xs rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-primary)]" />
                   </div>
                   <div>
-                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Fecha de generacion</label>
+                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Fecha de generación</label>
                     <input type="date"
                            [value]="adjPredecessorDate()"
                            (input)="adjPredecessorDate.set($any($event.target).value)"
@@ -697,15 +697,15 @@ export class PayrollItemDetailComponent {
     transport_subsidy: 'Auxilio de Transporte',
     health: 'Salud (EPS)',
     pension: 'Pension (AFP)',
-    retention: 'Retencion en la Fuente',
+    retention: 'Retención en la Fuente',
     advance_deduction: 'Descuento Anticipos',
     commissions: 'Comisiones',
     arl: 'ARL',
     sena: 'SENA',
     icbf: 'ICBF',
-    compensation_fund: 'Caja de Compensacion',
+    compensation_fund: 'Caja de Compensación',
     severance: 'Cesantias',
-    severance_interest: 'Intereses de Cesantias',
+    severance_interest: 'Intereses de Cesantías',
     vacation: 'Vacaciones',
     bonus: 'Prima de Servicios',
     total: null,

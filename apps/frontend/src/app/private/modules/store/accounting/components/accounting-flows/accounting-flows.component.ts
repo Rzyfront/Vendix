@@ -19,11 +19,11 @@ interface FlowStatus {
 }
 
 const FLOW_DEFINITIONS: Array<{ key: string; label: string; icon: string }> = [
-  { key: 'invoicing', label: 'Facturacion', icon: 'file-text' },
+  { key: 'invoicing', label: 'Facturación', icon: 'file-text' },
   { key: 'payments', label: 'Pagos', icon: 'credit-card' },
   { key: 'expenses', label: 'Gastos', icon: 'trending-down' },
-  { key: 'payroll', label: 'Nomina', icon: 'users' },
-  { key: 'credit_sales', label: 'Ventas a Credito', icon: 'file-plus' },
+  { key: 'payroll', label: 'Nómina', icon: 'users' },
+  { key: 'credit_sales', label: 'Ventas a Crédito', icon: 'file-plus' },
   { key: 'inventory', label: 'Inventario / COGS', icon: 'package' },
   { key: 'returns', label: 'Devoluciones', icon: 'rotate-ccw' },
   { key: 'purchases', label: 'Compras', icon: 'shopping-cart' },
@@ -36,7 +36,7 @@ const FLOW_DEFINITIONS: Array<{ key: string; label: string; icon: string }> = [
   { key: 'stock_transfers', label: 'Transferencias', icon: 'repeat' },
   { key: 'commissions', label: 'Comisiones', icon: 'award' },
   { key: 'ar_ap', label: 'CxC / CxP', icon: 'file-input' },
-  { key: 'installments', label: 'Cuotas de Credito', icon: 'calendar-check' },
+  { key: 'installments', label: 'Cuotas de Crédito', icon: 'calendar-check' },
 ];
 
 @Component({

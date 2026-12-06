@@ -120,7 +120,7 @@ interface SettlementFormControls {
             [disabled]="!formValid() || submitting()"
             [loading]="submitting()"
           >
-            Crear Liquidacion
+            Crear Liquidación
           </app-button>
         </div>
       </div>
@@ -144,7 +144,7 @@ export class SettlementCreateComponent {
     { label: 'Despido sin Justa Causa', value: 'without_just_cause' },
     { label: 'Mutuo Acuerdo', value: 'mutual_agreement' },
     { label: 'Vencimiento Contrato', value: 'contract_expiry' },
-    { label: 'Jubilacion', value: 'retirement' },
+    { label: 'Jubilación', value: 'retirement' },
     { label: 'Muerte del Trabajador', value: 'death' },
   ];
 
@@ -215,7 +215,7 @@ export class SettlementCreateComponent {
         next: () => {
           this.toastService.show({
             variant: 'success',
-            description: 'Liquidacion creada y calculada',
+            description: 'Liquidación creada y calculada',
           });
           this.submitting.set(false);
           this.form.reset();
@@ -225,7 +225,7 @@ export class SettlementCreateComponent {
         error: () => {
           this.toastService.show({
             variant: 'error',
-            description: 'Error al crear la liquidacion',
+            description: 'Error al crear la liquidación',
           });
           this.submitting.set(false);
         },

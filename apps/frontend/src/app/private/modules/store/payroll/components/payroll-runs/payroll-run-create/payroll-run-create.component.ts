@@ -98,7 +98,7 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
             [disabled]="payrollRunForm.invalid || submitting()"
             [loading]="submitting()"
           >
-            Crear Nomina
+            Crear Nómina
           </app-button>
         </div>
       </div>

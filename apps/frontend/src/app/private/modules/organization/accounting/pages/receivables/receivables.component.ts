@@ -200,7 +200,7 @@ import type {
                 <p class="text-sm">{{ d.customer?.email || '—' }}</p>
               </div>
               <div>
-                <p class="text-xs text-text-secondary">Telefono</p>
+                <p class="text-xs text-text-secondary">Teléfono</p>
                 <p class="text-sm">{{ d.customer?.phone || '—' }}</p>
               </div>
               <div>
@@ -214,7 +214,7 @@ import type {
                 {{ getStatusLabel(d.status) }}
               </span>
               @if (d.days_overdue > 0) {
-                <span class="text-xs text-error font-medium">{{ d.days_overdue }} dias vencido</span>
+                <span class="text-xs text-error font-medium">{{ d.days_overdue }} días vencido</span>
               }
             </div>
 
@@ -445,7 +445,7 @@ export class OrgReceivablesComponent {
     { key: 'original_amount', label: 'Monto Original', sortable: true, align: 'right', priority: 2, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'balance', label: 'Saldo', sortable: true, align: 'right', priority: 1, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'due_date', label: 'Vencimiento', sortable: true, align: 'center', priority: 2, transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
-    { key: 'days_overdue', label: 'Dias Vencido', align: 'center', priority: 2, transform: (val: any) => (Number(val) > 0 ? `${val} dias` : '—') },
+    { key: 'days_overdue', label: 'Días Vencido', align: 'center', priority: 2, transform: (val: any) => (Number(val) > 0 ? `${val} dias` : '—') },
     {
       key: 'status',
       label: 'Estado',
@@ -471,7 +471,7 @@ export class OrgReceivablesComponent {
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
       { key: 'due_date', label: 'Vencimiento', icon: 'calendar', transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
-      { key: 'days_overdue', label: 'Dias Vencido', icon: 'alert-triangle', transform: (val: any) => (Number(val) > 0 ? `${val} dias` : 'Al dia') },
+      { key: 'days_overdue', label: 'Días Vencido', icon: 'alert-triangle', transform: (val: any) => (Number(val) > 0 ? `${val} dias` : 'Al día') },
     ],
     footerKey: 'balance',
     footerLabel: 'Saldo',
@@ -634,7 +634,7 @@ export class OrgReceivablesComponent {
   async confirmWriteOff(receivable: AccountReceivable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Cobrar',
-      message: `Esta seguro que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta accion no se puede deshacer.`,
+      message: `Está seguro que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
