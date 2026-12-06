@@ -362,7 +362,7 @@ export class StopDetailModalComponent {
       draft: 'Borrador',
       confirmed: 'Confirmada',
       delivered: 'Entregada',
-      invoiced: 'Facturada',
+      invoiced: 'Cerrada',
       voided: 'Anulada',
     };
     const s = this.note()?.status || this.stop().dispatch_note?.status || '';

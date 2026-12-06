@@ -56,6 +56,14 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
+import {
+  canCollectAndClose,
+  collectAndCloseMessage,
+  COLLECT_AND_CLOSE_ERROR,
+  COLLECT_AND_CLOSE_LABEL,
+  COLLECT_AND_CLOSE_SUCCESS,
+  pendingCollectionAmount,
+} from '../../utils/dispatch-collection.util';
 
 @Component({
   selector: 'app-dispatch-note-list',
@@ -118,7 +126,7 @@ export class DispatchNoteListComponent {
         { value: 'confirmed', label: 'Confirmada' },
         { value: 'delivered', label: 'Entregada' },
         { value: 'received', label: 'Recibida' },
-        { value: 'invoiced', label: 'Facturada' },
+        { value: 'invoiced', label: 'Cerrada' },
         { value: 'voided', label: 'Anulada' },
       ],
     },
@@ -329,11 +337,11 @@ export class DispatchNoteListComponent {
         !this.activeRoute(dn) && ['draft', 'confirmed'].includes(dn.status),
     },
     {
-      label: 'Facturar',
-      icon: 'file-plus',
+      label: COLLECT_AND_CLOSE_LABEL,
+      icon: 'hand-coins',
       action: (dn: DispatchNote) => this.invoiceDispatchNote(dn),
       variant: 'primary',
-      show: (dn: DispatchNote) => dn.status === 'delivered',
+      show: (dn: DispatchNote) => canCollectAndClose(dn),
     },
     {
       label: 'Imprimir',
@@ -643,10 +651,14 @@ export class DispatchNoteListComponent {
   }
 
   async invoiceDispatchNote(dn: DispatchNote): Promise<void> {
+    const order = dn.order?.order_number || dn.order_id;
     const confirmed = await this.dialogService.confirm({
-      title: 'Facturar Remisión',
-      message: `Generar factura para la remisión ${dn.dispatch_number}?`,
-      confirmText: 'Facturar',
+      title: `${COLLECT_AND_CLOSE_LABEL} la remisión ${dn.dispatch_number}`,
+      message: collectAndCloseMessage(
+        this.currencyService.format(pendingCollectionAmount(dn)),
+        order,
+      ),
+      confirmText: COLLECT_AND_CLOSE_LABEL,
       cancelText: 'Volver',
     });
     if (!confirmed) return;
@@ -656,12 +668,12 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Factura generada exitosamente');
+          this.toastService.success(COLLECT_AND_CLOSE_SUCCESS);
           this.loadDispatchNotes();
         },
         // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.
         error: (err) =>
-          this.toastService.error(extractApiError(err).message || 'Error al facturar la remisión'),
+          this.toastService.error(extractApiError(err).message || COLLECT_AND_CLOSE_ERROR),
       });
   }
 

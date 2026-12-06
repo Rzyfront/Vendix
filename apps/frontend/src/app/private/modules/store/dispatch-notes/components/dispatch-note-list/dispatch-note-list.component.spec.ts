@@ -120,3 +120,80 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
     expect(service.deliver).not.toHaveBeenCalled();
   });
 });
+
+/** «Cobrar y cerrar»: solo con saldo contra entrega pendiente y sin prometer factura. */
+describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
+  const withBalance = {
+    id: 21,
+    dispatch_number: 'REM-21',
+    status: 'delivered',
+    order_id: 5,
+    order: { id: 5, order_number: 'ORD-5' },
+    pending_collection_amount: 30000,
+  } as DispatchNote;
+  let service: jasmine.SpyObj<DispatchNotesService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  beforeEach(() => {
+    service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
+      'invoice',
+      'getDispatchNotes',
+    ]);
+    service.invoice.and.returnValue(of(withBalance));
+    service.getDispatchNotes.and.returnValue(of({ data: [] } as any));
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
+    dialog.confirm.and.resolveTo(true);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
+
+    TestBed.configureTestingModule({
+      imports: [DispatchNoteListComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: DispatchNotesService, useValue: service },
+        { provide: DialogService, useValue: dialog },
+        { provide: ToastService, useValue: toast },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
+        { provide: DispatchNotePrintService, useValue: {} },
+        { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
+        {
+          provide: AuthFacade,
+          useValue: { hasPermission: () => true, hasAnyPermission: () => true },
+        },
+      ],
+    });
+    TestBed.overrideComponent(DispatchNoteListComponent, {
+      set: { template: '', templateUrl: undefined, styleUrls: [], imports: [] },
+    });
+  });
+
+  const list = () => TestBed.createComponent(DispatchNoteListComponent).componentInstance;
+  const collectAction = () =>
+    list().table_actions.find((a) => a.label === 'Cobrar y cerrar');
+
+  it('la acción se llama «Cobrar y cerrar» (ya no «Facturar»)', () => {
+    expect(collectAction()).toBeDefined();
+    expect(list().table_actions.some((a) => a.label === 'Facturar')).toBeFalse();
+  });
+
+  it('visible con saldo; oculta sin saldo y ya cobrada', () => {
+    const show = collectAction()?.show as (dn: DispatchNote) => boolean;
+    expect(show(withBalance)).toBeTrue();
+    expect(show({ ...withBalance, pending_collection_amount: 0 } as DispatchNote)).toBeFalse();
+    expect(
+      show({ ...withBalance, status: 'invoiced', pending_collection_amount: 0 } as DispatchNote),
+    ).toBeFalse();
+  });
+
+  it('confirma con el saldo y la orden, y avisa «Saldo cobrado y remisión cerrada»', async () => {
+    await list().invoiceDispatchNote(withBalance);
+    const data = dialog.confirm.calls.mostRecent().args[0];
+    expect(data.confirmText).toBe('Cobrar y cerrar');
+    expect(data.message).toBe(
+      'Se cobrará el saldo pendiente de $30000 en tu caja y la remisión quedará cerrada. ' +
+        'La factura electrónica se emite desde la orden #ORD-5.',
+    );
+    expect(service.invoice).toHaveBeenCalledWith(21);
+    expect(toast.success).toHaveBeenCalledWith('Saldo cobrado y remisión cerrada');
+  });
+});

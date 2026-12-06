@@ -30,13 +30,14 @@ import {
   isShippingDispatchNote,
   ROUTE_DRIVER_PREVAILS_HINT,
 } from '../../utils/dispatch-shipping.util';
+import { canCollectAndClose, COLLECT_AND_CLOSE_LABEL } from '../../utils/dispatch-collection.util';
 
 const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
   draft: 'Borrador',
   confirmed: 'Confirmada',
   delivered: 'Entregada',
   received: 'Recibida',
-  invoiced: 'Facturada',
+  invoiced: 'Cerrada',
   voided: 'Anulada',
 };
 
@@ -115,7 +116,7 @@ export class DispatchNoteDetailComponent {
       { id: 'confirm', label: 'Confirmar', variant: 'primary', icon: 'check', visible: status === 'draft' },
       { id: 'assign-route', label: 'Asignar a ruta', variant: 'outline', icon: 'map-pin', visible: canAssignRoute },
       { id: 'deliver', label: 'Entregar', variant: 'primary', icon: 'truck', visible: status === 'confirmed' },
-      { id: 'invoice', label: 'Facturar', variant: 'primary', icon: 'file-plus', visible: status === 'delivered' },
+      { id: 'invoice', label: COLLECT_AND_CLOSE_LABEL, variant: 'primary', icon: 'hand-coins', visible: canCollectAndClose(this.dispatch_note()) },
       { id: 'print', label: 'Imprimir', variant: 'outline', icon: 'printer', visible: ['confirmed', 'delivered', 'invoiced'].includes(status) },
       { id: 'void', label: 'Anular', variant: 'outline-danger', icon: 'x-circle', visible: status === 'confirmed' },
     ];

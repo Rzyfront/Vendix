@@ -133,7 +133,7 @@ const MUTATING_ACTIONS: Record<MutatingActionId, MutatingActionDef> = {
       n.status === 'voided'
         ? 'Ya está anulada'
         : n.status === 'invoiced'
-          ? 'Está facturada y no se puede anular'
+          ? 'Está cerrada y no se puede anular'
           : null,
     warning: 'Anular no se puede deshacer.',
   },
