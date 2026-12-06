@@ -192,6 +192,8 @@ export class ScheduleManagementComponent {
   /** The own-schedule option is the one shown (saved, or as an unsaved draft). */
   readonly showsOwnSchedule = computed(() => !this.usesStoreHours() || this.ownScheduleDraft());
   readonly savingScheduleSource = signal(false);
+  /** QUI-1168: saving the simultaneous-services switch. */
+  readonly savingConcurrentServices = signal(false);
   /** Agenda → Configuración → Horario: where the store hours are edited. */
   readonly storeHoursRoute = '/admin/orders/agenda';
   readonly storeHoursQuery = { tab: 'configuracion', seccion: 'horario' };
@@ -627,6 +629,33 @@ export class ScheduleManagementComponent {
           );
         },
         error: () => this.toastService.error('No se pudo cambiar el horario del proveedor'),
+      });
+  }
+
+  /**
+   * QUI-1168: opt-in — the provider can be booked at the same time in several
+   * services (agenda, POS and store), within its schedule and the station capacity.
+   */
+  setAllowsConcurrentServices(value: boolean): void {
+    const provider = this.selectedProvider();
+    if (!provider || (provider.allows_concurrent_services === true) === value) return;
+    this.savingConcurrentServices.set(true);
+    this.reservationsService
+      .updateProvider(provider.id, { allows_concurrent_services: value })
+      .pipe(
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.savingConcurrentServices.set(false)),
+      )
+      .subscribe({
+        next: (updated) => {
+          const merged = { ...provider, ...updated, allows_concurrent_services: value };
+          if (this.selectedProvider()?.id === merged.id) this.selectedProvider.set(merged);
+          this.providers.set(this.providers().map((p) => (p.id === merged.id ? merged : p)));
+          this.toastService.success(
+            value ? 'Ahora puede atender servicios simultáneos' : 'Ya no atiende servicios simultáneos',
+          );
+        },
+        error: () => this.toastService.error('No se pudo actualizar el proveedor'),
       });
   }
 
