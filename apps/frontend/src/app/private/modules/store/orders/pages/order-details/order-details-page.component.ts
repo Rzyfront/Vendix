@@ -520,7 +520,7 @@ interface OrderItemRowView {
   cancelReason: string | null;
   /** Hay alguna píldora de aviso en la línea. */
   hasNotices: boolean;
-  /** Control compacto de entrega (casilla / marcado). */
+  /** Botón de icono de entrega del ítem (paquete / caja con check). */
   delivery: ItemDeliveryControl;
   /** Tooltip del control de entrega. */
   deliveryHint: string;
@@ -7610,9 +7610,11 @@ export class OrderDetailsPageComponent {
       delivery,
       deliveryHint:
         delivery === 'delivered'
-          ? 'Entregado'
+          ? item.delivered_at
+            ? `Entregado · ${new Date(item.delivered_at).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}`
+            : 'Entregado'
           : delivery === 'deliverable'
-            ? 'Marcar como entregado'
+            ? 'Marcar entregado'
             : 'Aún no está listo para entregar',
     };
   }

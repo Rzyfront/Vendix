@@ -1183,7 +1183,7 @@
                       <!-- Detalle visible en todos los tamaños (como develop):
                            variantes, nota completa, promoción, tarifa y
                            paquete. En celular la fila crece para mostrarlo. -->
-                      @if (row.hasDetails) {
+                      @if (row.hasDetails || row.delivery !== 'none') {
                         <div class="oi-desk" data-testid="order-item-details">
                           @if (row.attributes.length) {
                             <div class="oi-desk-group flex flex-wrap gap-1">
@@ -1194,21 +1194,49 @@
                               }
                             </div>
                           }
-                          <!-- QUI-1152: la reserva del ítem en píldoras cortas con
-                               tooltip (fecha, hora, profesional, personas); nunca JSON. -->
-                          @if (row.bookingPills.length) {
-                            <div class="oi-desk-group flex flex-wrap gap-1" data-testid="order-item-booking">
-                              @for (pill of row.bookingPills; track pill.key) {
-                                <app-tooltip [content]="pill.hint" color="default" size="sm">
-                                  <span
-                                    tabindex="0"
-                                    class="oi-focus inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-text-secondary/5 px-2 py-0.5 text-xs text-text-secondary"
-                                    [attr.data-pill]="pill.key"
+                          <!-- Primera línea del detalle: botón de entrega del ítem
+                               (icono de paquete → caja con check al entregarse)
+                               seguido de la reserva en píldoras (QUI-1152). -->
+                          @if (row.delivery !== 'none' || row.bookingPills.length) {
+                            <div class="oi-desk-group oi-desk-lead">
+                              @if (row.delivery !== 'none') {
+                                <app-tooltip [content]="row.deliveryHint" color="default" size="sm">
+                                  <button
+                                    type="button"
+                                    class="oi-focus oi-deliver"
+                                    [class.oi-deliver--done]="row.delivery === 'delivered'"
+                                    [class.oi-deliver--waiting]="row.delivery === 'waiting'"
+                                    [attr.aria-disabled]="row.delivery !== 'deliverable' || deliveringItemId() === item.id ? 'true' : null"
+                                    [attr.aria-label]="row.deliveryHint + ': ' + item.product_name"
+                                    [attr.data-delivery]="row.delivery"
+                                    (click)="row.delivery === 'deliverable' && deliveringItemId() !== item.id && deliverItem(item)"
+                                    data-testid="order-item-deliver-toggle"
                                   >
-                                    <app-icon [name]="pill.icon" [size]="12" class="shrink-0" />
-                                    <span class="truncate">{{ pill.label }}</span>
-                                  </span>
+                                    @if (deliveringItemId() === item.id) {
+                                      <app-icon name="loader-2" [size]="14" [spin]="true" />
+                                    } @else if (row.delivery === 'delivered') {
+                                      <app-icon name="package-check" [size]="14" />
+                                    } @else {
+                                      <app-icon name="package" [size]="14" />
+                                    }
+                                  </button>
                                 </app-tooltip>
+                              }
+                              @if (row.bookingPills.length) {
+                                <div class="flex flex-wrap gap-1" data-testid="order-item-booking">
+                                  @for (pill of row.bookingPills; track pill.key) {
+                                    <app-tooltip [content]="pill.hint" color="default" size="sm">
+                                      <span
+                                        tabindex="0"
+                                        class="oi-focus inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-text-secondary/5 px-2 py-0.5 text-xs text-text-secondary"
+                                        [attr.data-pill]="pill.key"
+                                      >
+                                        <app-icon [name]="pill.icon" [size]="12" class="shrink-0" />
+                                        <span class="truncate">{{ pill.label }}</span>
+                                      </span>
+                                    </app-tooltip>
+                                  }
+                                </div>
                               }
                             </div>
                           }
@@ -1383,31 +1411,6 @@
 
                   <!-- ACCIONES -->
                   <div class="oi-actions" role="cell">
-                    <!-- Control compacto de entrega: casilla para marcar,
-                         marcada en verde cuando ya se entregó. -->
-                    @if (row.delivery !== 'none') {
-                      <app-tooltip [content]="row.deliveryHint" color="default" size="sm" position="left">
-                        <button
-                          type="button"
-                          class="oi-focus oi-deliver"
-                          [class.oi-deliver--done]="row.delivery === 'delivered'"
-                          [class.oi-deliver--waiting]="row.delivery === 'waiting'"
-                          role="checkbox"
-                          [attr.aria-checked]="row.delivery === 'delivered'"
-                          [attr.aria-disabled]="row.delivery !== 'deliverable' || deliveringItemId() === item.id ? 'true' : null"
-                          [attr.aria-label]="row.deliveryHint + ': ' + item.product_name"
-                          [attr.data-delivery]="row.delivery"
-                          (click)="row.delivery === 'deliverable' && deliveringItemId() !== item.id && deliverItem(item)"
-                          data-testid="order-item-deliver-toggle"
-                        >
-                          @if (deliveringItemId() === item.id) {
-                            <app-icon name="loader-2" [size]="12" [spin]="true" />
-                          } @else if (row.delivery === 'delivered') {
-                            <app-icon name="check" [size]="12" />
-                          }
-                        </button>
-                      </app-tooltip>
-                    }
                     <!-- Sin acciones para la línea (cancelada, entregada…):
                          no se pinta un «…» inerte. -->
                     @if (menu.length || row.busy) {
@@ -2802,7 +2805,7 @@
                     <!-- Deshabilitada por regla de negocio: el motivo va en un
                          tooltip alcanzable con teclado (mismo patrón que
                          «Imprimir comanda») y el lector oye acción + motivo. -->
-                    <app-tooltip [content]="actionDisabledReason(action)" color="default" size="sm" class="block">
+                    <app-tooltip [content]="actionDisabledReason(action)" color="default" size="sm" class="od-action-tip">
                       <span
                         tabindex="0"
                         class="oi-focus oi-disabled-wrap block rounded-xl"
