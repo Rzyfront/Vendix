@@ -39,3 +39,14 @@ export class UpdateUserDto extends PartialType(
   @IsDateString()
   locked_until?: string;
 }
+
+/**
+ * Body of `PATCH organization/users/:id`. An organization admin edits users of
+ * their own organization only, so the user's `organization_id` cannot change
+ * from here: it is not part of the body and the global ValidationPipe
+ * (`forbidNonWhitelisted`) answers 400. The super-admin console keeps using
+ * `UpdateUserDto`, where moving a user between organizations is legitimate.
+ */
+export class UpdateOrganizationUserDto extends OmitType(UpdateUserDto, [
+  'organization_id',
+] as const) {}

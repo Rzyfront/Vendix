@@ -585,12 +585,15 @@ export const STORE_NON_COLUMN_UPDATE_KEYS = [
 /**
  * Body of `PATCH store/stores/:id`: only `stores` columns plus `settings`
  * (merged into `store_settings`). Currency and colors still travel inside
- * `settings`, as before.
+ * `settings`, as before. A store user edits only their own store, so moving
+ * it to another organization is not allowed either: without
+ * `organization_id` the global ValidationPipe (`forbidNonWhitelisted`)
+ * answers 400. The super-admin console keeps using `UpdateStoreDto`.
  */
-export class UpdateOwnStoreDto extends OmitType(
-  UpdateStoreDto,
-  STORE_NON_COLUMN_UPDATE_KEYS,
-) {}
+export class UpdateOwnStoreDto extends OmitType(UpdateStoreDto, [
+  ...STORE_NON_COLUMN_UPDATE_KEYS,
+  'organization_id',
+] as const) {}
 
 export class StoreQueryDto {
   @IsOptional()

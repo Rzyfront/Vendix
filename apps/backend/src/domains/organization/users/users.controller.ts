@@ -17,7 +17,7 @@ import { Request } from 'express';
 import { UsersService } from './users.service';
 import {
   CreateUserDto,
-  UpdateUserDto,
+  UpdateOrganizationUserDto,
   UserQueryDto,
   UsersDashboardDto,
   AdminResetPasswordDto,
@@ -177,7 +177,7 @@ export class UsersController {
   @Permissions('organization:users:update')
   async update(
     @Param('id', ParseIntPipe) id: number,
-    @Body() updateUserDto: UpdateUserDto,
+    @Body() updateUserDto: UpdateOrganizationUserDto,
   ) {
     // QUI-577: no catch that echoes `error.message` in a 2xx envelope. The
     // global filter keeps typed errors (e.g. a taken username → 409 with its

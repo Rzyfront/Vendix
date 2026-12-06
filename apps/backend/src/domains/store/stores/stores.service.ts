@@ -223,7 +223,22 @@ export class StoresService {
     };
   }
 
+  /**
+   * `stores` is not store-scoped in StorePrismaService, so every by-id read or
+   * write must be pinned to the store of the request context. Any other id
+   * answers "Store not found" (404) before touching the database, so a store
+   * user can neither edit nor learn about another tenant's store.
+   */
+  private assertContextStore(id: number): void {
+    const context = RequestContextService.getContext();
+    if (context?.is_super_admin) return;
+    if (!context?.store_id || context.store_id !== id) {
+      throw new NotFoundException('Store not found');
+    }
+  }
+
   async findOne(id: number) {
+    this.assertContextStore(id);
     const store = await this.prisma.stores.findUnique({
       where: { id },
       include: {
@@ -493,6 +508,7 @@ export class StoresService {
   }
 
   async getDashboard(id: number, query: StoreDashboardDto) {
+    this.assertContextStore(id);
     const { start_date, end_date } = query;
 
     // Default last 30 days
