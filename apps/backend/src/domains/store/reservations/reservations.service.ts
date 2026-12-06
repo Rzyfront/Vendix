@@ -330,7 +330,7 @@ export class ReservationsService {
         },
       });
       if (!selectedVariant) {
-        throw new BadRequestException('Variant does not belong to product');
+        throw new BadRequestException('La variante no pertenece al producto');
       }
     }
 
@@ -536,7 +536,7 @@ export class ReservationsService {
 
             if (providerBooked > 0) {
               throw new ConflictException(
-                'El horario ya no esta disponible (reservado por otro usuario)',
+                'El horario ya no está disponible (reservado por otro usuario)',
               );
             }
           }
@@ -1104,6 +1104,7 @@ export class ReservationsService {
     date: string,
     startTime: string,
     endTime: string,
+    productVariantId?: number | null,
   ): Promise<{ checked: boolean; providers: AvailableProvider[] }> {
     const product = await this.prisma.products.findFirst({
       where: { id: productId },
@@ -1136,7 +1137,14 @@ export class ReservationsService {
     const day = date.slice(0, 10);
     // QUI-1123: the same end `create` saves — a service of N days ends exactly
     // N x 24 h after its entry; other services keep the legacy end day.
-    const long = this.longServiceEndFor(product, null, day, startTime, endTime);
+    // QUI-1123 pulido: the variant duration wins, like `create` (a 3-day variant ends on D+3).
+    const variant = productVariantId
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: productVariantId, product_id: productId },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    const long = this.longServiceEndFor(product, variant, day, startTime, endTime);
     const end = long?.fixed ? long.endTime : endTime;
     const endDate = long?.endDate ?? bookingEndDateFor(day, startTime, end);
     const providers = await this.availabilityService.getAvailableProvidersForSlot(
@@ -1293,7 +1301,7 @@ export class ReservationsService {
         })
       : null;
     if (dto.product_variant_id && !holdVariant) {
-      throw new BadRequestException('Variant does not belong to product');
+      throw new BadRequestException('La variante no pertenece al producto');
     }
     if (isPlanSale(product, holdVariant)) {
       // A plan hold with no payment step (only a station can charge prepay or deposit) would keep
@@ -2275,7 +2283,7 @@ export class ReservationsService {
 
     if (!isAvailable) {
       throw new ConflictException(
-        'El nuevo horario solicitado no esta disponible',
+        'El nuevo horario solicitado no está disponible',
       );
     }
 

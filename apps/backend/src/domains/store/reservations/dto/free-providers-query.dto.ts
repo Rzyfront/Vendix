@@ -1,4 +1,5 @@
-import { IsDateString, Matches } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsDateString, IsInt, IsOptional, Matches, Min } from 'class-validator';
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -15,4 +16,11 @@ export class FreeProvidersQueryDto {
 
   @Matches(TIME, { message: 'La hora debe tener formato HH:MM' })
   end_time: string;
+
+  /** QUI-1123 pulido: the variant's duration decides the end of a service of N days. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  product_variant_id?: number;
 }

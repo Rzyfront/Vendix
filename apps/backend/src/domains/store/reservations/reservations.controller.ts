@@ -181,6 +181,7 @@ export class ReservationsController {
       query.date,
       query.start_time,
       query.end_time,
+      query.product_variant_id,
     );
     return this.responseService.success(result, 'Profesionales libres obtenidos');
   }

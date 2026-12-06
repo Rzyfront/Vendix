@@ -1148,6 +1148,12 @@ describe('ReservationsService.hold — free_booking multi-day tour (hotfix)', ()
       expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2026-11-03') }) }),
     );
   });
+
+  it('QUI-1123 pulido: a variant of another product is rejected in Spanish', async () => {
+    const { service, prisma } = build({ booking_mode: 'free_booking', service_duration_minutes: 2880 });
+    await expect(service.hold({ ...dto, product_variant_id: 99 } as any)).rejects.toThrow('La variante no pertenece al producto');
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('ReservationsService.hold — QUI-1090 T1: servicios por días sin hora en el canal online', () => {

@@ -87,6 +87,29 @@ describe('ReservationsService.getFreeProvidersForBooking (QUI-1157)', () => {
     );
   });
 
+  it('QUI-1123 pulido: the variant duration wins (a 3-day variant of a 2-day service is checked up to D+3)', async () => {
+    const { service, prisma, availability } = build({ ...hourly, service_duration_minutes: 2880 });
+    prisma.product_variants.findFirst.mockResolvedValue({ service_duration_minutes: 4320 });
+
+    await service.getFreeProvidersForBooking(9, '2026-12-10', '09:00', '09:00', 41);
+
+    expect(prisma.product_variants.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 41, product_id: 9 } }),
+    );
+    expect(availability.getAvailableProvidersForSlot).toHaveBeenCalledWith(
+      9, '2026-12-10', '09:00', '09:00', undefined, '2026-12-13',
+    );
+  });
+
+  it('without a variant nothing changes: the service duration decides (no variant read)', async () => {
+    const { service, prisma, availability } = build({ ...hourly, service_duration_minutes: 2880 });
+
+    await service.getFreeProvidersForBooking(9, '2026-12-10', '09:00', '09:00');
+
+    expect(prisma.product_variants.findFirst).not.toHaveBeenCalled();
+    expect(availability.getAvailableProvidersForSlot.mock.calls[0][5]).toBe('2026-12-12');
+  });
+
   it('nobody free: checked with an empty list (the screen says to pick another time)', async () => {
     const { service, availability } = build(hourly);
     availability.getAvailableProvidersForSlot.mockResolvedValue([]);
@@ -161,8 +184,21 @@ describe('GET /store/reservations/availability/:productId/free-providers (QUI-11
       end_time: '16:00',
     });
 
-    expect(reservationsService.getFreeProvidersForBooking).toHaveBeenCalledWith(9, '2026-12-10', '15:00', '16:00');
+    expect(reservationsService.getFreeProvidersForBooking).toHaveBeenCalledWith(9, '2026-12-10', '15:00', '16:00', undefined);
     expect(res.data).toEqual({ checked: true, providers: [MARIA] });
+  });
+
+  it('QUI-1123 pulido: accepts an optional product_variant_id and passes it to the service', async () => {
+    const dto = plainToInstance(FreeProvidersQueryDto, { date: '2026-12-10', start_time: '09:00', end_time: '09:00', product_variant_id: '41' });
+    expect(validateSync(dto)).toEqual([]);
+    expect(dto.product_variant_id).toBe(41);
+    const reservationsService = { getFreeProvidersForBooking: jest.fn().mockResolvedValue({ checked: true, providers: [] }) };
+    const controller = Object.assign(Object.create(ReservationsController.prototype), {
+      reservationsService,
+      responseService: { success: jest.fn((data: unknown) => ({ success: true, data })) },
+    }) as ReservationsController;
+    await controller.getFreeProviders(9, dto);
+    expect(reservationsService.getFreeProvidersForBooking).toHaveBeenCalledWith(9, '2026-12-10', '09:00', '09:00', 41);
   });
 
   it('rejects a time that is not HH:MM', () => {

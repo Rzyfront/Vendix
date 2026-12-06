@@ -480,7 +480,7 @@ export class ReservationsComponent {
           this.calendarRefreshTrigger.update(v => v + 1);
         },
         error: () => {
-          this.toastService.error('Error al reagendar la reserva. El horario no esta disponible.');
+          this.toastService.error('Error al reagendar la reserva. El horario no está disponible.');
         },
       });
   }
