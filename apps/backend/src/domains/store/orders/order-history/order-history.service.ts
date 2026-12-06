@@ -3,9 +3,17 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import type {
+  OrderAuditOrigin,
   OrderEventSource,
   RecordOrderEventInput,
 } from './order-history.types';
+import {
+  diffOrderSnapshots,
+  ORDER_AUDIT_SELECT,
+  toOrderAuditSnapshot,
+  type OrderAuditSnapshot,
+  type OrderItemAuditSnapshot,
+} from './order-audit-diff.util';
 
 /**
  * Cliente de escritura aceptado por `record`.
@@ -84,6 +92,134 @@ export class OrderHistoryService {
   }
 
   /**
+   * Foto auditable de la orden (campos + ítems) leída con el MISMO cliente de
+   * la edición. Se toma al inicio de la transacción y se compara al final con
+   * {@link recordChanges}; `null` si la orden no existe.
+   */
+  async snapshot(
+    tx: OrderHistoryTx,
+    orderId: number,
+  ): Promise<OrderAuditSnapshot | null> {
+    const row = await tx.orders.findUnique({
+      where: { id: orderId },
+      select: ORDER_AUDIT_SELECT,
+    });
+    return row ? toOrderAuditSnapshot(row as unknown as Record<string, unknown>) : null;
+  }
+
+  /**
+   * Compara `before` con la foto actual (dentro de `tx`) y escribe, en esa
+   * misma transacción, un `order_updated` con los campos que cambiaron y un
+   * `item_added` / `item_removed` / `item_updated` por ítem. Sin cambios no
+   * escribe nada. Devuelve cuántos eventos escribió.
+   */
+  async recordChanges(
+    tx: OrderHistoryTx,
+    input: {
+      orderId: number;
+      storeId: number;
+      organizationId?: number | null;
+      before: OrderAuditSnapshot | null;
+      origin: OrderAuditOrigin;
+      actorUserId?: number | null;
+      reason?: string | null;
+    },
+  ): Promise<number> {
+    if (!input.before) return 0;
+    const after = await this.snapshot(tx, input.orderId);
+    if (!after) return 0;
+    const diff = diffOrderSnapshots(input.before, after);
+    const base = {
+      orderId: input.orderId,
+      storeId: input.storeId,
+      organizationId: input.organizationId ?? null,
+      actorUserId: input.actorUserId ?? undefined,
+    };
+    const reason = input.reason?.trim() || undefined;
+    const itemPayload = (item: OrderItemAuditSnapshot) => ({
+      origin: input.origin,
+      product_id: item.product_id,
+      product_name: item.product_name,
+      variant_attributes: item.variant_attributes,
+      quantity: item.values.quantity,
+      unit_price: item.values.unit_price,
+      total_price: item.values.total_price,
+      ...(reason ? { reason } : {}),
+    });
+
+    let written = 0;
+    if (diff.changes.length > 0) {
+      await this.record(tx, {
+        ...base,
+        type: 'order_updated',
+        payload: {
+          origin: input.origin,
+          changes: diff.changes as unknown as Prisma.InputJsonArray,
+          ...(reason ? { reason } : {}),
+        },
+      });
+      written++;
+    }
+    for (const item of diff.items.added) {
+      await this.record(tx, {
+        ...base,
+        type: 'item_added',
+        orderItemId: item.id,
+        amount: typeof item.values.total_price === 'number' ? item.values.total_price : null,
+        payload: itemPayload(item),
+      });
+      written++;
+    }
+    for (const item of diff.items.removed) {
+      await this.record(tx, {
+        ...base,
+        type: 'item_removed',
+        orderItemId: item.id,
+        amount: typeof item.values.total_price === 'number' ? item.values.total_price : null,
+        payload: itemPayload(item),
+      });
+      written++;
+    }
+    for (const { after: item, changes } of diff.items.updated) {
+      await this.record(tx, {
+        ...base,
+        type: 'item_updated',
+        orderItemId: item.id,
+        payload: {
+          ...itemPayload(item),
+          changes: changes as unknown as Prisma.InputJsonArray,
+        },
+      });
+      written++;
+    }
+    return written;
+  }
+
+  /**
+   * Último cambio manual que saltó la máquina de estados (`state_forced` con
+   * `payload.forced === true`), leído del historial inmutable. Alimenta la
+   * insignia «Estado forzado» del detalle (QUI-578): editar `internal_notes`
+   * ya no puede borrarla.
+   */
+  async findLatestForced(orderId: number) {
+    return this.prisma.order_events.findFirst({
+      where: {
+        order_id: orderId,
+        event_type: 'state_forced',
+        payload: { path: ['forced'], equals: true },
+      },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      select: {
+        from_state: true,
+        to_state: true,
+        actor_user_id: true,
+        payload: true,
+        created_at: true,
+      },
+    });
+  }
+
+  /**
    * Timeline crudo de una orden, orden cronológico ascendente, con el actor
    * (si lo hay). Alimenta el paso 7 (`getTimeline`); el fallback a
    * `audit_logs` para órdenes sin eventos vive en `orders.service.ts`, no acá.
@@ -91,7 +227,9 @@ export class OrderHistoryService {
   async listForOrder(orderId: number) {
     return this.prisma.order_events.findMany({
       where: { order_id: orderId },
-      orderBy: { created_at: 'asc' },
+      // `id` desempata: los eventos de una misma transacción comparten
+      // `created_at` (CURRENT_TIMESTAMP = inicio de la transacción).
+      orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
       include: {
         users: {
           select: { id: true, first_name: true, last_name: true },

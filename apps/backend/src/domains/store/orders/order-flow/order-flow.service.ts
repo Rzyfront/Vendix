@@ -1218,8 +1218,9 @@ export class OrderFlowService {
   private async appendFlowMetadata(
     orderId: number,
     patch: Record<string, any>,
+    client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ): Promise<void> {
-    const current = await this.prisma.orders.findUnique({
+    const current = await client.orders.findUnique({
       where: { id: orderId },
       select: { internal_notes: true },
     });
@@ -1238,7 +1239,7 @@ export class OrderFlowService {
       }
     }
 
-    await this.prisma.orders.update({
+    await client.orders.update({
       where: { id: orderId },
       data: {
         internal_notes: JSON.stringify({
@@ -10278,15 +10279,43 @@ export class OrderFlowService {
 
     // Se escribe DESPUÉS del método canónico para no pisar la metadata que él
     // mismo persiste (`cancelled_at`, `previous_state`, `shipped_at`…).
-    await this.appendFlowMetadata(orderId, {
-      forced_transition: {
-        from,
-        to: target,
-        forced,
-        reason: reason || opts.reason,
-        user_id: RequestContextService.getUserId() ?? null,
-        at: new Date(),
-      },
+    // La traza en `internal_notes` se conserva por compatibilidad; la fuente
+    // de verdad de la auditoría es el `state_forced` inmutable de
+    // `order_events`, escrito en la MISMA transacción que la traza. (El
+    // cambio de estado en sí lo registra el método canónico como
+    // `state_changed`.)
+    const forcedReason = reason || opts.reason;
+    const userId = RequestContextService.getUserId() ?? null;
+    await this.prisma.$transaction(async (tx) => {
+      await this.appendFlowMetadata(
+        orderId,
+        {
+          forced_transition: {
+            from,
+            to: target,
+            forced,
+            reason: forcedReason,
+            user_id: userId,
+            at: new Date(),
+          },
+        },
+        tx,
+      );
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId: order.store_id,
+        organizationId:
+          RequestContextService.getContext()?.organization_id ?? null,
+        type: 'state_forced',
+        fromState: from,
+        toState: target,
+        actorUserId: userId,
+        payload: {
+          forced,
+          reason: forcedReason ?? null,
+          origin: 'force_state',
+        },
+      });
     });
 
     this.logger.warn(

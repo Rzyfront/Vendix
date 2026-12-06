@@ -208,6 +208,27 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
       );
     });
 
+    it('Historial inmutable: escribe state_forced con motivo y autor en la misma transacción que la traza', async () => {
+      withOrder('shipped');
+      jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({ id: ORDER_ID });
+      const record = jest.fn().mockResolvedValue({ id: 1 });
+      (service as any).orderHistoryService = { record };
+
+      await service.forceOrderState(ORDER_ID, 'created', { reason: 'desatascar orden' });
+
+      expect(prismaMock.$transaction).toHaveBeenCalled();
+      expect(record).toHaveBeenCalledWith(prismaMock, {
+        orderId: ORDER_ID,
+        storeId: STORE_ID,
+        organizationId: null,
+        type: 'state_forced',
+        fromState: 'shipped',
+        toState: 'created',
+        actorUserId: 42,
+        payload: { forced: true, reason: 'desatascar orden', origin: 'force_state' },
+      });
+    });
+
     it('marca forced=false cuando la transición sí era legal', async () => {
       // El PATCH genérico también recibe transiciones válidas; distinguirlas
       // evita que la auditoría grite en casos normales.

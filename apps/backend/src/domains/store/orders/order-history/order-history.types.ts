@@ -27,7 +27,42 @@ export type OrderEventType =
    * abandonados o cancelación automática del pedido por pago fallido).
    * Payload: `booking_ids`, `reason`. Solo esas vuelven con un pago tardío
    * («El pago gana siempre», #1512). */
-  | 'bookings_auto_released';
+  | 'bookings_auto_released'
+  /** Escrito SOLO por el trigger de base `orders_order_created_event` en el
+   * INSERT de la orden (misma transacción). Payload: `channel`,
+   * `order_number`, `customer_id`, `initial_grand_total`. */
+  | 'order_created'
+  /** Cambio por el carril manual/forzado (`forceOrderState`). Acompaña al
+   * `state_changed` que escribe el método canónico. Payload: `forced`
+   * (true = saltó la máquina de estados), `reason`, `origin`. */
+  | 'state_forced'
+  /** Ediciones de campos de la orden. Payload: `origin`, `changes`
+   * (`OrderFieldChange[]`). */
+  | 'order_updated'
+  /** Ítem agregado / quitado / modificado por una edición. Payload:
+   * `origin`, `product_name`, valores del ítem y, en `item_updated`,
+   * `changes` (`OrderFieldChange[]`). */
+  | 'item_added'
+  | 'item_removed'
+  | 'item_updated';
+
+/** Un campo que cambió: valor anterior y nuevo, ya normalizados a JSON. */
+export interface OrderFieldChange {
+  field: string;
+  from: string | number | boolean | null;
+  to: string | number | boolean | null;
+}
+
+/**
+ * Pantalla/endpoint que originó una edición auditada. Se guarda en
+ * `payload.origin` para responder "desde dónde" sin consultar logs.
+ */
+export type OrderAuditOrigin =
+  | 'order_update'
+  | 'order_items_update'
+  | 'order_editor'
+  | 'order_item_changes'
+  | 'force_state';
 
 /**
  * Origen del cambio. Determina `actor_source` cuando el llamador no puede

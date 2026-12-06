@@ -94,7 +94,10 @@ import {
   getOrderCancellationPolicy,
   SETTLED_PAYMENT_STATES,
 } from './order-flow/order-cancellation-policy.util';
-import { getOrderForcedTransition } from './order-flow/order-forced-transition.util';
+import {
+  getOrderForcedTransition,
+  type OrderForcedTransition,
+} from './order-flow/order-forced-transition.util';
 import {
   canPay,
   canCancelPaymentAsRole,
@@ -2473,7 +2476,10 @@ export class OrdersService {
       ? await this.loadServiceSessionSummary((order as any).store_id, (order as any).service_session_id)
       : null;
 
-    const forced_transition = await this.loadForcedTransition(order.internal_notes);
+    const forced_transition = await this.loadForcedTransition(
+      order.id,
+      order.internal_notes,
+    );
 
     return {
       ...order,
@@ -2516,8 +2522,8 @@ export class OrdersService {
    * del contexto: un id de otra organización devuelve `user_name: null` y no
    * filtra nombres entre tenants.
    */
-  private async loadForcedTransition(internalNotes: string | null) {
-    const trace = getOrderForcedTransition(internalNotes);
+  private async loadForcedTransition(orderId: number, internalNotes: string | null) {
+    const trace = await this.resolveForcedTransition(orderId, internalNotes);
     if (!trace) return null;
     const organizationId = RequestContextService.getContext()?.organization_id;
     const user =
@@ -2532,6 +2538,36 @@ export class OrdersService {
       : null;
     return { ...trace, user_name };
   }
+  /**
+   * Historial de auditoría inmutable — la insignia lee el último
+   * `state_forced` con `forced: true` de `order_events` (append-only), así que
+   * editar `internal_notes` o hacer otro cambio manual legal ya no la borra.
+   * Las órdenes forzadas antes de este cambio no tienen ese evento: para ellas
+   * se usa la traza que ya existía en `internal_notes` (dato real, no
+   * inventado).
+   */
+  private async resolveForcedTransition(
+    orderId: number,
+    internalNotes: string | null,
+  ): Promise<OrderForcedTransition | null> {
+    const event = await this.orderHistoryService?.findLatestForced(orderId);
+    if (event) {
+      const payload = (event.payload ?? {}) as Record<string, unknown>;
+      const reason = typeof payload.reason === 'string' && payload.reason.trim()
+        ? payload.reason
+        : null;
+      return {
+        from: event.from_state ?? '',
+        to: event.to_state ?? '',
+        forced: true,
+        reason,
+        user_id: event.actor_user_id ?? null,
+        at: event.created_at ? new Date(event.created_at).toISOString() : null,
+      };
+    }
+    return getOrderForcedTransition(internalNotes);
+  }
+
 
   /**
    * Resumen de la atención de estación de servicio dueña de una orden SVC, el
@@ -3434,7 +3470,10 @@ export class OrdersService {
           }
           data = { ...data, grand_total: nextGrandTotal };
         }
-        return tx.orders.update({
+        // Historial de auditoría: foto antes del write, diff y eventos en la
+        // MISMA transacción (si el write hace rollback, el evento no existe).
+        const auditBefore = await this.orderHistoryService?.snapshot(tx, id);
+        const written = await tx.orders.update({
         where: { id },
         data: {
           ...data,
@@ -3495,6 +3534,15 @@ export class OrdersService {
           },
         },
       });
+        await this.orderHistoryService?.recordChanges(tx, {
+          orderId: id,
+          storeId: order.store_id,
+          organizationId:
+            RequestContextService.getContext()?.organization_id ?? null,
+          before: auditBefore ?? null,
+          origin: 'order_update',
+        });
+        return written;
       }, serviceOrderTxOptions(order.service_session_id));
     } catch (error) {
       // Release-854 follow-up paso 1 — compensación: el borrador ya tiene
@@ -4290,6 +4338,9 @@ export class OrdersService {
       // `updateOrderFromEditor`); si queda duplicado en dos sitios,
       // vuelve a divergir como ya pasó (Round 3 minor #15).
       const updateProductsById = await assertVariantRequiredForPrepared(tx, dto.items);
+      // Historial de auditoría: foto previa; el diff se escribe al final de
+      // esta misma transacción.
+      const auditBefore = await this.orderHistoryService?.snapshot(tx, id);
 
       // Release old reservations before deleting items
       const existingOrder = await tx.orders.findUnique({
@@ -4736,6 +4787,15 @@ export class OrdersService {
             )) continue;
         await this.reserveOrderItemStrict(item, id, order.store_id, undefined, tx, allowOversell);
       }
+
+      await this.orderHistoryService?.recordChanges(tx, {
+        orderId: id,
+        storeId: order.store_id,
+        organizationId:
+          RequestContextService.getContext()?.organization_id ?? null,
+        before: auditBefore ?? null,
+        origin: 'order_items_update',
+      });
 
       // Return updated order with all includes
       return tx.orders.findFirst({
@@ -5849,6 +5909,8 @@ export class OrdersService {
         : { status: 'free' };
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // Historial de auditoría: foto previa a cualquier write del editor.
+      const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId);
       await consumeApproval(tx, discountGate);
       // 13-pre) ERR-07 / DB-14 — invariante "prepared + variantes exige
       //        variante". Mismo helper que `create` y `updateOrderItems`:
@@ -6760,6 +6822,17 @@ export class OrdersService {
           },
         });
       }
+
+      // Historial de auditoría: campos e ítems que cambió el editor, en la
+      // misma transacción.
+      await this.orderHistoryService?.recordChanges(tx, {
+        orderId,
+        storeId,
+        organizationId: context?.organization_id ?? null,
+        before: auditBefore ?? null,
+        origin: 'order_editor',
+        actorUserId: userId || null,
+      });
 
       // 13h) Hidratar respuesta completa dentro de la misma transacción.
       const hydrated = await tx.orders.findFirst({

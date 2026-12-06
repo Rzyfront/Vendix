@@ -1161,6 +1161,54 @@ describe('OrdersService', () => {
       expect(result.id).toBe(15);
     });
 
+    it('Historial inmutable: la insignia sale del último state_forced aunque las notas se hayan editado', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      const findLatestForced = jest.fn().mockResolvedValue({
+        from_state: 'cancelled',
+        to_state: 'processing',
+        actor_user_id: 42,
+        payload: { forced: true, reason: 'Reabrir venta', origin: 'force_state' },
+        created_at: new Date('2026-12-06T13:00:00.000Z'),
+      });
+      (service as any).orderHistoryService = { findLatestForced };
+      mockPrismaService.users.findFirst.mockResolvedValueOnce({ first_name: 'Ana', last_name: 'Lopez' });
+      // El operador reescribió internal_notes con texto plano: la traza vieja ya no está.
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 16, state: 'processing', order_items: [], payments: [],
+        internal_notes: 'Nota nueva escrita a mano',
+      });
+
+      const result = await service.findOne(16);
+      ctxSpy.mockRestore();
+      (service as any).orderHistoryService = undefined;
+
+      expect(findLatestForced).toHaveBeenCalledWith(16);
+      expect(result.forced_transition).toEqual({
+        from: 'cancelled', to: 'processing', forced: true,
+        reason: 'Reabrir venta', user_id: 42, user_name: 'Ana Lopez',
+        at: '2026-12-06T13:00:00.000Z',
+      });
+    });
+
+    it('Historial inmutable: sin state_forced en el historial usa la traza previa (órdenes viejas)', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 1 } as any);
+      (service as any).orderHistoryService = { findLatestForced: jest.fn().mockResolvedValue(null) };
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 17, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 42),
+      });
+
+      const result = await service.findOne(17);
+      ctxSpy.mockRestore();
+      (service as any).orderHistoryService = undefined;
+
+      expect(result.forced_transition).toMatchObject({ from: 'processing', to: 'shipped', forced: true });
+    });
+
     it('QUI-578: forced_transition es null sin traza y no consulta usuarios', async () => {
       mockPrismaService.users.findFirst.mockClear();
       mockPrismaService.orders.findFirst.mockResolvedValueOnce({
@@ -2111,7 +2159,10 @@ describe('OrdersService', () => {
           users: null,
         },
       ]);
-      (service as any).orderHistoryService = { listForOrder };
+      (service as any).orderHistoryService = {
+        listForOrder,
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
 
       const result = await service.getTimeline(700);
 
@@ -2141,7 +2192,10 @@ describe('OrdersService', () => {
 
     it('falls back to legacy audit_logs output (unchanged) when the order has no order_events', async () => {
       const listForOrder = jest.fn().mockResolvedValue([]);
-      (service as any).orderHistoryService = { listForOrder };
+      (service as any).orderHistoryService = {
+        listForOrder,
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
       const legacyLogs = [
         {
           id: 10,
