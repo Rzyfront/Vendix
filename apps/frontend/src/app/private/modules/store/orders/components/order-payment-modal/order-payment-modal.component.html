@@ -21,10 +21,10 @@
     </div>
   }
 
-  @if (paidLines().length) {
+  @if (effectivePaidLines().length) {
     <div class="paid-lines" role="status">
       <p class="paid-lines-title">Ya pagado</p>
-      @for (line of paidLines(); track $index) {
+      @for (line of effectivePaidLines(); track $index) {
         <div class="paid-line">
           <span>{{ line.label }}@if (line.method) { · {{ line.method }} }</span>
           <span class="paid-line-amount">-{{ line.amount | currency }}</span>
@@ -33,6 +33,14 @@
     </div>
   }
 
+  @if (depositCoversAll()) {
+    <p class="credit-cap" role="status" data-testid="deposit-covers-all">
+      Saldo por cobrar: <strong>{{ 0 | currency }}</strong>. El anticipo cubre toda la cuenta:
+      usa «Liquidar anticipo» en la atención para cerrarla.
+    </p>
+  }
+
+  <div [class.hidden]="depositCoversAll()">
   <app-payment-collector
     #collector
     context="order"
@@ -55,6 +63,7 @@
     (submit)="submitPayment($event)"
     (closed)="close()"
   />
+  </div>
 
   @if (isCreditOrder()) {
     <p class="credit-cap" role="status">
@@ -98,7 +107,7 @@
       variant="primary"
       [fullWidth]="true"
       [loading]="isProcessing()"
-      [disabled]="isProcessing() || isApplyingCoupon() || !collector.canSubmit() || creditAmountExceedsBalance(collector.effectiveTotal()) || manualAmountExceedsBalance(collector.effectiveBase()) || (isCreditOrder() && remainingBalance() <= 0)"
+      [disabled]="isProcessing() || isApplyingCoupon() || depositCoversAll() || !collector.canSubmit() || creditAmountExceedsBalance(collector.effectiveTotal()) || manualAmountExceedsBalance(collector.effectiveBase()) || (isCreditOrder() && remainingBalance() <= 0)"
       (clicked)="collector.triggerSubmit()"
     >
       <app-icon slot="icon" name="check-circle" [size]="18" />

@@ -369,13 +369,17 @@ export class ServiceSessionPageComponent {
    * QUI-1169 r1: part of the held anticipo that pays the session account. Shown and discounted here, applied by
    * the backend only when the payment is confirmed. Never on the separate rental order.
    */
-  private readonly payHeldDeposit = computed(() =>
+  readonly payHeldDeposit = computed(() =>
     this.rentalPayOrder() ? 0 : heldDepositApplicable(this.session()?.charge, this.payOrderBalance()),
   );
   readonly payBalance = computed(() => Math.max(0, toCents(this.payOrderBalance()) - toCents(this.payHeldDeposit())) / 100);
+  /**
+   * Abonos already settled on the order. QUI-1169 r2: measured on the order balance WITHOUT the held anticipo,
+   * so the anticipo alone never turns the modal into an editable abono (the modal discounts it via `heldDeposit`).
+   */
   readonly payHasPartial = computed(() => {
     const target = this.payTarget();
-    const balanceCents = Math.round(this.payBalance() * 100);
+    const balanceCents = toCents(this.payOrderBalance());
     return !!target && balanceCents > 0 && balanceCents < toCents(target.grand_total);
   });
 
@@ -1241,6 +1245,12 @@ export class ServiceSessionPageComponent {
         ...(leg.reference ? { payment_reference: leg.reference } : {}),
         ...(leg.bankAccountId != null ? { bank_account_id: leg.bankAccountId } : {}),
       }));
+    }
+    // QUI-1169 r2: a `draft` session account is always charged for its whole balance (flow/pay ignores
+    // `amount` there), so a smaller typed amount would be recorded as the full balance: refuse it.
+    if (order.state === 'draft' && toCents(submit.amount) < toCents(this.payBalance())) {
+      this.toast.error('La cuenta de la atención se cobra por el saldo completo: no admite abonos parciales desde este cobro.');
+      return;
     }
     // A partly paid account is charged by the typed amount, not by the full total.
     if (this.payHasPartial()) dto.amount = submit.amount;

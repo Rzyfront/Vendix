@@ -156,3 +156,87 @@ describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () =
   });
 });
 
+
+describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticipo', () => {
+  let fixture: ComponentFixture<ServiceSessionPageComponent>;
+  let ordersApi: jasmine.SpyObj<Pick<StoreOrdersService, 'flowPayOrder'>>;
+  let toast: jasmine.SpyObj<Pick<ToastService, 'success' | 'error' | 'info'>>;
+
+  beforeEach(async () => {
+    ordersApi = jasmine.createSpyObj('StoreOrdersService', ['flowPayOrder']);
+    ordersApi.flowPayOrder.and.returnValue(of({}) as never);
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
+    await TestBed.configureTestingModule({
+      imports: [ServiceSessionPageComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: ActivatedRoute, useValue: { paramMap: of(convertToParamMap({ id: 'x' })), snapshot: { queryParamMap: convertToParamMap({}) } } },
+        { provide: Router, useValue: { getCurrentNavigation: () => null, navigate: () => Promise.resolve(true) } },
+        { provide: HttpClient, useValue: {} },
+        { provide: ServiceStationsService, useValue: jasmine.createSpyObj('ServiceStationsService', ['getSession']) },
+        { provide: StoreOrdersService, useValue: ordersApi },
+        { provide: PaymentMethodsService, useValue: {} },
+        { provide: ServiceRegistryService, useValue: {} },
+        { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: {} },
+        { provide: AuthFacade, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota'), tipPolicy: signal({ manualEnabled: false, suggested: null }) } },
+        { provide: CurrencyFormatService, useValue: { currencyCode: signal('COP'), format: (v: number) => String(v) } },
+      ],
+    })
+      .overrideComponent(ServiceSessionPageComponent, { set: { template: '', imports: [] } })
+      .compileComponents();
+    fixture = TestBed.createComponent(ServiceSessionPageComponent);
+  });
+
+  afterEach(() => fixture.destroy());
+
+  /** Consumption of 500.000 in a draft account, anticipo held of `held`, abonos already paid of `paid`. */
+  const setup = (held: number, total = 500000, paid = 0): ServiceSessionPageComponent => {
+    const c = fixture.componentInstance;
+    c.session.set({ id: 30, charge: { total, paid, deposit_held: held, due: 0, deposit_leftover: 0, lines: [] } } as never);
+    c.order.set({ id: 9, order_number: 'S-9', state: 'draft', grand_total: total, subtotal_amount: total, remaining_balance: total - paid });
+    return c;
+  };
+  const submit = (amount: number) =>
+    ({ amount, storePaymentMethodId: 3, methodType: 'card', mode: 'contado', method: { id: '3', name: 'Datáfono', type: 'card', icon: 'credit-card', enabled: true } }) as never;
+
+  it('an anticipo alone does not open the editable abono mode: the modal gets the net balance and the anticipo apart', () => {
+    const c = setup(200000);
+    expect(c.payHasPartial()).toBeFalse();
+    expect(c.payHeldDeposit()).toBe(200000);
+    expect(c.payBalance()).toBe(300000);
+  });
+
+  it('charging the net balance does not send an amount (the backend applies the anticipo and charges the rest)', () => {
+    const c = setup(200000);
+    c.onPaymentSubmitted(submit(300000));
+    expect(ordersApi.flowPayOrder).toHaveBeenCalledTimes(1);
+    const dto = ordersApi.flowPayOrder.calls.mostRecent().args[1] as { amount?: number };
+    expect(dto.amount).toBeUndefined();
+  });
+
+  it('refuses a partial amount on the draft session account instead of recording it as the whole balance', () => {
+    const c = setup(200000, 500000, 100000);
+    expect(c.payHasPartial()).toBeTrue();
+    c.onPaymentSubmitted(submit(100000));
+    expect(ordersApi.flowPayOrder).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('when the anticipo covers the whole account the balance to charge is 0', () => {
+    const c = setup(500000, 300000);
+    expect(c.payBalance()).toBe(0);
+    expect(c.payHeldDeposit()).toBe(300000);
+    expect(c.payHasPartial()).toBeFalse();
+  });
+
+  it('no regression: without anticipo or abonos the account is charged as before (no amount, no abono mode)', () => {
+    const c = setup(0);
+    expect(c.payHasPartial()).toBeFalse();
+    expect(c.payBalance()).toBe(500000);
+    c.onPaymentSubmitted(submit(500000));
+    const dto = ordersApi.flowPayOrder.calls.mostRecent().args[1] as { amount?: number };
+    expect(dto.amount).toBeUndefined();
+  });
+});
