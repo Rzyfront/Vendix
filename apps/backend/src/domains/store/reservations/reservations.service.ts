@@ -146,6 +146,8 @@ export class ReservationsService {
         is_consultation: true,
         requires_station: true,
         booking_mode: true,
+        // Ticket B: the reschedule modal knows whether the service limits its seats.
+        booking_slot_capacity: true,
         // QUI-1090 (B6): la reserva de un servicio de días informa la hora de llegada.
         service_arrival_time: true,
         consultation_template_id: true,
@@ -269,6 +271,7 @@ export class ReservationsService {
         rental_pricing_mode: true,
         service_duration_minutes: true,
         booking_mode: true,
+        booking_slot_capacity: true,
         base_price: true,
         is_on_sale: true,
         sale_price: true,
@@ -420,6 +423,7 @@ export class ReservationsService {
         storeId: store_id,
         productId: dto.product_id,
         bookingMode: product.booking_mode,
+        bookingSlotCapacity: product.booking_slot_capacity,
         providerId: dto.provider_id,
         customerId: dto.customer_id,
         date: dto.date,
@@ -547,7 +551,17 @@ export class ReservationsService {
               },
             });
 
-            if (providerBooked > 0) {
+            // QUI-1168 / Ticket B: a professional who attends simultaneous services
+            // may hold two bookings at the very same time.
+            const providerConcurrent =
+              providerBooked > 0 &&
+              (
+                await tx.service_providers.findFirst({
+                  where: { id: resolvedProviderId },
+                  select: { allows_concurrent_services: true },
+                })
+              )?.allows_concurrent_services === true;
+            if (providerBooked > 0 && !providerConcurrent) {
               throw new ConflictException(
                 'El horario ya no está disponible (reservado por otro usuario)',
               );
@@ -1308,7 +1322,13 @@ export class ReservationsService {
     if (!product) {
       throw new NotFoundException('Producto/servicio no encontrado');
     }
-    if (product.booking_mode !== booking_mode_enum.provider_required || isPlanSale(product)) {
+    // Ticket B (agenda híbrida): a hybrid service validates the professional
+    // the person chooses, so its free professionals are listed too.
+    if (
+      (product.booking_mode !== booking_mode_enum.provider_required &&
+        product.booking_mode !== booking_mode_enum.hybrid) ||
+      isPlanSale(product)
+    ) {
       return { checked: false, providers: [] };
     }
     // Same fallback as `BookingRequestValidator`: with no active professional
@@ -1545,6 +1565,7 @@ export class ReservationsService {
         requires_station: true,
         rental_pricing_mode: true,
         booking_mode: true,
+        booking_slot_capacity: true,
         service_duration_minutes: true,
         service_duration_unit: true,
         service_pricing_type: true,
@@ -1628,13 +1649,17 @@ export class ReservationsService {
       ? planBooking.endDate
       : holdLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
-    if (!isFreeBooking && !(planBooking && isMultiDayPlan(product))) {
+    // Ticket B: a free service with a capacity checks its seats (`isSlotAvailable`
+    // answers true for one without a capacity); a hybrid one checks the chosen
+    // professional, or the service capacity without one.
+    const holdChecksSlot = !isFreeBooking || product.booking_slot_capacity != null;
+    if (holdChecksSlot && !(planBooking && isMultiDayPlan(product))) {
       const isAvailable = await this.availabilityService.isSlotAvailable(
         dto.product_id,
         dto.date,
         dto.start_time,
         dto.end_time,
-        undefined,
+        product.booking_mode === booking_mode_enum.hybrid ? dto.provider_id ?? undefined : undefined,
         undefined,
         holdEndDate,
       );
