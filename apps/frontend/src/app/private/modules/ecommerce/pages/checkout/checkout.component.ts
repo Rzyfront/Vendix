@@ -108,6 +108,7 @@ import {
   SelectorOption,
 } from '../../../../../shared/components/selector/selector.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { isFreeServiceOnlyOrder } from '../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import {
@@ -4018,6 +4019,9 @@ export class CheckoutComponent implements OnInit {
     if (this.isWompiPayment()) {
       this.wompiWidgetLoading.set(true);
       this.is_submitting.set(false);
+      // QUI-1160 (PR #1683 P2-4): lines read before the request, while the
+      // cart is still loaded; only an all-services $0 order skips Wompi.
+      const cartLines = this.cart()?.items ?? [];
 
       this.checkout_service
         .checkout(request, this.payment_receipt_file(), idempotencyKey)
@@ -4032,13 +4036,11 @@ export class CheckoutComponent implements OnInit {
               // promotions + coupon discounts only exist server-side.
               const totalAmount = Number(response.data.total);
 
-              // QUI-1160: pedido de $0 (servicio «Sin costo», cupón 100 %):
-              // no hay nada que cobrar y Wompi no procesa $0. Se confirma
-              // como un pedido normal y la tienda lo cierra sin cobro.
-              if (
-                Number.isFinite(totalAmount) &&
-                Math.round(totalAmount * 100) === 0
-              ) {
+              // QUI-1160: pedido de $0 solo de servicios («Sin costo»): no
+              // hay nada que cobrar y Wompi no procesa $0. Se confirma como un
+              // pedido normal y la tienda lo cierra sin cobro. PR #1683 P2-4:
+              // un pedido de $0 con productos (cupón 100 %) sigue como antes.
+              if (isFreeServiceOnlyOrder(response.data.total, cartLines)) {
                 this.wompiWidgetLoading.set(false);
                 this.completePlacedOrder(response.data);
                 return;

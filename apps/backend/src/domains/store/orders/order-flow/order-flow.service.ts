@@ -45,7 +45,7 @@ import {
   kitchenHandoffBlocker,
   getUnpaidBalanceForFinish,
   isValuelessOrder,
-  isZeroTotalOrder,
+  isZeroTotalServiceOrder,
   OrderActionSnapshot,
 } from './order-action-policy.util';
 import {
@@ -10275,11 +10275,15 @@ export class OrderFlowService {
       stepsExecuted.push('pay');
     }
 
-    // QUI-1160: una orden de total $0 (servicio «Sin costo», cupón 100 %) no
-    // tiene cobro que registrar. Sin esto quedaba varada en `created`: `pay`
-    // la da por pagada (0 ≥ 0) y aquí ningún paso la movía.
+    // QUI-1160: una orden de total $0 SOLO de servicios (servicio «Sin
+    // costo») no tiene cobro que registrar. Sin esto quedaba varada en
+    // `created`: `pay` la da por pagada (0 ≥ 0) y aquí ningún paso la movía.
+    // PR #1683 P2-4: una orden de $0 con algún producto (cupón del 100 %)
+    // sigue exactamente como antes.
     const zeroTotalWithoutPayment =
-      !requiresPayment && !hasSuccessfulPayment && isZeroTotalOrder(order);
+      !requiresPayment &&
+      !hasSuccessfulPayment &&
+      isZeroTotalServiceOrder(order);
 
     // Recuperacion de ordenes atascadas (mesa con reparto saldado en draft):
     // promover draft->created (idempotente; no re-consume lo consumido al fire)

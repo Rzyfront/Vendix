@@ -33,7 +33,8 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
       shipping_method_id: null,
       payment_form: '1',
       payments: [],
-      order_items: [{ id: 10 }],
+      // PR #1683 P2-4: the $0 path is only for orders made of services.
+      order_items: [{ id: 10, cancelled_at: null, products: { product_type: 'service' } }],
       ...order,
       state,
     }));
@@ -206,6 +207,58 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
 
       expect(t.prisma.table_sessions.findFirst).not.toHaveBeenCalled();
       expect(t.prisma.service_sessions.findFirst).not.toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
+    });
+  });
+
+  describe('PR #1683 P2-4: solo la orden de $0 de servicios toma el camino sin cobro', () => {
+    const product = (product_type: string) => ({ id: 11, cancelled_at: null, products: { product_type } });
+
+    it('orden de $0 con un producto (cupón del 100 %): queda como antes, sin avanzar ni cobrar', async () => {
+      const t = build({
+        state: 'created',
+        grand_total: 0,
+        remaining_balance: 0,
+        subtotal_amount: 80000,
+        discount_amount: 80000,
+        order_items: [product('physical')],
+      });
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.pay).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.ship).not.toHaveBeenCalled();
+      expect(t.state()).toBe('created');
+    });
+
+    it('orden de $0 mixta (servicio + producto con cupón): queda como antes', async () => {
+      const t = build({
+        state: 'created',
+        grand_total: 0,
+        remaining_balance: 0,
+        order_items: [{ id: 10, cancelled_at: null, products: { product_type: 'service' } }, product('prepared')],
+      });
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.state()).toBe('created');
+    });
+
+    it('un producto cancelado no cuenta: la orden de $0 de servicios se cierra', async () => {
+      const t = build({
+        state: 'created',
+        grand_total: 0,
+        remaining_balance: 0,
+        order_items: [
+          { id: 10, cancelled_at: null, products: { product_type: 'service' } },
+          { ...product('physical'), cancelled_at: new Date('2026-12-01T00:00:00Z') },
+        ],
+      });
+
+      await t.service.fastTrackOrder(1, {} as any);
+
       expect(t.state()).toBe('finished');
     });
   });

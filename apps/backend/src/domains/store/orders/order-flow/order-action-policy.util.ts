@@ -281,6 +281,38 @@ export function isZeroTotalOrder(order: {
 }
 
 /**
+ * QUI-1160 (PR #1683 P2-4) — every live line of the order is a service. An
+ * order with no live lines, a line without a product, or any product line
+ * (physical, prepared, manufactured…) is not service-only. Unloaded lines
+ * count as not service-only: unknown never unlocks the free path.
+ */
+export function isServiceOnlyOrder(order: {
+  order_items?: Array<{
+    cancelled_at?: Date | string | null;
+    products?: { product_type?: string | null } | null;
+  }> | null;
+}): boolean {
+  const live = (order.order_items ?? []).filter((item) => item.cancelled_at == null);
+  return live.length > 0 && live.every((item) => item.products?.product_type === 'service');
+}
+
+/**
+ * QUI-1160 (PR #1683 P2-4) — a $0 order made only of services («Sin costo»
+ * services, or a service with a 100 % coupon). Only these take the $0 paths
+ * («Procesar completa» without a method, no payment-timeout cancel). A $0
+ * order with a product (100 % coupon) keeps its previous behavior.
+ */
+export function isZeroTotalServiceOrder(order: {
+  grand_total?: Prisma.Decimal | number | string | null;
+  order_items?: Array<{
+    cancelled_at?: Date | string | null;
+    products?: { product_type?: string | null } | null;
+  }> | null;
+}): boolean {
+  return isZeroTotalOrder(order) && isServiceOnlyOrder(order);
+}
+
+/**
  * QUI-1160 — order with no value at all (a "Sin costo" service): $0 total, $0
  * subtotal and no discount. It produces no electronic invoice. A 100 % coupon
  * is NOT valueless (it carries subtotal and discount) and keeps its invoice,

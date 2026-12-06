@@ -19,3 +19,20 @@ export function isFreeService(
   const price = Number(product.price);
   return Number.isFinite(price) && Math.round(price * 100) === 0;
 }
+
+/**
+ * QUI-1160 (PR #1683 P2-4) — an online order with nothing to charge that is made
+ * only of services («Sin costo»): it skips the payment gateway (Wompi cannot
+ * charge $0). A $0 order with any product (100 % coupon) keeps the previous flow.
+ * An empty cart or an unknown total never qualifies.
+ */
+export function isFreeServiceOnlyOrder(
+  total: number | string | null | undefined,
+  items: ReadonlyArray<{ product?: { product_type?: string | null } | null }> | null | undefined,
+): boolean {
+  if (total === null || total === undefined || total === '') return false;
+  const amount = Number(total);
+  if (!Number.isFinite(amount) || Math.round(amount * 100) !== 0) return false;
+  const lines = items ?? [];
+  return lines.length > 0 && lines.every((item) => item.product?.product_type === 'service');
+}
