@@ -333,8 +333,9 @@ export class ReservationsComponent {
           this.loadTodayBookings();
           this.calendarRefreshTrigger.update(v => v + 1);
         },
-        error: () => {
-          this.toastService.error('Error al confirmar la reserva');
+        // QUI-1166: a station booking without its deposit is refused with what is missing and how to register it.
+        error: (err) => {
+          this.toastService.error(extractApiErrorMessage(err) || 'Error al confirmar la reserva');
         },
       });
   }
