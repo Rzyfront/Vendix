@@ -167,6 +167,14 @@ export class CreateOrderItemDto {
   @Transform(({ value }) => (value == null ? undefined : parseFloat(value)))
   sale_quantity?: number;
 
+  // QUI-1096 — unidad en la que está expresado el precio ("kg" aunque la
+  // línea se pesara en "g"). Se guarda como snapshot para que la reimpresión
+  // diga "$25.000/kg" igual que el tiquete original.
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  price_unit_code?: string;
+
   /**
    * Multi-tarifa: id de la tarifa de precios aplicada a esta línea (opcional).
    * Si está presente y la tarifa no es la default, el caller debe tener

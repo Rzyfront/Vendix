@@ -5313,6 +5313,8 @@ export class PaymentsService {
         params.item.sale_quantity != null
           ? new Prisma.Decimal(params.item.sale_quantity)
           : null,
+      // QUI-1096 — unidad del precio para la reimpresión ("$25.000/kg").
+      price_unit_code_snapshot: params.item.price_unit_code?.trim() || null,
       item_type: params.itemType,
       // Multi-tarifa (Fase 5.5): snapshot persistente. `null` cuando la línea
       // no tenía applied_price_tier_id o cuando la tarifa no existe en esta

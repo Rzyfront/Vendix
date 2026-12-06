@@ -320,6 +320,7 @@ export class SplitOrderService {
             weight_unit: item.weight_unit,
             sale_unit_code_snapshot: item.sale_unit_code_snapshot,
             sale_quantity_snapshot: item.sale_quantity_snapshot,
+            price_unit_code_snapshot: item.price_unit_code_snapshot,
           })),
           payments: order.payments.map((p: any) => ({
             id: p.id,
@@ -639,6 +640,7 @@ export class SplitOrderService {
               source.sale_quantity_snapshot == null
                 ? null
                 : String(source.sale_quantity_snapshot),
+            price_unit_code_snapshot: source.price_unit_code_snapshot ?? null,
           }
         : { kind: line.kind, source_order_id: order.id };
       const persisted = await tx.order_financial_lines.create({

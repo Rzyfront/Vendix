@@ -1972,6 +1972,8 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
             expect(resolveSaleUnitSnapshot(line)).toEqual({
               sale_unit_code: 'docena',
               sale_quantity: 3,
+              // QUI-1096 — la unidad del precio viaja para la reimpresión.
+              price_unit_code: 'und',
             });
             // Totales sin cambio de regla: 36 piezas al precio de siempre.
             expect(line.totalPrice).toBe(line.finalPrice * 36);

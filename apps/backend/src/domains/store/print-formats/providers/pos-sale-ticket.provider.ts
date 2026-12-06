@@ -50,7 +50,10 @@ import {
 // B6 — el impuesto del envío vive en la copia de la orden, no en
 // `order_item_taxes`: el recibo pre-fiscal lo pinta desde esta definición.
 import { buildShippingTaxBreakdownRow } from '../../shipping/utils/shipping-tax.util';
-import { formatTicketLineQuantity } from './ticket-line-quantity.util';
+import {
+  formatTicketLineQuantity,
+  formatTicketUnitPrice,
+} from './ticket-line-quantity.util';
 import { paymentWithheldDecimal } from '../../payments/utils/payment-settled-amount.util';
 
 @Injectable()
@@ -1223,7 +1226,8 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       quantity: Number(it.quantity || 1),
       quantity_formatted: formatTicketLineQuantity(it),
       unit_price: gross_unit_price,
-      unit_price_formatted: `$${gross_unit_price.toLocaleString('es-CO')}`,
+      // QUI-1096 — "$25.000/kg" cuando la línea guardó la unidad del precio.
+      unit_price_formatted: formatTicketUnitPrice(gross_unit_price, it),
       discount_amount: Number(it.discount_amount || 0),
       discount_formatted: it.discount_amount ? `-$${Number(it.discount_amount).toLocaleString('es-CO')}` : undefined,
       // C.2 (ADR-12) — mismo mapeo que `quotation.provider.ts:101-104`: la

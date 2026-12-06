@@ -265,3 +265,50 @@ describe('OrderTicketService — línea de PESO no se imprime como empaque', () 
     expect(service.packageMultiplier(item)).toBe(50);
   });
 });
+
+describe('OrderTicketService — unidad del precio en la reimpresión (QUI-1096)', () => {
+  const service = new OrderTicketService();
+  const line = (overrides: Partial<OrderItem>): OrderItem =>
+    ({
+      id: 1,
+      product_name: 'Carne',
+      quantity: 300,
+      unit_price: 25000,
+      total_price: 7500,
+      ...overrides,
+    }) as OrderItem;
+
+  it('300 g a $25.000/kg: el tiquete lleva "300 g" y el precio "/kg"', () => {
+    const ticket = service.toTicketData({
+      order_items: [
+        line({
+          sale_unit_code_snapshot: 'g',
+          sale_quantity_snapshot: '300.000000',
+          price_unit_code_snapshot: 'kg',
+        }),
+      ],
+    } as unknown as Order);
+    expect(ticket.items[0].saleUnitCode).toBe('g');
+    expect(ticket.items[0].saleQuantity).toBe(300);
+    expect(ticket.items[0].priceUnitCode).toBe('kg');
+    expect(ticket.items[0].totalPrice).toBe(7500);
+  });
+
+  it('orden vieja sin unidad del precio: se reimprime como antes', () => {
+    const ticket = service.toTicketData({
+      order_items: [
+        line({ sale_unit_code_snapshot: 'g', sale_quantity_snapshot: '300' }),
+      ],
+    } as unknown as Order);
+    expect(ticket.items[0].saleUnitCode).toBeUndefined();
+    expect(ticket.items[0].saleQuantity).toBeUndefined();
+    expect(ticket.items[0].priceUnitCode).toBeUndefined();
+  });
+
+  it('venta por unidad: sin campos nuevos', () => {
+    const ticket = service.toTicketData({
+      order_items: [line({ quantity: 2, unit_price: 3000, total_price: 6000 })],
+    } as unknown as Order);
+    expect('priceUnitCode' in ticket.items[0]).toBe(false);
+  });
+});

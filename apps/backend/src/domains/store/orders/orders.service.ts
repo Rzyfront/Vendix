@@ -1210,6 +1210,9 @@ export class OrdersService {
                       (item as any).sale_quantity != null
                         ? new Prisma.Decimal((item as any).sale_quantity)
                         : null,
+                    // QUI-1096 — unidad del precio ("kg") para la reimpresión.
+                    price_unit_code_snapshot:
+                      item.price_unit_code?.trim() || null,
                     item_type: itemType,
                     cost_price: item.product_id
                       ? await resolveCostPrice(
@@ -6063,6 +6066,7 @@ export class OrdersService {
           cost_price?: Prisma.Decimal | number | null;
           sale_unit_code_snapshot?: string | null;
           sale_quantity_snapshot?: Prisma.Decimal | number | null;
+          price_unit_code_snapshot?: string | null;
           catalog_unit_price?: Prisma.Decimal | number | null;
           catalog_final_price?: Prisma.Decimal | number | null;
           kitchen_ticket_items?: unknown;
@@ -6168,7 +6172,7 @@ export class OrdersService {
           const mergedSerialNumbers = previous?.serial_numbers ?? null;
           const mergedSerialIds = previous?.serial_ids ?? null;
           // El DTO no expone `cost_price` / `sale_unit_code_snapshot` /
-          // `sale_quantity_snapshot` / `catalog_*`; se preservan desde la fila
+          // `sale_quantity_snapshot` / `price_unit_code_snapshot` / `catalog_*`; se preservan desde la fila
           // previa para que la edición no destruya snapshots históricos
           // (costeo, UoM, ticket, reporte).
           const mergedCost =
@@ -6180,6 +6184,10 @@ export class OrdersService {
           const mergedSaleQty =
             previous?.sale_quantity_snapshot !== undefined
               ? previous.sale_quantity_snapshot
+              : null;
+          const mergedPriceUnit =
+            previous?.price_unit_code_snapshot !== undefined
+              ? previous.price_unit_code_snapshot
               : null;
           const mergedCatalogUnit =
             previous?.catalog_unit_price !== undefined
@@ -6228,6 +6236,7 @@ export class OrdersService {
             // UoM de venta snapshot (mismo comportamiento que `create`).
             sale_unit_code_snapshot: mergedSaleUnit as any,
             sale_quantity_snapshot: mergedSaleQty as any,
+            price_unit_code_snapshot: mergedPriceUnit,
             // Campos fusionados — KDS, seriales, inventario consumido.
             skip_kds: mergedSkipKds as any,
             ...(lineDestination?.destination
