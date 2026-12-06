@@ -1694,7 +1694,8 @@ export class ServiceSessionsService {
       try {
         const updated = await tx.service_allocations.updateMany({
           where: { id: allocation.id, store_id: storeId, session_id: id, provider_id: allocation.provider_id },
-          data: { provider_id: providerId, updated_at: new Date() },
+          // QUI-1168: the allocation follows the new provider's simultaneous-services setting.
+          data: { provider_id: providerId, provider_concurrent: activeProvider.allows_concurrent_services === true, updated_at: new Date() },
         });
         if (updated.count !== 1) throw new VendixHttpException(ErrorCodes.STATION_006);
         if (session.booking_id) {
@@ -1755,7 +1756,8 @@ export class ServiceSessionsService {
           state: { in: ACTIVE_ALLOCATIONS },
           start_at: { lt: plannedEndAt },
           end_at: { gt: allocation.start_at },
-          OR: [{ station_id: allocation.station_id }, ...(allocation.provider_id ? [{ provider_id: allocation.provider_id }] : [])],
+          // QUI-1168: a provider that attends simultaneous services only extends against the station.
+          OR: [{ station_id: allocation.station_id }, ...(allocation.provider_id && !allocation.provider_concurrent ? [{ provider_id: allocation.provider_id }] : [])],
           AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
         },
         orderBy: { start_at: 'asc' },
@@ -1764,7 +1766,7 @@ export class ServiceSessionsService {
       if (conflict) {
         const timezone = await resolveStoreTimezone(this.prisma, storeId);
         const from = localTimeString(conflict.start_at, timezone).slice(0, 5);
-        throw allocation.provider_id
+        throw allocation.provider_id && !allocation.provider_concurrent
           ? new VendixHttpException(ErrorCodes.STATION_003, `El especialista tiene otra reserva desde las ${from}.`)
           : new VendixHttpException(ErrorCodes.STATION_002, `La estación tiene otra reserva desde las ${from}.`);
       }

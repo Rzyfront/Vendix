@@ -12068,6 +12068,8 @@ model service_providers {
   default_station_id Int?
   /// true = the weekly availability IS the store hours (settings.pos.business_hours), read live; false = own provider_schedules. Exceptions apply either way.
   uses_store_hours Boolean @default(true)
+  /// QUI-1168: true = may hold overlapping bookings (simultaneous services); schedule and station capacity still apply. false = no overlaps (default).
+  allows_concurrent_services Boolean @default(false)
   created_at   DateTime? @default(now()) @db.Timestamp(6)
   updated_at   DateTime? @default(now()) @db.Timestamp(6)
 
@@ -16009,6 +16011,8 @@ model service_allocations {
   end_at      DateTime @db.Timestamptz(6)
   expires_at  DateTime? @db.Timestamptz(6)
   state       String   @default("held") @db.VarChar(24)
+  /// QUI-1168: the provider attends simultaneous services; excluded from the SQL provider no-overlap constraint.
+  provider_concurrent Boolean @default(false)
   /// SQL-only CHECK: exactly one allocation owner (booking XOR session).
   created_at  DateTime @default(now()) @db.Timestamptz(6)
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)

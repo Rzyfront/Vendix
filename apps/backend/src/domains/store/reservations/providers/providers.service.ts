@@ -303,6 +303,10 @@ export class ProvidersService {
         ...(dto.is_active !== undefined && { is_active: dto.is_active }),
         ...(dto.sort_order !== undefined && { sort_order: dto.sort_order }),
         ...(dto.uses_store_hours !== undefined && { uses_store_hours: dto.uses_store_hours }),
+        // QUI-1168: opt-in simultaneous services; existing providers stay false.
+        ...(dto.allows_concurrent_services !== undefined && {
+          allows_concurrent_services: dto.allows_concurrent_services,
+        }),
         updated_at: new Date(),
       } as Prisma.service_providersUncheckedUpdateInput,
       include: this.PROVIDER_INCLUDE,

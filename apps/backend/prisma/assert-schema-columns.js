@@ -194,6 +194,9 @@ const REQUIRED_COLUMNS = [
   // --- Estaciones S10: estación preferida del proveedor (20261115090000) ---
   'service_providers.default_station_id',
   'service_providers.uses_store_hours',
+  // --- QUI-1168: proveedor con servicios simultáneos (20261231200000) ---
+  'service_providers.allows_concurrent_services',
+  'service_allocations.provider_concurrent',
   // --- Fase 1 · contrato de datos DIAN (migración 20260815120000) ---------
   // El frontend ya envía estos campos y el flujo de emisión los persiste; sin
   // la columna, crear o emitir una factura revienta con ColumnNotFound.

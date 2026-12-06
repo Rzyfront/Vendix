@@ -35,6 +35,15 @@ export class UpdateProviderDto {
   @IsBoolean()
   uses_store_hours?: boolean;
 
+  /**
+   * QUI-1168: true = the provider may be booked at the same time in several
+   * services (no overlap check); its schedule and the station capacity still
+   * apply. false (default) = no overlapping bookings.
+   */
+  @IsOptional()
+  @IsBoolean()
+  allows_concurrent_services?: boolean;
+
   /** Preferred station (S10): must be linked to the provider; `null` clears it. */
   @IsOptional()
   @IsInt()

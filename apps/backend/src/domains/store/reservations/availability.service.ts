@@ -196,6 +196,7 @@ export class AvailabilityService {
       id: number;
       display_name: string;
       avatar_url: string | null;
+      allows_concurrent_services?: boolean;
     }[] = [];
 
     if (!isFreeBooking) {
@@ -214,6 +215,8 @@ export class AvailabilityService {
           id: true,
           display_name: true,
           avatar_url: true,
+          // QUI-1168: a provider with simultaneous services is never busy.
+          allows_concurrent_services: true,
         },
       });
     }
@@ -234,6 +237,10 @@ export class AvailabilityService {
     }
 
     const providerIds = providers.map((p) => p.id);
+    // QUI-1168: providers that attend simultaneous services ignore their bookings.
+    const concurrentIds = new Set(
+      providers.filter((p) => p.allows_concurrent_services === true).map((p) => p.id),
+    );
 
     // 4. Horario semanal efectivo de cada proveedor (Parte 1): el de la
     // tienda si trabaja en él (`uses_store_hours`), o sus bloques propios.
@@ -400,7 +407,7 @@ export class AvailabilityService {
               // intervalo real (`end_date`).
               // QUI-1123 r4: only an entry added by the 30 min step is padded
               // with the buffer; the grid of the service keeps its check.
-              const providerBooked = existingBookings.some(
+              const providerBooked = !concurrentIds.has(provider.id) && existingBookings.some(
                 (b) =>
                   b.provider_id === provider.id &&
                   spansOverlap(bookingMinuteSpan(b, dateStr), entryOccupancySpan(slot, buffer)),
@@ -556,8 +563,8 @@ export class AvailabilityService {
         },
       },
       // Cast: `default_station_id` joins the generated client with migration 20261115090000.
-      select: { id: true, display_name: true, avatar_url: true, default_station_id: true } as Prisma.service_providersSelect,
-    }) as Array<{ id: number; display_name: string | null; avatar_url: string | null; default_station_id?: number | null }>;
+      select: { id: true, display_name: true, avatar_url: true, default_station_id: true, allows_concurrent_services: true } as Prisma.service_providersSelect,
+    }) as Array<{ id: number; display_name: string | null; avatar_url: string | null; default_station_id?: number | null; allows_concurrent_services?: boolean }>;
     // A13: a station without providers (e.g. a cava) has its own online slots unless
     // the service demands a provider. A provider filter always needs providers.
     // S11: with `free_booking` a station that HAS linked providers must still offer
@@ -796,8 +803,10 @@ export class AvailabilityService {
                   if (!inRange(slot)) continue;
                   const { slotStart, slotEnd, exceptionBlocked, stationBusy } = stationBusyAt(slot);
                   if (exceptionBlocked) continue;
-                  const providerBusy = allocations.some((allocation) => allocation.provider_id === provider.id && allocation.start_at < slotEnd && allocation.end_at > slotStart)
-                    || existingBookings.some((booking) => booking.provider_id === provider.id && (!booking.expires_at || booking.expires_at > now) && spansOverlap(bookingMinuteSpan(booking, dateStr), entryOccupancySpan(slot, buffer)));
+                  // QUI-1168: a provider with simultaneous services is never busy;
+                  // the station occupancy (`stationBusy`) still applies.
+                  const providerBusy = !provider.allows_concurrent_services && (allocations.some((allocation) => allocation.provider_id === provider.id && allocation.start_at < slotEnd && allocation.end_at > slotStart)
+                    || existingBookings.some((booking) => booking.provider_id === provider.id && (!booking.expires_at || booking.expires_at > now) && spansOverlap(bookingMinuteSpan(booking, dateStr), entryOccupancySpan(slot, buffer))));
                   const busy = stationBusy || providerBusy;
                   if (busy && include_booked === false) continue;
                   emit(slot, provider, busy);
@@ -1119,6 +1128,9 @@ export class AvailabilityService {
       startsWithinSpans(storeCoverage, slot.startMin);
     if (!(insideBlock && insideStore) && !longServiceEntry) return false;
 
+    // QUI-1168: a provider with simultaneous services fits any slot of its schedule.
+    if ((await this.concurrentProviderIds(this.prisma, [provider_id])).has(provider_id)) return true;
+
     // Overlapping bookings of the provider, compared on their real interval.
     // QUI-1060: multi-day bookings that started earlier and the ones that start
     // on any day the slot runs through count too.
@@ -1137,6 +1149,19 @@ export class AvailabilityService {
     return !bookings.some((b) =>
       spansOverlap(bookingMinuteSpan(b, dateStr), slot),
     );
+  }
+
+  /**
+   * QUI-1168 — ids (of `providerIds`) whose provider attends simultaneous
+   * services: their bookings never make them busy.
+   */
+  private async concurrentProviderIds(db: StorePrismaService, providerIds: number[]): Promise<Set<number>> {
+    if (providerIds.length === 0) return new Set();
+    const rows = await db.service_providers.findMany({
+      where: { id: { in: providerIds }, allows_concurrent_services: true },
+      select: { id: true, allows_concurrent_services: true },
+    });
+    return new Set((rows ?? []).filter((row) => row.allows_concurrent_services === true).map((row) => row.id));
   }
 
   /**
@@ -1721,10 +1746,14 @@ export class AvailabilityService {
         services: { some: { product_id: product.id } },
         ...(provider_id ? { id: provider_id } : {}),
       },
-      select: { id: true },
+      select: { id: true, allows_concurrent_services: true },
     });
     if (providers.length === 0) return 0;
     const providerIds = providers.map((p) => p.id);
+    // QUI-1168: a provider with simultaneous services keeps every slot free.
+    const concurrentIds = new Set<number>(
+      providers.filter((p: { allows_concurrent_services?: boolean }) => p.allows_concurrent_services === true).map((p: { id: number }) => p.id),
+    );
 
     const schedules = (await this.businessHoursService.loadProviderBlocks(providerIds, db)).filter(
       (row) => row.day_of_week === dayOfWeek,
@@ -1750,6 +1779,9 @@ export class AvailabilityService {
         const total = this.countTimeSlots(clamped, duration, buffer, minStartTime);
         if (total === 0) continue;
         if (!isToday) return total;
+        if (isLongServiceSpan(duration) ? concurrentIds.has(s.provider_id) : providerIds.some((id) => concurrentIds.has(id))) {
+          return total;
+        }
         // QUI-1155 / QUI-1060 — a long service (12 h or more) runs its whole
         // duration from each entry, past the window and into the next days: a
         // booking of tomorrow can take every entry of today.
