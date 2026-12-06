@@ -1560,6 +1560,8 @@ export class ProductsService {
               // permite múltiples NULL bajo UNIQUE(store_id, barcode) pero NO
               // múltiples '', así que un '' debe persistirse como null.
               barcode: sanitizedDto.barcode?.trim() || null,
+              // QUI-1119 — igual que el barcode: un SKU vacío se guarda null.
+              sku: sanitizedDto.sku?.trim() ? sanitizedDto.sku : null,
               store_id: store_id, // Agregar el store_id del contexto
               slug: slug,
               stock_quantity: 0, // Se inicializará via stock_levels
@@ -4650,6 +4652,17 @@ export class ProductsService {
         existingProduct,
       );
 
+      // QUI-1119 — vaciar el SKU lo borra. '' / solo espacios se guarda como
+      // null: el índice único parcial (store_id, sku) ignora los NULL pero no
+      // los '', así que varios productos sin SKU chocarían. `undefined` (el DTO
+      // no trae sku) conserva el SKU guardado (semántica PATCH).
+      const normalizedSku: string | null | undefined =
+        sanitizedDto.sku === undefined
+          ? undefined
+          : sanitizedDto.sku?.trim()
+            ? sanitizedDto.sku
+            : null;
+
       // Si se actualiza el slug, verificar que sea único dentro de la tienda
       if (sanitizedDto.slug) {
         const existingSlug = await this.prisma.products.findFirst({
@@ -4669,11 +4682,11 @@ export class ProductsService {
       }
 
       // Si se actualiza el SKU, verificar que sea único dentro de la tienda
-      if (sanitizedDto.sku) {
+      if (normalizedSku) {
         const existingSku = await this.prisma.products.findFirst({
           where: {
             store_id: existingProduct.store_id,
-            sku: sanitizedDto.sku,
+            sku: normalizedSku,
             state: { not: ProductState.ARCHIVED },
             NOT: { id },
           },
@@ -4721,8 +4734,18 @@ export class ProductsService {
 
       // Validate: variants require product to have SKU
       if (sanitizedDto.variants && sanitizedDto.variants.length > 0) {
-        const productSku = sanitizedDto.sku || existingProduct.sku;
+        const productSku =
+          normalizedSku !== undefined ? normalizedSku : existingProduct.sku;
         if (!productSku || productSku.trim() === '') {
+          throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_002);
+        }
+      } else if (normalizedSku === null && sanitizedDto.variants === undefined) {
+        // QUI-1119 — borrar el SKU de un producto que conserva sus variantes
+        // también se rechaza (antes respondía 200 sin borrar nada).
+        const keptVariantCount = await this.prisma.product_variants.count({
+          where: { product_id: id },
+        });
+        if (keptVariantCount > 0) {
           throw new VendixHttpException(ErrorCodes.PROD_VALIDATE_002);
         }
       }
@@ -5003,6 +5026,7 @@ export class ProductsService {
               ...(sanitizedDto.barcode !== undefined
                 ? { barcode: sanitizedDto.barcode?.trim() || null }
                 : {}),
+              ...(normalizedSku !== undefined ? { sku: normalizedSku } : {}),
               ...(derivedFactor !== undefined
                 ? { purchase_to_stock_factor: derivedFactor }
                 : {}),

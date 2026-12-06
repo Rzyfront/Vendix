@@ -5777,7 +5777,9 @@ export class ProductCreatePageComponent {
         !isIngredientAny && !!neutral(formValue.available_for_ecommerce, false),
       is_featured: !isIngredientAny && !!neutral(formValue.is_featured, false),
       allow_pos_price_override: !!neutral(formValue.allow_pos_price_override, false),
-      sku: formValue.sku || undefined,
+      // QUI-1119 — igual que el barcode: vaciar el SKU debe borrarlo. Con
+      // `undefined` el PATCH lo omitía y respondía 200 sin cambiar nada.
+      sku: formValue.sku?.trim() ?? '',
       // Vaciar el campo debe borrar el código: el PATCH ignora `undefined`, así
       // que se envía '' y el backend lo guarda como null (create y update).
       barcode: formValue.barcode?.trim() ?? '',
