@@ -1855,7 +1855,6 @@ export class ProductCreatePageComponent {
   stateOptions: SelectorOption[] = [
     { value: ProductState.ACTIVE, label: 'Activo' },
     { value: ProductState.INACTIVE, label: 'Inactivo' },
-    { value: ProductState.ARCHIVED, label: 'Archivado' },
   ];
 
   /**
@@ -3393,6 +3392,11 @@ export class ProductCreatePageComponent {
         // ("Noche – {tipo}"); getRawValue() still sends them unchanged.
         if (product?.lodging_unit_type) {
           this.productForm.get('name')?.disable({ emitEvent: false });
+          this.productForm.get('state')?.disable({ emitEvent: false });
+        }
+        // QUI-1097: an archived product keeps showing its state, but it cannot be changed here.
+        this.loadedProductState.set(product?.state ?? null);
+        if (product?.state === ProductState.ARCHIVED) {
           this.productForm.get('state')?.disable({ emitEvent: false });
         }
         // Form ya poblado → render con `is_ingredient` resuelto (sin flash).
@@ -6323,11 +6327,30 @@ export class ProductCreatePageComponent {
 
   // Product states
   readonly productStateOptions = ['active', 'inactive', 'archived'] as const;
-  readonly productStateButtonOptions = [
-    { value: 'active', label: 'Active' },
-    { value: 'inactive', label: 'Inactive' },
-    { value: 'archived', label: 'Archived' },
-  ];
+  /** State of the product as loaded from the server (null while creating). */
+  readonly loadedProductState = signal<string | null>(null);
+
+  /**
+   * QUI-1097: the state selector never offers «Archived». Archiving only happens
+   * through the Archive button (inventory write-off, reservation check, audit).
+   * An already archived product still shows its state (read-only).
+   */
+  readonly productStateButtonOptions = computed(() =>
+    this.stateButtonOptionsFor(this.loadedProductState()),
+  );
+
+  stateButtonOptionsFor(
+    currentState: string | null | undefined,
+  ): { value: string; label: string }[] {
+    const options = [
+      { value: 'active', label: 'Active' },
+      { value: 'inactive', label: 'Inactive' },
+    ];
+    if (currentState === ProductState.ARCHIVED) {
+      options.push({ value: 'archived', label: 'Archived' });
+    }
+    return options;
+  }
 
   // Confirmación de cambio de estado (solo en edición)
   onStateChange(newState: string): void {
