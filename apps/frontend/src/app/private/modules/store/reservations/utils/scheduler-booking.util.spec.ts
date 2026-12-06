@@ -151,6 +151,22 @@ describe('scheduler-booking.util (QUI-1165)', () => {
       expect(dto?.station_id).toBe(12);
     });
 
+    it('un precio editado autorizado en el configurador viaja como final_unit_price con su motivo', () => {
+      const dto = schedulerPayloadToCreateBooking({
+        ...packagePayload,
+        final_unit_price: 3000000,
+        price_override_reason: 'Grupo frecuente',
+      });
+      expect(dto?.final_unit_price).toBe(3000000);
+      expect(dto?.price_override_reason).toBe('Grupo frecuente');
+    });
+
+    it('sin edición de precio el cuerpo no lleva precio: el servidor cotiza el plan', () => {
+      const dto = schedulerPayloadToCreateBooking(packagePayload);
+      expect(dto && 'final_unit_price' in dto).toBeFalse();
+      expect(dto && 'price_override_reason' in dto).toBeFalse();
+    });
+
     it('sin cliente o sin servicio no hay reserva que crear', () => {
       expect(schedulerPayloadToCreateBooking({ ...packagePayload, customer_id: null })).toBeNull();
       expect(schedulerPayloadToCreateBooking({ ...packagePayload, product_id: undefined })).toBeNull();

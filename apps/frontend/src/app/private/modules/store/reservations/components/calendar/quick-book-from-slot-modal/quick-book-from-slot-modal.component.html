@@ -402,12 +402,22 @@
                 {{ selectedService()?.service_duration_minutes }} min
               </span>
             }
-            @if (selectedService()?.base_price) {
+            @if (selectedService()?.base_price && !canEditPrice()) {
               <span class="summary-chip">
                 ${{ selectedService()?.base_price | number: "1.0-0" }}
               </span>
             }
           </div>
+          <!-- QUI-1165: price edit with the POS rule (permission + service allows it). -->
+          @if (canEditPrice()) {
+            <div class="mt-2">
+              <app-booking-price-edit
+                [price]="catalogPrice()"
+                [edit]="priceEdit()"
+                (editChange)="onPriceEdit($event)"
+              />
+            </div>
+          }
         </div>
 
         <!-- Date & Time -->
@@ -528,6 +538,7 @@
     [product]="service"
     [existingBooking]="configuratorPrefill()"
     [confirmBusy]="submitting()"
+    [priceEditable]="canEditPrice()"
     (scheduled)="onConfiguratorScheduled($event)"
     (cancelled)="onConfiguratorCancelled()"
   />

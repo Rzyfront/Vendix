@@ -1,10 +1,12 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
-import { of, throwError } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 import { QuickBookFromSlotModalComponent } from './quick-book-from-slot-modal.component';
 import { ReservationsService } from '../../../services/reservations.service';
 import { ToastService } from '../../../../../../../shared/components';
 import { ServicePlansService } from '../../../../products/services/service-plans.service';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 
 /**
  * QUI-1165 — tapping a free slot of the calendar (Reservas and Agenda). A group package
@@ -19,6 +21,8 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
   let createResult: () => any;
   let planResult: (id: number) => any;
   let planCalls: number[];
+  /** Permissions of the signed-in user (POS price edit rule). */
+  const permissions = signal<string[]>([]);
 
   const tour = {
     id: 55,
@@ -29,6 +33,7 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
     service_duration_minutes: 480,
     service_duration_unit: 'hour',
     base_price: 850000,
+    allow_pos_price_override: true,
   };
   // A station rented at its own rate, as the product list returns it (no rental_pricing_mode).
   const stationRatePackage = {
@@ -48,9 +53,12 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
     booking_mode: 'provider_required',
     service_duration_minutes: 60,
     base_price: 30000,
+    final_price: 35700,
+    allow_pos_price_override: true,
   };
 
-  const create = () => {
+  const create = (userPermissions: string[] = []) => {
+    permissions.set(userPermissions);
     created = [];
     providerCalls = [];
     toasts = [];
@@ -73,7 +81,12 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
               return of([{ id: 4, display_name: 'Ana' }]);
             },
             getTopCustomers: () => of([]),
+            getFreeProvidersAt: () => of({ checked: false, providers: [] }),
           },
+        },
+        {
+          provide: AuthFacade,
+          useValue: { userPermissions: permissions, userRoles: signal<string[]>([]) },
         },
         {
           provide: ServicePlansService,
@@ -244,5 +257,124 @@ describe('QuickBookFromSlotModalComponent — paquetes con el configurador del P
         skip_availability_check: undefined,
       },
     ]);
+  });
+
+  describe('precio editado desde la agenda (P1-1, regla del POS)', () => {
+    const PRICE_OVERRIDE = 'store:pos:price_override';
+
+    it('con permiso: el paquete abre el configurador con edición y la reserva guarda el precio editado', () => {
+      const c = create([PRICE_OVERRIDE]);
+      c.selectService(tour);
+
+      expect(c.canEditPrice()).toBeTrue();
+      c.onConfiguratorScheduled({
+        product_id: 55,
+        date: '2030-01-15',
+        start_time: '09:00',
+        end_time: '17:00',
+        customer_id: 31,
+        pax_adults: 3,
+        pax_children: 1,
+        final_unit_price: 3000000,
+        price_override_reason: 'Grupo frecuente',
+      });
+
+      expect(created.length).toBe(1);
+      expect(created[0].final_unit_price).toBe(3000000);
+      expect(created[0].price_override_reason).toBe('Grupo frecuente');
+      expect(created[0].pax_adults).toBe(3);
+      expect(created[0].pax_children).toBe(1);
+    });
+
+    it('con permiso: la cita simple edita el precio en la confirmación y lo guarda', () => {
+      const c = create([PRICE_OVERRIDE]);
+      c.selectService(haircut);
+      c.selectProvider({ id: 4 });
+      c.selectCustomer({ id: 31, first_name: 'Luis' });
+      c.goToConfirmation();
+
+      expect(c.canEditPrice()).toBeTrue();
+      expect(c.catalogPrice()).toBe(35700);
+      c.onPriceEdit({ final_unit_price: 25000, price_override_reason: 'Cortesía' });
+      c.submit();
+
+      expect(created).toEqual([
+        {
+          customer_id: 31,
+          product_id: 7,
+          date: '2030-01-15',
+          start_time: '09:00',
+          end_time: '10:00',
+          notes: undefined,
+          channel: 'pos',
+          provider_id: 4,
+          skip_availability_check: undefined,
+          final_unit_price: 25000,
+          price_override_reason: 'Cortesía',
+        },
+      ]);
+    });
+
+    it('con permiso pero sin editar, la cita simple se guarda con el mismo cuerpo de hoy', () => {
+      const c = create([PRICE_OVERRIDE]);
+      c.selectService(haircut);
+      c.selectCustomer({ id: 31 });
+      c.goToConfirmation();
+      c.submit();
+
+      expect('final_unit_price' in created[0]).toBeFalse();
+      expect('price_override_reason' in created[0]).toBeFalse();
+    });
+
+    it('sin permiso no se ofrece editar (ni en el paquete ni en la cita simple) y nunca viaja un precio', () => {
+      const c = create(['store:reservations:create']);
+      c.selectService(tour);
+      expect(c.canEditPrice()).toBeFalse();
+
+      c.onConfiguratorCancelled();
+      c.selectService(haircut);
+      expect(c.canEditPrice()).toBeFalse();
+      c.selectCustomer({ id: 31 });
+      c.goToConfirmation();
+      c.onPriceEdit({ final_unit_price: 1 });
+      c.submit();
+
+      expect('final_unit_price' in created[0]).toBeFalse();
+    });
+
+    it('con permiso pero el servicio no permite editar el precio: no se ofrece', () => {
+      const c = create([PRICE_OVERRIDE]);
+      c.selectService({ ...haircut, allow_pos_price_override: false });
+
+      expect(c.canEditPrice()).toBeFalse();
+    });
+
+    it('la edición pertenece al servicio: elegir otro servicio la descarta', () => {
+      const c = create([PRICE_OVERRIDE]);
+      c.selectService(haircut);
+      c.onPriceEdit({ final_unit_price: 25000 });
+      c.goBack();
+
+      c.selectService({ ...haircut, id: 8, name: 'Barba' });
+
+      expect(c.priceEdit()).toBeNull();
+    });
+  });
+
+  it('P3-1: una verificación de paquete en curso no bloquea volver a tocarlo tras elegir otro servicio', () => {
+    const c = create();
+    planResult = () => NEVER;
+    c.selectService(tour);
+    expect(c.checkingPlanId()).toBe(55);
+
+    c.selectService(haircut);
+    expect(c.checkingPlanId()).toBeNull();
+    c.goBack();
+
+    planResult = (id: number) => of({ product_id: id, is_plan: true });
+    c.selectService(tour);
+
+    expect(planCalls).toEqual([55, 55]);
+    expect(c.configuratorService()).toEqual({ ...tour, is_plan: true });
   });
 });

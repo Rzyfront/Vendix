@@ -4,12 +4,14 @@
  * notes and location. These helpers decide when the calendar hands off to it and turn
  * what it confirms into `POST /store/reservations`.
  *
- * The price never travels: the server prices the booking's order with the same plan
- * resolution the POS line uses (`ServicePlansService.resolveBooking`), from the same
- * people, event, date and variant.
+ * The server prices the booking's order with the same plan resolution the POS line uses
+ * (`ServicePlansService.resolveBooking`), from the same people, event, date and variant.
+ * Only an authorized price edit travels (`final_unit_price`, QUI-1158 rule, checked again
+ * by the server); without one the body carries no price.
  */
 import { isBookedPlan, type BookedPlanProductFields } from '../../../../../shared/utils/plan-quote.util';
 import type { CreateBookingDto } from '../interfaces/reservation.interface';
+import { bookingPriceEditFields } from '../../../../../shared/utils/booking-price-edit.util';
 
 /** What the POS scheduler emits on confirm (`BookingSchedulerModalComponent.scheduled`). */
 export interface SchedulerBookingPayload {
@@ -28,6 +30,9 @@ export interface SchedulerBookingPayload {
   pax_adults?: number;
   pax_children?: number;
   departure_id?: number | null;
+  /** Authorized edited price (POS rule); only a host that allows the edit emits it. */
+  final_unit_price?: number;
+  price_override_reason?: string;
 }
 
 /**
@@ -81,5 +86,14 @@ export function schedulerPayloadToCreateBooking(
     ...(payload.pax_adults != null ? { pax_adults: Number(payload.pax_adults) } : {}),
     ...(payload.pax_children != null ? { pax_children: Number(payload.pax_children) } : {}),
     ...(departureId != null ? { departure_id: departureId } : {}),
+    // QUI-1165: authorized edited price, as the POS line sends it (server re-checks the rule).
+    ...bookingPriceEditFields(
+      payload.final_unit_price != null && Number.isFinite(Number(payload.final_unit_price))
+        ? {
+            final_unit_price: Number(payload.final_unit_price),
+            ...(payload.price_override_reason ? { price_override_reason: payload.price_override_reason } : {}),
+          }
+        : null,
+    ),
   };
 }

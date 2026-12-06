@@ -27,12 +27,19 @@ import {
   schedulerPayloadToCreateBooking,
   type SchedulerBookingPayload,
 } from '../../../utils/scheduler-booking.util';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { BookingPriceEditComponent } from '../../../../../../../shared/components/booking-scheduler-modal/booking-price-edit.component';
+import {
+  bookingPriceEditFields,
+  canOverrideBookingPrice,
+  type BookingPriceEdit,
+} from '../../../../../../../shared/utils/booking-price-edit.util';
 
 @Component({
   selector: 'app-quick-book-from-slot-modal',
   standalone: true,
   imports: [ProviderNamePipe, FormsModule, ModalComponent, ButtonComponent, IconComponent, SpinnerComponent, StepsLineComponent,
-    DecimalPipe, BookingSchedulerModalComponent,
+    DecimalPipe, BookingSchedulerModalComponent, BookingPriceEditComponent,
   ],
   templateUrl: './quick-book-from-slot-modal.component.html',
   styleUrls: ['./quick-book-from-slot-modal.component.scss'],
@@ -42,6 +49,7 @@ export class QuickBookFromSlotModalComponent {
   private reservationsService = inject(ReservationsService);
   private toastService = inject(ToastService);
   private plansService = inject(ServicePlansService);
+  private authFacade = inject(AuthFacade);
 
   // Inputs
   readonly isOpen = input<boolean>(false);
@@ -139,6 +147,31 @@ export class QuickBookFromSlotModalComponent {
     ...(this.prefilledTime() ? { start_time: this.prefilledTime() } : {}),
   }));
 
+  /**
+   * QUI-1165: the agenda edits the booking price with the POS cart rule: the service allows
+   * price editing (`allow_pos_price_override`) and the user holds `store:pos:price_override`
+   * (or is super admin). The server checks it again (QUI-1158). Without it, nothing is offered.
+   */
+  readonly canEditPrice = computed(() =>
+    canOverrideBookingPrice(
+      this.selectedService(),
+      this.authFacade.userPermissions(),
+      this.authFacade.userRoles(),
+    ),
+  );
+  /** Price edited in the confirmation step of a simple appointment; null charges the catalog. */
+  readonly priceEdit = signal<BookingPriceEdit | null>(null);
+  /** What a simple appointment charges without an edit (taxes included), as the catalog lists it. */
+  readonly catalogPrice = computed<number>(() => {
+    const service = this.selectedService();
+    const price = Number(service?.final_price ?? service?.base_price ?? 0);
+    return Number.isFinite(price) ? price : 0;
+  });
+
+  onPriceEdit(edit: BookingPriceEdit | null): void {
+    this.priceEdit.set(edit);
+  }
+
   /** The service list marks the ones that open the POS configurator. */
   isConfiguredService(service: any): boolean {
     return needsPosConfigurator(service);
@@ -202,6 +235,7 @@ export class QuickBookFromSlotModalComponent {
     this.skipAvailability.set(false);
     this.configuratorService.set(null);
     this.checkingPlanId.set(null);
+    this.priceEdit.set(null);
     this.loadServices();
   }
 
@@ -230,6 +264,10 @@ export class QuickBookFromSlotModalComponent {
     if (this.checkingPlanId() === service?.id) return;
     this.selectedService.set(service);
     this.configuratorService.set(null);
+    // P3-1: a check still running for another service must not block tapping it again.
+    this.checkingPlanId.set(null);
+    // An edit belongs to the service it was made on.
+    this.priceEdit.set(null);
     if (!needsPosConfigurator(service)) {
       this.startQuickSteps(service);
       return;
@@ -463,6 +501,8 @@ export class QuickBookFromSlotModalComponent {
       channel: 'pos',
       provider_id: this.selectedProvider()?.id || undefined,
       skip_availability_check: this.skipAvailability() || undefined,
+      // QUI-1165: only an authorized edit travels; without it the body is unchanged.
+      ...bookingPriceEditFields(this.canEditPrice() ? this.priceEdit() : null),
     }).subscribe({
       next: () => {
         this.toastService.success('Reserva creada exitosamente');
