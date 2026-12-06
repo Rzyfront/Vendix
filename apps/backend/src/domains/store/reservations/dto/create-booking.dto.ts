@@ -69,7 +69,7 @@ export class CreateBookingDto {
   @Type(() => Number)
   product_id?: number;
 
-  @IsDateString()
+  @IsDateString({ strict: true }, { message: 'date debe ser una fecha real (AAAA-MM-DD)' })
   date: string;
 
   /**
@@ -95,7 +95,7 @@ export class CreateBookingDto {
 
   /** Day the booking ends (`YYYY-MM-DD`). Defaults to D+1 when it crosses midnight. */
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true }, { message: 'end_date debe ser una fecha real (AAAA-MM-DD)' })
   end_date?: string;
 
   /** Booking without an end (D9): station services only. */
