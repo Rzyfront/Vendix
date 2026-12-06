@@ -34,6 +34,11 @@ import { carrierRoleWhere } from '@common/utils/role-scope.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { GeocodingService } from '../../ecommerce/geocoding/geocoding.service';
 import { RouteFlowService } from './route-flow/route-flow.service';
+import { resolveStoreTimezone } from '../../../common/utils/store-timezone.util';
+import {
+  overdueDispatchRoutesWhere,
+  startOfStoreToday,
+} from './reminders/dispatch-route-overdue';
 import {
   buildStopsData,
   computeRouteTotals,
@@ -634,8 +639,12 @@ export class DispatchRoutesService {
       date_to,
       sort_by,
       sort_order,
+      pending_close,
     } = query;
     const skip = (page - 1) * limit;
+    const pendingCloseWhere = pending_close
+      ? overdueDispatchRoutesWhere(store_id, await this.storeTodayStart(store_id))
+      : null;
 
     const where: Prisma.dispatch_routesWhereInput = {
       store_id,
@@ -656,6 +665,8 @@ export class DispatchRoutesService {
       ...(date_from && date_to && {
         planned_date: { gte: new Date(date_from), lte: new Date(date_to) },
       }),
+      // QUI-1124: AND para no pisar `status`/`planned_date` de los filtros.
+      ...(pendingCloseWhere && { AND: [pendingCloseWhere] }),
     };
 
     const orderBy: any = {};
@@ -1353,9 +1364,16 @@ export class DispatchRoutesService {
     return { id, deleted: true };
   }
 
+  /** Inicio del día de hoy en la zona horaria de la tienda (QUI-1124). */
+  private async storeTodayStart(store_id: number): Promise<Date> {
+    const timezone = await resolveStoreTimezone(this.prisma, store_id);
+    return startOfStoreToday(new Date(), timezone);
+  }
+
   async getStats() {
     const store_id = this.getStoreId();
-    const [total, draft, dispatched, in_transit, closed, voided, totals] = await Promise.all([
+    const todayStart = await this.storeTodayStart(store_id);
+    const [total, draft, dispatched, in_transit, closed, voided, totals, pending_close] = await Promise.all([
       this.prisma.dispatch_routes.count({ where: { store_id } }),
       this.prisma.dispatch_routes.count({ where: { store_id, status: 'draft' } }),
       this.prisma.dispatch_routes.count({ where: { store_id, status: 'dispatched' } }),
@@ -1366,6 +1384,9 @@ export class DispatchRoutesService {
         where: { store_id, status: { in: ['closed', 'in_transit'] } },
         _sum: { total_to_collect: true, total_collected: true, cash_variance: true },
       }),
+      this.prisma.dispatch_routes.count({
+        where: overdueDispatchRoutesWhere(store_id, todayStart),
+      }),
     ]);
     return {
       total,
@@ -1374,6 +1395,8 @@ export class DispatchRoutesService {
       in_transit,
       closed,
       voided,
+      // QUI-1124: abiertas con fecha planeada anterior a hoy (zona de la tienda).
+      pending_close,
       total_to_collect: Number(totals._sum.total_to_collect || 0),
       total_collected: Number(totals._sum.total_collected || 0),
       total_cash_variance: Number(totals._sum.cash_variance || 0),
