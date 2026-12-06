@@ -5,6 +5,8 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { ReservationsService } from './reservations.service';
 import { CreateBookingDto, RescheduleBookingDto } from './dto';
+import { CheckoutBookingDto } from '../../ecommerce/checkout/dto/checkout.dto';
+import { isOrderNumberUniqueViolation } from '../orders/orders.service';
 
 jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
   recordTriggerEvent: jest.fn().mockResolvedValue(false),
@@ -66,6 +68,19 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
         expect(errors).toHaveLength(1);
         expect(Object.values(errors[0].constraints ?? {})).toContain('date debe ser una fecha real (AAAA-MM-DD)');
       }
+    });
+
+    it('rechaza una fecha que no existe en la reserva del checkout del ecommerce', async () => {
+      const errors = await validate(
+        plainToInstance(CheckoutBookingDto, { product_id: 1, date: '2026-02-30', start_time: '10:00', end_time: '11:00' }),
+      );
+      const dateErrors = errors.filter((e) => e.property === 'date');
+      expect(dateErrors).toHaveLength(1);
+      expect(Object.values(dateErrors[0].constraints ?? {})).toContain('date debe ser una fecha real (AAAA-MM-DD)');
+      const ok = await validate(
+        plainToInstance(CheckoutBookingDto, { product_id: 1, date: '2028-02-29', start_time: '10:00', end_time: '11:00' }),
+      );
+      expect(ok.filter((e) => e.property === 'date')).toHaveLength(0);
     });
 
     it('acepta una fecha real, también en formato ISO completo', async () => {
@@ -171,6 +186,18 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       ).toBe(true);
       expect(service.isBookingNumberClash({ code: 'P2002', meta: { target: ['order_number'] } })).toBe(false);
     });
+
+    it('reconoce el número de orden repetido (la orden autocreada) también con el adaptador de pg', () => {
+      expect(
+        isOrderNumberUniqueViolation({
+          code: 'P2002',
+          meta: { driverAdapterError: { cause: { constraint: { fields: ['store_id', 'order_number'] } } } },
+        }),
+      ).toBe(true);
+      expect(isOrderNumberUniqueViolation({ code: 'P2002', meta: { target: ['store_id', 'order_number'] } })).toBe(true);
+      expect(isOrderNumberUniqueViolation({ code: 'P2002', meta: { target: ['booking_number'] } })).toBe(false);
+      expect(isOrderNumberUniqueViolation({ code: 'P2025', meta: { target: ['order_number'] } })).toBe(false);
+    });
   });
 
   describe('no-show', () => {
@@ -212,17 +239,44 @@ describe('Reservas: tienda, fechas y concurrencia (QUI-966)', () => {
       expect(direct).not.toHaveBeenCalled();
     });
 
-    it('rechaza aprobar la reprogramación de una reserva cancelada', async () => {
-      const { service } = build({
+    it('rechaza aprobar la reprogramación de una reserva cancelada y saca la solicitud de la cola', async () => {
+      const { service, prisma } = build({
         booking_reschedule_requests: {
           findUnique: jest.fn().mockResolvedValue({ id: 9, booking_id: 7, status: 'pending' }),
-          update: jest.fn(),
+          update: jest.fn().mockResolvedValue({}),
         },
       });
       jest.spyOn(service, 'findOne').mockResolvedValue({ id: 7, store_id: 3, status: 'cancelled' });
       await expect(
         service.approveRescheduleRequest(9, { decidedByUserId: 1 }),
-      ).rejects.toThrow('No se puede aprobar la reprogramación de una reserva en estado "cancelled"');
+      ).rejects.toThrow('No se puede aprobar la reprogramación de una reserva en estado «Cancelada»');
+      expect(prisma.booking_reschedule_requests.update).toHaveBeenCalledWith({
+        where: { id: 9 },
+        data: expect.objectContaining({
+          status: 'cancelled',
+          decided_by_user_id: 1,
+          decision_reason: 'La reserva está en estado «Cancelada»',
+        }),
+      });
+    });
+
+    it('rechaza aprobar una solicitud cuyo día ya pasó en la tienda y la deja pendiente', async () => {
+      const { service, prisma } = build({
+        booking_reschedule_requests: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 9, booking_id: 7, status: 'pending',
+            requested_date: new Date(`${ymd(-3)}T00:00:00.000Z`), requested_start_time: '10:00', requested_end_time: '11:00',
+          }),
+          update: jest.fn(),
+        },
+      });
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 7, store_id: 3, status: 'confirmed', product_id: 1 });
+      const end = jest.spyOn(service, 'rescheduleEnd');
+      await expect(
+        service.approveRescheduleRequest(9, { decidedByUserId: 1 }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
+      expect(end).not.toHaveBeenCalled();
+      expect(prisma.booking_reschedule_requests.update).not.toHaveBeenCalled();
     });
   });
 });

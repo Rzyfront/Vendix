@@ -70,6 +70,7 @@ import { occupyingBookingWhere } from './booking-occupancy.util';
 import { isStationOnlyBooking, STATION_ONLY_BOOKING_UNSUPPORTED } from './station-only-booking.util';
 import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
+import { BOOKING_STATUS_LABELS } from './reservations-export.service';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
 function planLineItem<T extends { unit_price: number }>(
@@ -549,6 +550,8 @@ export class ReservationsService {
     }
 
     let booking: Awaited<ReturnType<typeof this.mapBooking>> | null = null;
+    // The booking number the pre-created order's note was written with.
+    const orderNoteBookingNumber = booking_number;
     let startedDeposit: Awaited<ReturnType<ReservationDepositsService['startInTx']>> = null;
     let rentalQuoted: RentalQuote | null = null;
     try {
@@ -557,8 +560,18 @@ export class ReservationsService {
       // loser either books or gets the slot's real 409 instead of a 500.
       booking = await this.withBookingWriteRetry(async (attempt) => {
         if (attempt > 1) booking_number = await this.generateBookingNumber(store_id, dto.date);
+        // A rolled-back attempt must not leak its deposit or quote into the next one.
+        startedDeposit = null;
+        rentalQuoted = null;
         return this.prisma.$transaction(
         async (tx) => {
+          // The pre-created order names the booking: keep it in sync with a regenerated number.
+          if (preCreatedOrder && booking_number !== orderNoteBookingNumber) {
+            await tx.orders.update({
+              where: { id: preCreatedOrder.id },
+              data: { internal_notes: `Reserva ${booking_number} (orden creada antes de la reserva)` },
+            });
+          }
           // Re-verificar disponibilidad dentro de la transaccion (si aplica)
           if (!shouldSkipAvailability && resolvedProviderId) {
             // QUI-966: any booking of the professional that OVERLAPS this one holds it
@@ -3008,10 +3021,23 @@ export class ReservationsService {
       booking.status !== booking_status_enum.pending &&
       booking.status !== booking_status_enum.confirmed
     ) {
+      const statusLabel = BOOKING_STATUS_LABELS[booking.status] ?? booking.status;
+      // The request can never apply anymore: close it so it leaves the pending queue.
+      await this.prisma.booking_reschedule_requests.update({
+        where: { id: requestId },
+        data: {
+          status: 'cancelled',
+          decided_by_user_id: ctx.decidedByUserId,
+          decided_at: new Date(),
+          decision_reason: `La reserva está en estado «${statusLabel}»`,
+        },
+      });
       throw new BadRequestException(
-        `No se puede aprobar la reprogramación de una reserva en estado "${booking.status}"`,
+        `No se puede aprobar la reprogramación de una reserva en estado «${statusLabel}»`,
       );
     }
+    // QUI-966: a request whose day already passed in the store is not applied late.
+    await this.assertNotBeforeStoreToday(booking.store_id, this.formatDateOnly(request.requested_date));
 
     // Re-validar slot al momento de aprobar (entre la solicitud y la
     // aprobación algo pudo haber sido ocupado por otro canal).
