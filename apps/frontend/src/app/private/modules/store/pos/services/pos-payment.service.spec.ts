@@ -308,6 +308,33 @@ describe('PosPaymentService.processSaleWithPayment — prior table status', () =
     }, 'current_user'));
     expect(post.calls.mostRecent().args[1].amount_received).toBe(2000);
   });
+
+  // QUI-743: customer_name/customer_phone are deprecated server-side (accepted
+  // and ignored), so the web POS no longer sends them.
+  it('does not send customer_name/customer_phone on an anonymous sale', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, request, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect('customer_name' in payload).toBeFalse();
+    expect('customer_phone' in payload).toBeFalse();
+    expect('customer_id' in payload).toBeFalse();
+  });
+
+  it('sends only customer_id and customer_email for a registered customer', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    const withCustomer = {
+      ...cart,
+      customer: { id: 9, first_name: 'Ana', last_name: 'Gómez', email: 'ana@x.co', phone: '3001234567' },
+    } as unknown as CartState;
+    await firstValueFrom(service.processSaleWithPayment(withCustomer, {
+      ...request, isAnonymousSale: false,
+    }, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.customer_id).toBe(9);
+    expect(payload.customer_email).toBe('ana@x.co');
+    expect('customer_name' in payload).toBeFalse();
+    expect('customer_phone' in payload).toBeFalse();
+  });
 });
 
 describe('PosPaymentService.processShippingSale — B7 nota de envío + B11 cobro multimétodo', () => {
