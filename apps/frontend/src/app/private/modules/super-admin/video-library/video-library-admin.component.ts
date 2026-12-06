@@ -58,7 +58,9 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
   template: `
     <ng-template #titleCell let-video>
       <div class="flex flex-col gap-1 items-start min-w-0">
-        <span class="font-medium truncate max-w-full">{{ video.title }}</span>
+        <!-- Wrap, never nowrap: the table sizes columns by content and clips
+             overflow, so a one-line long title pushed Edit/Delete out of view. -->
+        <span class="font-medium line-clamp-2 break-words" [attr.title]="video.title">{{ video.title }}</span>
         @if (video.search_text_insufficient) {
           <app-tooltip
             color="warning"
