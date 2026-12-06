@@ -2304,6 +2304,8 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     const executeRaw = jest.fn().mockResolvedValue(1);
     const bookingsDelegate = {
       count: jest.fn().mockResolvedValue(0),
+      // QUI-966: the in-transaction overlap re-check lists the professional's bookings.
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(({ data }: any) => {
         const created = { id: 999, ...data, product: { name: 'x' }, customer: { first_name: 'Lola', last_name: 'Pérez' } };
         bookings.push(created);
