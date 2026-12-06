@@ -389,6 +389,9 @@ export class CheckoutService {
     });
   }
 
+  /** Same shape check as the online-payment guest booking (guest-booking.service.ts). */
+  private static readonly GUEST_BOOKING_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
   /**
    * 409 codes that mean "someone else just took this slot/seat" while creating
    * a scheduled booking. A plain ConflictException (no code) is the slot
@@ -2794,6 +2797,18 @@ export class CheckoutService {
 
     // The guest customer is created only now: every cart/booking validation
     // above rejects first, so a refused checkout leaves no orphan customer.
+    const is_guest_booking = is_guest && !!dto.bookings?.length;
+    // QUI-1121: a booking made without an account must always belong to a
+    // customer the store can contact, so email and phone are mandatory (same
+    // rule as the online-payment guest booking, STATION_BOOKING_014).
+    if (
+      is_guest_booking &&
+      (!guest_customer?.email ||
+        !CheckoutService.GUEST_BOOKING_EMAIL_PATTERN.test(guest_customer.email) ||
+        !guest_customer.phone)
+    ) {
+      throw new VendixHttpException(ErrorCodes.STATION_BOOKING_014);
+    }
     if (is_guest && guest_customer && store_id_ctx) {
       // With bookings the guest is matched by email only (D1): the phone
       // would attach the booking to (and rewrite) someone else's account.
@@ -2802,9 +2817,13 @@ export class CheckoutService {
         await this.customersService.resolveGuestCustomerForCheckout(
           store_id_ctx,
           guest_customer,
-          dto.bookings?.length ? { match_by_phone: false } : undefined,
+          is_guest_booking ? { match_by_phone: false } : undefined,
         );
       resolved_customer_id = resolved?.customer_id ?? null;
+    }
+    // Never create a booking without its customer.
+    if (is_guest_booking && !resolved_customer_id) {
+      throw new VendixHttpException(ErrorCodes.STATION_BOOKING_014);
     }
 
     // Recompute promotional + coupon discounts on the backend. Frontend
