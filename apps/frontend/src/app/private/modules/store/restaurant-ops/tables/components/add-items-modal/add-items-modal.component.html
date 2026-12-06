@@ -6,13 +6,13 @@
   [fullScreenOnMobile]="true"
   [title]="'Agregar a la cuenta'"
   [dialog]="true"
-  subtitle="Selecciona los productos y cantidades para esta mesa"
+  [subtitle]="subtitleText()"
 >
   <!-- Search -->
   <div class="search-bar">
     <app-inputsearch
       size="sm"
-      placeholder="Buscar plato…"
+      [placeholder]="searchPlaceholder()"
       [ngModel]="searchTerm()"
       (ngModelChange)="searchTerm.set($event)"
       (searchChange)="onSearchChange($event)"
@@ -20,12 +20,12 @@
   </div>
 
   <!-- Product list -->
-  @if (isLoading() && currentProducts().length === 0) {
+  @if (isLoading() && visibleProducts().length === 0) {
     <div class="loading">
       <app-spinner size="md"></app-spinner>
       <p>Cargando productos…</p>
     </div>
-  } @else if (currentProducts().length === 0) {
+  } @else if (visibleProducts().length === 0) {
     @if (searchTerm().trim()) {
       <app-empty-state
         icon="search-x"
@@ -45,7 +45,7 @@
     }
   } @else {
     <div class="product-list">
-      @for (row of currentProducts(); track trackById($index, row)) {
+      @for (row of visibleProducts(); track trackById($index, row)) {
         <div
           class="product-row"
           [class.has-picker]="hasVariants(row)"
@@ -153,26 +153,29 @@
           -->
           @if (quantityOf(row.id) > 0) {
             <div class="extras" (click)="$event.stopPropagation()">
-              <button
-                type="button"
-                class="takeaway-toggle"
-                [class.is-on]="isTakeaway(row.id)"
-                [attr.aria-pressed]="isTakeaway(row.id)"
-                [attr.aria-label]="
-                  isTakeaway(row.id)
-                    ? 'Quitar modo para llevar'
-                    : 'Marcar para llevar'
-                "
-                [attr.title]="
-                  isTakeaway(row.id)
-                    ? 'Se empaca para llevar. Toca para volverlo consumo en la mesa.'
-                    : 'Marcar para llevar (se empaca)'
-                "
-                (click)="toggleTakeaway(row)"
-              >
-                <app-icon name="shopping-bag" [size]="12"></app-icon>
-                Para llevar
-              </button>
+              <!-- QUI-1170: "Para llevar" es de la mesa; la estación no lo usa. -->
+              @if (!isStation()) {
+                <button
+                  type="button"
+                  class="takeaway-toggle"
+                  [class.is-on]="isTakeaway(row.id)"
+                  [attr.aria-pressed]="isTakeaway(row.id)"
+                  [attr.aria-label]="
+                    isTakeaway(row.id)
+                      ? 'Quitar modo para llevar'
+                      : 'Marcar para llevar'
+                  "
+                  [attr.title]="
+                    isTakeaway(row.id)
+                      ? 'Se empaca para llevar. Toca para volverlo consumo en la mesa.'
+                      : 'Marcar para llevar (se empaca)'
+                  "
+                  (click)="toggleTakeaway(row)"
+                >
+                  <app-icon name="shopping-bag" [size]="12"></app-icon>
+                  Para llevar
+                </button>
+              }
 
               @if (isNotesOpen(row.id)) {
                 <div class="note-field">
@@ -183,9 +186,7 @@
                     [value]="notesFor(row.id)"
                     (input)="setNotes(row.id, $any($event.target).value)"
                     [attr.aria-label]="'Nota de preparacion para ' + row.name"
-                    [attr.placeholder]="
-                      'Nota para cocina (ej. sin cebolla, termino medio). Opcional.'
-                    "
+                    [attr.placeholder]="notePlaceholder()"
                   ></textarea>
                   <button
                     type="button"

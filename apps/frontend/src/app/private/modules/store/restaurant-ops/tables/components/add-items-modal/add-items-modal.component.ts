@@ -181,6 +181,16 @@ function discountOverScope(rule: FlatPromoRule, scopeTotal: number): number {
  *
  * Nunca anuncia más descuento del que puede justificar; ante la duda, cero.
  */
+/**
+ * QUI-1170 — dónde se usa el modal. `table` (default) es la cuenta de la mesa,
+ * sin ningún cambio; `station` es la cuenta de la sesión de una estación de
+ * servicio: mismos búsqueda, cantidades, variantes y notas, sin "Para llevar".
+ */
+export type AddItemsModalContext = 'table' | 'station';
+
+/** Filtro opcional del dueño sobre las filas que trae el catálogo. */
+export type AddItemsProductFilter = (row: SellableProductOption) => boolean;
+
 export function estimatePromotionDiscounts(
   lines: PromoEstimateLine[],
   accountLines: AddItemsAccountLine[] = [],
@@ -288,11 +298,36 @@ export class AddItemsModalComponent {
    */
   readonly accountLines = input<AddItemsAccountLine[]>([]);
 
+  /** QUI-1170 — `table` por defecto: la mesa no cambia. */
+  readonly context = input<AddItemsModalContext>('table');
+  /** QUI-1170 — la estación limita los servicios a los suyos. Null = sin filtro. */
+  readonly productFilter = input<AddItemsProductFilter | null>(null);
+  readonly isStation = computed(() => this.context() === 'station');
+  readonly subtitleText = computed(() =>
+    this.isStation()
+      ? 'Selecciona los productos o servicios para esta atención'
+      : 'Selecciona los productos y cantidades para esta mesa',
+  );
+  readonly searchPlaceholder = computed(() =>
+    this.isStation() ? 'Buscar producto o servicio…' : 'Buscar plato…',
+  );
+  readonly notePlaceholder = computed(() =>
+    this.isStation()
+      ? 'Nota de la línea (ej. sin cera, lavar a mano). Opcional.'
+      : 'Nota para cocina (ej. sin cebolla, termino medio). Opcional.',
+  );
+
   readonly isOpenChange = output<boolean>();
   readonly addItems = output<TableSessionAddItem[]>();
 
   // --- Incremental product list state (scroll infinito, sin paginado) ----
   readonly currentProducts = signal<AddItemsProductOption[]>([]);
+  /** Filas que pinta la lista: el lote cargado con el filtro del dueño, si hay. */
+  readonly visibleProducts = computed<AddItemsProductOption[]>(() => {
+    const filter = this.productFilter();
+    const rows = this.currentProducts();
+    return filter ? rows.filter((row) => filter(row)) : rows;
+  });
   readonly isLoading = signal(false);
   readonly limit = signal(30);
   /**
