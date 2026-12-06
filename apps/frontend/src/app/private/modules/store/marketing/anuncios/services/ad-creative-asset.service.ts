@@ -3,6 +3,7 @@ import { firstValueFrom } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { MarketingAdCreative } from '../anuncios.interface';
 import { AnunciosService } from '../anuncios.service';
+import { adShareText } from './ad-share-text.util';
 
 /**
  * Centralizes download / share / copy of ad-creative images.
@@ -46,7 +47,7 @@ export class AdCreativeAssetService {
       const blob = await this.fetchBlob(creative);
       const fileName = this.buildFileName(creative, blob.type);
       const file = new File([blob], fileName, { type: blob.type });
-      const text = creative.post_copy ?? creative.title;
+      const text = adShareText(creative);
 
       if (navigator.canShare?.({ files: [file] })) {
         await navigator.share({
@@ -54,20 +55,28 @@ export class AdCreativeAssetService {
           title: creative.title,
           text,
         });
+        // The OS share sheet carries the image file, not a link: pasting it
+        // into a text-only field (e.g. Windows "Copy") shows nothing.
+        this.toastService.info(
+          'Se compartió la imagen del anuncio. Pégala en un chat o red que acepte imágenes.',
+          undefined,
+          5000,
+        );
         return;
       }
 
       if (navigator.share) {
-        await navigator.share({
-          title: creative.title,
-          text,
-          ...(creative.image_url ? { url: creative.image_url } : {}),
-        });
+        // No `url`: image_url is a signed S3 link that expires in minutes.
+        await navigator.share({ title: creative.title, text });
         return;
       }
 
       await this.copyShareText(creative);
-      this.toastService.success('Enlace copiado para compartir.');
+      this.toastService.info(
+        'Tu navegador no comparte imágenes: se copió el texto del anuncio. Descarga la imagen para adjuntarla.',
+        undefined,
+        5000,
+      );
     } catch (error) {
       if (this.isAbort(error)) return;
       this.toastService.error('No se pudo compartir la imagen.');
@@ -89,11 +98,19 @@ export class AdCreativeAssetService {
       }
 
       await this.copyShareText(creative);
-      this.toastService.success('Enlace copiado.');
+      this.toastService.info(
+        'Tu navegador no copia imágenes: se copió el texto del anuncio. Descarga la imagen para adjuntarla.',
+        undefined,
+        5000,
+      );
     } catch {
       try {
         await this.copyShareText(creative);
-        this.toastService.success('Enlace copiado.');
+        this.toastService.info(
+          'No se pudo copiar la imagen: se copió el texto del anuncio. Descarga la imagen para adjuntarla.',
+          undefined,
+          5000,
+        );
       } catch {
         this.toastService.error('No se pudo copiar la imagen.');
       }
@@ -115,8 +132,7 @@ export class AdCreativeAssetService {
   }
 
   private async copyShareText(creative: MarketingAdCreative): Promise<void> {
-    const text = creative.image_url ?? creative.post_copy ?? creative.title;
-    await navigator.clipboard.writeText(text);
+    await navigator.clipboard.writeText(adShareText(creative));
   }
 
   private hasImage(creative: MarketingAdCreative): boolean {
