@@ -53,6 +53,10 @@ export class UsersController {
       // A taken username must reach the form as a real 409 with its code so
       // the username field can be flagged (instead of a 2xx error envelope).
       if (error?.errorCode === ErrorCodes.USER_USERNAME_TAKEN.code) throw error;
+      // A store of another organization is a real 404 (no 2xx envelope).
+      if (error?.errorCode === ErrorCodes.ORG_USER_STORE_001.code) throw error;
+      // An organization other than the caller's is a real 404 too.
+      if (error?.errorCode === ErrorCodes.ORG_USER_ORG_001.code) throw error;
       return this.responseService.error(
         error.message || 'Error al crear el usuario',
         error.response?.message || error.message,
@@ -362,6 +366,13 @@ export class UsersController {
         'Configuración de usuario actualizada exitosamente',
       );
     } catch (error) {
+      // A user or store of another organization is a real 404.
+      if (
+        error?.errorCode === ErrorCodes.ORG_USER_STORE_001.code ||
+        error?.errorCode === ErrorCodes.ORG_USER_001.code
+      ) {
+        throw error;
+      }
       return this.responseService.error(
         error.message || 'Error al actualizar la configuración del usuario',
         error.response?.message || error.message,

@@ -105,6 +105,32 @@ export class UsersService {
     return this.userRoleAssignment.listUserRoles(user_id, actor);
   }
 
+  /**
+   * Seguridad multi-tienda: la tienda principal (`main_store_id`) y las
+   * tiendas (`store_ids`) de un usuario solo pueden ser tiendas de SU
+   * organización. `stores` se consulta sin scope y con la organización
+   * explícita, porque las transacciones de este servicio corren sin scope y
+   * el superadmin no filtra por organización. Una tienda ajena responde igual
+   * que una inexistente (404) para no revelar su existencia.
+   */
+  private async assertStoresOfOrganization(
+    storeIds: Array<number | null | undefined>,
+    organizationId: number | null | undefined,
+  ): Promise<void> {
+    const ids = [
+      ...new Set(storeIds.filter((id): id is number => typeof id === 'number')),
+    ];
+    if (!ids.length) return;
+    const matches = organizationId
+      ? await this.prisma.withoutScope().stores.count({
+          where: { id: { in: ids }, organization_id: organizationId },
+        })
+      : 0;
+    if (matches !== ids.length) {
+      throw new VendixHttpException(ErrorCodes.ORG_USER_STORE_001);
+    }
+  }
+
   async create(createUserDto: CreateUserDto) {
     const {
       organization_id,
@@ -121,7 +147,20 @@ export class UsersService {
 
     // Validar contexto de organización
     const context = RequestContextService.getContext();
-    const target_organization_id = organization_id || context?.organization_id;
+    // Seguridad multi-tienda: fuera del superadmin, el usuario se crea en la
+    // organización del contexto; un `organization_id` distinto en el body se
+    // rechaza (antes saltaba la validación de tienda y creaba personal en
+    // otra organización).
+    if (
+      !context?.is_super_admin &&
+      organization_id &&
+      organization_id !== context?.organization_id
+    ) {
+      throw new VendixHttpException(ErrorCodes.ORG_USER_ORG_001);
+    }
+    const target_organization_id = context?.is_super_admin
+      ? organization_id || context?.organization_id
+      : context?.organization_id;
 
     if (!target_organization_id && !context?.is_super_admin) {
       throw new BadRequestException('Organization context is required');
@@ -162,6 +201,10 @@ export class UsersService {
         'Debe seleccionar una tienda para este rol',
       );
     }
+    await this.assertStoresOfOrganization(
+      [main_store_id],
+      target_organization_id,
+    );
 
     // `users.username` es único en todo Vendix: 409 legible si ya existe.
     const username = normalizeUsername(rest.username);
@@ -416,6 +459,10 @@ export class UsersService {
 
   async update(id: number, updateUserDto: UpdateOrganizationUserDto) {
     const user = await this.findOne(id);
+    await this.assertStoresOfOrganization(
+      [updateUserDto.main_store_id],
+      user.organization_id,
+    );
     const updateData = { ...updateUserDto };
     if (typeof updateUserDto.email === 'string') {
       updateData.email = normalizeEmail(updateUserDto.email);
@@ -729,6 +776,20 @@ export class UsersService {
 
   async updateConfiguration(id: number, configDto: UserConfigDto) {
     const { app, roles, store_ids, panel_ui } = configDto;
+
+    // La transacción corre sin scope: antes de escribir, el usuario debe ser
+    // de esta organización (`users` sí está scoped) y sus tiendas también.
+    const target = await this.prisma.users.findFirst({
+      where: { id },
+      select: { organization_id: true },
+    });
+    if (!target) {
+      throw new VendixHttpException(ErrorCodes.ORG_USER_001);
+    }
+    await this.assertStoresOfOrganization(
+      store_ids ?? [],
+      target.organization_id,
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const existingSettings = await tx.user_settings.findFirst({

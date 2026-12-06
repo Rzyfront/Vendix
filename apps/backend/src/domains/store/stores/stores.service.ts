@@ -179,6 +179,11 @@ export class StoresService {
 
     const where: Prisma.storesWhereInput = {
       ...(organization_id && !context?.is_super_admin && { organization_id }),
+      // Seguridad multi-tienda: sin organización en el contexto, un usuario
+      // que no es superadmin solo ve la tienda de su token (o nada), nunca
+      // las tiendas de toda la plataforma.
+      ...(!organization_id &&
+        !context?.is_super_admin && { id: context?.store_id ?? 0 }),
       ...(search && {
         OR: [
           { name: { contains: search, mode: 'insensitive' } },

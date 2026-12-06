@@ -185,3 +185,64 @@ describe('UpdateOwnStoreDto — organization_id cannot change from the store', (
     expect(errors).toEqual([]);
   });
 });
+
+describe('Store StoresService — listing never spans the whole platform', () => {
+  function buildList() {
+    const prisma = createPrismaMock({ stores: ['findMany', 'count'] });
+    prisma.stores.findMany.mockResolvedValue([]);
+    prisma.stores.count.mockResolvedValue(0);
+    const service = new StoresService(
+      prisma as never,
+      { signUrl: jest.fn(async (key: string | null) => key) } as never,
+      {} as never,
+      {} as never,
+    );
+    return { prisma, service };
+  }
+  const whereOf = (prisma: any) =>
+    prisma.stores.findMany.mock.calls[0][0].where;
+
+  it('without organization in the context lists only the context store', async () => {
+    const { prisma, service } = buildList();
+
+    await RequestContextService.runIsolated(
+      { store_id: STORE_A, is_super_admin: false, is_owner: false },
+      () => service.findAll({} as never),
+    );
+
+    expect(whereOf(prisma)).toEqual({ id: STORE_A });
+    expect(prisma.stores.count).toHaveBeenCalledWith({
+      where: { id: STORE_A },
+    });
+  });
+
+  it('without organization nor store in the context lists nothing', async () => {
+    const { prisma, service } = buildList();
+
+    await RequestContextService.runIsolated(
+      { is_super_admin: false, is_owner: false },
+      () => service.findAll({} as never),
+    );
+
+    expect(whereOf(prisma)).toEqual({ id: 0 });
+  });
+
+  it('with organization in the context lists its stores as today', async () => {
+    const { prisma, service } = buildList();
+
+    await asStoreA(() => service.findAll({} as never));
+
+    expect(whereOf(prisma)).toEqual({ organization_id: 1 });
+  });
+
+  it('the super admin keeps listing every store', async () => {
+    const { prisma, service } = buildList();
+
+    await RequestContextService.runIsolated(
+      { is_super_admin: true, is_owner: false },
+      () => service.findAll({} as never),
+    );
+
+    expect(whereOf(prisma)).toEqual({});
+  });
+});
