@@ -48,10 +48,10 @@ import {
             ></app-input>
 
             <app-selector
-              label="Categoria"
+              label="Categoría"
               formControlName="category_id"
               [options]="category_options()"
-              placeholder="Seleccionar categoria"
+              placeholder="Seleccionar categoría"
               (valueChange)="onCategoryChange($event)"
             ></app-selector>
           </div>
@@ -59,7 +59,7 @@ import {
           <!-- Row 2: Acquisition Date + Cost -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
             <app-input
-              label="Fecha de Adquisicion"
+              label="Fecha de Adquisición"
               formControlName="acquisition_date"
               [control]="form.get('acquisition_date')"
               [required]="true"
@@ -67,7 +67,7 @@ import {
             ></app-input>
 
             <app-input
-              label="Costo de Adquisicion"
+              label="Costo de Adquisición"
               formControlName="acquisition_cost"
               [control]="form.get('acquisition_cost')"
               [required]="true"
@@ -100,14 +100,14 @@ import {
           <!-- Row 4: Depreciation Method + Start Date -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
             <app-selector
-              label="Metodo de Depreciacion"
+              label="Método de Depreciación"
               formControlName="depreciation_method"
               [options]="depreciation_method_options"
               [required]="true"
             ></app-selector>
 
             <app-input
-              label="Inicio Depreciacion"
+              label="Inicio Depreciación"
               formControlName="depreciation_start_date"
               [control]="form.get('depreciation_start_date')"
               type="date"
@@ -117,10 +117,10 @@ import {
           <!-- Row 5: Description -->
           <div class="mt-4">
             <app-textarea
-              label="Descripcion"
+              label="Descripción"
               formControlName="description"
               [rows]="2"
-              placeholder="Descripcion opcional del activo..."
+              placeholder="Descripción opcional del activo..."
             ></app-textarea>
           </div>
 
@@ -167,7 +167,7 @@ export class FixedAssetCreateModalComponent {
   is_submitting = signal(false);
 
   depreciation_method_options = [
-    { value: 'straight_line', label: 'Linea Recta' },
+    { value: 'straight_line', label: 'Línea Recta' },
     { value: 'declining_balance', label: 'Saldo Decreciente' },
   ];
 
@@ -176,7 +176,7 @@ export class FixedAssetCreateModalComponent {
   // «Sin categoria» keeps the null value the form sends; SelectorOption types
   // value as string | number, hence the cast on that one option.
   readonly category_options = computed((): SelectorOption[] => [
-    { value: null as unknown as SelectorOption['value'], label: 'Sin categoria' },
+    { value: null as unknown as SelectorOption['value'], label: 'Sin categoría' },
     ...this.categories()
       .filter((c) => c.is_active)
       .map((c) => ({ value: c.id, label: c.name })),

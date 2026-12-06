@@ -274,7 +274,7 @@ import { AdCreativeAssetService } from './services/ad-creative-asset.service';
                   class="flex flex-col items-center gap-3 px-6 py-12 text-center text-sm text-[var(--color-text-secondary)]"
                 >
                   <app-icon name="image-off" [size]="36"></app-icon>
-                  Este anuncio aun no tiene imagen generada.
+                  Este anuncio aún no tiene imagen generada.
                 </div>
               }
             </section>
@@ -421,7 +421,7 @@ export class AnunciosComponent {
   protected readonly generationResult = signal<MarketingAdCreative | null>(
     null,
   );
-  protected readonly generationMessage = signal('Preparando generacion...');
+  protected readonly generationMessage = signal('Preparando generación...');
   protected readonly showPreviewModal = signal(false);
   protected readonly selectedAnuncio = signal<MarketingAdCreative | null>(null);
   protected readonly ecommerceUrl = signal<string | null>(null);
@@ -603,7 +603,7 @@ export class AnunciosComponent {
   protected readonly selectedAnuncioDescription = computed(() => {
     const creative = this.selectedAnuncio();
     if (!creative) return '';
-    return creative.description || creative.prompt || 'Sin descripcion.';
+    return creative.description || creative.prompt || 'Sin descripción.';
   });
   protected readonly selectedAnuncioProducts = computed(() => {
     const creative = this.selectedAnuncio();
@@ -751,7 +751,7 @@ export class AnunciosComponent {
         },
         error: () => {
           this.generatingId.set(null);
-          this.toastService.error('No se pudo conectar con la generacion.');
+          this.toastService.error('No se pudo conectar con la generación.');
         },
       });
   }
@@ -759,7 +759,7 @@ export class AnunciosComponent {
   protected async deleteAnuncio(creative: MarketingAdCreative): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Eliminar anuncio',
-      message: `Se eliminara "${creative.title}".`,
+      message: `Se eliminará "${creative.title}".`,
       confirmText: 'Eliminar',
       cancelText: 'Cancelar',
     });
@@ -797,18 +797,18 @@ export class AnunciosComponent {
     if (this.error()) return 'No se pudieron cargar los anuncios';
     return this.hasAnunciosFilters()
       ? 'Sin anuncios para estos filtros'
-      : 'Aun no tienes anuncios';
+      : 'Aún no tienes anuncios';
   }
 
   protected emptyAnunciosDescription(): string {
     if (this.error()) return this.error()!;
     return this.hasAnunciosFilters()
-      ? 'Ajusta la busqueda o limpia los filtros para ver otros anuncios.'
+      ? 'Ajusta la búsqueda o limpia los filtros para ver otros anuncios.'
       : 'Selecciona productos, agrega una idea y deja que la IA genere una pieza visual lista para compartir.';
   }
 
   protected descriptionPreview(creative: MarketingAdCreative): string {
-    return creative.description || creative.prompt || 'Sin descripcion';
+    return creative.description || creative.prompt || 'Sin descripción';
   }
 
   protected productNames(creative: MarketingAdCreative): string {

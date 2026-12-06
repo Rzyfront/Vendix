@@ -164,7 +164,7 @@
     <app-stats
       title="Pendientes"
       [value]="stats()?.pending_count || 0"
-      smallText="Esperando confirmacion"
+      smallText="Esperando confirmación"
       iconName="clock"
       iconBgColor="bg-amber-100"
       iconColor="text-amber-600"
@@ -180,7 +180,7 @@
     ></app-stats>
 
     <app-stats
-      title="Tasa de Cancelacion"
+      title="Tasa de Cancelación"
       [value]="formatRate(stats()?.cancellation_rate || 0)"
       smallText="Cancelaciones recientes"
       iconName="x-circle"

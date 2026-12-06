@@ -381,7 +381,7 @@ interface PoPaymentSchedule {
             @if (canReceive()) {
               <app-button variant="primary" size="sm" (clicked)="showReceiveModal.set(true)">
                 <app-icon name="package-check" [size]="14" slot="icon" ></app-icon>
-                Recibir Mercancia
+                Recibir Mercancía
               </app-button>
             }
           </div>
@@ -403,7 +403,7 @@ interface PoPaymentSchedule {
           @if (receptionProgress() === 100) {
             <div class="p-3 rounded-lg border border-success/30 bg-success/5 flex items-center gap-2">
               <app-icon name="check-circle" [size]="16" class="text-success flex-shrink-0"></app-icon>
-              <span class="text-sm text-success font-medium">Toda la mercancia ha sido recibida</span>
+              <span class="text-sm text-success font-medium">Toda la mercancía ha sido recibida</span>
             </div>
           }
 
@@ -419,7 +419,7 @@ interface PoPaymentSchedule {
               </div>
               <p class="text-sm font-medium text-text-secondary">Sin recepciones registradas</p>
               <p class="text-xs text-text-muted mt-1 max-w-[240px]">
-                Las recepciones se registran al recibir mercancia del proveedor
+                Las recepciones se registran al recibir mercancía del proveedor
               </p>
             </div>
           } @else {
@@ -626,7 +626,7 @@ interface PoPaymentSchedule {
             </div>
           } @else if (attachments().length === 0 && !uploading()) {
             <div class="flex flex-col items-center py-8 text-center">
-              <p class="text-sm text-text-muted">Aun no hay archivos adjuntos</p>
+              <p class="text-sm text-text-muted">Aún no hay archivos adjuntos</p>
             </div>
           } @else {
             <div class="space-y-2">
@@ -1155,7 +1155,7 @@ export class PoDetailModalComponent {
   async removeAttachment(attachmentId: number): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Eliminar adjunto',
-      message: 'Esta accion no se puede deshacer.',
+      message: 'Esta acción no se puede deshacer.',
       confirmText: 'Eliminar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

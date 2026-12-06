@@ -132,7 +132,7 @@ export class AnunciosService {
               } catch {
                 subscriber.next({
                   type: 'error',
-                  error: 'No se pudo leer el stream de generacion.',
+                  error: 'No se pudo leer el stream de generación.',
                 });
                 eventSource?.close();
                 subscriber.complete();
@@ -143,7 +143,7 @@ export class AnunciosService {
               if (closed) return;
               subscriber.next({
                 type: 'error',
-                error: 'Se perdio la conexion con el stream.',
+                error: 'Se perdió la conexión con el stream.',
               });
               eventSource?.close();
               subscriber.complete();
@@ -155,7 +155,7 @@ export class AnunciosService {
               type: 'error',
               error: this.streamTicket.isAuthError(err)
                 ? 'Sesión no válida. Vuelve a iniciar sesión.'
-                : 'Se perdio la conexion con el stream.',
+                : 'Se perdió la conexión con el stream.',
             });
             subscriber.complete();
           },

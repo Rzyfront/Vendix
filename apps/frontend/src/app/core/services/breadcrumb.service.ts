@@ -1967,7 +1967,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/analytics/sales/by-category',
-      title: 'Por Categoria',
+      title: 'Por Categoría',
       parent: 'Ventas',
       icon: 'folder',
     },
@@ -1985,7 +1985,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/analytics/sales/by-payment',
-      title: 'Por Metodo de Pago',
+      title: 'Por Método de Pago',
       parent: 'Ventas',
       icon: 'credit-card',
     },
@@ -2015,13 +2015,13 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/analytics/inventory/valuation',
-      title: 'Valoracion',
+      title: 'Valoración',
       parent: 'Inventario',
       icon: 'dollar-sign',
     },
     {
       path: '/admin/analytics/inventory/movement-analysis',
-      title: 'Analisis de Movimientos',
+      title: 'Análisis de Movimientos',
       parent: 'Inventario',
       icon: 'bar-chart',
     },

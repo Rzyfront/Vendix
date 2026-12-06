@@ -2853,7 +2853,7 @@ export class OrderDetailsPageComponent {
         icon: 'alert-triangle',
         label: pendingFromWhatsappFallback
           ? 'Envío por asignar — el cliente no pudo ubicarse en el mapa. Asigna método y tarifa antes de cobrar o despachar.'
-          : 'Asigna un metodo de envio para continuar con el flujo.',
+          : 'Asigna un método de envío para continuar con el flujo.',
       } as OrderActionConfig);
     }
 
@@ -2884,7 +2884,7 @@ export class OrderDetailsPageComponent {
         type: 'alert',
         color: 'warning',
         icon: 'clock',
-        label: 'Esperando confirmacion de pago',
+        label: 'Esperando confirmación de pago',
       } as OrderActionConfig);
     }
 
@@ -3002,7 +3002,7 @@ export class OrderDetailsPageComponent {
           showCarrier: !hasShippingInfo,
           showNotes: true,
           showShippingInfo: hasShippingInfo,
-          confirmLabel: 'Confirmar Envio',
+          confirmLabel: 'Confirmar Envío',
         };
       case 'pickup':
         return {
@@ -3060,7 +3060,7 @@ export class OrderDetailsPageComponent {
       { key: 'received', label: 'Orden recibida', status: 'pending' as string },
       {
         key: 'preparing',
-        label: 'Preparando envio',
+        label: 'Preparando envío',
         status: 'pending' as string,
       },
       { key: 'in_transit', label: 'En camino', status: 'pending' as string },
@@ -4725,10 +4725,10 @@ export class OrderDetailsPageComponent {
 
     // Sin ruta: comportamiento clásico (solo "Ver remisión").
     const confirmed = await this.dialogService.confirm({
-      title: 'Remision generada',
-      message: 'La remision se creo correctamente. Deseas verla ahora?',
-      confirmText: 'Ver remision',
-      cancelText: 'Seguir aqui',
+      title: 'Remisión generada',
+      message: 'La remisión se creó correctamente. Deseas verla ahora?',
+      confirmText: 'Ver remisión',
+      cancelText: 'Seguir aquí',
       confirmVariant: 'primary',
     });
     if (confirmed) {
@@ -4810,7 +4810,7 @@ export class OrderDetailsPageComponent {
                 },
                 error: () => {
                   this.toastService.warning(
-                    'La entrega fue exitosa, pero no se pudo finalizar automaticamente. Usa el boton "Finalizar" como respaldo.',
+                    'La entrega fue exitosa, pero no se pudo finalizar automáticamente. Usa el botón "Finalizar" como respaldo.',
                   );
                   this.loadData();
                 },
@@ -5472,7 +5472,7 @@ export class OrderDetailsPageComponent {
     const tracking = this.flowMetadata().tracking_number;
     if (tracking) {
       navigator.clipboard.writeText(tracking).then(() => {
-        this.toastService.success('Numero de rastreo copiado');
+        this.toastService.success('Número de rastreo copiado');
       });
     }
   }
@@ -5908,7 +5908,7 @@ export class OrderDetailsPageComponent {
     if (!address || items.length === 0) {
       this.manualCostOverride.set(true);
       this.toastService.warning(
-        'Sin direccion o items: ingresa el costo manualmente',
+        'Sin dirección o items: ingresa el costo manualmente',
       );
       return;
     }
@@ -5945,7 +5945,7 @@ export class OrderDetailsPageComponent {
           } else {
             this.manualCostOverride.set(true);
             this.toastService.warning(
-              'Este metodo no tiene tarifa para la direccion del cliente. Ingresa el costo manual.',
+              'Este método no tiene tarifa para la dirección del cliente. Ingresa el costo manual.',
             );
           }
         },
@@ -5990,13 +5990,13 @@ export class OrderDetailsPageComponent {
           this.selectedShippingRateId.set(null);
           this.calculatedRate.set(null);
           this.manualCostOverride.set(false);
-          this.toastService.success('Metodo de envio asignado exitosamente');
+          this.toastService.success('Método de envío asignado exitosamente');
           this.loadData();
         },
         error: (err) => {
           this.isProcessingAction.set(false);
           this.toastService.error(
-            err.message || 'Error al asignar metodo de envio',
+            err.message || 'Error al asignar método de envío',
           );
         },
       });

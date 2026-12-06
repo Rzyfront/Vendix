@@ -174,7 +174,7 @@ private loadBudget(): void {
 
     // Check if account already exists
     if (this.lines().some((l) => l.account_id === account_id)) {
-      this.toast_service.show({ variant: 'warning', description: 'Esta cuenta ya esta en el presupuesto' });
+      this.toast_service.show({ variant: 'warning', description: 'Esta cuenta ya está en el presupuesto' });
       return;
     }
 
@@ -228,7 +228,7 @@ private loadBudget(): void {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
-          this.toast_service.show({ variant: 'success', description: 'Lineas guardadas' });
+          this.toast_service.show({ variant: 'success', description: 'Líneas guardadas' });
           this.saving.set(false);
           // Refresh to get updated IDs
           if (res.data) {
@@ -237,7 +237,7 @@ private loadBudget(): void {
           }
         },
         error: () => {
-          this.toast_service.show({ variant: 'error', description: 'Error al guardar lineas' });
+          this.toast_service.show({ variant: 'error', description: 'Error al guardar líneas' });
           this.saving.set(false);
         }});
   }

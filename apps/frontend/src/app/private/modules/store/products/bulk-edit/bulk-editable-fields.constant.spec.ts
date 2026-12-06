@@ -653,7 +653,7 @@ describe('Edición masiva — motivo de un fallo', () => {
       curated,
     );
     expect(
-      describeBulkFailure('PROD_VALIDATE_001', 'La validacion del producto fallo.'),
+      describeBulkFailure('PROD_VALIDATE_001', 'La validación del producto falló.'),
     ).toBe(curated);
   });
 

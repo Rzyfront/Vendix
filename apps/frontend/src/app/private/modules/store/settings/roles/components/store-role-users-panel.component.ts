@@ -289,7 +289,7 @@ export class StoreRoleUsersPanelComponent {
         icon: 'store',
         transform: (value: any, item: any) =>
           value == null
-            ? 'Heredada de la organizacion'
+            ? 'Heredada de la organización'
             : (item?.store_name ?? 'Esta tienda'),
       },
     ],
@@ -322,7 +322,7 @@ export class StoreRoleUsersPanelComponent {
   removeTooltip(item: StoreRoleUserAssignment): string {
     if (!this.canManage()) return this.readOnlyReason();
     if (this.isInherited(item)) {
-      return 'Asignacion heredada de la organizacion: se quita desde el panel de la organizacion.';
+      return 'Asignación heredada de la organización: se quita desde el panel de la organización.';
     }
     return 'Quitar el rol a este usuario';
   }

@@ -78,7 +78,7 @@ interface TransferItem {
       @if (currentStep() === 1) {
         <div class="space-y-6">
           <div>
-            <label class="block text-sm font-medium text-text-secondary mb-2">Ubicacion Origen *</label>
+            <label class="block text-sm font-medium text-text-secondary mb-2">Ubicación Origen *</label>
             <app-selector
               [options]="locationOptions()"
               [ngModel]="selectedFromLocation()"
@@ -88,7 +88,7 @@ interface TransferItem {
           </div>
 
           <div>
-            <label class="block text-sm font-medium text-text-secondary mb-2">Ubicacion Destino *</label>
+            <label class="block text-sm font-medium text-text-secondary mb-2">Ubicación Destino *</label>
             <app-selector
               [options]="filteredToLocations()"
               [ngModel]="selectedToLocation()"
@@ -360,7 +360,7 @@ interface TransferItem {
               class="mt-0.5 w-4 h-4 rounded border-border text-primary focus:ring-primary"
             />
             <div>
-              <p class="text-sm font-medium text-text-primary">Confirmar creacion de transferencia</p>
+              <p class="text-sm font-medium text-text-primary">Confirmar creación de transferencia</p>
               <p class="text-xs text-text-secondary mt-0.5">
                 Al aprobar y completar esta transferencia, se aplicaran los movimientos de inventario
                 restando stock del origen y sumando al destino.
@@ -379,7 +379,7 @@ interface TransferItem {
           @if (currentStep() > 1) {
             <app-button variant="outline" type="button" (clicked)="goToStep(currentStep() - 1)" customClasses="!rounded-xl">
               <app-icon name="arrow-left" [size]="14" class="mr-1.5" slot="icon" ></app-icon>
-              Atras
+              Atrás
             </app-button>
           }
         </div>
@@ -512,8 +512,8 @@ export class TransferCreateModalComponent {
   // el paso 1 no esta completo.
   getNextButtonTooltip(): string {
     if (this.currentStep() !== 1) return 'Avanzar al siguiente paso';
-    if (!this.selectedFromLocation()) return 'Selecciona la ubicacion de origen';
-    if (!this.selectedToLocation()) return 'Selecciona la ubicacion de destino';
+    if (!this.selectedFromLocation()) return 'Selecciona la ubicación de origen';
+    if (!this.selectedToLocation()) return 'Selecciona la ubicación de destino';
     if (this.selectedFromLocation() === this.selectedToLocation())
       return 'El origen y destino deben ser diferentes';
     return 'Avanzar al siguiente paso';

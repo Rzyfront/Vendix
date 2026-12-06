@@ -43,7 +43,7 @@ import {
               <p class="text-sm">{{ d.supplier?.email || '—' }}</p>
             </div>
             <div>
-              <p class="text-xs text-text-secondary">Telefono</p>
+              <p class="text-xs text-text-secondary">Teléfono</p>
               <p class="text-sm">{{ d.supplier?.phone || '—' }}</p>
             </div>
             <div>
@@ -70,7 +70,7 @@ import {
             </span>
             @if (d.days_overdue > 0) {
               <span class="text-xs text-error font-medium">
-                {{ d.days_overdue }} dias vencido
+                {{ d.days_overdue }} días vencido
               </span>
             }
           </div>
@@ -108,13 +108,13 @@ import {
           <!-- Dates -->
           <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
-              <p class="text-xs text-text-secondary">Fecha Emision</p>
+              <p class="text-xs text-text-secondary">Fecha Emisión</p>
               <p class="text-sm">
                 {{ d.issue_date | date: 'dd/MM/yyyy':'UTC' }}
               </p>
             </div>
             <div>
-              <p class="text-xs text-text-secondary">Ultimo Pago</p>
+              <p class="text-xs text-text-secondary">Último Pago</p>
               <p class="text-sm">
                 {{
                   d.last_payment_date
@@ -192,7 +192,7 @@ import {
               class="text-sm font-semibold text-text-primary mb-3 flex items-center gap-2"
             >
               <app-icon name="calendar-clock" [size]="16"></app-icon>
-              Programacion de Pagos
+              Programación de Pagos
             </h4>
             @if (
               d.ap_payment_schedules &&

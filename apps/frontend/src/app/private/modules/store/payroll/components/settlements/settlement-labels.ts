@@ -44,14 +44,14 @@ export const SETTLEMENT_REASON_LABELS: Record<string, string> = {
   without_just_cause: 'Despido sin Justa Causa',
   mutual_agreement: 'Mutuo Acuerdo',
   contract_expiry: 'Vencimiento Contrato',
-  retirement: 'Jubilacion',
+  retirement: 'Jubilación',
   death: 'Muerte del Trabajador',
 };
 
 export const SETTLEMENT_CONTRACT_LABELS: Record<string, string> = {
   indefinite: 'Indefinido',
   fixed_term: 'Termino Fijo',
-  service: 'Prestacion de Servicios',
+  service: 'Prestación de Servicios',
   apprentice: 'Aprendizaje',
 };
 

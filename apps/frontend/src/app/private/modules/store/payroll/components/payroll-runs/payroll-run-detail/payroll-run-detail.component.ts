@@ -198,7 +198,7 @@ export const PAYROLL_PLAN_NOTICE =
                 <div class="flex items-center justify-between gap-2 mb-2">
                   <div class="flex items-center gap-2">
                     <app-icon name="landmark" [size]="16" class="text-[var(--color-primary)]"></app-icon>
-                    <span class="text-sm font-semibold text-[var(--color-text-primary)]">Nomina Electronica DIAN</span>
+                    <span class="text-sm font-semibold text-[var(--color-text-primary)]">Nómina Electrónica DIAN</span>
                   </div>
                   <app-badge [variant]="dianBadge().variant" size="sm">{{ dianBadge().label }}</app-badge>
                 </div>
@@ -317,7 +317,7 @@ export const PAYROLL_PLAN_NOTICE =
                 tableSize="sm"
                 [hoverable]="true"
                 (rowClick)="onEmployeeClick($event)"
-                emptyMessage="No hay empleados en esta nomina"
+                emptyMessage="No hay empleados en esta nómina"
               ></app-responsive-data-view>
             </div>
           }
@@ -357,11 +357,11 @@ export const PAYROLL_PLAN_NOTICE =
           @if (!payrollRun()!.items || payrollRun()!.items!.length === 0) {
             <div class="text-center py-8 text-[var(--color-text-secondary)]">
               @if (payrollRun()!.status === 'draft') {
-                <p class="text-sm">Esta nomina aun no ha sido calculada</p>
+                <p class="text-sm">Esta nómina aún no ha sido calculada</p>
                 <p class="text-xs mt-1">Presione "Calcular Nomina" para generar el desglose por empleado</p>
               } @else {
-                <p class="text-sm">No se encontro el desglose por empleado</p>
-                <p class="text-xs mt-1">El detalle de empleados no esta disponible para esta nomina</p>
+                <p class="text-sm">No se encontró el desglose por empleado</p>
+                <p class="text-xs mt-1">El detalle de empleados no está disponible para esta nómina</p>
               }
             </div>
           }
@@ -380,13 +380,13 @@ export const PAYROLL_PLAN_NOTICE =
                 <div>
                   <p class="text-sm font-semibold text-[var(--color-text-primary)]">Procesamiento completo</p>
                   <p class="text-xs text-[var(--color-text-secondary)] mt-1">
-                    Al activar, la nomina se procesara automaticamente en los siguientes pasos:
+                    Al activar, la nómina se procesará automáticamente en los siguientes pasos:
                   </p>
                   <p class="text-xs font-medium text-[var(--color-primary)] mt-1">
                     {{ remainingStepsDescription }}
                   </p>
                   <p class="text-[11px] text-[var(--color-text-secondary)] mt-1">
-                    Cada paso sera ejecutado secuencialmente. Si alguno falla, el proceso se detendra en ese punto.
+                    Cada paso será ejecutado secuencialmente. Si alguno falla, el proceso se detendrá en ese punto.
                   </p>
                 </div>
               </label>
@@ -492,13 +492,13 @@ export const PAYROLL_PLAN_NOTICE =
               @if (!cancelConfirmStep()) {
                 <button (click)="cancelConfirmStep.set(1)"
                         class="text-xs text-error hover:text-error underline underline-offset-2 transition-colors">
-                  Cancelar esta nomina
+                  Cancelar esta nómina
                 </button>
               } @else if (cancelConfirmStep() === 1) {
                 <div class="p-3 bg-error-light rounded-xl border border-error">
-                  <p class="text-sm font-semibold text-error">Cancelar nomina {{ payrollRun()!.payroll_number }}</p>
+                  <p class="text-sm font-semibold text-error">Cancelar nómina {{ payrollRun()!.payroll_number }}</p>
                   <p class="text-xs text-error mt-1">
-                    Esta accion no se puede deshacer. Todos los asientos contables asociados permaneceran registrados.
+                    Esta acción no se puede deshacer. Todos los asientos contables asociados permanecerán registrados.
                   </p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="cancelConfirmStep.set(2)">
@@ -511,13 +511,13 @@ export const PAYROLL_PLAN_NOTICE =
                 </div>
               } @else if (cancelConfirmStep() === 2) {
                 <div class="p-3 bg-error-light rounded-xl border-2 border-error">
-                  <p class="text-sm font-bold text-error">Confirmacion final</p>
+                  <p class="text-sm font-bold text-error">Confirmación final</p>
                   <p class="text-xs text-error mt-1">
                     Presione "Confirmar cancelacion" para cancelar definitivamente la nomina {{ payrollRun()!.payroll_number }}.
                   </p>
                   <div class="flex items-center gap-2 mt-3">
                     <app-button variant="danger" size="sm" (clicked)="onCancelPayroll(); cancelConfirmStep.set(0)" [loading]="loading()">
-                      Confirmar cancelacion
+                      Confirmar cancelación
                     </app-button>
                     <app-button variant="ghost" size="sm" (clicked)="cancelConfirmStep.set(0)">
                       No, volver
@@ -732,7 +732,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     },
     {
       key: 'worked_days',
-      label: 'Dias',
+      label: 'Días',
       align: 'center',
     },
     {
@@ -773,7 +773,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   // ── Step config ───────────────────────────────────────
   private readonly STEPS_ORDER = ['draft', 'calculated', 'approved', 'sent', 'paid'] as const;
   private readonly STEP_CONFIG: Record<string, { label: string }> = {
-    draft: { label: 'Calculando nomina...' },
+    draft: { label: 'Calculando nómina...' },
     calculated: { label: 'Aprobando...' },
     approved: { label: 'Procesando...' },
     sent: { label: 'Registrando pago...' },
@@ -874,7 +874,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     const run = this.payrollRun();
     if (!run) return '';
     const labels: Record<string, string> = {
-      draft: 'Calcular Nomina',
+      draft: 'Calcular Nómina',
       calculated: 'Aprobar',
       approved: this.canTransmit() ? 'Enviar' : 'Marcar Pagada',
       sent: 'Marcar Pagada',
@@ -1255,7 +1255,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
         : 'Empleado sin nombre',
       base_salary_fmt: this.formatNumber(item.base_salary),
       worked_days: item.worked_days,
-      worked_days_label: `${item.worked_days} dias`,
+      worked_days_label: `${item.worked_days} días`,
       total_earnings_fmt: this.formatNumber(item.total_earnings),
       total_deductions_fmt: this.formatNumber(item.total_deductions),
       total_employer_costs_fmt: this.formatNumber(item.total_employer_costs),

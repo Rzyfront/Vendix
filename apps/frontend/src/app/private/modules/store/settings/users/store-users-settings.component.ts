@@ -283,7 +283,7 @@ export class StoreUsersSettingsComponent implements OnInit {
       },
       {
         key: 'last_login',
-        label: 'Ultimo acceso',
+        label: 'Último acceso',
         icon: 'clock',
         transform: (val: any) =>
           val ? new Date(val).toLocaleDateString('es-CO') : 'Nunca',
@@ -388,7 +388,7 @@ export class StoreUsersSettingsComponent implements OnInit {
     this.dialogService
       .confirm({
         title: `${isActive ? 'Desactivar' : 'Reactivar'} Usuario`,
-        message: `¿Estas seguro de que deseas ${actionText} al usuario "${user.first_name} ${user.last_name}"?`,
+        message: `¿Estás seguro de que deseas ${actionText} al usuario "${user.first_name} ${user.last_name}"?`,
         confirmText: isActive ? 'Desactivar' : 'Reactivar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',

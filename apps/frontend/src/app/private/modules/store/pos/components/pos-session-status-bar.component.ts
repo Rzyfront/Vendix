@@ -126,7 +126,7 @@ import { CashRegisterSession } from '../services/pos-cash-register.service';
         type="button"
         (click)="openClicked.emit()"
         class="sb-open-btn"
-        aria-label="Abrir sesion de caja"
+        aria-label="Abrir sesión de caja"
       >
         <app-icon name="lock" [size]="16"></app-icon>
         <span class="sb-open-btn-idle">Sin caja</span>

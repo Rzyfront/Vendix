@@ -378,7 +378,7 @@ import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION
             Datos enviados correctamente
           </h2>
           <p class="text-sm" style="color: var(--color-text-muted)">
-            Tu profesional revisara la informacion antes de la consulta. Gracias
+            Tu profesional revisará la información antes de la consulta. Gracias
             por completar el formulario.
           </p>
         </div>

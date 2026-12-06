@@ -98,7 +98,7 @@ describe('AIEngineComponent — errores de probar/guardar se quedan en la pantal
     component.testAppExecution(app37);
 
     expect(toast.error).toHaveBeenCalledWith(
-      'Test fallo: El proveedor de IA no respondió en 90 s.',
+      'Test falló: El proveedor de IA no respondió en 90 s.',
     );
     expectNoGlobalCat();
   });

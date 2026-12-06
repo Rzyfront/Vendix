@@ -117,7 +117,7 @@ const formatEndDate = (val: string): string =>
               size="md"
               customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
               (clicked)="create.emit(undefined)"
-              title="Nueva Promocion"
+              title="Nueva Promoción"
               >
               <app-icon slot="icon" name="plus" [size]="18"></app-icon>
             </app-button>
@@ -159,11 +159,11 @@ const formatEndDate = (val: string): string =>
           <h3 class="text-lg font-medium text-gray-900">
             No se encontraron promociones
           </h3>
-          <p class="mt-1">Comienza creando una nueva promocion.</p>
+          <p class="mt-1">Comienza creando una nueva promoción.</p>
           <div class="mt-6 flex justify-center">
             <app-button variant="primary" (clicked)="create.emit(undefined)">
               <app-icon slot="icon" name="plus" [size]="16"></app-icon>
-              Nueva Promocion
+              Nueva Promoción
             </app-button>
           </div>
         </div>
@@ -296,14 +296,14 @@ export class PromotionListComponent {
         { value: '', label: 'Todos' },
         { value: 'order', label: 'Orden' },
         { value: 'product', label: 'Producto' },
-        { value: 'category', label: 'Categoria' },
+        { value: 'category', label: 'Categoría' },
       ],
     },
   ];
 
   dropdownActions: DropdownAction[] = [
     {
-      label: 'Nueva Promocion',
+      label: 'Nueva Promoción',
       icon: 'plus',
       action: 'create',
       variant: 'primary',
@@ -379,7 +379,7 @@ export class PromotionListComponent {
         const labels: Record<string, string> = {
           order: 'Orden',
           product: 'Producto',
-          category: 'Categoria',
+          category: 'Categoría',
         };
         return labels[val] || val;
       },

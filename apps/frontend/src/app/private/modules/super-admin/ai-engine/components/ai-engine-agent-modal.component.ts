@@ -61,7 +61,7 @@ const AGENT_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <app-input
               formControlName="key"
-              label="Key (unico)"
+              label="Key (único)"
               placeholder="soporte-menu"
               [required]="true"
               [control]="keyControl"
@@ -81,7 +81,7 @@ const AGENT_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
 
           <app-input
             formControlName="description"
-            label="Descripcion"
+            label="Descripción"
             placeholder="Que hace este agente"
             [control]="descriptionControl"
             [disabled]="isSubmitting()"
@@ -89,7 +89,7 @@ const AGENT_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
 
           <div class="space-y-1">
             <app-selector
-              label="Aplicacion IA"
+              label="Aplicación IA"
               placeholder="Sin app (usa config por defecto)"
               [options]="appOptions"
               [formControl]="appKeyControl"
@@ -97,7 +97,7 @@ const AGENT_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
             ></app-selector>
             <p class="text-xs text-text-secondary">
               La app aporta el modelo y el prompt base del turno. Sin app, el
-              loop usa el system prompt del agente con la configuracion por
+              loop usa el system prompt del agente con la configuración por
               defecto.
             </p>
           </div>
@@ -152,7 +152,7 @@ const AGENT_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
               placeholder="10"
               [control]="maxIterationsControl"
               [disabled]="isSubmitting()"
-              helpText="Entre 1 y 50. Vacio = default del loop"
+              helpText="Entre 1 y 50. Vacío = default del loop"
             ></app-input>
             <app-input
               formControlName="timeout_seconds"
@@ -161,7 +161,7 @@ const AGENT_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
               placeholder="120"
               [control]="timeoutSecondsControl"
               [disabled]="isSubmitting()"
-              helpText="Entre 30 y 600. Vacio = default del loop"
+              helpText="Entre 30 y 600. Vacío = default del loop"
             ></app-input>
           </div>
           <p class="text-xs text-text-secondary">

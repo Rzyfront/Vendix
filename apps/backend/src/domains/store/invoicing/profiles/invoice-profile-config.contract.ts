@@ -1032,7 +1032,7 @@ function validateBounds(
       issues.push({
         field: `taxes.rules[${index}].tax_code`,
         code: 'TAX_CODE_MALFORMED',
-        message: `El codigo de tributo tiene que ser dos digitos (por ejemplo «01» para IVA). Llego «${String(rule?.tax_code)}».`,
+        message: `El código de tributo tiene que ser dos dígitos (por ejemplo «01» para IVA). Llegó «${String(rule?.tax_code)}».`,
       });
     }
   });
@@ -1042,7 +1042,7 @@ function validateBounds(
     issues.push({
       field: 'model_lines',
       code: 'TOO_MANY_ITEMS',
-      message: `Se admiten hasta ${CONFIG_LIMITS.model_lines_count} lineas modelo (llegaron ${lines.length}).`,
+      message: `Se admiten hasta ${CONFIG_LIMITS.model_lines_count} líneas modelo (llegaron ${lines.length}).`,
     });
   }
   lines.slice(0, CONFIG_LIMITS.model_lines_count).forEach((line, index) => {
@@ -1517,7 +1517,7 @@ function validateFormat(
       field: 'format.template_id',
       code: 'FORMAT_TEMPLATE_ID_INVALID',
       message:
-        'La plantilla de impresion tiene que ser el identificador de una plantilla del Hub (entero positivo) o quedar vacia.',
+        'La plantilla de impresión tiene que ser el identificador de una plantilla del Hub (entero positivo) o quedar vacía.',
     });
   }
 }
@@ -1557,7 +1557,7 @@ function validateDianSection(
       field: 'dian.resolution_id',
       code: 'DIAN_RESOLUTION_ID_INVALID',
       message:
-        'La resolucion preferida tiene que ser el identificador de una resolucion registrada (entero positivo) o quedar vacia.',
+        'La resolución preferida tiene que ser el identificador de una resolución registrada (entero positivo) o quedar vacía.',
     });
   }
 

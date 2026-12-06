@@ -62,7 +62,7 @@ import { EmployeeFiscalProfileFormComponent } from '../employee-fiscal-profile/e
             </span>
             @if (employee()!.employee_code) {
               <span class="ml-auto text-sm text-text-secondary">
-                Codigo: {{ employee()!.employee_code }}
+                Código: {{ employee()!.employee_code }}
               </span>
             }
           </div>
@@ -337,7 +337,7 @@ import { EmployeeFiscalProfileFormComponent } from '../employee-fiscal-profile/e
         @if (employee()?.termination_date) {
           <div class="mt-4 p-3 bg-error-light rounded-lg border border-error">
             <p class="text-sm text-error">
-              <strong>Fecha de terminacion:</strong>
+              <strong>Fecha de terminación:</strong>
               {{ employee()?.termination_date | date: 'dd/MM/yyyy':'UTC' }}
             </p>
           </div>
@@ -400,8 +400,8 @@ export class EmployeeDetailComponent {
   private availableUsersData: AvailableUser[] = [];
 
   documentTypeOptions: SelectorOption[] = [
-    { label: 'Cedula de Ciudadania', value: 'CC' },
-    { label: 'Cedula de Extranjeria', value: 'CE' },
+    { label: 'Cédula de Ciudadanía', value: 'CC' },
+    { label: 'Cédula de Extranjería', value: 'CE' },
     { label: 'Pasaporte', value: 'PA' },
     { label: 'NIT', value: 'NIT' },
   ];
@@ -409,7 +409,7 @@ export class EmployeeDetailComponent {
   contractTypeOptions: SelectorOption[] = [
     { label: 'Indefinido', value: 'indefinite' },
     { label: 'Termino Fijo', value: 'fixed_term' },
-    { label: 'Prestacion de Servicios', value: 'service' },
+    { label: 'Prestación de Servicios', value: 'service' },
     { label: 'Aprendizaje', value: 'apprentice' },
     { label: 'Obra o labor', value: 'obra_labor' },
   ];

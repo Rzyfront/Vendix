@@ -327,7 +327,7 @@ loadPayables(): void {
   async confirmWriteOff(payable: AccountPayable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Pagar',
-      message: `Esta seguro que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta accion no se puede deshacer.`,
+      message: `¿Está seguro de que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger'});

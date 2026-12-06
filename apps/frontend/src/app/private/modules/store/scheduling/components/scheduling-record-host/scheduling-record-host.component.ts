@@ -153,7 +153,7 @@ export class SchedulingRecordHostComponent {
     void this.dialog
       .confirm({
         title: 'Cancelar Reserva',
-        message: `¿Estas seguro de que deseas cancelar la reserva #${booking.booking_number}?`,
+        message: `¿Estás seguro de que deseas cancelar la reserva #${booking.booking_number}?`,
         confirmVariant: 'danger',
         confirmText: 'Cancelar Reserva',
       })

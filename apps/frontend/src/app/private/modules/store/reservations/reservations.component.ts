@@ -227,7 +227,7 @@ export class ReservationsComponent {
       .subscribe({
         next: (stats: BookingStats) => this.stats.set(stats),
         error: () => {
-          this.toastService.error('Error al cargar estadisticas de reservas');
+          this.toastService.error('Error al cargar estadísticas de reservas');
         },
       });
   }
@@ -344,7 +344,7 @@ export class ReservationsComponent {
     this.dialogService
       .confirm({
         title: 'Cancelar Reserva',
-        message: `¿Estas seguro de que deseas cancelar la reserva #${booking.booking_number}?`,
+        message: `¿Estás seguro de que deseas cancelar la reserva #${booking.booking_number}?`,
         confirmVariant: 'danger',
         confirmText: 'Cancelar Reserva',
       })

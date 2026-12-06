@@ -94,7 +94,7 @@ const GROUP_DEFINITIONS: Array<{
 }> = [
   {
     key: 'invoicing',
-    label: 'Facturacion',
+    label: 'Facturación',
     icon: 'file-text',
     prefixes: ['invoice.validated.'],
   },
@@ -117,13 +117,13 @@ const GROUP_DEFINITIONS: Array<{
   },
   {
     key: 'payroll',
-    label: 'Nomina',
+    label: 'Nómina',
     icon: 'users',
     prefixes: ['payroll.approved.', 'payroll.paid.'],
   },
   {
     key: 'credit_sales',
-    label: 'Ventas a Credito',
+    label: 'Ventas a Crédito',
     icon: 'file-plus',
     prefixes: ['credit_sale.created.', 'credit_note.accepted.'],
   },
@@ -173,7 +173,7 @@ const GROUP_DEFINITIONS: Array<{
   },
   {
     key: 'withholding',
-    label: 'Retencion en la Fuente',
+    label: 'Retención en la Fuente',
     icon: 'percent',
     prefixes: [
       'withholding.applied.',
@@ -183,7 +183,7 @@ const GROUP_DEFINITIONS: Array<{
   },
   {
     key: 'restaurant_ops',
-    label: 'Cocina y Produccion',
+    label: 'Cocina y Producción',
     icon: 'chef-hat',
     prefixes: [
       'kitchen.fired.',
@@ -219,7 +219,7 @@ const GROUP_DEFINITIONS: Array<{
   },
   {
     key: 'saas',
-    label: 'Suscripcion SaaS Vendix',
+    label: 'Suscripción SaaS Vendix',
     icon: 'server',
     prefixes: [
       'saas_revenue.',
@@ -415,7 +415,7 @@ export class AccountMappingsComponent {
   getSourceLabel(source: string): string {
     const labels: Record<string, string> = {
       default: 'Default',
-      organization: 'Organizacion',
+      organization: 'Organización',
       store: 'Tienda',
     };
     return labels[source] || source;
@@ -510,7 +510,7 @@ export class AccountMappingsComponent {
             [flow_key]: !new_value,
           };
           this.flow_toggles.set(revertedToggles);
-          this.toast.error('Error al actualizar la configuracion del flujo');
+          this.toast.error('Error al actualizar la configuración del flujo');
         },
       });
   }

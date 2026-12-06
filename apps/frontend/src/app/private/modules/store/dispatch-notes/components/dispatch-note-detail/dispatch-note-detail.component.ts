@@ -101,7 +101,7 @@ export class DispatchNoteDetailComponent {
   readonly shippingTaxName = computed(() => this.dispatch_note().order?.shipping_tax_name || 'impuesto');
 
   // ── StickyHeader computed ───────────────────────────
-  readonly headerTitle = computed(() => `Remision ${this.dispatch_note().dispatch_number}`);
+  readonly headerTitle = computed(() => `Remisión ${this.dispatch_note().dispatch_number}`);
   readonly headerSubtitle = computed(
     () => `Creada el ${this.formatTimestampDate(this.dispatch_note().created_at)}`,
   );
@@ -313,7 +313,7 @@ export class DispatchNoteDetailComponent {
         date: this.formatDateTime(dn.confirmed_at),
       });
     } else if (dn.status === 'draft') {
-      steps.push({ key: 'confirmed', label: 'Confirmacion', status: 'current' });
+      steps.push({ key: 'confirmed', label: 'Confirmación', status: 'current' });
     }
 
     if (dn.delivered_at) {

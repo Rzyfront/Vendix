@@ -204,7 +204,7 @@ export class DispatchNoteListComponent {
   table_columns: TableColumn[] = [
     {
       key: 'dispatch_number',
-      label: 'No. Remision',
+      label: 'No. Remisión',
       sortable: true,
       width: '130px',
       priority: 1,
@@ -535,16 +535,16 @@ export class DispatchNoteListComponent {
 
   getEmptyStateDescription(): string {
     if (this.hasFilters) {
-      return 'Intenta ajustar tus filtros para ver mas resultados';
+      return 'Intenta ajustar tus filtros para ver más resultados';
     }
-    return 'Comienza creando tu primera remision para despachar productos.';
+    return 'Comienza creando tu primera remisión para despachar productos.';
   }
 
   // Actions
   async confirmDispatchNote(dn: DispatchNote): Promise<void> {
     const confirmed = await this.dialogService.confirm({
-      title: 'Confirmar Remision',
-      message: `Confirmar la remision ${dn.dispatch_number}?`,
+      title: 'Confirmar Remisión',
+      message: `Confirmar la remisión ${dn.dispatch_number}?`,
       confirmText: 'Confirmar',
       cancelText: 'Volver',
     });
@@ -555,10 +555,10 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision confirmada');
+          this.toastService.success('Remisión confirmada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al confirmar la remision'),
+        error: () => this.toastService.error('Error al confirmar la remisión'),
       });
   }
 
@@ -569,7 +569,7 @@ export class DispatchNoteListComponent {
     const hasRoute = !!this.activeRoute(dn);
     const title = hasRoute ? 'Marcar como Entregada' : 'Entregar sin ruta';
     const message = hasRoute
-      ? `Marcar la remision ${dn.dispatch_number} como entregada?`
+      ? `Marcar la remisión ${dn.dispatch_number} como entregada?`
       : `Vas a entregar la remisión ${dn.dispatch_number} directamente, sin ruta. Esta acción no se puede deshacer: la mercancía sale de bodega, se descuenta el stock y se registra el costo de venta (COGS). ¿Continuar?`;
     const cancelText = hasRoute ? 'Volver' : 'Cancelar';
     const confirmVariant = hasRoute ? undefined : ('danger' as const);
@@ -614,10 +614,10 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision marcada como entregada');
+          this.toastService.success('Remisión marcada como entregada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al entregar la remision'),
+        error: () => this.toastService.error('Error al entregar la remisión'),
       });
   }
 
@@ -644,8 +644,8 @@ export class DispatchNoteListComponent {
 
   async invoiceDispatchNote(dn: DispatchNote): Promise<void> {
     const confirmed = await this.dialogService.confirm({
-      title: 'Facturar Remision',
-      message: `Generar factura para la remision ${dn.dispatch_number}?`,
+      title: 'Facturar Remisión',
+      message: `Generar factura para la remisión ${dn.dispatch_number}?`,
       confirmText: 'Facturar',
       cancelText: 'Volver',
     });
@@ -661,14 +661,14 @@ export class DispatchNoteListComponent {
         },
         // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.
         error: (err) =>
-          this.toastService.error(extractApiError(err).message || 'Error al facturar la remision'),
+          this.toastService.error(extractApiError(err).message || 'Error al facturar la remisión'),
       });
   }
 
   async voidDispatchNote(dn: DispatchNote): Promise<void> {
     const confirmed = await this.dialogService.confirm({
-      title: 'Anular Remision',
-      message: `Anular la remision ${dn.dispatch_number}? Esta accion no se puede deshacer.`,
+      title: 'Anular Remisión',
+      message: `Anular la remisión ${dn.dispatch_number}? Esta acción no se puede deshacer.`,
       confirmText: 'Anular',
       cancelText: 'Volver',
       confirmVariant: 'danger',
@@ -680,17 +680,17 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision anulada');
+          this.toastService.success('Remisión anulada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al anular la remision'),
+        error: () => this.toastService.error('Error al anular la remisión'),
       });
   }
 
   async deleteDispatchNote(dn: DispatchNote): Promise<void> {
     const confirmed = await this.dialogService.confirm({
-      title: 'Eliminar Remision',
-      message: `Eliminar la remision ${dn.dispatch_number}? Esta accion no se puede deshacer.`,
+      title: 'Eliminar Remisión',
+      message: `Eliminar la remisión ${dn.dispatch_number}? Esta acción no se puede deshacer.`,
       confirmText: 'Eliminar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
@@ -702,10 +702,10 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Remision eliminada');
+          this.toastService.success('Remisión eliminada');
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al eliminar la remision'),
+        error: () => this.toastService.error('Error al eliminar la remisión'),
       });
   }
 

@@ -69,7 +69,7 @@ import { MonitoringOverview, ServerInfo, MetricStatus } from '../../interfaces';
       <!-- Server Info -->
       @if (serverInfo(); as info) {
         <div class="p-4 rounded-xl" style="background: var(--color-surface); border: 1px solid var(--color-border);">
-          <h3 class="text-sm font-semibold mb-3" style="color: var(--color-text-primary);">Informacion del Servidor</h3>
+          <h3 class="text-sm font-semibold mb-3" style="color: var(--color-text-primary);">Información del Servidor</h3>
           <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
               <p class="text-[10px] uppercase" style="color: var(--color-text-muted);">Hostname</p>

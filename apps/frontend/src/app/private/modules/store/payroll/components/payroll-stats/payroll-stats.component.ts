@@ -69,7 +69,7 @@ import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
         <app-stats
           title="Empleados Activos"
           [value]="runActiveEmployees() || 0"
-          smallText="En nomina"
+          smallText="En nómina"
           iconName="users"
           iconBgColor="bg-green-100"
           iconColor="text-green-600"

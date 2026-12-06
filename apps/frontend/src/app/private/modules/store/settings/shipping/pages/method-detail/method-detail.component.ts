@@ -110,7 +110,7 @@ import {
           smallText="—"
         />
         <app-stats
-          title="Ingresos envio"
+          title="Ingresos envío"
           [value]="'—'"
           iconName="banknote"
           iconBgColor="bg-blue-100"
@@ -624,7 +624,7 @@ export class MethodDetailComponent implements OnInit {
             : value?.startsWith('INC')
               ? '#0EA5E9'
               : '#9CA3AF'}},
-    { key: 'free_threshold_display', label: 'Envio Gratis' },
+    { key: 'free_threshold_display', label: 'Envío Gratis' },
     {
       key: 'status_label',
       label: 'Estado',
@@ -689,7 +689,7 @@ export class MethodDetailComponent implements OnInit {
       { key: 'status_label', label: 'Estado' },
     ],
     footerKey: 'free_threshold_display',
-    footerLabel: 'Envio gratis desde'};
+    footerLabel: 'Envío gratis desde'};
 
   // ─── Lifecycle ───
 
@@ -741,7 +741,7 @@ export class MethodDetailComponent implements OnInit {
         error: () => {
           this.toastService.show({
             variant: 'error',
-            description: 'Error al cargar el metodo'});
+            description: 'Error al cargar el método'});
           this.router.navigate(['/admin/settings/shipping']);
         }});
 
@@ -987,7 +987,7 @@ export class MethodDetailComponent implements OnInit {
     const action = m.is_active ? 'desactivar' : 'activar';
     const confirmed = await this.dialogService.confirm({
       title: `${m.is_active ? 'Desactivar' : 'Activar'} metodo`,
-      message: `¿Estas seguro de ${action} el metodo "${m.name}"?`,
+      message: `¿Estás seguro de ${action} el método "${m.name}"?`,
       confirmText: m.is_active ? 'Desactivar' : 'Activar',
       confirmVariant: m.is_active ? 'danger' : 'primary'});
 
@@ -1002,12 +1002,12 @@ export class MethodDetailComponent implements OnInit {
         this.method.set(updated);
         this.toastService.show({
           variant: 'success',
-          description: `Metodo ${m.is_active ? 'desactivado' : 'activado'} correctamente`});
+          description: `Método ${m.is_active ? 'desactivado' : 'activado'} correctamente`});
       },
       error: () => {
         this.toastService.show({
           variant: 'error',
-          description: `Error al ${action} el metodo`});
+          description: `Error al ${action} el método`});
       }});
   }
 
@@ -1029,7 +1029,7 @@ export class MethodDetailComponent implements OnInit {
   async confirmDeleteRate(zr: ZoneWithRates): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Eliminar tarifa',
-      message: `¿Estas seguro de eliminar la tarifa de la zona "${zr.zone.name}"? Esta accion no se puede deshacer.`,
+      message: `¿Estás seguro de eliminar la tarifa de la zona "${zr.zone.name}"? Esta acción no se puede deshacer.`,
       confirmText: 'Eliminar',
       confirmVariant: 'danger'});
 
@@ -1157,7 +1157,7 @@ export class MethodDetailComponent implements OnInit {
         : '';
     const confirmed = await this.dialogService.confirm({
       title: 'Eliminar zona',
-      message: `¿Estas seguro de eliminar la zona "${zone.name}"?${cascade_suffix}${this.otherRatesSuffix(others)} Esta accion no se puede deshacer.`,
+      message: `¿Estás seguro de eliminar la zona "${zone.name}"?${cascade_suffix}${this.otherRatesSuffix(others)} Esta acción no se puede deshacer.`,
       confirmText: 'Eliminar',
       confirmVariant: 'danger'});
 
@@ -1196,7 +1196,7 @@ export class MethodDetailComponent implements OnInit {
       const action = next_active ? 'activar' : 'desactivar';
       const confirmed = await this.dialogService.confirm({
         title: `${next_active ? 'Activar' : 'Desactivar'} zona`,
-        message: `¿Estas seguro de ${action} la zona "${zone.name}"?${this.otherRatesSuffix(others)}`,
+        message: `¿Estás seguro de ${action} la zona "${zone.name}"?${this.otherRatesSuffix(others)}`,
         confirmText: next_active ? 'Activar' : 'Desactivar',
         confirmVariant: next_active ? 'primary' : 'danger'});
 
@@ -1251,10 +1251,10 @@ export class MethodDetailComponent implements OnInit {
   }
 
   formatDeliveryTime(min?: number | null, max?: number | null): string {
-    if (!min && !max) return 'Sin estimacion';
-    if (min && max) return `${min}-${max} dias habiles`;
-    if (min) return `${min}+ dias habiles`;
-    return `Hasta ${max} dias habiles`;
+    if (!min && !max) return 'Sin estimación';
+    if (min && max) return `${min}-${max} días hábiles`;
+    if (min) return `${min}+ días hábiles`;
+    return `Hasta ${max} días hábiles`;
   }
 
   formatCountries(countries: string[]): string {

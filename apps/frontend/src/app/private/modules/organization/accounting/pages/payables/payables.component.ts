@@ -86,7 +86,7 @@ import type {
         <app-stats
           title="Vencido"
           [value]="formatted_total_overdue()"
-          smallText="Requiere atencion"
+          smallText="Requiere atención"
           iconName="alert-triangle"
           iconBgColor="bg-red-100"
           iconColor="text-red-500"
@@ -95,7 +95,7 @@ import type {
         <app-stats
           title="Programado"
           [value]="formatted_scheduled()"
-          smallText="Proximo a vencer"
+          smallText="Próximo a vencer"
           iconName="calendar-clock"
           iconBgColor="bg-amber-100"
           iconColor="text-amber-500"
@@ -200,7 +200,7 @@ import type {
                 <p class="text-sm">{{ d.supplier?.email || '—' }}</p>
               </div>
               <div>
-                <p class="text-xs text-text-secondary">Telefono</p>
+                <p class="text-xs text-text-secondary">Teléfono</p>
                 <p class="text-sm">{{ d.supplier?.phone || '—' }}</p>
               </div>
               <div>
@@ -217,7 +217,7 @@ import type {
                 {{ getPriorityLabel(d.priority) }}
               </span>
               @if (d.days_overdue > 0) {
-                <span class="text-xs text-error font-medium">{{ d.days_overdue }} dias vencido</span>
+                <span class="text-xs text-error font-medium">{{ d.days_overdue }} días vencido</span>
               }
             </div>
 
@@ -276,7 +276,7 @@ import type {
             <div>
               <h4 class="text-sm font-semibold text-text-primary mb-3 flex items-center gap-2">
                 <app-icon name="calendar-clock" [size]="16"></app-icon>
-                Programacion de Pagos
+                Programación de Pagos
               </h4>
               @if (d.ap_payment_schedules && d.ap_payment_schedules.length > 0) {
                 <div class="space-y-2">
@@ -372,10 +372,10 @@ import type {
               ></app-input>
 
               <app-selector
-                label="Metodo de Pago"
+                label="Método de Pago"
                 formControlName="payment_method"
                 [options]="payment_method_options"
-                placeholder="Seleccionar metodo"
+                placeholder="Seleccionar método"
                 [required]="true"
                 (valueChange)="payment_form.get('payment_method')!.setValue('' + $event)"
               ></app-selector>
@@ -384,14 +384,14 @@ import type {
                 label="Referencia"
                 formControlName="reference"
                 [control]="payment_form.get('reference')"
-                placeholder="Numero de transaccion, cheque, etc."
+                placeholder="Número de transacción, cheque, etc."
               ></app-input>
 
               <app-input
-                label="Ref. Exportacion Bancaria"
+                label="Ref. Exportación Bancaria"
                 formControlName="bank_export_ref"
                 [control]="payment_form.get('bank_export_ref')"
-                placeholder="Referencia para exportacion bancaria"
+                placeholder="Referencia para exportación bancaria"
               ></app-input>
 
               <app-textarea
@@ -714,19 +714,19 @@ export class OrgPayablesComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Programacion cancelada');
+          this.toastService.success('Programación cancelada');
           const current = this.selected_payable();
           if (current) this.openDetailModal(current);
           this.reload();
         },
-        error: () => this.toastService.error('Error al cancelar la programacion'),
+        error: () => this.toastService.error('Error al cancelar la programación'),
       });
   }
 
   async confirmWriteOff(payable: AccountPayable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Pagar',
-      message: `Esta seguro que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta accion no se puede deshacer.`,
+      message: `¿Está seguro de que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

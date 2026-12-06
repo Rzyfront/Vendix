@@ -407,7 +407,7 @@ export class ReportDataAdapterService {
 
     // Costs section
     if (d.costs) {
-      rows.push({ section: 'Costos', concept: 'Costo de Mercancia Vendida', amount: Number(d.costs.cost_of_goods_sold || 0) });
+      rows.push({ section: 'Costos', concept: 'Costo de Mercancía Vendida', amount: Number(d.costs.cost_of_goods_sold || 0) });
       rows.push({ section: 'Costos', concept: 'Utilidad Bruta', amount: Number(d.costs.gross_profit || 0), is_total: true, percentage: d.costs.gross_margin });
     }
 

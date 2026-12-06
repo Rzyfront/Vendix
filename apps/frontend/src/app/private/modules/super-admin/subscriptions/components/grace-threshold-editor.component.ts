@@ -11,15 +11,15 @@ import { InputComponent } from '../../../../../shared/components';
       <div class="rounded-lg border border-border bg-background p-3 space-y-1">
         <p class="text-sm font-medium text-text-primary">Gracia suave</p>
         <p class="text-sm text-text-secondary">
-          Durante estos dias despues del vencimiento, la tienda puede seguir operando con avisos
-          de pago. Al terminar, las reglas de gracia dura y suspension toman control.
+          Durante estos días después del vencimiento, la tienda puede seguir operando con avisos
+          de pago. Al terminar, las reglas de gracia dura y suspensión toman control.
         </p>
       </div>
 
       <div class="flex items-center gap-4">
         <app-input
           type="number"
-          label="Dias de gracia suave"
+          label="Días de gracia suave"
           [(ngModel)]="days"
           (ngModelChange)="emitChange()"
           [min]="0"
@@ -43,7 +43,7 @@ import { InputComponent } from '../../../../../shared/components';
       </div>
 
       <p class="text-sm text-text-secondary">
-        Las suscripciones entran en gracia suave por <strong>{{ days() }}</strong> dias despues
+        Las suscripciones entran en gracia suave por <strong>{{ days() }}</strong> días después
         de terminar el ciclo de cobro. Usa cero si el plan debe pasar directo a la siguiente etapa.
       </p>
     </div>

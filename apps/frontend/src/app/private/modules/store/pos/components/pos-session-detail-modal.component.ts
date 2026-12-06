@@ -120,7 +120,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
             <div class="ai-saved-summary-content" [innerHTML]="renderedAiSummary()"></div>
           } @else {
             <div class="ai-no-summary">
-              <p class="sd-ai-empty">No se genero resumen IA para esta sesion</p>
+              <p class="sd-ai-empty">No se generó resumen IA para esta sesión</p>
             </div>
           }
         </div>

@@ -126,7 +126,7 @@ describe('AccountMappingsComponent — D.2 prepared disposition keys', () => {
     expect(component.mapping_groups()[0].mappings.map((mapping) => mapping.mapping_key)).toEqual(keys);
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Cocina y Produccion');
+    expect(text).toContain('Cocina y Producción');
     keys.forEach((_key, index) => expect(text).toContain(`Etiqueta D2 ${index + 1}`));
     expect(text).not.toContain('No mostrar esta cuenta');
     expect(text).not.toContain('No mostrar este sufijo');

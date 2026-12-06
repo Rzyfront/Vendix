@@ -441,8 +441,8 @@
                   <app-icon name="user-check" size="18"></app-icon>
                 </span>
                 <div class="min-w-0">
-                  <h3><span class="hidden sm:inline">Informacion del Cliente</span><span class="sm:hidden">Información del Cliente</span></h3>
-                  <p><span class="hidden sm:inline">Contacto, entrega y facturacion de esta orden</span><span class="sm:hidden">Contacto y entrega</span></p>
+                  <h3><span class="hidden sm:inline">Información del Cliente</span><span class="sm:hidden">Información del Cliente</span></h3>
+                  <p><span class="hidden sm:inline">Contacto, entrega y facturación de esta orden</span><span class="sm:hidden">Contacto y entrega</span></p>
                 </div>
               </div>
               <div class="customer-card-header-actions">
@@ -539,7 +539,7 @@
                         <app-icon name="phone" size="13"></app-icon>
                       </span>
                       <span class="customer-contact-copy">
-                        <strong>Sin telefono registrado</strong>
+                        <strong>Sin teléfono registrado</strong>
                       </span>
                     </div>
                   }
@@ -554,7 +554,7 @@
                       <app-icon name="truck" size="16"></app-icon>
                     </span>
                     <div>
-                      <h3>Direccion de Entrega</h3>
+                      <h3>Dirección de Entrega</h3>
                     </div>
                   </div>
                   @if (
@@ -650,7 +650,7 @@
                       <app-icon name="file-text" size="16"></app-icon>
                     </span>
                     <div>
-                      <h3>Direccion de Facturacion</h3>
+                      <h3>Dirección de Facturación</h3>
                     </div>
                   </div>
                   @if (
@@ -1573,7 +1573,7 @@
                     class="text-xs font-bold text-amber-800 uppercase tracking-wider mb-2 flex items-center gap-2"
                   >
                     <app-icon name="package" size="14" class="text-amber-700" title="Método de envío"></app-icon>
-                    Asignar Metodo de Envio
+                    Asignar Método de Envío
                   </h3>
 
                   @if (!showShippingMethodCard()) {
@@ -1585,7 +1585,7 @@
                       customClasses="!bg-amber-600 hover:!bg-amber-700"
                     >
                       <app-icon slot="icon" name="package" size="16"></app-icon>
-                      Seleccionar Metodo
+                      Seleccionar Método
                     </app-button>
                   } @else {
                     @if (isLoadingShippingMethods()) {
@@ -1668,7 +1668,7 @@
 
                       @if (manualCostOverride()) {
                         <div class="mb-3" [formGroup]="shippingAssignForm">
-                          <label class="block text-xs font-bold text-amber-800 mb-1">Costo de envio</label>
+                          <label class="block text-xs font-bold text-amber-800 mb-1">Costo de envío</label>
                           <input
                             type="number"
                             formControlName="shipping_cost"
@@ -1688,7 +1688,7 @@
                         [fullWidth]="true"
                         (clicked)="skipShippingAssignment()"
                       >
-                        Continuar sin metodo
+                        Continuar sin método
                       </app-button>
                       @if (selectedShippingMethodId()) {
                         <app-button
@@ -1720,7 +1720,7 @@
                         class="text-primary-600"
                         title="Información de envío"
                       ></app-icon>
-                      Informacion de Envio
+                      Información de Envío
                     </h3>
                     <div class="flex flex-col items-end gap-1.5 flex-shrink-0">
                       @if (canEditShipping() && !showShippingAssignment() && !showShippingMethodCard()) {
@@ -1747,7 +1747,7 @@
                   </div>
                   <div class="space-y-1.5 text-sm">
                     <div class="flex items-center gap-2">
-                      <span class="text-text-secondary font-medium">Metodo:</span>
+                      <span class="text-text-secondary font-medium">Método:</span>
                       <span class="font-semibold text-gray-900">{{ info.name }}</span>
                       <span
                         class="text-xs px-1.5 py-0.5 rounded font-medium"
@@ -1773,7 +1773,7 @@
                     @if (info.minDays && info.maxDays) {
                       <div class="flex items-center gap-2">
                         <span class="text-text-secondary font-medium">Entrega estimada:</span>
-                        <span class="text-gray-900">{{ info.minDays }}-{{ info.maxDays }} dias habiles</span>
+                        <span class="text-gray-900">{{ info.minDays }}-{{ info.maxDays }} días hábiles</span>
                       </div>
                     }
                   </div>
@@ -1811,7 +1811,7 @@
                     <div class="min-w-0">
                       <span
                         class="text-[10px] font-bold text-text-secondary uppercase block"
-                        >Numero de rastreo</span
+                        >Número de rastreo</span
                       >
                       <code
                         class="text-sm font-mono text-gray-900 truncate block"
@@ -2382,7 +2382,7 @@
                   size="14"
                   class="text-blue-600"
                 ></app-icon>
-                Informacion de Envio
+                Información de Envío
               </h3>
               <div class="space-y-2 text-sm">
                 @if (flowMetadata().tracking_number) {
@@ -2425,7 +2425,7 @@
                   size="14"
                   class="text-green-600"
                 ></app-icon>
-                Informacion de Entrega
+                Información de Entrega
               </h3>
               <div class="space-y-2 text-sm">
                 @if (flowMetadata().delivered_to) {
@@ -3093,7 +3093,7 @@
                 }
               }
               <div class="flex justify-between items-center text-sm">
-                <span class="text-text-secondary">Envio</span>
+                <span class="text-text-secondary">Envío</span>
                 <span class="font-semibold text-gray-900">{{
                   orderData.shipping_cost || 0 | currency
                 }}</span>
@@ -3826,7 +3826,7 @@
         @if (shipModalConfig().showTracking) {
           <div>
             <label class="block text-sm font-bold text-gray-700 mb-1.5"
-              >Numero de Rastreo</label
+              >Número de Rastreo</label
             >
             <input
               type="text"
@@ -3946,7 +3946,7 @@
     <app-modal
       [isOpen]="showDispatchGeneratedModal()"
       (closed)="dismissDispatchGeneratedModal()"
-      title="Remision generada"
+      title="Remisión generada"
       size="sm"
     >
       <div class="p-4">
@@ -3960,10 +3960,10 @@
           ></app-icon>
           <div>
             <p class="text-sm font-bold text-emerald-800">
-              La remision se creo correctamente
+              La remisión se creó correctamente
             </p>
             <p class="text-xs text-emerald-600 mt-0.5">
-              Quedo asignada a una ruta. Puedes ver la remision o ir a la ruta.
+              Quedo asignada a una ruta. Puedes ver la remisión o ir a la ruta.
             </p>
           </div>
         </div>
@@ -3974,13 +3974,13 @@
         class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 p-4 border-t border-border"
       >
         <app-button variant="outline" (clicked)="dismissDispatchGeneratedModal()"
-          >Seguir aqui</app-button
+          >Seguir aquí</app-button
         >
         <app-button variant="outline" (clicked)="goToGeneratedDispatchRoute()"
           >Ver ruta</app-button
         >
         <app-button variant="primary" (clicked)="goToGeneratedDispatchNote()"
-          >Ver remision</app-button
+          >Ver remisión</app-button
         >
       </div>
     </app-modal>
@@ -4135,10 +4135,10 @@
           ></app-icon>
           <div>
             <p class="text-sm font-bold text-amber-800">
-              La orden volvera al estado anterior a su cancelacion
+              La orden volverá al estado anterior a su cancelación
             </p>
             <p class="text-xs text-amber-600 mt-0.5">
-              Se re-reservara el stock. Si algun producto no tiene stock suficiente, la operacion se cancela y no se modifica la orden.
+              Se re-reservara el stock. Si algún producto no tiene stock suficiente, la operación se cancela y no se modifica la orden.
             </p>
           </div>
         </div>
@@ -4150,7 +4150,7 @@
           <textarea
             formControlName="reason"
             rows="3"
-            placeholder="Describe brevemente por que se reactiva (minimo 3 caracteres si la indicas)..."
+            placeholder="Describe brevemente por qué se reactiva (mínimo 3 caracteres si la indicas)..."
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
           ></textarea>
         </div>
@@ -4542,12 +4542,12 @@
 
         <div>
           <label class="block text-sm font-bold text-gray-700 mb-1.5"
-            >Razon de cancelacion *</label
+            >Razón de cancelación *</label
           >
           <textarea
             formControlName="reason"
             rows="3"
-            placeholder="Describe la razon de la cancelacion (minimo 3 caracteres)..."
+            placeholder="Describe la razón de la cancelación (mínimo 3 caracteres)..."
             class="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
           ></textarea>
         </div>
