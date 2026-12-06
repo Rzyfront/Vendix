@@ -17,7 +17,7 @@ import { RegisterPrepayDialogComponent } from './register-prepay-dialog/register
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { finalize } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
-import { bookingPaymentUrl, bookingSeriesLabel } from '../../utils/booking-display.util';
+import { bookingMultiDaySpan, bookingPaymentUrl, bookingSeriesLabel } from '../../utils/booking-display.util';
 import { ProductsService } from '../../../products/services/products.service';
 import { Product } from '../../../products/interfaces/product.interface';
 import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
@@ -418,6 +418,8 @@ export class BookingDetailModalComponent {
     if (children) parts.push(`${children} ${children === 1 ? 'niño' : 'niños'}`);
     return parts.join(' y ');
   });
+  /** QUI-1123 pulido: a booking of 24 h or more reads with its return day and days, not minutes. */
+  readonly multiDaySpan = computed(() => bookingMultiDaySpan(this.booking()));
   /** Return date of a multi-day plan booking (itinerary first, else the booking end date). */
   readonly planReturnDate = computed(() => {
     const b = this.booking();

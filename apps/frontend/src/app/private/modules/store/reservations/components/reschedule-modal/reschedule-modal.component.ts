@@ -13,6 +13,7 @@ import { EcommerceBookingService } from '../../../../ecommerce/services/ecommerc
 import { ToastService } from '../../../../../../shared/components';
 import { Booking, AvailabilitySlot, ProviderDateInfo } from '../../interfaces/reservation.interface';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
+import { bookingMultiDaySpan } from '../../utils/booking-display.util';
 import { finalize } from 'rxjs';
 import { Observable } from 'rxjs';
 
@@ -35,6 +36,8 @@ export class RescheduleModalComponent {
 
   readonly isOpen = input<boolean>(false);
   readonly booking = input<Booking | null>(null);
+  /** QUI-1123 pulido: a booking of 24 h or more reads with its return day and days. */
+  readonly multiDaySpan = computed(() => bookingMultiDaySpan(this.booking()));
   /**
    * 'admin' (default) uses the store ReservationsService with provider-aware
    * endpoints. 'ecommerce' uses the customer-facing EcommerceBookingService

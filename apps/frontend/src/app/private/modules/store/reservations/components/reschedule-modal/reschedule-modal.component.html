@@ -56,7 +56,11 @@
         }
         <div class="info-row muted">
           <app-icon name="calendar" [size]="14"></app-icon>
-          <span>Actual: {{ formatDate(booking()!.date) }} {{ formatTime(booking()!.start_time) }} - {{ formatTime(booking()!.end_time) }}</span>
+          @if (multiDaySpan(); as span) {
+            <span>Actual: {{ span.range }} · {{ span.duration }}</span>
+          } @else {
+            <span>Actual: {{ formatDate(booking()!.date) }} {{ formatTime(booking()!.start_time) }} - {{ formatTime(booking()!.end_time) }}</span>
+          }
         </div>
       </div>
 
