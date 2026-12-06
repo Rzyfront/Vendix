@@ -13,6 +13,15 @@ describe('ProductVariantService', () => {
   let prismaService: StorePrismaService;
 
   const mockPrismaService = {
+    products: {
+      findFirst: jest.fn(),
+    },
+    product_price_tier_assignments: {
+      findFirst: jest.fn(),
+    },
+    recipe_items: {
+      count: jest.fn(),
+    },
     product_variants: {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
@@ -223,6 +232,89 @@ describe('ProductVariantService', () => {
         'Service-specific fields can only be set on service product variants',
       );
       expect(mockPrismaService.product_variants.update).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1118 — los endpoints sueltos de variante validaban el SKU pero no el
+  // código de barras: el POS terminaba agregando otro producto al escanear.
+  describe('código de barras único (QUI-1118)', () => {
+    const variant = {
+      id: 1,
+      product_id: 10,
+      sku: 'B-001-V',
+      barcode: '7700000000099',
+      name: 'Variante',
+      price_override: 50,
+      cost_price: 20,
+      profit_margin: 150,
+      is_on_sale: false,
+      sale_price: null,
+      track_inventory_override: null,
+      products: { id: 10, store_id: 1, product_type: 'physical', base_price: 100 },
+    };
+
+    beforeEach(() => {
+      mockPrismaService.products.findFirst.mockResolvedValue(null);
+      mockPrismaService.product_price_tier_assignments.findFirst.mockResolvedValue(null);
+      mockPrismaService.recipe_items.count.mockResolvedValue(0);
+    });
+
+    it('rechaza editar una variante con el código de otro producto y no guarda', async () => {
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(variant);
+      mockPrismaService.product_variants.findFirst.mockResolvedValue(null);
+      mockPrismaService.products.findFirst.mockResolvedValue({ id: 20, name: 'Producto A' });
+
+      await expect(
+        service.updateVariant(1, { barcode: '7700000000001' } as any),
+      ).rejects.toThrow('El código de barras ya está en uso por el producto "Producto A"');
+      expect(mockPrismaService.product_variants.update).not.toHaveBeenCalled();
+    });
+
+    it('excluye la propia variante al validar el nuevo código', async () => {
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(variant);
+      mockPrismaService.product_variants.findFirst.mockResolvedValue(null);
+      mockPrismaService.product_variants.update.mockResolvedValue(variant);
+
+      await service.updateVariant(1, { barcode: ' 7700000000002 ' } as any);
+
+      expect(mockPrismaService.product_variants.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            barcode: { equals: '7700000000002' },
+            NOT: { id: 1 },
+          }),
+        }),
+      );
+      expect(mockPrismaService.product_variants.update).toHaveBeenCalled();
+    });
+
+    it('no revalida si el código no cambia (duplicado heredado sigue editable)', async () => {
+      mockPrismaService.product_variants.findUnique.mockResolvedValue(variant);
+      mockPrismaService.product_variants.update.mockResolvedValue(variant);
+      mockPrismaService.products.findFirst.mockResolvedValue({ id: 20, name: 'Producto A' });
+
+      await service.updateVariant(1, { barcode: '7700000000099', name: 'Nuevo' } as any);
+
+      expect(mockPrismaService.products.findFirst).not.toHaveBeenCalled();
+      expect(mockPrismaService.product_variants.update).toHaveBeenCalled();
+    });
+
+    it('rechaza crear una variante con un código ya usado por otra variante', async () => {
+      mockPrismaService.products.findFirst.mockResolvedValueOnce({
+        id: 10,
+        product_type: 'physical',
+        state: 'active',
+      });
+      mockPrismaService.product_variants.findFirst
+        .mockResolvedValueOnce(null) // SKU libre
+        .mockResolvedValueOnce({ id: 7, products: { id: 30, name: 'Producto C' } });
+
+      await expect(
+        service.createVariant(10, { sku: 'B-002', barcode: '7700000000001' } as any),
+      ).rejects.toThrow(
+        'El código de barras ya está en uso por una variante del producto "Producto C"',
+      );
+      expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
     });
   });
 

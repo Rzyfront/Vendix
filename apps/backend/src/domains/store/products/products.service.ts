@@ -169,6 +169,12 @@ import {
 import type { SearchRankMeta } from '@common/responses/response.interface';
 import { createHash } from 'node:crypto';
 import { assertProductTaxComboValid } from './services/product-tax-combination.util';
+import {
+  assertBarcodeUnique as assertBarcodeUniqueIn,
+  findDuplicateBarcodes as findDuplicateBarcodesIn,
+  type BarcodeUniqueOptions,
+  type DuplicateBarcodesReport,
+} from './services/barcode-uniqueness.util';
 import type { SearchTextFieldMap } from '@common/utils/search-text.util';
 import type {
   ActiveProductPromotion,
@@ -1173,109 +1179,21 @@ export class ProductsService {
   }
 
   /**
-   * Enforce store-level uniqueness of a barcode across BOTH products and
-   * product variants. Source of truth in application logic because variants
-   * carry no DB unique constraint; for products it also yields a clean
-   * conflict error instead of a raw DB constraint violation.
-   *
-   * Scoped via StorePrismaService (store-bounded reads). `excludeProductId` /
-   * `excludeVariantId` let create/update skip the row being mutated.
+   * Store-level barcode uniqueness across products, variants and
+   * presentations. Shared with `ProductVariantService` (QUI-1118) so the
+   * standalone variant endpoints enforce the same rule.
    */
   private async assertBarcodeUnique(
     barcode: string | null | undefined,
-    options: { excludeProductId?: number; excludeVariantId?: number } = {},
+    options: BarcodeUniqueOptions = {},
     tx?: Prisma.TransactionClient,
   ): Promise<void> {
-    const normalized = barcode?.trim();
-    if (!normalized) return; // empty/undefined barcodes are not constrained
+    await assertBarcodeUniqueIn(tx || this.prisma, barcode, options);
+  }
 
-    const prisma = tx || this.prisma;
-
-    // Un producto archivado ya no ocupa su código de barras: solo bloquean
-    // los no archivados (el índice único parcial lo respalda en la base).
-    const productConflict = await prisma.products.findFirst({
-      where: {
-        barcode: { equals: normalized },
-        state: { not: ProductState.ARCHIVED },
-        ...(options.excludeProductId && { NOT: { id: options.excludeProductId } }),
-      },
-      select: { id: true, name: true },
-    });
-    if (productConflict) {
-      throw new VendixHttpException(
-        ErrorCodes.PROD_BARCODE_DUP_001,
-        `El código de barras ya está en uso por el producto "${productConflict.name}"`,
-        {
-          barcode: normalized,
-          conflict_type: 'product',
-          product_id: productConflict.id,
-          product_name: productConflict.name,
-        },
-      );
-    }
-
-    const variantConflict = await prisma.product_variants.findFirst({
-      where: {
-        barcode: { equals: normalized },
-        products: { state: { not: ProductState.ARCHIVED } },
-        ...(options.excludeVariantId && { NOT: { id: options.excludeVariantId } }),
-      },
-      select: {
-        id: true,
-        products: { select: { id: true, name: true } },
-      },
-    });
-    if (variantConflict) {
-      throw new VendixHttpException(
-        ErrorCodes.PROD_BARCODE_DUP_001,
-        `El código de barras ya está en uso por una variante del producto "${variantConflict.products.name}"`,
-        {
-          barcode: normalized,
-          conflict_type: 'variant',
-          product_id: variantConflict.products.id,
-          product_name: variantConflict.products.name,
-        },
-      );
-    }
-
-    // Tercera tabla del mismo espacio de nombres (QUI-648): la presentación
-    // "Caja x12" pistolea su propio código y no puede chocar con el del
-    // producto ni con el de una variante. El scoping por tienda lo aporta el
-    // cliente scopeado; el índice único parcial lo respalda en la base.
-    const presentationConflict =
-      await prisma.product_price_tier_assignments.findFirst({
-        where: {
-          barcode: { equals: normalized },
-          ...(options.excludeProductId && {
-            NOT: { product_id: options.excludeProductId },
-          }),
-        },
-        select: {
-          product_id: true,
-          price_tier_id: true,
-          product: { select: { id: true, name: true, state: true } },
-        },
-      });
-    if (presentationConflict) {
-      // Decisión del dueño: el bloqueo se mantiene aunque el producto dueño
-      // esté archivado (el índice único de la presentación no puede filtrar
-      // por el estado del producto), pero el mensaje debe nombrarlo.
-      const owner = presentationConflict.product;
-      const productArchived = owner?.state === ProductState.ARCHIVED;
-      throw new VendixHttpException(
-        ErrorCodes.PROD_BARCODE_DUP_001,
-        productArchived
-          ? `El código de barras lo usa una presentación del producto archivado "${owner.name}"`
-          : 'El código de barras ya está en uso por una presentación de venta en esta tienda',
-        {
-          barcode: normalized,
-          conflict_type: 'presentation',
-          product_id: owner?.id ?? presentationConflict.product_id,
-          product_name: owner?.name ?? null,
-          product_archived: productArchived,
-        },
-      );
-    }
+  /** Read-only audit of barcodes shared by more than one item (QUI-1118). */
+  async findDuplicateBarcodes(): Promise<DuplicateBarcodesReport> {
+    return findDuplicateBarcodesIn(this.prisma);
   }
 
   /**
