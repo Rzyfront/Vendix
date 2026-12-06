@@ -33,6 +33,12 @@ import { parseMoneyCell } from '@common/money-kernel';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import * as XLSX from 'xlsx';
+import {
+  DURATION_INTEGER_MESSAGE,
+  DURATION_UNIT_MINUTES,
+  parseDurationAmount,
+  type DurationUnitKey,
+} from '@common/utils/service-rules.util';
 import { Workbook } from 'exceljs';
 
 type BulkExcelTemplateRequest = 'products' | 'services';
@@ -111,7 +117,6 @@ export class ProductsBulkService {
     'stock_quantity',
     'weight',
     'profit_margin',
-    'service_duration_minutes',
     'buffer_minutes',
     'preparation_time_minutes',
     'min_stock_level',
@@ -204,6 +209,8 @@ export class ProductsBulkService {
     'Precio Oferta': 'sale_price',
     Peso: 'weight',
     Tipo: 'product_type',
+    'Duración Servicio': 'service_duration_minutes',
+    'Unidad Duración': 'service_duration_unit',
     'Duración Servicio (min)': 'service_duration_minutes',
     'Modalidad Servicio': 'service_modality',
     'Tipo Precio Servicio': 'service_pricing_type',
@@ -328,6 +335,10 @@ export class ProductsBulkService {
     'product type': 'product_type',
     'duracion servicio': 'service_duration_minutes',
     'duracion servicio (min)': 'service_duration_minutes',
+    'unidad duracion': 'service_duration_unit',
+    'unidad duracion servicio': 'service_duration_unit',
+    'unidad de duracion': 'service_duration_unit',
+    'unidad de la duracion': 'service_duration_unit',
     duracion: 'service_duration_minutes',
     'modalidad servicio': 'service_modality',
     modalidad: 'service_modality',
@@ -646,6 +657,37 @@ export class ProductsBulkService {
               return;
             }
 
+            // QUI-1122: la duración es un número ENTERO ≥ 1 en su unidad;
+            // «1,5» o 1.5 es error de la fila, nunca un redondeo silencioso.
+            if (key === 'service_duration_minutes') {
+              const amount = parseDurationAmount(val);
+              if (amount === null) {
+                this.pushCellError(product, {
+                  code: 'INVALID_SERVICE_DURATION',
+                  message: `${DURATION_INTEGER_MESSAGE} (recibido: «${strVal}»). Escribe un número entero y su unidad en «Unidad Duración» (minutos, horas o días): 90 minutos, no 1,5 horas.`,
+                  field: 'service_duration_minutes',
+                });
+              } else {
+                product[key] = amount;
+              }
+              hasData = true;
+              return;
+            }
+            if (key === 'service_duration_unit') {
+              const unit = this.parseDurationUnitCell(strVal);
+              if (unit === null) {
+                this.pushCellError(product, {
+                  code: 'INVALID_SERVICE_DURATION_UNIT',
+                  message: `La unidad de duración «${strVal}» no existe. Usa minutos, horas o días.`,
+                  field: 'service_duration_unit',
+                });
+              } else {
+                product[key] = unit;
+              }
+              hasData = true;
+              return;
+            }
+
             if (this.NUMERIC_CELL_FIELDS.has(key)) {
               const num = parseFloat(strVal);
               if (!isNaN(num)) {
@@ -673,6 +715,8 @@ export class ProductsBulkService {
           }
         });
 
+        this.applyServiceDurationUnit(product);
+
         if (
           hasData &&
           (product['name'] || product['sku'] || product['parent_sku'])
@@ -690,6 +734,64 @@ export class ProductsBulkService {
       throw new BadRequestException(
         'Error al procesar el archivo: ' + error.message,
       );
+    }
+  }
+
+  private pushCellError(
+    product: Record<string, any>,
+    error: { code: string; message: string; field: string },
+  ): void {
+    const cellErrors = product[this.CELL_ERRORS_KEY] ?? [];
+    cellErrors.push(error);
+    product[this.CELL_ERRORS_KEY] = cellErrors;
+  }
+
+  /** «minutos», «horas», «días» (o su forma en inglés) → unidad guardada. */
+  private parseDurationUnitCell(text: string): DurationUnitKey | null {
+    const normalized = text
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    if (['min', 'mins', 'minuto', 'minutos', 'minute', 'minutes'].includes(normalized)) return 'minute';
+    if (['h', 'hr', 'hrs', 'hora', 'horas', 'hour', 'hours'].includes(normalized)) return 'hour';
+    if (['d', 'dia', 'dias', 'day', 'days'].includes(normalized)) return 'day';
+    return null;
+  }
+
+  /**
+   * QUI-1122 — la fila trae la duración como número entero en su unidad
+   * («Unidad Duración»; sin ella, minutos). Se guarda `número × factor`
+   * minutos y esa unidad, así el servicio reabre exactamente como se escribió.
+   */
+  private applyServiceDurationUnit(product: Record<string, any>): void {
+    const amount = product['service_duration_minutes'];
+    const unit = product['service_duration_unit'];
+    if (typeof amount === 'number') {
+      const picked: DurationUnitKey = typeof unit === 'string' && unit in DURATION_UNIT_MINUTES
+        ? (unit as DurationUnitKey)
+        : 'minute';
+      product['service_duration_minutes'] = amount * DURATION_UNIT_MINUTES[picked];
+      product['service_duration_unit'] = picked;
+      return;
+    }
+    if (amount === this.NULL_MARKER) {
+      // Borrar la duración también borra su unidad.
+      product['service_duration_unit'] = this.NULL_MARKER;
+      return;
+    }
+    if (unit !== undefined && unit !== this.NULL_MARKER) {
+      const durationInvalid = (product[this.CELL_ERRORS_KEY] ?? []).some(
+        (e: { field?: string }) => e.field === 'service_duration_minutes',
+      );
+      if (!durationInvalid) {
+        this.pushCellError(product, {
+          code: 'SERVICE_DURATION_UNIT_WITHOUT_AMOUNT',
+          message: 'La unidad de duración viaja con la duración: escribe también «Duración Servicio» (número entero).',
+          field: 'service_duration_unit',
+        });
+      }
+      delete product['service_duration_unit'];
     }
   }
 
@@ -1462,6 +1564,16 @@ export class ProductsBulkService {
         errors: [],
       };
 
+      // QUI-1122: la vista previa muestra la duración en la unidad del archivo.
+      if (typeof product.service_duration_minutes === 'number') {
+        item.service_duration_minutes = product.service_duration_minutes;
+        item.service_duration_unit =
+          typeof product.service_duration_unit === 'string' &&
+          product.service_duration_unit !== this.NULL_MARKER
+            ? product.service_duration_unit
+            : 'minute';
+      }
+
       // Determine product type
       if (product.product_type) {
         const t = product.product_type.toString().toLowerCase().trim();
@@ -1870,6 +1982,7 @@ export class ProductsBulkService {
         'tax_category_ids',
         'pricing_type',
         'service_duration_minutes',
+        'service_duration_unit',
         'service_modality',
         'service_pricing_type',
         'requires_booking',
@@ -2703,7 +2816,8 @@ export class ProductsBulkService {
       'Permite Cambiar Precio POS',
       'En Oferta',
       'Precio Oferta',
-      'Duración Servicio (min)',
+      'Duración Servicio',
+      'Unidad Duración',
       'Modalidad Servicio',
       'Tipo Precio Servicio',
       'Requiere Reserva',
@@ -2739,7 +2853,8 @@ export class ProductsBulkService {
               'Permite Cambiar Precio POS': 'no',
               'En Oferta': 'no',
               'Precio Oferta': 0,
-              'Duración Servicio (min)': 60,
+              'Duración Servicio': 1,
+              'Unidad Duración': 'horas',
               'Modalidad Servicio': 'presencial',
               'Tipo Precio Servicio': 'por hora',
               'Requiere Reserva': 'sí',
@@ -2770,7 +2885,8 @@ export class ProductsBulkService {
               'Permite Cambiar Precio POS': 'no',
               'En Oferta': 'no',
               'Precio Oferta': 0,
-              'Duración Servicio (min)': 90,
+              'Duración Servicio': 90,
+              'Unidad Duración': 'minutos',
               'Modalidad Servicio': 'virtual',
               'Tipo Precio Servicio': 'por sesión',
               'Requiere Reserva': 'sí',
@@ -2802,7 +2918,8 @@ export class ProductsBulkService {
               'Permite Cambiar Precio POS': 'sí',
               'En Oferta': 'no',
               'Precio Oferta': 0,
-              'Duración Servicio (min)': 120,
+              'Duración Servicio': 2,
+              'Unidad Duración': 'horas',
               'Modalidad Servicio': 'híbrido',
               'Tipo Precio Servicio': 'suscripción',
               'Requiere Reserva': 'no',
@@ -4567,6 +4684,7 @@ export class ProductsBulkService {
 
     const newCatalogFields = [
       'service_duration_minutes',
+      'service_duration_unit',
       'service_modality',
       'service_pricing_type',
       'requires_booking',
@@ -4729,6 +4847,7 @@ export class ProductsBulkService {
       allow_pos_price_override: false,
       tax_category_ids: [],
       service_duration_minutes: null,
+      service_duration_unit: null,
       service_modality: null,
       service_pricing_type: null,
       requires_booking: false,
@@ -4951,6 +5070,7 @@ export class ProductsBulkService {
 
     const newCatalogFields = [
       'service_duration_minutes',
+      'service_duration_unit',
       'service_modality',
       'service_pricing_type',
       'requires_booking',

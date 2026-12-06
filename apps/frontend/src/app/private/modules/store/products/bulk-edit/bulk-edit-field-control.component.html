@@ -204,6 +204,27 @@
           />
         }
 
+        @case ('duration') {
+          <!-- QUI-1122: número entero ≥ 1 + unidad, sin conversiones -->
+          <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 items-end" [formGroupName]="field().key">
+            <app-input
+              formControlName="amount"
+              type="text"
+              inputMode="numeric"
+              size="sm"
+              label="Duración"
+              placeholder="Ej. 60"
+              [error]="durationError()"
+            />
+            <app-selector
+              formControlName="unit"
+              label="Unidad"
+              [options]="durationUnitOptions"
+              size="sm"
+            />
+          </div>
+        }
+
         @case ('dimensions') {
           <div class="grid grid-cols-3 gap-2" [formGroupName]="field().key">
             <app-input

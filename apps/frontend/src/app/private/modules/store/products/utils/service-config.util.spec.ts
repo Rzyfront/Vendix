@@ -1,10 +1,11 @@
 import {
-  convertDurationAmount,
   groupPricePreview,
   initialPlanPriceMode,
   isDayLongService,
   isPackageUnsaved,
-  packageDurationInDays,
+  durationInUnit,
+  DURATION_INTEGER_MESSAGE,
+  variantDurationError,
   perHourPriceFromTotal,
   perHourTotal,
   serviceDurationMinutes,
@@ -40,46 +41,45 @@ describe('service-config.util (QUI-1090)', () => {
     });
   });
 
-  describe('unit conversion (S10)', () => {
-    it('3 hours to minutes is 180', () => {
-      expect(convertDurationAmount(3, 'hour', 'minute')).toEqual({ amount: 180, unit: 'minute' });
+  describe('duration in its saved unit (QUI-1122)', () => {
+    it('shows the stored minutes as a whole number in the saved unit', () => {
+      expect(durationInUnit(1080000, 'day')).toEqual({ amount: 750, unit: 'day' });
+      expect(durationInUnit(60, 'hour')).toEqual({ amount: 1, unit: 'hour' });
+      expect(durationInUnit(1440, 'hour')).toEqual({ amount: 24, unit: 'hour' });
+      expect(durationInUnit(90, 'minute')).toEqual({ amount: 90, unit: 'minute' });
     });
 
-    it('2 days to hours is 48 and back', () => {
-      expect(convertDurationAmount(2, 'day', 'hour')).toEqual({ amount: 48, unit: 'hour' });
-      expect(convertDurationAmount(48, 'hour', 'day')).toEqual({ amount: 2, unit: 'day' });
+    it('legacy minutes that are not exact in their unit fall back to minutes', () => {
+      expect(durationInUnit(90, 'hour')).toEqual({ amount: 90, unit: 'minute' });
+      expect(durationInUnit(720, 'day')).toEqual({ amount: 720, unit: 'minute' });
     });
 
-    it('90 minutes to hours is 1.5', () => {
-      expect(convertDurationAmount(90, 'minute', 'hour')).toEqual({ amount: 1.5, unit: 'hour' });
-    });
-
-    // Hotfix 6-dic: typing «1» (unit Minutos by default) and then picking «Horas» saved 1 minute.
-    it('keeps the typed number in the picked unit when it is not exact in that unit', () => {
-      expect(convertDurationAmount(1, 'minute', 'hour')).toEqual({ amount: 1, unit: 'hour' });
-      expect(convertDurationAmount(20, 'minute', 'hour')).toEqual({ amount: 20, unit: 'hour' });
-      expect(convertDurationAmount(7, 'minute', 'day')).toEqual({ amount: 7, unit: 'day' });
-      expect(convertDurationAmount(1, 'hour', 'day')).toEqual({ amount: 1, unit: 'day' });
-    });
-
-    it('keeps an empty amount as is', () => {
-      expect(convertDurationAmount(null, 'hour', 'minute')).toEqual({ amount: null, unit: 'minute' });
-      expect(convertDurationAmount('', 'hour', 'day')).toEqual({ amount: null, unit: 'day' });
+    it('no duration or an unknown unit', () => {
+      expect(durationInUnit(null, 'hour')).toEqual({ amount: null, unit: 'minute' });
+      expect(durationInUnit(0, 'day')).toEqual({ amount: null, unit: 'minute' });
+      expect(durationInUnit(45, 'week')).toEqual({ amount: 45, unit: 'minute' });
+      expect(durationInUnit(45, null)).toEqual({ amount: 45, unit: 'minute' });
     });
   });
 
-  describe('package in exact days (#1510 P3-2)', () => {
-    it('48 hours and 2880 minutes of a package become 2 days', () => {
-      expect(packageDurationInDays(48, 'hour', 'package')).toEqual({ amount: 2, unit: 'day' });
-      expect(packageDurationInDays(2880, 'minute', 'package')).toEqual({ amount: 2, unit: 'day' });
-      expect(packageDurationInDays(24, 'hour', 'package')).toEqual({ amount: 1, unit: 'day' });
+  describe('variant duration (QUI-1122)', () => {
+    it('empty means «Igual al servicio» and is valid', () => {
+      expect(variantDurationError(null)).toBeNull();
+      expect(variantDurationError(undefined)).toBeNull();
+      expect(variantDurationError('')).toBeNull();
     });
 
-    it('36 hours, an empty duration, a day unit or a non-package stay as typed', () => {
-      expect(packageDurationInDays(36, 'hour', 'package')).toBeNull();
-      expect(packageDurationInDays(null, 'hour', 'package')).toBeNull();
-      expect(packageDurationInDays(2, 'day', 'package')).toBeNull();
-      expect(packageDurationInDays(48, 'hour', 'per_session')).toBeNull();
+    it('whole numbers of at least 1 are valid', () => {
+      expect(variantDurationError(1)).toBeNull();
+      expect(variantDurationError(750)).toBeNull();
+      expect(variantDurationError('24')).toBeNull();
+    });
+
+    it('0, negatives and decimals are rejected with a clear message', () => {
+      expect(variantDurationError(0)).toBe(DURATION_INTEGER_MESSAGE);
+      expect(variantDurationError(-2)).toBe(DURATION_INTEGER_MESSAGE);
+      expect(variantDurationError(1.5)).toBe(DURATION_INTEGER_MESSAGE);
+      expect(DURATION_INTEGER_MESSAGE).toBe('La duración debe ser un número entero mayor que 0');
     });
   });
 

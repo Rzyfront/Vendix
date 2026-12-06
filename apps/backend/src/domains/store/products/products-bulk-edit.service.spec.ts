@@ -1795,6 +1795,20 @@ describe('ProductsBulkEditService', () => {
       expect(errors.map((e) => e.property)).toContain('account_code');
     });
 
+    it('QUI-1122: acepta la duración entera con su unidad y rechaza decimales o unidades desconocidas', async () => {
+      const ok = plainToInstance(BulkEditableChangesDto, {
+        service_duration_minutes: 120,
+        service_duration_unit: 'hour',
+      });
+      expect(await validate(ok, { whitelist: true, forbidNonWhitelisted: true })).toEqual([]);
+      const bad = plainToInstance(BulkEditableChangesDto, {
+        service_duration_minutes: 90.5,
+        service_duration_unit: 'week',
+      });
+      const props = (await validate(bad)).map((e) => e.property);
+      expect(props).toEqual(expect.arrayContaining(['service_duration_minutes', 'service_duration_unit']));
+    });
+
     it('rechaza purchase_to_stock_factor 0', async () => {
       const dto = plainToInstance(BulkEditableChangesDto, { purchase_to_stock_factor: 0 });
       const errors = await validate(dto);

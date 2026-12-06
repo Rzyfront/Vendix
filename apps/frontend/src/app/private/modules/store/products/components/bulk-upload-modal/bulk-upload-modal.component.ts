@@ -38,6 +38,7 @@ import {
   AiReviewAckComponent,
 } from '../../../../../../shared/components';
 import { SpinnerComponent } from '../../../../../../shared/components/spinner/spinner.component';
+import { formatDurationUnit } from '../../../../../../shared/utils/duration-unit.util';
 import {
   StepsLineComponent,
   StepsLineItem,
@@ -886,7 +887,7 @@ import {
                                     class="bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded"
                                   >
                                     Duración:
-                                    {{ item.service_duration_minutes }} min
+                                    {{ durationLabel(item) }}
                                   </span>
                                 }
                                 @if (item.service_modality) {
@@ -1222,7 +1223,7 @@ import {
                           <span
                             class="bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded text-[10px] font-medium"
                           >
-                            {{ item.service_duration_minutes }} min
+                            {{ durationLabel(item) }}
                           </span>
                         }
                         @if (item.service_modality) {
@@ -1719,6 +1720,14 @@ import {
 })
 export class BulkUploadModalComponent {
   private destroyRef = inject(DestroyRef);
+
+  /** QUI-1122 — duración de la vista previa en la unidad del archivo («2 horas»). */
+  durationLabel(item: {
+    service_duration_minutes?: number | null;
+    service_duration_unit?: string | null;
+  }): string {
+    return formatDurationUnit(item.service_duration_minutes, item.service_duration_unit) ?? '';
+  }
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
   readonly uploadComplete = output<void>();

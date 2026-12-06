@@ -39,6 +39,7 @@ export interface BulkProductAnalysisItem {
   allow_pos_price_override?: boolean;
   has_multiple_price_tiers?: boolean;
   service_duration_minutes?: number;
+  service_duration_unit?: string | null;
   service_modality?: string;
   service_pricing_type?: string;
   requires_booking?: boolean;

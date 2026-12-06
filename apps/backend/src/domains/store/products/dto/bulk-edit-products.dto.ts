@@ -4,6 +4,7 @@ import {
   IsArray,
   IsBoolean,
   IsEnum,
+  IsIn,
   IsInt,
   IsNumber,
   IsObject,
@@ -663,6 +664,17 @@ export class BulkEditableChangesDto {
   @Type(() => Number)
   @Min(1, { message: 'La duración del servicio debe ser al menos 1 minuto' })
   service_duration_minutes?: number;
+
+  /**
+   * QUI-1122 — unidad en la que se escribió la duración (minute/hour/day).
+   * Viaja junto a `service_duration_minutes` (= número entero × factor) para
+   * que cada servicio reabra exactamente como se escribió.
+   */
+  @IsOptional()
+  @IsIn(['minute', 'hour', 'day'], {
+    message: 'La unidad de la duración debe ser minute, hour o day',
+  })
+  service_duration_unit?: 'minute' | 'hour' | 'day';
 
   @IsOptional()
   @IsEnum(ServiceModality)

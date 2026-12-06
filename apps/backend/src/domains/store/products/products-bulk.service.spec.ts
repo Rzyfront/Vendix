@@ -958,6 +958,70 @@ describe('ProductsBulkService', () => {
     });
   });
 
+  // QUI-1122: la duración es un número ENTERO ≥ 1 + su unidad; nunca se redondea.
+  describe('parseFile — duración del servicio entera con unidad (QUI-1122)', () => {
+    const csv = (header: string, rows: string[]) =>
+      Buffer.from('\uFEFF' + [header, ...rows].join('\n'), 'utf-8');
+    const H = 'Nombre,SKU,Precio Venta,Duración Servicio,Unidad Duración';
+
+    it('2 + horas guarda 120 minutos con la unidad hour', () => {
+      const [row] = service.parseFile(csv(H, ['Masaje,SVC-1,1000,2,horas']));
+      expect((row as any).service_duration_minutes).toBe(120);
+      expect((row as any).service_duration_unit).toBe('hour');
+      expect((row as any).__cell_errors).toBeUndefined();
+    });
+
+    it('750 + días guarda 1.080.000 minutos con la unidad day', () => {
+      const [row] = service.parseFile(csv(H, ['Plan,SVC-2,1000,750,Días']));
+      expect((row as any).service_duration_minutes).toBe(1080000);
+      expect((row as any).service_duration_unit).toBe('day');
+    });
+
+    it('sin columna de unidad (plantilla vieja en minutos) guarda minutos', () => {
+      const [row] = service.parseFile(
+        csv('Nombre,SKU,Precio Venta,Duración Servicio (min)', ['Corte,SVC-3,1000,45']),
+      );
+      expect((row as any).service_duration_minutes).toBe(45);
+      expect((row as any).service_duration_unit).toBe('minute');
+    });
+
+    it.each(['"1,5"', '1.5', '0', '-2', 'abc'])('rechaza %s como error de la fila, sin redondear', (bad) => {
+      const [row] = service.parseFile(csv(H, [`Masaje,SVC-4,1000,${bad},horas`]));
+      expect((row as any).service_duration_minutes).toBeUndefined();
+      expect((row as any).__cell_errors).toEqual([
+        expect.objectContaining({
+          code: 'INVALID_SERVICE_DURATION',
+          field: 'service_duration_minutes',
+          message: expect.stringContaining('La duración debe ser un número entero mayor que 0'),
+        }),
+      ]);
+    });
+
+    it('rechaza una unidad desconocida', () => {
+      const [row] = service.parseFile(csv(H, ['Masaje,SVC-5,1000,2,semanas']));
+      expect((row as any).__cell_errors).toEqual([
+        expect.objectContaining({ code: 'INVALID_SERVICE_DURATION_UNIT', field: 'service_duration_unit' }),
+      ]);
+    });
+
+    it('la vista previa marca la fila con error y muestra la duración en su unidad', async () => {
+      mockPrismaService.products.findMany.mockResolvedValue([]);
+      mockPrismaService.product_variants.findMany.mockResolvedValue([]);
+      mockPrismaService.product_price_tier_assignments.findMany.mockResolvedValue([]);
+      const result = await service.analyzeProducts(
+        csv('Tipo,' + H, ['servicio,Masaje,SVC-6,1000,"1,5",horas', 'servicio,Spa,SVC-7,1000,2,horas']),
+        1,
+      );
+      const [bad, good] = result.products as any[];
+      expect(bad.status).toBe('error');
+      expect(bad.errors).toEqual(
+        expect.arrayContaining([expect.objectContaining({ code: 'INVALID_SERVICE_DURATION' })]),
+      );
+      expect(good.service_duration_minutes).toBe(120);
+      expect(good.service_duration_unit).toBe('hour');
+    });
+  });
+
   describe('código de balanza en carga masiva', () => {
     const csv = (header: string, rows: string[]) =>
       Buffer.from('\uFEFF' + [header, ...rows].join('\n'), 'utf-8');

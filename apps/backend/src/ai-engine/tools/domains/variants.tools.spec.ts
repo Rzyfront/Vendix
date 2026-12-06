@@ -371,6 +371,55 @@ describe('variants.tools · contrato canónico T4', () => {
       expect(deps.productsService.createVariant).not.toHaveBeenCalled();
     });
 
+    describe('QUI-1122 · duración de la variante = entero ≥ 1 + unidad', () => {
+      function serviceDeps() {
+        const deps = createDeps();
+        deps.productsService.findProductVariantWriteContextForAgent.mockResolvedValue({
+          ...WRITE_CONTEXT,
+          product: { ...WRITE_CONTEXT.product, product_type: 'service', track_inventory: false },
+        });
+        return deps;
+      }
+
+      it('2 + hour guarda 120 minutos con la unidad hour', async () => {
+        const deps = serviceDeps();
+        const { tools } = buildTools(deps);
+        await run(tools, 'create_variant', {
+          product_id: 101,
+          sku: 'MAS-2H',
+          service_duration: 2,
+          service_duration_unit: 'hour',
+        });
+        expect(deps.productsService.createVariant).toHaveBeenCalledWith(
+          101,
+          expect.objectContaining({ service_duration_minutes: 120, service_duration_unit: 'hour' }),
+        );
+      });
+
+      it.each([
+        { service_duration: 1.5, service_duration_unit: 'hour' },
+        { service_duration: '1,5', service_duration_unit: 'hour' },
+        { service_duration_minutes: 90.5 },
+        { service_duration_minutes: 0 },
+      ])('rechaza %p sin redondear ni escribir', async (duration) => {
+        const deps = serviceDeps();
+        const { tools } = buildTools(deps);
+        const answer = await run(tools, 'create_variant', { product_id: 101, sku: 'MAS-X', ...duration });
+        expect(answer.error).toContain('La duración debe ser un número entero mayor que 0');
+        expect(deps.productsService.createVariant).not.toHaveBeenCalled();
+      });
+
+      it('service_duration_minutes entero guarda la unidad minute', async () => {
+        const deps = serviceDeps();
+        const { tools } = buildTools(deps);
+        await run(tools, 'create_variant', { product_id: 101, sku: 'MAS-90', service_duration_minutes: 90 });
+        expect(deps.productsService.createVariant).toHaveBeenCalledWith(
+          101,
+          expect.objectContaining({ service_duration_minutes: 90, service_duration_unit: 'minute' }),
+        );
+      });
+    });
+
     it('(c) el service lanza (carrera de SKU) → {error} con mensaje, nunca throw', async () => {
       const deps = createDeps();
       deps.productsService.createVariant.mockRejectedValue(

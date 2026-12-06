@@ -1866,18 +1866,18 @@
               <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 items-end">
                 <app-input
                   label="Duración"
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   formControlName="service_duration_minutes"
                   placeholder="Ej. 60"
                   tooltipText="Duración estimada del servicio. Define la franja horaria que bloquea al proveedor."
                   customWrapperClass="!mt-0"
-                  (inputBlur)="showPackageDurationInDays()"
+                  [error]="getErrorMessage('service_duration_minutes')"
                 ></app-input>
                 <app-selector
                   label="Unidad"
                   [options]="serviceDurationUnitOptions"
                   formControlName="service_duration_unit"
-                  (valueChange)="onServiceDurationUnitPicked()"
                   customWrapperClass="!mt-0 w-28 sm:w-32"
                 ></app-selector>
               </div>
@@ -1901,7 +1901,6 @@
                 formControlName="service_pricing_type"
                 placeholder="Seleccionar tipo"
                 customWrapperClass="!mt-0"
-                (valueChange)="showPackageDurationInDays()"
               >
               </app-selector>
               <p class="text-xs text-text-secondary">{{ pricingEffectText() }}</p>
@@ -3621,11 +3620,13 @@
                           <div class="col-span-2 grid grid-cols-[1fr_auto] gap-2 items-end">
                             <app-input
                               label="Duración"
-                              type="number"
+                              type="text"
+                              inputMode="numeric"
                               size="sm"
                               [(ngModel)]="variant.duration_amount"
                               [ngModelOptions]="{ standalone: true }"
-                              placeholder="Hereda del producto"
+                              placeholder="Igual al servicio"
+                              [error]="variantDurationError(variant.duration_amount) ?? ''"
                               customWrapperClass="!mt-0"
                             ></app-input>
                             <app-selector
@@ -3962,11 +3963,13 @@
                         <td class="px-3 py-2">
                           <div class="flex items-center gap-1 min-w-[11rem]">
                             <app-input
-                              type="number"
+                              type="text"
+                              inputMode="numeric"
                               size="sm"
                               [(ngModel)]="variant.duration_amount"
                               [ngModelOptions]="{ standalone: true }"
-                              placeholder="Hereda"
+                              placeholder="Igual al servicio"
+                              [error]="variantDurationError(variant.duration_amount) ?? ''"
                               customWrapperClass="!mt-0 w-20"
                             ></app-input>
                             <app-selector

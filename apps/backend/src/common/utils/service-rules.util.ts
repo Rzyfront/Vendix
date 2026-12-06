@@ -41,6 +41,40 @@ function finiteNumber(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/**
+ * QUI-1122 — the admin types the duration as a WHOLE number and picks its unit;
+ * it is saved as `amount × factor` minutes plus that unit, and reopens exactly so.
+ */
+export const DURATION_UNIT_MINUTES: Readonly<Record<'minute' | 'hour' | 'day', number>> = {
+  minute: 1,
+  hour: 60,
+  day: MINUTES_PER_DAY,
+};
+
+export type DurationUnitKey = keyof typeof DURATION_UNIT_MINUTES;
+
+/** QUI-1122 — the one message for a duration that is not a whole number ≥ 1. */
+export const DURATION_INTEGER_MESSAGE = 'La duración debe ser un número entero mayor que 0';
+
+/** True for `minute`, `hour` or `day`. */
+export function isDurationUnit(value: unknown): value is DurationUnitKey {
+  return value === 'minute' || value === 'hour' || value === 'day';
+}
+
+/**
+ * QUI-1122 — a typed duration amount: a whole number ≥ 1, never rounded.
+ * Accepts a number or a digits-only string (" 12 "). Decimals in any notation
+ * ("1,5", "1.5", 1.5), 0, negatives, empty and text → null.
+ */
+export function parseDurationAmount(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isInteger(raw) && raw >= 1 ? raw : null;
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!/^\d+$/.test(text)) return null;
+  const n = Number(text);
+  return Number.isSafeInteger(n) && n >= 1 ? n : null;
+}
+
 /** True when the duration is in days: unit «day» or at least 1440 minutes. */
 export function isDayLongDuration(service: ServiceRuleFields | null | undefined): boolean {
   if (!service) return false;
@@ -65,20 +99,6 @@ export interface PlanDurationFields {
   service_pricing_type?: string | null;
   service_duration_minutes?: number | string | null;
   service_duration_unit?: string | null;
-}
-
-/**
- * Unit a package duration is saved with (#1510, P3-2). A package that lasts an exact
- * number of days (1440, 2880, 4320… minutes) is saved in «day», whatever unit it was
- * typed in (48 h → 2 days). Any other duration (36 h, 90 min) or non-package keeps
- * the given unit.
- */
-export function packageDurationUnit(service: PlanDurationFields | null | undefined): string | null {
-  const unit = service?.service_duration_unit ?? null;
-  if (service?.service_pricing_type !== 'package') return unit;
-  const minutes = finiteNumber(service.service_duration_minutes);
-  if (minutes >= MINUTES_PER_DAY && minutes % MINUTES_PER_DAY === 0) return 'day';
-  return unit;
 }
 
 function normalizedUnit(value: unknown): string {

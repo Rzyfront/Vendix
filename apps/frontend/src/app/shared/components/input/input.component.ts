@@ -94,7 +94,7 @@ export type InputSize = 'sm' | 'md' | 'lg';
           #inputRef
           [id]="inputId()"
           [type]="actualInputType"
-          [attr.inputmode]="currency() ? 'decimal' : null"
+          [attr.inputmode]="currency() ? 'decimal' : inputMode()"
           [placeholder]="placeholder()"
           [disabled]="isDisabled()"
           [readonly]="readonly()"
@@ -282,6 +282,12 @@ export class InputComponent implements ControlValueAccessor {
   readonly tooltipPosition = input<'top' | 'bottom' | 'left' | 'right'>('top');
   readonly tooltipVisible = input<boolean | undefined>(undefined);
   readonly currency = input(false);
+  /**
+   * Teclado del móvil sin cambiar el tipo (`numeric` en un `type="text"`): el
+   * control recibe el texto crudo («1,5») en vez del vacío que da un
+   * `type="number"` inválido en algunos navegadores, y su validador lo rechaza.
+   */
+  readonly inputMode = input<'numeric' | 'decimal' | 'text' | null>(null);
   readonly currencyDecimals = input<number>();
   readonly allowNegative = input(false);
 

@@ -206,7 +206,7 @@ interface ArchiveConstraints {
 const TERMINAL_ORDER_STATES = ['finished', 'cancelled', 'refunded'] as const;
 
 /**
- * Las 35 claves escalares de `BulkEditableChangesDto`, en el orden del DTO.
+ * Las 36 claves escalares de `BulkEditableChangesDto`, en el orden del DTO.
  *
  * El diff se calcula EXCLUSIVAMENTE sobre esta lista, no sobre las claves del
  * payload efectivo, porque `sanitizeIngredientPayload()` inyecta dos campos que
@@ -257,6 +257,7 @@ const BULK_EDITABLE_FIELDS: readonly string[] = [
   'purchase_uom_id',
   'price_unit_quantity',
   'service_duration_minutes',
+  'service_duration_unit',
   'service_modality',
   'service_pricing_type',
   'requires_booking',

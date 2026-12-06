@@ -157,13 +157,14 @@ import {
 } from '../../components/sale-unit-section/sale-unit-section.component';
 import { ServicePlanSectionComponent } from '../../components/service-plan-section/service-plan-section.component';
 import { ServiceConfigBlockComponent } from '../../components/service-config-block/service-config-block.component';
-import { packageDurationUnit, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
+import { parseDurationAmount, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
-  convertDurationAmount,
+  durationInUnit,
   initialPlanPriceMode,
   isDayLongService,
   isPackageUnsaved,
-  packageDurationInDays,
+  variantDurationError,
+  DURATION_INTEGER_MESSAGE,
   perHourPriceFromTotal,
   perHourTotal,
   pricingTypeEffect,
@@ -1525,47 +1526,8 @@ export class ProductCreatePageComponent {
     return label;
   });
 
-  private currentDurationUnit = 'minute';
-  private previousDurationUnit = 'minute';
-
-  /**
-   * S10: the user picked another duration unit — convert the visible number so the duration
-   * stays the same (3 h -> 180 min, 2 days -> 48 h). When the new unit cannot express it
-   * exactly, the typed number is kept in the picked unit (1 + «Horas» = 1 h). Only user picks
-   * reach here (selector output), never form loads.
-   */
-  onServiceDurationUnitPicked(): void {
-    const control = this.productForm.get('service_duration_minutes');
-    const unitControl = this.productForm.get('service_duration_unit');
-    if (!control || !unitControl) return;
-    const converted = convertDurationAmount(
-      control.value,
-      this.previousDurationUnit,
-      unitControl.value,
-    );
-    if (converted.amount == null) return;
-    control.setValue(converted.amount);
-    if (converted.unit !== unitControl.value) unitControl.setValue(converted.unit);
-  }
-
-  /**
-   * #1510 (P3-2): a package typed as an exact number of days (24/48 h, 1440/2880 min) is
-   * shown and sent in days (48 h -> 2 days). Runs when the duration loses focus, when the
-   * pricing type changes and before saving; 36 h stays in hours.
-   */
-  showPackageDurationInDays(): void {
-    const control = this.productForm.get('service_duration_minutes');
-    const unitControl = this.productForm.get('service_duration_unit');
-    if (!control || !unitControl) return;
-    const days = packageDurationInDays(
-      control.value,
-      unitControl.value,
-      this.productForm.get('service_pricing_type')?.value,
-    );
-    if (!days) return;
-    control.setValue(days.amount);
-    unitControl.setValue(days.unit);
-  }
+  /** QUI-1122: inline error of a variant duration (empty = «Igual al servicio»). */
+  readonly variantDurationError = variantDurationError;
 
   /** F2: editing the total recalculates the price per hour (total ÷ hours, 2 decimals). */
   onPerHourTotalChange(value: unknown): void {
@@ -1938,17 +1900,24 @@ export class ProductCreatePageComponent {
 
   /** Shown amount (in the chosen unit) to stored minutes. */
   private durationToMinutes(amount: unknown, unit: unknown): number | undefined {
-    const value = Number(amount);
-    if (!amount || !Number.isFinite(value) || value <= 0) return undefined;
-    return Math.round(value * (ProductCreatePageComponent.DURATION_UNIT_MINUTES[String(unit)] ?? 1));
+    // QUI-1122: only a whole number >= 1 (the typed text, "1,5" included, never rounds).
+    const value = parseDurationAmount(typeof amount === 'string' ? amount : Number(amount ?? NaN));
+    if (value === null) return undefined;
+    return value * (ProductCreatePageComponent.DURATION_UNIT_MINUTES[String(unit)] ?? 1);
   }
 
-  /** Stored minutes to the amount shown in its unit; falls back to minutes when the unit does not divide evenly. */
+  /** True when the duration block is on screen (QUI-1122 P3-3: hidden fields never block a save). */
+  private isDurationVisible(): boolean {
+    return this.isService && this.serviceAgenda().duration;
+  }
+
+  /**
+   * Stored minutes to the whole number shown in its saved unit (QUI-1122): 1 080 000 min
+   * saved in days reopens as 750 days. Legacy data that is not an exact multiple of its unit
+   * reopens in minutes.
+   */
   private durationForDisplay(minutes: number | null | undefined, unit: string | null | undefined): { amount: number | null; unit: string } {
-    if (!minutes) return { amount: null, unit: 'minute' };
-    const factor = ProductCreatePageComponent.DURATION_UNIT_MINUTES[unit ?? 'minute'] ?? 1;
-    if (factor > 1 && minutes % factor === 0) return { amount: minutes / factor, unit: unit as string };
-    return { amount: minutes, unit: 'minute' };
+    return durationInUnit(minutes, unit);
   }
 
   /** Loads a stored variant duration (minutes + unit) into the amount + unit shown in the form. */
@@ -2395,15 +2364,6 @@ export class ProductCreatePageComponent {
   }
 
   constructor() {
-    // S10: the unit selector tracks the unit currently shown; the previous one is what the
-    // typed number is expressed in when the user picks another unit.
-    this.productForm
-      .get('service_duration_unit')
-      ?.valueChanges.pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((unit) => {
-        this.previousDurationUnit = this.currentDurationUnit;
-        this.currentDurationUnit = (unit as string | null) ?? 'minute';
-      });
     // Hidrata la sección "Unidad de venta" en cuanto hay catálogo y producto.
     effect(() => {
       const source = this.saleUnitSource();
@@ -3142,7 +3102,8 @@ export class ProductCreatePageComponent {
         state: [ProductState.ACTIVE],
         pricing_type: ['unit' as const],
         product_type: ['physical' as const],
-        service_duration_minutes: [null],
+        // QUI-1122: whole number (>= 1) in the picked unit; picking a unit never converts it.
+        service_duration_minutes: [null as number | null, [Validators.min(1), Validators.pattern(/^\d+$/)]],
         service_duration_unit: ['minute'],
         rental_pricing_mode: ['none'],
         service_modality: [null],
@@ -3520,13 +3481,8 @@ export class ProductCreatePageComponent {
         (product.pricing_type as any)?.value || product.pricing_type || 'unit',
       product_type: product.product_type || 'physical',
       ...(() => {
-        // #1510 (P3-2): a package of exact days saved in hours/minutes is shown in days.
-        const unit = packageDurationUnit({
-          service_pricing_type: product.service_pricing_type,
-          service_duration_minutes: product.service_duration_minutes,
-          service_duration_unit: product.service_duration_unit,
-        });
-        const shown = this.durationForDisplay(product.service_duration_minutes, unit);
+        // QUI-1122: every duration (packages included) reopens in the unit it was saved in.
+        const shown = this.durationForDisplay(product.service_duration_minutes, product.service_duration_unit);
         return { service_duration_minutes: shown.amount, service_duration_unit: shown.unit };
       })(),
       rental_pricing_mode: product.rental_pricing_mode || 'none',
@@ -5095,6 +5051,23 @@ export class ProductCreatePageComponent {
    * Es un colector puro: no dispara toasts ni efectos colaterales — lo consume
    * el modal de requisitos.
    */
+  /**
+   * QUI-1122: a typed variant duration must be a whole number >= 1; empty means the
+   * variant uses the service duration («Igual al servicio»). 0 or 1,5 blocks the save.
+   */
+  private variantDurationRequirement(): SaveRequirement | null {
+    if (!this.isDurationVisible()) return null;
+    const invalid = this.generatedVariants.find((v) => variantDurationError(v.duration_amount));
+    if (!invalid) return null;
+    return {
+      id: 'variant-duration-invalid',
+      label: 'Duración de variante inválida',
+      reason: `${DURATION_INTEGER_MESSAGE} (variante «${invalid.name || invalid.sku}»). Déjala vacía para usar la duración del servicio.`,
+      severity: 'required',
+      action: { label: 'Configurar variantes', kind: 'scroll', target: 'variants' },
+    };
+  }
+
   private collectSaveRequirements(): SaveRequirement[] {
     const requirements: SaveRequirement[] = [];
     const form = this.productForm;
@@ -5226,13 +5199,17 @@ export class ProductCreatePageComponent {
     const handledControls = new Set(['name', 'base_price']);
     Object.keys(form.controls).forEach((controlName) => {
       if (handledControls.has(controlName)) return;
+      // QUI-1122 P3-3: the duration is only validated while its block is on screen.
+      if (controlName === 'service_duration_minutes' && !this.isDurationVisible()) return;
       const control = form.get(controlName);
       if (control && control.invalid) {
         requirements.push({
           id: `field:${controlName}`,
           label: FIELD_LABELS[controlName] ?? 'Un campo del formulario',
           reason:
-            'Este campo tiene un valor inválido. Revísalo antes de guardar.',
+            controlName === 'service_duration_minutes'
+              ? `${DURATION_INTEGER_MESSAGE}.`
+              : 'Este campo tiene un valor inválido. Revísalo antes de guardar.',
           severity: 'required',
           action: { label: 'Ir al campo', kind: 'focus', target: controlName },
         });
@@ -5369,6 +5346,9 @@ export class ProductCreatePageComponent {
         const regularPrice = Number(v.price || 0);
         return salePrice <= 0 || salePrice >= regularPrice;
       });
+      const durationRequirement = this.variantDurationRequirement();
+      if (durationRequirement) requirements.push(durationRequirement);
+
       if (invalidSaleVariant) {
         requirements.push({
           id: 'variant-sale-invalid',
@@ -5691,7 +5671,6 @@ export class ProductCreatePageComponent {
     // product, neutralize retail fields right here so the payload cannot leak
     // sale data even if a UI race left a value behind. Idempotent.
     this.applyIngredientRetailControls();
-    this.showPackageDurationInDays();
     this.isSubmitting.set(true);
     const formValue = this.productForm.getRawValue();
 
@@ -5835,9 +5814,10 @@ export class ProductCreatePageComponent {
           formValue.service_duration_minutes,
           formValue.service_duration_unit,
         ),
-        service_duration_unit: formValue.service_duration_minutes
-          ? formValue.service_duration_unit || 'minute'
-          : undefined,
+        service_duration_unit:
+          this.durationToMinutes(formValue.service_duration_minutes, formValue.service_duration_unit) !== undefined
+            ? formValue.service_duration_unit || 'minute'
+            : undefined,
         rental_pricing_mode:
           formValue.requires_station && formValue.rental_pricing_mode && formValue.rental_pricing_mode !== 'none'
             ? formValue.rental_pricing_mode
@@ -5976,6 +5956,9 @@ export class ProductCreatePageComponent {
           ...(this.isService
             ? (() => {
                 const minutes = this.durationToMinutes(v.duration_amount, v.duration_unit);
+                // An invalid amount can only reach here with the block hidden (P3-3):
+                // leave the variant's duration untouched instead of clearing it.
+                if (minutes === undefined && variantDurationError(v.duration_amount)) return {};
                 return {
                   service_duration_minutes: minutes ?? null,
                   service_duration_unit: minutes
@@ -6220,6 +6203,10 @@ export class ProductCreatePageComponent {
     const field = this.productForm.get(fieldName);
     if (!field || !field.errors || !field.touched) return '';
     if (field.errors['required']) return 'Campo obligatorio';
+    // QUI-1122: the duration is a whole number >= 1 (decimals and 0 get the same message).
+    if (fieldName === 'service_duration_minutes' && (field.errors['min'] || field.errors['pattern'])) {
+      return DURATION_INTEGER_MESSAGE;
+    }
     if (field.errors['min']) return `Valor mínimo: ${field.errors['min'].min}`;
     if (field.errors['max']) return `Valor máximo: ${field.errors['max'].max}`;
     if (field.errors['pattern'] && fieldName === 'scale_code') return 'Debe ser un número entero';

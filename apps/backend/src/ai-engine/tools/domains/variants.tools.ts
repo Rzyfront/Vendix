@@ -3,6 +3,12 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { VendixHttpException } from '../../../common/errors';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
+import {
+  DURATION_INTEGER_MESSAGE,
+  DURATION_UNIT_MINUTES,
+  isDurationUnit,
+  parseDurationAmount,
+} from '../../../common/utils/service-rules.util';
 import { ProductsService } from '../../../domains/store/products/products.service';
 import {
   CreateProductVariantDto,
@@ -175,6 +181,7 @@ const VARIANT_FIELD_LABELS: Record<string, string> = {
   stock_quantity: 'Existencias',
   track_inventory_override: 'Control de inventario propio',
   service_duration_minutes: 'Duración del servicio (min)',
+  service_duration_unit: 'Unidad de la duración',
   service_pricing_type: 'Tipo de cobro del servicio',
   buffer_minutes: 'Tiempo entre citas (min)',
   preparation_time_minutes: 'Tiempo de preparación (min)',
@@ -182,9 +189,60 @@ const VARIANT_FIELD_LABELS: Record<string, string> = {
 
 const SERVICE_PRICING_TYPES = ['per_session', 'package', 'subscription'] as const;
 
+/**
+ * QUI-1122 — duración de la variante: número ENTERO ≥ 1 + unidad elegida, sin
+ * conversiones ni redondeo. `service_duration` + `service_duration_unit` guarda
+ * `número × factor` minutos y esa unidad; `service_duration_minutes` guarda los
+ * minutos enteros con unidad «minute». `null` = sin cambios (hereda o conserva).
+ */
+type VariantDuration =
+  | { ok: true; value: { service_duration_minutes: number; service_duration_unit: string } | null }
+  | { ok: false; message: string };
+
+function resolveVariantDuration(args: Record<string, any>): VariantDuration {
+  const hasAmount = args.service_duration !== undefined && args.service_duration !== null;
+  const hasUnit = args.service_duration_unit !== undefined && args.service_duration_unit !== null;
+  const hasMinutes =
+    args.service_duration_minutes !== undefined && args.service_duration_minutes !== null;
+  if (hasAmount || hasUnit) {
+    if (hasMinutes) {
+      return { ok: false, message: 'Envía service_duration_minutes o service_duration + service_duration_unit, no ambos.' };
+    }
+    if (!hasAmount) {
+      return { ok: false, message: 'service_duration_unit viaja con service_duration (ej. service_duration: 2, service_duration_unit: "hour").' };
+    }
+    const unit = hasUnit ? String(args.service_duration_unit) : 'minute';
+    if (!isDurationUnit(unit)) {
+      return { ok: false, message: `service_duration_unit "${unit}" no existe. Valores válidos: minute, hour, day.` };
+    }
+    const amount = parseDurationAmount(args.service_duration);
+    if (amount === null) {
+      return {
+        ok: false,
+        message: `${DURATION_INTEGER_MESSAGE} (recibido: "${args.service_duration}"). Escribe la duración como un número entero en su unidad (ej. 90 minutos o 2 horas, nunca 1.5 horas).`,
+      };
+    }
+    return {
+      ok: true,
+      value: { service_duration_minutes: amount * DURATION_UNIT_MINUTES[unit], service_duration_unit: unit },
+    };
+  }
+  if (!hasMinutes) return { ok: true, value: null };
+  const minutes = parseDurationAmount(args.service_duration_minutes);
+  if (minutes === null) {
+    return {
+      ok: false,
+      message: `${DURATION_INTEGER_MESSAGE} (recibido service_duration_minutes: "${args.service_duration_minutes}"). Los minutos van enteros, sin redondeo.`,
+    };
+  }
+  return { ok: true, value: { service_duration_minutes: minutes, service_duration_unit: 'minute' } };
+}
+
 function hasServiceFields(args: Record<string, any>): boolean {
   return (
     args.service_duration_minutes !== undefined ||
+    args.service_duration !== undefined ||
+    args.service_duration_unit !== undefined ||
     args.service_pricing_type !== undefined ||
     args.buffer_minutes !== undefined ||
     args.preparation_time_minutes !== undefined
@@ -301,6 +359,15 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       );
     }
 
+    const duration = resolveVariantDuration(args);
+    if (!duration.ok) {
+      return failure(
+        parentLabel,
+        duration.message,
+        'Usa service_duration (número entero) + service_duration_unit minute, hour o day.',
+      );
+    }
+
     const servicePricingType = cleanString(args.service_pricing_type);
     if (
       servicePricingType &&
@@ -360,11 +427,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       ...(typeof args.track_inventory_override === 'boolean' && {
         track_inventory_override: args.track_inventory_override,
       }),
-      ...(toNumberOrNull(args.service_duration_minutes) !== null && {
-        service_duration_minutes: Math.floor(
-          toNumberOrNull(args.service_duration_minutes)!,
-        ),
-      }),
+      ...(duration.value ?? {}),
       ...(servicePricingType && { service_pricing_type: servicePricingType }),
       ...(toNumberOrNull(args.buffer_minutes) !== null && {
         buffer_minutes: Math.floor(toNumberOrNull(args.buffer_minutes)!),
@@ -460,6 +523,15 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       );
     }
 
+    const duration = resolveVariantDuration(args);
+    if (!duration.ok) {
+      return failure(
+        targetLabel,
+        duration.message,
+        'Usa service_duration (número entero) + service_duration_unit minute, hour o day.',
+      );
+    }
+
     const newSku = cleanString(args.sku);
     if (newSku) {
       const siblings: any[] = target.siblings ?? [];
@@ -526,10 +598,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
     ) {
       dto.track_inventory_override = args.track_inventory_override;
     }
-    if (toNumberOrNull(args.service_duration_minutes) !== null)
-      dto.service_duration_minutes = Math.floor(
-        toNumberOrNull(args.service_duration_minutes)!,
-      );
+    if (duration.value) Object.assign(dto, duration.value);
     if (servicePricingType) dto.service_pricing_type = servicePricingType;
     if (toNumberOrNull(args.buffer_minutes) !== null)
       dto.buffer_minutes = Math.floor(toNumberOrNull(args.buffer_minutes)!);
@@ -565,6 +634,7 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
       stock_quantity: variant.stock_quantity ?? 0,
       track_inventory_override: variant.track_inventory_override ?? null,
       service_duration_minutes: variant.service_duration_minutes ?? null,
+      service_duration_unit: variant.service_duration_unit ?? null,
       service_pricing_type: variant.service_pricing_type ?? null,
       buffer_minutes: variant.buffer_minutes ?? null,
       preparation_time_minutes: variant.preparation_time_minutes ?? null,
@@ -738,7 +808,17 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
           service_duration_minutes: {
             type: 'number',
             description:
-              'Solo servicios: duración de esta opción en minutos (hereda del producto si se omite).',
+              'Solo servicios: duración de esta opción en minutos enteros ≥ 1, sin decimales (hereda del producto si se omite). Alternativa: service_duration + service_duration_unit.',
+          },
+          service_duration: {
+            type: 'number',
+            description:
+              'Solo servicios: duración de esta opción como número ENTERO ≥ 1 en la unidad de service_duration_unit (90 minutos, nunca 1.5 horas). Se guarda tal cual con su unidad.',
+          },
+          service_duration_unit: {
+            type: 'string',
+            enum: ['minute', 'hour', 'day'],
+            description: 'Unidad de service_duration: minute, hour o day (por defecto minute).',
           },
           service_pricing_type: {
             type: 'string',
@@ -905,7 +985,18 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
           },
           service_duration_minutes: {
             type: 'number',
-            description: 'Solo servicios: duración de esta opción en minutos.',
+            description:
+              'Solo servicios: duración de esta opción en minutos enteros ≥ 1, sin decimales. Alternativa: service_duration + service_duration_unit.',
+          },
+          service_duration: {
+            type: 'number',
+            description:
+              'Solo servicios: duración de esta opción como número ENTERO ≥ 1 en la unidad de service_duration_unit (90 minutos, nunca 1.5 horas). Se guarda tal cual con su unidad.',
+          },
+          service_duration_unit: {
+            type: 'string',
+            enum: ['minute', 'hour', 'day'],
+            description: 'Unidad de service_duration: minute, hour o day (por defecto minute).',
           },
           service_pricing_type: {
             type: 'string',
