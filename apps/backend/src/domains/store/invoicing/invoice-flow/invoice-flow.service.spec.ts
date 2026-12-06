@@ -58,7 +58,18 @@ describe('InvoiceFlowService support documents', () => {
         tax_amount: { toString: () => '190.00' },
       },
     ],
-    resolution: { resolution_number: '18760000001', technical_key: 'abc' },
+    // Resolución DS completa: el documento soporte declara sts:InvoiceControl
+    // (Res. 000167/2021 DSAB04–DSAB12) y sin vigencia ni rango no se transmite.
+    resolution: {
+      id: 31,
+      resolution_number: '18760000001',
+      prefix: 'DS',
+      range_from: 1,
+      range_to: 1000,
+      valid_from: new Date('2026-01-01T00:00:00Z'),
+      valid_to: new Date('2099-12-31T00:00:00Z'),
+      is_active: true,
+    },
     related_invoice: null,
     notes: 'Documento soporte compra a no obligado',
   };
@@ -292,6 +303,12 @@ describe('InvoiceFlowService support documents', () => {
       expect.objectContaining({
         invoice_number: 'DS100',
         invoice_type: 'support_document',
+        control: expect.objectContaining({
+          invoice_authorization: '18760000001',
+          prefix: 'DS',
+          range_from: '1',
+          range_to: '1000',
+        }),
       }),
     );
     expect(prisma.accounts_payable.create).toHaveBeenCalledWith({

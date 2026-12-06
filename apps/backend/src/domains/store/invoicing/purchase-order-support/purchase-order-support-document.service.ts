@@ -121,14 +121,23 @@ export class PurchaseOrderSupportDocumentService {
     });
   }
 
-  /** Misma regla que el gate de la página de documentos soporte en el frontend. */
+  /**
+   * Misma regla que el gate de la página de documentos soporte en el frontend
+   * (`selectSupportDocumentDianConfigStatus`): la configuración DIAN de TIPO
+   * `support_document`. La habilitación de facturación de venta no habilita
+   * el documento soporte — la DIAN lo habilita con su propio set de pruebas.
+   */
   private async isSupportDocumentEnabled(): Promise<boolean> {
     const configs = (await this.dian_config.getConfigs()) as Array<{
       is_default?: boolean | null;
+      configuration_type?: string | null;
       enablement_status?: string | null;
       certificate_expiry?: Date | string | null;
     }>;
-    const def = configs.find((c) => c.is_default);
+    const of_type = configs.filter(
+      (c) => c.configuration_type === 'support_document',
+    );
+    const def = of_type.find((c) => c.is_default) ?? of_type[0];
     if (!def || def.enablement_status !== 'enabled') return false;
     if (def.certificate_expiry) {
       const expiry = new Date(def.certificate_expiry);

@@ -8,6 +8,7 @@ import { PlatformOrgService } from '../../../../common/services/platform-org.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PLATFORM_TIMEZONE } from '../../../../common/constants/platform-fiscal.constants';
+import { resolveInvoiceControl } from '../../../../common/helpers/invoice-control.helper';
 import {
   localDateString,
   localTimeString,
@@ -226,6 +227,9 @@ export class VendorSupportFiscalService {
     }
 
     try {
+      // sts:InvoiceControl (DSAB04–DSAB12, 1..1) de la resolución DS de la
+      // plataforma. Sin él la DIAN rechaza el documento.
+      const control = await this.resolveSupportDocumentControl(settings);
       await this.markSubmitted(transmission.id);
       const response = await RequestContextService.run(
         {
@@ -239,9 +243,10 @@ export class VendorSupportFiscalService {
           app_type: 'VENDIX_ADMIN',
         },
         () =>
-          this.dianProvider.sendSupportDocument(
-            this.buildProviderData(doc, transmission.document_number),
-          ),
+          this.dianProvider.sendSupportDocument({
+            ...this.buildProviderData(doc, transmission.document_number),
+            control,
+          }),
       );
 
       if (response.success) {
@@ -632,6 +637,24 @@ export class VendorSupportFiscalService {
           created_by_user_id: RequestContextService.getUserId() ?? null,
         },
       });
+    });
+  }
+
+  /** Bloque de autorización de numeración de la resolución DS configurada. */
+  private async resolveSupportDocumentControl(
+    settings: VendorSupportFiscalSettings,
+  ) {
+    const resolution = settings.invoice_resolution_id
+      ? await this.prisma.withoutScope().invoice_resolutions.findFirst({
+          where: {
+            id: settings.invoice_resolution_id,
+            document_type: 'support_document',
+          },
+        })
+      : null;
+    return resolveInvoiceControl(resolution, PLATFORM_TIMEZONE, new Date(), {
+      resolution_id: settings.invoice_resolution_id ?? undefined,
+      document_type: 'support_document',
     });
   }
 

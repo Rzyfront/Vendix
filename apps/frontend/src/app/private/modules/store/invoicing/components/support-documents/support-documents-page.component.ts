@@ -11,7 +11,7 @@ import { SaveRequirementsModalComponent } from '../../../../../../shared/compone
 import { FiscalRequirementsService } from '../../../../../../shared/services/fiscal-requirements.service';
 import {
   selectDianConfigsLoading,
-  selectDianConfigStatus,
+  selectSupportDocumentDianConfigStatus,
   type DianConfigGateStatus,
   type DianGateReason,
 } from '../../state/selectors/invoicing.selectors';
@@ -106,17 +106,19 @@ export class SupportDocumentsPageComponent {
   readonly adjustmentOf = signal<SupportDocumentAdjustmentSource | null>(null);
   readonly notConfiguredReason = signal<DianGateReason>('missing');
 
-  // Gate DIAN — reutilizamos el selector ya existente: si la tienda tiene
-  // CUALQUIER configuración DIAN habilitada (default), dejamos pasar. Si no,
-  // abrimos el modal con CTA al wizard. La verificación granular por
-  // `configuration_type='support_document'` la trae QUI-657.
-  readonly dianStatus = toSignal(this.store.select(selectDianConfigStatus), {
-    initialValue: {
-      configured: false,
-      reason: null,
-      default: null,
-    } as DianConfigGateStatus,
-  });
+  // Gate DIAN — la configuración de TIPO `support_document`: la habilitación
+  // de facturación de venta no habilita el documento soporte. Si no está
+  // lista, abrimos el modal con CTA al wizard.
+  readonly dianStatus = toSignal(
+    this.store.select(selectSupportDocumentDianConfigStatus),
+    {
+      initialValue: {
+        configured: false,
+        reason: null,
+        default: null,
+      } as DianConfigGateStatus,
+    },
+  );
   readonly dianConfigsLoading = toSignal(
     this.store.select(selectDianConfigsLoading),
     { initialValue: false },
@@ -125,7 +127,7 @@ export class SupportDocumentsPageComponent {
   constructor() {
     // Necesario para el deep-link directo a `/admin/invoicing/support-documents`
     // sin pasar por la pestaña de facturas: si nadie despacha la carga, el
-    // `selectDianConfigStatus` queda en su `initialValue` (no configurado) y
+    // `selectSupportDocumentDianConfigStatus` queda en su `initialValue` (no configurado) y
     // el gate abre el modal "missing" al primer clic en "Nuevo".
     this.store.dispatch(loadDianConfigs());
 
