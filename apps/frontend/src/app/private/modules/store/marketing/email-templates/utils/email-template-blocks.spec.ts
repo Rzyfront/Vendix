@@ -69,6 +69,17 @@ describe('email template blocks (QUI-1131)', () => {
     expect(body('<p>Compra online = ahorro</p>')).toBe('<p>Compra online = ahorro</p>');
   });
 
+  it('drops a script URL hidden in a variable fallback or after a variable', () => {
+    const body = (html: string) =>
+      new DOMParser().parseFromString(sanitizeEmailHtml(html), 'text/html').body
+        .innerHTML;
+    expect(body('<a href="{{x.y|javascript:alert(1)}}">a</a>')).toBe('<a href="#">a</a>');
+    expect(body('<a href="{{x.y}}javascript:alert(1)">a</a>')).toBe('<a href="#">a</a>');
+    expect(body('<a href="{{store.website}}/promo">a</a>')).toBe(
+      '<a href="{{store.website}}/promo">a</a>',
+    );
+  });
+
   it('keeps the starter template intact', () => {
     const starter = buildStarterEmailHtml();
     const clean = sanitizeEmailHtml(starter);

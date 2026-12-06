@@ -27,13 +27,21 @@ const LIBRARY_EVENT_PREFIX = 'library_';
 export { sanitizeEmailHtml };
 
 /**
- * S3 keys of a store may only point inside its own organization folder
- * (`organizations/{slug}-{org_id}/…`, or the legacy `organizations/{org_id}/…`).
- * Anything else is never converted into a key nor signed.
+ * S3 keys of a template may only point to an image inside its own store folder
+ * (`organizations/{slug}-{org_id}/stores/{slug}-{store_id}/…`, or the legacy
+ * `organizations/{org_id}/stores/{store_id}/…`). Anything else (another store,
+ * an organization-level document, a non-image file) is never converted into
+ * a key nor signed.
  */
-export function ownKeyPattern(organizationId: number | undefined): RegExp | null {
-  if (!organizationId) return null;
-  return new RegExp(`^organizations/(?:[^/]*-)?${organizationId}/`);
+export function ownKeyPattern(
+  organizationId: number | undefined,
+  storeId: number | undefined,
+): RegExp | null {
+  if (!organizationId || !storeId) return null;
+  return new RegExp(
+    `^organizations/(?:[^/]*-)?${organizationId}/stores/(?:[^/]*-)?${storeId}/[^?#]*\\.(?:png|jpe?g|gif|webp)$`,
+    'i',
+  );
 }
 
 /**
@@ -197,7 +205,8 @@ export class EmailTemplateLibraryService {
   }
 
   private ownKeyPattern(): RegExp | null {
-    return ownKeyPattern(RequestContextService.getContext()?.organization_id);
+    const context = RequestContextService.getContext();
+    return ownKeyPattern(context?.organization_id, context?.store_id);
   }
 
   private usedVariables(subject: string, html: string): string[] {

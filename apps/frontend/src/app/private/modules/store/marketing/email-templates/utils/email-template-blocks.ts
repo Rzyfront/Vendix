@@ -214,10 +214,22 @@ function isAllowedAttribute(name: string): boolean {
   );
 }
 
+/**
+ * Same rule as the backend sanitizer: a `{{variable}}` URL must start with the
+ * variable, be followed by nothing or a path, and carry a safe fallback.
+ */
+const VARIABLE_URL =
+  /^\{\{[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*(?:\|([^{}]*))?\}\}(?:[/?#].*)?$/;
+
 function isSafeUrl(raw: string, isImageSource: boolean): boolean {
   const url = normalizeUrl(raw);
+  if (url.startsWith('{{')) {
+    const match = VARIABLE_URL.exec(url);
+    if (!match) return false;
+    return !match[1] || isSafeUrl(match[1], isImageSource);
+  }
   const scheme = /^([a-z][a-z0-9+.-]*):/.exec(url)?.[1];
-  if (!scheme) return !/^[^/?#]*[:&]/.test(url) || url.startsWith('{{');
+  if (!scheme) return !/^[^/?#]*[:&]/.test(url);
   if (SAFE_SCHEMES.has(scheme)) return true;
   return isImageSource && url.startsWith('data:image/');
 }

@@ -12,6 +12,11 @@ describe('sanitizeEmailHtml (QUI-1131)', () => {
     ['<a href=" JaVaScRiPt&colon;alert(1)">a</a>', '<a href="#">a</a>'],
     ['<img src=x onerror="alert(1)" onload=\'y\'>', '<img src="x">'],
     ['<IMG SRC=x ONERROR=alert(1)>', '<img src="x">'],
+    // A variable whose fallback, or the text after it, is a script URL.
+    ['<a href="{{x.y|javascript:alert(document.domain)}}">Ver</a>', '<a href="#">Ver</a>'],
+    ['<a href="{{x.y}}javascript:alert(1)">Ver</a>', '<a href="#">Ver</a>'],
+    ['<a href="{{x.y|jav&#x61;script:alert(1)}}">Ver</a>', '<a href="#">Ver</a>'],
+    ['<img src="{{x.y|data:text/html,a}}">', '<img src="#">'],
   ])('neutralizes %s', (payload, expected) => {
     const clean = sanitizeEmailHtml(payload);
     expect(clean).toBe(expected);
@@ -61,6 +66,14 @@ describe('sanitizeEmailHtml (QUI-1131)', () => {
       '<a href="https://x.co/?a=1&amp;b=2">x</a> <a href="mailto:a@b.co">m</a>' +
       '<img src="organizations/demo-1/stores/t-2/a.png"><img src="data:image/png;base64,AAA=">' +
       '</td></tr></table></body></html>';
+    expect(sanitizeEmailHtml(html)).toBe(html);
+  });
+
+  it('keeps variable URLs with a safe fallback or a path after them', () => {
+    const html =
+      '<a href="{{store.website|https://vendix.com}}">a</a>' +
+      '<a href="{{store.website}}/promo?c={{promotion.code}}">b</a>' +
+      '<img src="{{product.image_url|data:image/png;base64,AAA=}}">';
     expect(sanitizeEmailHtml(html)).toBe(html);
   });
 

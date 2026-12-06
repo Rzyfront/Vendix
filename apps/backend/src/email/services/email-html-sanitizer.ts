@@ -12,7 +12,9 @@
  *   is dropped while its text is kept.
  * - Only allowlisted attributes survive; `on*`, `srcdoc`, `http-equiv`… never.
  * - URLs keep only `http(s)`, `mailto`, `tel`, `cid`, relative paths, S3 keys
- *   and `{{variables}}` (plus `data:image/` in `src`), after entity decoding.
+ *   and `{{variables}}` whose fallback is safe (plus `data:image/` in `src`),
+ *   after entity decoding. Rendered HTML goes through the sanitizer again, so
+ *   a variable value can never introduce a script URL either.
  * - Text is copied as is, except that a stray `<` becomes `&lt;` so removed
  *   pieces can never join into new markup.
  */
@@ -259,13 +261,28 @@ function isAllowedAttribute(name: string): boolean {
   );
 }
 
+/**
+ * A `{{variable}}` URL is kept only when the variable starts it and is
+ * followed by nothing or a path/query/anchor, and its inline fallback is a safe
+ * URL itself. `{{x|javascript:…}}` or `{{x}}javascript:…` would become a
+ * script URL once the variable is rendered (empty or with its fallback).
+ */
+const VARIABLE_URL =
+  /^\{\{[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*(?:\|([^{}]*))?\}\}(?:[/?#].*)?$/;
+
 function isSafeUrl(raw: string, isImageSource: boolean): boolean {
   const url = normalize(raw);
+  if (url.startsWith('{{')) {
+    const match = VARIABLE_URL.exec(url);
+    if (!match) return false;
+    const fallback = match[1];
+    return !fallback || isSafeUrl(fallback, isImageSource);
+  }
   const scheme = /^([a-z][a-z0-9+.-]*):/.exec(url)?.[1];
   if (!scheme) {
-    // Relative path, anchor, S3 key or `{{variable}}`. Anything that still
-    // looks like an undecoded scheme is refused.
-    return !/^[^/?#]*[:&]/.test(url) || url.startsWith('{{');
+    // Relative path, anchor or S3 key. Anything that still looks like an
+    // undecoded scheme is refused.
+    return !/^[^/?#]*[:&]/.test(url);
   }
   if (SAFE_SCHEMES.has(scheme)) return true;
   return isImageSource && url.startsWith('data:image/');

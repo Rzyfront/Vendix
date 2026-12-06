@@ -46,12 +46,20 @@ describe('EmailTemplatesController · automatic-email overrides only (QUI-1131)'
     });
   });
 
-  it('never overwrites a library template', async () => {
-    await controller.upsert('library_abc', { subject: 's', body_html: '<p>x</p>' });
-    expect(prisma.email_templates.findFirst).toHaveBeenCalledWith({
-      where: { event_type: 'library_abc', kind: 'event' },
-    });
+  it('rejects a library key with a 404 instead of colliding with it (500)', async () => {
+    await expect(
+      controller.upsert('library_abc', { subject: 's', body_html: '<p>x</p>' }),
+    ).rejects.toMatchObject({ status: 404 });
     expect(prisma.email_templates.update).not.toHaveBeenCalled();
+    expect(prisma.email_templates.create).not.toHaveBeenCalled();
+  });
+
+  it('only looks up event overrides when saving one', async () => {
+    await controller.upsert('order_created', { subject: 's', body_html: '<p>x</p>' });
+    expect(prisma.email_templates.findFirst).toHaveBeenCalledWith({
+      where: { event_type: 'order_created', kind: 'event' },
+    });
+    expect(prisma.email_templates.create).toHaveBeenCalled();
   });
 
   it('does not delete a library template', async () => {

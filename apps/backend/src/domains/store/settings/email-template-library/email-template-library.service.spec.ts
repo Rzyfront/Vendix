@@ -140,11 +140,11 @@ describe('email HTML normalization (QUI-1131)', () => {
   it('keeps foreign image URLs and variables untouched', () => {
     const html =
       '<img src="https://cdn.example.com/a.png"><img src="{{product.image_url}}">';
-    expect(imageSourcesToKeys(html, ownKeyPattern(1), 'vendix-bucket')).toBe(html);
+    expect(imageSourcesToKeys(html, ownKeyPattern(1, 2), 'vendix-bucket')).toBe(html);
   });
 
   it('only turns into keys the images of its own organization and bucket', () => {
-    const own = ownKeyPattern(1);
+    const own = ownKeyPattern(1, 2);
     expect(imageSourcesToKeys(`<img src="${SIGNED}">`, own, 'vendix-bucket')).toBe(
       `<img src="${KEY}">`,
     );
@@ -160,6 +160,28 @@ describe('email HTML normalization (QUI-1131)', () => {
 });
 
 describe('EmailTemplateLibraryService · image signing scope (QUI-1131)', () => {
+  it('only signs images of its own store, never other stores or documents of the organization', async () => {
+    const s3 = {
+      signUrl: jest.fn(async (key: string) => `https://signed/${key}`),
+      getBucketName: jest.fn().mockReturnValue('vendix-bucket'),
+    };
+    const service = new EmailTemplateLibraryService({} as never, s3 as never);
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 2, organization_id: 1 } as never);
+    const otherStore = 'organizations/demo-1/stores/otra-3/marketing/a.png';
+    const orgDocument = 'organizations/demo-1/payroll/nomina.png';
+    const storePdf = 'organizations/demo-1/stores/tienda-2/documents/rut.pdf';
+
+    await service.preview({
+      subject: 's',
+      body_html: `<img src="${otherStore}"><img src="${orgDocument}"><img src="${storePdf}"><img src="${KEY}">`,
+    });
+
+    expect(s3.signUrl.mock.calls.map(([key]) => key)).toEqual([KEY]);
+    jest.restoreAllMocks();
+  });
+
   it('never signs a key of another organization', async () => {
     const s3 = {
       signUrl: jest.fn(async (key: string) => `https://signed/${key}`),

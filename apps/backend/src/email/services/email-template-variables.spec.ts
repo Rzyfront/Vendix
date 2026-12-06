@@ -5,6 +5,7 @@ import {
   renderEmailTemplate,
   renderEmailTemplateText,
 } from './email-template-variables';
+import { sanitizeEmailHtml } from './email-html-sanitizer';
 
 describe('email template variables (QUI-1131)', () => {
   it('replaces customer, order and promotion variables with real data', () => {
@@ -72,6 +73,24 @@ describe('email template variables (QUI-1131)', () => {
     );
     expect(rendered.subject).toBe('<Ana & Co>');
     expect(rendered.body_html).toBe('<b>&lt;Ana &amp; Co&gt;</b>');
+  });
+
+  it('keeps the rendered HTML safe: sanitize, render and sanitize again', () => {
+    const stored = sanitizeEmailHtml(
+      '<a href="{{order.url}}">Orden</a><a href="{{x.y|javascript:alert(1)}}">x</a>' +
+        '<img src="{{product.image_url}}">',
+    );
+    const rendered = renderEmailTemplate(
+      { subject: 's', body_html: stored },
+      {
+        order: { url: 'javascript:alert(document.domain)' },
+        product: { image_url: 'data:text/html,<script>alert(1)</script>' },
+      },
+    );
+    expect(rendered.body_html).toBe(
+      '<a href="#">Orden</a><a href="#">x</a><img src="#">',
+    );
+    expect(rendered.body_html).not.toMatch(/javascript:|data:text/i);
   });
 
   it('keeps resolving flat legacy keys', () => {
