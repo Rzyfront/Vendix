@@ -5548,6 +5548,32 @@ export class PaymentsService {
   }
 
   /**
+   * QUI-1166 — what a POS sale settles in the act, for the station deposit rule of its cart lines: the
+   * whole sale for a direct method (cash, card, transfer, multi-tender legs), the initial payment of a
+   * credit sale, and nothing for a draft. A gateway (Wompi, wallet) or a cash-on-delivery charge is born
+   * `pending`: no money is settled yet, so it never counts as the deposit. Same method rule as
+   * `resolvePosPaymentRoute`, without its validations (they run later, unchanged).
+   */
+  private async posSalePaidNow(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
+    if (dto.is_draft) return 0;
+    if (dto.requires_payment === false) {
+      return Math.round(Number(dto.installment_terms?.initial_payment ?? 0) * 100);
+    }
+    if (Array.isArray(dto.payments) && dto.payments.length > 0) return 'full';
+    // No usable method: `resolvePosPaymentRoute` rejects the sale right after, in this same
+    // transaction (bookings included), with its own message; do not pre-empt it with a deposit error.
+    if (dto.store_payment_method_id == null) return 'full';
+    const method = await tx.store_payment_methods.findFirst({
+      where: { id: dto.store_payment_method_id, store_id: dto.store_id },
+      include: { system_payment_method: true },
+    });
+    if (!method) return 'full';
+    const isOnDelivery = this.isOnDeliveryMethod(dto.store_payment_method_id, method);
+    const isDigital = ['wompi', 'wallet'].includes(method.system_payment_method?.type || '');
+    return isOnDelivery || isDigital ? 0 : 'full';
+  }
+
+  /**
    * True when the payment method settles ON DELIVERY: the courier collects the
    * money at the door, so nothing enters the store's cash today.
    *
@@ -7363,11 +7389,7 @@ export class PaymentsService {
               orderId: order.id,
               customerId: order.customer_id,
               // QUI-1166: what this sale settles now, against the station deposit rule.
-              paidNow: dto.is_draft
-                ? 0
-                : dto.requires_payment !== false
-                  ? 'full'
-                  : Math.round(Number(dto.installment_terms?.initial_payment ?? 0) * 100),
+              paidNow: await this.posSalePaidNow(tx, dto),
               lines: matchLineBookingsToOrderItems(
                 // Lines whose booking is skipped (P2-1) still occupy their row.
                 items.map((item) => (lineBookingItems.includes(item) ? item : { ...item, booking: undefined })),

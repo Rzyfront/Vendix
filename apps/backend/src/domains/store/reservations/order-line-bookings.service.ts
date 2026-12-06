@@ -631,7 +631,7 @@ export class OrderLineBookingsService {
     if (paidCents < args.charges.requiredCents) {
       throw new VendixHttpException(
         ErrorCodes.STATION_BOOKING_021,
-        `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} del alquiler: cobra la venta o registra un abono inicial de al menos ${formatMoneyEs(args.charges.requiredCents)}.`,
+        `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} del alquiler: cobra la venta en el acto (efectivo, tarjeta o transferencia) o registra un abono inicial de al menos ${formatMoneyEs(args.charges.requiredCents)}. Un cobro por pasarela, enlace o contra entrega no asienta el anticipo.`,
         { stage: 'booking_validation' },
       );
     }
