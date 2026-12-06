@@ -160,6 +160,11 @@ export interface Order {
   contact_name?: string | null;
   contact_phone?: string | null;
   contact_email?: string | null;
+  /** Document typed by a guest at checkout: contact data only, never used to invoice. */
+  contact_document_type?: string | null;
+  contact_document_number?: string | null;
+  /** Created by the storefront checkout without a session: always invoiced to Consumidor Final. */
+  is_guest_checkout?: boolean;
   store_id: number;
   order_number: string;
   state: OrderState;

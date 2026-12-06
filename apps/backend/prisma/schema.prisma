@@ -1988,6 +1988,13 @@ model orders {
   contact_name                                    String?                    @db.VarChar(200)
   contact_phone                                   String?                    @db.VarChar(40)
   contact_email                                   String?                    @db.VarChar(255)
+  /// Created by the storefront checkout without a session. Such orders are
+  /// always invoiced to Consumidor Final, even when linked to a customer.
+  is_guest_checkout                               Boolean                   @default(false)
+  /// Document typed at a guest checkout: contact data shown on the order only.
+  /// Never used as the invoice acquirer and never copied onto the profile.
+  contact_document_type                           String?                    @db.VarChar(10)
+  contact_document_number                         String?                    @db.VarChar(50)
   order_number                                    String                    @db.VarChar(50)
   shipping_address_id                             Int?
   billing_address_id                              Int?

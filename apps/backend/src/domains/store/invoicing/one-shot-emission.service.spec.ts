@@ -1100,6 +1100,68 @@ describe('OneShotEmissionService', () => {
       expect(invoicing.createFromOrder).toHaveBeenCalledWith(1, { force_final_consumer: true });
     });
 
+    describe('compra sin sesión (is_guest_checkout)', () => {
+      it('pagada y vinculada a un cliente con ficha completa: Consumidor final directo, sin pedir datos', async () => {
+        const { service, invoicing } = build({ order: baseOrder({ is_guest_checkout: true }) });
+        const r = await service.emitOrder(1);
+        expect(r.state).toBe('issued');
+        expect(invoicing.createFromOrder).toHaveBeenCalledWith(1, { force_final_consumer: true });
+      });
+
+      it('pagada con ficha incompleta: Consumidor final directo, sin el 409 de titular incompleto', async () => {
+        const { service, invoicing } = build({
+          order: baseOrder({ is_guest_checkout: true, users: customerRow({ last_name: '' }) }),
+        });
+        const r = await service.emitOrder(1);
+        expect(r.state).toBe('issued');
+        expect(invoicing.createFromOrder).toHaveBeenCalledWith(1, { force_final_consumer: true });
+      });
+
+      it('sin cobrar: no ofrece crédito (customer_required) y no se identifica titular', async () => {
+        const { service } = build({
+          order: baseOrder({ is_guest_checkout: true, payments: [], state: 'created' }),
+        });
+        const details = await unpaidError(service.emitOrder(1));
+        expect(details).toMatchObject({
+          credit_eligible: false,
+          credit_blocker: 'customer_required',
+          holder_identified: false,
+        });
+      });
+
+      it('sin cobrar con opt-in de Consumidor final: contado «Acuerdo mutuo» a CF', async () => {
+        const { service, invoicing } = build({
+          order: baseOrder({ is_guest_checkout: true, payments: [], state: 'created' }),
+        });
+        await service.emitOrder(1, undefined, { force_final_consumer: true });
+        expect(invoicing.createFromOrder).toHaveBeenCalledWith(1, {
+          force_final_consumer: true,
+          cash_by_mutual_agreement: true,
+        });
+      });
+
+      it('pagada y el comprador envió «Datos de factura»: flujo nominativo normal con la ficha vinculada, sin forzar CF', async () => {
+        const { service, invoicing } = build({
+          order: baseOrder({
+            is_guest_checkout: true,
+            invoice_data_requests: [{ status: 'completed', document_type: 'CC', document_number: '1020304050' }],
+          }),
+        });
+        const r = await service.emitOrder(1);
+        expect(r.state).toBe('issued');
+        expect(invoicing.createFromOrder).toHaveBeenCalledWith(1);
+      });
+
+      it('pedida a crédito: INVOICING_CREDIT_CUSTOMER_REQUIRED_001 y no emite', async () => {
+        const { service, invoicing } = build({
+          order: baseOrder({ is_guest_checkout: true, payments: [], state: 'created' }),
+        });
+        const err: any = await service.emitOrder(1, tomorrowCredit()).catch((e) => e);
+        expect(err.errorCode).toBe(ErrorCodes.INVOICING_CREDIT_CUSTOMER_REQUIRED_001.code);
+        expect(invoicing.createFromOrder).not.toHaveBeenCalled();
+      });
+    });
+
     it('cliente registrado sólo con nombre, orden pagada: Consumidor final directo con el medio real', async () => {
       const { service, invoicing } = build({ order: baseOrder({ users: nameOnlyCustomer() }) });
       const r = await service.emitOrder(1);

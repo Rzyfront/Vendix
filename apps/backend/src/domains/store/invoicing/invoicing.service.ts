@@ -113,6 +113,7 @@ import { InvoiceWithholdingInputDto } from './dto/invoice-withholding-input.dto'
 import {
   buildDeclaredAcquirer,
   evaluateOrderHolder,
+  isGuestCheckoutOrder,
   isCfOverridable,
 } from './utils/order-acquirer-holder.util';
 import { resolveAcquirerRail } from './validators/acquirer-rail.resolver';
@@ -3239,10 +3240,19 @@ export class InvoicingService {
   private buildOrderAcquirerSnapshot(
     order: {
       users?: any;
+      is_guest_checkout?: boolean | null;
       invoice_data_requests?: any[] | null;
     },
     opts?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
   ) {
+    // Compra sin sesión: Consumidor final por defecto (regla del 6-dic, opción
+    // B), igual que el opt-in explícito, sin copiar correo, teléfono ni ficha
+    // fiscal del cliente vinculado por correo o teléfono. Si el comprador
+    // envió «Datos de factura», `isGuestCheckoutOrder` es falso y la factura
+    // sale a la ficha que `processRequest` vinculó, como antes.
+    if (isGuestCheckoutOrder(order)) {
+      opts = { ...opts, force_final_consumer: true };
+    }
     const invoiceDataRequest = order.invoice_data_requests?.[0];
     const declaredAcquirer = opts?.force_final_consumer
       ? {}
@@ -3313,6 +3323,7 @@ export class InvoicingService {
             fiscal_responsibilities: true,
           },
         },
+        is_guest_checkout: true,
         invoice_data_requests: { orderBy: { created_at: 'desc' }, take: 1 },
       },
     });

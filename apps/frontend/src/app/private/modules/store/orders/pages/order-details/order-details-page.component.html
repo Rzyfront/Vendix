@@ -544,17 +544,31 @@
                     </div>
                   }
 
-                  @if (guestContactLine(orderData); as typed) {
-                    <app-tooltip size="sm" position="top" content="Datos escritos al comprar sin sesión. La ficha del cliente no se cambió.">
-                      <div class="customer-contact-line" tabindex="0">
+                  @if (guestContact(); as typed) {
+                    <div class="guest-contact-block" data-testid="guest-contact-block">
+                      <div class="guest-contact-head">
                         <span class="customer-contact-icon">
                           <app-icon name="user" size="13"></app-icon>
                         </span>
-                        <span class="customer-contact-copy">
-                          <strong>Escrito al comprar: {{ typed }}</strong>
-                        </span>
+                        <span class="guest-contact-title">Contacto escrito</span>
+                        @if (typed.differences.length) {
+                          <app-tooltip size="sm" position="top" [content]="guestContactDiffTooltip()">
+                            <span class="guest-contact-pill" tabindex="0">Difiere de la ficha</span>
+                          </app-tooltip>
+                        }
+                        @if (typed.invoices_to_final_consumer) {
+                          <app-tooltip size="sm" position="top" content="Compra sin sesión: la factura sale a Consumidor Final, salvo que el comprador pida la suya con el enlace «Datos de factura». Estos datos son solo de contacto.">
+                            <span class="guest-contact-pill is-info" tabindex="0" data-testid="guest-final-consumer-pill">Factura a Consumidor Final</span>
+                          </app-tooltip>
+                        }
                       </div>
-                    </app-tooltip>
+                      <div class="guest-contact-values">
+                        @if (typed.name) { <span>{{ typed.name }}</span> }
+                        @if (typed.phone) { <span>{{ typed.phone }}</span> }
+                        @if (typed.email) { <span>{{ typed.email }}</span> }
+                        @if (typed.document) { <span>{{ typed.document }}</span> }
+                      </div>
+                    </div>
                   }
                 </div>
               </section>

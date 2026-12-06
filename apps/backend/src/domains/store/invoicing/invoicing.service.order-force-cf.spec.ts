@@ -89,7 +89,11 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
     is_withholding_agent: false,
   };
 
-  const draft = async (opts?: { force_final_consumer?: boolean }, users: any = customer) => {
+  const draft = async (
+    opts?: { force_final_consumer?: boolean },
+    users: any = customer,
+    order_extra: Record<string, unknown> = {},
+  ) => {
     const items = [
       buildOrderItem({
         quantity: 1,
@@ -101,7 +105,7 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
       }),
     ];
     prisma.orders.findFirst.mockResolvedValue(
-      buildOrder({ order_items: items, users, customer_id: users ? 5 : null }),
+      buildOrder({ order_items: items, users, customer_id: users ? 5 : null, ...order_extra }),
     );
     prisma.invoice_items.findMany.mockResolvedValue([{ id: 501 }]);
     await service.createFromOrder(ORDER_ID, opts);
@@ -121,6 +125,68 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
     expect(data.customer_tax_id).toBe('1020304050');
     expect(data.customer_name).toBe('Juan Pérez');
     expect(data.customer_document_type).toBe('CC');
+  });
+
+  describe('compra sin sesión (is_guest_checkout): Consumidor final por defecto', () => {
+    const complete = { ...customer, last_name: 'Pérez' };
+
+    it('invitado vinculado por correo a un cliente con documento: CF, sin correo, teléfono ni ficha fiscal', async () => {
+      const data = await draft(undefined, complete, { is_guest_checkout: true });
+      expect(data.customer_tax_id).toBe('222222222222');
+      expect(data.customer_name).toBe('Consumidor Final');
+      expect(data.customer_document_type).toBe('13');
+      expect(data.customer_email).toBeNull();
+      expect(data.customer_phone).toBeNull();
+      expect(data.customer_verification_digit).toBeNull();
+      expect(data.customer_person_type).toBeUndefined();
+      expect(data.customer_fiscal_responsibilities).toBeUndefined();
+    });
+
+    it('invitado que escribió su documento: CF, el documento escrito no se usa', async () => {
+      const data = await draft(
+        undefined,
+        { ...customer, last_name: 'Pérez', document_type: null, document_number: null },
+        {
+          is_guest_checkout: true,
+          contact_name: 'Ana Gómez',
+          contact_document_type: 'CC',
+          contact_document_number: '1098765432',
+        },
+      );
+      expect(data.customer_tax_id).toBe('222222222222');
+      expect(data.customer_name).toBe('Consumidor Final');
+    });
+
+    it('invitado con el enlace «Datos de factura» sin usar (pending): sigue saliendo a CF', async () => {
+      const data = await draft(undefined, complete, {
+        is_guest_checkout: true,
+        invoice_data_requests: [{ status: 'pending', document_type: null, document_number: null }],
+      });
+      expect(data.customer_tax_id).toBe('222222222222');
+      expect(data.customer_name).toBe('Consumidor Final');
+    });
+
+    it('invitado que envió «Datos de factura» (processRequest en curso): factura nominativa a la ficha vinculada, como hoy', async () => {
+      // `processRequest` vincula la ficha del comprador y deja la solicitud en
+      // `processing` antes de llamar a `createFromOrder`.
+      const data = await draft(undefined, complete, {
+        is_guest_checkout: true,
+        invoice_data_requests: [
+          { status: 'processing', document_type: 'CC', document_number: '1020304050', first_name: 'Juan', last_name: 'Pérez' },
+        ],
+      });
+      expect(data.customer_tax_id).toBe('1020304050');
+      expect(data.customer_name).toBe('Juan Pérez');
+      expect(data.customer_document_type).toBe('CC');
+      expect(data.customer_email).toBe('juan@x.co');
+    });
+
+    it('cliente con sesión (sin la marca): factura con su ficha como hoy', async () => {
+      const data = await draft(undefined, complete, { is_guest_checkout: false });
+      expect(data.customer_tax_id).toBe('1020304050');
+      expect(data.customer_name).toBe('Juan Pérez');
+      expect(data.customer_email).toBe('juan@x.co');
+    });
   });
 
   it('force_final_consumer: CF aunque el cliente esté completo, sin DV ni responsabilidades, conservando el vínculo', async () => {

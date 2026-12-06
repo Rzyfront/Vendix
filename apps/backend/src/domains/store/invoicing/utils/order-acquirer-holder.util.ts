@@ -21,7 +21,18 @@ export interface OrderHolderSourceRows {
     last_name?: string | null;
     verification_digit?: string | null;
   } | null;
+  /**
+   * Order created by the storefront checkout without a session. Invoiced to
+   * Consumidor Final by default: neither the linked customer's profile (the
+   * guest may only share an email or phone with it) nor anything the guest
+   * typed at checkout is used as the acquirer. The only exception is the
+   * buyer sending their own data through the «Datos de factura» link (see
+   * `isGuestCheckoutOrder`).
+   */
+  is_guest_checkout?: boolean | null;
   invoice_data_requests?: Array<{
+    /** `invoice_data_request_status_enum`; absent when not selected. */
+    status?: string | null;
     document_type?: string | null;
     document_number?: string | null;
     first_name?: string | null;
@@ -39,6 +50,9 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
   source: OrderHolderSource;
   input: AcquirerRailInput;
 } {
+  // Guest checkout → Consumidor Final, whatever is linked or was typed at
+  // checkout (unless the buyer sent «Datos de factura», see below).
+  if (isGuestCheckoutOrder(order)) return { source: 'none', input: {} };
   const users = order.users;
   if (users) {
     return {
@@ -108,6 +122,32 @@ export function isUnidentifiedHolder(issue: OrderHolderIssue | null): boolean {
     issue?.code === 'missing_document_number' ||
     issue?.code === 'final_consumer_sentinel'
   );
+}
+
+/**
+ * Statuses of an `invoice_data_requests` row meaning the buyer sent their own
+ * data through the «Datos de factura» link (`submitData` → `submitted`, then
+ * `processRequest` → `processing` → `completed`; a deferred conversion goes
+ * back to `submitted`). `pending`, `expired` and `failed` do not count.
+ */
+const BUYER_SENT_INVOICE_DATA = new Set(['submitted', 'processing', 'completed']);
+
+/** The buyer asked for an invoice in their own name via «Datos de factura». */
+export function hasBuyerInvoiceDataRequest(order: OrderHolderSourceRows): boolean {
+  const status = order.invoice_data_requests?.[0]?.status;
+  return !!status && BUYER_SENT_INVOICE_DATA.has(status);
+}
+
+/**
+ * Order placed by the storefront checkout without a session that is invoiced
+ * to Consumidor Final (business rule of 6-dic, option B): by default, with no
+ * holder to complete and nothing to block. When the buyer explicitly asks for
+ * an invoice in their own name through the «Datos de factura» link, the order
+ * follows the regular nominative flow (`processRequest` links the customer it
+ * finds or creates from that data), exactly as before the guest rule.
+ */
+export function isGuestCheckoutOrder(order: OrderHolderSourceRows): boolean {
+  return order.is_guest_checkout === true && !hasBuyerInvoiceDataRequest(order);
 }
 
 /** The order's customer record IS the Consumidor final (sentinel document). */

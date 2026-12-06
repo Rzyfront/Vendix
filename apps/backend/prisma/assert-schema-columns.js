@@ -44,6 +44,9 @@ const REQUIRED_COLUMNS = [
   // órdenes, la agenda y el checkout dan 500.
   'orders.contact_name',
   'bookings.contact_name',
+  // --- Compra sin sesión: marca de invitado y documento escrito (20270224090000) ---
+  'orders.is_guest_checkout',
+  'orders.contact_document_number',
   // --- Documento origen del asiento y tercero de la línea (FT1 · M4/M5,
   // 20270207090000 y 20270207090100) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, crear o

@@ -119,7 +119,7 @@ import {
   DispatchMethod,
 } from '../../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../components/courier-name-modal/courier-name-modal.component';
-import { orderGuestContactLine } from '../../utils/order-guest-contact.util';
+import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   Order,
   OrderItem,
@@ -1380,8 +1380,12 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
   styleUrls: ['./order-details-page.component.css'],
 })
 export class OrderDetailsPageComponent {
-  /** Guest checkout: contact typed at purchase when it differs from the profile. */
-  protected readonly guestContactLine = orderGuestContactLine;
+  /** Guest checkout: contact typed at purchase (never written to the profile nor used to invoice). */
+  protected readonly guestContact = computed(() => orderGuestContact(this.order()));
+  protected readonly guestContactDiffTooltip = computed(() => {
+    const differences = this.guestContact()?.differences ?? [];
+    return `Datos escritos al comprar sin sesión. La ficha del cliente no se cambió. Difiere en: ${differences.join(', ')}.`;
+  });
   private destroyRef = inject(DestroyRef);
   private injector = inject(Injector);
   private vexiHosts = inject(VexiUiHostRegistry);
