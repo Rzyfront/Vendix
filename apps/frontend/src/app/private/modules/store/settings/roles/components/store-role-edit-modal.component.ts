@@ -130,7 +130,7 @@ export type StoreRoleDetailTab = 'general' | 'users';
               <!-- Role Info -->
               <div class="mt-6 p-4 rounded-lg border border-border bg-surface/50">
                 <h4 class="text-sm font-medium text-text-primary mb-2">
-                  Informacion del Rol
+                  Información del Rol
                 </h4>
                 <div class="grid grid-cols-2 gap-4 text-sm">
                   <div>

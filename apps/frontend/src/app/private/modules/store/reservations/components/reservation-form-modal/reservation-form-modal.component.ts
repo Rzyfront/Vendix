@@ -1606,7 +1606,7 @@ export class ReservationFormModalComponent {
           const working = results.filter(r => r.works).map(r => r.provider);
           this.providers.set(working);
           if (working.length === 0) {
-            this.toastService.warning('No hay proveedores disponibles este día (dia de descanso)');
+            this.toastService.warning('No hay proveedores disponibles este día (día de descanso)');
           }
         },
         error: () => {
@@ -1691,7 +1691,7 @@ export class ReservationFormModalComponent {
           const working = results.filter(r => r.works).map(r => r.provider);
           this.providers.set(working);
           if (working.length === 0) {
-            this.toastService.warning('No hay proveedores disponibles este día (dia de descanso)');
+            this.toastService.warning('No hay proveedores disponibles este día (día de descanso)');
             // Do NOT advance — stay on current step
           } else {
             // Advance to provider step

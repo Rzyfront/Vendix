@@ -231,7 +231,7 @@ export class CouponModalComponent {
   appliesToOptions: SelectorOption[] = [
     { value: 'ALL_PRODUCTS', label: 'Todos los productos' },
     { value: 'SPECIFIC_PRODUCTS', label: 'Productos especificos' },
-    { value: 'SPECIFIC_CATEGORIES', label: 'Categorias especificas' },
+    { value: 'SPECIFIC_CATEGORIES', label: 'Categorías especificas' },
   ];
 
   form: FormGroup = this.fb.group({

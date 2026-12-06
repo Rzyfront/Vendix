@@ -159,11 +159,11 @@ const formatEndDate = (val: string): string =>
           <h3 class="text-lg font-medium text-gray-900">
             No se encontraron promociones
           </h3>
-          <p class="mt-1">Comienza creando una nueva promocion.</p>
+          <p class="mt-1">Comienza creando una nueva promoción.</p>
           <div class="mt-6 flex justify-center">
             <app-button variant="primary" (clicked)="create.emit(undefined)">
               <app-icon slot="icon" name="plus" [size]="16"></app-icon>
-              Nueva Promocion
+              Nueva Promoción
             </app-button>
           </div>
         </div>
@@ -296,14 +296,14 @@ export class PromotionListComponent {
         { value: '', label: 'Todos' },
         { value: 'order', label: 'Orden' },
         { value: 'product', label: 'Producto' },
-        { value: 'category', label: 'Categoria' },
+        { value: 'category', label: 'Categoría' },
       ],
     },
   ];
 
   dropdownActions: DropdownAction[] = [
     {
-      label: 'Nueva Promocion',
+      label: 'Nueva Promoción',
       icon: 'plus',
       action: 'create',
       variant: 'primary',

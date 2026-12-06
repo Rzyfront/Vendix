@@ -589,7 +589,7 @@ interface Selection {
                   class="text-xs font-semibold uppercase tracking-wider mb-3"
                   style="color: var(--color-text-muted)"
                 >
-                  Configuracion General
+                  Configuración General
                 </h3>
                 <div class="space-y-3">
                   <div>
@@ -1370,7 +1370,7 @@ export class TemplateEditorComponent implements OnInit {
     }
     const id = Number(rawId);
     if (!id) {
-      this.toastService.error('ID de plantilla no valido');
+      this.toastService.error('ID de plantilla no válido');
       this.router.navigate(['/admin/data-collection/templates']);
       return;
     }

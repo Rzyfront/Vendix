@@ -373,7 +373,7 @@ interface NormalizedTier {
             [errorText]="form.get('product_ids')?.touched && form.get('product_ids')?.invalid ? 'Selecciona al menos un producto para esta promocion' : ''"
           ></app-multi-selector>
           <p class="text-xs text-gray-500 -mt-1">
-            La promocion solo aplicara cuando los productos seleccionados esten en el carrito.
+            La promoción solo aplicará cuando los productos seleccionados esten en el carrito.
           </p>
         }
 
@@ -388,14 +388,14 @@ interface NormalizedTier {
             [errorText]="form.get('category_ids')?.touched && form.get('category_ids')?.invalid ? 'Selecciona al menos una categoria para esta promocion' : ''"
           ></app-multi-selector>
           <p class="text-xs text-gray-500 -mt-1">
-            La promocion aplicara a todos los productos que pertenezcan a las categorias seleccionadas.
+            La promoción aplicará a todos los productos que pertenezcan a las categorías seleccionadas.
           </p>
         }
 
         <!-- Helper note for order scope -->
         @if (form.get('scope')?.value === 'order') {
           <p class="text-xs text-gray-500">
-            La promocion aplicara al total de la compra cuando se cumpla la compra minima configurada.
+            La promoción aplicará al total de la compra cuando se cumpla la compra mínima configurada.
           </p>
         }
 
@@ -655,7 +655,7 @@ export class PromotionFormModalComponent {
       const cur = sorted[i];
       const next = sorted[i + 1];
       if (cur.max == null) {
-        return { state: 'warn', message: `Solo la ultima escala puede quedar sin maximo (revisa ${cur.min}+).` };
+        return { state: 'warn', message: `Solo la última escala puede quedar sin máximo (revisa ${cur.min}+).` };
       }
       if (next.min <= cur.max) {
         return { state: 'warn', message: `Las escalas se solapan entre ${cur.min}-${cur.max} y ${next.min}.` };
@@ -675,7 +675,7 @@ export class PromotionFormModalComponent {
   scopeOptions: SelectorOption[] = [
     { value: 'order', label: 'Orden completa' },
     { value: 'product', label: 'Producto especifico' },
-    { value: 'category', label: 'Categoria' },
+    { value: 'category', label: 'Categoría' },
   ];
 
   /**
@@ -684,7 +684,7 @@ export class PromotionFormModalComponent {
    *  - `quantity_tiered`: discount is computed by the per-row FormArray below.
    */
   ruleTypeOptions: SelectorOption[] = [
-    { value: 'flat', label: 'Descuento unico' },
+    { value: 'flat', label: 'Descuento único' },
     { value: 'quantity_tiered', label: 'Escalas por cantidad' },
   ];
 
@@ -1193,13 +1193,13 @@ export class PromotionFormModalComponent {
         const row = sorted[i];
         const isLast = i === sorted.length - 1;
         if (row.min == null || !Number.isFinite(row.min) || row.min < 1) {
-          return { tiersOrder: `Escala ${i + 1}: cantidad minima invalida.` };
+          return { tiersOrder: `Escala ${i + 1}: cantidad mínima invalida.` };
         }
         if (!isLast && (row.max == null || !Number.isFinite(row.max))) {
-          return { tiersOrder: `Escala ${i + 1}: solo la ultima escala puede quedar sin maximo.` };
+          return { tiersOrder: `Escala ${i + 1}: solo la última escala puede quedar sin máximo.` };
         }
         if (row.max != null && row.max < row.min) {
-          return { tiersOrder: `Escala ${i + 1}: maximo debe ser >= minimo.` };
+          return { tiersOrder: `Escala ${i + 1}: máximo debe ser >= mínimo.` };
         }
         if (i < sorted.length - 1) {
           const next = sorted[i + 1];

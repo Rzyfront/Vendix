@@ -399,7 +399,7 @@ import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION
                     style="color: var(--color-text-muted)"
                   >
                     Este servicio necesita una plantilla de consulta para
-                    registrar los datos de la atencion.
+                    registrar los datos de la atención.
                   </p>
                   <div class="flex items-center justify-center gap-3">
                     <button
@@ -526,7 +526,7 @@ import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION
                   class="text-sm font-semibold"
                   style="color: var(--color-text)"
                 >
-                  Informacion del Paciente
+                  Información del Paciente
                 </h3>
               </div>
               <button
