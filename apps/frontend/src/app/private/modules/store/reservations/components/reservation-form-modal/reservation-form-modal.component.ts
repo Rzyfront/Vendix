@@ -25,8 +25,9 @@ import { BookingSeriesResult } from '../../services/reservations.service';
 import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, RegisterPrepayPaymentInput } from '../../interfaces/reservation.interface';
 import { ServiceStationsService, ServiceStation } from '../service-stations/service-stations.service';
 import { CalendarDayViewComponent, FreeSlot } from '../calendar/calendar-day-view/calendar-day-view.component';
+import { bookingDaySpan } from '../calendar/booking-day-span.util';
 import { environment } from '../../../../../../../environments/environment';
-import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, finalize, map, catchError, tap } from 'rxjs';
+import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, finalize, map, catchError, tap, Observable } from 'rxjs';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/plan-quote.util';
 import { bookingPaymentUrl } from '../../utils/booking-display.util';
@@ -55,6 +56,16 @@ import {
  */
 const LONG_SERVICE_MINUTES = 720;
 const LONG_SERVICE_ENTRY_STEP_MINUTES = 30;
+
+/** Professional of a calendar booking (the row id, or the included provider). */
+const bookingProviderId = (b: Booking): number | undefined => b.provider_id ?? b.provider?.id;
+
+/**
+ * QUI-1157 — mirror of the backend occupancy rule (`booking-occupancy.util.ts`):
+ * a cancelled booking, or one whose order was cancelled, does not occupy anyone.
+ */
+const occupiesAgenda = (b: Booking): boolean =>
+  b.status !== 'cancelled' && b.order?.state !== 'cancelled';
 
 @Component({
   selector: 'app-reservation-form-modal',
@@ -1382,7 +1393,7 @@ export class ReservationFormModalComponent {
       // correct free slots, so omit that overlay for station-bound services.
       calendar: this.requiresStation()
         ? of({} as Record<string, Booking[]>)
-        : this.reservationsService.getCalendar(date, date, productId),
+        : this.calendarForSlots(date, productId, providerId),
     })
       .pipe(
         takeUntilDestroyed(this.destroyRef),
@@ -1408,6 +1419,57 @@ export class ReservationFormModalComponent {
           this.bookingsByDate.set({});
         },
       });
+  }
+
+  /**
+   * QUI-1157 — bookings drawn on the time step. Without a professional, this
+   * service's bookings, as before. With one chosen, their bookings in ANY other
+   * service are added too: they occupy that professional just the same, so the
+   * time is seen busy instead of failing only when confirming.
+   */
+  private calendarForSlots(
+    date: string,
+    productId: number,
+    providerId?: number,
+  ): Observable<Record<string, Booking[]>> {
+    if (!providerId) return this.reservationsService.getCalendar(date, date, productId);
+    return this.reservationsService.getCalendar(date, date).pipe(
+      map((byDate) => {
+        const kept: Record<string, Booking[]> = {};
+        for (const [day, list] of Object.entries(byDate ?? {})) {
+          kept[day] = (list ?? []).filter(
+            (b) =>
+              b.product_id === productId ||
+              (bookingProviderId(b) === providerId && occupiesAgenda(b)),
+          );
+        }
+        return kept;
+      }),
+    );
+  }
+
+  /**
+   * QUI-1157 — the chosen professional already has a booking (in any service)
+   * over this time: said when the time is tapped, not when confirming.
+   * «Agendar sin verificar disponibilidad» keeps its escape: a deliberate overbooking passes.
+   */
+  private chosenProviderBusyMessage(date: string, startTime: string, endTime: string): string | null {
+    if (this.skipAvailabilityCheck()) return null;
+    const provider = this.selectedProvider();
+    if (!provider?.id || this.isFreeBooking() || this.requiresStation()) return null;
+    const day = date.split('T')[0];
+    const start = this.timeToMinutes(startTime);
+    let end = this.timeToMinutes(endTime);
+    // S21: an end at or before the start is on the next day (23:00 → 01:00).
+    if (end <= start) end += 24 * 60;
+    const busy = (this.bookingsByDate()[day] ?? []).some((b) => {
+      if (bookingProviderId(b) !== provider.id || !occupiesAgenda(b)) return false;
+      const span = bookingDaySpan(b, day);
+      return this.timeToMinutes(span.start) < end && start < this.timeToMinutes(span.end);
+    });
+    if (!busy) return null;
+    const name = providerDisplayName(provider) || 'El profesional';
+    return `Ocupado: ${name} ya tiene una cita a esa hora. Elige otra hora.`;
   }
 
   /**
@@ -1542,6 +1604,8 @@ export class ReservationFormModalComponent {
    * del rango visual 7-22 del day-view aunque esté fuera del horario real.
    */
   validateTimeAgainstProviderSchedule(date: string, startTime: string, endTime: string): string | null {
+    const busyMessage = this.chosenProviderBusyMessage(date, startTime, endTime);
+    if (busyMessage) return busyMessage;
     const blocks = this.providerScheduleBlocks();
     if (!blocks.length) {
       // S19: an hour inside a slot the backend returned as booked is "reservado", not closed.

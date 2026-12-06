@@ -39,6 +39,7 @@ import {
   RegisterPrepayPaymentDto,
   StartBookingDto,
   AssignBookingProviderDto,
+  FreeProvidersQueryDto,
 } from './dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import {
@@ -162,6 +163,26 @@ export class ReservationsController {
       result,
       'Disponibilidad obtenida exitosamente',
     );
+  }
+
+  /**
+   * QUI-1157 — professionals free at the exact time tapped on the calendar,
+   * with the rule the booking is saved with, so the quick booking only offers
+   * them. `checked: false` = saving does not check the agenda for this service.
+   */
+  @Get('availability/:productId/free-providers')
+  @Permissions('store:reservations:read')
+  async getFreeProviders(
+    @Param('productId', ParseIntPipe) productId: number,
+    @Query() query: FreeProvidersQueryDto,
+  ) {
+    const result = await this.reservationsService.getFreeProvidersForBooking(
+      productId,
+      query.date,
+      query.start_time,
+      query.end_time,
+    );
+    return this.responseService.success(result, 'Profesionales libres obtenidos');
   }
 
   /**

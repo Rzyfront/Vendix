@@ -3,6 +3,7 @@ import { Component, input, output, signal, computed, inject, DestroyRef } from '
 import { DecimalPipe } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
+import type { FreeProvidersAtTime } from '../../../interfaces/reservation.interface';
 import {
   ModalComponent,
   ButtonComponent,
@@ -14,7 +15,7 @@ import {
 import { ReservationsService } from '../../../services/reservations.service';
 import { ToastService } from '../../../../../../../shared/components';
 import { environment } from '../../../../../../../../environments/environment';
-import { debounceTime, Subject, switchMap, of } from 'rxjs';
+import { debounceTime, Subject, switchMap, of, forkJoin, catchError, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { formatArrivalTime, isDateOnlyBookingService } from '../../../utils/service-duration.util';
@@ -65,6 +66,30 @@ export class QuickBookFromSlotModalComponent {
   selectedProvider = signal<any>(null);
   loadingProviders = signal(false);
   skipAvailability = signal(false);
+
+  /**
+   * QUI-1157 — who is free at the tapped time, read with the rule the booking is
+   * saved with. null while unknown, for a service booked by date, or when the
+   * read failed: then every professional of the service is offered, as before.
+   */
+  freeCheck = signal<FreeProvidersAtTime | null>(null);
+  private readonly freeProviderIds = computed<Set<number> | null>(() => {
+    const check = this.freeCheck();
+    return check?.checked ? new Set(check.providers.map((p) => p.id)) : null;
+  });
+  /**
+   * Professionals offered: only the free ones. Booking without checking the
+   * availability keeps offering all of them, the busy ones marked «Ocupado».
+   */
+  readonly visibleProviders = computed(() => {
+    const free = this.freeProviderIds();
+    if (!free || this.skipAvailability()) return this.providers();
+    return this.providers().filter((p) => free.has(p.id));
+  });
+  /** Nobody is free at the tapped time: said before the form, and it cannot continue. */
+  readonly nobodyFree = computed(
+    () => this.freeProviderIds()?.size === 0 && !this.skipAvailability(),
+  );
 
   customerSearch = signal('');
   customers = signal<any[]>([]);
@@ -144,6 +169,7 @@ export class QuickBookFromSlotModalComponent {
     this.customerSearch.set('');
     this.customers.set([]);
     this.providers.set([]);
+    this.freeCheck.set(null);
     this.selectedProvider.set(null);
     this.skipAvailability.set(false);
     this.loadServices();
@@ -178,14 +204,50 @@ export class QuickBookFromSlotModalComponent {
 
   private loadProviders(productId: number): void {
     this.loadingProviders.set(true);
-    this.reservationsService.getProvidersForService(productId)
-      .subscribe({
-        next: (providers) => {
-          this.providers.set(providers);
-          this.loadingProviders.set(false);
-        },
-        error: () => this.loadingProviders.set(false),
-      });
+    this.freeCheck.set(null);
+    forkJoin({
+      providers: this.reservationsService.getProvidersForService(productId),
+      free: this.freeProvidersCheck(productId),
+    }).subscribe({
+      next: ({ providers, free }) => {
+        this.providers.set(providers);
+        this.freeCheck.set(free);
+        this.loadingProviders.set(false);
+      },
+      error: () => this.loadingProviders.set(false),
+    });
+  }
+
+  /**
+   * QUI-1157 — who is free at the tapped time (same start and end the booking is
+   * sent with). A service booked by date has no time to check, and a failed read
+   * offers everyone, as before: saving still checks the agenda.
+   */
+  private freeProvidersCheck(productId: number): Observable<FreeProvidersAtTime | null> {
+    const date = this.prefilledDate();
+    const start = this.prefilledTime();
+    const end = this.getEndTime();
+    if (this.isDaysService() || !date || !start || !end) return of(null);
+    return this.reservationsService
+      .getFreeProvidersAt(productId, date, start, end)
+      .pipe(catchError(() => of(null)));
+  }
+
+  /** The professional is busy at the tapped time (only known when the agenda is checked). */
+  isBusyProvider(provider: any): boolean {
+    const free = this.freeProviderIds();
+    return !!free && !!provider && !free.has(provider.id);
+  }
+
+  /**
+   * Back to checking the availability: a busy professional picked while booking
+   * without checking is no longer offered, so «Cualquiera» is picked instead.
+   */
+  toggleSkipAvailability(): void {
+    this.skipAvailability.set(!this.skipAvailability());
+    if (!this.skipAvailability() && this.isBusyProvider(this.selectedProvider())) {
+      this.selectedProvider.set(null);
+    }
   }
 
   selectProvider(provider: any): void {
@@ -239,7 +301,7 @@ export class QuickBookFromSlotModalComponent {
   }
 
   goToConfirmation(): void {
-    if (this.selectedCustomer()) {
+    if (this.selectedCustomer() && !this.nobodyFree()) {
       this.currentStep.set(2);
     }
   }
