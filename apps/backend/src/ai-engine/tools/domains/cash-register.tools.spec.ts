@@ -1,4 +1,5 @@
 import {
+  BLIND_CLOSE_MOVEMENTS_MESSAGE,
   createCashRegisterTools,
   CashRegisterToolDeps,
 } from './cash-register.tools';
@@ -182,6 +183,43 @@ describe('cash-register.tools · caja', () => {
     ]);
     expect(out.meta).toEqual({ total: 25, page: 2, limit: 10, total_pages: 3 });
     expect(out.has_more).toBe(true);
+  });
+
+  describe('list_cash_session_movements con cierre ciego (QUI-1171)', () => {
+    const ROWS = [
+      { id: 1, type: 'sale', amount: 850000 },
+      { id: 2, type: 'cash_in', amount: 20000 },
+    ];
+
+    it('caja abierta con el flag: niega en español y no lee movimientos', async () => {
+      const { deps, byName } = buildTools();
+      deps.sessionsService.isBlindClose.mockResolvedValue(true);
+      deps.movementsService.findBySession = jest.fn().mockResolvedValue(ROWS);
+      const out = await run(byName.list_cash_session_movements, { session_id: 5 });
+      expect(out.error).toBe(BLIND_CLOSE_MOVEMENTS_MESSAGE);
+      expect(out.next_step).toContain('No estimes');
+      expect(out.data).toBeUndefined();
+      expect(JSON.stringify(out)).not.toContain('850000');
+      expect(deps.movementsService.findBySession).not.toHaveBeenCalled();
+    });
+
+    it('si el ajuste no se puede leer, falla cerrado', async () => {
+      const { deps, byName } = buildTools();
+      deps.sessionsService.isBlindClose.mockRejectedValue(new Error('boom'));
+      deps.movementsService.findBySession = jest.fn().mockResolvedValue(ROWS);
+      const out = await run(byName.list_cash_session_movements, { session_id: 5 });
+      expect(out.error).toBe(BLIND_CLOSE_MOVEMENTS_MESSAGE);
+      expect(deps.movementsService.findBySession).not.toHaveBeenCalled();
+    });
+
+    it('caja cerrada con el flag: lista todos los movimientos', async () => {
+      const { deps, byName } = buildTools();
+      deps.sessionsService.isBlindClose.mockResolvedValue(true);
+      deps.sessionsService.findOne.mockResolvedValue(CLOSED);
+      deps.movementsService.findBySession = jest.fn().mockResolvedValue(ROWS);
+      const out = await run(byName.list_cash_session_movements, { session_id: 5 });
+      expect(out.data).toEqual(ROWS);
+    });
   });
 
   it('open_cash_session previsualiza y abre', async () => {

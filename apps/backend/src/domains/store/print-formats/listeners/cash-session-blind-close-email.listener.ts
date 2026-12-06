@@ -61,7 +61,15 @@ export class CashSessionBlindCloseEmailListener {
   }
 
   private async send(event: CashRegisterClosedEvent): Promise<void> {
-    const owners = await this.findOwnerEmails(event.organization_id);
+    // La organización sale de la tienda (no del evento): el correo solo va a
+    // los dueños de esa organización.
+    const store = await this.globalPrisma.stores.findUnique({
+      where: { id: event.store_id },
+      select: { name: true, organization_id: true },
+    });
+    const owners = store
+      ? await this.findOwnerEmails(store.organization_id)
+      : [];
     if (owners.length === 0) {
       this.logger.warn(
         `Cierre ciego de la sesión ${event.session_id}: la tienda ${event.store_id} no tiene dueño con correo; no se envió el detalle.`,
@@ -71,10 +79,6 @@ export class CashSessionBlindCloseEmailListener {
 
     const sessions = this.moduleRef.get(SessionsService, { strict: false });
     const report = await sessions.getCloseReport(event.session_id);
-    const store = await this.globalPrisma.stores.findUnique({
-      where: { id: event.store_id },
-      select: { name: true },
-    });
     const tz = await resolveStoreTimezone(this.storePrisma, event.store_id);
     const at = (iso: string | null) => {
       if (!iso) return null;
@@ -122,14 +126,25 @@ export class CashSessionBlindCloseEmailListener {
     }
   }
 
-  /** Dueños (rol `owner`) activos de la organización de la tienda, con correo. */
+  /**
+   * Dueños activos de la organización de la tienda, con correo. El rol `owner`
+   * cuenta si es el del sistema (`organization_id` nulo) o el de esa misma
+   * organización: nunca un rol `owner` de otra organización.
+   */
   private async findOwnerEmails(organization_id: number): Promise<string[]> {
     const users = await this.globalPrisma.users.findMany({
       where: {
         organization_id,
         state: 'active',
         email: { not: null },
-        user_roles: { some: { roles: { name: 'owner' } } },
+        user_roles: {
+          some: {
+            roles: {
+              name: 'owner',
+              OR: [{ organization_id: null }, { organization_id }],
+            },
+          },
+        },
       },
       select: { email: true },
       orderBy: { id: 'asc' },

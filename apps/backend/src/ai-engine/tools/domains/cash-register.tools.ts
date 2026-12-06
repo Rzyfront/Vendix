@@ -49,6 +49,8 @@ const BLIND_CLOSE_PREVIEW_MESSAGE =
   'Irreversible: la sesión cerrada no se reabre. Cierre de caja ciego activo: se cierra con el efectivo contado, sin mostrar el esperado ni la diferencia.';
 const BLIND_CLOSE_REPORT_NEXT_STEP =
   'No estimes ni reconstruyas el esperado con otras lecturas. Cuando la caja se cierre, el reporte completo se consulta en Cajas registradoras.';
+export const BLIND_CLOSE_MOVEMENTS_MESSAGE =
+  'El cierre de caja ciego está activo: los movimientos y las ventas de una caja abierta no se muestran. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
 const BLIND_CLOSE_DONE_NEXT_STEP =
   'Caja cerrada. Con el cierre de caja ciego activo no se muestran el esperado ni la diferencia: no los calcules ni los pidas. El detalle queda en Cajas registradoras y llega por correo al dueño.';
 
@@ -544,6 +546,16 @@ export function createCashRegisterTools(
             error: `session_id inválido: ${String(args.session_id)}.`,
             next_step:
               'Ubica la sesión con list_cash_sessions y pasa su ID numérico.',
+          };
+        }
+        // QUI-1171 — caja no cerrada con cierre ciego: los movimientos (ventas,
+        // reembolsos) permitirían reconstruir el esperado; se niegan igual que
+        // el reporte. Falla cerrado si el ajuste no se puede leer.
+        const session = await loadSession(id);
+        if (session && session.status !== 'closed' && (await readBlindClose())) {
+          return {
+            error: BLIND_CLOSE_MOVEMENTS_MESSAGE,
+            next_step: BLIND_CLOSE_REPORT_NEXT_STEP,
           };
         }
         const page = clampPage(args.page);

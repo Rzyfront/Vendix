@@ -78,7 +78,12 @@ export class SessionsController {
   @Permissions('store:cash_registers:read')
   async findOne(@Param('id') id: string) {
     const session = await this.sessions_service.findOne(+id);
-    return this.response_service.success(session);
+    // QUI-1171 — caja abierta con cierre ciego: solo movimientos manuales.
+    const movements = await this.sessions_service.visibleMovements(
+      session.status,
+      session.movements,
+    );
+    return this.response_service.success({ ...session, movements });
   }
 
   @Get(':id/report')
@@ -148,7 +153,12 @@ export class SessionsController {
   @Get(':sessionId/movements')
   @Permissions('store:cash_registers:movements')
   async getMovements(@Param('sessionId') sessionId: string) {
-    const movements = await this.movements_service.findBySession(+sessionId);
+    // QUI-1171 — caja abierta con cierre ciego: solo movimientos manuales.
+    const status = await this.sessions_service.getSessionStatus(+sessionId);
+    const movements = await this.sessions_service.visibleMovements(
+      status,
+      await this.movements_service.findBySession(+sessionId),
+    );
     return this.response_service.success(movements);
   }
 

@@ -43,6 +43,10 @@ import { DispatchNotesService } from '../../../domains/store/dispatch-notes/disp
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
 
+/** QUI-1171 — arqueo de una caja abierta con el cierre ciego activo. */
+export const BLIND_CLOSE_STATUS_MESSAGE =
+  'El cierre de caja ciego está activo: el arqueo de una caja abierta (efectivo esperado, ventas y movimientos) no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
+
 export interface OrdersToolDeps {
   ordersService: OrdersService;
   dispatchNotesService: DispatchNotesService;
@@ -770,7 +774,27 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
 
         const scope = args.scope === 'store' ? 'store' : 'me';
 
-        const summarize = async (sessionId: number) => {
+        // QUI-1171 — «Cierre de caja ciego»: el arqueo de una caja no cerrada
+        // (esperado, ventas, movimientos) no se entrega. Falla cerrado si el
+        // ajuste no se puede leer.
+        const blindCloseActive = async (): Promise<boolean> => {
+          try {
+            return await sessionsService.isBlindClose();
+          } catch {
+            return true;
+          }
+        };
+
+        const summarize = async (
+          sessionId: number,
+          status: string,
+        ): Promise<Record<string, unknown>> => {
+          if (status !== 'closed' && (await blindCloseActive())) {
+            return {
+              no_disponible: BLIND_CLOSE_STATUS_MESSAGE,
+              nota: 'No estimes ni reconstruyas el esperado, las ventas ni los movimientos con otras lecturas.',
+            };
+          }
           const s = await sessionsService.getCashSummary(sessionId);
           return {
             base_apertura: num(s.opening),
@@ -814,11 +838,14 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               });
             }
             const session: any = await sessionsService.findOne(sessionId);
+            const arqueo = await summarize(sessionId, session.status);
             return JSON.stringify({
               alcance: 'sesión específica',
               sesion: describeSession(session),
-              movimientos_registrados: session.movements?.length ?? 0,
-              arqueo: await summarize(sessionId),
+              ...('no_disponible' in arqueo
+                ? {}
+                : { movimientos_registrados: session.movements?.length ?? 0 }),
+              arqueo,
             });
           }
 
@@ -849,7 +876,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               // Con una sola sesión abierta la pregunta "¿cuánto hay en caja?"
               // tiene una respuesta inequívoca; con varias hay que preguntar.
               ...(sesiones.length === 1
-                ? { arqueo: await summarize(sesiones[0].session_id) }
+                ? {
+                    arqueo: await summarize(
+                      sesiones[0].session_id,
+                      sesiones[0].estado,
+                    ),
+                  }
                 : {
                     nota: 'Hay más de una caja abierta. Pídele al usuario cuál le interesa y vuelve a llamar con session_id para ver su arqueo.',
                   }),
@@ -879,7 +911,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             alcance: 'usuario actual',
             hay_caja_abierta: true,
             sesion: describeSession(activa),
-            arqueo: await summarize(activa.id),
+            arqueo: await summarize(activa.id, activa.status),
           });
         } catch (error: any) {
           return JSON.stringify({

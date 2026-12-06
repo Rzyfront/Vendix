@@ -36,13 +36,22 @@ describe('SessionsController — Cierre de caja ciego (QUI-1171)', () => {
       })),
       assertCashSummaryAvailable: jest.fn(),
       getCashSummary: jest.fn().mockResolvedValue({ expected_cash_total: 910000 }),
+      findOne: jest.fn(),
+      getSessionStatus: jest.fn(),
+      visibleMovements: jest.fn(
+        async (status: string, movements: { type: string }[]) =>
+          blind && status !== 'closed'
+            ? movements.filter((m) => ['cash_in', 'cash_out'].includes(m.type))
+            : movements,
+      ),
     };
+    const movementsService = { findBySession: jest.fn() };
     const controller = new SessionsController(
       sessions as any,
-      {} as any,
+      movementsService as any,
       new ResponseService(),
     );
-    return { controller, sessions };
+    return { controller, sessions, movementsService };
   };
 
   it('flag activo: el cierre responde sin esperado, contado, diferencia ni resumen', async () => {
@@ -80,5 +89,46 @@ describe('SessionsController — Cierre de caja ciego (QUI-1171)', () => {
     sessions.assertCashSummaryAvailable.mockRejectedValue(denied);
     await expect(controller.getCashSummary('77')).rejects.toBe(denied);
     expect(sessions.getCashSummary).not.toHaveBeenCalled();
+  });
+
+  const MOVEMENTS = [
+    { id: 1, type: 'opening_balance', amount: 100000 },
+    { id: 2, type: 'sale', amount: 850000 },
+    { id: 3, type: 'cash_in', amount: 20000 },
+    { id: 4, type: 'refund', amount: 10000 },
+    { id: 5, type: 'cash_out', amount: 50000 },
+  ];
+
+  it('GET :id de una caja abierta con el flag: solo los ingresos/egresos manuales', async () => {
+    const { controller, sessions } = build(true);
+    sessions.findOne.mockResolvedValue({ id: 80, status: 'open', movements: MOVEMENTS });
+    const res: any = await controller.findOne('80');
+    expect(sessions.visibleMovements).toHaveBeenCalledWith('open', MOVEMENTS);
+    expect(res.data.movements.map((m: any) => m.type)).toEqual(['cash_in', 'cash_out']);
+    expect(JSON.stringify(res.data)).not.toContain('850000');
+  });
+
+  it('GET :id de una caja cerrada con el flag: todos los movimientos', async () => {
+    const { controller, sessions } = build(true);
+    sessions.findOne.mockResolvedValue({ id: 77, status: 'closed', movements: MOVEMENTS });
+    const res: any = await controller.findOne('77');
+    expect(res.data.movements).toHaveLength(5);
+  });
+
+  it('GET :sessionId/movements de una caja abierta con el flag: solo manuales', async () => {
+    const { controller, sessions, movementsService } = build(true);
+    sessions.getSessionStatus.mockResolvedValue('open');
+    movementsService.findBySession.mockResolvedValue(MOVEMENTS);
+    const res: any = await controller.getMovements('80');
+    expect(sessions.getSessionStatus).toHaveBeenCalledWith(80);
+    expect(res.data.map((m: any) => m.type)).toEqual(['cash_in', 'cash_out']);
+  });
+
+  it('GET :sessionId/movements con el flag apagado: todos, como hoy', async () => {
+    const { controller, sessions, movementsService } = build(false);
+    sessions.getSessionStatus.mockResolvedValue('open');
+    movementsService.findBySession.mockResolvedValue(MOVEMENTS);
+    const res: any = await controller.getMovements('80');
+    expect(res.data).toEqual(MOVEMENTS);
   });
 });

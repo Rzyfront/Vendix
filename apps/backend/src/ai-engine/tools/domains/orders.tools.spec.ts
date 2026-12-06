@@ -1,6 +1,10 @@
 import { order_channel_enum, order_state_enum } from '@prisma/client';
 import { SORTABLE_COLUMNS } from '../../../domains/store/orders/orders.service';
-import { createOrdersTools, OrdersToolDeps } from './orders.tools';
+import {
+  BLIND_CLOSE_STATUS_MESSAGE,
+  createOrdersTools,
+  OrdersToolDeps,
+} from './orders.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import {
   ErrorCodes,
@@ -45,6 +49,7 @@ describe('orders.tools · contrato T4', () => {
         findAll: jest.fn(),
         getActiveSession: jest.fn(),
         countOpenSessions: jest.fn(),
+        isBlindClose: jest.fn().mockResolvedValue(false),
       } as any,
       orderFlowService: {
         payOrder: jest.fn(),
@@ -833,6 +838,69 @@ describe('orders.tools · contrato T4', () => {
         ],
         arqueo: EXPECTED_ARQUEO,
       });
+    });
+
+    it('QUI-1171 cierre ciego: caja abierta → sin arqueo ni cifras', async () => {
+      const { deps, tools } = buildTools();
+      deps.sessionsService.isBlindClose.mockResolvedValue(true);
+      deps.sessionsService.getActiveSession.mockResolvedValue(SESSION);
+      deps.sessionsService.getCashSummary.mockResolvedValue(SUMMARY);
+
+      const answer: any = await run(tools, 'get_cash_session_status', {});
+
+      expect(answer.hay_caja_abierta).toBe(true);
+      expect(answer.arqueo.no_disponible).toBe(BLIND_CLOSE_STATUS_MESSAGE);
+      expect(deps.sessionsService.getCashSummary).not.toHaveBeenCalled();
+      const body = JSON.stringify(answer);
+      for (const amount of ['245000', '59500', '50000', '9500']) {
+        expect(body).not.toContain(amount);
+      }
+    });
+
+    it('QUI-1171 cierre ciego: session_id de caja abierta → sin arqueo ni conteo de movimientos', async () => {
+      const { deps, tools } = buildTools();
+      deps.sessionsService.isBlindClose.mockResolvedValue(true);
+      deps.sessionsService.findOne.mockResolvedValue({
+        ...SESSION,
+        movements: [{ type: 'sale', amount: 50000 }],
+      });
+
+      const answer: any = await run(tools, 'get_cash_session_status', {
+        session_id: 55,
+      });
+
+      expect(answer.arqueo.no_disponible).toBe(BLIND_CLOSE_STATUS_MESSAGE);
+      expect(answer.movimientos_registrados).toBeUndefined();
+      expect(deps.sessionsService.getCashSummary).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1171 cierre ciego: si el ajuste no se puede leer, falla cerrado', async () => {
+      const { deps, tools } = buildTools();
+      deps.sessionsService.isBlindClose.mockRejectedValue(new Error('db'));
+      deps.sessionsService.getActiveSession.mockResolvedValue(SESSION);
+
+      const answer: any = await run(tools, 'get_cash_session_status', {});
+
+      expect(answer.arqueo.no_disponible).toBe(BLIND_CLOSE_STATUS_MESSAGE);
+      expect(deps.sessionsService.getCashSummary).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1171 cierre ciego: una caja cerrada sí muestra su arqueo', async () => {
+      const { deps, tools } = buildTools();
+      deps.sessionsService.isBlindClose.mockResolvedValue(true);
+      deps.sessionsService.findOne.mockResolvedValue({
+        ...SESSION,
+        status: 'closed',
+        movements: [],
+      });
+      deps.sessionsService.getCashSummary.mockResolvedValue(SUMMARY);
+
+      const answer: any = await run(tools, 'get_cash_session_status', {
+        session_id: 55,
+      });
+
+      expect(answer.arqueo).toEqual(EXPECTED_ARQUEO);
+      expect(answer.movimientos_registrados).toBe(0);
     });
 
     it('(a) sad: session_id inválido → error sin leer la sesión', async () => {

@@ -197,6 +197,7 @@ describe('buildBlindCloseEmail — detalle del ticket de cierre (QUI-1171)', () 
 describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
   const setup = (overrides: {
     owners?: { email: string | null }[];
+    store?: { name: string; organization_id: number } | null;
     render?: jest.Mock;
     send?: jest.Mock;
   } = {}) => {
@@ -211,7 +212,15 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     const getCloseReport = jest.fn().mockResolvedValue(REPORT);
     const globalPrisma = {
       users: { findMany: usersFindMany },
-      stores: { findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Centro' }) },
+      stores: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(
+            overrides.store === undefined
+              ? { name: 'Tienda Centro', organization_id: 6 }
+              : overrides.store,
+          ),
+      },
     };
     const storePrisma = {
       store_settings: {
@@ -246,7 +255,14 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
         where: expect.objectContaining({
           organization_id: 6,
           state: 'active',
-          user_roles: { some: { roles: { name: 'owner' } } },
+          user_roles: {
+            some: {
+              roles: {
+                name: 'owner',
+                OR: [{ organization_id: null }, { organization_id: 6 }],
+              },
+            },
+          },
         }),
       }),
     );
@@ -304,6 +320,26 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
   it('sin dueño con correo no envía nada y no falla', async () => {
     const { listener, sendEmail } = setup({ owners: [] });
     await expect(listener.handle(EVENT)).resolves.toBeUndefined();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('toma los dueños de la organización de la tienda, no la del evento', async () => {
+    const { listener, usersFindMany } = setup({
+      store: { name: 'Tienda Centro', organization_id: 9 },
+    });
+    await listener.handle({ ...EVENT, organization_id: 6 });
+    const where = usersFindMany.mock.calls[0][0].where;
+    expect(where.organization_id).toBe(9);
+    expect(where.user_roles.some.roles).toEqual({
+      name: 'owner',
+      OR: [{ organization_id: null }, { organization_id: 9 }],
+    });
+  });
+
+  it('si la tienda no existe no busca dueños ni envía', async () => {
+    const { listener, sendEmail, usersFindMany } = setup({ store: null });
+    await expect(listener.handle(EVENT)).resolves.toBeUndefined();
+    expect(usersFindMany).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
   });
 

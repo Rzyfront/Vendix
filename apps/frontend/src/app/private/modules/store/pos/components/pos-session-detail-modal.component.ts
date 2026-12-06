@@ -21,6 +21,12 @@ import { CashSessionReportPrintService } from '../services/cash-session-report-p
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
+import { extractApiError } from '../../../../../shared/utils/http-error.util';
+
+/** QUI-1171 — 403 de `close-report` de una caja abierta con cierre ciego. */
+const BLIND_CLOSE_CODE = 'CASH_SESSION_BLIND_CLOSE_001';
+export const BLIND_CLOSE_OPEN_NOTICE =
+  'No disponible mientras la caja esté abierta: cierre de caja ciego activo';
 
 @Component({
   selector: 'app-pos-session-detail-modal',
@@ -107,6 +113,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
               {{ session()?.opening_amount | currency:0 }}
             </p>
           </div>
+          @if (!blindOpenNotice()) {
           <div class="sd-card sd-card-sales">
             <p class="sd-card-label">Ventas</p>
             <p class="sd-card-amount">
@@ -119,6 +126,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
               {{ totalRefunds() | currency:0 }}
             </p>
           </div>
+          }
           <div class="sd-card sd-card-movs">
             <p class="sd-card-label">Movimientos</p>
             <p class="sd-card-amount">
@@ -150,6 +158,11 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
           </div>
         } @else if (report(); as rep) {
           <app-cash-session-report [report]="rep"></app-cash-session-report>
+        } @else if (blindOpenNotice()) {
+          <div class="sd-empty" data-testid="blind-open-notice">
+            <app-icon name="lock" [size]="24" class="sd-empty-icon"></app-icon>
+            <p class="sd-empty-text">{{ blindOpenNoticeText }}</p>
+          </div>
         } @else {
           <div class="sd-empty">
             <p class="sd-empty-text">No pudimos cargar el resumen de la sesión</p>
@@ -622,6 +635,13 @@ export class PosSessionDetailModalComponent {
   readonly report = signal<CashSessionCloseReport | null>(null);
   readonly reportLoading = signal(false);
   readonly printing = signal(false);
+  /**
+   * QUI-1171 — Cajas registradoras pidió el reporte de una caja abierta con
+   * «Cierre de caja ciego» activo (403): se avisa en vez de un reporte vacío.
+   * El backend además solo entrega los movimientos manuales de esa caja.
+   */
+  readonly blindOpenNotice = signal(false);
+  readonly blindOpenNoticeText = BLIND_CLOSE_OPEN_NOTICE;
 
   readonly totalSales = signal(0);
   readonly totalRefunds = signal(0);
@@ -654,6 +674,7 @@ export class PosSessionDetailModalComponent {
         untracked(() => {
           this.movements.set([]);
           this.report.set(null);
+          this.blindOpenNotice.set(false);
           this.totalSales.set(0);
           this.totalRefunds.set(0);
           this.renderedAiSummary.set(markdownToHtml(this.session()?.ai_summary || ''));
@@ -693,6 +714,7 @@ export class PosSessionDetailModalComponent {
     if (!session || this.blindView()) return;
     const id = session.id;
     this.report.set(null);
+    this.blindOpenNotice.set(false);
     this.reportLoading.set(true);
     this.cashRegisterService
       .getCloseReport(id)
@@ -703,9 +725,12 @@ export class PosSessionDetailModalComponent {
           this.report.set(report);
           this.reportLoading.set(false);
         },
-        error: () => {
+        error: (err: unknown) => {
           if (this.session()?.id !== id) return;
           this.report.set(null);
+          this.blindOpenNotice.set(
+            extractApiError(err).code === BLIND_CLOSE_CODE,
+          );
           this.reportLoading.set(false);
         },
       });

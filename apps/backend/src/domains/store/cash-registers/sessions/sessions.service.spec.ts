@@ -1059,6 +1059,38 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       ).resolves.toBeUndefined();
     });
 
+    it('caja abierta con el flag: solo quedan los ingresos/egresos manuales', async () => {
+      blindSettings(true);
+      const movements = [
+        { id: 1, type: 'opening_balance' },
+        { id: 2, type: 'sale' },
+        { id: 3, type: 'cash_in' },
+        { id: 4, type: 'refund' },
+        { id: 5, type: 'cash_out' },
+      ];
+      await expect(
+        service.visibleMovements('open', movements),
+      ).resolves.toEqual([
+        { id: 3, type: 'cash_in' },
+        { id: 5, type: 'cash_out' },
+      ]);
+      await expect(
+        service.visibleMovements('suspended', movements),
+      ).resolves.toHaveLength(2);
+    });
+
+    it('caja cerrada o flag apagado: todos los movimientos', async () => {
+      const movements = [{ type: 'sale' }, { type: 'cash_in' }];
+      blindSettings(true);
+      await expect(
+        service.visibleMovements('closed', movements),
+      ).resolves.toBe(movements);
+      blindSettings(false);
+      await expect(
+        service.visibleMovements('open', movements),
+      ).resolves.toBe(movements);
+    });
+
     it('con el flag apagado, el resumen de efectivo sigue disponible', async () => {
       blindSettings(false);
       await expect(service.assertCashSummaryAvailable()).resolves.toBeUndefined();

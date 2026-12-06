@@ -244,6 +244,15 @@ export interface CashSummary {
 export const BLIND_CLOSE_OPEN_REPORT_MESSAGE =
   'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
 
+/**
+ * QUI-1171 — movimientos de una caja abierta que siguen visibles con el
+ * cierre ciego: los manuales que el cajero registra.
+ */
+export const BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES: readonly string[] = [
+  'cash_in',
+  'cash_out',
+];
+
 /** QUI-1171 — lo único que recibe el navegador tras un cierre ciego. */
 export interface BlindCloseResult {
   id: number;
@@ -536,6 +545,35 @@ export class SessionsService {
         BLIND_CLOSE_OPEN_REPORT_MESSAGE,
       );
     }
+  }
+
+  /**
+   * QUI-1171 — con el cierre ciego activo, de una caja que aún no se ha
+   * cerrado solo se ven los ingresos y egresos manuales (`cash_in`/`cash_out`)
+   * que el cajero registra: ni ventas, ni reembolsos, ni base, ni cierres.
+   * Las sesiones cerradas se ven completas.
+   */
+  async visibleMovements<T extends { type: string }>(
+    session_status: string,
+    movements: T[],
+  ): Promise<T[]> {
+    if (session_status === 'closed') return movements;
+    if (!(await this.isBlindClose())) return movements;
+    return movements.filter((movement) =>
+      BLIND_CLOSE_VISIBLE_MOVEMENT_TYPES.includes(movement.type),
+    );
+  }
+
+  /** Estado de una sesión de la tienda (404 si no existe). */
+  async getSessionStatus(session_id: number): Promise<string> {
+    const session = await this.prisma.cash_register_sessions.findFirst({
+      where: { id: session_id },
+      select: { status: true },
+    });
+    if (!session) {
+      throw new NotFoundException('Sesión de caja no encontrada');
+    }
+    return session.status;
   }
 
   /**

@@ -1,7 +1,11 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Observable, Subject, of } from 'rxjs';
-import { PosSessionDetailModalComponent } from './pos-session-detail-modal.component';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Observable, Subject, of, throwError } from 'rxjs';
+import {
+  BLIND_CLOSE_OPEN_NOTICE,
+  PosSessionDetailModalComponent,
+} from './pos-session-detail-modal.component';
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -27,13 +31,23 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
 
   const render = async (
     posSettings: unknown,
-    opts: { status?: string; inPos?: boolean; settings$?: Observable<unknown> } = {},
+    opts: {
+      status?: string;
+      inPos?: boolean;
+      settings$?: Observable<unknown>;
+      report$?: Observable<unknown>;
+      movements?: unknown[];
+    } = {},
   ) => {
     pos.set(posSettings);
-    getMovements = jasmine.createSpy('getMovements').and.returnValue(of(movements));
+    getMovements = jasmine
+      .createSpy('getMovements')
+      .and.returnValue(of(opts.movements ?? movements));
     // Sin reporte: el componente muestra el estado vacío y el test no depende
     // del reporte consolidado.
-    getCloseReport = jasmine.createSpy('getCloseReport').and.returnValue(of(null));
+    getCloseReport = jasmine
+      .createSpy('getCloseReport')
+      .and.returnValue(opts.report$ ?? of(null));
     getSettings = jasmine.createSpy('getSettings').and.returnValue(opts.settings$ ?? of({}));
     await TestBed.configureTestingModule({
       imports: [PosSessionDetailModalComponent],
@@ -117,6 +131,43 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     expect(host.querySelector('[data-testid="blind-close-detail-notice"]')).not.toBeNull();
     expect(getMovements).not.toHaveBeenCalled();
     expect(getCloseReport).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('Cajas registradoras, caja abierta con el flag: aviso del 403 en vez de un reporte vacío', async () => {
+    const denied = new HttpErrorResponse({
+      status: 403,
+      error: {
+        success: false,
+        error_code: 'CASH_SESSION_BLIND_CLOSE_001',
+        message: 'El cierre de caja ciego está activo',
+      },
+    });
+    const fixture = await render(blind, {
+      status: 'open',
+      report$: throwError(() => denied),
+      movements: [
+        { id: 2, type: 'cash_in', amount: 20000, created_at: '2026-12-06T11:00:00Z' },
+      ],
+    });
+    const notice = host.querySelector('[data-testid="blind-open-notice"]');
+    expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain(BLIND_CLOSE_OPEN_NOTICE);
+    expect(pageText()).not.toContain('No pudimos cargar el resumen');
+    expect(pageText()).not.toContain('Reintentar');
+    expect(pageText()).not.toContain('Ventas');
+    expect(pageText()).not.toContain('Reembolsos');
+    fixture.destroy();
+  });
+
+  it('Cajas registradoras, otro error del reporte: sigue el «Reintentar» de hoy', async () => {
+    const fixture = await render(blind, {
+      status: 'closed',
+      report$: throwError(() => new HttpErrorResponse({ status: 500 })),
+    });
+    expect(host.querySelector('[data-testid="blind-open-notice"]')).toBeNull();
+    expect(pageText()).toContain('No pudimos cargar el resumen');
+    expect(pageText()).toContain('Ventas');
     fixture.destroy();
   });
 });
