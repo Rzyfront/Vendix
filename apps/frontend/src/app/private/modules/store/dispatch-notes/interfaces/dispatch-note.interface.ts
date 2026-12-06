@@ -116,6 +116,12 @@ export interface DispatchNote {
   sales_order_id?: number;
   order_id?: number | null;
   needs_collection?: boolean;
+  /**
+   * Saldo contra entrega que «Cobrar y cerrar» cobraría (proyección del
+   * backend, solo lectura). > 0 solo en remisiones entregadas fuera de ruta
+   * con saldo pendiente.
+   */
+  pending_collection_amount?: number;
   invoice_id?: number;
   emission_date: string;
   agreed_delivery_date?: string;

@@ -10,7 +10,9 @@ export const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
   confirmed: 'Confirmada',
   delivered: 'Entregada',
   received: 'Recibida',
-  invoiced: 'Facturada',
+  // UI-only label: the `invoiced` state means «cobrada y cerrada», not an
+  // electronic invoice (that is issued from the order).
+  invoiced: 'Cerrada',
   voided: 'Anulada',
 };
 

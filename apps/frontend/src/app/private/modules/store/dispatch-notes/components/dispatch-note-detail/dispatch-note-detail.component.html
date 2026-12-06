@@ -280,12 +280,6 @@
                 </button>
               </div>
             }
-            @if (dispatch_note().invoice) {
-              <div class="flex justify-between text-sm">
-                <span class="text-[var(--color-text-secondary)]">Factura</span>
-                <span class="text-[var(--color-text-primary)] font-medium">{{ dispatch_note().invoice?.invoice_number || '-' }}</span>
-              </div>
-            }
             @if (dispatch_note().dispatch_location) {
               <div class="flex justify-between text-sm">
                 <span class="text-[var(--color-text-secondary)]">Ubicación</span>

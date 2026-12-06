@@ -46,6 +46,7 @@ import {
 } from '../../constants/dispatch-note.constants';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { AssignRouteModalComponent } from '../assign-route-modal/assign-route-modal.component';
+import { InvoiceModalComponent } from '../invoice-modal/invoice-modal.component';
 import {
   DispatchNote,
   DispatchNoteStatus,
@@ -56,6 +57,17 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
+import {
+  canCloseWithoutCollection,
+  canCollectAndClose,
+  CLOSE_ERROR,
+  CLOSE_LABEL,
+  CLOSE_MESSAGE,
+  CLOSE_SUCCESS,
+  COLLECT_AND_CLOSE_ERROR,
+  COLLECT_AND_CLOSE_LABEL,
+  COLLECT_AND_CLOSE_SUCCESS,
+} from '../../utils/dispatch-collection.util';
 
 @Component({
   selector: 'app-dispatch-note-list',
@@ -69,6 +81,7 @@ import { extractApiError } from '../../../../../../shared/utils/http-error.util'
     EmptyStateComponent,
     CardComponent,
     AssignRouteModalComponent,
+    InvoiceModalComponent,
   ],
   templateUrl: './dispatch-note-list.component.html',
   styleUrls: ['./dispatch-note-list.component.scss'],
@@ -95,6 +108,9 @@ export class DispatchNoteListComponent {
   // Assign-route modal state
   readonly showAssignModal = signal(false);
   readonly assignTargetNote = signal<DispatchNote | null>(null);
+  /** «Cobrar y cerrar»: same modal as the detail (amount + link to the order). */
+  readonly showCollectModal = signal(false);
+  readonly collectTargetNote = signal<DispatchNote | null>(null);
 
   // Pagination
   readonly filters = signal<{ page: number; limit: number }>({ page: 1, limit: 10 });
@@ -118,7 +134,7 @@ export class DispatchNoteListComponent {
         { value: 'confirmed', label: 'Confirmada' },
         { value: 'delivered', label: 'Entregada' },
         { value: 'received', label: 'Recibida' },
-        { value: 'invoiced', label: 'Facturada' },
+        { value: 'invoiced', label: 'Cerrada' },
         { value: 'voided', label: 'Anulada' },
       ],
     },
@@ -329,11 +345,18 @@ export class DispatchNoteListComponent {
         !this.activeRoute(dn) && ['draft', 'confirmed'].includes(dn.status),
     },
     {
-      label: 'Facturar',
-      icon: 'file-plus',
+      label: COLLECT_AND_CLOSE_LABEL,
+      icon: 'hand-coins',
       action: (dn: DispatchNote) => this.invoiceDispatchNote(dn),
       variant: 'primary',
-      show: (dn: DispatchNote) => dn.status === 'delivered',
+      show: (dn: DispatchNote) => canCollectAndClose(dn),
+    },
+    {
+      label: CLOSE_LABEL,
+      icon: 'circle-check',
+      action: (dn: DispatchNote) => this.invoiceDispatchNote(dn),
+      variant: 'primary',
+      show: (dn: DispatchNote) => canCloseWithoutCollection(dn),
     },
     {
       label: 'Imprimir',
@@ -643,25 +666,62 @@ export class DispatchNoteListComponent {
   }
 
   async invoiceDispatchNote(dn: DispatchNote): Promise<void> {
-    const confirmed = await this.dialogService.confirm({
-      title: 'Facturar Remisión',
-      message: `Generar factura para la remisión ${dn.dispatch_number}?`,
-      confirmText: 'Facturar',
-      cancelText: 'Volver',
-    });
-    if (!confirmed) return;
-
+    if (canCloseWithoutCollection(dn)) {
+      const confirmed = await this.dialogService.confirm({
+        title: `${CLOSE_LABEL} ${dn.dispatch_number}`,
+        message: CLOSE_MESSAGE,
+        confirmText: CLOSE_LABEL,
+        cancelText: 'Volver',
+      });
+      if (confirmed) this.runInvoice(dn.id, true);
+      return;
+    }
+    // «Cobrar y cerrar» opens the detail modal with the fresh remisión: items,
+    // up-to-date pending balance and the link to the order.
     this.dispatchNotesService
-      .invoice(dn.id)
+      .getDispatchNote(dn.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (fresh) => {
+          if (!canCollectAndClose(fresh)) {
+            this.toastService.warning('La remisión ya no tiene saldo por cobrar.');
+            this.loadDispatchNotes();
+            return;
+          }
+          this.collectTargetNote.set(fresh);
+          this.showCollectModal.set(true);
+        },
+        error: (err) =>
+          this.toastService.error(extractApiError(err).message || COLLECT_AND_CLOSE_ERROR),
+      });
+  }
+
+  onCollectModalOpenChange(open: boolean): void {
+    this.showCollectModal.set(open);
+    if (!open) this.collectTargetNote.set(null);
+  }
+
+  /** The user confirmed «Cobrar y cerrar» in the modal. */
+  onCollectConfirmed(): void {
+    const dn = this.collectTargetNote();
+    this.onCollectModalOpenChange(false);
+    if (dn) this.runInvoice(dn.id, false);
+  }
+
+  private runInvoice(id: number, closeOnly: boolean): void {
+    this.dispatchNotesService
+      .invoice(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Factura generada exitosamente');
+          this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
           this.loadDispatchNotes();
         },
-        // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.
+        // QUI-893 B3: "Abre tu caja para registrar pagos." / cuentas divididas.
         error: (err) =>
-          this.toastService.error(extractApiError(err).message || 'Error al facturar la remisión'),
+          this.toastService.error(
+            extractApiError(err).message || (closeOnly ? CLOSE_ERROR : COLLECT_AND_CLOSE_ERROR),
+          ),
       });
   }
 

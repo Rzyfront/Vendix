@@ -24,6 +24,7 @@ Remisión suelta (sin parada activa: `dispatch_route_stops.status <> 'released'`
 - `DispatchNoteFlowService.invoice` llama `OrderFlowService.assertStandaloneCodInvoiceCashSession` ANTES de cambiar el estado → sin caja abierta de quien factura: 409 `CASH_SESSION_REQUIRED_001` y la remisión sigue entregada.
 - `dispatch_note.invoiced` lleva `user_id` y `cod_cash_collection`; el listener pasa `cashUserId` a `applyDispatchCodPayment`, que escribe una `sale` en efectivo (con `order_id` y `payment_id`) en la sesión de ese usuario dentro de la tx del pago.
 - Remisión en planilla, venta a crédito pura o caja apagada: igual que antes (la ruta recauda al cierre de planilla).
+- UI: la acción se llama **«Cobrar y cerrar»** (no emite factura electrónica; esa sale de la orden) y el estado `invoiced` se muestra como **«Cerrada»** (solo texto; enum y filtros intactos). Solo aparece si `pending_collection_amount > 0`, proyección de solo lectura que `findAll`/`findOne` calculan con `utils/cod-pending-collection.util.ts` (mismas reglas que el gate). Entregada sin saldo es estado final válido; el endpoint no rechaza nada nuevo.
 
 ## Encargado y tracking
 

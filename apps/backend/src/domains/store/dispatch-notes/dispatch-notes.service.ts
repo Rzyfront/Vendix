@@ -87,6 +87,10 @@ import {
 import { DispatchFulfillmentListener } from './listeners/dispatch-fulfillment.listener';
 import { POOL_PUBLISHABLE_ORDER_STATES } from '../carrier/carrier-pool.contract';
 import {
+  COD_PENDING_COLLECTION_ORDER_SELECT,
+  resolveCodPendingCollection,
+} from './utils/cod-pending-collection.util';
+import {
   emitCarrierRouteUpdated,
   type CarrierRouteNoticeRow,
 } from '../dispatch-routes/utils/carrier-route-guard';
@@ -125,6 +129,8 @@ const DISPATCH_NOTE_INCLUDE = {
       delivery_type: true,
       shipping_tax_amount: true,
       shipping_tax_name: true,
+      // «Cobrar y cerrar»: saldo contra entrega pendiente (solo lectura).
+      ...COD_PENDING_COLLECTION_ORDER_SELECT,
     },
   },
   invoice: {
@@ -3013,7 +3019,14 @@ export class DispatchNotesService {
             },
           },
           // QUI-1023: the list decides if «Entregar» asks for the courier.
-          order: { select: { id: true, delivery_type: true } },
+          // «Cobrar y cerrar»: saldo contra entrega pendiente (solo lectura).
+          order: {
+            select: {
+              id: true,
+              delivery_type: true,
+              ...COD_PENDING_COLLECTION_ORDER_SELECT,
+            },
+          },
           // Reverse relation so the list view can show which planilla
           // the remisión is currently assigned to (or '—' if unassigned).
           dispatch_route_stops: {
@@ -3046,6 +3059,7 @@ export class DispatchNotesService {
           note.customer_name,
           note.customer,
         ),
+        pending_collection_amount: resolveCodPendingCollection(note),
       })),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
@@ -3067,6 +3081,7 @@ export class DispatchNotesService {
         dispatch_note.customer_name,
         dispatch_note.customer,
       ),
+      pending_collection_amount: resolveCodPendingCollection(dispatch_note),
     };
   }
 

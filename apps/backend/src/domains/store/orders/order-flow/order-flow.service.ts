@@ -7898,10 +7898,26 @@ export class OrderFlowService {
     if (onRoute) return false;
     const order = await this.prisma.orders.findFirst({
       where: { id: note.order_id, store_id: input.storeId },
-      select: { id: true, remaining_balance: true, payment_form: true },
+      select: {
+        id: true,
+        remaining_balance: true,
+        payment_form: true,
+        active_financial_split_id: true,
+      },
     });
     if (!order || !(Number(order.remaining_balance) > 0)) return false;
     if (!(await this.isStandaloneCodCollectable(order))) return false;
+    // A split order is collected per account: `applyDispatchCodPayment` would
+    // reject it AFTER the remisión closed (listener swallows it) and the user
+    // would read «Saldo cobrado» with nothing collected. Block before any
+    // state change so the remisión stays «Entregada».
+    if (order.active_financial_split_id) {
+      throw new VendixHttpException(
+        FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED,
+        'No se puede cobrar y cerrar la remisión: la orden tiene cuentas divididas. Cobra cada cuenta desde la orden o cancela el reparto.',
+        { financial_split_id: order.active_financial_split_id },
+      );
+    }
     await this.sessionsService.assertSessionForSales(input.userId);
     return true;
   }

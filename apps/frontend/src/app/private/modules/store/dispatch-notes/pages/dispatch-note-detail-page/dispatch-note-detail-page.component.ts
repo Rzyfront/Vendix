@@ -6,6 +6,15 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { ROUTE_DRIVER_PREVAILS_HINT } from '../../utils/dispatch-shipping.util';
+import {
+  canCloseWithoutCollection,
+  CLOSE_ERROR,
+  CLOSE_LABEL,
+  CLOSE_MESSAGE,
+  CLOSE_SUCCESS,
+  COLLECT_AND_CLOSE_ERROR,
+  COLLECT_AND_CLOSE_SUCCESS,
+} from '../../utils/dispatch-collection.util';
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNotePdfViewerComponent } from '../../components/dispatch-note-pdf-viewer/dispatch-note-pdf-viewer.component';
 import {
@@ -268,7 +277,18 @@ export class DispatchNoteDetailPageComponent {
     this.showVoidModal.set(true);
   }
 
-  openInvoiceModal(dn: DispatchNote): void {
+  async openInvoiceModal(dn: DispatchNote): Promise<void> {
+    if (canCloseWithoutCollection(dn)) {
+      // Legacy sales-order remisión: nothing to collect, plain close.
+      const confirmed = await this.dialogService.confirm({
+        title: `${CLOSE_LABEL} ${dn.dispatch_number}`,
+        message: CLOSE_MESSAGE,
+        confirmText: CLOSE_LABEL,
+        cancelText: 'Volver',
+      });
+      if (confirmed) this.handleInvoice();
+      return;
+    }
     this.showInvoiceModal.set(true);
   }
 
@@ -334,16 +354,19 @@ export class DispatchNoteDetailPageComponent {
     if (!dn) return;
 
     this.showInvoiceModal.set(false);
+    const closeOnly = canCloseWithoutCollection(dn);
     this.dispatchNotesService.invoice(dn.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success('Factura generada exitosamente');
+          this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
           this.loadDispatchNote(dn.id);
         },
         // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.
         error: (err) =>
-          this.toastService.error(extractApiError(err).message || 'Error al facturar la remisión'),
+          this.toastService.error(
+            extractApiError(err).message || (closeOnly ? CLOSE_ERROR : COLLECT_AND_CLOSE_ERROR),
+          ),
       });
   }
 
