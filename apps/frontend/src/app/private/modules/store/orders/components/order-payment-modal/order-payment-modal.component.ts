@@ -158,6 +158,9 @@ export class OrderPaymentModalComponent {
   /** QUI-1169 r2: charge summary of the order's station session, loaded when `heldDeposit` is not given. */
   private readonly sessionCharge = signal<{ orderId: number; charge: SessionCharge | null } | null>(null);
   private sessionChargeKey: string | null = null;
+  /** QUI-1169 r3: state of the session anticipo read; confirming waits for it and never charges blind. */
+  readonly sessionChargeStatus = signal<'idle' | 'loading' | 'error'>('idle');
+  readonly depositLookupBlocks = computed<boolean>(() => this.sessionChargeStatus() !== 'idle');
   /** Política de propina configurada (el `allowTip` del template es el techo). */
   protected readonly tipPolicy = this.settingsFacade.tipPolicy;
   /** Base bruta de productos (la misma del backend): subtotal + IVA de la orden. */
@@ -174,7 +177,10 @@ export class OrderPaymentModalComponent {
       if (!this.isOpen() || this.heldDeposit() != null || this.isCreditOrder() || !order?.id || !sessionId) {
         if (!this.isOpen() && this.sessionChargeKey) {
           this.sessionChargeKey = null;
-          untracked(() => this.sessionCharge.set(null));
+          untracked(() => {
+            this.sessionCharge.set(null);
+            this.sessionChargeStatus.set('idle');
+          });
         }
         return;
       }
@@ -182,6 +188,7 @@ export class OrderPaymentModalComponent {
       if (this.sessionChargeKey === key) return;
       this.sessionChargeKey = key;
       const orderId = Number(order.id);
+      untracked(() => this.sessionChargeStatus.set('loading'));
       untracked(() =>
         this.injector
           .get(ServiceStationsService)
@@ -191,8 +198,12 @@ export class OrderPaymentModalComponent {
             next: (session: { order_id?: number | null; settled_at?: string | null; charge?: SessionCharge | null } | null) => {
               const owns = !!session && Number(session.order_id) === orderId && !session.settled_at;
               this.sessionCharge.set(owns ? { orderId, charge: session?.charge ?? null } : null);
+              this.sessionChargeStatus.set('idle');
             },
-            error: () => this.sessionCharge.set(null),
+            error: () => {
+              this.sessionCharge.set(null);
+              this.sessionChargeStatus.set('error');
+            },
           }),
       );
     });
@@ -362,6 +373,7 @@ export class OrderPaymentModalComponent {
   submitPayment(submit: PaymentSubmit): void {
     if (
       this.isProcessing() ||
+      this.depositLookupBlocks() ||
       this.depositCoversAll() ||
       this.creditAmountExceedsBalance(submit.amount) ||
       this.manualAmountExceedsBalance(submit.amount)

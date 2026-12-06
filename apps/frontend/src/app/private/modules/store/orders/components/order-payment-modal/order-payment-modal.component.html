@@ -40,6 +40,16 @@
     </p>
   }
 
+  @if (sessionChargeStatus() === 'loading') {
+    <p class="credit-cap" role="status" data-testid="deposit-loading">
+      Consultando el anticipo de la atención...
+    </p>
+  } @else if (sessionChargeStatus() === 'error') {
+    <p class="credit-cap" role="alert" data-testid="deposit-lookup-failed">
+      No se pudo consultar el anticipo de la atención. Cierra y vuelve a abrir el cobro para no cobrar el total.
+    </p>
+  }
+
   <div [class.hidden]="depositCoversAll()">
   <app-payment-collector
     #collector
@@ -107,7 +117,7 @@
       variant="primary"
       [fullWidth]="true"
       [loading]="isProcessing()"
-      [disabled]="isProcessing() || isApplyingCoupon() || depositCoversAll() || !collector.canSubmit() || creditAmountExceedsBalance(collector.effectiveTotal()) || manualAmountExceedsBalance(collector.effectiveBase()) || (isCreditOrder() && remainingBalance() <= 0)"
+      [disabled]="isProcessing() || isApplyingCoupon() || depositLookupBlocks() || depositCoversAll() || !collector.canSubmit() || creditAmountExceedsBalance(collector.effectiveTotal()) || manualAmountExceedsBalance(collector.effectiveBase()) || (isCreditOrder() && remainingBalance() <= 0)"
       (clicked)="collector.triggerSubmit()"
     >
       <app-icon slot="icon" name="check-circle" [size]="18" />

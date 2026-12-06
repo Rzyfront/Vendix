@@ -4,7 +4,7 @@ import type { PaymentSubmit } from '../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPaymentModalComponent } from './order-payment-modal.component';
 import type { Payment } from '../../interfaces/order.interface';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { ServiceStationsService } from '../../../reservations/components/service-stations/service-stations.service';
 
 describe('OrderPaymentModalComponent credit abonos', () => {
@@ -319,6 +319,34 @@ describe('OrderPaymentModalComponent — QUI-1169 r2 held anticipo', () => {
     expect(fixture.componentInstance.chargeAmount()).toBe(500000);
     expect(fixture.componentInstance.effectivePaidLines()).toEqual([]);
     expect(stations.getSession).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('r3: blocks confirming while the session anticipo is read, and after a failed read', () => {
+    const pending = new Subject<unknown>();
+    stations.getSession.and.returnValue(pending);
+    const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
+    const c = fixture.componentInstance;
+    const emitted: unknown[] = [];
+    c.paymentSubmitted.subscribe((v) => emitted.push(v));
+    expect(c.sessionChargeStatus()).toBe('loading');
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(0);
+    pending.error(new Error('network'));
+    expect(c.sessionChargeStatus()).toBe('error');
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(0);
+    fixture.destroy();
+  });
+
+  it('no regression: an order without session confirms without waiting for any read', () => {
+    const fixture = create({ isOpen: true, order: { id: 9, grand_total: 500000, payments: [] } });
+    const c = fixture.componentInstance;
+    const emitted: unknown[] = [];
+    c.paymentSubmitted.subscribe((v) => emitted.push(v));
+    expect(c.depositLookupBlocks()).toBeFalse();
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(1);
     fixture.destroy();
   });
 
