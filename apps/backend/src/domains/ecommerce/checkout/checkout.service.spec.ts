@@ -1950,6 +1950,47 @@ describe('CheckoutService - promotions and coupons', () => {
           { match_by_phone: false },
         );
       });
+
+      describe('QUI-1121 — una reserva sin cuenta nunca queda sin cliente', () => {
+        const enableGuestBooking = () =>
+          storePrisma.store_settings.findUnique.mockResolvedValue({
+            settings: { ecommerce: { checkout: { allow_guest_booking: true } } },
+          });
+
+        it.each([
+          ['sin correo', { first_name: 'Ana', phone: '3001234567' }],
+          ['sin teléfono', { first_name: 'Ana', email: 'ana@example.com' }],
+          ['con correo inválido', { first_name: 'Ana', email: 'ana@', phone: '3001234567' }],
+        ])('%s rechaza con STATION_BOOKING_014 sin crear cliente, reserva ni orden', async (_label, guest) => {
+          mockServiceProducts();
+          const { reservations } = mockBookingLinking();
+          mockOrderCreate(10000);
+          enableGuestBooking();
+          const resolve = (service as any).customersService.resolveGuestCustomerForCheckout;
+
+          await expect(
+            service.checkout({ ...guestDto, guest_customer: guest } as any),
+          ).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_014', status: 400 });
+
+          expect(resolve).not.toHaveBeenCalled();
+          expect(reservations.create).not.toHaveBeenCalled();
+          expect(prisma.orders.create).not.toHaveBeenCalled();
+        });
+
+        it('si el cliente invitado no se resuelve, rechaza en vez de crear la reserva sin cliente', async () => {
+          mockServiceProducts();
+          const { reservations } = mockBookingLinking();
+          mockOrderCreate(10000);
+          enableGuestBooking();
+          (service as any).customersService.resolveGuestCustomerForCheckout.mockResolvedValue(null);
+
+          await expect(service.checkout({ ...guestDto } as any)).rejects.toMatchObject({
+            errorCode: 'STATION_BOOKING_014',
+          });
+          expect(reservations.create).not.toHaveBeenCalled();
+          expect(prisma.orders.create).not.toHaveBeenCalled();
+        });
+      });
     });
 
     it('two bookings without station for two cart units are both created and linked to the order', async () => {
