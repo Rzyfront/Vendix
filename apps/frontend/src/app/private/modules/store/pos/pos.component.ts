@@ -653,6 +653,7 @@ export function resolvePosPaymentCustomerName(
           <app-pos-session-detail-modal
             [isOpen]="showSessionDetailModal()"
             [session]="activeSession()"
+            [applyBlindClose]="true"
             (isOpenChange)="onSessionDetailChange($event)"
           ></app-pos-session-detail-modal>
         }
@@ -5048,6 +5049,12 @@ export class PosComponent {
     this.cashRegisterService.activeSession.set(null);
     this.showSessionCloseModal.set(false);
     this.focusSearchSoon();
+
+    // QUI-1171 — cierre de caja ciego: sin diferencia ni resumen IA.
+    if (session.blind_close) {
+      this.toastService.info('Caja cerrada', 'Cierre de Caja', 6000);
+      return;
+    }
 
     this.closedSessionIdForSummary.set(session.id);
     this.showAISummaryModal.set(true);

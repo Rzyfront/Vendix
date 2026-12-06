@@ -88,6 +88,9 @@ import { WithholdingPracticedDataProvider } from './providers/withholding-practi
 import { WithholdingSufferedDataProvider } from './providers/withholding-suffered.provider';
 import { WithholdingEmployeeCertificateDataProvider } from './providers/withholding-employee.provider';
 import { CashSessionCloseDataProvider } from './providers/cash-session-close.provider';
+// QUI-1171 — correo al dueño con el ticket de cierre tras un «Cierre de caja ciego».
+import { CashSessionBlindCloseEmailListener } from './listeners/cash-session-blind-close-email.listener';
+import { EmailModule } from '../../../email/email.module';
 // [print-fiscal-gate] — `FiscalProductionReadinessService` se aloja en
 // `invoicing/providers` y se exporta vía `InvoiceProviderModule`. Sin este
 // import, Nest no resuelve la inyección de `PrintFiscalGateService` en este
@@ -113,6 +116,7 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
     // ADR-15 §4 — hoja, sin `forwardRef`: no hay ciclo que romper porque
     // este módulo no vuelve acá. Ver el import arriba.
     DispatchNotePdfModule,
+    EmailModule,
   ],
   // ORDEN DELIBERADO. `PrintTemplatesLibraryController` sirve
   // `store/print-formats/library`; `PrintFormatsController` sirve
@@ -128,6 +132,7 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
     StoreTenantGuard,
     PrintFormatsService,
     PrintGatewayService,
+    CashSessionBlindCloseEmailListener,
     PrintTemplateCompilerService,
     PrintLayoutComposerService,
     PrintFiscalValidatorService,

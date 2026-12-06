@@ -240,6 +240,29 @@ export interface CashSummary {
   cash_breakdown: CashBreakdown;
 }
 
+/** QUI-1171 — lo único que recibe el navegador tras un cierre ciego. */
+export interface BlindCloseResult {
+  id: number;
+  status: string;
+  cash_register_id: number;
+  closed_at: Date | null;
+  register: { id: number; name: string } | null;
+  blind_close: true;
+}
+
+/** Payload de `cash_register.closed` (contabilidad y correo de cierre ciego). */
+export interface CashRegisterClosedEvent {
+  session_id: number;
+  store_id: number;
+  organization_id: number;
+  expected_amount: number;
+  actual_amount: number;
+  difference: number;
+  user_id: number | null;
+  /** QUI-1171 — el cierre se hizo con «Cierre de caja ciego» activo. */
+  blind_close: boolean;
+}
+
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
@@ -469,10 +492,67 @@ export class SessionsService {
     return session;
   }
 
-  async closeSession(session_id: number, dto: CloseSessionDto) {
+  /**
+   * QUI-1171 — «Cierre de caja ciego» (`pos.cash_register.blind_close`).
+   * Solo `true` lo activa: ausente o inválido = cierre normal.
+   */
+  async isBlindClose(): Promise<boolean> {
+    const settings = await this.settingsService.getSettings();
+    return (
+      (settings as { pos?: { cash_register?: { blind_close?: unknown } } })
+        ?.pos?.cash_register?.blind_close === true
+    );
+  }
+
+  /**
+   * QUI-1171 — con el cierre ciego activo, el resumen de efectivo (esperado
+   * incluido) no viaja al navegador. Quien necesite el detalle lo ve en Cajas
+   * registradoras (`close-report`, según sus permisos) o en el correo del dueño.
+   */
+  async assertCashSummaryAvailable(): Promise<void> {
+    if (await this.isBlindClose()) {
+      throw new VendixHttpException(
+        ErrorCodes.CASH_SESSION_BLIND_CLOSE_001,
+        'El cierre de caja ciego está activo: el resumen de la caja no se muestra al cerrar.',
+      );
+    }
+  }
+
+  /**
+   * QUI-1171 — respuesta del cierre ciego: confirma el cierre sin montos
+   * (ni esperado, ni contado, ni diferencia, ni resumen).
+   */
+  toBlindCloseResult(session: {
+    id: number;
+    status: string;
+    cash_register_id: number;
+    closed_at: Date | null;
+    register?: { id: number; name: string } | null;
+  }): BlindCloseResult {
+    return {
+      id: session.id,
+      status: session.status,
+      cash_register_id: session.cash_register_id,
+      closed_at: session.closed_at,
+      register: session.register
+        ? { id: session.register.id, name: session.register.name }
+        : null,
+      blind_close: true,
+    };
+  }
+
+  async closeSession(
+    session_id: number,
+    dto: CloseSessionDto,
+    options: { blind_close?: boolean } = {},
+  ) {
     const context = RequestContextService.getContext()!;
     const actual_closing_amount = Number(dto.actual_closing_amount);
     const closed_at = new Date();
+    // QUI-1171 — en cierre ciego el cajero nunca vio un esperado: el servidor
+    // lo calcula aquí, dentro del lock, y no compara contra lo que diga el
+    // cliente (la protección de QUI-572 queda del lado del servidor).
+    const blind_close = options.blind_close ?? (await this.isBlindClose());
 
     const closed_session = await this.prisma.$transaction(async (tx: any) => {
       // Todos los escritores de movimientos/órdenes de esta sesión deben tomar
@@ -574,7 +654,7 @@ export class SessionsService {
       });
       const summary_breakdown = this.computeCashSummary(session, movements);
       const expected = summary_breakdown.expected_cash_total;
-      const seen = dto.expected_closing_amount_seen;
+      const seen = blind_close ? null : dto.expected_closing_amount_seen;
       if (seen != null && differsByAtLeastCents(Number(seen), expected, 2)) {
         throw new VendixHttpException(
           ErrorCodes.CASH_SESSION_EXPECTED_STALE_001,
@@ -746,6 +826,7 @@ export class SessionsService {
         actual_amount: Number(closed_session.actual_closing_amount),
         difference: Number(closed_session.difference),
         user_id: closed_session.closed_by,
+        blind_close,
       });
     }
 

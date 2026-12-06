@@ -9084,6 +9084,15 @@ export const ErrorCodes = {
       'The expected cash amount changed after the client read it; refresh the summary before closing',
   },
 
+  // QUI-1171 — «Cierre de caja ciego»: con el ajuste activo el servidor no
+  // entrega el resumen ni el esperado de una sesión abierta al navegador.
+  CASH_SESSION_BLIND_CLOSE_001: {
+    code: 'CASH_SESSION_BLIND_CLOSE_001',
+    httpStatus: 403,
+    devMessage:
+      'Blind cash close is enabled: the cash summary of an open session is not available',
+  },
+
   // QUI-920 — guardia transaccional al cerrar caja con órdenes pendientes.
   CASH_SESSION_PENDING_001: {
     code: 'CASH_SESSION_PENDING_001',

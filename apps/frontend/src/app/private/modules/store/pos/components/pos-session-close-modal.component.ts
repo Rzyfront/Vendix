@@ -10,7 +10,7 @@ import {
   DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { EMPTY, finalize, forkJoin, fromEvent, interval } from 'rxjs';
+import { EMPTY, finalize, forkJoin, fromEvent, interval, of } from 'rxjs';
 import { catchError, filter, switchMap } from 'rxjs/operators';
 import {
   FormBuilder,
@@ -62,6 +62,8 @@ const VOID_ORDER_STATES = ['cancelled', 'refunded'];
 const AMOUNT_TOLERANCE_CENTS = 2;
 
 const EXPECTED_STALE_CODE = 'CASH_SESSION_EXPECTED_STALE_001';
+/** QUI-1171 — el servidor niega el resumen porque el cierre ciego está activo. */
+const BLIND_CLOSE_CODE = 'CASH_SESSION_BLIND_CLOSE_001';
 const STALE_ORDER_CODE = 'ORD_CASH_SESSION_ORDER_STALE_001';
 
 const CASH_CLOSE_ERROR_MESSAGES: Record<string, string> = {
@@ -129,7 +131,13 @@ function staleExpectedNow(err: unknown): number | null {
 
       <!-- Body -->
       <div class="sc-body">
-        @if (closedSession()) {
+        @if (closedSession() && blindClosed()) {
+          <!-- QUI-1171: cierre de caja ciego, sin montos ni reporte -->
+          <div class="sc-blind sc-blind-done" data-testid="blind-close-done">
+            <app-icon name="check-circle" [size]="18"></app-icon>
+            <span>Caja cerrada.</span>
+          </div>
+        } @else if (closedSession()) {
           <!-- Difference indicator -->
           @if (difference() !== null) {
             <div
@@ -306,6 +314,19 @@ function staleExpectedNow(err: unknown): number | null {
           (skip)="skipFailedFinishOrder()"
         />
 
+        @if (settingsPending()) {
+          <!-- Releyendo ajustes: sin cifras hasta saber si el cierre es ciego -->
+          <div class="sc-report-state">
+            <app-icon name="loader" [size]="18"></app-icon>
+            Preparando el cierre...
+          </div>
+        } @else if (blindClose()) {
+          <!-- QUI-1171: cierre de caja ciego, solo se pide el efectivo contado -->
+          <div class="sc-blind" data-testid="blind-close-notice">
+            <app-icon name="info" [size]="16"></app-icon>
+            <span>Cuenta el efectivo de la caja y escribe el total.</span>
+          </div>
+        } @else {
         <!-- Session summary cards -->
         @if (session()) {
           <div class="sc-cards">
@@ -325,15 +346,8 @@ function staleExpectedNow(err: unknown): number | null {
           </div>
         }
 
-        <!-- Movements Summary (QUI-1171: oculto en arqueo ciego) -->
-        @if (settingsPending()) {
-          <!-- Releyendo ajustes: no mostrar cifras hasta saber si hay arqueo ciego -->
-        } @else if (!showExpectedCash()) {
-          <div class="sc-blind" data-testid="blind-count-notice">
-            <app-icon name="info" [size]="16"></app-icon>
-            <span>Cuenta el efectivo de la caja y escribe el total. El resultado del arqueo se muestra al cerrar.</span>
-          </div>
-        } @else if (summary()) {
+        <!-- Movements Summary -->
+        @if (summary()) {
           <div class="sc-box">
             <p class="sc-box-title">Resumen de Movimientos</p>
             <div class="sc-rows">
@@ -421,25 +435,16 @@ function staleExpectedNow(err: unknown): number | null {
                 <app-icon name="alert-triangle" [size]="18"></app-icon>
               </div>
               <div class="sc-stale-text">
-                @if (showExpectedCash()) {
-                  <p class="sc-stale-title">
-                    El efectivo esperado cambió mientras contabas
-                  </p>
-                  <p class="sc-stale-sub">
-                    Entró un movimiento en esta caja.
-                  </p>
-                  <p class="sc-stale-amounts">
-                    {{ staleFrom() | currency: 0 }} →
-                    {{ summary()?.expected_cash_total | currency: 0 }}
-                  </p>
-                } @else {
-                  <p class="sc-stale-title">
-                    Entró un movimiento en esta caja mientras contabas
-                  </p>
-                  <p class="sc-stale-sub">
-                    Vuelve a contar el efectivo antes de cerrar.
-                  </p>
-                }
+                <p class="sc-stale-title">
+                  El efectivo esperado cambió mientras contabas
+                </p>
+                <p class="sc-stale-sub">
+                  Entró un movimiento en esta caja.
+                </p>
+                <p class="sc-stale-amounts">
+                  {{ staleFrom() | currency: 0 }} →
+                  {{ summary()?.expected_cash_total | currency: 0 }}
+                </p>
               </div>
             </div>
             <app-button
@@ -448,9 +453,11 @@ function staleExpectedNow(err: unknown): number | null {
               (clicked)="acceptNewExpected()"
             >
               <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
-              {{ showExpectedCash() ? 'Volver a contar con el monto nuevo' : 'Volver a contar' }}
+              Volver a contar con el monto nuevo
             </app-button>
           </div>
+        }
+
         }
 
         <!-- Form -->
@@ -484,15 +491,17 @@ function staleExpectedNow(err: unknown): number | null {
       <!-- Footer -->
       <div slot="footer" class="sc-footer">
         @if (closedSession()) {
-          <app-button
-            variant="outline"
-            size="md"
-            (clicked)="printReport()"
-            [disabled]="!report() || printing()"
-          >
-            <app-icon name="printer" [size]="16" slot="icon"></app-icon>
-            Imprimir
-          </app-button>
+          @if (!blindClosed()) {
+            <app-button
+              variant="outline"
+              size="md"
+              (clicked)="printReport()"
+              [disabled]="!report() || printing()"
+            >
+              <app-icon name="printer" [size]="16" slot="icon"></app-icon>
+              Imprimir
+            </app-button>
+          }
           <app-button variant="primary" size="md" (clicked)="finish()">
             Finalizar
           </app-button>
@@ -511,10 +520,8 @@ function staleExpectedNow(err: unknown): number | null {
               Cerrando...
             } @else if (refreshing()) {
               Verificando...
-            } @else if (expectedChanged() && showExpectedCash() && !settingsPending()) {
-              Confirmar cierre ({{ summary()?.expected_cash_total | currency: 0 }})
             } @else if (expectedChanged()) {
-              Confirmar cierre
+              Confirmar cierre ({{ summary()?.expected_cash_total | currency: 0 }})
             } @else {
               Cerrar Caja
             }
@@ -698,6 +705,12 @@ function staleExpectedNow(err: unknown): number | null {
       color: var(--color-text-secondary);
       font-size: 13px;
       line-height: 1.4;
+    }
+
+    .sc-blind-done {
+      color: var(--color-text-primary);
+      font-size: 15px;
+      font-weight: 600;
     }
 
     .sc-expected {
@@ -1024,7 +1037,7 @@ export class PosSessionCloseModalComponent {
   readonly pendingFingerprint = signal<string | null>(null);
   readonly pendingSeenFingerprint = signal<string | null>(null);
   readonly pendingChanged = signal(false);
-  readonly pendingCloseWarning = signal<{ count: number; expectedSeen: number; fingerprint: string } | null>(null);
+  readonly pendingCloseWarning = signal<{ count: number; expectedSeen: number | null; fingerprint: string } | null>(null);
   readonly selectedPending = signal<Record<number, CashSessionPendingOrder>>({});
   readonly pendingActionBusy = computed(
     () => this.pendingLoading() || this.finishWorkflowBusy(),
@@ -1057,38 +1070,22 @@ export class PosSessionCloseModalComponent {
   readonly expectedChanged = computed(() => this.staleFrom() !== null);
 
   private settingsFacade = inject(StoreSettingsFacade);
-  /**
-   * QUI-1171 — `pos.cash_register.show_expected_cash_on_close`. Apagado = arqueo
-   * ciego: no se muestra el resumen ni el esperado antes del conteo. Solo cambia
-   * la vista; el resumen se sigue cargando y el cierre envía el esperado igual.
-   * Ausente = true (comportamiento histórico).
-   */
-  readonly showExpectedCash = computed(
-    () =>
-      this.settingsFacade.pos()?.cash_register?.show_expected_cash_on_close !==
-      false,
-  );
-
   private storeSettingsService = inject(StoreSettingsService);
 
   /**
-   * QUI-1171 — el snapshot de ajustes se toma al iniciar sesión. Desde Cajas
-   * (sin pasar por el POS) un cambio del dueño no llegaría hasta re-loguear,
-   * así que cada apertura del modal relee los ajustes. Best-effort.
+   * QUI-1171 — «Cierre de caja ciego» (`pos.cash_register.blind_close`). Activo:
+   * el modal solo pide el efectivo contado (y notas); no pide el resumen al
+   * servidor (que además lo niega), no envía esperado y, tras cerrar, solo
+   * muestra «Caja cerrada», sin diferencia, reporte ni impresión.
    */
-  /** True mientras se releen los ajustes al abrir: el resumen espera. */
+  readonly blindClose = computed(
+    () => this.settingsFacade.pos()?.cash_register?.blind_close === true,
+  );
+  /** El cierre se confirmó en modo ciego: el estado Resultado no muestra montos. */
+  readonly blindClosed = signal(false);
+  /** True mientras se releen los ajustes al abrir: no se pide ni pinta nada. */
   readonly settingsPending = signal(false);
-
-  private refreshStoreSettings(): void {
-    this.settingsPending.set(true);
-    this.storeSettingsService
-      .getSettings({ forceRefresh: true })
-      .pipe(
-        finalize(() => this.settingsPending.set(false)),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe({ error: () => undefined });
-  }
+  private blindRetryDone = false;
 
   /** Etiquetas de método de pago: compartidas con el reporte y el ticket. */
   readonly methodLabels = CASH_METHOD_LABELS;
@@ -1119,6 +1116,8 @@ export class PosSessionCloseModalComponent {
       if (this.isOpen()) {
         untracked(() => {
           this.finished = false;
+          this.blindRetryDone = false;
+          this.blindClosed.set(false);
           this.closedSession.set(null);
           this.report.set(null);
           this.reportLoading.set(false);
@@ -1140,8 +1139,9 @@ export class PosSessionCloseModalComponent {
           this.pendingCloseWarning.set(null);
           this.selectedPending.set({});
           this.form.reset({ actual_closing_amount: null, closing_notes: '' });
-          this.refreshCloseState();
-          this.refreshStoreSettings();
+          // QUI-1171 — el snapshot de ajustes es del login: releerlo antes de
+          // pedir el resumen para respetar un cambio reciente del cierre ciego.
+          this.refreshSettingsThenState();
         });
       }
     });
@@ -1157,9 +1157,9 @@ export class PosSessionCloseModalComponent {
         switchMap((open) => (open ? interval(SUMMARY_POLL_MS) : EMPTY)),
         switchMap(() => {
           const session = this.session();
-          return session && !this.closedSession()
+          return session && !this.closedSession() && !this.settingsPending()
             ? forkJoin({
-                summary: this.cashRegisterService.getCashSummary(session.id),
+                summary: this.summaryRequest(session.id),
                 pending: this.cashRegisterService.getPendingOrders(
                   session.id,
                   this.pendingPage(),
@@ -1172,7 +1172,7 @@ export class PosSessionCloseModalComponent {
       .subscribe((next) => {
         this.pendingLoading.set(false);
         this.pendingError.set(false);
-        this.applySummary(next.summary);
+        if (next.summary) this.applySummary(next.summary);
         this.applyPendingOrders(next.pending);
       });
 
@@ -1186,13 +1186,38 @@ export class PosSessionCloseModalComponent {
     }
   }
 
+  /**
+   * QUI-1171 — relee los ajustes (best-effort) y después carga el estado del
+   * cierre, para no pedir el resumen si la tienda activó el cierre ciego.
+   */
+  private refreshSettingsThenState(): void {
+    this.settingsPending.set(true);
+    this.storeSettingsService
+      .getSettings({ forceRefresh: true })
+      .pipe(
+        finalize(() => {
+          this.settingsPending.set(false);
+          this.refreshCloseState();
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({ error: () => undefined });
+  }
+
+  /** Cierre ciego: el resumen (con el esperado) no se pide al servidor. */
+  private summaryRequest(session_id: number) {
+    return this.blindClose()
+      ? of(null)
+      : this.cashRegisterService.getCashSummary(session_id);
+  }
+
   refreshCloseState(options: { afterPendingOrderProcessing?: boolean } = {}): void {
     const session = this.session();
     if (!session) return;
     this.pendingLoading.set(true);
     this.pendingError.set(false);
     forkJoin({
-      summary: this.cashRegisterService.getCashSummary(session.id),
+      summary: this.summaryRequest(session.id),
       pending: this.cashRegisterService.getPendingOrders(
         session.id,
         this.pendingPage(),
@@ -1202,28 +1227,38 @@ export class PosSessionCloseModalComponent {
       .subscribe({
         next: ({ summary, pending }) => {
           this.pendingLoading.set(false);
-          this.applySummary(summary);
+          if (summary) this.applySummary(summary);
           this.applyPendingOrders(pending);
           if (options.afterPendingOrderProcessing) {
             // Completar órdenes puede registrar pagos en efectivo y cambiar el
             // esperado. Es un cambio provocado desde este mismo modal: adopta
             // el resumen fresco, actualiza la lista y exige un nuevo conteo
             // físico antes de permitir cerrar.
-            this.countedAgainst.set(summary.expected_cash_total);
+            this.countedAgainst.set(summary?.expected_cash_total ?? null);
             this.staleFrom.set(null);
             this.pendingSeenFingerprint.set(pending.fingerprint);
             this.pendingChanged.set(false);
             this.selectedPending.set({});
             this.form.get('actual_closing_amount')?.reset(null);
             this.toastService.info(
-              this.showExpectedCash()
-                ? 'Resumen actualizado. Vuelve a contar el efectivo antes de cerrar.'
-                : 'Datos de la caja actualizados. Vuelve a contar el efectivo antes de cerrar.',
+              this.blindClose()
+                ? 'Órdenes actualizadas. Vuelve a contar el efectivo antes de cerrar.'
+                : 'Resumen actualizado. Vuelve a contar el efectivo antes de cerrar.',
             );
           }
         },
         error: (err) => {
           this.pendingLoading.set(false);
+          // QUI-1171 — el servidor ya tiene el cierre ciego activo pero este
+          // navegador no lo sabía: releer ajustes y continuar en modo ciego.
+          if (
+            extractApiError(err).code === BLIND_CLOSE_CODE &&
+            !this.blindRetryDone
+          ) {
+            this.blindRetryDone = true;
+            this.refreshSettingsThenState();
+            return;
+          }
           this.pendingError.set(true);
           this.toastService.error(cashCloseErrorMessage(err, 'No pudimos cargar las órdenes pendientes.'));
         },
@@ -1254,14 +1289,13 @@ export class PosSessionCloseModalComponent {
 
   canClose(): boolean {
     const pending = this.pendingOrders();
-    const hasSummary = this.summary() !== null;
+    const hasSummary = this.blindClose() || this.summary() !== null;
     if (
       !this.form.valid ||
       !hasSummary ||
       !pending ||
       this.submitting() ||
       this.refreshing() ||
-      // QUI-1171 — no cerrar mientras se releen los ajustes del arqueo ciego.
       this.settingsPending() ||
       this.pendingLoading() ||
       this.pendingChanged()
@@ -1619,6 +1653,11 @@ export class PosSessionCloseModalComponent {
       this.acceptNewExpected();
     }
 
+    if (this.blindClose()) {
+      this.onBlindClose();
+      return;
+    }
+
     this.refreshing.set(true);
 
     // Revalidar efectivo y la huella de toda la lista ANTES de enviar. El
@@ -1658,9 +1697,7 @@ export class PosSessionCloseModalComponent {
           if (counted == null) {
             this.refreshing.set(false);
             this.toastService.warning(
-              this.showExpectedCash()
-                ? 'No pudimos mostrarte el efectivo esperado antes de contar. Revisa el resumen que acabamos de cargar y cierra de nuevo.'
-                : 'No pudimos verificar los datos de la caja. Cierra de nuevo.',
+              'No pudimos mostrarte el efectivo esperado antes de contar. Revisa el resumen que acabamos de cargar y cierra de nuevo.',
             );
             return;
           }
@@ -1674,9 +1711,7 @@ export class PosSessionCloseModalComponent {
           ) {
             this.refreshing.set(false);
             this.toastService.warning(
-              this.showExpectedCash()
-                ? 'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.'
-                : 'Entró un movimiento en esta caja mientras contabas. Vuelve a contar el efectivo antes de cerrar.',
+              'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.',
             );
             return;
           }
@@ -1706,6 +1741,53 @@ export class PosSessionCloseModalComponent {
       });
   }
 
+  /**
+   * QUI-1171 — cierre ciego: solo se revalidan las órdenes pendientes. El
+   * esperado lo calcula el servidor al cerrar (no se pide ni se envía).
+   */
+  private onBlindClose(): void {
+    this.refreshing.set(true);
+    const seenFingerprint = this.pendingSeenFingerprint();
+    this.cashRegisterService
+      .getPendingOrders(this.session()!.id, this.pendingPage())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (pending) => {
+          this.applyPendingOrders(pending);
+          if (
+            seenFingerprint === null ||
+            pending.fingerprint !== seenFingerprint ||
+            this.pendingChanged()
+          ) {
+            this.refreshing.set(false);
+            this.toastService.warning(
+              'Las órdenes pendientes cambiaron. Revisa la lista actual y vuelve a cerrar.',
+            );
+            return;
+          }
+          if (pending.count > 0) {
+            this.refreshing.set(false);
+            this.pendingCloseWarning.set({
+              count: pending.count,
+              expectedSeen: null,
+              fingerprint: pending.fingerprint,
+            });
+            return;
+          }
+          this.submitClose(null, {
+            pending_decision: 'resolved',
+            pending_fingerprint: pending.fingerprint,
+          });
+        },
+        error: (err) => {
+          this.refreshing.set(false);
+          this.toastService.error(
+            cashCloseErrorMessage(err, 'No pudimos actualizar las órdenes pendientes.'),
+          );
+        },
+      });
+  }
+
   onPendingWarningOpenChange(open: boolean): void {
     if (!open) this.pendingCloseWarning.set(null);
   }
@@ -1726,7 +1808,7 @@ export class PosSessionCloseModalComponent {
   }
 
   private submitClose(
-    expectedSeen: number,
+    expectedSeen: number | null,
     pendingDecision: CashSessionCloseDecision,
   ): void {
     this.submitting.set(true);
@@ -1738,7 +1820,7 @@ export class PosSessionCloseModalComponent {
         this.session()!.id,
         Number(actual_closing_amount),
         closing_notes,
-        expectedSeen,
+        expectedSeen ?? undefined,
         pendingDecision,
       )
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -1746,6 +1828,14 @@ export class PosSessionCloseModalComponent {
         next: (closedSession) => {
           this.submitting.set(false);
           this.refreshing.set(false);
+          // QUI-1171 — cierre ciego: el servidor responde sin montos; el modal
+          // solo muestra «Caja cerrada» (sin diferencia, reporte ni impresión).
+          if (closedSession.blind_close || expectedSeen == null) {
+            this.blindClosed.set(true);
+            this.toastService.success('Caja cerrada correctamente');
+            this.closedSession.set({ ...closedSession, blind_close: true });
+            return;
+          }
           this.difference.set(Number(closedSession.difference || 0));
           this.toastService.success('Caja cerrada correctamente');
           // El modal NO se cierra: pasa al estado Resultado. `sessionClosed`
@@ -1787,15 +1877,10 @@ export class PosSessionCloseModalComponent {
       // el envelope del 409 no incluye.
       this.refreshCloseState();
 
-      // QUI-1171: en arqueo ciego no se nombra el esperado ni un resumen oculto.
-      this.toastService.warning(
-        this.showExpectedCash()
-          ? cashCloseErrorMessage(
-              err,
-              'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.',
-            )
-          : 'Entró un movimiento en esta caja mientras contabas. Vuelve a contar el efectivo antes de cerrar.',
-      );
+      this.toastService.warning(cashCloseErrorMessage(
+        err,
+        'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.',
+      ));
       return;
     }
 

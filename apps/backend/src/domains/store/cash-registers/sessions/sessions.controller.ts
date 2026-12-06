@@ -91,6 +91,8 @@ export class SessionsController {
   @Get(':id/cash-summary')
   @Permissions('store:cash_registers:read')
   async getCashSummary(@Param('id') id: string) {
+    // QUI-1171 — con «Cierre de caja ciego» el esperado no viaja al navegador.
+    await this.sessions_service.assertCashSummaryAvailable();
     const summary = await this.sessions_service.getCashSummary(+id);
     return this.response_service.success(summary);
   }
@@ -116,9 +118,16 @@ export class SessionsController {
   @Permissions('store:cash_registers:close_session')
   @HttpCode(HttpStatus.OK)
   async closeSession(@Param('id') id: string, @Body() dto: CloseSessionDto) {
-    const session = await this.sessions_service.closeSession(+id, dto);
+    // QUI-1171 — cierre ciego: la respuesta confirma el cierre sin montos.
+    const blind_close = await this.sessions_service.isBlindClose();
+    const session = await this.sessions_service.closeSession(+id, dto, {
+      blind_close,
+    });
+    const body = blind_close
+      ? this.sessions_service.toBlindCloseResult(session)
+      : session;
     return this.response_service.success(
-      session,
+      body,
       'Session closed successfully',
     );
   }

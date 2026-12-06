@@ -73,6 +73,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
             <span class="sd-meta-label">Cierre:</span>
             <span class="sd-meta-value">{{ session()?.closed_at ? (session()?.closed_at | date : 'short') : '—' }}</span>
           </div>
+          @if (!blindView()) {
           <div>
             <span class="sd-meta-label">Diferencia:</span>
             @if (session()?.difference != null) {
@@ -83,18 +84,19 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
               <span class="sd-meta-empty">—</span>
             }
           </div>
+          }
         </div>
 
-        @if (settingsPending() && session()?.status !== 'closed') {
+        @if (settingsPending()) {
           <div class="sd-loading">
             <app-icon name="loader" [size]="20" class="sd-spin"></app-icon>
             Cargando detalle...
           </div>
-        } @else if (blindCount()) {
-          <!-- QUI-1171: arqueo ciego, sin cifras que permitan deducir el esperado -->
-          <div class="sd-blind" data-testid="blind-count-detail-notice">
+        } @else if (blindView()) {
+          <!-- QUI-1171: cierre de caja ciego, el POS no muestra montos ni historial -->
+          <div class="sd-blind" data-testid="blind-close-detail-notice">
             <app-icon name="info" [size]="16"></app-icon>
-            <span>La caja sigue abierta y la tienda usa arqueo ciego. Las ventas, los movimientos y el resumen se muestran después del cierre.</span>
+            <span>Cierre de caja ciego activo: el detalle de la caja lo ve el administrador en Cajas registradoras.</span>
           </div>
         } @else {
         <!-- Summary Cards -->
@@ -227,15 +229,17 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
 
       <!-- Footer -->
       <div slot="footer" class="sd-footer">
-        <app-button
-          variant="outline"
-          size="md"
-          (clicked)="printReport()"
-          [disabled]="blindCount() || settingsPending() || !report() || printing()"
-        >
-          <app-icon name="printer" [size]="16" slot="icon"></app-icon>
-          Imprimir
-        </app-button>
+        @if (!blindView() && !settingsPending()) {
+          <app-button
+            variant="outline"
+            size="md"
+            (clicked)="printReport()"
+            [disabled]="!report() || printing()"
+          >
+            <app-icon name="printer" [size]="16" slot="icon"></app-icon>
+            Imprimir
+          </app-button>
+        }
         <app-button variant="secondary" size="md" (clicked)="onClose()">
           Cerrar
         </app-button>
@@ -397,6 +401,19 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
       font-size: 14px;
       color: var(--color-neutral-600);
       margin: 0;
+    }
+
+    .sd-blind {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--color-border);
+      border-radius: 12px;
+      background: var(--color-surface-secondary);
+      color: var(--color-text-secondary);
+      font-size: 13px;
+      line-height: 1.4;
     }
 
     .sd-loading {
@@ -585,18 +602,6 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
       padding: 16px;
       text-align: center;
     }
-    .sd-blind {
-      display: flex;
-      align-items: flex-start;
-      gap: 8px;
-      padding: 10px 12px;
-      border: 1px solid var(--color-border);
-      border-radius: 12px;
-      background: var(--color-surface-secondary);
-      color: var(--color-text-secondary);
-      font-size: 13px;
-      line-height: 1.4;
-    }
     .session-header-details {
       padding: 8px 12px;
       background: var(--color-bg-secondary, #f9fafb);
@@ -628,20 +633,19 @@ export class PosSessionDetailModalComponent {
   private storeSettingsService = inject(StoreSettingsService);
 
   /**
-   * QUI-1171 — arqueo ciego (`pos.cash_register.show_expected_cash_on_close`
-   * en false): mientras la sesión no esté cerrada, el detalle no carga ni
-   * muestra ventas, reembolsos, movimientos ni el reporte (con «Debe tener»),
-   * porque con ellos se deduce el esperado antes del conteo. Ausente = mostrar.
+   * QUI-1171 — el POS pasa `true`: con «Cierre de caja ciego» activo el cajero
+   * no ve montos, reportes ni historial. Cajas registradoras no lo pasa y
+   * sigue mostrando el detalle completo (lo gobiernan los permisos del módulo).
    */
-  readonly blindCount = computed(
+  readonly applyBlindClose = input<boolean>(false);
+
+  readonly blindView = computed(
     () =>
-      !!this.session() &&
-      this.session()?.status !== 'closed' &&
-      this.settingsFacade.pos()?.cash_register?.show_expected_cash_on_close ===
-        false,
+      this.applyBlindClose() &&
+      this.settingsFacade.pos()?.cash_register?.blind_close === true,
   );
 
-  /** True mientras se releen los ajustes al abrir (sesión no cerrada). */
+  /** True mientras el POS relee los ajustes al abrir: no se pinta ni carga nada. */
   readonly settingsPending = signal(false);
 
   constructor() {
@@ -653,11 +657,10 @@ export class PosSessionDetailModalComponent {
           this.totalSales.set(0);
           this.totalRefunds.set(0);
           this.renderedAiSummary.set(markdownToHtml(this.session()?.ai_summary || ''));
+          if (!this.applyBlindClose()) return;
           // El snapshot de ajustes es del login: releerlo para respetar un
-          // cambio reciente del dueño (best-effort).
-          // Una sesión abierta espera la relectura para no cargar cifras que
-          // el arqueo ciego oculta.
-          this.settingsPending.set(this.session()?.status !== 'closed');
+          // cambio reciente del dueño antes de pedir cifras (best-effort).
+          this.settingsPending.set(true);
           this.storeSettingsService
             .getSettings({ forceRefresh: true })
             .pipe(
@@ -669,14 +672,13 @@ export class PosSessionDetailModalComponent {
       }
     });
 
-    // Carga los datos solo cuando el arqueo ciego no aplica; si el ajuste
-    // cambia tras el refresco, el efecto reacciona.
+    // Carga movimientos y reporte solo cuando el cierre ciego no aplica.
     effect(() => {
       if (
         this.isOpen() &&
         this.session() &&
         !this.settingsPending() &&
-        !this.blindCount()
+        !this.blindView()
       ) {
         untracked(() => {
           this.loadMovements();
@@ -688,7 +690,7 @@ export class PosSessionDetailModalComponent {
 
   loadReport(): void {
     const session = this.session();
-    if (!session || this.blindCount()) return;
+    if (!session || this.blindView()) return;
     const id = session.id;
     this.report.set(null);
     this.reportLoading.set(true);
@@ -711,7 +713,7 @@ export class PosSessionDetailModalComponent {
 
   async printReport(): Promise<void> {
     const report = this.report();
-    if (!report || this.printing() || this.blindCount()) return;
+    if (!report || this.printing() || this.blindView()) return;
     this.printing.set(true);
     try {
       await this.reportPrint.print(report);
@@ -723,7 +725,7 @@ export class PosSessionDetailModalComponent {
   }
 
   private loadMovements(): void {
-    if (!this.session() || this.blindCount()) return;
+    if (!this.session() || this.blindView()) return;
     this.loading.set(true);
 
     this.cashRegisterService.getMovements(this.session()!.id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({

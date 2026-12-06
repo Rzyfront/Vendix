@@ -516,21 +516,21 @@
 
         <div class="setting-cell">
           <app-setting-toggle
-            [formControl]="showExpectedCashOnCloseControl"
-            label="Mostrar Efectivo Esperado al Cerrar"
-            description="Apagado, quien cierra cuenta el efectivo sin ver el resumen ni el valor esperado"
+            [formControl]="blindCloseControl"
+            label="Cierre de caja ciego"
+            description="El cajero solo escribe el efectivo contado; no ve montos, reportes ni historial. El detalle lo ve el administrador en Cajas registradoras y le llega al dueño por correo."
             (changed)="onFieldChange()"
           ></app-setting-toggle>
           <div class="setting-cell__meta">
             <app-tooltip
-              content="Arqueo ciego: con el ajuste apagado, el cierre solo pide el conteo real y las notas. El sistema calcula y guarda igual el esperado, lo contado y la diferencia, que se ven después en el resultado del cierre y en los reportes."
+              content="Aplica a todos los usuarios de la tienda en el POS web. La app móvil todavía no lo aplica."
               position="top"
               size="sm"
               color="default"
             >
               <span class="help-chip">
                 <app-icon name="help-circle" size="12"></app-icon>
-                Arqueo ciego
+                Solo POS web
               </span>
             </app-tooltip>
           </div>

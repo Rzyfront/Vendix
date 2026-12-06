@@ -819,12 +819,12 @@ export interface CashRegisterSettings {
   require_closing_count: boolean;
   track_non_cash_payments: boolean;
   /**
-   * QUI-1171 — muestra al responsable del cierre el resumen de movimientos y
-   * el efectivo esperado ANTES de su conteo. Apagado = arqueo ciego: la vista
-   * se oculta pero el cálculo, la diferencia y los registros no cambian.
-   * Ausente = `true` (comportamiento histórico).
+   * QUI-1171 — «Cierre de caja ciego». Activo: quien cierra solo escribe el
+   * efectivo contado; el servidor calcula el esperado y la diferencia, no los
+   * devuelve al navegador y envía el detalle del cierre al correo del dueño.
+   * Ausente = `false` (cierre normal).
    */
-  show_expected_cash_on_close?: boolean;
+  blind_close?: boolean;
 }
 
 export interface TipsSettings {

@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
-import { Subject, of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { PosSessionCloseModalComponent } from './pos-session-close-modal.component';
 import { CashSessionPendingOrder, PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
@@ -86,62 +86,18 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
 });
 
 /**
- * QUI-1171: «Mostrar efectivo esperado al cerrar». Apagado = arqueo ciego; la
- * clave ausente conserva el comportamiento de siempre (se muestra).
+ * QUI-1171 — «Cierre de caja ciego». Activo: el modal solo pide el efectivo
+ * contado, no pide el resumen al servidor, no envía esperado y tras cerrar solo
+ * muestra «Caja cerrada» (sin diferencia, reporte ni impresión). Apagado o
+ * ausente: el cierre de siempre.
  */
-describe('PosSessionCloseModalComponent — visibilidad del efectivo esperado (QUI-1171)', () => {
+describe('PosSessionCloseModalComponent — Cierre de caja ciego (QUI-1171)', () => {
   const pos = signal<unknown>(null);
-
-  const create = async (posSettings: unknown) => {
-    pos.set(posSettings);
-    await TestBed.configureTestingModule({
-      imports: [PosSessionCloseModalComponent],
-      providers: [
-        provideZonelessChangeDetection(),
-        { provide: PosCashRegisterService, useValue: {} },
-        { provide: CashSessionReportPrintService, useValue: {} },
-        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
-        { provide: PaymentMethodsService, useValue: {} },
-        { provide: StoreSettingsService, useValue: { getSettings: () => of({}) } },
-        { provide: StoreSettingsFacade, useValue: { pos } },
-      ],
-    })
-      .overrideComponent(PosSessionCloseModalComponent, {
-        set: { template: '', imports: [] },
-      })
-      .compileComponents();
-    return TestBed.createComponent(PosSessionCloseModalComponent).componentInstance;
-  };
-
-  it('muestra el esperado cuando la tienda no tiene el ajuste (comportamiento actual)', async () => {
-    const component = await create({ cash_register: { enabled: true } });
-    expect(component.showExpectedCash()).toBeTrue();
-  });
-
-  it('muestra el esperado sin ajustes de POS cargados', async () => {
-    const component = await create(null);
-    expect(component.showExpectedCash()).toBeTrue();
-  });
-
-  it('muestra el esperado con el toggle encendido', async () => {
-    const component = await create({ cash_register: { show_expected_cash_on_close: true } });
-    expect(component.showExpectedCash()).toBeTrue();
-  });
-
-  it('oculta el esperado con el toggle apagado (arqueo ciego)', async () => {
-    const component = await create({ cash_register: { show_expected_cash_on_close: false } });
-    expect(component.showExpectedCash()).toBeFalse();
-  });
-});
-
-/**
- * QUI-1171 (ronda 1): lo que ve la persona en el modal real. Con el ajuste
- * apagado no aparece ninguna cifra del esperado: ni el resumen, ni el banner
- * de cambio durante el conteo, ni el monto del botón «Confirmar cierre».
- */
-describe('PosSessionCloseModalComponent — DOM del arqueo ciego (QUI-1171)', () => {
-  const pos = signal<unknown>(null);
-  const settingsRefresh = jasmine.createSpy('getSettings').and.returnValue(of({}));
+  const settingsRefresh = jasmine.createSpy('getSettings');
+  const getCashSummary = jasmine.createSpy('getCashSummary');
+  const getPendingOrders = jasmine.createSpy('getPendingOrders');
+  const closeSession = jasmine.createSpy('closeSession');
+  const getCloseReport = jasmine.createSpy('getCloseReport');
   const summary = {
     opening: 0,
     sales_total: 987654,
@@ -167,9 +123,18 @@ describe('PosSessionCloseModalComponent — DOM del arqueo ciego (QUI-1171)', ()
     data: [],
   };
 
-  const render = async (posSettings: unknown) => {
+  const render = async (posSettings: unknown, setup?: () => void) => {
     pos.set(posSettings);
     settingsRefresh.calls.reset();
+    settingsRefresh.and.returnValue(of({}));
+    getCashSummary.calls.reset();
+    getCashSummary.and.returnValue(of(summary));
+    getPendingOrders.calls.reset();
+    getPendingOrders.and.returnValue(of(pending));
+    closeSession.calls.reset();
+    getCloseReport.calls.reset();
+    getCloseReport.and.returnValue(new Subject());
+    setup?.();
     await TestBed.configureTestingModule({
       imports: [PosSessionCloseModalComponent],
       providers: [
@@ -184,15 +149,17 @@ describe('PosSessionCloseModalComponent — DOM del arqueo ciego (QUI-1171)', ()
         provideHttpClientTesting(),
         {
           provide: PosCashRegisterService,
-          useValue: {
-            getCashSummary: () => of(summary),
-            getPendingOrders: () => of(pending),
-          },
+          useValue: { getCashSummary, getPendingOrders, closeSession, getCloseReport },
         },
         { provide: CashSessionReportPrintService, useValue: {} },
         {
           provide: ToastService,
-          useValue: { warning: () => undefined, error: () => undefined, info: () => undefined },
+          useValue: {
+            warning: () => undefined,
+            error: () => undefined,
+            info: () => undefined,
+            success: () => undefined,
+          },
         },
         { provide: PaymentMethodsService, useValue: {} },
         { provide: StoreSettingsService, useValue: { getSettings: settingsRefresh } },
@@ -200,67 +167,143 @@ describe('PosSessionCloseModalComponent — DOM del arqueo ciego (QUI-1171)', ()
       ],
     }).compileComponents();
     const fixture = TestBed.createComponent(PosSessionCloseModalComponent);
-    fixture.componentRef.setInput('session', { id: 7, status: 'open' });
+    fixture.componentRef.setInput('session', {
+      id: 7,
+      status: 'open',
+      opening_amount: 50000,
+      opened_by_user: { id: 1, first_name: 'Ana', last_name: 'Torres' },
+    });
     fixture.componentRef.setInput('isOpen', true);
     await fixture.whenStable();
     return fixture;
   };
 
   const text = (el: HTMLElement) => el.textContent ?? '';
-
-  it('con el ajuste apagado no muestra el resumen ni la cifra del esperado', async () => {
-    const fixture = await render({ cash_register: { show_expected_cash_on_close: false } });
-    const page = fixture.nativeElement as HTMLElement;
-    expect(page.querySelector('[data-testid="blind-count-notice"]')).not.toBeNull();
-    expect(text(page)).not.toContain('Efectivo Esperado en Caja');
-    expect(text(page)).not.toContain('Resumen de Movimientos');
-    expect(text(page)).not.toContain('987');
-    fixture.destroy();
-  });
-
-  it('con el ajuste apagado el banner y el botón de confirmar no llevan montos', async () => {
-    const fixture = await render({ cash_register: { show_expected_cash_on_close: false } });
-    fixture.componentInstance.staleFrom.set(1000);
-    await fixture.whenStable();
-    const page = text(fixture.nativeElement as HTMLElement);
-    expect(page).toContain('Entró un movimiento en esta caja mientras contabas');
-    expect(page).toContain('Confirmar cierre');
-    expect(page).not.toContain('El efectivo esperado cambió');
-    expect(page).not.toContain('987');
-    fixture.destroy();
-  });
-
-  it('sin el ajuste (tienda actual) sigue mostrando el resumen y el esperado', async () => {
-    const fixture = await render({ cash_register: { enabled: true } });
-    const page = fixture.nativeElement as HTMLElement;
-    expect(page.querySelector('[data-testid="blind-count-notice"]')).toBeNull();
-    expect(text(page)).toContain('Efectivo Esperado en Caja');
-    expect(text(page)).toContain('987');
-    fixture.destroy();
-  });
-
-  it('relee los ajustes de la tienda al abrir (cambios del dueño sin re-login)', async () => {
-    const fixture = await render({ cash_register: { enabled: true } });
-    expect(settingsRefresh).toHaveBeenCalledWith({ forceRefresh: true });
-    fixture.destroy();
-  });
-
-  it('no muestra el resumen mientras relee los ajustes al abrir', async () => {
-    const settings$ = new Subject<unknown>();
-    settingsRefresh.and.returnValue(settings$);
-    const fixture = await render({ cash_register: { enabled: true } });
-    expect(text(fixture.nativeElement as HTMLElement)).not.toContain('Efectivo Esperado en Caja');
-    // Ronda 2 (P3): tampoco se puede cerrar con el ajuste aún sin releer.
+  const count = (fixture: { componentInstance: PosSessionCloseModalComponent }, amount: number) =>
     fixture.componentInstance.form
       .get('actual_closing_amount')!
-      .setValue(1000, { emitModelToViewChange: false });
+      .setValue(amount, { emitModelToViewChange: false });
+  const blind = { cash_register: { enabled: true, blind_close: true } };
+
+  it('activo: solo pide el efectivo contado y no pide ni muestra montos', async () => {
+    const fixture = await render(blind);
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('[data-testid="blind-close-notice"]')).not.toBeNull();
+    expect(text(page)).toContain('Conteo Real de Efectivo');
+    expect(text(page)).not.toContain('Resumen de Movimientos');
+    expect(text(page)).not.toContain('Efectivo Esperado en Caja');
+    expect(text(page)).not.toContain('Monto Apertura');
+    expect(text(page)).not.toContain('987');
+    expect(text(page)).not.toContain('50000');
+    expect(getCashSummary).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('activo: confirma sin enviar esperado y después solo muestra «Caja cerrada»', async () => {
+    const fixture = await render(blind);
+    closeSession.and.returnValue(
+      of({ id: 7, status: 'closed', cash_register_id: 1, blind_close: true }),
+    );
+    count(fixture, 120000);
+    fixture.componentInstance.onClose();
+    await fixture.whenStable();
+
+    expect(closeSession).toHaveBeenCalledWith(
+      7,
+      120000,
+      jasmine.anything(),
+      undefined,
+      jasmine.objectContaining({ pending_decision: 'resolved' }),
+    );
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('[data-testid="blind-close-done"]')).not.toBeNull();
+    expect(text(page)).toContain('Caja cerrada');
+    expect(text(page)).not.toContain('Imprimir');
+    expect(text(page)).not.toContain('Sobrante');
+    expect(text(page)).not.toContain('Faltante');
+    expect(getCloseReport).not.toHaveBeenCalled();
+    expect(getCashSummary).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('activo: «Finalizar» avisa el cierre ciego al POS (sin diferencia ni resumen IA)', async () => {
+    const fixture = await render(blind);
+    closeSession.and.returnValue(of({ id: 7, status: 'closed', blind_close: true }));
+    const emitted: unknown[] = [];
+    fixture.componentInstance.sessionClosed.subscribe((s) => emitted.push(s));
+    count(fixture, 1000);
+    fixture.componentInstance.onClose();
+    await fixture.whenStable();
+    fixture.componentInstance.finish();
+    expect(emitted).toEqual([jasmine.objectContaining({ id: 7, blind_close: true })]);
+    fixture.destroy();
+  });
+
+  it('apagado (o sin el ajuste): el cierre sigue igual que hoy', async () => {
+    const fixture = await render({ cash_register: { enabled: true } });
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('[data-testid="blind-close-notice"]')).toBeNull();
+    expect(text(page)).toContain('Resumen de Movimientos');
+    expect(text(page)).toContain('Efectivo Esperado en Caja');
+    expect(text(page)).toContain('987');
+
+    closeSession.and.returnValue(of({ id: 7, status: 'closed', difference: -1000 }));
+    count(fixture, 986654);
+    fixture.componentInstance.onClose();
+    await fixture.whenStable();
+    expect(closeSession).toHaveBeenCalledWith(
+      7,
+      986654,
+      jasmine.anything(),
+      987654,
+      jasmine.objectContaining({ pending_decision: 'resolved' }),
+    );
+    expect(getCloseReport).toHaveBeenCalledWith(7);
+    expect(text(page)).toContain('Faltante');
+    expect(text(page)).toContain('Imprimir');
+    fixture.destroy();
+  });
+
+  it('relee los ajustes al abrir y no pide el resumen mientras tanto', async () => {
+    const settings$ = new Subject<unknown>();
+    const fixture = await render({ cash_register: { enabled: true } }, () =>
+      settingsRefresh.and.returnValue(settings$),
+    );
+    expect(settingsRefresh).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(getCashSummary).not.toHaveBeenCalled();
+    count(fixture, 1000);
     expect(fixture.componentInstance.canClose()).toBeFalse();
 
+    // El dueño activó el cierre ciego: al terminar la relectura no se pide el resumen.
+    pos.set(blind);
     settings$.next({});
     settings$.complete();
     await fixture.whenStable();
-    expect(text(fixture.nativeElement as HTMLElement)).toContain('Efectivo Esperado en Caja');
-    settingsRefresh.and.returnValue(of({}));
+    expect(getCashSummary).not.toHaveBeenCalled();
+    expect(getPendingOrders).toHaveBeenCalled();
+    expect(
+      (fixture.nativeElement as HTMLElement).querySelector('[data-testid="blind-close-notice"]'),
+    ).not.toBeNull();
+    fixture.destroy();
+  });
+
+  it('si el servidor niega el resumen por cierre ciego, relee los ajustes y sigue en modo ciego', async () => {
+    const fixture = await render({ cash_register: { enabled: true } }, () =>
+      getCashSummary.and.callFake(() => {
+        // La relectura que dispara el 403 trae el ajuste activo.
+        pos.set(blind);
+        return throwError(() => ({
+          status: 403,
+          error: { error_code: 'CASH_SESSION_BLIND_CLOSE_001' },
+        }));
+      }),
+    );
+    expect(getCashSummary).toHaveBeenCalledTimes(1);
+    expect(settingsRefresh).toHaveBeenCalledTimes(2);
+    expect(fixture.componentInstance.pendingError()).toBeFalse();
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('[data-testid="blind-close-notice"]')).not.toBeNull();
+    expect(text(page)).not.toContain('987');
     fixture.destroy();
   });
 });

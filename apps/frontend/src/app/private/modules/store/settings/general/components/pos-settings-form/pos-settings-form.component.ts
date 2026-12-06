@@ -144,13 +144,11 @@ export class PosSettingsForm implements OnInit {
                 formats: current.barcode_scanner?.variable_barcodes?.formats ?? [],
               },
             },
-            // QUI-1171 — una tienda sin la clave (o sin el bloque) conserva lo
-            // de hoy: se muestra. `patchValue` ignora las claves ausentes del
-            // bloque, así que solo se completa esta.
+            // QUI-1171 — «Cierre de caja ciego» apagado por defecto: una tienda
+            // sin la clave (o sin el bloque) conserva el cierre normal.
             cash_register: {
               ...(current.cash_register ?? {}),
-              show_expected_cash_on_close:
-                current.cash_register?.show_expected_cash_on_close ?? true,
+              blind_close: current.cash_register?.blind_close ?? false,
             },
             tips: {
               enabled: current.tips?.enabled ?? this.authFacade.isRestaurant(),
@@ -202,7 +200,7 @@ export class PosSettingsForm implements OnInit {
       auto_create_default_register: new FormControl<boolean | null>(null),
       require_closing_count: new FormControl<boolean | null>(null),
       track_non_cash_payments: new FormControl<boolean | null>(null),
-      show_expected_cash_on_close: new FormControl<boolean | null>(null),
+      blind_close: new FormControl<boolean | null>(null),
     }),
     barcode_scanner: new FormGroup({
       enabled: new FormControl<boolean | null>(null),
@@ -350,10 +348,8 @@ export class PosSettingsForm implements OnInit {
     ) as FormControl<boolean>;
   }
 
-  get showExpectedCashOnCloseControl(): FormControl<boolean> {
-    return this.form.get(
-      'cash_register.show_expected_cash_on_close',
-    ) as FormControl<boolean>;
+  get blindCloseControl(): FormControl<boolean> {
+    return this.form.get('cash_register.blind_close') as FormControl<boolean>;
   }
 
   // Customer Queue getters
@@ -446,7 +442,7 @@ export class PosSettingsForm implements OnInit {
         this.requireSessionForSalesControl,
         this.requireClosingCountControl,
         this.trackNonCashPaymentsControl,
-        this.showExpectedCashOnCloseControl,
+        this.blindCloseControl,
         this.allowMultipleSessionsControl,
         this.autoCreateDefaultRegisterControl,
       ],
