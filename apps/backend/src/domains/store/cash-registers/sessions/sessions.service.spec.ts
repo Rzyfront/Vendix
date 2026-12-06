@@ -1039,6 +1039,72 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(prismaMock.cash_register_movements.findMany).not.toHaveBeenCalled();
     });
 
+    it('GET :id/report: caja abierta con el flag → 403 sin agrupar ventas', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        movements: [{ id: 1, type: 'sale', amount: 5000, payment_method: 'cash' }],
+      });
+      const getStoreCurrency = (service as any).settingsService.getStoreCurrency;
+      getStoreCurrency.mockClear();
+
+      await expect(service.getSessionReport(SESSION_ID)).rejects.toMatchObject({
+        errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
+      });
+      expect(getStoreCurrency).not.toHaveBeenCalled();
+    });
+
+    it('GET :id/report: sesión cerrada con el flag → reporte completo', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        status: 'closed',
+        movements: [{ id: 1, type: 'sale', amount: 5000, payment_method: 'cash' }],
+      });
+
+      const report = await service.getSessionReport(SESSION_ID);
+
+      expect(report.summary.total_movements).toBe(1);
+      expect(report.summary.by_type.sale).toBeDefined();
+    });
+
+    it('GET :id/report: flag apagado → caja abierta con reporte completo (igual que hoy)', async () => {
+      blindSettings(false);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        movements: [{ id: 1, type: 'sale', amount: 5000, payment_method: 'cash' }],
+      });
+
+      const report = await service.getSessionReport(SESSION_ID);
+
+      expect(report.summary.total_movements).toBe(1);
+      expect(report.summary.by_payment_method).toBeDefined();
+    });
+
+    it('resumen IA (SSE) de una caja abierta con el flag: error sin llamar a la IA ni guardar', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue({
+        ...OPEN_SESSION,
+        movements: [],
+      });
+      const aiEngine = { runStream: jest.fn(), run: jest.fn() };
+      (service as any).aiEngine = aiEngine;
+      const saveAiSummary = jest.spyOn(service as any, 'saveAiSummary');
+
+      const events: any[] = await new Promise((resolve) => {
+        const acc: any[] = [];
+        service.streamClosingSummary(SESSION_ID).subscribe({
+          next: (e) => acc.push(e),
+          complete: () => resolve(acc),
+        });
+      });
+
+      expect(events).toHaveLength(1);
+      expect(JSON.parse(events[0].data).type).toBe('error');
+      expect(aiEngine.runStream).not.toHaveBeenCalled();
+      expect(saveAiSummary).not.toHaveBeenCalled();
+    });
+
     it('con el flag activo, el reporte de una sesión cerrada sigue completo (Cajas y correo)', async () => {
       blindSettings(true);
       const getSettings = (service as any).settingsService.getSettings;

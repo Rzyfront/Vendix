@@ -1142,6 +1142,10 @@ export class SessionsService {
 
   async getSessionReport(session_id: number) {
     const session = await this.findOne(session_id);
+    // QUI-1171 — con el cierre ciego activo, las ventas y totales por método
+    // de una caja no cerrada no salen (cubre `GET :id/report` y el resumen IA
+    // por SSE). Las sesiones cerradas se ven completas.
+    await this.assertCloseReportAvailable(session.status);
     const saved_summary =
       session.summary && typeof session.summary === 'object'
         ? (session.summary as Record<string, unknown>)

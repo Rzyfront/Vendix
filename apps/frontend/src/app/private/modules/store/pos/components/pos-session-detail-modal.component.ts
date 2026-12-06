@@ -113,7 +113,7 @@ export const BLIND_CLOSE_OPEN_NOTICE =
               {{ session()?.opening_amount | currency:0 }}
             </p>
           </div>
-          @if (!blindOpenNotice()) {
+          @if (salesCardsVisible()) {
           <div class="sd-card sd-card-sales">
             <p class="sd-card-label">Ventas</p>
             <p class="sd-card-amount">
@@ -642,6 +642,15 @@ export class PosSessionDetailModalComponent {
    */
   readonly blindOpenNotice = signal(false);
   readonly blindOpenNoticeText = BLIND_CLOSE_OPEN_NOTICE;
+  /**
+   * QUI-1171 — Ventas y Reembolsos de una caja no cerrada esperan al reporte:
+   * así no parpadean en $0 antes de que llegue el 403 del cierre ciego.
+   */
+  readonly salesCardsVisible = computed(
+    () =>
+      !this.blindOpenNotice() &&
+      !(this.reportLoading() && this.session()?.status !== 'closed'),
+  );
 
   readonly totalSales = signal(0);
   readonly totalRefunds = signal(0);

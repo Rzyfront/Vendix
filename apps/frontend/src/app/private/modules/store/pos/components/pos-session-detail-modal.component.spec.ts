@@ -160,6 +160,22 @@ describe('PosSessionDetailModalComponent — Cierre de caja ciego (QUI-1171)', (
     fixture.destroy();
   });
 
+  it('Cajas registradoras, caja abierta: Ventas y Reembolsos no se pintan mientras carga el reporte', async () => {
+    const pending = new Subject<unknown>();
+    const fixture = await render(blind, {
+      status: 'open',
+      report$: pending.asObservable(),
+      movements: [],
+    });
+    expect(pageText()).not.toContain('Ventas');
+    expect(pageText()).not.toContain('Reembolsos');
+    pending.next(null);
+    pending.complete();
+    await fixture.whenStable();
+    expect(pageText()).toContain('Ventas');
+    fixture.destroy();
+  });
+
   it('Cajas registradoras, otro error del reporte: sigue el «Reintentar» de hoy', async () => {
     const fixture = await render(blind, {
       status: 'closed',
