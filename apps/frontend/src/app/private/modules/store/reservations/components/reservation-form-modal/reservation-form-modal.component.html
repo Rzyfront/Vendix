@@ -606,8 +606,8 @@
   <!-- Slot/Time Step -->
   @if (currentStep() === slotStep()) {
     <div class="step-content fade-in">
-      <!-- Available slots (for non-free booking) -->
-      @if (!isFreeBooking()) {
+      <!-- Available slots (non-free booking; Ticket B: also hybrid and free with seats) -->
+      @if (!isFreeBooking() || showsServiceSlots()) {
         <div class="form-section">
           <div class="section-header">
             <div class="section-icon-badge schedule-badge">
@@ -683,7 +683,7 @@
       }
 
       <!-- Divider for manual time input -->
-      @if (!isFreeBooking() && availableSlots().length > 0) {
+      @if ((!isFreeBooking() || showsServiceSlots()) && availableSlots().length > 0) {
         <div class="time-divider">
           <span class="divider-text">o ingresa manualmente</span>
         </div>

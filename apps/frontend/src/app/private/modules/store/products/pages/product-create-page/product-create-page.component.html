@@ -1837,12 +1837,26 @@
                   [options]="[
                     { value: 'provider_required', label: 'Con profesional' },
                     { value: 'free_booking', label: 'Reserva libre' },
+                    { value: 'hybrid', label: 'Híbrido' },
                   ]"
                   placeholder="Seleccionar modo"
-                  helpText="Con profesional: la cita bloquea la agenda de un profesional. Reserva libre: el cliente reserva sin elegir profesional; queda sin responsable fijo y puedes asignarlo al re-agendar."
+                  helpText="Con profesional: la cita bloquea la agenda de un profesional. Reserva libre: el cliente reserva sin elegir profesional; queda sin responsable fijo y puedes asignarlo al re-agendar. Híbrido: puedes elegir un profesional (se valida su agenda) o agendar sin profesional."
                   customWrapperClass="!mt-0"
                 >
                 </app-selector>
+                @if (
+                  productForm.get("booking_mode")?.value === "free_booking" ||
+                  productForm.get("booking_mode")?.value === "hybrid"
+                ) {
+                  <app-input
+                    label="Cupos por horario"
+                    type="number"
+                    formControlName="booking_slot_capacity"
+                    placeholder="Sin límite"
+                    tooltipText="Cuántas citas sin profesional acepta el servicio a la misma hora. Vacío: sin límite."
+                    customWrapperClass="!mt-0"
+                  ></app-input>
+                }
               }
             </app-service-config-block>
 

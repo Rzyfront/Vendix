@@ -71,9 +71,32 @@ export function bookingTimes(
   return startTime && endTime ? { start_time: startTime, end_time: endTime } : {};
 }
 
-/** In free booking the provider may stay unassigned until the service starts. */
+/**
+ * In free booking the provider may stay unassigned until the service starts.
+ * Ticket B: a hybrid service also books without a provider (or with one, validated).
+ */
 export function isProviderOptional(bookingMode: string | null | undefined): boolean {
-  return bookingMode === 'free_booking';
+  return bookingMode === 'free_booking' || bookingMode === 'hybrid';
+}
+
+/** Ticket B (agenda híbrida): the chosen provider is validated, none is also allowed. */
+export function isHybridBooking(bookingMode: string | null | undefined): boolean {
+  return bookingMode === 'hybrid';
+}
+
+/**
+ * Ticket B: a service booked without a provider that still has a slot grid with
+ * seats — hybrid, or free with a capacity. Its free hours come from the server
+ * (a free service without capacity keeps the open time input, QUI-1090).
+ */
+export function usesServiceSlots(
+  service: { booking_mode?: string | null; booking_slot_capacity?: number | null } | null | undefined,
+): boolean {
+  if (!service) return false;
+  return (
+    service.booking_mode === 'hybrid' ||
+    (service.booking_mode === 'free_booking' && service.booking_slot_capacity != null)
+  );
 }
 
 /**

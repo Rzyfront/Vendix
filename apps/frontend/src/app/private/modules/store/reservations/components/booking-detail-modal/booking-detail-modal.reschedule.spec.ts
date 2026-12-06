@@ -160,6 +160,43 @@ describe('BookingDetailModalComponent — reschedule provider fallback (QUI-972)
     expect(reschedule).toHaveBeenCalled();
     expect(reschedule.calls.mostRecent().args[1].provider_id).toBeUndefined();
   });
+
+  /**
+   * Ticket B (agenda híbrida): as a receptionist rescheduling a hybrid booking
+   * without a professional, I see the free hours of the service (no professional
+   * filter) and I may pick a professional, whose agenda is then used.
+   */
+  const hybridWithoutProvider = (): Booking =>
+    ({
+      ...booking({ id: 0 }),
+      provider_id: null,
+      provider: null,
+      product: { id: 10, name: 'Masaje', booking_mode: 'hybrid' },
+    }) as unknown as Booking;
+
+  it('Ticket B: a hybrid booking without professional offers «Sin profesional» and the professionals', () => {
+    const c = create(hybridWithoutProvider(), [ana, laura], { 5: [day('2026-12-10', { available_slot_count: 2 })] });
+
+    expect(c.isHybrid()).toBeTrue();
+    expect(c.showProviderPicker()).toBeTrue();
+    expect(c.rescheduleProviderId()).toBeNull();
+    // Without a professional the dates are not read from anyone's agenda.
+    expect(providerDates).not.toHaveBeenCalled();
+    expect(c.dates().length).toBeGreaterThan(0);
+  });
+
+  it('Ticket B: picking a professional in a hybrid booking reads their agenda and sends them', () => {
+    const c = create(hybridWithoutProvider(), [ana, laura], { 5: [day('2026-12-10', { available_slot_count: 2 })] });
+
+    c.selectRescheduleProvider(5);
+    expect(providerDates).toHaveBeenCalledWith(5, jasmine.any(String), jasmine.any(String), 10, 99);
+    c.selectSlot(c.slots()[0]);
+    c.submitReschedule();
+    expect(reschedule.calls.mostRecent().args[1].provider_id).toBe(5);
+
+    c.selectRescheduleProvider(null);
+    expect(c.rescheduleProviderId()).toBeNull();
+  });
 });
 
 /**
