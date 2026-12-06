@@ -40,7 +40,7 @@ import { DispatchNote, DispatchNoteItem } from '../../interfaces/dispatch-note.i
         <div class="rounded-xl bg-blue-50 border border-blue-200 p-4 flex items-center gap-3">
           <app-icon name="info" [size]="20" class="text-blue-600 flex-shrink-0"></app-icon>
           <p class="text-[var(--fs-sm)] text-blue-800">
-            Se generara una factura por el total de esta remision.
+            Se generará una factura por el total de esta remisión.
           </p>
         </div>
 

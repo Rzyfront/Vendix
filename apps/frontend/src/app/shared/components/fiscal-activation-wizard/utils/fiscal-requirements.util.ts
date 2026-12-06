@@ -516,7 +516,7 @@ export function mapFiscalBackendErrorToRequirements(
   const fallbackReason = parsed.errorCode
     ? parsed.userMessage
     : (readBackendMessage(err) ??
-      'Ocurrio un error al procesar la operacion fiscal. Revisa los datos e intentalo de nuevo.');
+      'Ocurrió un error al procesar la operación fiscal. Revisa los datos e inténtalo de nuevo.');
   return [
     {
       id: parsed.errorCode ?? 'fiscal-error',

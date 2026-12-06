@@ -116,7 +116,7 @@ interface RoleScopeGroup {
         [title]="
           user() ? user()!.first_name + ' ' + user()!.last_name : 'Usuario'
         "
-        subtitle="Gestionar configuracion del usuario"
+        subtitle="Gestionar configuración del usuario"
       >
         <!-- Loading -->
         @if (detailLoading() && !userDetail()) {
@@ -150,10 +150,10 @@ interface RoleScopeGroup {
                     </div>
                     <div>
                       <h4 class="text-sm font-semibold text-text-primary">
-                        Informacion General
+                        Información General
                       </h4>
                       <p class="text-[10px] text-text-secondary">
-                        Datos basicos del usuario
+                        Datos básicos del usuario
                       </p>
                     </div>
                   </div>
@@ -203,7 +203,7 @@ interface RoleScopeGroup {
                           [size]="10"
                           class="inline-block mr-0.5"
                         />
-                        Ultimo acceso
+                        Último acceso
                         {{ formatDate(userDetail()!.last_login!) }}
                       </span>
                     }
@@ -251,7 +251,7 @@ interface RoleScopeGroup {
                       </div>
                       <app-input
                         formControlName="phone"
-                        label="Telefono"
+                        label="Teléfono"
                         placeholder="+57 300 123 4567"
                         [control]="infoForm.get('phone')"
                       />
@@ -296,7 +296,7 @@ interface RoleScopeGroup {
                         No hay roles disponibles
                       </p>
                       <p class="text-xs text-text-secondary mt-1">
-                        Crea roles desde Configuracion → Roles
+                        Crea roles desde Configuración → Roles
                       </p>
                     </div>
                   }
@@ -400,17 +400,17 @@ interface RoleScopeGroup {
                       </div>
                       <div>
                         <h4 class="text-sm font-semibold text-text-primary">
-                          Tipo de aplicacion
+                          Tipo de aplicación
                         </h4>
                         <p class="text-[10px] text-text-secondary">
-                          A que aplicacion accede este usuario al iniciar sesion
+                          A que aplicación accede este usuario al iniciar sesión
                         </p>
                       </div>
                     </div>
 
                     <app-selector
                       [formControl]="appTypeControl"
-                      label="Tipo de aplicacion"
+                      label="Tipo de aplicación"
                       [options]="appTypeOptions()"
                       (valueChange)="onAppTypeChange($event)"
                     />
@@ -449,11 +449,11 @@ interface RoleScopeGroup {
                       </div>
                       <div>
                         <h4 class="text-sm font-semibold text-text-primary">
-                          Modulos:
+                          Módulos:
                           {{
                             activePanelUITab() === 'STORE_ADMIN'
                               ? 'Tienda'
-                              : 'Organizacion'
+                              : 'Organización'
                           }}
                         </h4>
                         <p class="text-[10px] text-text-secondary">
@@ -511,7 +511,7 @@ interface RoleScopeGroup {
                         Seguridad
                       </h4>
                       <p class="text-[10px] text-text-secondary">
-                        Verificacion de email y contrasena
+                        Verificación de email y contraseña
                       </p>
                     </div>
                   </div>
@@ -551,11 +551,11 @@ interface RoleScopeGroup {
                   <!-- Reset password -->
                   <form [formGroup]="passwordForm" class="space-y-3">
                     <h4 class="text-sm font-medium text-text-primary">
-                      Restablecer contrasena
+                      Restablecer contraseña
                     </h4>
                     <app-input
                       formControlName="new_password"
-                      label="Nueva contrasena"
+                      label="Nueva contraseña"
                       type="password"
                       placeholder="Nueva contraseña"
                       [required]="true"
@@ -566,9 +566,9 @@ interface RoleScopeGroup {
                     ></app-password-requirements>
                     <app-input
                       formControlName="confirm_password"
-                      label="Confirmar contrasena"
+                      label="Confirmar contraseña"
                       type="password"
-                      placeholder="Repetir contrasena"
+                      placeholder="Repetir contraseña"
                       [required]="true"
                       [control]="passwordForm.get('confirm_password')"
                       [error]="
@@ -754,7 +754,7 @@ export class StoreUserEditModalComponent implements OnChanges {
     const base: ScrollableTab[] = [
       { id: 'info', label: 'General', icon: 'user' },
       { id: 'roles', label: 'Roles', icon: 'shield' },
-      { id: 'panel_ui', label: 'Modulos', icon: 'layout-dashboard' },
+      { id: 'panel_ui', label: 'Módulos', icon: 'layout-dashboard' },
       { id: 'security', label: 'Seguridad', icon: 'lock' },
     ];
     if (this.isCarrierUser()) {
@@ -786,7 +786,7 @@ export class StoreUserEditModalComponent implements OnChanges {
 
   panelUIAppTabs = [
     { id: 'STORE_ADMIN', label: 'Tienda' },
-    { id: 'ORG_ADMIN', label: 'Organizacion' },
+    { id: 'ORG_ADMIN', label: 'Organización' },
   ];
 
   infoForm: FormGroup;
@@ -1082,7 +1082,7 @@ export class StoreUserEditModalComponent implements OnChanges {
 
   roleLockReason(role: Role): string | null {
     if (this.isRoleInherited(role)) {
-      return 'Rol heredado de la organizacion: se administra desde el panel de la organizacion.';
+      return 'Rol heredado de la organización: se administra desde el panel de la organización.';
     }
     return getRoleNotAssignableReason(
       role,
@@ -1282,7 +1282,7 @@ export class StoreUserEditModalComponent implements OnChanges {
       .subscribe({
         next: () => {
           this.savingAppType.set(false);
-          this.toast.success('Tipo de aplicacion actualizado');
+          this.toast.success('Tipo de aplicación actualizado');
           this.store.dispatch(
             StoreUsersActions.loadUserDetail({ id: currentUser.id }),
           );
@@ -1325,8 +1325,8 @@ export class StoreUserEditModalComponent implements OnChanges {
     const labels: Record<string, string> = {
       info: 'Guardar cambios',
       roles: 'Guardar roles',
-      panel_ui: 'Guardar modulos',
-      security: 'Restablecer contrasena',
+      panel_ui: 'Guardar módulos',
+      security: 'Restablecer contraseña',
       carrier_tariff: 'Guardar tarifa',
     };
     return labels[this.activeTab()] || 'Guardar';

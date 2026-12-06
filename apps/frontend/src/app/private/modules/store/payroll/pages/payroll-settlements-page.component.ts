@@ -50,7 +50,7 @@ import { SettlementDetailComponent } from '../components/settlements/settlement-
         <app-stats
           title="Calculadas"
           [value]="stats()?.by_status?.['calculated']?.count || 0"
-          smallText="Pendientes de revision"
+          smallText="Pendientes de revisión"
           iconName="calculator"
           iconBgColor="bg-indigo-100"
           iconColor="text-indigo-600"

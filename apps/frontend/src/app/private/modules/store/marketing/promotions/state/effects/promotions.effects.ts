@@ -96,7 +96,7 @@ export class PromotionsEffects {
                 error:
                   error.error?.message ||
                   error.message ||
-                  'Error al crear promocion',
+                  'Error al crear promoción',
               }),
             ),
           ),
@@ -122,7 +122,7 @@ export class PromotionsEffects {
                 error:
                   error.error?.message ||
                   error.message ||
-                  'Error al actualizar promocion',
+                  'Error al actualizar promoción',
               }),
             ),
           ),
@@ -144,7 +144,7 @@ export class PromotionsEffects {
                 error:
                   error.error?.message ||
                   error.message ||
-                  'Error al eliminar promocion',
+                  'Error al eliminar promoción',
               }),
             ),
           ),
@@ -170,7 +170,7 @@ export class PromotionsEffects {
                 error:
                   error.error?.message ||
                   error.message ||
-                  'Error al activar promocion',
+                  'Error al activar promoción',
               }),
             ),
           ),
@@ -196,7 +196,7 @@ export class PromotionsEffects {
                 error:
                   error.error?.message ||
                   error.message ||
-                  'Error al pausar promocion',
+                  'Error al pausar promoción',
               }),
             ),
           ),
@@ -222,7 +222,7 @@ export class PromotionsEffects {
                 error:
                   error.error?.message ||
                   error.message ||
-                  'Error al cancelar promocion',
+                  'Error al cancelar promoción',
               }),
             ),
           ),
@@ -281,14 +281,14 @@ export class PromotionsEffects {
         ),
         tap((action) => {
           const messages: Record<string, string> = {
-            createPromotionSuccess: 'Promocion creada exitosamente',
-            updatePromotionSuccess: 'Promocion actualizada exitosamente',
-            deletePromotionSuccess: 'Promocion eliminada exitosamente',
-            activatePromotionSuccess: 'Promocion activada exitosamente',
-            pausePromotionSuccess: 'Promocion pausada exitosamente',
-            cancelPromotionSuccess: 'Promocion cancelada exitosamente',
+            createPromotionSuccess: 'Promoción creada exitosamente',
+            updatePromotionSuccess: 'Promoción actualizada exitosamente',
+            deletePromotionSuccess: 'Promoción eliminada exitosamente',
+            activatePromotionSuccess: 'Promoción activada exitosamente',
+            pausePromotionSuccess: 'Promoción pausada exitosamente',
+            cancelPromotionSuccess: 'Promoción cancelada exitosamente',
           };
-          this.toast_service.success(messages[action.type] ?? 'Operacion exitosa');
+          this.toast_service.success(messages[action.type] ?? 'Operación exitosa');
         }),
       ),
     { dispatch: false },
@@ -309,7 +309,7 @@ export class PromotionsEffects {
           this.toast_service.error(
             typeof error === 'string'
               ? error
-              : extractApiErrorMessage(error) || 'No se pudo completar la operacion',
+              : extractApiErrorMessage(error) || 'No se pudo completar la operación',
           );
         }),
       ),

@@ -461,7 +461,7 @@ export class PopHeaderComponent {
     const applied = this.popCartService.setShippingCostAllocation(mode);
     if (!applied) {
       this.toastService.warning(
-        "Escribe primero el costo del flete: sin monto no hay nada que repartir, asi que la imputacion no se guardo.",
+        "Escribe primero el costo del flete: sin monto no hay nada que repartir, así que la imputación no se guardó.",
       );
     }
   }

@@ -45,7 +45,7 @@ import {
               class="text-lg font-semibold"
               style="color: var(--color-text-primary);"
             >
-              Metricas EC2
+              Métricas EC2
             </h3>
           </div>
           <app-time-range-selector

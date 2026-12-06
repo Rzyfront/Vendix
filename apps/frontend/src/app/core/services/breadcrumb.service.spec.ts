@@ -43,18 +43,18 @@ describe('BreadcrumbService', () => {
       { url: '/admin/analytics/sales', expectedTitle: 'Ventas', expectedParent: 'Analíticas', expectedParents: ['Analíticas'] },
       { url: '/admin/analytics/sales/summary', expectedTitle: 'Resumen de Ventas', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
       { url: '/admin/analytics/sales/by-product', expectedTitle: 'Por Producto', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
-      { url: '/admin/analytics/sales/by-category', expectedTitle: 'Por Categoria', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
+      { url: '/admin/analytics/sales/by-category', expectedTitle: 'Por Categoría', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
       { url: '/admin/analytics/sales/trends', expectedTitle: 'Tendencias', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
       { url: '/admin/analytics/sales/by-customer', expectedTitle: 'Por Cliente', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
-      { url: '/admin/analytics/sales/by-payment', expectedTitle: 'Por Metodo de Pago', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
+      { url: '/admin/analytics/sales/by-payment', expectedTitle: 'Por Método de Pago', expectedParent: 'Ventas', expectedParents: ['Analíticas', 'Ventas'] },
 
       // Inventory shell (5 sub-tabs)
       { url: '/admin/analytics/inventory', expectedTitle: 'Inventario', expectedParent: 'Analíticas', expectedParents: ['Analíticas'] },
       { url: '/admin/analytics/inventory/overview', expectedTitle: 'Resumen de Inventario', expectedParent: 'Analíticas', expectedParents: ['Analíticas'] },
       { url: '/admin/analytics/inventory/stock-info', expectedTitle: 'Info de Stock', expectedParent: 'Inventario', expectedParents: ['Analíticas', 'Inventario'] },
       { url: '/admin/analytics/inventory/movements', expectedTitle: 'Movimientos de Inventario', expectedParent: 'Inventario', expectedParents: ['Analíticas', 'Inventario'] },
-      { url: '/admin/analytics/inventory/valuation', expectedTitle: 'Valoracion', expectedParent: 'Inventario', expectedParents: ['Analíticas', 'Inventario'] },
-      { url: '/admin/analytics/inventory/movement-analysis', expectedTitle: 'Analisis de Movimientos', expectedParent: 'Inventario', expectedParents: ['Analíticas', 'Inventario'] },
+      { url: '/admin/analytics/inventory/valuation', expectedTitle: 'Valoración', expectedParent: 'Inventario', expectedParents: ['Analíticas', 'Inventario'] },
+      { url: '/admin/analytics/inventory/movement-analysis', expectedTitle: 'Análisis de Movimientos', expectedParent: 'Inventario', expectedParents: ['Analíticas', 'Inventario'] },
 
       // Products shell (3 sub-tabs)
       { url: '/admin/analytics/products', expectedTitle: 'Productos', expectedParent: 'Analíticas', expectedParents: ['Analíticas'] },

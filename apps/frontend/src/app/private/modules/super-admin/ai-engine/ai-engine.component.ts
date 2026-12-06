@@ -382,7 +382,7 @@ export class AIEngineComponent implements OnInit {
     },
     {
       key: 'config',
-      label: 'Configuracion',
+      label: 'Configuración',
       priority: 2,
       transform: (value: any) => (value ? `${value.label}` : 'Default'),
     },
@@ -453,7 +453,7 @@ export class AIEngineComponent implements OnInit {
         transform: (value: boolean | undefined) =>
           value ? SYSTEM_APP_LABEL : 'Personalizada',
       },
-      { key: 'description', label: 'Descripcion' },
+      { key: 'description', label: 'Descripción' },
     ],
   };
 
@@ -499,7 +499,7 @@ export class AIEngineComponent implements OnInit {
     { value: 'video', label: 'Video' },
     { value: 'rerank', label: 'Rerank' },
     { value: 'speech', label: 'Speech' },
-    { value: 'transcription', label: 'Transcripcion' },
+    { value: 'transcription', label: 'Transcripción' },
   ];
 
   appFilterConfigs: FilterConfig[] = [
@@ -646,7 +646,7 @@ export class AIEngineComponent implements OnInit {
         label: 'App',
         transform: (value: string | null) => value || '—',
       },
-      { key: 'description', label: 'Descripcion' },
+      { key: 'description', label: 'Descripción' },
       {
         key: 'denied_tools',
         label: 'Denegadas',
@@ -892,8 +892,8 @@ export class AIEngineComponent implements OnInit {
           this.refreshData();
           this.toastService.success(
             current
-              ? 'Configuracion actualizada exitosamente'
-              : 'Configuracion creada exitosamente',
+              ? 'Configuración actualizada exitosamente'
+              : 'Configuración creada exitosamente',
           );
         },
         error: (error) => {
@@ -915,9 +915,9 @@ export class AIEngineComponent implements OnInit {
         next: (response: any) => {
           const result = response.data || response;
           if (result.success) {
-            this.toastService.success(`Conexion exitosa: ${result.message}`);
+            this.toastService.success(`Conexión exitosa: ${result.message}`);
           } else {
-            this.toastService.error(`Fallo la conexion: ${result.message}`);
+            this.toastService.error(`Falló la conexión: ${result.message}`);
           }
           this.refreshData();
         },
@@ -934,8 +934,8 @@ export class AIEngineComponent implements OnInit {
   confirmDelete(config: AIEngineConfig): void {
     this.dialogService
       .confirm({
-        title: 'Eliminar Configuracion',
-        message: `Estas seguro de que deseas eliminar "${config.label}"? Esta accion no se puede deshacer.`,
+        title: 'Eliminar Configuración',
+        message: `Estás seguro de que deseas eliminar "${config.label}"? Esta acción no se puede deshacer.`,
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',
@@ -954,7 +954,7 @@ export class AIEngineComponent implements OnInit {
       .subscribe({
         next: () => {
           this.refreshData();
-          this.toastService.success('Configuracion eliminada exitosamente');
+          this.toastService.success('Configuración eliminada exitosamente');
         },
         error: (error) => {
           console.error('Error deleting AI config:', error);
@@ -1075,8 +1075,8 @@ export class AIEngineComponent implements OnInit {
           this.loadAppStats();
           this.toastService.success(
             current
-              ? 'Aplicacion actualizada exitosamente'
-              : 'Aplicacion creada exitosamente',
+              ? 'Aplicación actualizada exitosamente'
+              : 'Aplicación creada exitosamente',
           );
         },
         error: (error) => {
@@ -1101,7 +1101,7 @@ export class AIEngineComponent implements OnInit {
             this.toastService.success('Test exitoso');
           } else {
             this.toastService.error(
-              `Test fallo: ${result.error || 'Error desconocido'}`,
+              `Test falló: ${result.error || 'Error desconocido'}`,
             );
           }
         },
@@ -1122,8 +1122,8 @@ export class AIEngineComponent implements OnInit {
     }
     this.dialogService
       .confirm({
-        title: 'Eliminar Aplicacion',
-        message: `Estas seguro de que deseas eliminar "${app.name}"? Esta accion no se puede deshacer.`,
+        title: 'Eliminar Aplicación',
+        message: `Estás seguro de que deseas eliminar "${app.name}"? Esta acción no se puede deshacer.`,
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',
@@ -1143,7 +1143,7 @@ export class AIEngineComponent implements OnInit {
         next: () => {
           this.loadApps();
           this.loadAppStats();
-          this.toastService.success('Aplicacion eliminada exitosamente');
+          this.toastService.success('Aplicación eliminada exitosamente');
         },
         error: (error) => {
           console.error('Error deleting AI app:', error);
@@ -1398,7 +1398,7 @@ export class AIEngineComponent implements OnInit {
     this.dialogService
       .confirm({
         title: 'Eliminar Agente',
-        message: `Estas seguro de que deseas eliminar "${agent.name}"? Esta accion no se puede deshacer.`,
+        message: `Estás seguro de que deseas eliminar "${agent.name}"? Esta acción no se puede deshacer.`,
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',
@@ -1563,7 +1563,7 @@ export class AIEngineComponent implements OnInit {
       video: 'Video',
       rerank: 'Rerank',
       speech: 'Speech',
-      transcription: 'Transcripcion',
+      transcription: 'Transcripción',
     };
     return map[format] || format;
   }

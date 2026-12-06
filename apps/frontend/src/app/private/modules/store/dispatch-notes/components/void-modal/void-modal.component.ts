@@ -38,7 +38,7 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      title="Anular Remision"
+      title="Anular Remisión"
       size="md"
     >
       <!-- Header icon -->
@@ -54,14 +54,14 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
             <app-icon name="alert-triangle" [size]="20" class="text-red-600 flex-shrink-0 mt-0.5"></app-icon>
             <div class="space-y-1">
               <p class="text-[var(--fs-sm)] font-[var(--fw-medium)] text-red-800">
-                Esta accion no se puede deshacer.
+                Esta acción no se puede deshacer.
               </p>
               <p class="text-[var(--fs-sm)] text-red-700">
-                Se liberaran las reservas de inventario asociadas a esta remision.
+                Se liberaran las reservas de inventario asociadas a esta remisión.
               </p>
               @if (dispatchNote().status === 'confirmed') {
                 <p class="text-[var(--fs-sm)] text-red-700">
-                  El stock reservado sera liberado y quedara disponible nuevamente.
+                  El stock reservado será liberado y quedará disponible nuevamente.
                 </p>
               }
             </div>
@@ -71,7 +71,7 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
         <!-- Summary Card -->
         <div class="rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] p-4 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-[var(--fs-sm)] text-[var(--color-text-secondary)]">Remision</span>
+            <span class="text-[var(--fs-sm)] text-[var(--color-text-secondary)]">Remisión</span>
             <span class="text-[var(--fs-base)] font-[var(--fw-semibold)] text-[var(--color-text-primary)]">
               {{ dispatchNote().dispatch_number }}
             </span>
@@ -94,9 +94,9 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
         <form [formGroup]="form" class="space-y-4">
           <div>
             <app-textarea
-              label="Motivo de anulacion"
+              label="Motivo de anulación"
               formControlName="void_reason"
-              placeholder="Describe el motivo por el cual se anula esta remision..."
+              placeholder="Describe el motivo por el cual se anula esta remisión..."
               [rows]="4"
               [required]="true"
               [control]="form.get('void_reason')"
@@ -106,7 +106,7 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
                  ? 'text-emerald-600'
                  : 'text-[var(--color-text-secondary)]'"
             >
-              {{ reasonLength() }}/10 caracteres minimo
+              {{ reasonLength() }}/10 caracteres mínimo
             </p>
           </div>
 
@@ -121,7 +121,7 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
               (change)="confirmChecked.set(!confirmChecked())"
             />
             <span class="text-[var(--fs-sm)] text-[var(--color-text-primary)]">
-              Confirmo que deseo anular esta remision de forma permanente
+              Confirmo que deseo anular esta remisión de forma permanente
             </span>
           </label>
         </form>
@@ -139,7 +139,7 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
             [disabled]="!canVoid()"
             (clicked)="onVoid()"
           >
-            Anular Remision
+            Anular Remisión
           </app-button>
         </div>
       </div>

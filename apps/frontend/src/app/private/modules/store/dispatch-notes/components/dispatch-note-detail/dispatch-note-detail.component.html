@@ -20,7 +20,7 @@
       <app-stats
         title="Total"
         [value]="formatCurrency(dispatch_note().grand_total)"
-        smallText="Valor bruto de la remision"
+        smallText="Valor bruto de la remisión"
         iconName="dollar-sign"
         iconBgColor="bg-primary/10"
         iconColor="text-primary"
@@ -145,7 +145,7 @@
           <div class="bg-red-50 rounded-xl border border-red-200 p-4 sm:p-5">
             <div class="flex items-center gap-2 mb-2">
               <app-icon name="alert-triangle" [size]="16" class="text-red-600"></app-icon>
-              <span class="text-xs font-bold text-red-600 uppercase tracking-wide">Razon de Anulacion</span>
+              <span class="text-xs font-bold text-red-600 uppercase tracking-wide">Razón de Anulación</span>
             </div>
             <p class="text-sm text-red-700">{{ dispatch_note().void_reason }}</p>
           </div>
@@ -202,7 +202,7 @@
 
           <div class="space-y-2.5">
             <div class="flex justify-between text-sm">
-              <span class="text-[var(--color-text-secondary)]">Fecha Emision</span>
+              <span class="text-[var(--color-text-secondary)]">Fecha Emisión</span>
               <span class="text-[var(--color-text-primary)] font-medium">{{ formatDate(dispatch_note().emission_date) }}</span>
             </div>
             <div class="flex justify-between text-sm">
@@ -288,7 +288,7 @@
             }
             @if (dispatch_note().dispatch_location) {
               <div class="flex justify-between text-sm">
-                <span class="text-[var(--color-text-secondary)]">Ubicacion</span>
+                <span class="text-[var(--color-text-secondary)]">Ubicación</span>
                 <span class="text-[var(--color-text-primary)] font-medium">{{ dispatch_note().dispatch_location?.name || '-' }}</span>
               </div>
             }

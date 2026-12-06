@@ -16,14 +16,14 @@ describe('DIAN wizard contextual help source guards', () => {
 
   it('explains credential fields with their shared input or selector tooltip', () => {
     const credentialFields = [
-      'Nombre de la configuracion',
+      'Nombre de la configuración',
       'Tipo de documento',
       'NIT / Documento',
-      'Digito de Verificacion (DV)',
+      'Dígito de Verificación (DV)',
       'Software ID',
       'PIN del Software',
       'Test Set ID',
-      'Contrasena del certificado',
+      'Contraseña del certificado',
     ];
 
     for (const label of credentialFields) {

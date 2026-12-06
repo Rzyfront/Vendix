@@ -40,7 +40,7 @@ import { TooltipComponent } from '../../../../shared/components/tooltip/tooltip.
             </div>
           </div>
           <p class="text-2xl font-bold" style="color: var(--color-text)">{{ statsTotal() }}</p>
-          <p class="text-xs" style="color: var(--color-text-muted)">Total del dia</p>
+          <p class="text-xs" style="color: var(--color-text-muted)">Total del día</p>
         </app-card>
         <app-card class="flex-shrink-0 w-40 sm:w-auto" [padding]="true" shadow="none" customClasses="!p-4">
           <div class="flex items-center gap-2 mb-1">

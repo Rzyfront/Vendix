@@ -470,7 +470,7 @@ export class InvoicingComponent {
         return {
           status: 'not_found' as const,
           message:
-            'La lista de Facturación filtra por búsqueda, estado, tipo o fechas, y pagina con page. No cambia filas por página.',
+            'La lista de Facturación filtra por búsqueda, estado, tipo o fechas, y página con page. No cambia filas por página.',
         };
       }
 

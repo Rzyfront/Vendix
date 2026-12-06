@@ -257,7 +257,7 @@ export class MovementsComponent implements OnInit, OnDestroy {
         return {
           status: 'not_found' as const,
           message:
-            'La lista de Movimientos filtra por búsqueda y tipo, y pagina con page. No cambia filas por página ni ordena.',
+            'La lista de Movimientos filtra por búsqueda y tipo, y página con page. No cambia filas por página ni ordena.',
         };
       }
 

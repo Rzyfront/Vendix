@@ -77,7 +77,7 @@ export class DispatchNotesComponent {
           this.stats_loading.set(false);
         },
         error: () => {
-          this.toastService.error('Error al cargar estadisticas');
+          this.toastService.error('Error al cargar estadísticas');
           this.stats_loading.set(false);
         },
       });

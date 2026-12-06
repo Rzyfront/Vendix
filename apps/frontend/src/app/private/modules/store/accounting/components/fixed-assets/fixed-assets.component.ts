@@ -127,7 +127,7 @@ interface AssetStats {
                 (clicked)="openCategoriesModal()"
               >
                 <app-icon name="tag" [size]="16" slot="icon" ></app-icon>
-                <span class="hidden sm:inline">Categorias</span>
+                <span class="hidden sm:inline">Categorías</span>
               </app-button>
 
               <app-button
@@ -175,7 +175,7 @@ interface AssetStats {
           >
             <div class="col-span-1">N.o</div>
             <div class="col-span-2">Nombre</div>
-            <div class="col-span-2">Categoria</div>
+            <div class="col-span-2">Categoría</div>
             <div class="col-span-2 text-right">Costo</div>
             <div class="col-span-2 text-right">Deprec. Acum.</div>
             <div class="col-span-1 text-right">Valor Libros</div>
@@ -325,16 +325,16 @@ interface AssetStats {
             (click)="$event.stopPropagation()"
           >
             <h3 class="text-lg font-semibold text-text-primary mb-4">
-              Ejecutar Depreciacion
+              Ejecutar Depreciación
             </h3>
             <p class="text-sm text-text-secondary mb-4">
-              Selecciona el periodo para ejecutar la depreciacion mensual de
+              Selecciona el periodo para ejecutar la depreciación mensual de
               todos los activos activos.
             </p>
             <div class="grid grid-cols-2 gap-3 mb-6">
               <div>
                 <label class="text-xs font-medium text-gray-600 mb-1 block"
-                  >Anio</label
+                  >Año</label
                 >
                 <select
                   [ngModel]="depreciation_year()" (ngModelChange)="depreciation_year.set($event)"

@@ -34,7 +34,7 @@ import {
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      title="Nueva Sesion de Consolidacion"
+      title="Nueva Sesión de Consolidación"
       size="md"
     >
       <div class="p-4 space-y-4">
@@ -44,7 +44,7 @@ import {
             formControlName="name"
             [control]="form.get('name')"
             [required]="true"
-            placeholder="Ej: Consolidacion Q1 2026"
+            placeholder="Ej: Consolidación Q1 2026"
           ></app-input>
 
           <app-selector
@@ -76,7 +76,7 @@ import {
             (clicked)="onSubmit()"
             [disabled]="form.invalid || is_submitting()"
             [loading]="is_submitting()">
-            Crear Sesion
+            Crear Sesión
           </app-button>
         </div>
       </div>

@@ -249,7 +249,7 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
                 label="Fondo de Pensión"
                 formControlName="pension_fund"
                 [control]="employeeForm.get('pension_fund')"
-                placeholder="Ej: Proteccion"
+                placeholder="Ej: Protección"
               ></app-input>
 
               <app-selector
@@ -359,8 +359,8 @@ export class EmployeeCreateComponent {
   private availableUsersData: AvailableUser[] = [];
 
   documentTypeOptions: SelectorOption[] = [
-    { label: 'Cedula de Ciudadania', value: 'CC' },
-    { label: 'Cedula de Extranjeria', value: 'CE' },
+    { label: 'Cédula de Ciudadanía', value: 'CC' },
+    { label: 'Cédula de Extranjería', value: 'CE' },
     { label: 'Pasaporte', value: 'PA' },
     { label: 'NIT', value: 'NIT' },
   ];
@@ -368,7 +368,7 @@ export class EmployeeCreateComponent {
   contractTypeOptions: SelectorOption[] = [
     { label: 'Indefinido', value: 'indefinite' },
     { label: 'Termino Fijo', value: 'fixed_term' },
-    { label: 'Prestacion de Servicios', value: 'service' },
+    { label: 'Prestación de Servicios', value: 'service' },
     { label: 'Aprendizaje', value: 'apprentice' },
     { label: 'Obra o labor', value: 'obra_labor' },
   ];

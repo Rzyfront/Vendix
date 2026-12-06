@@ -49,9 +49,9 @@ interface FeatureDefinition {
           Funciones IA del plan
         </h2>
         <p class="text-sm text-text-secondary">
-          Estos switches alimentan el subscription gate del backend. Los modelos no se eligen aqui:
+          Estos switches alimentan el subscription gate del backend. Los modelos no se eligen aquí:
           se toman de las aplicaciones y configuraciones activas del IA Engine para evitar listas
-          hardcodeadas que despues no se usan en ejecucion.
+          hardcodeadas que después no se usan en ejecución.
         </p>
         <div class="flex flex-wrap gap-2 pt-1">
           @for (model of systemModels(); track model) {
@@ -198,7 +198,7 @@ export class AiFeatureMatrixComponent {
   readonly features: FeatureDefinition[] = [
     {
       key: 'text_generation',
-      label: 'Generacion de texto',
+      label: 'Generación de texto',
       description: 'Habilita llamadas del IA Engine que consumen tokens para redactar, resumir o transformar contenido.',
       capField: 'monthly_tokens_cap',
       capLabel: 'Tokens mensuales',
@@ -208,7 +208,7 @@ export class AiFeatureMatrixComponent {
       // El texto anterior decia lo contrario, de modo que un operador que
       // quisiera cortar el consumo ponia 0 y obtenia barra libre.
       capHelp:
-        'Cupo mensual consumido por AIEngineService.run(). Cero significa ILIMITADO: para restringir hay que poner un numero mayor que cero.',
+        'Cupo mensual consumido por AIEngineService.run(). Cero significa ILIMITADO: para restringir hay que poner un número mayor que cero.',
     },
     {
       key: 'streaming_chat',
@@ -221,10 +221,10 @@ export class AiFeatureMatrixComponent {
     {
       key: 'conversations',
       label: 'Conversaciones',
-      description: 'Permite conservar historial conversacional para contexto, auditoria y continuidad de sesiones.',
+      description: 'Permite conservar historial conversacional para contexto, auditoría y continuidad de sesiones.',
       capField: 'retention_days',
-      capLabel: 'Retencion en dias',
-      capHelp: 'Dias de historial disponible para este plan.',
+      capLabel: 'Retención en días',
+      capHelp: 'Días de historial disponible para este plan.',
     },
     {
       key: 'tool_agents',
@@ -234,15 +234,15 @@ export class AiFeatureMatrixComponent {
     {
       key: 'rag_embeddings',
       label: 'RAG y embeddings',
-      description: 'Habilita indexacion y busqueda semantica sobre documentos o datos conectados.',
+      description: 'Habilita indexación y búsqueda semántica sobre documentos o datos conectados.',
       capField: 'indexed_docs_cap',
       capLabel: 'Documentos indexados',
-      capHelp: 'Cantidad maxima de documentos indexados para busqueda semantica.',
+      capHelp: 'Cantidad máxima de documentos indexados para búsqueda semántica.',
     },
     {
       key: 'async_queue',
       label: 'Jobs IA asincronos',
-      description: 'Permite tareas IA en cola para procesos largos como analisis, clasificacion o generacion masiva.',
+      description: 'Permite tareas IA en cola para procesos largos como análisis, clasificación o generación masiva.',
       capField: 'monthly_jobs_cap',
       capLabel: 'Jobs mensuales',
       capHelp: 'Cupo mensual de jobs asincronos IA.',
@@ -261,11 +261,11 @@ export class AiFeatureMatrixComponent {
       key: 'vex_agent',
       label: 'Vex (agente)',
       description:
-        'Autoriza al agente Vex a ejecutar turnos con herramientas sobre el catalogo del plan. El cupo de tool calls es el que el gate cobra por ejecucion; los otros dos alimentan la contabilidad del turno.',
+        'Autoriza al agente Vex a ejecutar turnos con herramientas sobre el catálogo del plan. El cupo de tool calls es el que el gate cobra por ejecución; los otros dos alimentan la contabilidad del turno.',
       capField: 'monthly_tool_calls_cap',
       capLabel: 'Tool calls al mes',
       capHelp:
-        'Presupuesto mensual de ejecuciones de tools (1 unidad por tool_result exitoso). Cero significa ILIMITADO: para restringir hay que poner un numero mayor que cero.',
+        'Presupuesto mensual de ejecuciones de tools (1 unidad por tool_result exitoso). Cero significa ILIMITADO: para restringir hay que poner un número mayor que cero.',
       extraCaps: [
         {
           field: 'monthly_tokens_cap',

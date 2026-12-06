@@ -336,7 +336,7 @@ function staleExpectedNow(err: unknown): number | null {
               </div>
 
               @if ((summary()?.sales_by_method?.length ?? 0) > 0) {
-                <p class="sc-box-subtitle">Ventas por metodo</p>
+                <p class="sc-box-subtitle">Ventas por método</p>
                 @for (
                   entry of summary()?.sales_by_method ?? [];
                   track entry.method

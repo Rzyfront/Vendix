@@ -94,7 +94,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
               class="text-sm font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-2"
             >
               <app-icon name="map-pin" [size]="16"></app-icon>
-              Ubicacion
+              Ubicación
             </h3>
             <div class="p-4 bg-surface rounded-xl border border-border">
               <p class="font-semibold text-text-primary">
@@ -105,7 +105,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
                 }}
               </p>
               <p class="text-sm text-text-secondary">
-                Codigo:
+                Código:
                 {{
                   adjustment()!.inventory_locations?.code ||
                     adjustment()!.location?.code ||
@@ -193,7 +193,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
               <div
                 class="p-4 bg-surface rounded-xl border border-border text-center"
               >
-                <p class="text-sm text-text-secondary mb-1">Despues</p>
+                <p class="text-sm text-text-secondary mb-1">Después</p>
                 <p class="text-2xl font-bold text-text-primary">
                   {{ adjustment()!.quantity_after }}
                 </p>
@@ -224,7 +224,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
                   <p class="text-text-primary">{{ adjustment()!.description }}</p>
                 } @else {
                   <p class="text-text-muted italic">
-                    Sin descripcion adicional
+                    Sin descripción adicional
                   </p>
                 }
               </div>
@@ -237,7 +237,7 @@ import { InventoryAdjustment, AdjustmentType } from '../../interfaces';
               class="text-sm font-semibold text-text-secondary uppercase tracking-wide flex items-center gap-2"
             >
               <app-icon name="users" [size]="16"></app-icon>
-              Auditoria
+              Auditoría
             </h3>
             <div
               class="p-4 bg-surface rounded-xl border border-border space-y-4"

@@ -316,7 +316,7 @@ export class TemplatesComponent implements OnInit {
   async confirmDeleteTemplate(template: DataCollectionTemplate) {
     const value = await this.dialogService.prompt({
       title: 'Eliminar plantilla',
-      message: `Para confirmar la eliminacion de "${template.name}", escribe la palabra "eliminar".`,
+      message: `Para confirmar la eliminación de "${template.name}", escribe la palabra "eliminar".`,
       placeholder: 'eliminar',
       confirmText: 'Eliminar',
       cancelText: 'Cancelar',

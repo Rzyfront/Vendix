@@ -1534,8 +1534,8 @@ export class EcommerceComponent {
         title: 'WhatsApp Checkout',
         message:
           !number || !confirm
-            ? 'Debes ingresar y confirmar tu numero de WhatsApp para activar esta opcion.'
-            : 'Los numeros de WhatsApp no coinciden. Verifica e intenta de nuevo.',
+            ? 'Debes ingresar y confirmar tu número de WhatsApp para activar esta opción.'
+            : 'Los números de WhatsApp no coinciden. Verifica e intenta de nuevo.',
         confirmText: 'Entendido',
         cancelText: 'Cerrar',
       });

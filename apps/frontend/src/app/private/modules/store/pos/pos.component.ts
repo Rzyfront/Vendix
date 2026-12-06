@@ -5147,7 +5147,7 @@ export class PosComponent {
           // haya confirmado nada.
           this.kitchenPreviewLoading.set(false);
           this.kitchenConfirmOpen.set(false);
-          bridge.error('No se pudieron leer las recetas del envio');
+          bridge.error('No se pudieron leer las recetas del envío');
         },
       });
 

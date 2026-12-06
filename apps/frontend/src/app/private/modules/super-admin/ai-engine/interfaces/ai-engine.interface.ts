@@ -32,7 +32,7 @@ export const MODEL_TYPE_LABELS: Record<AIModelType, string> = {
   video: 'Video',
   rerank: 'Rerank',
   speech: 'Speech',
-  transcription: 'Transcripcion',
+  transcription: 'Transcripción',
 };
 
 /**
@@ -86,7 +86,7 @@ export type TurnDetectionSetting = 'server_vad' | 'semantic_vad' | 'off';
 export type NoiseReductionSetting = 'near_field' | 'far_field' | 'off';
 
 export const TURN_DETECTION_LABELS: Record<TurnDetectionSetting, string> = {
-  semantic_vad: 'Semantica (por significado)',
+  semantic_vad: 'Semántica (por significado)',
   server_vad: 'VAD del servidor (por volumen)',
   off: 'Desactivada',
 };
@@ -94,7 +94,7 @@ export const TURN_DETECTION_LABELS: Record<TurnDetectionSetting, string> = {
 export const NOISE_REDUCTION_LABELS: Record<NoiseReductionSetting, string> = {
   near_field: 'Cercana (auriculares, diadema)',
   far_field: 'Lejana (laptop, sala)',
-  off: 'Sin reduccion',
+  off: 'Sin reducción',
 };
 
 export interface AIEngineConfig {
@@ -249,7 +249,7 @@ export const AI_FEATURE_CATEGORIES: AIFeatureCategory[] = [
 ];
 
 export const AI_FEATURE_CATEGORY_LABELS: Record<AIFeatureCategory, string> = {
-  text_generation: 'Generacion de texto',
+  text_generation: 'Generación de texto',
   streaming_chat: 'Chat en streaming',
   conversations: 'Conversaciones',
   tool_agents: 'Agentes con herramientas',

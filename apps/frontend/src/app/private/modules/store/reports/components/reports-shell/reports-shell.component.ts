@@ -193,7 +193,7 @@ export class ReportsShellComponent {
     // 3. Fallback: Ver Analítica
     return {
       id: 'view-analytics',
-      label: 'Ver Analitica',
+      label: 'Ver Analítica',
       icon: 'bar-chart-3',
       variant: 'outline',
     };

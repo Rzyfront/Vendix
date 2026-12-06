@@ -118,12 +118,12 @@ function asRecord(value: unknown): JsonRecord {
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <app-input
               formControlName="key"
-              label="Key (unico)"
+              label="Key (único)"
               placeholder="product_description_generator"
               [required]="true"
               [control]="form.get('key')"
               [disabled]="isSubmitting() || !!app()"
-              helpText="Identificador unico, no se puede cambiar"
+              helpText="Identificador único, no se puede cambiar"
             ></app-input>
 
             <app-input
@@ -139,15 +139,15 @@ function asRecord(value: unknown): JsonRecord {
           <!-- Description -->
           <app-input
             formControlName="description"
-            label="Descripcion"
-            placeholder="Describe el proposito de esta aplicacion"
+            label="Descripción"
+            placeholder="Describe el propósito de esta aplicación"
             [control]="form.get('description')"
             [disabled]="isSubmitting()"
           ></app-input>
 
           <!-- Config selector -->
           <app-selector
-            label="Configuracion de IA"
+            label="Configuración de IA"
             [placeholder]="
               agentSettingsKind()
                 ? 'Sin modelo (apagado)'
@@ -161,9 +161,9 @@ function asRecord(value: unknown): JsonRecord {
             @if (agentSettingsKind()) {
               Elige la configuracion con el modelo y la clave (cualquier modelo
               de OpenRouter dado de alta en Configuraciones). Sin
-              configuracion queda apagada: nunca usa la de por defecto.
+              configuración queda apagada: nunca usa la de por defecto.
             } @else {
-              Si no seleccionas una, se usara la configuracion marcada como
+              Si no seleccionas una, se usará la configuración marcada como
               default.
             }
           </p>
@@ -177,8 +177,8 @@ function asRecord(value: unknown): JsonRecord {
               [disabled]="isSubmitting()"
             ></app-selector>
             <p class="text-xs text-text-secondary">
-              Define el tipo de modelo requerido por esta aplicacion. Debe
-              coincidir con el tipo de la configuracion seleccionada.
+              Define el tipo de modelo requerido por esta aplicación. Debe
+              coincidir con el tipo de la configuración seleccionada.
             </p>
             @if (modelTypeMismatch()) {
               <p
@@ -189,9 +189,9 @@ function asRecord(value: unknown): JsonRecord {
                   Tipo incompatible:
                 </span>
                 <span>
-                  La configuracion seleccionada es de tipo
+                  La configuración seleccionada es de tipo
                   <strong>{{ modelTypeLabel(selectedConfigModelType()!) }}</strong>
-                  pero esta aplicacion requiere
+                  pero esta aplicación requiere
                   <strong>{{ modelTypeLabel(currentModelType()!) }}</strong
                   >.
                 </span>
@@ -204,15 +204,15 @@ function asRecord(value: unknown): JsonRecord {
                skipped by the gate, so the backend rejects null. -->
           <div class="space-y-1">
             <app-selector
-              label="Categoria de feature IA"
-              placeholder="Selecciona una categoria"
+              label="Categoría de feature IA"
+              placeholder="Selecciona una categoría"
               [options]="aiFeatureCategoryOptions"
               [formControl]="$any(form.get('ai_feature_category'))"
               [disabled]="isSubmitting()"
               [required]="true"
             ></app-selector>
             <p class="text-xs text-text-secondary">
-              Determina el gate de suscripcion y la cuota que consume cada
+              Determina el gate de suscripción y la cuota que consume cada
               uso. Escaneres y OCR van en cola asincrona; texto puntual en
               generacion de texto; Vexi chat en conversaciones; voz en tiempo
               real.
@@ -571,7 +571,7 @@ function asRecord(value: unknown): JsonRecord {
               class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text-primary
                      placeholder:text-text-secondary focus:outline-none focus:ring-2 focus:ring-primary/20
                      focus:border-primary disabled:opacity-50 resize-y font-mono"
-              placeholder="Genera una descripcion para: [nombre]. Contexto: [contexto]"
+              placeholder="Genera una descripción para: [nombre]. Contexto: [contexto]"
               [attr.disabled]="isSubmitting() ? '' : null"
             ></textarea>
             <p class="text-xs text-text-secondary">
@@ -618,7 +618,7 @@ function asRecord(value: unknown): JsonRecord {
               placeholder="100"
               [control]="form.get('rate_limit_max')"
               [disabled]="isSubmitting()"
-              helpText="Maximo de peticiones por ventana"
+              helpText="Máximo de peticiones por ventana"
             ></app-input>
 
             <app-input
@@ -892,7 +892,7 @@ export class AIEngineAppModalComponent implements OnChanges {
     { value: 'video', label: 'Video' },
     { value: 'rerank', label: 'Rerank' },
     { value: 'speech', label: 'Speech' },
-    { value: 'transcription', label: 'Transcripcion' },
+    { value: 'transcription', label: 'Transcripción' },
   ];
 
   speechFormatOptions: SelectorOption[] = [
@@ -1016,7 +1016,7 @@ export class AIEngineAppModalComponent implements OnChanges {
     // super-admins can pick the matching config at a glance.
     const cfgs = this.configs();
     this.configOptions.set([
-      { value: '', label: 'Usar configuracion por defecto' },
+      { value: '', label: 'Usar configuración por defecto' },
       ...cfgs.map((c) => ({
         value: c.id.toString(),
         label: `${c.label} (${c.provider} - ${MODEL_TYPE_LABELS[this.resolveConfigModelType(c)]})`,

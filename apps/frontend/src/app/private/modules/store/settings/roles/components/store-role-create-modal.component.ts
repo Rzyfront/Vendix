@@ -39,7 +39,7 @@ import { CreateStoreRoleDto } from '../interfaces/store-role.interface';
       [size]="'md'"
       [canClose]="canCloseRoleModal"
       title="Crear Nuevo Rol"
-      subtitle="Define un nombre y descripcion para el nuevo rol"
+      subtitle="Define un nombre y descripción para el nuevo rol"
     >
       <form [formGroup]="roleForm" (ngSubmit)="onSubmit()">
         <div class="space-y-4">
@@ -53,8 +53,8 @@ import { CreateStoreRoleDto } from '../interfaces/store-role.interface';
 
           <app-input
             formControlName="description"
-            label="Descripcion"
-            placeholder="Descripcion opcional del rol"
+            label="Descripción"
+            placeholder="Descripción opcional del rol"
             [control]="roleForm.get('description')"
           ></app-input>
         </div>

@@ -217,7 +217,7 @@ export class StoreUsersEffects {
       switchMap(({ id, panel_ui }) =>
         this.usersService.updateUserPanelUI(id, panel_ui).pipe(
           map((user) => {
-            this.toastService.success('Configuracion de menu actualizada');
+            this.toastService.success('Configuración de menú actualizada');
             return StoreUsersActions.updateUserPanelUISuccess({ user });
           }),
           catchError((error) => {
@@ -239,11 +239,11 @@ export class StoreUsersEffects {
       switchMap(({ id, new_password, confirm_password }) =>
         this.usersService.resetPassword(id, { new_password, confirm_password }).pipe(
           map(() => {
-            this.toastService.success('Contrasena restablecida exitosamente');
+            this.toastService.success('Contraseña restablecida exitosamente');
             return StoreUsersActions.resetPasswordSuccess();
           }),
           catchError((error) => {
-            this.toastService.error(error.error?.message || 'Error al restablecer contrasena');
+            this.toastService.error(error.error?.message || 'Error al restablecer contraseña');
             return of(
               StoreUsersActions.resetPasswordFailure({
                 error: error.error?.message || 'Error',

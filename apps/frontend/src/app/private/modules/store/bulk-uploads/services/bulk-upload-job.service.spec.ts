@@ -248,7 +248,7 @@ describe('BulkUploadJobService (QUI-1009)', () => {
       expect(result?.error).toEqual({
         kind: 'data',
         code: 'BULK_PROD_SESSION_EXPIRED',
-        message: 'La sesion de analisis expiro. Suba el archivo nuevamente.',
+        message: 'La sesión de análisis expiró. Suba el archivo nuevamente.',
       });
     });
 
