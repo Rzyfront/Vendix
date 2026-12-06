@@ -365,20 +365,28 @@ describe('ServicePlansService (QUI-1060)', () => {
       expect(result).toMatchObject({ totalPax: 6, price: 600_000 });
     });
 
-    it('QUI-1160: un plan «Sin costo» (precio base $0) se reserva en $0 en vez de SERVICE_PLAN_009', async () => {
+    it('sin precio base responde SERVICE_PLAN_009 con un mensaje de precio', async () => {
       const { service } = buildDb();
-      const result = await service.resolveBooking(
-        { ...planProduct, plan_departure_mode: 'on_demand', plan_price_mode: 'per_person', base_price: 0 },
-        { date: '2099-07-01', pax_adults: 2, pax_children: 1 },
-      );
-      expect(result).toMatchObject({ totalPax: 3, price: 0, unitPrice: 0, priceSource: 'base' });
+      await expect(
+        service.resolveBooking({ ...planProduct, plan_departure_mode: 'on_demand', base_price: 0 }, { date: '2099-07-01', pax_adults: 2 }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_009' });
     });
 
-    it('un evento con precio especial $0 sigue sin precio: SERVICE_PLAN_009 con un mensaje de precio', async () => {
+    it('QUI-1160: un evento con precio especial $0 explícito se reserva en $0', async () => {
       const { service, departures } = buildDb();
       departures[1].price_override = 0;
+      const result = await service.resolveBooking(
+        { ...planProduct, plan_price_mode: 'per_person' },
+        { date: '2099-02-10', departure_id: 2, pax_adults: 2 },
+      );
+      expect(result).toMatchObject({ departureId: 2, totalPax: 2, price: 0, unitPrice: 0, priceSource: 'departure_override' });
+    });
+
+    it('QUI-1160: un evento sin precio especial en un plan con base 0 sigue en SERVICE_PLAN_009', async () => {
+      const { service, departures } = buildDb();
+      departures[1].price_override = null;
       await expect(
-        service.resolveBooking(planProduct, { date: '2099-02-10', departure_id: 2, pax_adults: 2 }),
+        service.resolveBooking({ ...planProduct, base_price: 0 }, { date: '2099-02-10', departure_id: 2, pax_adults: 2 }),
       ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_009' });
     });
 

@@ -51,7 +51,7 @@ export function computePlanReturnDate(startDate: string, days: number): string {
 /**
  * Package price: the unit price is the departure override when set, else the service
  * base price (no group-size tiers). `per_person` charges unit x total pax, `per_group`
- * charges the unit once.
+ * charges the unit once. A $0 override books at $0; a base of 0 sells nothing.
  */
 export function resolvePlanPackagePrice(input: PlanPriceInput): PlanPriceResult {
   const adults = Number(input.adults) || 0;
@@ -63,16 +63,12 @@ export function resolvePlanPackagePrice(input: PlanPriceInput): PlanPriceResult 
 
   const priceMode: PlanPriceMode = input.priceMode === 'per_person' ? 'per_person' : 'per_group';
   const hasOverride = input.departureOverride != null && Number.isFinite(Number(input.departureOverride));
-  if (hasOverride) {
-    // r5 P3-3: an event priced at 0 (or less) has no price.
-    if (Number(input.departureOverride) <= 0) return { ok: false, reason: 'no_price' };
-  } else if (input.basePrice == null || String(input.basePrice).trim() === '') {
-    // No base price at all: nothing to book (`Number(null)` would read as $0).
+  const unitPrice = hasOverride ? Number(input.departureOverride) : Number(input.basePrice);
+  // QUI-1160: an event explicitly priced at $0 is a «Sin costo» event (only a negative
+  // override has no price); a base of 0 or empty still sells nothing. Mirrors the backend.
+  if (!Number.isFinite(unitPrice) || (hasOverride ? unitPrice < 0 : unitPrice <= 0)) {
     return { ok: false, reason: 'no_price' };
   }
-  const unitPrice = hasOverride ? Number(input.departureOverride) : Number(input.basePrice);
-  // QUI-1160: an explicit $0 base is a «Sin costo» plan, booked at $0.
-  if (!Number.isFinite(unitPrice) || unitPrice < 0) return { ok: false, reason: 'no_price' };
 
   return {
     ok: true,

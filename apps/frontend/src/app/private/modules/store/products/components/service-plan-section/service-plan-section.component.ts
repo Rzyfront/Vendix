@@ -189,14 +189,10 @@ const MODE_LABELS: Record<PlanDepartureMode, string> = {
                 <span class="text-text-secondary">{{ row.pax }} {{ row.pax === 1 ? 'persona' : 'personas' }}</span>
                 @switch (row.status) {
                   @case ('ok') {
-                    @if (row.total === 0) {
-                      <span class="text-right text-text-primary">Sin costo</span>
-                    } @else {
-                      <span class="text-right text-text-primary">
-                        {{ row.total | currency }}
-                        <span class="text-text-secondary">({{ row.perPerson | currency }} c/u)</span>
-                      </span>
-                    }
+                    <span class="text-right text-text-primary">
+                      {{ row.total | currency }}
+                      <span class="text-text-secondary">({{ row.perPerson | currency }} c/u)</span>
+                    </span>
                   }
                   @case ('below_min') {
                     <span class="text-text-secondary">Menos del mínimo</span>

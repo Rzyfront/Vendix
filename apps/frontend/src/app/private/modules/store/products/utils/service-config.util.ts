@@ -125,8 +125,7 @@ export type GroupPreviewRow =
 /**
  * Totals a group of each size pays. Mirrors the backend plan pricing (no tiers): the group
  * must fit the plan minimum/maximum; `per_person` charges base x people, `per_group` charges
- * the base once. QUI-1160: an explicit $0 base is a «Sin costo» plan (total 0); an empty or
- * negative base sells nothing.
+ * the base once. A base of 0 or empty sells nothing.
  */
 export function groupPricePreview(args: {
   basePrice: unknown;
@@ -148,7 +147,7 @@ export function groupPricePreview(args: {
   return unique.map((pax): GroupPreviewRow => {
     if (minPax != null && pax < minPax) return { pax, status: 'below_min' };
     if (planMax != null && pax > planMax) return { pax, status: 'above_max' };
-    if (base == null || base < 0) return { pax, status: 'no_price' };
+    if (base == null || base <= 0) return { pax, status: 'no_price' };
     const total = round2(perPerson ? base * pax : base);
     return { pax, status: 'ok', total, perPerson: round2(total / pax) };
   });

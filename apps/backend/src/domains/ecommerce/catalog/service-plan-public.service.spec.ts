@@ -57,8 +57,6 @@ function build() {
     // Plan con INC 8 % incluido: el total no crece.
     { ...PLAN, id: 16, store_id: 1, name: 'Plan con INC', plan_duration_days: 1, plan_departure_mode: 'on_demand', product_tax_assignments: [{ is_inclusive: true, tax_categories: { is_inclusive: true, tax_rates: [{ rate: 0.08, is_inclusive: true }] } }] },
     { ...PLAN, id: 13, store_id: 1, name: 'Pasa Día', plan_duration_days: 1, service_duration_minutes: 480, service_duration_unit: 'hour', plan_price_mode: 'per_person', base_price: 100_000, plan_departure_mode: 'on_demand', plan_min_pax: 1 },
-    // QUI-1160: tour «Sin costo» (precio base $0 explícito).
-    { ...PLAN, id: 17, store_id: 1, name: 'Tour gratis', plan_duration_days: 1, plan_price_mode: 'per_person', base_price: 0, plan_departure_mode: 'on_demand', plan_min_pax: 1 },
   ];
   const tiers: Row[] = [
     { store_id: 1, product_id: 10, min_pax: 2, max_pax: 4, price: 1_800_000 },
@@ -248,11 +246,6 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
     await expect(svc.quotePlan(10, { departure_id: 3, pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_007' });
     await expect(svc.quotePlan(10, { departure_id: 2, date: '2099-02-11', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_014' });
     await expect(svc.quotePlan(10, { date: '2001-01-01', pax_adults: 2 })).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_004' });
-  });
-
-  it('QUI-1160: un tour «Sin costo» (precio base $0) se cotiza en $0 en vez de SERVICE_PLAN_009', async () => {
-    const quote = await build().quotePlan(17, { date: '2099-07-01', pax_adults: 3 });
-    expect(quote).toMatchObject({ price: 0, final_price: 0, unit_price: 0, price_mode: 'per_person', total_pax: 3 });
   });
 
   it('el modo de eventos se respeta: a fecha libre no admite evento', async () => {

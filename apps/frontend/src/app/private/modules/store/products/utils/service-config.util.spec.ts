@@ -110,19 +110,9 @@ describe('service-config.util (QUI-1090)', () => {
       ]);
     });
 
-    it('without base price nothing is sold', () => {
-      const rows = groupPricePreview({ basePrice: null, priceMode: 'per_person', minPax: null, maxPax: 2 });
-      expect(rows.every((r) => r.status === 'no_price')).toBeTrue();
-      const empty = groupPricePreview({ basePrice: '', priceMode: 'per_group', minPax: null, maxPax: 2 });
-      expect(empty.every((r) => r.status === 'no_price')).toBeTrue();
-    });
-
-    it('QUI-1160: an explicit $0 base is a «Sin costo» plan: every group pays 0', () => {
+    it('without base price (or 0) nothing is sold', () => {
       const rows = groupPricePreview({ basePrice: 0, priceMode: 'per_person', minPax: null, maxPax: 2 });
-      expect(rows).toEqual([
-        { pax: 1, status: 'ok', total: 0, perPerson: 0 },
-        { pax: 2, status: 'ok', total: 0, perPerson: 0 },
-      ]);
+      expect(rows.every((r) => r.status === 'no_price')).toBeTrue();
     });
   });
 
