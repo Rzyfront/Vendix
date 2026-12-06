@@ -21,6 +21,7 @@ import {
   StickyHeaderBadgeColor,
   StickyHeaderComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../../shared/components';
 import type { PaymentSubmit } from '../../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -58,6 +59,10 @@ import {
   shouldWarnNextReservation,
 } from '../station-clock.util';
 import { stationTypeLabel } from '../station-type-labels';
+import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
+import type { AddItemsProductFilter } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
+import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/interfaces';
+import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
 
@@ -71,6 +76,8 @@ interface SessionOrderItem {
   final_unit_price?: number | string | null;
   tax_rate?: number | string | null;
   item_type?: string;
+  /** QUI-1170: line note, shown as a pill with a tooltip. */
+  notes?: string | null;
 }
 
 interface SessionOrder {
@@ -84,6 +91,10 @@ interface SessionOrder {
   customer?: { id?: number } | null;
   customer_id?: number | null;
   order_items?: SessionOrderItem[];
+  /** QUI-1170: order note, always visible on the items panel. */
+  notes?: string | null;
+  /** QUI-1170: payments of the account (method and amount) for the summary panel. */
+  payments?: SessionOrderPayment[];
 }
 
 type SessionDetail = ServiceSessionRow & {
@@ -178,6 +189,8 @@ function toCents(value: number | string | null | undefined): number {
     CustomerSelectComponent,
     OrderPaymentModalComponent,
     DepositPanelComponent,
+    AddItemsModalComponent,
+    TooltipComponent,
   ],
   templateUrl: './service-session-page.component.html',
 })
@@ -236,6 +249,10 @@ export class ServiceSessionPageComponent {
   readonly addUnitPrice = signal<number | null>(null);
   readonly addPriceEdited = signal(false);
   readonly addingItem = signal(false);
+  /** QUI-1170: the table products modal (search, categories, quantities, notes). */
+  readonly showAddItemsModal = signal(false);
+  /** QUI-1170: the old inline form stays for a manual unit price, folded by default. */
+  readonly showManualPriceForm = signal(false);
 
   // Extend
   readonly showExtendModal = signal(false);
@@ -371,18 +388,22 @@ export class ServiceSessionPageComponent {
 
   readonly linkedServiceIds = computed<number[]>(() => this.station()?.services?.map((s) => s.product_id) ?? []);
 
+  /** QUI-1170: the products modal offers what the old selector offered (same rule, same helper). */
+  readonly stationProductFilter = computed<AddItemsProductFilter>(() => {
+    const linked = this.linkedServiceIds();
+    return (row) => isStationCatalogRow(row, linked);
+  });
+
+  /** QUI-1170: payments of the account with their method, for the summary panel. */
+  readonly paymentLines = computed(() => sessionPaymentLines(this.order()?.payments));
+
   readonly catalogOptions = computed<SelectorOption[]>(() => {
     const linked = this.linkedServiceIds();
     const byId = new Map(this.catalog().map((p) => [p.id, p]));
     const max = this.catalogSearchTerm().trim() ? CATALOG_SEARCH_LIMIT : CATALOG_INITIAL_LIMIT;
     return this.catalogSearchIds()
       .map((id) => byId.get(id))
-      .filter((prod): prod is SellableProduct => {
-        if (!prod) return false;
-        if (prod.is_ingredient === true || prod.is_sellable === false) return false;
-        if (prod.product_type === 'service' && linked.length) return linked.includes(prod.id);
-        return true;
-      })
+      .filter((prod): prod is SellableProduct => !!prod && isStationCatalogRow(prod, linked))
       .slice(0, max)
       .map((prod) => ({
         value: prod.id,
@@ -784,6 +805,40 @@ export class ServiceSessionPageComponent {
         error: (error: unknown) => {
           this.addingItem.set(false);
           this.toast.error(this.errorText(error, 'No fue posible agregar el ítem a la cuenta.'));
+        },
+      });
+  }
+
+  /**
+   * QUI-1170: lines picked in the products modal go to the session account in one
+   * all-or-nothing call (same endpoint the walk-in uses). Catalog price; the note
+   * of each line travels with it. The modal stays open on error so nothing is lost.
+   */
+  onModalAddItems(items: TableSessionAddItem[]): void {
+    const current = this.session();
+    if (!current || !items.length || this.addingItem()) return;
+    this.addingItem.set(true);
+    this.api
+      .addItemsBulk(
+        current.id,
+        items.map((item) => ({
+          product_id: item.product_id,
+          product_variant_id: item.product_variant_id,
+          quantity: item.quantity,
+          notes: item.notes,
+        })),
+      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.addingItem.set(false);
+          this.showAddItemsModal.set(false);
+          this.toast.success(items.length === 1 ? 'Ítem agregado a la cuenta de la estación.' : `${items.length} ítems agregados a la cuenta de la estación.`);
+          this.refreshSession();
+        },
+        error: (error: unknown) => {
+          this.addingItem.set(false);
+          this.toast.error(this.errorText(error, 'No fue posible agregar los ítems a la cuenta.'));
         },
       });
   }

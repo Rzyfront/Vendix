@@ -565,7 +565,7 @@ export class ServiceStationsService {
     );
   }
 
-  addItem(sessionId: number, body: { product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string }): Observable<any> {
+  addItem(sessionId: number, body: { product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string; notes?: string }): Observable<any> {
     return this.http.post<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items`, body).pipe(
       map((r) => this.unwrap(r)),
     );
@@ -574,7 +574,7 @@ export class ServiceStationsService {
   /** Varias líneas en una sola transacción (todo o nada). */
   addItemsBulk(
     sessionId: number,
-    items: Array<{ product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string }>,
+    items: Array<{ product_id: number; product_variant_id?: number; quantity?: number; unit_price?: number; description?: string; notes?: string }>,
   ): Observable<any> {
     return this.http
       .post<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items/bulk`, { items })
