@@ -302,7 +302,7 @@ export function applyPricingPerMillion(
                   Embeddings
                 </h4>
                 <p class="text-xs text-text-secondary mt-1">
-                  Modelo y dimensiones para generacion de vectores. El modelo se
+                  Modelo y dimensiones para generación de vectores. El modelo se
                   gobierna por panel, no por variable de entorno.
                 </p>
               </div>
@@ -390,14 +390,14 @@ export function applyPricingPerMillion(
           @if (isAudio()) {
             <p class="text-xs text-amber-600 mt-1">
               Una config de audio no puede ser proveedor por defecto: el default
-              es global y no distingue por tipo de modelo, asi que todas las
+              es global y no distingue por tipo de modelo, así que todas las
               aplicaciones sin config propia resolverian al proveedor de voz.
             </p>
           }
           @if (form.get('thinking')?.value) {
             <p class="text-xs text-amber-600 mt-1">
               Modelos como DeepSeek R1 generan bloques de razonamiento interno.
-              Con esta opcion activa, se preservaran en la respuesta.
+              Con esta opción activa, se preservarán en la respuesta.
               Desactivalo si solo necesitas la respuesta final.
             </p>
           }

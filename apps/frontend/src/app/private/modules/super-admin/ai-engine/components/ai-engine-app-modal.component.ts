@@ -161,9 +161,9 @@ function asRecord(value: unknown): JsonRecord {
             @if (agentSettingsKind()) {
               Elige la configuracion con el modelo y la clave (cualquier modelo
               de OpenRouter dado de alta en Configuraciones). Sin
-              configuracion queda apagada: nunca usa la de por defecto.
+              configuración queda apagada: nunca usa la de por defecto.
             } @else {
-              Si no seleccionas una, se usara la configuracion marcada como
+              Si no seleccionas una, se usará la configuración marcada como
               default.
             }
           </p>
@@ -177,8 +177,8 @@ function asRecord(value: unknown): JsonRecord {
               [disabled]="isSubmitting()"
             ></app-selector>
             <p class="text-xs text-text-secondary">
-              Define el tipo de modelo requerido por esta aplicacion. Debe
-              coincidir con el tipo de la configuracion seleccionada.
+              Define el tipo de modelo requerido por esta aplicación. Debe
+              coincidir con el tipo de la configuración seleccionada.
             </p>
             @if (modelTypeMismatch()) {
               <p
@@ -189,9 +189,9 @@ function asRecord(value: unknown): JsonRecord {
                   Tipo incompatible:
                 </span>
                 <span>
-                  La configuracion seleccionada es de tipo
+                  La configuración seleccionada es de tipo
                   <strong>{{ modelTypeLabel(selectedConfigModelType()!) }}</strong>
-                  pero esta aplicacion requiere
+                  pero esta aplicación requiere
                   <strong>{{ modelTypeLabel(currentModelType()!) }}</strong
                   >.
                 </span>
@@ -212,7 +212,7 @@ function asRecord(value: unknown): JsonRecord {
               [required]="true"
             ></app-selector>
             <p class="text-xs text-text-secondary">
-              Determina el gate de suscripcion y la cuota que consume cada
+              Determina el gate de suscripción y la cuota que consume cada
               uso. Escaneres y OCR van en cola asincrona; texto puntual en
               generacion de texto; Vexi chat en conversaciones; voz en tiempo
               real.
@@ -892,7 +892,7 @@ export class AIEngineAppModalComponent implements OnChanges {
     { value: 'video', label: 'Video' },
     { value: 'rerank', label: 'Rerank' },
     { value: 'speech', label: 'Speech' },
-    { value: 'transcription', label: 'Transcripcion' },
+    { value: 'transcription', label: 'Transcripción' },
   ];
 
   speechFormatOptions: SelectorOption[] = [
@@ -1016,7 +1016,7 @@ export class AIEngineAppModalComponent implements OnChanges {
     // super-admins can pick the matching config at a glance.
     const cfgs = this.configs();
     this.configOptions.set([
-      { value: '', label: 'Usar configuracion por defecto' },
+      { value: '', label: 'Usar configuración por defecto' },
       ...cfgs.map((c) => ({
         value: c.id.toString(),
         label: `${c.label} (${c.provider} - ${MODEL_TYPE_LABELS[this.resolveConfigModelType(c)]})`,

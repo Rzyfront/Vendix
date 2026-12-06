@@ -97,7 +97,7 @@ const AGENT_KEY_PATTERN = /^[a-z][a-z0-9-]*$/;
             ></app-selector>
             <p class="text-xs text-text-secondary">
               La app aporta el modelo y el prompt base del turno. Sin app, el
-              loop usa el system prompt del agente con la configuracion por
+              loop usa el system prompt del agente con la configuración por
               defecto.
             </p>
           </div>
