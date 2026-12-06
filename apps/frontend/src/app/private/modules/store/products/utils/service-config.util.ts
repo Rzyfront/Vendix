@@ -64,9 +64,11 @@ export function perHourPriceFromTotal(total: unknown, hours: number | null): num
 
 /**
  * Converts the visible duration number when the unit changes (S10): 3 h -> 180 min,
- * 2 days -> 48 h, 90 min -> 1.5 h. The new unit is kept only when the value is exact
- * (up to 2 decimals that round-trip to the same minutes); otherwise it falls back to
- * minutes so no precision is lost. Empty or non-positive amounts are returned as typed.
+ * 2 days -> 48 h, 90 min -> 1.5 h, when the value is exact in the new unit (up to 2
+ * decimals that round-trip to the same minutes). Otherwise the typed number is kept in the
+ * unit the user picked (1 min -> «Horas» = 1 h): the picked unit always wins, so the form
+ * never jumps back to minutes and saves 1 minute when the user meant 1 hour (hotfix 6-dic).
+ * Empty or non-positive amounts are returned as typed.
  */
 export function convertDurationAmount(
   amount: unknown,
@@ -79,7 +81,7 @@ export function convertDurationAmount(
   const factor = UNIT_MINUTES[target];
   const converted = Math.round((minutes / factor) * 100) / 100;
   if (Math.abs(converted * factor - minutes) < 1e-6) return { amount: converted, unit: target };
-  return { amount: minutes, unit: 'minute' };
+  return { amount: toFiniteNumber(amount), unit: target };
 }
 
 /**
