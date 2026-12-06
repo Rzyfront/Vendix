@@ -20,6 +20,10 @@ import {
   toPositiveInt,
   toValidatedDto,
 } from './crm-tools.shared';
+import {
+  daysBetweenDateStrings,
+  localDateString,
+} from '../../../common/utils/store-timezone.util';
 
 /**
  * CRM insights for Vex (QUI-1137, phase 1): read-only analysis that turns the
@@ -51,8 +55,14 @@ const DORMANT_DAYS = 60;
 
 const STALLED_MIN_DAYS_DEFAULT = 7;
 const STALLED_MIN_DAYS_MAX = 365;
-/** An opportunity is stalled past this multiple of its stage's median. */
+/**
+ * A stalled opportunity idle for this multiple of what is normal for the
+ * other open cards of its stage is flagged as far above normal (it ranks
+ * first). It never decides whether the card is stalled: `min_days` does.
+ */
 const STALLED_MEDIAN_FACTOR = 1.5;
+/** Earliest civil day on Earth (UTC-12, IANA name with the inverted sign). */
+const EARLIEST_TIMEZONE = 'Etc/GMT+12';
 /** Stage probability from which an open opportunity is "likely to close". */
 const LIKELY_PROBABILITY = 60;
 const OPPORTUNITIES_DEFAULT = 10;
@@ -140,7 +150,7 @@ export function buildSegmentCandidates(stats: {
             key: 'dormidos_alto_gasto',
             name: `Alto gasto sin comprar hace ${DORMANT_DAYS} días`,
             goals: ['reactivacion', 'promocion'] as ProposalGoal[],
-            why: `Han gastado ${formatMoney(highSpend)} o más (el 25 % que más gasta) y no compran hace más de ${DORMANT_DAYS} días.`,
+            why: `Han gastado en total ${formatMoney(highSpend)} o más (lo que gastó el 25 % que más compró en el último año) y no compran hace más de ${DORMANT_DAYS} días.`,
             suggested_action:
               'Recordatorio con sus productos habituales y un incentivo para volver.',
             filter: {
@@ -236,19 +246,35 @@ function median(values: number[]): number {
 }
 
 /**
- * Whole days a date-only close date is past, counted from the end of that
- * day in the earliest timezone (UTC-12), so a close date of "today" is
- * never overdue in any store, whatever its timezone.
+ * Whole days a date-only close date is past, against the civil day in the
+ * earliest timezone (UTC-12), so a close date of "today" is never overdue in
+ * any store, whatever its timezone.
  */
 export function daysOverdue(dateOnly: string | null, now: Date): number {
   if (!dateOnly || !/^\d{4}-\d{2}-\d{2}$/.test(dateOnly)) return 0;
-  const endOfDay = Date.parse(`${dateOnly}T23:59:59.999-12:00`);
-  if (!Number.isFinite(endOfDay) || now.getTime() <= endOfDay) return 0;
-  return Math.floor((now.getTime() - endOfDay) / DAY_MS) + 1;
+  if (!Number.isFinite(Date.parse(`${dateOnly}T00:00:00Z`))) return 0;
+  const earliestToday = localDateString(now, EARLIEST_TIMEZONE);
+  return Math.max(0, daysBetweenDateStrings(dateOnly, earliestToday));
+}
+
+/**
+ * What is normal in a stage for one card: the median idle days of the OTHER
+ * open cards of that stage (null when the card is alone), so a card never
+ * sets its own bar.
+ */
+export function stageNormalExcluding(
+  stageIdleDays: number[],
+  ownIdleDays: number,
+): number | null {
+  const others = [...stageIdleDays];
+  const index = others.indexOf(ownIdleDays);
+  if (index >= 0) others.splice(index, 1);
+  return others.length ? median(others) : null;
 }
 
 export interface OpportunityDiagnosis {
   stalled: boolean;
+  far_above_normal: boolean;
   overdue_days: number;
   likely: boolean;
 }
@@ -256,15 +282,23 @@ export interface OpportunityDiagnosis {
 /** Pure classification of one open opportunity (exported for tests). */
 export function diagnoseOpportunity(input: {
   idle_days: number;
-  stage_threshold: number;
+  min_days: number;
+  stage_normal_days: number | null;
   probability: number | null;
   expected_close_date: string | null;
   now: Date;
 }): OpportunityDiagnosis {
-  const stalled = input.idle_days >= input.stage_threshold;
+  // `min_days` is an absolute floor: a lone card or a uniformly idle stage
+  // is still stalled. The stage norm only ranks the worst first.
+  const stalled = input.idle_days >= input.min_days;
   const overdue = daysOverdue(input.expected_close_date, input.now);
   return {
     stalled,
+    far_above_normal:
+      stalled &&
+      input.stage_normal_days !== null &&
+      input.idle_days >=
+        Math.max(1, input.stage_normal_days) * STALLED_MEDIAN_FACTOR,
     overdue_days: overdue,
     likely:
       !stalled &&
@@ -348,18 +382,19 @@ export function createCrmInsightTools(
           ordersP75: quantile(orders, 0.75),
         }).filter((row) => goal === 'todos' || row.goals.includes(goal));
 
-        const sized = await Promise.all(
-          candidates.map(async (candidate) => {
-            const resolved = await segmentQueryService.resolve(
-              candidate.filter,
-              now,
-            );
-            return {
-              candidate,
-              size: await segmentQueryService.count(resolved),
-            };
-          }),
-        );
+        // Sequential on purpose: each RFM rule re-scores the population, so
+        // a parallel fan-out would compete for the connection pool.
+        const sized: Array<{ candidate: SegmentCandidate; size: number }> = [];
+        for (const candidate of candidates) {
+          const resolved = await segmentQueryService.resolve(
+            candidate.filter,
+            now,
+          );
+          sized.push({
+            candidate,
+            size: await segmentQueryService.count(resolved),
+          });
+        }
         const proposals = sized
           .filter((row) => row.size > 0)
           .slice(0, limit)
@@ -417,7 +452,7 @@ export function createCrmInsightTools(
         },
         min_days: {
           type: 'integer',
-          description: `Días mínimos sin movimiento para considerarla estancada (por defecto ${STALLED_MIN_DAYS_DEFAULT}). El umbral real por etapa es el mayor entre este valor y 1,5 veces lo normal en esa etapa.`,
+          description: `Días sin movimiento desde los que una oportunidad abierta se considera estancada (por defecto ${STALLED_MIN_DAYS_DEFAULT}). Primero salen las que más superan lo normal en su etapa.`,
         },
         limit: {
           type: 'integer',
@@ -470,24 +505,21 @@ export function createCrmInsightTools(
           list.push(idle(card));
           byStage.set(card.stage_id, list);
         }
-        const stageNorms = new Map<number, { median: number; threshold: number }>();
+        const stageMedians = new Map<number, number>();
         for (const [stageId, days] of byStage) {
-          const normal = median(days);
-          stageNorms.set(stageId, {
-            median: normal,
-            threshold: Math.max(
-              minDays,
-              Math.ceil(normal * STALLED_MEDIAN_FACTOR),
-            ),
-          });
+          stageMedians.set(stageId, median(days));
         }
 
         const rows = cards.map((card) => {
           const idleDays = idle(card);
-          const norm = stageNorms.get(card.stage_id)!;
+          const normal = stageNormalExcluding(
+            byStage.get(card.stage_id) ?? [],
+            idleDays,
+          );
           const diagnosis = diagnoseOpportunity({
             idle_days: idleDays,
-            stage_threshold: norm.threshold,
+            min_days: minDays,
+            stage_normal_days: normal,
             probability: card.probability,
             expected_close_date: card.expected_close_date,
             now,
@@ -506,7 +538,8 @@ export function createCrmInsightTools(
               stage,
               probability: card.probability,
               days_without_movement: idleDays,
-              normal_days_in_stage: norm.median,
+              normal_days_in_stage: normal,
+              far_above_stage_normal: diagnosis.far_above_normal || undefined,
               expected_close_date: card.expected_close_date,
               days_overdue: diagnosis.overdue_days || undefined,
               suggested_action: suggestAction(diagnosis, {
@@ -527,6 +560,8 @@ export function createCrmInsightTools(
         const stalled = pick(
           (r) => r.diagnosis.stalled,
           (a, b) =>
+            Number(b.diagnosis.far_above_normal) -
+              Number(a.diagnosis.far_above_normal) ||
             b.row.days_without_movement - a.row.days_without_movement ||
             b.amountValue - a.amountValue,
         );
@@ -549,14 +584,14 @@ export function createCrmInsightTools(
             pipeline: board.pipeline,
             open_opportunities: cards.length,
             stalled_min_days: minDays,
-            stage_norms: [...stageNorms.entries()].map(([stageId, norm]) => ({
+            likely_min_probability: LIKELY_PROBABILITY,
+            stage_norms: [...stageMedians.entries()].map(([stageId, normal]) => ({
               stage_id: stageId,
               stage:
                 cards.find((card) => card.stage_id === stageId)?.stage?.name ??
                 null,
               open: byStage.get(stageId)?.length ?? 0,
-              normal_days_in_stage: norm.median,
-              stalled_after_days: norm.threshold,
+              normal_days_in_stage: normal,
             })),
             stalled: stalled.items,
             at_risk: atRisk.items,
@@ -566,7 +601,7 @@ export function createCrmInsightTools(
               stalled.total > limit ||
               atRisk.total > limit ||
               likely.total > limit,
-            note: 'Los días sin movimiento se cuentan desde el último cambio de la oportunidad (etapa, monto, responsable o posición en el tablero). "Normal" es la mediana de las oportunidades abiertas de esa etapa.',
+            note: `Estancada = ${minDays} días o más sin movimiento. Los días sin movimiento se cuentan desde el último cambio de la oportunidad (etapa, monto, responsable o posición en el tablero). "Normal" es la mediana de las demás oportunidades abiertas de esa etapa; las que la superan ${STALLED_MEDIAN_FACTOR} veces salen primero. "Probable" = etapa con ${LIKELY_PROBABILITY} % de probabilidad o más y fecha de cierre al día.`,
           },
           cards.length
             ? 'Muestra cada grupo como tabla con su acción sugerida. Para actuar: create_crm_task (seguimiento), move_crm_opportunity o set_crm_opportunity_result; todas piden confirmación.'

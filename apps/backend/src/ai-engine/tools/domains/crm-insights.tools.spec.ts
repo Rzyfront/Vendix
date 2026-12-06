@@ -58,19 +58,21 @@ describe('helpers', () => {
 
   it('una fecha de cierre de hoy nunca está vencida; la de antier sí', () => {
     expect(daysOverdue('2026-12-06', NOW)).toBe(0);
-    expect(daysOverdue('2026-12-04', NOW)).toBeGreaterThan(0);
+    expect(daysOverdue('2026-12-05', NOW)).toBe(1);
+    expect(daysOverdue('2026-12-04', NOW)).toBe(2);
+    expect(daysOverdue('2026-12-10', NOW)).toBe(0);
     expect(daysOverdue(null, NOW)).toBe(0);
   });
 
   it('clasifica estancada, en riesgo y probable', () => {
     expect(
-      diagnoseOpportunity({ idle_days: 20, stage_threshold: 10, probability: 80, expected_close_date: null, now: NOW }),
-    ).toEqual({ stalled: true, overdue_days: 0, likely: false });
+      diagnoseOpportunity({ idle_days: 20, min_days: 10, stage_normal_days: 5, probability: 80, expected_close_date: null, now: NOW }),
+    ).toEqual({ stalled: true, far_above_normal: true, overdue_days: 0, likely: false });
     expect(
-      diagnoseOpportunity({ idle_days: 2, stage_threshold: 10, probability: 80, expected_close_date: null, now: NOW }).likely,
+      diagnoseOpportunity({ idle_days: 2, min_days: 10, stage_normal_days: null, probability: 80, expected_close_date: null, now: NOW }).likely,
     ).toBe(true);
     expect(
-      diagnoseOpportunity({ idle_days: 2, stage_threshold: 10, probability: 80, expected_close_date: '2026-11-20', now: NOW }),
+      diagnoseOpportunity({ idle_days: 2, min_days: 10, stage_normal_days: null, probability: 80, expected_close_date: '2026-11-20', now: NOW }),
     ).toEqual(expect.objectContaining({ likely: false, overdue_days: expect.any(Number) }));
   });
 
@@ -159,6 +161,53 @@ describe('analyze_crm_opportunities', () => {
     expect(out.data.likely_to_close.map((r: { id: number }) => r.id)).toEqual([4]);
     expect(out.data.stalled[0].suggested_action).toContain('create_crm_task');
     expect(out.data.stalled[0].normal_days_in_stage).toBe(4);
+  });
+
+  it('una oportunidad sola en su etapa sale estancada si supera min_days', async () => {
+    const { byName, crmPipelineService } = setup();
+    crmPipelineService.board.mockResolvedValue({
+      pipeline: { id: 1, name: 'Ventas', is_default: true },
+      truncated: false,
+      stages: [{ id: 1, opportunities: [card(1, 1, 200)] }],
+    });
+    const out = JSON.parse(
+      (await byName.get('analyze_crm_opportunities')!.handler!({}, ctx)) as string,
+    );
+    expect(out.data.stalled.map((r: { id: number }) => r.id)).toEqual([1]);
+    expect(out.data.stalled[0].days_without_movement).toBe(200);
+    expect(out.data.stalled[0].normal_days_in_stage).toBeNull();
+  });
+
+  it('una etapa igual de quieta sale completa como estancada', async () => {
+    const { byName, crmPipelineService } = setup();
+    crmPipelineService.board.mockResolvedValue({
+      pipeline: { id: 1, name: 'Ventas', is_default: true },
+      truncated: false,
+      stages: [{ id: 1, opportunities: [card(1, 1, 90), card(2, 1, 90), card(3, 1, 90)] }],
+    });
+    const out = JSON.parse(
+      (await byName.get('analyze_crm_opportunities')!.handler!({}, ctx)) as string,
+    );
+    expect(out.data.stalled.map((r: { id: number }) => r.id).sort()).toEqual([1, 2, 3]);
+    expect(out.summary).toContain('3 estancada');
+  });
+
+  it('respeta min_days y pone primero la que más supera lo normal de su etapa', async () => {
+    const { byName, crmPipelineService } = setup();
+    crmPipelineService.board.mockResolvedValue({
+      pipeline: { id: 1, name: 'Ventas', is_default: true },
+      truncated: false,
+      stages: [
+        { id: 1, opportunities: [card(1, 1, 40), card(2, 1, 40), card(3, 1, 40), card(7, 1, 3)] },
+        { id: 3, opportunities: [card(4, 3, 35), card(5, 3, 8), card(6, 3, 8)] },
+      ],
+    });
+    const out = JSON.parse(
+      (await byName.get('analyze_crm_opportunities')!.handler!({ min_days: 30 }, ctx)) as string,
+    );
+    expect(out.data.stalled.map((r: { id: number }) => r.id)).toEqual([4, 1, 2, 3]);
+    expect(out.data.stalled[0].far_above_stage_normal).toBe(true);
+    expect(out.data.stalled[1].far_above_stage_normal).toBeUndefined();
   });
 
   it('propaga la negativa del servicio sin lanzar', async () => {
