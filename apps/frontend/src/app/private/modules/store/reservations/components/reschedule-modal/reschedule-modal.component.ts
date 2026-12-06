@@ -110,7 +110,8 @@ export class RescheduleModalComponent {
 
   loadProviderDates(): void {
     const b = this.booking();
-    if (!b) return;
+    // A station-only booking (no service) has nothing to reschedule against.
+    if (!b || b.product_id === null) return;
 
     if (this.mode() === 'ecommerce') {
       this.loadAvailabilityEcommerce(b.product_id);
@@ -231,7 +232,7 @@ export class RescheduleModalComponent {
 
   loadSlots(date: string): void {
     const b = this.booking();
-    if (!b) return;
+    if (!b || b.product_id === null) return;
 
     if (this.mode() === 'ecommerce') {
       // Already fetched in loadAvailabilityEcommerce — filter in memory.

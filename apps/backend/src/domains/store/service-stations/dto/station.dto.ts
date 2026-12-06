@@ -91,6 +91,16 @@ function IsPrepayModeCoherent(validationOptions?: ValidationOptions) {
  * something other than `none`; on update the service also checks the stored policy.
  */
 export class StationDepositRulesDto {
+  /** QUI-1167: true = la estación se usa sin servicio (solo el espacio y sus consumos). */
+  @IsOptional()
+  @IsBoolean()
+  service_optional?: boolean;
+
+  /** QUI-1167: true = la estación se usa sin proveedor aunque tenga personal asignado. */
+  @IsOptional()
+  @IsBoolean()
+  provider_optional?: boolean;
+
   /** none = no deposit, optional = can be asked, required = needed to book or open. */
   @IsOptional()
   @IsIn(['none', 'optional', 'required'])

@@ -195,6 +195,73 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
     });
   });
 
+  describe('QUI-1167 — reserva de una estación sin servicio (productId null)', () => {
+    const stationOnly = { ...baseInput, productId: null, excludeBookingId: BOOKING_ID };
+
+    it('una estación marcada «Usar sin servicio» se reserva sin producto: no lee el producto ni sus vínculos', async () => {
+      const { coordinator, tx } = build({ station: { service_optional: true, booking_duration_mode: 'fixed' } });
+      await expect(coordinator.allocateBooking(tx, stationOnly)).resolves.toMatchObject({ id: 900, station_id: STATION_ID, provider_id: PROVIDER_ID });
+      expect(tx.products.findFirst).not.toHaveBeenCalled();
+      expect(tx.service_station_services.findFirst).not.toHaveBeenCalled();
+      expect(tx.provider_services.findFirst).not.toHaveBeenCalled();
+      // The provider still has to belong to the station.
+      expect(tx.service_station_providers.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { store_id: STORE_ID, station_id: STATION_ID, provider_id: PROVIDER_ID },
+      }));
+    });
+
+    it('una estación sin la marca rechaza la reserva sin servicio', async () => {
+      const { coordinator, tx } = build({ station: { service_optional: false } });
+      await expect(coordinator.allocateBooking(tx, stationOnly)).rejects.toMatchObject({
+        errorCode: 'STATION_001', message: 'Esta estación requiere un servicio para reservarla.',
+      });
+      expect(tx.service_allocations.create).not.toHaveBeenCalled();
+    });
+
+    it('sin estación indicada o con variante no hay reserva sin servicio (no hay asignación automática sin servicio)', async () => {
+      const { coordinator, tx } = build({ station: { service_optional: true } });
+      await expect(coordinator.allocateBooking(tx, { ...stationOnly, stationId: null })).rejects.toMatchObject({ errorCode: 'STATION_009' });
+      await expect(coordinator.allocateBooking(tx, { ...stationOnly, productVariantId: 4 })).rejects.toMatchObject({ errorCode: 'STATION_009' });
+      expect(tx.service_stations.findMany).not.toHaveBeenCalled();
+    });
+
+    it('la duración sigue los bloques de alquiler de la estación', async () => {
+      const { coordinator, tx } = build({ station: { service_optional: true, rental_block_minutes: 45 } });
+      await expect(coordinator.allocateBooking(tx, stationOnly)).rejects.toMatchObject({ errorCode: 'STATION_009' });
+      const ok = build({ station: { service_optional: true, rental_block_minutes: 30 } });
+      await expect(ok.coordinator.allocateBooking(ok.tx, stationOnly)).resolves.toMatchObject({ id: 900 });
+    });
+
+    it('sin responsable: la estación con personal activo y sin «Usar sin responsable» lo exige; con la marca no', async () => {
+      const { coordinator, tx } = build({ station: { service_optional: true, provider_optional: false } });
+      await expect(coordinator.allocateBooking(tx, { ...stationOnly, providerId: null })).rejects.toMatchObject({
+        errorCode: 'STATION_001', message: 'Esta estación exige un responsable. Elige quién la atiende.',
+      });
+      expect(tx.service_station_providers.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { store_id: STORE_ID, station_id: STATION_ID, provider: { is_active: true } },
+      }));
+
+      const optional = build({ station: { service_optional: true, provider_optional: true } });
+      await expect(optional.coordinator.allocateBooking(optional.tx, { ...stationOnly, providerId: null })).resolves.toMatchObject({ id: 900, provider_id: null });
+
+      const noStaff = build({ station: { service_optional: true, provider_optional: false } });
+      noStaff.tx.service_station_providers.findFirst.mockResolvedValue(null);
+      await expect(noStaff.coordinator.allocateBooking(noStaff.tx, { ...stationOnly, providerId: null })).resolves.toMatchObject({ id: 900 });
+    });
+
+    it('la ocupación de la estación se sigue aplicando', async () => {
+      const { coordinator, tx } = build({ station: { service_optional: true } });
+      tx.service_allocations.findMany.mockResolvedValue([{ station_id: STATION_ID, provider_id: null }]);
+      await expect(coordinator.allocateBooking(tx, stationOnly)).rejects.toMatchObject({ errorCode: 'STATION_002' });
+    });
+
+    it('no regresión: con producto, la estación marcada sigue exigiendo el vínculo del servicio', async () => {
+      const { coordinator, tx } = build({ station: { service_optional: true } });
+      tx.service_station_services.findFirst.mockResolvedValue(null);
+      await expect(coordinator.allocateBooking(tx, { ...baseInput, excludeBookingId: BOOKING_ID })).rejects.toMatchObject({ errorCode: 'STATION_001' });
+    });
+  });
+
   it('returns null when the product does not require a station', async () => {
     const { coordinator, tx } = build({ requiresStation: false });
     const result = await coordinator.allocateBooking(tx, baseInput);

@@ -252,6 +252,13 @@ function isError(value: any): value is { error: string } {
  * Valida un DTO como el `ValidationPipe` global del HTTP (`whitelist` +
  * `forbidNonWhitelisted`). Mismo helper que `writes.tools.ts`.
  */
+/** QUI-1167: `CreateBookingDto.product_id` is optional (station-only bookings); the agent always books a service. */
+type ServiceBookingDto = CreateBookingDto & { product_id: number };
+const SERVICE_REQUIRED_MESSAGE = 'product_id must be an integer number';
+function withServiceProduct(dto: CreateBookingDto): ServiceBookingDto | null {
+  return typeof dto.product_id === 'number' && Number.isInteger(dto.product_id) ? (dto as ServiceBookingDto) : null;
+}
+
 function toValidatedDto<T extends object>(
   DtoClass: new () => T,
   plain: Record<string, unknown>,
@@ -375,7 +382,7 @@ export function createReservationsTools(
    * según su duración; uno de horas exige la hora (mismo mensaje del servicio).
    * El DTO no se toca: el servicio completa la hora al crear.
    */
-  async function resolveBookingTiming(dto: CreateBookingDto): Promise<
+  async function resolveBookingTiming(dto: ServiceBookingDto): Promise<
     | { ok: true; timeless: boolean; start: string; end: string; arrival: string | null }
     | { ok: false; message: string }
   > {
@@ -935,7 +942,11 @@ export function createReservationsTools(
             message: validated.message,
           };
         }
-        const dto = validated.dto;
+        // QUI-1167: the DTO allows a station-only booking; the agent always books a service.
+        const dto = withServiceProduct(validated.dto);
+        if (!dto) {
+          return { status: 'error', target: 'Nueva reserva', changes: [], message: SERVICE_REQUIRED_MESSAGE };
+        }
         const date = String(dto.date).slice(0, 10);
         const timing = await resolveBookingTiming(dto);
         if (!timing.ok) {
@@ -1087,7 +1098,13 @@ export function createReservationsTools(
             next_step: 'Corrige los campos indicados y vuelve a proponer la reserva.',
           });
         }
-        const dto = validated.dto;
+        const dto = withServiceProduct(validated.dto);
+        if (!dto) {
+          return JSON.stringify({
+            error: SERVICE_REQUIRED_MESSAGE,
+            next_step: 'Corrige los campos indicados y vuelve a proponer la reserva.',
+          });
+        }
         const date = String(dto.date).slice(0, 10);
         const timing = await resolveBookingTiming(dto);
         if (!timing.ok) {

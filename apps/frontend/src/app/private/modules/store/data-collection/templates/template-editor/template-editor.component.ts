@@ -380,8 +380,8 @@ interface Selection {
                       </div>
                       <span
                         class="text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0"
-                        style="color: var(--color-primary); border: 1px solid var(--color-primary)"
-                        >Requerido</span
+                        style="color: var(--color-text-muted); border: 1px solid var(--color-border)"
+                        >Según la estación</span
                       >
                     </div>
                     @if (formData().checkin_show_products) {
@@ -410,8 +410,8 @@ interface Selection {
                       </div>
                       <span
                         class="text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0"
-                        style="color: var(--color-primary); border: 1px solid var(--color-primary)"
-                        >Requerido</span
+                        style="color: var(--color-text-muted); border: 1px solid var(--color-border)"
+                        >Según la estación</span
                       >
                     </div>
                     @if (formData().checkin_show_notes) {
@@ -517,7 +517,7 @@ interface Selection {
                   class="text-xs mb-3"
                   style="color: var(--color-text-muted)"
                 >
-                  Predefinidos de la recepción: aparecen en Asignar en este orden, fuera de las pestañas. Servicio y técnico siempre obligatorios.
+                  Predefinidos de la recepción: aparecen en Asignar en este orden, fuera de las pestañas. Servicio y técnico son obligatorios salvo en las estaciones marcadas «Usar sin servicio» o «Usar sin responsable» (Configurar estación).
                 </p>
                 <div class="space-y-2">
                   <app-setting-toggle
@@ -533,8 +533,8 @@ interface Selection {
                     </div>
                     <span
                       class="text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0"
-                      style="color: var(--color-primary); border: 1px solid var(--color-primary)"
-                      >Requerido</span
+                      style="color: var(--color-text-muted); border: 1px solid var(--color-border)"
+                      >Según la estación</span
                     >
                   </div>
                   <app-setting-toggle
@@ -550,8 +550,8 @@ interface Selection {
                     </div>
                     <span
                       class="text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0"
-                      style="color: var(--color-primary); border: 1px solid var(--color-primary)"
-                      >Requerido</span
+                      style="color: var(--color-text-muted); border: 1px solid var(--color-border)"
+                      >Según la estación</span
                     >
                   </div>
                   <app-setting-toggle

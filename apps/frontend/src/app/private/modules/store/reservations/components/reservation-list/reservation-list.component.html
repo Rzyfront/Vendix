@@ -94,7 +94,7 @@
 <!-- Custom template for Service column (desktop table) -->
 <ng-template #serviceTemplate let-item>
   <span class="inline-flex items-center gap-1.5">
-    {{ item.product?.name || '-' }}
+    {{ item.product?.name || 'Uso de la estación' }}
     @if (item.product?.is_consultation) {
       <app-badge variant="service" size="xsm">Consulta</app-badge>
     }

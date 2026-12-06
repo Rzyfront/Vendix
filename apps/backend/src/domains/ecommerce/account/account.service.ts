@@ -78,7 +78,8 @@ export class AccountService {
       : [];
     const [stations, products, subjects] = await Promise.all([
       this.storePrisma.service_stations.findMany({ where: { id: { in: sessions.map((x) => x.station_id) } }, select: { id: true, name: true } }),
-      this.storePrisma.products.findMany({ where: { id: { in: sessions.map((x) => x.product_id) } }, select: { id: true, name: true } }),
+      // QUI-1167: a session without a service has no product.
+      this.storePrisma.products.findMany({ where: { id: { in: sessions.map((x) => x.product_id).filter((id): id is number => id !== null) } }, select: { id: true, name: true } }),
       this.storePrisma.service_subjects.findMany({ where: { session_id: { in: ids } }, select: { session_id: true, label: true, subject_type: true } }),
     ]);
     for (const session of sessions) {

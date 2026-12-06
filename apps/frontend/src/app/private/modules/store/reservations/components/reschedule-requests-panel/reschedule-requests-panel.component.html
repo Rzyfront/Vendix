@@ -33,7 +33,7 @@
             <div class="customer-line">
               <strong>{{ fullName(req) }}</strong>
               <span class="muted">·</span>
-              <span class="muted">{{ req.booking.product.name }}</span>
+              <span class="muted">{{ req.booking.product?.name ?? 'Uso de la estación' }}</span>
             </div>
             <div class="slot-row">
               <span class="slot-label">Actual</span>

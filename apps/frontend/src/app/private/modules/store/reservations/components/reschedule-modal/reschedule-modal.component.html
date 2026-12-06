@@ -42,7 +42,7 @@
       <div class="current-info">
         <div class="info-row">
           <app-icon name="briefcase" [size]="16"></app-icon>
-          <span>{{ booking()!.product?.name }}</span>
+          <span>{{ booking()?.product?.name ?? 'Uso de la estación' }}</span>
         </div>
         <div class="info-row">
           <app-icon name="user" [size]="16"></app-icon>

@@ -60,9 +60,14 @@ export class CreateBookingDto {
   @Type(() => Number)
   customer_id?: number;
 
+  /**
+   * QUI-1167: omitted only to book a station marked «Usar sin servicio» for its space alone;
+   * then `station_id` is required (validated in `ReservationsService.create`).
+   */
+  @IsOptional()
   @IsInt()
   @Type(() => Number)
-  product_id: number;
+  product_id?: number;
 
   @IsDateString()
   date: string;

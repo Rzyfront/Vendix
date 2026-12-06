@@ -106,6 +106,48 @@ describe('BookingConfirmationService.processToken (double-validation)', () => {
     });
   });
 
+  describe('QUI-1167 — reserva de una estación sin servicio', () => {
+    const stationOnly = (action: 'confirm' | 'cancel') => ({
+      id: 1, token: 'tkn', booking_id: 42, used: false, expires_at: new Date(Date.now() + 60_000), action,
+      booking: {
+        id: 42, store_id: 1, booking_number: 'BKG-42', product_id: null, product: null, provider_id: null,
+        date: new Date('2026-07-18T00:00:00Z'), start_time: '10:00', end_time: '12:00',
+        customer: { first_name: 'Juan', last_name: 'Pérez' },
+      },
+    });
+
+    it('el enlace de confirmación confirma la estación apartada y no consulta la disponibilidad del servicio', async () => {
+      const { service, isSlotAvailable, emits, rawClient } = buildService();
+      const coordinator = { releaseBooking: jest.fn() };
+      (service as any).allocationCoordinator = coordinator;
+      rawClient.booking_confirmation_tokens.findUnique = jest.fn().mockResolvedValue(stationOnly('confirm'));
+      rawClient.service_allocations.findFirst.mockResolvedValue({ id: 900 });
+      await expect(service.processToken('tkn')).resolves.toEqual({ action: 'confirm', booking_id: 42 });
+      expect(rawClient.service_allocations.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 900 }, data: expect.objectContaining({ state: 'confirmed', expires_at: null }),
+      }));
+      expect(isSlotAvailable).not.toHaveBeenCalled();
+      expect(emits.map((e) => e.name)).toEqual(['booking.confirmed']);
+      expect(emits[0].payload).toMatchObject({ service_name: 'Servicio' });
+    });
+
+    it('el enlace de cancelación libera la estación', async () => {
+      const { service, rawClient } = buildService();
+      const coordinator = { releaseBooking: jest.fn() };
+      (service as any).allocationCoordinator = coordinator;
+      rawClient.booking_confirmation_tokens.findUnique = jest.fn().mockResolvedValue(stationOnly('cancel'));
+      await expect(service.processToken('tkn')).resolves.toMatchObject({ action: 'cancel' });
+      expect(coordinator.releaseBooking).toHaveBeenCalledWith(rawClient, 1, 42, 'cancelled');
+    });
+
+    it('sin coordinador de estaciones no confirma a ciegas (STATION_012)', async () => {
+      const { service, rawClient } = buildService();
+      (service as any).allocationCoordinator = undefined;
+      rawClient.booking_confirmation_tokens.findUnique = jest.fn().mockResolvedValue(stationOnly('confirm'));
+      await expect(service.processToken('tkn')).rejects.toMatchObject({ errorCode: 'STATION_012' });
+    });
+  });
+
   it('emits booking.cancelled when token is cancel', async () => {
     const { service, emits } = buildService({ slotAvailable: true });
     // Override the inner findUnique to return a cancel token.

@@ -11910,7 +11910,8 @@ model bookings {
   /// and the booking is tied to the order alone. Optional now; legacy
   /// rows stay required by application-level guards.
   customer_id               Int?
-  product_id                Int
+  /// QUI-1167: null = booking of a station marked service_optional, used for its space only (no service).
+  product_id                Int?
   product_variant_id        Int?
   booking_number            String                        @db.VarChar(50)
   date                      DateTime                      @db.Date
@@ -11969,7 +11970,7 @@ model bookings {
 
   store            stores             @relation(fields: [store_id], references: [id])
   customer         users?             @relation("bookings_customer", fields: [customer_id], references: [id])
-  product          products           @relation(fields: [product_id], references: [id])
+  product          products?          @relation(fields: [product_id], references: [id], onDelete: Restrict, onUpdate: Cascade)
   product_variants product_variants?  @relation(fields: [product_variant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   order            orders?            @relation(fields: [order_id], references: [id])
   table            tables?            @relation(fields: [table_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
@@ -15916,6 +15917,10 @@ model service_stations {
   /// Impuesto de la línea "Gastos de reserva" (siempre incluido). NULL = sin impuesto hasta que el contador defina A3.
   reservation_fee_tax_category_id Int?
   reservation_fee_tax_category tax_categories? @relation("service_stations_reservation_fee_tax_category", fields: [reservation_fee_tax_category_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  /// QUI-1167: la estación se puede usar sin servicio (solo el espacio y sus consumos). false = el servicio es obligatorio (comportamiento previo).
+  service_optional Boolean @default(false)
+  /// QUI-1167: la estación se puede usar sin proveedor aunque tenga personal asignado. false = regla previa (obligatorio si la estación tiene personal activo).
+  provider_optional Boolean @default(false)
   intake_template_id Int?
   intake_template data_collection_templates? @relation("station_intake_template", fields: [intake_template_id], references: [id], onDelete: SetNull, onUpdate: Cascade)
   public_id  String   @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -16035,7 +16040,7 @@ model service_sessions {
   id          Int      @id @default(autoincrement())
   store_id    Int
   station_id  Int
-  product_id  Int
+  product_id  Int?
   booking_id  Int?
   order_id    Int?
   contact_email String? @db.VarChar(255)
@@ -16061,7 +16066,7 @@ model service_sessions {
   created_at  DateTime @default(now()) @db.Timestamptz(6)
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)
   station service_stations @relation("service_sessions_station_fkey", fields: [store_id, station_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_sessions_station_fkey")
-  product products @relation("service_sessions_product_fkey", fields: [store_id, product_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_sessions_product_fkey")
+  product products? @relation("service_sessions_product_fkey", fields: [store_id, product_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_sessions_product_fkey")
   booking bookings? @relation("service_sessions_booking_fkey", fields: [store_id, booking_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_sessions_booking_fkey")
   order orders? @relation("service_sessions_order_fkey", fields: [store_id, order_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_sessions_order_fkey")
   rental_order orders? @relation("service_sessions_rental_order_fkey", fields: [store_id, rental_order_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_sessions_rental_order_fkey")

@@ -280,7 +280,8 @@ export class ServiceSessionAccessService {
       : null;
     const [station, product, subject, sessionOrder] = await Promise.all([
       this.prisma.service_stations.findFirst({ where: { id: session.station_id, store_id: storeId }, select: { name: true } }),
-      this.prisma.products.findFirst({ where: { id: session.product_id, store_id: storeId }, select: { name: true } }),
+      // QUI-1167: a session without a service has no product.
+      session.product_id ? this.prisma.products.findFirst({ where: { id: session.product_id, store_id: storeId }, select: { name: true } }) : null,
       this.prisma.service_subjects.findFirst({ where: { store_id: storeId, session_id: sessionId }, select: { label: true, subject_type: true, metadata: true } }),
       this.prisma.orders.findFirst({ where: { store_id: storeId, service_session_id: sessionId }, select: { users: { select: { first_name: true } } } }),
     ]);

@@ -24,6 +24,16 @@ describe('ServiceStationsService.getPublicUrl', () => {
     return RequestContextService.runIsolated(context, fn);
   }
 
+  it('QUI-1167: findOne expone la regla de uso de la estación (sin marcas = regla de siempre)', async () => {
+    prisma.service_station_providers.findMany.mockResolvedValue([{ provider_id: 7 }]);
+    prisma.service_providers = { findMany: jest.fn().mockResolvedValue([{ id: 7, is_active: true }]) };
+    const legacy: any = await run(() => service.findOne(2));
+    expect(legacy.usage_rules).toEqual({ service_required: true, provider_required: true, has_active_providers: true });
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 2, public_id: null, service_optional: true, provider_optional: true });
+    const free: any = await run(() => service.findOne(2));
+    expect(free.usage_rules).toEqual({ service_required: false, provider_required: false, has_active_providers: true });
+  });
+
   it('usa el dominio ecommerce principal activo sin buscar más', async () => {
     prisma.domain_settings.findFirst.mockResolvedValue({ hostname: 'shop.vendix.com' });
     const url = await run(() => service.getPublicUrl(2));

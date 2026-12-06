@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { entity_type_enum, order_items, Prisma } from '@prisma/client';
 import { filter } from 'rxjs';
+import { resolveStationUsageRules, stationNeedsProvider } from '../service-stations/station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import {
@@ -236,13 +237,15 @@ export class ServiceSessionsService {
 
     const contactEmail = (booking?.customer?.email ?? dto.contact_email)?.trim().toLowerCase() || null;
     const providerId = bookingAllocation?.provider_id ?? dto.provider_id ?? null;
-    const productId = booking?.product_id ?? dto.product_id;
-    if (!productId) throw new VendixHttpException(ErrorCodes.STATION_001, 'El walk-in requiere un servicio.');
+    // QUI-1167: a walk-in on a station marked `service_optional` may open with no service
+    // (only the space and its consumptions). The station is checked below, once loaded.
+    const productId: number | null = booking?.product_id ?? dto.product_id ?? null;
     if (booking && dto.product_variant_id) {
       throw new VendixHttpException(ErrorCodes.STATION_009, 'La variante solo se elige en un walk-in; la reserva ya la define.');
     }
     const autoPicked = !bookingAllocation && !dto.station_id;
-    const stationId = bookingAllocation?.station_id ?? dto.station_id ?? await this.pickWalkInStation(storeId, productId, providerId, dto.planned_end_at, now, excludedStationIds, dto.product_variant_id);
+    // Without a station, the early guard above guarantees a service to pick one with.
+    const stationId = bookingAllocation?.station_id ?? dto.station_id ?? await this.pickWalkInStation(storeId, productId!, providerId, dto.planned_end_at, now, excludedStationIds, dto.product_variant_id);
     const station = await this.prisma.service_stations.findFirst({
       where: { id: stationId, store_id: storeId, status: 'active', capacity: 1 },
       select: {
@@ -258,17 +261,38 @@ export class ServiceSessionsService {
         rental_tax_category_id: true,
         rental_tax_is_inclusive: true,
         ...STATION_CHARGE_SELECT,
+        service_optional: true,
+        provider_optional: true,
       },
     });
-    const [stationService, product] = await Promise.all([
+    if (!productId) {
+      // Service usage rule of the station (QUI-1167); the station is only ever service-optional by choice.
+      if (!station || resolveStationUsageRules(station, { hasActiveProviders: false }).service_required) {
+        throw new VendixHttpException(ErrorCodes.STATION_001, 'El walk-in requiere un servicio.');
+      }
+      if (dto.product_variant_id) throw new VendixHttpException(ErrorCodes.STATION_009, 'La variante necesita un servicio.');
+      // Provider rule of the same station (QUI-1167 P2-3): a staffed station that does not allow working
+      // without a responsible person needs one. Only on this new no-service path; a walk-in with a service
+      // keeps the rule it always had (the POS opens those without a provider).
+      if (!booking && !providerId && !station.provider_optional) {
+        const activeStaff = await this.prisma.service_station_providers.findFirst({
+          where: { store_id: storeId, station_id: stationId, provider: { is_active: true } },
+          select: { id: true },
+        });
+        if (stationNeedsProvider(resolveStationUsageRules(station, { hasActiveProviders: Boolean(activeStaff) }), null)) {
+          throw new VendixHttpException(ErrorCodes.STATION_001, 'Esta estación exige un responsable. Elige quién la atiende.');
+        }
+      }
+    }
+    const [stationService, product] = !productId ? [null, null] : await Promise.all([
       this.prisma.service_station_services.findFirst({ where: { store_id: storeId, station_id: stationId, product_id: productId } }),
       this.prisma.products.findFirst({ where: { id: productId, store_id: storeId }, select: { id: true, name: true, base_price: true, sale_price: true, is_on_sale: true, product_type: true, service_pricing_type: true, state: true, booking_mode: true, service_duration_minutes: true, buffer_minutes: true, rental_pricing_mode: true } }),
     ]);
-    if (!station || product?.product_type !== 'service') {
+    if (!station || (productId && product?.product_type !== 'service')) {
       throw new VendixHttpException(ErrorCodes.STATION_001);
     }
     // Walk-in duration variant (S2): its duration wins over the product's, its price over the product's.
-    const variant = dto.product_variant_id
+    const variant = dto.product_variant_id && productId
       ? await this.prisma.product_variants.findFirst({
           where: { id: dto.product_variant_id, product_id: productId },
           select: { id: true, name: true, sku: true, price_override: true, sale_price: true, is_on_sale: true, service_duration_minutes: true, service_pricing_type: true },
@@ -279,7 +303,7 @@ export class ServiceSessionsService {
     }
     // El servicio tiene que estar asignado a la estación (reserva o walk-in) y,
     // para un walk-in, activo en el catálogo.
-    if (!stationService || (!bookingAllocation && product.state !== 'active')) {
+    if (product && (!stationService || (!bookingAllocation && product.state !== 'active'))) {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'El servicio no está activo para esta estación.');
     }
     const customerId = booking?.customer_id ?? dto.customer_id ?? null;
@@ -344,7 +368,7 @@ export class ServiceSessionsService {
           throw new VendixHttpException(ErrorCodes.STATION_001, `No se puede asignar a ${assessment.display_name}: ${assessment.detail}.`);
         }
       }
-    } else if (bookingAllocation && product.booking_mode === 'provider_required') {
+    } else if (bookingAllocation && product?.booking_mode === 'provider_required') {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'Selecciona un proveedor compatible.');
     }
 
@@ -356,7 +380,7 @@ export class ServiceSessionsService {
         throw new VendixHttpException(ErrorCodes.STATION_009);
       }
     } else {
-      plannedEnd = walkInPlannedEnd(dto.planned_end_at, variant?.service_duration_minutes ?? product.service_duration_minutes, now);
+      plannedEnd = walkInPlannedEnd(dto.planned_end_at, variant?.service_duration_minutes ?? product?.service_duration_minutes, now);
       if (plannedEnd <= now) {
         throw new VendixHttpException(ErrorCodes.STATION_009);
       }
@@ -391,10 +415,10 @@ export class ServiceSessionsService {
     const rentalSnapshot = readSessionRentalSnapshot(snapshotColumns);
     const tz = windowsSnapshot.length ? await resolveStoreTimezone(this.prisma, storeId) : null;
     const plannedMinutes = Math.max(1, Math.round((plannedEnd.getTime() - startAt.getTime()) / 60_000));
-    const isRentalProduct = !!product.rental_pricing_mode;
+    const isRentalProduct = !!product?.rental_pricing_mode;
     // Product line price: the variant/catalog price, or for `station_rate` the window-aware quote (qty 1).
-    let productUnitPrice = catalogUnitPrice(product, variant);
-    const isStationRate = isRentalProduct && product.rental_pricing_mode === 'station_rate';
+    let productUnitPrice = product ? catalogUnitPrice(product, variant) : 0;
+    const isStationRate = isRentalProduct && product?.rental_pricing_mode === 'station_rate';
     // A frozen booking quote is a gross (station tax already inside), not a published price.
     let productPriceIsGross = false;
     if (isStationRate) {
@@ -411,14 +435,14 @@ export class ServiceSessionsService {
         const quoteStart = booking && bookingAllocation?.start_at ? bookingAllocation.start_at : startAt;
         const quoteMinutes = booking
           ? Math.round((plannedEnd.getTime() - quoteStart.getTime()) / 60_000)
-          : (variant?.service_duration_minutes ?? product.service_duration_minutes ?? 0);
+          : (variant?.service_duration_minutes ?? product?.service_duration_minutes ?? 0);
         if (!quoteMinutes || quoteMinutes <= 0 || quoteMinutes % rentalSnapshot.block_minutes !== 0) {
           throw new VendixHttpException(ErrorCodes.STATION_009, 'La duración debe ser un múltiplo del bloque de tarifa de la estación.');
         }
         productUnitPrice = priceRentalBlocks(rentalSnapshot, quoteStart, quoteMinutes / rentalSnapshot.block_minutes, tz).totalCents / 100;
       }
     }
-    const productLineName = variant ? `${product.name} - ${variant.name || variant.sku}` : product.name;
+    const productLineName = !product ? '' : variant ? `${product.name} - ${variant.name || variant.sku}` : product.name;
     // H-2: a station_rate rental is taxed with the station's rental tax (the one its quote used), never the product's.
     const productLinePricing = async (tx: Prisma.TransactionClient) => {
       if (isStationRate) {
@@ -429,8 +453,8 @@ export class ServiceSessionsService {
         });
         return productPriceIsGross ? buildSessionGrossTaxedLine(productUnitPrice, 1, rows) : buildSessionTaxedLine(productUnitPrice, 1, rows);
       }
-      const taxRows = await resolveFullTaxRowsByProductId(tx, [product.id]);
-      return buildSessionTaxedLine(productUnitPrice, 1, taxRows.get(product.id) ?? []);
+      const taxRows = await resolveFullTaxRowsByProductId(tx, [product!.id]);
+      return buildSessionTaxedLine(productUnitPrice, 1, taxRows.get(product!.id) ?? []);
     };
     // D5 `at_start`: the rental is charged on its own order, paid before or while the session runs.
     const rentalOwnOrder = rentalSnapshot?.charge_timing === 'at_start' && (isRentalProduct || snapshotHasTimeRate(rentalSnapshot));
@@ -478,7 +502,7 @@ export class ServiceSessionsService {
             })
           : null;
         bookingHoldsRental = !!rentalLine;
-        const takeable = order ? await this.bookingOrderTakeable(tx, storeId, order, booking!.id, productId) : 'no';
+        const takeable = order ? await this.bookingOrderTakeable(tx, storeId, order, booking!.id, booking!.product_id) : 'no';
         takesBookingOrder = takeable === 'yes';
         chargeInFlight = takeable === 'charge_in_flight';
         // The stored `total_paid`/`remaining_balance` of a booking order are not maintained by `OrdersService.create`:
@@ -635,7 +659,7 @@ export class ServiceSessionsService {
         });
         const createdRentalId = rentalOrder.id;
         rentalOrderId = createdRentalId;
-        if (isRentalProduct) {
+        if (isRentalProduct && product) {
           const pricing = await productLinePricing(tx);
           await tx.order_items.create({
             data: {
@@ -815,7 +839,7 @@ export class ServiceSessionsService {
     };
 
     const [providers, schedules, exceptions, allocations, bookings] = await Promise.all([
-      this.prisma.service_providers.findMany({ where: { id: { in: ids }, store_id: storeId }, select: { id: true, display_name: true, is_active: true } }),
+      this.prisma.service_providers.findMany({ where: { id: { in: ids }, store_id: storeId }, select: { id: true, display_name: true, is_active: true, allows_concurrent_services: true } }),
       this.businessHours.loadProviderBlocks(ids),
       this.prisma.provider_exceptions.findMany({ where: { provider_id: { in: ids }, date: new Date(`${localDate}T00:00:00.000Z`) }, select: { provider_id: true, is_unavailable: true, custom_start_time: true, custom_end_time: true } }),
       this.prisma.service_allocations.findMany({
@@ -860,6 +884,9 @@ export class ServiceSessionsService {
       if (!spans.some((s) => nowMinutes >= s.startMin && nowMinutes < s.endMin)) {
         return { ...base, status: 'off_schedule' as const, detail: spans.length ? 'Fuera de su horario en este momento' : 'Hoy no trabaja según su horario' };
       }
+      // QUI-1168: a provider that attends simultaneous services is never busy here; it can be the
+      // responsible person of several stations at once (the station occupancy is checked apart).
+      if (provider.allows_concurrent_services === true) return { ...base, status: 'available' as const, detail: null };
       const allocation = allocations.find((a) => a.provider_id === provider.id);
       if (allocation) {
         const where = stationNames.get(allocation.station_id) ?? 'otra estación';
@@ -934,7 +961,7 @@ export class ServiceSessionsService {
    * (number→value_number, checkbox→value_bool, date→value_date, resto→value_text).
    */
   private async prepareIntake(
-    productId: number,
+    productId: number | null,
     stationId: number,
     values: ServiceIntakeValueDto[] | undefined,
     options: { enforceRequired: boolean; customerId: number | null; bookingId: number | null },
@@ -1062,7 +1089,7 @@ export class ServiceSessionsService {
     }
   }
 
-  private async buildIntakeSummary(session: { id: number; station_id: number; product_id: number; booking_id: number | null; order_id: number | null }, customerId: number | null) {
+  private async buildIntakeSummary(session: { id: number; station_id: number; product_id: number | null; booking_id: number | null; order_id: number | null }, customerId: number | null) {
     const { storeId } = this.requireContext();
     const template = await this.resolveIntakeTemplate(session.product_id, session.station_id);
     if (!template) return null;
@@ -1409,7 +1436,8 @@ export class ServiceSessionsService {
       payments: ReadonlyArray<{ state: string }>;
     },
     bookingId: number,
-    productId: number,
+    /** QUI-1167: null for a booking without a service (only its station rental line is its own). */
+    productId: number | null,
   ): Promise<'yes' | 'no' | 'charge_in_flight'> {
     if (
       order.service_session_id ||
@@ -1422,7 +1450,9 @@ export class ServiceSessionsService {
     const [otherBooking, foreignLine] = await Promise.all([
       tx.bookings.findFirst({ where: { store_id: storeId, order_id: order.id, id: { not: bookingId } }, select: { id: true } }),
       tx.order_items.findFirst({
-        where: { order_id: order.id, cancelled_at: null, OR: [{ product_id: null }, { product_id: { not: productId } }] },
+        where: productId == null
+          ? { order_id: order.id, cancelled_at: null, OR: [{ product_id: { not: null } }, { service_line_kind: { not: RENTAL_LINE_KIND } }, { service_line_kind: null }] }
+          : { order_id: order.id, cancelled_at: null, OR: [{ product_id: null }, { product_id: { not: productId } }] },
         select: { id: true },
       }),
     ]);
@@ -1652,7 +1682,10 @@ export class ServiceSessionsService {
       this.businessHours.loadProviderBlocks([providerId]),
       this.prisma.provider_exceptions.findMany({ where: { provider_id: providerId }, select: { date: true, is_unavailable: true, custom_start_time: true, custom_end_time: true } }),
     ]);
-    const serviceCompatibility = await this.prisma.provider_services.findFirst({ where: { provider_id: providerId, product_id: session.product_id } });
+    // A session without a service (QUI-1167) only needs a provider of the station.
+    const serviceCompatibility = session.product_id
+      ? await this.prisma.provider_services.findFirst({ where: { provider_id: providerId, product_id: session.product_id } })
+      : true;
     const localParts = (date: Date) => {
       const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
       return Object.fromEntries(parts.map((part) => [part.type, part.value])) as Record<string, string>;
@@ -1983,7 +2016,7 @@ export class ServiceSessionsService {
     if (!sessions.length) return { items: [], next_cursor: null };
     const ids = sessions.map((session) => session.id);
     const stationIds = [...new Set(sessions.map((session) => session.station_id))];
-    const productIds = [...new Set(sessions.map((session) => session.product_id))];
+    const productIds = [...new Set(sessions.map((session) => session.product_id).filter((id): id is number => id !== null))];
     const [stations, products, subjects, allocations, orders] = await Promise.all([
       this.prisma.service_stations.findMany({ where: { store_id: storeId, id: { in: stationIds } }, select: { id: true, name: true } }),
       this.prisma.products.findMany({ where: { store_id: storeId, id: { in: productIds } }, select: { id: true, name: true } }),
@@ -2002,7 +2035,7 @@ export class ServiceSessionsService {
       return {
         ...session,
         station_name: stationById.get(session.station_id) ?? 'Estación',
-        product_name: productById.get(session.product_id) ?? 'Servicio',
+        product_name: session.product_id ? (productById.get(session.product_id) ?? 'Servicio') : 'Sin servicio',
         subject: subjects.find((row) => row.session_id === session.id) ?? null,
         allocation: allocations.find((row) => row.session_id === session.id) ?? null,
         order: ord
