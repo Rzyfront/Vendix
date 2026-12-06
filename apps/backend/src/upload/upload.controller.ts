@@ -48,6 +48,7 @@ export class UploadController {
     receipts: ImageContext.RECEIPT,
     bank_account_logos: ImageContext.LOGO,
     lodging: ImageContext.PRODUCT,
+    email_templates: ImageContext.MARKETING_AD,
   };
 
   constructor(
@@ -190,6 +191,13 @@ export class UploadController {
           throw new VendixHttpException(ErrorCodes.UPLOAD_STORE_CONTEXT_001);
         const store = await this.resolveStore(storeId, org.id, isExplicitStore);
         path = this.s3PathHelper.buildLodgingPath(org, store);
+        break;
+      }
+      case UploadEntityType.EMAIL_TEMPLATES: {
+        if (!storeId)
+          throw new VendixHttpException(ErrorCodes.UPLOAD_STORE_CONTEXT_001);
+        const store = await this.resolveStore(storeId, org.id, isExplicitStore);
+        path = this.s3PathHelper.buildEmailTemplatesPath(org, store);
         break;
       }
       case UploadEntityType.BRANDS:

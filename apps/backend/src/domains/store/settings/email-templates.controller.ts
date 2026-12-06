@@ -30,8 +30,10 @@ export class EmailTemplatesController {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
     // Get store-specific templates
+    // QUI-1131: library templates (`kind = 'library'`) belong to Marketing →
+    // Plantillas de correo, not to the automatic-email overrides.
     const storeTemplates = await this.prisma.email_templates.findMany({
-      where: { store_id },
+      where: { store_id, kind: 'event' },
       orderBy: { event_type: 'asc' },
     });
 

@@ -13189,7 +13189,15 @@ enum booking_reschedule_request_status_enum {
 model email_templates {
   id         Int      @id @default(autoincrement())
   store_id   Int?
+  /// Automatic emails: the event key (`booking_confirmed`…). Library
+  /// templates (QUI-1131) carry a generated `library_<hex>` key so the
+  /// (store_id, event_type) uniqueness keeps holding.
   event_type String   @db.VarChar(50)
+  /// QUI-1131: `event` = automatic email override; `library` = reusable
+  /// template designed in Marketing → Plantillas de correo.
+  kind       String   @default("event") @db.VarChar(20)
+  /// QUI-1131: display name of a library template.
+  name       String?  @db.VarChar(150)
   subject    String   @db.VarChar(255)
   body_html  String   @db.Text
   body_text  String?  @db.Text
@@ -13202,6 +13210,7 @@ model email_templates {
 
   @@unique([store_id, event_type])
   @@index([event_type, is_active])
+  @@index([store_id, kind])
 }
 
 // ============================================

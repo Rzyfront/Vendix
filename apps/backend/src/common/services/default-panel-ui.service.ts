@@ -156,6 +156,7 @@ export class DefaultPanelUIService {
         marketing_promotions: true,
         marketing_coupons: true,
         marketing_anuncios: true,
+        marketing_email_templates: true,
         marketing_social_sales: true,
         analytics: true,
         analytics_sales: true,

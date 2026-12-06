@@ -17,6 +17,8 @@ export const ErrorCodes = {
   EMAIL_RECEPTION_PAUSED: { code: 'EMAIL_RECEPTION_PAUSED', httpStatus: 409, devMessage: 'La recepción por correo está pausada.' },
   EMAIL_RECEPTION_NOT_FOUND: { code: 'EMAIL_RECEPTION_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la configuración de recepción por correo.' },
   EMAIL_RECEPTION_VERSION_CONFLICT: { code: 'EMAIL_RECEPTION_VERSION_CONFLICT', httpStatus: 409, devMessage: 'La configuración cambió. Vuelve a cargarla antes de guardar.' },
+  // QUI-1131 · Biblioteca de plantillas de correo de la tienda.
+  EMAIL_TEMPLATE_NOT_FOUND: { code: 'EMAIL_TEMPLATE_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la plantilla de correo.' },
 
 
   // Pedidos programados (venta por encargo)
