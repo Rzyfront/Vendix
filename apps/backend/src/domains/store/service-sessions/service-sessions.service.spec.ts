@@ -264,6 +264,25 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
     expect(Number(line.tax_amount_item)).toBe(19000);
   });
 
+  it('QUI-1170: la nota de la línea viaja a order_items.notes; sin nota queda null', async () => {
+    prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: 88 });
+    const tx = {
+      products: { findFirst: jest.fn().mockResolvedValue({ id: 3, name: 'Lavado', base_price: 20000, product_type: 'service', track_inventory: false }) },
+      product_variants: { count: jest.fn().mockResolvedValue(0) },
+      orders: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ total_paid: 0 }) },
+      product_tax_assignments: { findMany: jest.fn().mockResolvedValue([]) },
+      order_items: { create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })), findMany: jest.fn().mockResolvedValue([]) },
+      service_progress_events: { create: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation((fn: any) => fn({ $queryRaw: jest.fn().mockResolvedValue([{ id: 88, state: 'draft' }]), service_sessions: prisma.service_sessions, ...tx }));
+    await service.addItemsBulk(77, [
+      { product_id: 3, quantity: 1, notes: '  Sin cera  ' },
+      { product_id: 3, quantity: 1 },
+    ]);
+    expect(tx.order_items.create.mock.calls[0][0].data.notes).toBe('Sin cera');
+    expect(tx.order_items.create.mock.calls[1][0].data.notes).toBeNull();
+  });
+
   it('addItemsBulk revierte todo si un producto no existe', async () => {
     prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: 88 });
     const tx = { products: { findFirst: jest.fn().mockResolvedValue(null) } };
@@ -1143,6 +1162,25 @@ describe('ServiceSessionsService — próxima reserva y choques al extender', ()
           start_at: { gt: start },
         }),
         orderBy: { start_at: 'asc' },
+      }));
+    });
+
+    it('QUI-1170: la orden trae sus pagos con el método para el resumen de la sesión', async () => {
+      prisma.service_allocations.findFirst.mockResolvedValue(null);
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 21, store_id: 1, station_id: 9, order_id: 300, booking_id: null, status: 'open', opened_at: start });
+      prisma.orders.findFirst.mockResolvedValue(null);
+      await service.findOne(21);
+      expect(prisma.orders.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 300, store_id: 1 },
+        include: expect.objectContaining({
+          payments: expect.objectContaining({
+            select: expect.objectContaining({
+              amount: true,
+              state: true,
+              store_payment_method: expect.anything(),
+            }),
+          }),
+        }),
       }));
     });
 

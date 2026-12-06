@@ -260,6 +260,12 @@ export class AddSessionItemDto {
   @IsString()
   @MaxLength(255)
   description?: string;
+
+  /** QUI-1170: nota libre de la línea ("sin cera", "lavar a mano"); se guarda en order_items.notes. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  notes?: string;
 }
 
 

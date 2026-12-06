@@ -1823,6 +1823,19 @@ export class ServiceSessionsService {
               order_items: {
                 orderBy: { id: 'asc' },
               },
+              // QUI-1170: el panel de resumen muestra cuánto se pagó y con qué método.
+              payments: {
+                orderBy: { id: 'asc' },
+                select: {
+                  id: true,
+                  amount: true,
+                  state: true,
+                  created_at: true,
+                  store_payment_method: {
+                    select: { display_name: true, system_payment_method: { select: { display_name: true } } },
+                  },
+                },
+              },
               users: {
                 select: { id: true, first_name: true, last_name: true, email: true, phone: true, document_number: true },
               },
@@ -2215,6 +2228,7 @@ export class ServiceSessionsService {
         product_variant_id: variant?.id ?? null,
         product_name: lineName,
         description: dto.description || null,
+        notes: dto.notes?.trim() || null,
         quantity: qty,
         item_type: product.product_type === 'physical' ? 'physical' : 'service',
         is_price_overridden: priceOverridden,
