@@ -24,6 +24,7 @@ import {
   planLineName,
   planShowsGroupSize,
   planReturnDate,
+  planEndDate,
   resolvePlanPrice,
   isPlanSale,
   planUnitPriceOf,
@@ -536,10 +537,18 @@ export class ServicePlansService {
     }
 
     // Un paquete por horas o minutos es de un solo día: la fecha de regreso es la de salida.
-    const returnDate = isMultiDayPlan(product) ? planReturnDate(date, planDaysOf(product) ?? 1) : date;
+    // Ticket A: un paquete de N días ocupa N × 24 h desde la entrada (termina el día
+    // salida + N a la hora de entrada), igual que cualquier servicio de N días.
+    const days = isMultiDayPlan(product) ? (planDaysOf(product) ?? 1) : null;
+    const returnDate = days != null ? planEndDate(date, days) : date;
     const endDate = returnDate === date ? null : returnDate;
     const sentEnd = input.end_date ? input.end_date.slice(0, 10) : null;
-    if (sentEnd && sentEnd !== returnDate) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_015);
+    // The server always derives the end; a client still sending the legacy inclusive
+    // return day (salida + días − 1) is accepted and corrected, not rejected.
+    const legacyEnd = days != null ? planReturnDate(date, days) : null;
+    if (sentEnd && sentEnd !== returnDate && sentEnd !== legacyEnd) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_015);
+    }
 
     return {
       date,

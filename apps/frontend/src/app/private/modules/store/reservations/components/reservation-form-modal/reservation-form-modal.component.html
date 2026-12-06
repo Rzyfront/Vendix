@@ -491,8 +491,8 @@
             <div class="mt-3 space-y-1 text-sm">
               @if (planReturnDate()) {
                 <div class="flex justify-between">
-                  <span class="text-text-secondary">Fecha de regreso</span>
-                  <span class="font-medium text-text-primary">{{ formatDate(planReturnDate()) }}</span>
+                  <span class="text-text-secondary">Termina</span>
+                  <span class="font-medium text-text-primary">{{ formatDate(planReturnDate()) }} &middot; {{ formatTime(planEntryTime()) }}</span>
                 </div>
               }
               @if (planBlockReason(); as reason) {
@@ -1030,7 +1030,7 @@
           </div>
           <div class="confirm-value">
             @if (isMultiDayPlanBooking()) {
-              {{ formatDate(selectedDate()) }} &rarr; {{ formatDate(planReturnDate()) }}
+              {{ formatDate(selectedDate()) }} &middot; {{ formatTime(planEntryTime()) }} &rarr; {{ formatDate(planReturnDate()) }} &middot; {{ formatTime(planEntryTime()) }}
             } @else {
               {{ formatDate(selectedDate()) }}
               @if (isMultiDayService() && endDate()) {

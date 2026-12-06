@@ -1009,15 +1009,28 @@ export class ReservationsService {
   /**
    * Hourly or minute-long package: it keeps the normal time-slot flow. A booking on a
    * departure that has a time starts then; the end is the start plus the service
-   * duration (also when the caller sends no end). A multi-day package is date-only and
-   * is handled by `applyTimelessStart`.
+   * duration (also when the caller sends no end).
+   * Ticket A: a package of N days is booked by date and runs exactly N × 24 h from its
+   * entry, like the POS: it enters at the service arrival time (else the time sent, else
+   * 00:00) and ends on the plan end day (`planEndDate`, departure + N) at that same time.
+   * The end time the client sends (the panel used to send 23:59) never counts.
    */
   private applyPlanTimeSlot(
-    product: { service_duration_minutes?: number | null; service_pricing_type?: string | null; plan_duration_days?: number | null; service_duration_unit?: string | null },
+    product: {
+      service_duration_minutes?: number | null;
+      service_pricing_type?: string | null;
+      plan_duration_days?: number | null;
+      service_duration_unit?: string | null;
+      service_arrival_time?: string | null;
+    },
     plan: PlanBookingResolution,
     dto: { start_time?: string; end_time?: string },
   ): void {
-    if (isMultiDayPlan(product)) return;
+    if (isMultiDayPlan(product)) {
+      dto.start_time = product.service_arrival_time ?? dto.start_time ?? '00:00';
+      dto.end_time = dto.start_time;
+      return;
+    }
     if (plan.departureTime) dto.start_time = plan.departureTime;
     const minutes = Number(product.service_duration_minutes ?? 0);
     if (plan.departureTime || !dto.end_time) {

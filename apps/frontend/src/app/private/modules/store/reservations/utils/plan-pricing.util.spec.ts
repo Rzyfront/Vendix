@@ -1,30 +1,30 @@
 import {
-  computePlanReturnDate,
+  computePlanEndDate,
   planPriceFailureMessage,
   planPriceSummary,
   resolvePlanPackagePrice,
 } from './plan-pricing.util';
 
 describe('plan-pricing.util', () => {
-  describe('computePlanReturnDate', () => {
-    it('1 day returns the same date', () => {
-      expect(computePlanReturnDate('2027-03-10', 1)).toBe('2027-03-10');
+  describe('computePlanEndDate', () => {
+    it('1 day ends the next date (24 h from the entry)', () => {
+      expect(computePlanEndDate('2027-03-10', 1)).toBe('2027-03-11');
     });
 
-    it('3 days returns start + 2', () => {
-      expect(computePlanReturnDate('2027-03-10', 3)).toBe('2027-03-12');
+    it('2 days ends start + 2 (Ticket A: 10 -> 12, never the 13)', () => {
+      expect(computePlanEndDate('2026-12-10', 2)).toBe('2026-12-12');
     });
 
     it('5 days rolls over the month', () => {
-      expect(computePlanReturnDate('2027-01-29', 5)).toBe('2027-02-02');
+      expect(computePlanEndDate('2027-01-29', 5)).toBe('2027-02-03');
     });
 
     it('rolls over the year', () => {
-      expect(computePlanReturnDate('2026-12-30', 4)).toBe('2027-01-02');
+      expect(computePlanEndDate('2026-12-30', 4)).toBe('2027-01-03');
     });
 
     it('handles leap day', () => {
-      expect(computePlanReturnDate('2028-02-28', 3)).toBe('2028-03-01');
+      expect(computePlanEndDate('2028-02-28', 3)).toBe('2028-03-02');
     });
   });
 

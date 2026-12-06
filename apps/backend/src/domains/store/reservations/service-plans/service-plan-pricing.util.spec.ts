@@ -10,6 +10,7 @@ import {
   planShowsGroupSize,
   planUnitPriceOf,
   planReturnDate,
+  planEndDate,
   resolvePlanPrice,
 } from './service-plan-pricing.util';
 
@@ -100,6 +101,17 @@ describe('service-plan-pricing.util (QUI-1060 modo Plan)', () => {
       expect(isMultiDayPlan({ service_pricing_type: 'package', service_duration_minutes: 2880, service_duration_unit: 'day' })).toBe(true);
       expect(isMultiDayPlan({ service_pricing_type: 'package', service_duration_minutes: 480, service_duration_unit: 'hour', plan_duration_days: 1 })).toBe(false);
       expect(isMultiDayPlan({ service_pricing_type: 'per_session', plan_duration_days: 3 })).toBe(false);
+    });
+  });
+
+  describe('planEndDate (Ticket A: N días = N × 24 h)', () => {
+    it('a 2-day package leaving the 10th ends the 12th (never the 13th)', () => {
+      expect(planEndDate('2026-12-10', 2)).toBe('2026-12-12');
+      expect(planEndDate('2026-12-10T00:00:00.000Z', 2)).toBe('2026-12-12');
+    });
+    it('1 day ends the next day; rolls the year', () => {
+      expect(planEndDate('2026-12-10', 1)).toBe('2026-12-11');
+      expect(planEndDate('2026-12-30', 4)).toBe('2027-01-03');
     });
   });
 

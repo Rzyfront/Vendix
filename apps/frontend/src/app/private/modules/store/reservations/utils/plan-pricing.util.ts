@@ -34,14 +34,16 @@ export interface PlanPriceInput {
 const MS_PER_DAY = 86_400_000;
 
 /**
- * Return date of a plan: start + days - 1 (1 day => same date).
+ * End date of a package of N days (Ticket A, same rule as the backend `planEndDate`):
+ * start + N days. The package runs N × 24 h from its entry, so it ends that day at
+ * the entry time (a 2-day tour leaving the 10th at 09:00 ends the 12th at 09:00).
  * Pure UTC calendar arithmetic over 'YYYY-MM-DD'; no timezone shift.
  */
-export function computePlanReturnDate(startDate: string, days: number): string {
+export function computePlanEndDate(startDate: string, days: number): string {
   const [y, m, d] = startDate.split('-').map(Number);
   if (!y || !m || !d || !Number.isFinite(days) || days < 1) return startDate;
   const start = Date.UTC(y, m - 1, d);
-  const end = new Date(start + (Math.floor(days) - 1) * MS_PER_DAY);
+  const end = new Date(start + Math.floor(days) * MS_PER_DAY);
   const yyyy = String(end.getUTCFullYear()).padStart(4, '0');
   const mm = String(end.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(end.getUTCDate()).padStart(2, '0');

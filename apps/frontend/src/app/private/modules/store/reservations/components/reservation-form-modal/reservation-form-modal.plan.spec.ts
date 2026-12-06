@@ -87,7 +87,7 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
     expect(create(HOURLY, planOf(), { initialProduct: { selected_variant: { id: 4, service_pricing_type: 'package' } } }).isPlan()).toBeTrue();
   });
 
-  it('a 2-day package keeps departure and return dates and has no time step', () => {
+  it('a 2-day package ends N × 24 h later (departure + 2) and has no time step (Ticket A)', () => {
     const c = create(
       { service_duration_minutes: 2880, service_duration_unit: 'day' },
       planOf({ plan_duration_days: 2, plan_duration_nights: 1 }),
@@ -95,7 +95,8 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
     expect(c.isMultiDayPlanBooking()).toBeTrue();
     expect(c.slotStep()).toBe(-1);
     c.selectedDate.set('2027-03-10');
-    expect(c.planReturnDate()).toBe('2027-03-11');
+    expect(c.planReturnDate()).toBe('2027-03-12');
+    expect(c.planEntryTime()).toBe('00:00');
   });
 
   it('shows the price summary per person and per package, never «No hay tarifa»', () => {

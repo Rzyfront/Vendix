@@ -46,7 +46,7 @@ import {
 import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
-  computePlanReturnDate,
+  computePlanEndDate,
   planPriceFailureMessage,
   planPriceSummary,
   resolvePlanPackagePrice,
@@ -386,10 +386,13 @@ export class ReservationFormModalComponent {
       (this.isMultiDayPlanBooking() || (this.planUsesDeparture() && !!this.selectedDeparture()?.departure_time)),
   );
   readonly planTotalPax = computed(() => (Number(this.paxAdults()) || 0) + (Number(this.paxChildren()) || 0));
+  /** Ticket A: a package of N days ends N × 24 h after its entry (departure + N, same time). */
   readonly planReturnDate = computed(() => {
     const date = this.selectedDate();
-    return this.isMultiDayPlanBooking() && date ? computePlanReturnDate(date, this.planDays()) : '';
+    return this.isMultiDayPlanBooking() && date ? computePlanEndDate(date, this.planDays()) : '';
   });
+  /** Entry (and end) time of a package of days: the service arrival time, else 00:00 (as the backend). */
+  readonly planEntryTime = computed(() => this.arrivalTime() ?? '00:00');
   readonly planPrice = computed(() => {
     const plan = this.planDetail();
     const service = this.selectedService();

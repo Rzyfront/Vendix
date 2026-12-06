@@ -2415,6 +2415,24 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     });
   });
 
+  // Ticket A: a package of N days runs N x 24 h from its entry. The panel sends 00:00-23:59;
+  // the booking keeps the entry time (the arrival time when configured) as its end time, on
+  // the end day the plan resolves (departure + N), never the end time the client sent.
+  it('Ticket A: un paquete de días termina a la misma hora de entrada el día fin del plan', async () => {
+    const run = build();
+    await run.service.create({ ...planDto, start_time: '00:00', end_time: '23:59' });
+    expect(run.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00', end_date: new Date('2099-02-12') });
+
+    Object.assign(plan, { service_arrival_time: '09:00' });
+    try {
+      const withArrival = build();
+      await withArrival.service.create({ ...planDto, start_time: '00:00', end_time: '23:59' });
+      expect(withArrival.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00', end_date: new Date('2099-02-12') });
+    } finally {
+      delete (plan as { service_arrival_time?: string }).service_arrival_time;
+    }
+  });
+
   // r4 P1-1: the order prices the plan line with the plan price as its shelf price, so an
   // included VAT stays inside it (order total = quoted final_price). A normal service is not marked.
   it('the plan order line carries the plan price mark; a normal service line does not (r4 P1-1)', async () => {

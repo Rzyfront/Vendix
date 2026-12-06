@@ -233,13 +233,13 @@ describe('ServicePlansService (QUI-1060)', () => {
   });
 
   describe('resolveBooking', () => {
-    it('plan a fecha libre: precio del paquete y regreso = salida + días - 1', async () => {
+    it('plan a fecha libre: precio del paquete y fin = salida + días (N × 24 h, Ticket A)', async () => {
       const { service } = buildDb();
       const result = await service.resolveBooking(
         { ...planProduct, plan_departure_mode: 'on_demand' },
         { date: '2099-07-01', pax_adults: 2, pax_children: 1 },
       );
-      expect(result).toMatchObject({ date: '2099-07-01', endDate: '2099-07-03', departureId: null, totalPax: 3, price: 600_000, unitPrice: 600_000, priceMode: 'per_group', priceSource: 'base' });
+      expect(result).toMatchObject({ date: '2099-07-01', endDate: '2099-07-04', departureId: null, totalPax: 3, price: 600_000, unitPrice: 600_000, priceMode: 'per_group', priceSource: 'base' });
     });
 
     it('el plan se vende al precio de la variante elegida (paquete con variante cobra la variante)', async () => {
@@ -335,7 +335,7 @@ describe('ServicePlansService (QUI-1060)', () => {
     it('el override de la salida reemplaza al precio base', async () => {
       const { service } = buildDb();
       const result = await service.resolveBooking(planProduct, { date: '2099-02-10', departure_id: 2, pax_adults: 2 });
-      expect(result).toMatchObject({ departureId: 2, price: 1_500_000, priceSource: 'departure_override', endDate: '2099-02-12' });
+      expect(result).toMatchObject({ departureId: 2, price: 1_500_000, priceSource: 'departure_override', endDate: '2099-02-13' });
     });
 
     it('per_person: total = precio por persona × personas (adultos + niños)', async () => {
@@ -454,6 +454,15 @@ describe('ServicePlansService (QUI-1060)', () => {
       await expectCode(service.resolveBooking(planProduct, { date: '2099-04-10', departure_id: 4 }), 'SERVICE_PLAN_007');
     });
 
+    it('Ticket A: la fecha fin la calcula Vendix; acepta la de un cliente viejo (salida + días - 1) y la corrige', async () => {
+      const { service } = buildDb();
+      const onDemandPlan = { ...planProduct, plan_departure_mode: 'on_demand' as const };
+      await expect(service.resolveBooking(onDemandPlan, { date: '2099-07-01', end_date: '2099-07-03', pax_adults: 1 })).resolves.toMatchObject({ endDate: '2099-07-04' });
+      await expect(service.resolveBooking(onDemandPlan, { date: '2099-07-01', end_date: '2099-07-04', pax_adults: 1 })).resolves.toMatchObject({ endDate: '2099-07-04' });
+      // A shorter end (it would leave a day of the package free) is rejected.
+      await expectCode(service.resolveBooking(onDemandPlan, { date: '2099-07-01', end_date: '2099-07-02', pax_adults: 1 }), 'SERVICE_PLAN_015');
+    });
+
     it('la fecha de regreso enviada debe coincidir con la calculada', async () => {
       const { service } = buildDb();
       await expectCode(
@@ -476,7 +485,7 @@ describe('ServicePlansService (QUI-1060)', () => {
         unit_price: 850_000,
         price_mode: 'per_person',
         total_pax: 4,
-        return_date: '2099-07-03',
+        return_date: '2099-07-04',
         label: 'Expedición Cabo de la Vela (4 personas × $850.000)',
         group_sized: true,
       });
@@ -488,7 +497,7 @@ describe('ServicePlansService (QUI-1060)', () => {
 
       const quote = await service.quote(10, { departure_id: 2, pax_adults: 2 });
 
-      expect(quote).toMatchObject({ price: 1_500_000, unit_price: 1_500_000, price_mode: 'per_group', total_pax: 2, return_date: '2099-02-12', label: 'Tour (paquete para 2 personas)' });
+      expect(quote).toMatchObject({ price: 1_500_000, unit_price: 1_500_000, price_mode: 'per_group', total_pax: 2, return_date: '2099-02-13', label: 'Tour (paquete para 2 personas)' });
     });
 
     it('PR #1510 r5 P3-1: un paquete por horas común (sin mín/máx ni eventos) se nombra sin «paquete para N»', async () => {
