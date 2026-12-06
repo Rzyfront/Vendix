@@ -1327,6 +1327,8 @@ export class PaymentsService {
       let emitCreditSaleAfterCommit: (() => void) | undefined;
       // QUI-1089: reservas de la venta, anunciadas («Nueva Reserva») tras el commit.
       let createdLineBookingIds: number[] = [];
+      // QUI-1160: the sale committed with nothing to charge (see `noChargeSale`).
+      let committedNoChargeSale = false;
       const result = await this.prisma.$transaction(async (tx) => {
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
@@ -1404,6 +1406,7 @@ export class PaymentsService {
             createPosPaymentDto.payments.length > 0) &&
           orderCreation.tableSessionOrderId == null &&
           isValuelessOrder(order);
+        committedNoChargeSale = noChargeSale;
         const paymentRoute = noChargeSale
           ? { isDigitalPayment: false, isOnDelivery: false }
           : await this.resolvePosPaymentRoute(
@@ -3224,8 +3227,14 @@ export class PaymentsService {
       }
 
       if (result.success) {
-        // Create invoice data request for anonymous/CF sales
-        if (!createPosPaymentDto.customer_id && result.order?.id) {
+        // Create invoice data request for anonymous/CF sales.
+        // QUI-1160: a sale with nothing to charge produces no electronic
+        // invoice, so it offers no invoice-data link either.
+        if (
+          !createPosPaymentDto.customer_id &&
+          result.order?.id &&
+          !committedNoChargeSale
+        ) {
           try {
             const invoiceDataRequest =
               await this.invoiceDataRequestsService.createRequest(

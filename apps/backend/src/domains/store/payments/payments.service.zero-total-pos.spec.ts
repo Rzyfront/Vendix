@@ -227,6 +227,35 @@ describe('PaymentsService POS sale with nothing to charge (QUI-1160)', () => {
     expect(result.order.payment_status).toBe('succeeded');
   });
 
+  it('an anonymous $0 sale with nothing to charge creates no invoice-data request (no $0 e-invoice link)', async () => {
+    arrange(freeOrder);
+    const createRequest = (service as any).invoiceDataRequestsService.createRequest as jest.Mock;
+
+    const result: any = await service.processPosPayment(buildDto(), posUser);
+
+    expect(result.success).toBe(true);
+    expect(createRequest).not.toHaveBeenCalled();
+    expect(result.order.invoice_data_token).toBeUndefined();
+  });
+
+  it('an anonymous sale that goes through a method still creates the invoice-data request (previous behavior)', async () => {
+    const couponOrder = { ...freeOrder, subtotal_amount: 100000, discount_amount: 100000 };
+    arrange(couponOrder);
+    jest
+      .spyOn(service as any, 'resolvePosPaymentRoute')
+      .mockResolvedValue({ isDigitalPayment: false, isOnDelivery: false });
+    jest
+      .spyOn(service as any, 'processPosPaymentTransaction')
+      .mockResolvedValue({ id: 99, state: 'succeeded', amount: 0 });
+    const createRequest = (service as any).invoiceDataRequestsService.createRequest as jest.Mock;
+    createRequest.mockResolvedValue({ token: 'tok-1' });
+
+    const result: any = await service.processPosPayment(buildDto({ store_payment_method_id: 7 }), posUser);
+
+    expect(createRequest).toHaveBeenCalledWith(1, couponOrder.id);
+    expect(result.order.invoice_data_token).toBe('tok-1');
+  });
+
   it('a $0 sale with stock still books its cost (COGS), without income', async () => {
     const { inventory } = arrange(freeOrder);
     inventory.mockResolvedValue({ totalCost: 5000 });

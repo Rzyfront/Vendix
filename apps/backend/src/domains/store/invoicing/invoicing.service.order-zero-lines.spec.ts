@@ -314,6 +314,27 @@ describe('InvoicingService.createFromOrder — línea en $0 (QUI-1161)', () => {
     expect(prisma.invoices.create).not.toHaveBeenCalled();
   });
 
+  it('QUI-1160: orden «Sin costo» (sin valor ni descuento): la guarda la rechaza antes de proyectar líneas', async () => {
+    prisma.orders.findFirst.mockResolvedValue(
+      buildOrder({
+        subtotal_amount: money('0'),
+        tax_amount: money('0'),
+        discount_amount: money('0'),
+        shipping_cost: money('0'),
+        grand_total: money('0'),
+        order_items: [cava()],
+      }),
+    );
+
+    await expect(service.createFromOrder(9001)).rejects.toMatchObject({
+      response: expect.objectContaining({
+        error_code: ErrorCodes.INVOICING_CREATE_004.code,
+        details: expect.objectContaining({ reason: 'valueless_order' }),
+      }),
+    });
+    expect(prisma.invoices.create).not.toHaveBeenCalled();
+  });
+
   it('orden sin líneas con valor pero con envío cobrado: factura solo el envío', async () => {
     const { data } = await createDraft(
       {
