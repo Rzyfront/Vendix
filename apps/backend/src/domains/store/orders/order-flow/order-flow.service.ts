@@ -10251,42 +10251,16 @@ export class OrderFlowService {
     }
     const forced = kitchenReversal || !(VALID_TRANSITIONS[from] ?? []).includes(target);
 
-    let updatedOrder: any;
-    switch (target) {
-      case 'cancelled':
-        updatedOrder = await this.cancelOrder(
-          orderId,
-          { reason: opts.reason },
-          true,
-        );
-        break;
-      case 'shipped':
-        updatedOrder = await this.shipOrder(orderId, {}, true);
-        break;
-      case 'delivered':
-        updatedOrder = await this.deliverOrder(orderId, {}, true);
-        break;
-      case 'finished':
-        updatedOrder = await this.updateOrderState(orderId, 'finished', {
-          finished_at: new Date(),
-        });
-        break;
-      default:
-        updatedOrder = kitchenReversal
-          ? await this.updateOrderState(orderId, target, {}, { deliveredReversalOwner: 'forced' })
-          : await this.updateOrderState(orderId, target);
-    }
-
-    // Se escribe DESPUÉS del método canónico para no pisar la metadata que él
-    // mismo persiste (`cancelled_at`, `previous_state`, `shipped_at`…).
     // La traza en `internal_notes` se conserva por compatibilidad; la fuente
     // de verdad de la auditoría es el `state_forced` inmutable de
     // `order_events`, escrito en la MISMA transacción que la traza. (El
     // cambio de estado en sí lo registra el método canónico como
-    // `state_changed`.)
+    // `state_changed`.) Se escribe DESPUÉS del write de estado para no pisar
+    // la metadata que el método canónico persiste (`cancelled_at`,
+    // `previous_state`, `shipped_at`…).
     const forcedReason = reason || opts.reason;
     const userId = RequestContextService.getUserId() ?? null;
-    await this.prisma.$transaction(async (tx) => {
+    const writeForcedTrace = async (tx: Prisma.TransactionClient) => {
       await this.appendFlowMetadata(
         orderId,
         {
@@ -10316,7 +10290,53 @@ export class OrderFlowService {
           origin: 'force_state',
         },
       });
-    });
+    };
+
+    let updatedOrder: any;
+    switch (target) {
+      case 'cancelled':
+        updatedOrder = await this.cancelOrder(
+          orderId,
+          { reason: opts.reason },
+          true,
+        );
+        break;
+      case 'shipped':
+        updatedOrder = await this.shipOrder(orderId, {}, true);
+        break;
+      case 'delivered':
+        updatedOrder = await this.deliverOrder(orderId, {}, true);
+        break;
+      case 'finished':
+        updatedOrder = await this.updateOrderState(orderId, 'finished', {
+          finished_at: new Date(),
+        });
+        break;
+      default: {
+        // Estados sin movimiento de inventario: el cambio de estado, su
+        // `state_changed`, la traza y el `state_forced` hacen commit juntos.
+        // Si algo falla, el estado no cambia y no queda un forzado sin auditar.
+        const afterCommit: Array<() => void> = [];
+        updatedOrder = await this.prisma.$transaction(async (tx) => {
+          const written = await this.updateOrderState(orderId, target, {}, {
+            ...(kitchenReversal ? { deliveredReversalOwner: 'forced' as const } : {}),
+            inTx: { tx, afterCommit },
+          });
+          await writeForcedTrace(tx);
+          return written;
+        });
+        for (const publish of afterCommit) publish();
+        break;
+      }
+    }
+
+    // cancelled/shipped/delivered/finished: sus métodos canónicos abren su
+    // propia transacción (claim atómico, commit de inventario, eventos), así
+    // que la traza va en una segunda transacción justo después. Seguimiento:
+    // pasarles el `tx` para que el forzado también sea atómico ahí.
+    if (['cancelled', 'shipped', 'delivered', 'finished'].includes(target)) {
+      await this.prisma.$transaction(writeForcedTrace);
+    }
 
     this.logger.warn(
       `Order #${orderId} state ${from} -> ${target} via forced lane` +

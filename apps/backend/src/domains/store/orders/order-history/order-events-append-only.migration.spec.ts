@@ -8,7 +8,7 @@ import { join } from 'node:path';
  * texto que garantiza la inmutabilidad para que un cambio en los triggers, en
  * su excepción del `ON DELETE SET NULL` o en sus guardas idempotentes rompa CI.
  */
-const MIGRATION = '20261231200000_order_events_append_only';
+const MIGRATION = '20270223090000_order_events_append_only';
 
 const sql = readFileSync(
   join(__dirname, '../../../../../prisma/migrations', MIGRATION, 'migration.sql'),

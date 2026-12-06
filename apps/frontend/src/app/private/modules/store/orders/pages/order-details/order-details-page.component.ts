@@ -3632,6 +3632,8 @@ export class OrderDetailsPageComponent {
         this.orderId = params.get('id');
         // QUI-885: al cambiar de orden se cierra la configuración de reparto.
         this.showSplitConfig.set(false);
+        // Historial: el filtro de la orden anterior no se arrastra a la nueva.
+        this.historyFilter.set('all');
         // QUI-886: se capturan los query params que el listado preservó en la
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;

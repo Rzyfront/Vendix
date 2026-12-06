@@ -135,7 +135,8 @@ describe('OrdersService.update — customer_changed', () => {
 
       await service.update(ORDER_ID, { internal_notes: 'Entregar en portería' } as any);
 
-      expect(orderHistoryService.snapshot).toHaveBeenCalledWith(prisma, ORDER_ID);
+      // Con la orden bloqueada: una edición concurrente no se cuela en el diff.
+      expect(orderHistoryService.snapshot).toHaveBeenCalledWith(prisma, ORDER_ID, { lock: true });
       expect(orderHistoryService.recordChanges).toHaveBeenCalledWith(prisma, {
         orderId: ORDER_ID,
         storeId: STORE_ID,

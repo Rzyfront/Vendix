@@ -95,11 +95,22 @@ export class OrderHistoryService {
    * Foto auditable de la orden (campos + ítems) leída con el MISMO cliente de
    * la edición. Se toma al inicio de la transacción y se compara al final con
    * {@link recordChanges}; `null` si la orden no existe.
+   *
+   * `lock: true` bloquea antes la fila de la orden (`SELECT … FOR UPDATE`)
+   * hasta el fin de la transacción: otra edición concurrente de la misma
+   * orden espera, y su cambio no se cuela en el diff de esta edición (que
+   * en READ COMMITTED lo atribuiría al usuario equivocado). Solo tiene
+   * sentido con un `tx` de `$transaction`.
    */
   async snapshot(
     tx: OrderHistoryTx,
     orderId: number,
+    opts?: { lock?: boolean },
   ): Promise<OrderAuditSnapshot | null> {
+    if (opts?.lock) {
+      await (tx as Prisma.TransactionClient)
+        .$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+    }
     const row = await tx.orders.findUnique({
       where: { id: orderId },
       select: ORDER_AUDIT_SELECT,

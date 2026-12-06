@@ -192,6 +192,37 @@ describe('OrderHistoryService', () => {
     });
   });
 
+  describe('snapshot', () => {
+    it('lock: true bloquea la fila de la orden antes de leer la foto', async () => {
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 10 }]),
+        orders: { findUnique: jest.fn().mockResolvedValue(orderRow()) },
+      };
+
+      const snap = await service.snapshot(tx as any, 10, { lock: true });
+
+      expect(snap).not.toBeNull();
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      const [strings, orderId] = tx.$queryRaw.mock.calls[0];
+      expect(strings.join('?')).toMatch(/FROM orders WHERE id = \? FOR UPDATE/);
+      expect(orderId).toBe(10);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.orders.findUnique.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('sin lock no bloquea (la foto "después" corre con la fila ya bloqueada)', async () => {
+      const tx = {
+        $queryRaw: jest.fn(),
+        orders: { findUnique: jest.fn().mockResolvedValue(orderRow()) },
+      };
+
+      await service.snapshot(tx as any, 10);
+
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+    });
+  });
+
   describe('recordChanges', () => {
     const makeTx = (afterRow: Record<string, unknown>) => ({
       order_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },

@@ -121,7 +121,8 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
       });
 
       expect(updateState).toHaveBeenCalledWith(
-        ORDER_ID, 'processing', {}, { deliveredReversalOwner: 'forced' },
+        ORDER_ID, 'processing', {},
+        expect.objectContaining({ deliveredReversalOwner: 'forced', inTx: expect.anything() }),
       );
       const written = JSON.parse(
         prismaMock.orders.update.mock.calls.at(-1)[0].data.internal_notes,
@@ -179,7 +180,45 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
 
       await service.forceOrderState(ORDER_ID, 'created', { reason: 'manual' });
 
-      expect(updateState).toHaveBeenCalledWith(ORDER_ID, 'created');
+      expect(updateState).toHaveBeenCalledWith(
+        ORDER_ID, 'created', {},
+        { inTx: { tx: prismaMock, afterCommit: expect.any(Array) } },
+      );
+    });
+
+    it('estado sin inventario: el cambio y el state_forced van en UNA sola transacción', async () => {
+      // Si el state_forced falla, el cambio de estado hace rollback con él:
+      // nunca queda un forzado aplicado sin su evento ni su motivo.
+      withOrder('shipped');
+      const updateState = jest
+        .spyOn(service as any, 'updateOrderState')
+        .mockResolvedValue({ id: ORDER_ID, state: 'created' });
+      const record = jest.fn().mockRejectedValue(new Error('trigger falló'));
+      (service as any).orderHistoryService = { record };
+
+      await expect(
+        service.forceOrderState(ORDER_ID, 'created', { reason: 'desatascar' }),
+      ).rejects.toThrow('trigger falló');
+
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      const txUsed = (updateState.mock.calls[0][3] as any).inTx.tx;
+      expect(record.mock.calls[0][0]).toBe(txUsed);
+    });
+
+    it('estado sin inventario: order.status_changed se publica solo tras el commit', async () => {
+      withOrder('shipped');
+      const published = jest.fn();
+      jest
+        .spyOn(service as any, 'updateOrderState')
+        .mockImplementation(async (...args: any[]) => {
+          args[3].inTx.afterCommit.push(published);
+          expect(published).not.toHaveBeenCalled();
+          return { id: ORDER_ID, state: 'created' };
+        });
+
+      await service.forceOrderState(ORDER_ID, 'created', { reason: 'manual' });
+
+      expect(published).toHaveBeenCalledTimes(1);
     });
 
     it('marca forced=true y atribuye la forzada al usuario del contexto', async () => {

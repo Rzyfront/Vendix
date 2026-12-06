@@ -9,7 +9,7 @@ import { OrderItemChangesController } from '../item-changes/order-item-changes.c
  * Historial de auditoría inmutable — ningún endpoint de órdenes puede editar
  * ni borrar el historial: las únicas rutas que lo exponen son de lectura y
  * exigen el permiso de lectura de órdenes. (En la base, los triggers de
- * `20261231200000_order_events_append_only` bloquean UPDATE/DELETE/TRUNCATE.)
+ * `20270223090000_order_events_append_only` bloquean UPDATE/DELETE/TRUNCATE.)
  */
 describe('order_events — sin endpoints de edición', () => {
   const controllers = [OrdersController, OrdersBulkController, OrderItemChangesController];

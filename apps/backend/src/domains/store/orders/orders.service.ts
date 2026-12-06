@@ -3473,7 +3473,7 @@ export class OrdersService {
         }
         // Historial de auditoría: foto antes del write, diff y eventos en la
         // MISMA transacción (si el write hace rollback, el evento no existe).
-        const auditBefore = await this.orderHistoryService?.snapshot(tx, id);
+        const auditBefore = await this.orderHistoryService?.snapshot(tx, id, { lock: true });
         const written = await tx.orders.update({
         where: { id },
         data: {
@@ -4341,7 +4341,7 @@ export class OrdersService {
       const updateProductsById = await assertVariantRequiredForPrepared(tx, dto.items);
       // Historial de auditoría: foto previa; el diff se escribe al final de
       // esta misma transacción.
-      const auditBefore = await this.orderHistoryService?.snapshot(tx, id);
+      const auditBefore = await this.orderHistoryService?.snapshot(tx, id, { lock: true });
 
       // Release old reservations before deleting items
       const existingOrder = await tx.orders.findUnique({
@@ -5911,7 +5911,9 @@ export class OrdersService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       // Historial de auditoría: foto previa a cualquier write del editor.
-      const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId);
+      const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId, {
+        lock: true,
+      });
       await consumeApproval(tx, discountGate);
       // 13-pre) ERR-07 / DB-14 — invariante "prepared + variantes exige
       //        variante". Mismo helper que `create` y `updateOrderItems`:
