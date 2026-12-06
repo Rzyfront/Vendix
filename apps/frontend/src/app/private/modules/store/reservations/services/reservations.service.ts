@@ -7,7 +7,6 @@ import {
   BookingStats,
   BookingQuery,
   CreateBookingDto,
-  CreateStationOnlyBookingDto,
   AddBookingChargeDto,
   CancelBookingInput,
   RegisterPrepayPaymentInput,
@@ -287,7 +286,7 @@ export class ReservationsService {
       .pipe(map((response) => response.data || response));
   }
 
-  createReservation(dto: CreateBookingDto | CreateStationOnlyBookingDto): Observable<Booking> {
+  createReservation(dto: CreateBookingDto): Observable<Booking> {
     return this.http.post<any>(this.apiUrl, dto).pipe(
       map((response) => response.data || response),
     );

@@ -3356,8 +3356,8 @@ describe('ReservationsService.resolvePanelRescheduleTimes — QUI-1090 r3 P2-2',
 });
 
 describe('ReservationsService — QUI-1167 reserva de una estación sin servicio', () => {
-  // Rafael (6-dic): without a service the station is only used from now on. The clock is fixed at
-  // 10:00 in Bogotá (default store timezone) on `day`, so a 10:00 start is an immediate start.
+  // Rafael (6-dic, option B): every new booking needs a service; old bookings without one stay
+  // readable, cancellable and confirmable. The clock is fixed at 10:00 in Bogotá on `day`.
   const NOW = new Date('2030-03-10T15:00:00Z');
   const day = '2030-03-10';
   const stationOnlyDto = { station_id: 3, date: day, start_time: '10:00', end_time: '12:00', customer_id: 5, channel: 'pos' } as any;
@@ -3409,106 +3409,40 @@ describe('ReservationsService — QUI-1167 reserva de una estación sin servicio
   });
   afterEach(() => jest.useRealTimers());
 
-  it('crea la reserva sin producto en una estación marcada: aparta la estación, sin orden ni cotización', async () => {
-    const { service, prisma, coordinator, eventEmitter } = build();
-    await expect(service.create(stationOnlyDto)).resolves.toMatchObject({ id: 40, product_id: null, status: 'pending', order_id: null });
-    expect(prisma.bookings.create.mock.calls[0][0].data).toMatchObject({ store_id: 1, product_id: null, customer_id: 5, end_time: '12:00', order_id: null });
-    expect(coordinator.allocateBooking).toHaveBeenCalledWith(prisma, expect.objectContaining({
-      storeId: 1, bookingId: 40, productId: null, stationId: 3, providerId: null, startTime: '10:00', endTime: '12:00',
-    }));
-    expect(prisma.products.findFirst).not.toHaveBeenCalled();
-    expect(prisma.service_stations.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 3, store_id: 1 } }));
-    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
-    expect(eventEmitter.emit).toHaveBeenCalledWith('booking.created', expect.objectContaining({ booking_id: 40, service_name: 'Uso de Cava 1' }));
-  });
-
-  it('regla de Rafael: sin servicio solo se usa la estación desde ahora; una reserva a futuro se rechaza con 400', async () => {
-    const message = 'Para agendar una reserva a futuro elige un servicio. Sin servicio solo puedes usar la estación desde ahora.';
-    // Later today (beyond the 15-minute tolerance) and another day are future bookings.
-    for (const future of [{ start_time: '10:16', end_time: '12:00' }, { date: '2030-03-11' }, { date: '2030-04-01', start_time: '08:00' }]) {
-      const { service, prisma } = build();
-      const err = await service.create({ ...stationOnlyDto, ...future }).catch((e: unknown) => e);
+  it('decisión de Rafael (opción B): una reserva sin servicio se rechaza siempre con 400, para ahora o a futuro', async () => {
+    const message = 'Para agendar una reserva elige un servicio. Para usar una estación sin servicio, ábrela desde Estaciones o el POS.';
+    for (const when of [
+      { start_time: '10:00', end_time: '12:00' }, // right now
+      { start_time: '09:45', end_time: '11:00' }, // a moment ago
+      { start_time: '16:00', end_time: '17:00' }, // later today
+      { date: '2030-03-11' }, // tomorrow
+      { date: '2030-04-01', start_time: '08:00' }, // another month
+      { station_id: undefined }, // no station either
+    ]) {
+      const { service, prisma, coordinator, eventEmitter } = build();
+      const err = await service.create({ ...stationOnlyDto, ...when }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(BadRequestException);
       expect((err as BadRequestException).message).toBe(message);
+      expect(prisma.service_stations.findFirst).not.toHaveBeenCalled();
       expect(prisma.bookings.create).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(coordinator.allocateBooking).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     }
-    // Starting now, within the tolerance or a little earlier today, is the immediate start.
-    for (const now of [{ start_time: '10:15', end_time: '12:00' }, { start_time: '09:45', end_time: '11:00' }]) {
-      const { service, prisma } = build();
-      await expect(service.create({ ...stationOnlyDto, ...now })).resolves.toMatchObject({ product_id: null });
-      expect(prisma.bookings.create).toHaveBeenCalledTimes(1);
-    }
-  });
-
-  it('QUI-966: el cliente o la mesa de otra tienda se rechazan con 404 también sin servicio', async () => {
-    // The file-wide stub of the store check predates this path: use the real check here.
-    (ReservationsService.prototype as any).assertBookingRefsInStore.mockRestore();
-    const foreignCustomer = build();
-    foreignCustomer.prisma.store_users.findFirst.mockResolvedValue(null);
-    await expect(foreignCustomer.service.create(stationOnlyDto)).rejects.toThrow('El cliente indicado no pertenece a esta tienda.');
-    await expect(foreignCustomer.service.create(stationOnlyDto)).rejects.toBeInstanceOf(NotFoundException);
-    expect(foreignCustomer.prisma.store_users.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 1, user_id: 5 } }));
-    expect(foreignCustomer.prisma.bookings.create).not.toHaveBeenCalled();
-
-    const foreignTable = build();
-    foreignTable.prisma.tables.findFirst.mockResolvedValue(null);
-    await expect(foreignTable.service.create({ ...stationOnlyDto, table_id: 99 })).rejects.toThrow('La mesa indicada no pertenece a esta tienda.');
-    expect(foreignTable.prisma.tables.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 99, store_id: 1 } }));
-    expect(foreignTable.prisma.bookings.create).not.toHaveBeenCalled();
-
-    const own = build();
-    await expect(own.service.create({ ...stationOnlyDto, table_id: 8 })).resolves.toMatchObject({ table_id: 8 });
-  });
-
-  it('QUI-966: sin servicio, un número de reserva repetido se reintenta con otro número; si sigue chocando responde 409', async () => {
-    const clash = Object.assign(new Error('Unique constraint failed on the fields: (`booking_number`)'), {
-      code: 'P2002', meta: { target: ['booking_number'] },
-    });
-    const retried = build();
-    const numbers = jest.spyOn(retried.service as any, 'generateBookingNumber')
-      .mockResolvedValueOnce('BKG-1').mockResolvedValueOnce('BKG-2');
-    const create = retried.prisma.bookings.create.getMockImplementation();
-    retried.prisma.bookings.create.mockImplementationOnce(() => Promise.reject(clash)).mockImplementation(create);
-    await expect(retried.service.create(stationOnlyDto)).resolves.toMatchObject({ booking_number: 'BKG-2' });
-    expect(numbers).toHaveBeenCalledTimes(2);
-
-    const exhausted = build();
-    exhausted.prisma.bookings.create.mockImplementation(() => Promise.reject(clash));
-    await expect(exhausted.service.create(stationOnlyDto)).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_CONCURRENCY_001' });
-    expect(exhausted.prisma.bookings.create).toHaveBeenCalledTimes(5);
-    expect(exhausted.eventEmitter.emit).not.toHaveBeenCalled();
-  });
-
-  it('una estación sin la marca, o sin estación, no se reserva sin servicio', async () => {
-    const unmarked = build({ id: 3, name: 'Bahía', service_optional: false });
-    await expect(unmarked.service.create(stationOnlyDto)).rejects.toMatchObject({ errorCode: 'STATION_001' });
-    expect(unmarked.prisma.bookings.create).not.toHaveBeenCalled();
-
-    const other = build(null);
-    await expect(other.service.create(stationOnlyDto)).rejects.toMatchObject({ errorCode: 'STATION_001' });
-
-    const noStation = build();
-    await expect(noStation.service.create({ ...stationOnlyDto, station_id: undefined })).rejects.toBeInstanceOf(BadRequestException);
-    expect(noStation.prisma.bookings.create).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['anticipo', { deposit: { mode: 'desk', amount: 1000 } }],
-    ['variante', { product_variant_id: 9 }],
-    ['hora abierta', { is_open_ended: true }],
-    ['orden existente', { order_id: 77 }],
-    ['domicilio', { service_location_type: 'home' }],
-  ])('sin servicio rechaza %s', async (_label, extra) => {
-    const { service, prisma } = build();
-    await expect(service.create({ ...stationOnlyDto, ...extra })).rejects.toBeInstanceOf(BadRequestException);
-    expect(prisma.bookings.create).not.toHaveBeenCalled();
   });
 
   it('la tienda en línea y el checkout de planes siempre exigen el servicio', async () => {
     const { service, prisma } = build();
-    await expect(service.create(stationOnlyDto, { storefrontDirect: true })).rejects.toBeInstanceOf(BadRequestException);
-    await expect(service.create(stationOnlyDto, { checkoutPlanLine: true })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.create(stationOnlyDto, { storefrontDirect: true })).rejects.toThrow('Elige el servicio que quieres reservar.');
+    await expect(service.create(stationOnlyDto, { checkoutPlanLine: true })).rejects.toThrow('Elige el servicio que quieres reservar.');
     expect(prisma.service_stations.findFirst).not.toHaveBeenCalled();
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
+
+  it('una reserva vieja sin servicio se sigue leyendo', async () => {
+    const { service, bookings } = build();
+    bookings.push({ id: 44, store_id: 1, status: 'pending', product_id: null, product: null, customer: null, date: new Date(`${day}T00:00:00.000Z`), start_time: '10:00', end_time: '12:00' });
+    await expect(service.findOne(44)).resolves.toMatchObject({ id: 44, product_id: null, status: 'pending' });
   });
 
   it('confirmar y cancelar una reserva sin servicio confirma y libera su estación como cualquier reserva de estación', async () => {
