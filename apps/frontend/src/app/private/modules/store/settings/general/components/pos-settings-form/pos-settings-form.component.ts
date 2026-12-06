@@ -144,6 +144,16 @@ export class PosSettingsForm implements OnInit {
                 formats: current.barcode_scanner?.variable_barcodes?.formats ?? [],
               },
             },
+            // QUI-1171 — una tienda sin la clave conserva lo de hoy: se muestra.
+            ...(current.cash_register
+              ? {
+                  cash_register: {
+                    ...current.cash_register,
+                    show_expected_cash_on_close:
+                      current.cash_register.show_expected_cash_on_close ?? true,
+                  },
+                }
+              : {}),
             tips: {
               enabled: current.tips?.enabled ?? this.authFacade.isRestaurant(),
               suggested_enabled: current.tips?.suggested_enabled ?? false,
@@ -194,6 +204,7 @@ export class PosSettingsForm implements OnInit {
       auto_create_default_register: new FormControl<boolean | null>(null),
       require_closing_count: new FormControl<boolean | null>(null),
       track_non_cash_payments: new FormControl<boolean | null>(null),
+      show_expected_cash_on_close: new FormControl<boolean | null>(null),
     }),
     barcode_scanner: new FormGroup({
       enabled: new FormControl<boolean | null>(null),
@@ -341,6 +352,12 @@ export class PosSettingsForm implements OnInit {
     ) as FormControl<boolean>;
   }
 
+  get showExpectedCashOnCloseControl(): FormControl<boolean> {
+    return this.form.get(
+      'cash_register.show_expected_cash_on_close',
+    ) as FormControl<boolean>;
+  }
+
   // Customer Queue getters
   get customerQueueEnabledControl(): FormControl<boolean> {
     return this.form.get('customer_queue.enabled') as FormControl<boolean>;
@@ -431,6 +448,7 @@ export class PosSettingsForm implements OnInit {
         this.requireSessionForSalesControl,
         this.requireClosingCountControl,
         this.trackNonCashPaymentsControl,
+        this.showExpectedCashOnCloseControl,
         this.allowMultipleSessionsControl,
         this.autoCreateDefaultRegisterControl,
       ],

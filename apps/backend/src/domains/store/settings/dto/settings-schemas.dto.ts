@@ -419,6 +419,12 @@ export class CashRegisterSettingsDto {
   @IsOptional()
   @IsBoolean()
   track_non_cash_payments?: boolean;
+
+  /** QUI-1171 — mostrar el efectivo esperado en el cierre (arqueo ciego si es false). */
+  @ApiProperty({ example: true, required: false })
+  @IsOptional()
+  @IsBoolean()
+  show_expected_cash_on_close?: boolean;
 }
 
 /**

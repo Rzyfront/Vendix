@@ -45,6 +45,7 @@ import { RouterLink } from '@angular/router';
 import { PaymentMethodsService } from '../../settings/payments/services/payment-methods.service';
 import { StorePaymentMethod, PaymentMethodState } from '../../settings/payments/interfaces/payment-methods.interface';
 import { OrderCompleteModalComponent, OrderCompletionSubmission } from '../../orders/components/order-complete-modal.component';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 // F-225 (ADR-16): mismo kernel de dinero que `pos-cart.service.ts` — ver
 // `apps/frontend/tsconfig.app.json` (`paths`). `Math.abs(a - b) > 0.01`
 // tolera EXACTAMENTE 1 centavo; la traducción fiel es
@@ -323,8 +324,13 @@ function staleExpectedNow(err: unknown): number | null {
           </div>
         }
 
-        <!-- Movements Summary -->
-        @if (summary()) {
+        <!-- Movements Summary (QUI-1171: oculto en arqueo ciego) -->
+        @if (!showExpectedCash()) {
+          <div class="sc-blind" data-testid="blind-count-notice">
+            <app-icon name="info" [size]="16"></app-icon>
+            <span>Cuenta el efectivo de la caja y escribe el total. El resultado del arqueo se muestra al cerrar.</span>
+          </div>
+        } @else if (summary()) {
           <div class="sc-box">
             <p class="sc-box-title">Resumen de Movimientos</p>
             <div class="sc-rows">
@@ -412,16 +418,25 @@ function staleExpectedNow(err: unknown): number | null {
                 <app-icon name="alert-triangle" [size]="18"></app-icon>
               </div>
               <div class="sc-stale-text">
-                <p class="sc-stale-title">
-                  El efectivo esperado cambió mientras contabas
-                </p>
-                <p class="sc-stale-sub">
-                  Entró un movimiento en esta caja.
-                </p>
-                <p class="sc-stale-amounts">
-                  {{ staleFrom() | currency: 0 }} →
-                  {{ summary()?.expected_cash_total | currency: 0 }}
-                </p>
+                @if (showExpectedCash()) {
+                  <p class="sc-stale-title">
+                    El efectivo esperado cambió mientras contabas
+                  </p>
+                  <p class="sc-stale-sub">
+                    Entró un movimiento en esta caja.
+                  </p>
+                  <p class="sc-stale-amounts">
+                    {{ staleFrom() | currency: 0 }} →
+                    {{ summary()?.expected_cash_total | currency: 0 }}
+                  </p>
+                } @else {
+                  <p class="sc-stale-title">
+                    Entró un movimiento en esta caja mientras contabas
+                  </p>
+                  <p class="sc-stale-sub">
+                    Vuelve a contar el efectivo antes de cerrar.
+                  </p>
+                }
               </div>
             </div>
             <app-button
@@ -430,7 +445,7 @@ function staleExpectedNow(err: unknown): number | null {
               (clicked)="acceptNewExpected()"
             >
               <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
-              Volver a contar con el monto nuevo
+              {{ showExpectedCash() ? 'Volver a contar con el monto nuevo' : 'Volver a contar' }}
             </app-button>
           </div>
         }
@@ -493,8 +508,10 @@ function staleExpectedNow(err: unknown): number | null {
               Cerrando...
             } @else if (refreshing()) {
               Verificando...
-            } @else if (expectedChanged()) {
+            } @else if (expectedChanged() && showExpectedCash()) {
               Confirmar cierre ({{ summary()?.expected_cash_total | currency: 0 }})
+            } @else if (expectedChanged()) {
+              Confirmar cierre
             } @else {
               Cerrar Caja
             }
@@ -666,6 +683,19 @@ function staleExpectedNow(err: unknown): number | null {
     .sc-in { color: var(--color-info-700); }
     .sc-out { color: var(--color-error-700); }
     .sc-warn { color: var(--color-warning-800); }
+
+    .sc-blind {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--color-border);
+      border-radius: 16px;
+      background: var(--color-surface-secondary);
+      color: var(--color-text-secondary);
+      font-size: 13px;
+      line-height: 1.4;
+    }
 
     .sc-expected {
       border-top: 1px solid var(--color-border);
@@ -1023,6 +1053,19 @@ export class PosSessionCloseModalComponent {
   readonly refreshing = signal(false);
   readonly expectedChanged = computed(() => this.staleFrom() !== null);
 
+  private settingsFacade = inject(StoreSettingsFacade);
+  /**
+   * QUI-1171 — `pos.cash_register.show_expected_cash_on_close`. Apagado = arqueo
+   * ciego: no se muestra el resumen ni el esperado antes del conteo. Solo cambia
+   * la vista; el resumen se sigue cargando y el cierre envía el esperado igual.
+   * Ausente = true (comportamiento histórico).
+   */
+  readonly showExpectedCash = computed(
+    () =>
+      this.settingsFacade.pos()?.cash_register?.show_expected_cash_on_close !==
+      false,
+  );
+
   /** Etiquetas de método de pago: compartidas con el reporte y el ticket. */
   readonly methodLabels = CASH_METHOD_LABELS;
 
@@ -1148,7 +1191,9 @@ export class PosSessionCloseModalComponent {
             this.selectedPending.set({});
             this.form.get('actual_closing_amount')?.reset(null);
             this.toastService.info(
-              'Resumen actualizado. Vuelve a contar el efectivo antes de cerrar.',
+              this.showExpectedCash()
+                ? 'Resumen actualizado. Vuelve a contar el efectivo antes de cerrar.'
+                : 'Datos de la caja actualizados. Vuelve a contar el efectivo antes de cerrar.',
             );
           }
         },
@@ -1586,7 +1631,9 @@ export class PosSessionCloseModalComponent {
           if (counted == null) {
             this.refreshing.set(false);
             this.toastService.warning(
-              'No pudimos mostrarte el efectivo esperado antes de contar. Revisa el resumen que acabamos de cargar y cierra de nuevo.',
+              this.showExpectedCash()
+                ? 'No pudimos mostrarte el efectivo esperado antes de contar. Revisa el resumen que acabamos de cargar y cierra de nuevo.'
+                : 'No pudimos verificar los datos de la caja. Cierra de nuevo.',
             );
             return;
           }
@@ -1600,7 +1647,9 @@ export class PosSessionCloseModalComponent {
           ) {
             this.refreshing.set(false);
             this.toastService.warning(
-              'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.',
+              this.showExpectedCash()
+                ? 'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.'
+                : 'Entró un movimiento en esta caja mientras contabas. Vuelve a contar el efectivo antes de cerrar.',
             );
             return;
           }

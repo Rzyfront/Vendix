@@ -1,10 +1,11 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { PosSessionCloseModalComponent } from './pos-session-close-modal.component';
 import { CashSessionPendingOrder, PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { PaymentMethodsService } from '../../settings/payments/services/payment-methods.service';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 
 /**
  * QUI-920 (devuelto por QA, H1/H2): una orden anulada nunca se puede
@@ -22,6 +23,7 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
         { provide: CashSessionReportPrintService, useValue: {} },
         { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
         { provide: PaymentMethodsService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { pos: signal(null) } },
       ],
     })
       .overrideComponent(PosSessionCloseModalComponent, {
@@ -73,5 +75,53 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
     expect(component.pluralOrders(1, 'orden seleccionada', 'órdenes seleccionadas')).toBe('1 orden seleccionada');
     expect(component.pluralOrders(1, 'orden', 'órdenes')).toBe('1 orden');
     expect(component.pluralOrders(0, 'orden', 'órdenes')).toBe('0 órdenes');
+  });
+});
+
+/**
+ * QUI-1171: «Mostrar efectivo esperado al cerrar». Apagado = arqueo ciego; la
+ * clave ausente conserva el comportamiento de siempre (se muestra).
+ */
+describe('PosSessionCloseModalComponent — visibilidad del efectivo esperado (QUI-1171)', () => {
+  const pos = signal<unknown>(null);
+
+  const create = async (posSettings: unknown) => {
+    pos.set(posSettings);
+    await TestBed.configureTestingModule({
+      imports: [PosSessionCloseModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: PosCashRegisterService, useValue: {} },
+        { provide: CashSessionReportPrintService, useValue: {} },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { pos } },
+      ],
+    })
+      .overrideComponent(PosSessionCloseModalComponent, {
+        set: { template: '', imports: [] },
+      })
+      .compileComponents();
+    return TestBed.createComponent(PosSessionCloseModalComponent).componentInstance;
+  };
+
+  it('muestra el esperado cuando la tienda no tiene el ajuste (comportamiento actual)', async () => {
+    const component = await create({ cash_register: { enabled: true } });
+    expect(component.showExpectedCash()).toBeTrue();
+  });
+
+  it('muestra el esperado sin ajustes de POS cargados', async () => {
+    const component = await create(null);
+    expect(component.showExpectedCash()).toBeTrue();
+  });
+
+  it('muestra el esperado con el toggle encendido', async () => {
+    const component = await create({ cash_register: { show_expected_cash_on_close: true } });
+    expect(component.showExpectedCash()).toBeTrue();
+  });
+
+  it('oculta el esperado con el toggle apagado (arqueo ciego)', async () => {
+    const component = await create({ cash_register: { show_expected_cash_on_close: false } });
+    expect(component.showExpectedCash()).toBeFalse();
   });
 });
