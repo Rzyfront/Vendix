@@ -489,7 +489,7 @@ export class ServiceSessionsService {
             })
           : null;
         bookingHoldsRental = !!rentalLine;
-        const takeable = order ? await this.bookingOrderTakeable(tx, storeId, order, booking!.id, productId) : 'no';
+        const takeable = order ? await this.bookingOrderTakeable(tx, storeId, order, booking!.id, booking!.product_id) : 'no';
         takesBookingOrder = takeable === 'yes';
         chargeInFlight = takeable === 'charge_in_flight';
         // The stored `total_paid`/`remaining_balance` of a booking order are not maintained by `OrdersService.create`:
