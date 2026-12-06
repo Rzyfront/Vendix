@@ -1,5 +1,6 @@
 import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { finalize } from 'rxjs';
 import { DatePipe } from '@angular/common';
 import {
   BadgeComponent,
@@ -84,7 +85,12 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
           </div>
         </div>
 
-        @if (blindCount()) {
+        @if (settingsPending() && session()?.status !== 'closed') {
+          <div class="sd-loading">
+            <app-icon name="loader" [size]="20" class="sd-spin"></app-icon>
+            Cargando detalle...
+          </div>
+        } @else if (blindCount()) {
           <!-- QUI-1171: arqueo ciego, sin cifras que permitan deducir el esperado -->
           <div class="sd-blind" data-testid="blind-count-detail-notice">
             <app-icon name="info" [size]="16"></app-icon>
@@ -225,7 +231,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
           variant="outline"
           size="md"
           (clicked)="printReport()"
-          [disabled]="blindCount() || !report() || printing()"
+          [disabled]="blindCount() || settingsPending() || !report() || printing()"
         >
           <app-icon name="printer" [size]="16" slot="icon"></app-icon>
           Imprimir
@@ -635,6 +641,9 @@ export class PosSessionDetailModalComponent {
         false,
   );
 
+  /** True mientras se releen los ajustes al abrir (sesión no cerrada). */
+  readonly settingsPending = signal(false);
+
   constructor() {
     effect(() => {
       if (this.isOpen() && this.session()) {
@@ -646,9 +655,15 @@ export class PosSessionDetailModalComponent {
           this.renderedAiSummary.set(markdownToHtml(this.session()?.ai_summary || ''));
           // El snapshot de ajustes es del login: releerlo para respetar un
           // cambio reciente del dueño (best-effort).
+          // Una sesión abierta espera la relectura para no cargar cifras que
+          // el arqueo ciego oculta.
+          this.settingsPending.set(this.session()?.status !== 'closed');
           this.storeSettingsService
             .getSettings({ forceRefresh: true })
-            .pipe(takeUntilDestroyed(this.destroyRef))
+            .pipe(
+              finalize(() => this.settingsPending.set(false)),
+              takeUntilDestroyed(this.destroyRef),
+            )
             .subscribe({ error: () => undefined });
         });
       }
@@ -657,7 +672,12 @@ export class PosSessionDetailModalComponent {
     // Carga los datos solo cuando el arqueo ciego no aplica; si el ajuste
     // cambia tras el refresco, el efecto reacciona.
     effect(() => {
-      if (this.isOpen() && this.session() && !this.blindCount()) {
+      if (
+        this.isOpen() &&
+        this.session() &&
+        !this.settingsPending() &&
+        !this.blindCount()
+      ) {
         untracked(() => {
           this.loadMovements();
           this.loadReport();

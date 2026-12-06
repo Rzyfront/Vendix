@@ -10,7 +10,7 @@ import {
   DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { EMPTY, forkJoin, fromEvent, interval } from 'rxjs';
+import { EMPTY, finalize, forkJoin, fromEvent, interval } from 'rxjs';
 import { catchError, filter, switchMap } from 'rxjs/operators';
 import {
   FormBuilder,
@@ -326,7 +326,9 @@ function staleExpectedNow(err: unknown): number | null {
         }
 
         <!-- Movements Summary (QUI-1171: oculto en arqueo ciego) -->
-        @if (!showExpectedCash()) {
+        @if (settingsPending()) {
+          <!-- Releyendo ajustes: no mostrar cifras hasta saber si hay arqueo ciego -->
+        } @else if (!showExpectedCash()) {
           <div class="sc-blind" data-testid="blind-count-notice">
             <app-icon name="info" [size]="16"></app-icon>
             <span>Cuenta el efectivo de la caja y escribe el total. El resultado del arqueo se muestra al cerrar.</span>
@@ -1074,10 +1076,17 @@ export class PosSessionCloseModalComponent {
    * (sin pasar por el POS) un cambio del dueño no llegaría hasta re-loguear,
    * así que cada apertura del modal relee los ajustes. Best-effort.
    */
+  /** True mientras se releen los ajustes al abrir: el resumen espera. */
+  readonly settingsPending = signal(false);
+
   private refreshStoreSettings(): void {
+    this.settingsPending.set(true);
     this.storeSettingsService
       .getSettings({ forceRefresh: true })
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        finalize(() => this.settingsPending.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({ error: () => undefined });
   }
 

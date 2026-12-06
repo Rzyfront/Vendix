@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { PosSessionCloseModalComponent } from './pos-session-close-modal.component';
 import { CashSessionPendingOrder, PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
@@ -242,6 +242,20 @@ describe('PosSessionCloseModalComponent — DOM del arqueo ciego (QUI-1171)', ()
   it('relee los ajustes de la tienda al abrir (cambios del dueño sin re-login)', async () => {
     const fixture = await render({ cash_register: { enabled: true } });
     expect(settingsRefresh).toHaveBeenCalledWith({ forceRefresh: true });
+    fixture.destroy();
+  });
+
+  it('no muestra el resumen mientras relee los ajustes al abrir', async () => {
+    const settings$ = new Subject<unknown>();
+    settingsRefresh.and.returnValue(settings$);
+    const fixture = await render({ cash_register: { enabled: true } });
+    expect(text(fixture.nativeElement as HTMLElement)).not.toContain('Efectivo Esperado en Caja');
+
+    settings$.next({});
+    settings$.complete();
+    await fixture.whenStable();
+    expect(text(fixture.nativeElement as HTMLElement)).toContain('Efectivo Esperado en Caja');
+    settingsRefresh.and.returnValue(of({}));
     fixture.destroy();
   });
 });
