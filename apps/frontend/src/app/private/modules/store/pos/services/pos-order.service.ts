@@ -1106,7 +1106,11 @@ export class PosOrderService {
       product_sku: isCustomItem ? undefined : item.product.sku,
       quantity: item.quantity,
       unit_price: Number(item.unitPrice.toFixed(2)),
-      final_unit_price: Number(item.finalPrice.toFixed(2)),
+      // QUI-1158 / F-218 — igual que `pos-payment.service.ts`: `final_unit_price`
+      // viaja SOLO con edición real del cajero (`isPriceOverridden`) o ítem custom.
+      ...((item.isPriceOverridden === true || isCustomItem) && {
+        final_unit_price: Number(item.finalPrice.toFixed(2)),
+      }),
       total_price: Number((item.finalPrice * lineUnits).toFixed(2)),
       // QUI-999 — keep the cashier's destination when editing an order, only
       // for choosable lines; otherwise the server keeps the persisted one.

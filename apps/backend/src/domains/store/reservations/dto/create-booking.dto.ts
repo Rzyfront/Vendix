@@ -201,4 +201,20 @@ export class CreateBookingDto {
   @Min(0, { message: 'Los niños no pueden ser negativos' })
   @Max(999)
   pax_children?: number;
+
+  /**
+   * QUI-1158: precio final editado autorizado para la orden creada con la reserva.
+   * Exige `products.allow_pos_price_override = true` y permiso `store:pos:price_override`.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  final_unit_price?: number;
+
+  /** Motivo opcional de auditoría cuando se edita el precio de la reserva. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  price_override_reason?: string;
 }

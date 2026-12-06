@@ -3639,9 +3639,12 @@ export class PosComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => this.toastService.success('Precio actualizado'),
-        error: (error: any) =>
+        // QUI-1158: on an adopted order the edit is saved by `PUT /orders/:id/items`;
+        // a rejection (no permission, product without price editing) shows the server
+        // message in Spanish, never the raw `HttpErrorResponse.message`.
+        error: (error: unknown) =>
           this.toastService.error(
-            error.message || 'Error al actualizar precio',
+            extractApiErrorMessage(error) || 'No se pudo actualizar el precio',
           ),
       });
   }

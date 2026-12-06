@@ -2840,3 +2840,273 @@ describe('PosCartService — servicio por hora (QUI-1090 P1-4)', () => {
     });
   });
 });
+
+describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden adoptada', () => {
+  let service: PosCartService;
+  let updateOrderItemsSpy: jasmine.Spy;
+  let getOrderByIdSpy: jasmine.Spy;
+  let getProductByIdSpy: jasmine.Spy;
+
+  const formatMoney = (v: number) => `$${Math.round(v).toLocaleString('es-CO')}`;
+
+  const planProduct = () =>
+    ({
+      id: '79',
+      name: 'Expedición Cabo de la Vela',
+      sku: 'PLAN-79',
+      price: 850000,
+      final_price: 850000,
+      stock: 0,
+      track_inventory: false,
+      isActive: true,
+      has_variants: false,
+      product_variants: [],
+      tax_assignments: [],
+      product_type: 'service',
+      service_pricing_type: 'package',
+      requires_booking: true,
+      allow_pos_price_override: true,
+    }) as any;
+
+  beforeEach(() => {
+    updateOrderItemsSpy = jasmine.createSpy('updateOrderItems').and.returnValue(of({ data: { id: 901 } }));
+    getOrderByIdSpy = jasmine.createSpy('getOrderById').and.returnValue(
+      of({
+        data: {
+          id: 901,
+          order_number: 'ORD-901',
+          state: 'created',
+          subtotal_amount: 2800000,
+          tax_amount: 0,
+          discount_amount: 0,
+          grand_total: 2800000,
+          order_items: [
+            {
+              id: 501,
+              product_id: 79,
+              product_name: 'Expedición Cabo de la Vela (4 personas × $700.000)',
+              quantity: 1,
+              unit_price: 2800000,
+              final_unit_price: 2800000,
+              total_price: 2800000,
+              catalog_final_price: 3400000,
+              is_price_overridden: true,
+              price_override_reason: 'Convenio',
+            },
+          ],
+        },
+      }),
+    );
+
+    getProductByIdSpy = jasmine
+      .createSpy('getProductById')
+      .and.callFake(() => of(planProduct()));
+
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PriceResolverService,
+        { provide: PosProductService, useValue: { getProductById: getProductByIdSpy } },
+        {
+          provide: PosApiService,
+          useValue: {
+            updateOrderItems: updateOrderItemsSpy,
+            getOrderById: getOrderByIdSpy,
+          },
+        },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        { provide: PriceTierCacheService, useValue: {} },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: { format: formatMoney } },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  it('al editar el precio de un paquete per_person agendado actualiza el nombre con la tarifa por persona editada', (done) => {
+    service
+      .addToCart({
+        product: planProduct(),
+        quantity: 1,
+        booking: {
+          date: '2030-03-10',
+          pax_adults: 4,
+          pax_children: 0,
+          plan_price_mode: 'per_person',
+          quoted_price: 3400000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        } as any,
+      })
+      .subscribe((added) => {
+        expect(added.items[0].finalPrice).toBe(3400000);
+        expect(added.items[0].product.name).toContain('4 personas ×');
+
+        service
+          .updateCartItemPrice({
+            itemId: added.items[0].id,
+            finalPrice: 2800000,
+            reason: 'Convenio',
+          })
+          .subscribe((edited) => {
+            expect(edited.items[0].finalPrice).toBe(2800000);
+            expect(edited.items[0].isPriceOverridden).toBe(true);
+            expect(edited.items[0].priceOverrideReason).toBe('Convenio');
+            expect(edited.items[0].product.name).toBe(
+              `Expedición Cabo de la Vela (4 personas × ${formatMoney(700000)})`,
+            );
+            done();
+          });
+      });
+  });
+
+  it('en orden adoptada (linkedOrderId != null), updateCartItemPrice persiste vía PUT /orders/:id/items con is_price_overridden', (done) => {
+    service
+      .loadFromOrder({
+        id: 901,
+        order_number: 'ORD-901',
+        state: 'created',
+        subtotal_amount: 3400000,
+        tax_amount: 0,
+        discount_amount: 0,
+        grand_total: 3400000,
+        order_items: [
+          {
+            id: 501,
+            product_id: 79,
+            product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+            quantity: 1,
+            unit_price: 3400000,
+            final_unit_price: 3400000,
+            total_price: 3400000,
+          },
+        ],
+      })
+      .subscribe((adopted) => {
+        service
+          .updateCartItemPrice({
+            itemId: adopted.items[0].id,
+            finalPrice: 2800000,
+            reason: 'Convenio',
+          })
+          .subscribe((updated) => {
+            expect(updateOrderItemsSpy).toHaveBeenCalledTimes(1);
+            const [orderId, payload] = updateOrderItemsSpy.calls.mostRecent().args;
+            expect(orderId).toBe(901);
+            expect(payload[0]).toEqual(
+              jasmine.objectContaining({
+                final_unit_price: 2800000,
+                is_price_overridden: true,
+                price_override_reason: 'Convenio',
+                catalog_final_price: 3400000,
+              }),
+            );
+            expect(updated.items[0].finalPrice).toBe(2800000);
+            done();
+          });
+      });
+  });
+
+  it('QUI-1158 P1-1: en orden adoptada (mesa), agregar otra unidad de una línea con precio editado limpia isPriceOverridden al volver al precio de catálogo', (done) => {
+    const dishProduct = {
+      id: '88',
+      name: 'Bandeja Paisa',
+      sku: 'DISH-88',
+      price: 25000,
+      final_price: 25000,
+      stock: 50,
+      track_inventory: false,
+      isActive: true,
+      has_variants: false,
+      product_variants: [],
+      tax_assignments: [],
+      product_type: 'physical',
+      requires_booking: false,
+      allow_pos_price_override: false,
+    } as any;
+
+    getProductByIdSpy.and.returnValue(of(dishProduct));
+
+    getOrderByIdSpy.and.returnValue(
+      of({
+        data: {
+          id: 902,
+          order_number: 'ORD-902',
+          state: 'draft',
+          subtotal_amount: 50000,
+          tax_amount: 0,
+          discount_amount: 0,
+          grand_total: 50000,
+          order_items: [
+            {
+              id: 502,
+              product_id: 88,
+              product_name: 'Bandeja Paisa',
+              quantity: 2,
+              unit_price: 25000,
+              final_unit_price: 25000,
+              total_price: 50000,
+              is_price_overridden: false,
+            },
+          ],
+        },
+      }),
+    );
+
+    service
+      .loadFromOrder({
+        id: 902,
+        order_number: 'ORD-902',
+        state: 'draft',
+        subtotal_amount: 15000,
+        tax_amount: 0,
+        discount_amount: 0,
+        grand_total: 15000,
+        order_items: [
+          {
+            id: 502,
+            product_id: 88,
+            product_name: 'Bandeja Paisa',
+            quantity: 1,
+            unit_price: 15000,
+            final_unit_price: 15000,
+            total_price: 15000,
+            catalog_final_price: 25000,
+            is_price_overridden: true,
+            price_override_reason: 'Cortesía supervisor',
+          },
+        ],
+      })
+      .subscribe((adopted) => {
+        expect(adopted.items[0].isPriceOverridden).toBe(true);
+
+        service
+          .addToCart({
+            product: dishProduct,
+            quantity: 1,
+          })
+          .subscribe(() => {
+            expect(updateOrderItemsSpy).toHaveBeenCalledTimes(1);
+            const [orderId, payload] = updateOrderItemsSpy.calls.mostRecent().args;
+            expect(orderId).toBe(902);
+            expect(payload.length).toBe(1);
+            expect(payload[0].quantity).toBe(2);
+            expect(payload[0].final_unit_price).toBe(25000);
+            expect(payload[0].is_price_overridden).toBeUndefined();
+            expect(payload[0].price_override_reason).toBeUndefined();
+            done();
+          });
+      });
+  });
+});
