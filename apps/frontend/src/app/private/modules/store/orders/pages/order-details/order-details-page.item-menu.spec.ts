@@ -602,18 +602,18 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
   describe('entrega: control compacto por ítem, «Entregar todo» y «Entregar» del encabezado', () => {
     const rowOf = (self: any, item: any) => self.buildItemRow(item);
 
-    it('pendiente entregable: casilla «Marcar como entregado»', () => {
+    it('pendiente entregable: botón de icono con tooltip corto «Marcar entregado»', () => {
       const item = directItem({ available_actions: enabled('deliver') });
       const row = rowOf(page({ items: [item] }), item);
       expect(row.delivery).toBe('deliverable');
-      expect(row.deliveryHint).toBe('Marcar como entregado');
+      expect(row.deliveryHint).toBe('Marcar entregado');
     });
 
-    it('entregado: indicador marcado «Entregado»', () => {
+    it('entregado: caja con check y tooltip «Entregado» con la fecha de entrega', () => {
       const item = directItem({ delivered_at: '2026-12-01T15:00:00Z', available_actions: [] });
       const row = rowOf(page({ items: [item] }), item);
       expect(row.delivery).toBe('delivered');
-      expect(row.deliveryHint).toBe('Entregado');
+      expect(row.deliveryHint).toMatch(/^Entregado · \S/);
     });
 
     it('cancelado: sin control y el motivo pasa a la píldora (tooltip), no a un párrafo', () => {
