@@ -23,6 +23,7 @@ import {
   WaTemplateCategory,
   WaTemplateDesign,
   WaTemplateIssue,
+  waTemplateRejectionLabel,
   validateWaTemplate,
   waTemplateBodyVariableCount,
   waTemplateVariables,
@@ -110,7 +111,16 @@ const BUTTON_TYPE_MAX: Partial<Record<ButtonType, number>> = {
         }
         @if (readOnly()) {
           <p class="mb-4 rounded-xl bg-[var(--color-surface-muted)] p-3 text-sm text-[var(--color-text-secondary)]">
-            Esta plantilla está en estado «{{ statusLabel() }}» y no se puede editar.
+            @if (template()?.editable_in_vendix === false) {
+              Esta plantilla usa formatos que el editor de Vendix aún no admite (multimedia, carrusel o autenticación). Edítala en Meta.
+            } @else {
+              Esta plantilla está en estado «{{ statusLabel() }}» y no se puede editar.
+            }
+          </p>
+        }
+        @if (template()?.campaign_blocker; as blocker) {
+          <p class="mb-4 rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]">
+            No se podrá usar en campañas por ahora. {{ blocker }}
           </p>
         }
 
@@ -466,12 +476,15 @@ export class WhatsappTemplateEditorModalComponent {
 
   protected readonly readOnly = computed(() => {
     const row = this.template();
-    return !!row && !WA_TEMPLATE_EDITABLE_STATUSES.includes(row.status);
+    return (
+      !!row && (!WA_TEMPLATE_EDITABLE_STATUSES.includes(row.status) || row.editable_in_vendix === false)
+    );
   });
   protected readonly nameLocked = computed(() => !!this.template()?.meta_template_id);
   protected readonly rejectionReason = computed(() => {
     const row = this.template();
-    return row?.status === 'REJECTED' ? (row.rejection_reason ?? 'Sin motivo informado.') : null;
+    if (row?.status !== 'REJECTED') return null;
+    return waTemplateRejectionLabel(row.rejection_reason) || 'Sin motivo informado.';
   });
   protected readonly statusLabel = computed(() => {
     const status = this.template()?.status;

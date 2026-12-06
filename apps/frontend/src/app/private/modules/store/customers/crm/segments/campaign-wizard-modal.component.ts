@@ -13,6 +13,8 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { waTemplateBodyVariableCount } from '../../../../../../shared/constants/whatsapp-templates';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
 import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
@@ -131,7 +133,12 @@ const SMS_MAX = 1000;
                     <p class="text-sm text-[var(--color-error)]" role="alert">{{ templatesError() }}</p>
                   } @else if (!templates().length) {
                     <div class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]">
-                      <p>Aún no tienes plantillas de marketing aprobadas por Meta.</p>
+                      <p>Aún no tienes plantillas de marketing aprobadas por Meta que se puedan usar en campañas.</p>
+                      @if (!canSyncTemplates()) {
+                        <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
+                          Si ya las tienes en Meta, pide a quien administra las ventas sociales que pulse «Actualizar estados» en Plantillas WhatsApp.
+                        </p>
+                      }
                       <a
                         class="mt-1 inline-block font-medium text-primary underline"
                         routerLink="/admin/customers/whatsapp-templates"
@@ -151,6 +158,12 @@ const SMS_MAX = 1000;
                     @if (selectedTemplate(); as picked) {
                       <app-wa-template-preview [design]="picked.design"></app-wa-template-preview>
                     }
+                  }
+                  @if (!templatesLoading() && blockedTemplates().length) {
+                    <p class="text-xs text-[var(--color-text-secondary)]">
+                      {{ blockedTemplates().length === 1 ? 'Una plantilla aprobada no aparece' : blockedTemplates().length + ' plantillas aprobadas no aparecen' }}
+                      porque usan variables en el encabezado, enlaces dinámicos, «Copiar código» o multimedia, que las campañas aún no envían.
+                    </p>
                   }
                   @for (variable of variables(); track $index) {
                     <div class="flex items-end gap-2">
@@ -359,6 +372,11 @@ const SMS_MAX = 1000;
 export class CampaignWizardModalComponent {
   private readonly api = inject(CrmSegmentsService);
   private readonly templatesApi = inject(WhatsappTemplatesService);
+  private readonly auth = inject(AuthFacade);
+  /** Only managers can pull the templates from Meta (`store:social_sales:manage`). */
+  protected readonly canSyncTemplates = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:social_sales:manage'),
+  );
   private readonly toast = inject(ToastService);
 
   readonly isOpen = model(false);
@@ -383,6 +401,8 @@ export class CampaignWizardModalComponent {
   protected readonly variables = signal<string[]>([]);
   /** Approved marketing templates of the store; the only ones a campaign can use. */
   protected readonly templates = signal<WaTemplateRow[]>([]);
+  /** Approved marketing templates campaigns cannot send yet (header variable, coupon...). */
+  protected readonly blockedTemplates = signal<WaTemplateRow[]>([]);
   protected readonly templatesLoading = signal(false);
   protected readonly templatesError = signal<string | null>(null);
   protected readonly selectedTemplateId = signal<number | null>(null);
@@ -461,9 +481,17 @@ export class CampaignWizardModalComponent {
     this.templatesLoading.set(true);
     this.templatesError.set(null);
     try {
-      this.templates.set(
-        await firstValueFrom(this.templatesApi.list({ status: 'APPROVED', category: 'MARKETING' })),
-      );
+      const query = { status: 'APPROVED', category: 'MARKETING' } as const;
+      let rows = await firstValueFrom(this.templatesApi.list(query));
+      // Empty cache: a manager pulls the templates already approved in Meta once.
+      if (!rows.length && this.canSyncTemplates()) {
+        const synced = await firstValueFrom(this.templatesApi.sync()).catch(() => null);
+        if (synced && synced.created + synced.updated > 0) {
+          rows = await firstValueFrom(this.templatesApi.list(query));
+        }
+      }
+      this.templates.set(rows.filter((row) => !row.campaign_blocker));
+      this.blockedTemplates.set(rows.filter((row) => !!row.campaign_blocker));
     } catch (error) {
       this.templatesLoadedFor = false;
       this.templatesError.set(parseApiError(error).userMessage);
@@ -482,10 +510,13 @@ export class CampaignWizardModalComponent {
     this.selectedTemplateId.set(row?.id ?? null);
     this.templateName.set(row?.name ?? '');
     this.templateLanguage.set(row?.language ?? 'es');
+    // One field per `{{n}}` of the body: synced templates may come without examples.
+    const count = row ? waTemplateBodyVariableCount(row.design.body.text) : 0;
     this.variables.set(
-      row
-        ? row.design.body.examples.map((example, i) => row.variable_bindings[i] || example || '')
-        : [],
+      Array.from(
+        { length: count },
+        (_, i) => row?.variable_bindings[i] || row?.design.body.examples[i] || '',
+      ),
     );
   }
 
@@ -668,6 +699,7 @@ export class CampaignWizardModalComponent {
     this.templateLanguage.set('es');
     this.variables.set([]);
     this.selectedTemplateId.set(null);
+    this.blockedTemplates.set([]);
     this.templatesLoadedFor = false;
     this.body.set('');
     this.subject.set('');

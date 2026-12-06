@@ -262,6 +262,32 @@ describe('CrmCampaignsService', () => {
       expect(ok.template_verified).toBe(true);
     });
 
+    it.each([
+      ['a header variable', [{ type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}' }]],
+      ['a media header', [{ type: 'HEADER', format: 'IMAGE' }]],
+      ['a dynamic link', [{ type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co/{{1}}' }] }]],
+      ['a copy-code button', [{ type: 'BUTTONS', buttons: [{ type: 'COPY_CODE', example: 'DIC20' }] }]],
+    ])('rejects an approved template with %s (campaigns only send body variables)', async (_label, extra) => {
+      const components = [...extra, { type: 'BODY', text: 'Hola {{1}}, tenemos ofertas.' }];
+      const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });
+      await expect(
+        errorCode(asStore(() => service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
+    it('accepts static links, calls and quick replies', async () => {
+      const components = [
+        { type: 'HEADER', format: 'TEXT', text: 'Ofertas' },
+        { type: 'BODY', text: 'Hola {{1}}, tenemos ofertas.' },
+        { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co' }, { type: 'PHONE_NUMBER', text: 'Llamar', phone_number: '+573001234567' }] },
+      ];
+      const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });
+      const ok = await asStore(() =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+    });
+
     it('rejects a schedule in the past', async () => {
       const { service } = setup();
       await expect(

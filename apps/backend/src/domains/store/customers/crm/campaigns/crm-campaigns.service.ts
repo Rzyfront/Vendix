@@ -12,6 +12,7 @@ import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.servic
 import { maskAddress } from '../../../../../messaging/utils/mask-address.util';
 import { resolveCrmViewer } from '../shared/crm-access';
 import { CrmSegmentQueryService } from '../segments/crm-segment-query.service';
+import { waTemplateCampaignBlocker } from '../templates/whatsapp-templates';
 import {
   CampaignAudience,
   CampaignChannel,
@@ -785,6 +786,8 @@ export class CrmCampaignsService {
     if (!usable) {
       throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
     }
+    const blocker = waTemplateCampaignBlocker(usable.components);
+    if (blocker) throw invalid(`Esta plantilla no se puede usar en campañas. ${blocker}`);
     const expected = countTemplateVariables(usable.components);
     if (expected !== null && expected !== content.template_variables.length) {
       throw invalid(`La plantilla espera ${expected} variables.`);

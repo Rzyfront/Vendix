@@ -16,6 +16,10 @@ export interface WaTemplateRow {
   /** `variable_bindings[i]` binds `{{i+1}}` of the body; '' = fixed text (the example). */
   variable_bindings: string[];
   rejection_reason: string | null;
+  /** Why campaigns cannot send it yet; `null` = usable once approved. */
+  campaign_blocker: string | null;
+  /** False when it uses Meta pieces the editor cannot hold (edit it in Meta). */
+  editable_in_vendix: boolean;
   meta_template_id: string | null;
   submitted_at: string | null;
   synced_at: string | null;

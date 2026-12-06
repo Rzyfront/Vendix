@@ -1209,6 +1209,21 @@ describe('MetaWhatsappInboundService', () => {
         });
       });
 
+      it.each([
+        ['REINSTATED', 'APPROVED'],
+        ['FLAGGED', 'APPROVED'],
+        ['PAUSED', 'PAUSED'],
+      ])('maps a %s event to %s', async (event, status) => {
+        const { service, templates } = withTemplates({ ...rejected, event, reason: 'NONE' });
+
+        await service.processEvent(99, defaults);
+
+        expect(templates.updateMany.mock.calls[0][0].data).toMatchObject({
+          status,
+          rejection_reason: null,
+        });
+      });
+
       it('closes the event as processed when the template is unknown', async () => {
         const { service, templates } = withTemplates(rejected);
         templates.updateMany.mockResolvedValue({ count: 0 });

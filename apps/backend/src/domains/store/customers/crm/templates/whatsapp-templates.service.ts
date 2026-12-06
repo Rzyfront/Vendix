@@ -16,6 +16,7 @@ import {
 } from './whatsapp-templates-graph.client';
 import {
   WA_TEMPLATE_BINDINGS,
+  WA_TEMPLATE_EDITABLE_CATEGORIES,
   WA_TEMPLATE_EDITABLE_STATUSES,
   WA_TEMPLATE_LIMITS,
   WaTemplateButton,
@@ -26,6 +27,7 @@ import {
   normalizeWaTemplateStatus,
   toWaTemplateComponents,
   validateWaTemplate,
+  waTemplateCampaignBlocker,
 } from './whatsapp-templates';
 
 const TEMPLATE_SELECT = {
@@ -281,17 +283,31 @@ export class WhatsappTemplatesService {
         });
         updated++;
       } else {
-        await this.prisma.crm_message_templates.create({
-          data: {
-            ...data,
-            store_id: viewer.store_id,
-            social_channel_id: creds.channel_id,
-            name: item.name,
-            language: item.language,
-            variable_bindings: [],
-          },
-        });
-        created++;
+        try {
+          await this.prisma.crm_message_templates.create({
+            data: {
+              ...data,
+              store_id: viewer.store_id,
+              social_channel_id: creds.channel_id,
+              name: item.name,
+              language: item.language,
+              variable_bindings: [],
+            },
+          });
+          created++;
+        } catch (error) {
+          // A concurrent sync (polling + manual refresh) created it first.
+          if ((error as { code?: string })?.code !== 'P2002') throw error;
+          await this.prisma.crm_message_templates.updateMany({
+            where: {
+              social_channel_id: creds.channel_id,
+              name: item.name,
+              language: item.language,
+            },
+            data,
+          });
+          updated++;
+        }
       }
     }
     return { created, updated };
@@ -484,6 +500,12 @@ export class WhatsappTemplatesService {
     return {
       ...rest,
       design: fromWaTemplateComponents(row, components),
+      /** Why campaigns cannot send it yet (`null` = usable once approved). */
+      campaign_blocker: waTemplateCampaignBlocker(components),
+      /** False when Meta pieces the editor cannot hold would be lost (edit it in Meta). */
+      editable_in_vendix:
+        !hasUnsupportedComponents(components) &&
+        WA_TEMPLATE_EDITABLE_CATEGORIES.includes(row.category as WaTemplateCategory),
       variable_bindings: Array.isArray(variable_bindings)
         ? variable_bindings
         : [],

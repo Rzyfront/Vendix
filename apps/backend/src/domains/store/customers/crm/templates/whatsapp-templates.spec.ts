@@ -4,6 +4,7 @@ import {
   WaTemplateDesign,
   fromWaTemplateComponents,
   normalizeWaTemplateStatus,
+  waTemplateRejectionLabel,
   toWaTemplateComponents,
   validateWaTemplate,
 } from './whatsapp-templates';
@@ -177,9 +178,19 @@ describe('whatsapp-templates shared contract', () => {
       ['PENDING_DELETION', 'DISABLED'],
       ['PENDING', 'PENDING'],
       ['IN_APPEAL', 'PENDING'],
+      ['REINSTATED', 'APPROVED'],
+      ['FLAGGED', 'APPROVED'],
       [undefined, 'PENDING'],
     ])('%s -> %s', (input, expected) => {
       expect(normalizeWaTemplateStatus(input)).toBe(expected);
+    });
+  });
+
+  describe('waTemplateRejectionLabel', () => {
+    it('translates known Meta codes and keeps unknown ones', () => {
+      expect(waTemplateRejectionLabel('INVALID_FORMAT')).toContain('formato no es válido');
+      expect(waTemplateRejectionLabel('NEW_CODE')).toBe('NEW_CODE');
+      expect(waTemplateRejectionLabel(null)).toBe('');
     });
   });
 });

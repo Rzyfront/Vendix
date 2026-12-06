@@ -28,6 +28,7 @@ import {
   WA_TEMPLATE_LANGUAGES,
   WA_TEMPLATE_STATUS_LABEL,
   WaTemplateStatus,
+  waTemplateRejectionLabel,
 } from '../../../../../../shared/constants/whatsapp-templates';
 import { WaTemplateRow } from './whatsapp-templates.interface';
 import { WhatsappTemplatesService } from './whatsapp-templates.service';
@@ -299,7 +300,10 @@ export class WhatsappTemplatesComponent {
       label: 'Enviar a Meta',
       icon: 'send',
       variant: 'success',
-      show: (item) => this.canManage() && SUBMITTABLE.includes((item as WaTemplateRow).status),
+      show: (item) =>
+        this.canManage() &&
+        SUBMITTABLE.includes((item as WaTemplateRow).status) &&
+        (item as WaTemplateRow).editable_in_vendix !== false,
       action: (item) => void this.submit(item as WaTemplateRow),
     },
     {
@@ -418,7 +422,7 @@ export class WhatsappTemplatesComponent {
   }
 
   private isEditable(row: WaTemplateRow): boolean {
-    return WA_TEMPLATE_EDITABLE_STATUSES.includes(row.status);
+    return WA_TEMPLATE_EDITABLE_STATUSES.includes(row.status) && row.editable_in_vendix !== false;
   }
 
   private isDeletable(row: WaTemplateRow): boolean {
@@ -426,7 +430,8 @@ export class WhatsappTemplatesComponent {
   }
 
   private rejectionOf(row: WaTemplateRow | undefined): string {
-    return row?.status === 'REJECTED' ? (row.rejection_reason ?? 'Sin motivo informado') : '';
+    if (row?.status !== 'REJECTED') return '';
+    return waTemplateRejectionLabel(row.rejection_reason) || 'Sin motivo informado';
   }
 
   private statusLabel(status: string): string {

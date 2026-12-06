@@ -68,13 +68,17 @@ export function normalizeWaTemplateStatus(value: unknown): WaTemplateStatus {
     case 'PAUSED':
     case 'DISABLED':
       return status;
+    // REINSTATED: Meta approved it again. FLAGGED: low quality, still sendable.
+    case 'REINSTATED':
+    case 'FLAGGED':
+      return 'APPROVED';
     case 'PENDING_DELETION':
     case 'DELETED':
     case 'ARCHIVED':
     case 'LIMIT_EXCEEDED':
       return 'DISABLED';
     default:
-      // PENDING, IN_APPEAL, REINSTATED, FLAGGED... are still under Meta review.
+      // PENDING, IN_APPEAL... are still under Meta review.
       return 'PENDING';
   }
 }
@@ -433,6 +437,59 @@ interface MetaComponent {
     phone_number?: unknown;
     example?: unknown;
   }[];
+}
+
+/**
+ * Why a stored/synced template cannot be used in a campaign yet, or `null`.
+ * Campaigns only send body variables, so any other parameter Meta expects
+ * (header variable or media, dynamic link, coupon code, carousel...) would
+ * make every message fail with "number of parameters does not match".
+ */
+export function waTemplateCampaignBlocker(components: unknown): string | null {
+  const list = (Array.isArray(components) ? components : []) as MetaComponent[];
+  for (const item of list) {
+    const type = String(item?.type ?? '').toUpperCase();
+    if (type === 'HEADER') {
+      if (String(item.format ?? 'TEXT').toUpperCase() !== 'TEXT') {
+        return 'Tiene un encabezado multimedia, que las campañas aún no envían.';
+      }
+      if (waTemplateVariables(String(item.text ?? '')).length) {
+        return 'Tiene una variable en el encabezado, que las campañas aún no envían.';
+      }
+    } else if (type === 'BUTTONS') {
+      for (const button of Array.isArray(item.buttons) ? item.buttons : []) {
+        const kind = String(button?.type ?? '').toUpperCase();
+        if (kind === 'URL' && waTemplateVariables(String(button.url ?? '')).length) {
+          return 'Tiene un botón con enlace dinámico, que las campañas aún no envían.';
+        }
+        if (kind === 'COPY_CODE') {
+          return 'Tiene un botón «Copiar código», que las campañas aún no envían.';
+        }
+        if (!['QUICK_REPLY', 'URL', 'PHONE_NUMBER'].includes(kind)) {
+          return 'Tiene botones que las campañas aún no envían.';
+        }
+      }
+    } else if (type !== 'BODY' && type !== 'FOOTER') {
+      return 'Usa un formato que las campañas aún no envían (carrusel u oferta por tiempo limitado).';
+    }
+  }
+  return null;
+}
+
+/** Meta rejection codes in plain Spanish; unknown codes are shown as they come. */
+const WA_TEMPLATE_REJECTION_LABEL: Record<string, string> = {
+  ABUSIVE_CONTENT: 'Meta consideró el contenido abusivo o contrario a sus políticas.',
+  INCORRECT_CATEGORY: 'La categoría elegida no corresponde al contenido.',
+  INVALID_FORMAT: 'El formato no es válido (revisa variables, ejemplos y botones).',
+  SCAM: 'Meta lo consideró un posible fraude.',
+  TAG_CONTENT_MISMATCH: 'El contenido no corresponde a la categoría o al idioma elegidos.',
+  PROMOTIONAL: 'Tiene contenido promocional en una categoría que no lo admite.',
+};
+
+export function waTemplateRejectionLabel(reason: string | null | undefined): string {
+  const code = String(reason ?? '').trim();
+  if (!code) return '';
+  return WA_TEMPLATE_REJECTION_LABEL[code.toUpperCase()] ?? code;
 }
 
 /** Renders `{{n}}` with the given values (preview). */

@@ -60,6 +60,7 @@ function setup(options: { channel?: typeof CHANNEL | null } = {}) {
       .fn()
       .mockImplementation(({ data }) => Promise.resolve(row(data))),
     delete: jest.fn().mockResolvedValue({}),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   };
   const prisma = {
     crm_message_templates: templates,
@@ -336,6 +337,44 @@ describe('WhatsappTemplatesService', () => {
         variable_bindings: [],
         social_channel_id: 5,
       });
+    });
+  });
+
+  describe('sync (concurrency)', () => {
+    it('updates instead of failing when a parallel sync created the row first (P2002)', async () => {
+      const { service, templates, graph } = setup();
+      graph.list.mockResolvedValue([
+        { id: 'm3', name: 'promo', language: 'es', category: 'MARKETING', status: 'APPROVED', components: [] },
+      ]);
+      templates.create.mockRejectedValueOnce(Object.assign(new Error('unique'), { code: 'P2002' }));
+      const result = await asStore(() => service.sync());
+      expect(result).toEqual({ created: 0, updated: 1 });
+      expect(templates.updateMany.mock.calls[0][0]).toMatchObject({
+        where: { social_channel_id: 5, name: 'promo', language: 'es' },
+        data: { status: 'APPROVED', meta_template_id: 'm3' },
+      });
+    });
+  });
+
+  describe('present', () => {
+    it('flags templates campaigns cannot send and the ones the editor cannot hold', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(
+        row({
+          status: 'APPROVED',
+          components: [
+            { type: 'HEADER', format: 'IMAGE' },
+            { type: 'BODY', text: 'Hola {{1}}' },
+          ],
+        }),
+      );
+      const media = await asStore(() => service.get(1));
+      expect(media.campaign_blocker).toContain('multimedia');
+      expect(media.editable_in_vendix).toBe(false);
+
+      const plain = await asStore(() => service.get(1));
+      expect(plain.campaign_blocker).toBeNull();
+      expect(plain.editable_in_vendix).toBe(true);
     });
   });
 
