@@ -6233,8 +6233,10 @@ export class OrdersService {
               : (b.provider_id ?? null);
             // QUI-1123 pulido: reagendar desde el editor aplica la misma regla
             // del POS (N días = N × 24 h, fin del día que toca) y revisa la
-            // franja y al profesional. Solo si el horario o el profesional
-            // cambian: una reserva que no se mueve se guarda como antes.
+            // franja y al profesional. Solo si la fecha, la hora de entrada o
+            // el profesional cambian: una reserva que no se mueve se guarda
+            // como antes (la caja reenvía la hora fin de respaldo de los
+            // servicios por días y no debe revalidarse ni recalcularse).
             const existingDay = existing.date.toISOString().split('T')[0];
             const slot = {
               ...b,
@@ -6246,7 +6248,6 @@ export class OrdersService {
             const slotChanged =
               slot.date.slice(0, 10) !== existingDay ||
               slot.start_time !== existing.start_time ||
-              slot.end_time !== existing.end_time ||
               (nextProviderId ?? null) !== (existing.provider_id ?? null);
             const editorSlot = slotChanged && this.orderLineBookings
               ? await this.orderLineBookings.resolveEditorSlot(tx, {
