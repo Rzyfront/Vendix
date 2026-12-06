@@ -1048,7 +1048,7 @@ export class OrdersService {
       );
     }
 
-    let retries = 3;
+    let retries = 5;
     while (retries > 0) {
       try {
         if (!createOrderDto.order_number) {
@@ -1300,23 +1300,20 @@ export class OrdersService {
           ? { ...order, stock_warnings: stockWarnings }
           : order;
       } catch (error) {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2002'
-        ) {
-          // Check if the unique constraint failure is indeed on order_number
-          const target = error.meta?.target as string[];
-          if (Array.isArray(target) && target.includes('order_number')) {
-            retries--;
-            if (retries === 0) {
-              throw new ConflictException(
-                'Failed to generate unique order number after multiple attempts',
-              );
-            }
-            // Reset order_number to null so it gets regenerated in the next iteration
-            createOrderDto.order_number = undefined;
-            continue;
+        // Check if the unique constraint failure is indeed on order_number
+        if (isOrderNumberUniqueViolation(error)) {
+          retries--;
+          if (retries === 0) {
+            throw new ConflictException(
+              'Failed to generate unique order number after multiple attempts',
+            );
           }
+          // Reset order_number to null so it gets regenerated in the next iteration
+          createOrderDto.order_number = undefined;
+          // QUI-966: concurrent creators compute the same max+1; a random pause
+          // spreads them so the retry does not collide again.
+          await new Promise((resolve) => setTimeout(resolve, 20 + Math.floor(Math.random() * 80)));
+          continue;
         }
         throw error;
       }
@@ -8779,4 +8776,30 @@ export class OrdersService {
     // (`resolveDeclaredTaxCategories` → `ORD_ITEM_TAX_CATEGORY_UNRESOLVABLE_001`).
     return undefined;
   }
+}
+
+/**
+ * QUI-966: P2002 on `orders.order_number` (`orders_store_id_order_number_key`).
+ * With the pg driver adapter the constraint arrives in
+ * `meta.driverAdapterError.cause.constraint` instead of `meta.target`.
+ */
+export function isOrderNumberUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as {
+    code?: unknown;
+    message?: unknown;
+    meta?: {
+      target?: unknown;
+      constraint?: unknown;
+      driverAdapterError?: { cause?: { constraint?: unknown } };
+    };
+  };
+  if (e.code !== 'P2002') return false;
+  const named = JSON.stringify([
+    e.meta?.target,
+    e.meta?.constraint,
+    e.meta?.driverAdapterError?.cause?.constraint,
+  ]);
+  if (named.includes('order_number')) return true;
+  return typeof e.message === 'string' && e.message.includes('order_number');
 }

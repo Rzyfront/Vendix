@@ -13,8 +13,8 @@ import { bookingInterval } from '@common/utils/schedule-window.util';
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 /**
- * Auto-archiva bookings pre-servicio que ya pasaron su `end_time` sin
- * haber sido atendidos: `pending` o `confirmed` → `no_show`.
+ * Auto-archiva bookings confirmados que ya pasaron su `end_time` sin
+ * haber sido atendidos: `confirmed` → `no_show`.
  *
  * Sin este job, una reserva de las 9:00 AM que nadie atiende sigue
  * contando en `pending_count` para siempre (y mostrándose como VENCIDA
@@ -23,12 +23,13 @@ const pad2 = (n: number) => String(n).padStart(2, '0');
  * acumuladas.
  *
  * Estrategia:
- *   - Cada 5 minutos busca bookings `pending` o `confirmed` cuyo
- *     `end_time + grace` ya pasó (grace = 2h, alineado con el umbral
- *     frontend de `isBookingExpired` para VENCIDA).
- *   - Mueve cada uno a `no_show` usando `ReservationsService.transition`
- *     (que valida `VALID_TRANSITIONS` → `pending → no_show` está
- *     permitido).
+ *   - Cada 5 minutos busca bookings `confirmed` cuyo `end_time + grace`
+ *     ya pasó (grace = 2h, alineado con el umbral frontend de
+ *     `isBookingExpired` para VENCIDA).
+ *   - Mueve cada uno a `no_show` usando `ReservationsService.transition`.
+ *     QUI-966: `pending → no_show` NO está en `VALID_TRANSITIONS`, así que
+ *     las pendientes vencidas no se traen: fallarían siempre y, ordenadas
+ *     por fecha, llenarían el lote de 100 tapando a las confirmadas.
  *   - Idempotente: si otro worker ya movió la booking, `transition`
  *     no-op sobre el mismo estado.
  *
@@ -110,6 +111,8 @@ export class AutoNoShowJob {
       cutoff.getMinutes() - AutoNoShowJob.GRACE_MINUTES,
     );
 
+    const todayLocal = new Date(Date.UTC(nowLocal.year, nowLocal.month - 1, nowLocal.day));
+
     // Booking "vencida" = `end_time` < cutoff. Comparamos por `end_time`
     // directamente (es una columna TIME, e.g. "14:30") concatenado con
     // `date` (DATE, e.g. "2026-07-29"). Para que el WHERE use índice
@@ -117,18 +120,17 @@ export class AutoNoShowJob {
     const candidates = await this.prisma.bookings.findMany({
       where: {
         store_id: storeId,
-        status: {
-          in: [booking_status_enum.pending, booking_status_enum.confirmed],
-        },
+        // QUI-966: only bookings that can become no_show (pending cannot).
+        status: booking_status_enum.confirmed,
         // A booking already waiting for a deposit decision is not picked up again.
         deposit_decision_due_at: null,
-        // Solo fechas pasadas — `date < cutoff_date` (sin time para
-        // evitar perder bookings del día actual que ya vencieron).
-        date: {
-          lt: new Date(
-            Date.UTC(nowLocal.year, nowLocal.month - 1, nowLocal.day),
-          ),
-        },
+        // QUI-966: past days plus TODAY (store day); the grace check below
+        // decides per booking. Today's open-ended bookings have no end yet,
+        // so they keep waiting for the day to pass, as before.
+        OR: [
+          { date: { lt: todayLocal } },
+          { date: todayLocal, is_open_ended: false },
+        ],
       },
       select: {
         id: true,
@@ -138,6 +140,8 @@ export class AutoNoShowJob {
         end_time: true,
         status: true,
       },
+      // Oldest first, so today's not-yet-due bookings never crowd out the overdue ones.
+      orderBy: [{ date: 'asc' }, { end_time: 'asc' }],
       take: 100, // safety cap por tick
     });
 

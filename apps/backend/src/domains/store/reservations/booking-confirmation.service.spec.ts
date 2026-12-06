@@ -148,6 +148,15 @@ describe('BookingConfirmationService.processToken (double-validation)', () => {
     });
   });
 
+  it('QUI-966: using the confirm link spends the cancel link of the same booking too', async () => {
+    const { service, rawClient } = buildService({ slotAvailable: true });
+    await service.processToken('tkn');
+    expect(rawClient.booking_confirmation_tokens.updateMany).toHaveBeenCalledWith({
+      where: { booking_id: 42, used: false },
+      data: { used: true, used_at: expect.any(Date) },
+    });
+  });
+
   it('emits booking.cancelled when token is cancel', async () => {
     const { service, emits } = buildService({ slotAvailable: true });
     // Override the inner findUnique to return a cancel token.

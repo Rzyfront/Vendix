@@ -14,6 +14,7 @@ import { getSettledOrderAmount } from '../payments/services/payment-validator.se
 import {
   addDaysToDateString,
   bookingEndDateFor,
+  bookingInterval,
   bookingMinuteSpan,
   bookingsOverlappingRangeWhere,
   longServiceEnd,
@@ -69,6 +70,7 @@ import { occupyingBookingWhere } from './booking-occupancy.util';
 import { isStationOnlyBooking, STATION_ONLY_BOOKING_UNSUPPORTED } from './station-only-booking.util';
 import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
+import { BOOKING_STATUS_LABELS } from './reservations-export.service';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
 function planLineItem<T extends { unit_price: number }>(
@@ -384,6 +386,8 @@ export class ReservationsService {
     this.applyTimelessStart(product, dto, dto.channel === 'ecommerce');
     // QUI-1089 / QUI-966: a booking only joins an order of this store.
     if (!planBooking) await this.assertOrderInStore(dto.order_id, store_id);
+    // QUI-966: the customer and the table must belong to this store too.
+    await this.assertBookingRefsInStore(dto, store_id, options);
 
     // S21: bookings can cross midnight (`end_time <= start_time` ends on D+1) and, on
     // station services, have no end at all (D9). Daytime bookings keep `end_date` null.
@@ -450,8 +454,8 @@ export class ReservationsService {
       });
     const shouldSkipAvailability = !availabilityChecked;
 
-    // 5. Generar numero de reserva
-    const booking_number = await this.generateBookingNumber(store_id, dto.date);
+    // 5. Generar numero de reserva (QUI-966: regenerated if a concurrent booking took it).
+    let booking_number = await this.generateBookingNumber(store_id, dto.date);
 
     // 6. Atomicidad (QUI-649) + fix de regresión post-PR-576:
     //
@@ -546,23 +550,51 @@ export class ReservationsService {
     }
 
     let booking: Awaited<ReturnType<typeof this.mapBooking>> | null = null;
+    // The booking number the pre-created order's note was written with.
+    const orderNoteBookingNumber = booking_number;
     let startedDeposit: Awaited<ReturnType<ReservationDepositsService['startInTx']>> = null;
     let rentalQuoted: RentalQuote | null = null;
     try {
-      booking = await this.prisma.$transaction(
+      // QUI-966: simultaneous bookings abort each other (serializable conflict, or the
+      // same max+1 booking number). The transaction is re-run with a fresh number, so the
+      // loser either books or gets the slot's real 409 instead of a 500.
+      booking = await this.withBookingWriteRetry(async (attempt) => {
+        if (attempt > 1) booking_number = await this.generateBookingNumber(store_id, dto.date);
+        // A rolled-back attempt must not leak its deposit or quote into the next one.
+        startedDeposit = null;
+        rentalQuoted = null;
+        return this.prisma.$transaction(
         async (tx) => {
+          // The pre-created order names the booking: keep it in sync with a regenerated number.
+          if (preCreatedOrder && booking_number !== orderNoteBookingNumber) {
+            await tx.orders.update({
+              where: { id: preCreatedOrder.id },
+              data: { internal_notes: `Reserva ${booking_number} (orden creada antes de la reserva)` },
+            });
+          }
           // Re-verificar disponibilidad dentro de la transaccion (si aplica)
           if (!shouldSkipAvailability && resolvedProviderId) {
-            const providerBooked = await tx.bookings.count({
+            // QUI-966: any booking of the professional that OVERLAPS this one holds it
+            // (10:00-11:00 and 10:30-11:30 used to pass when created at the same time).
+            const day = dto.date.slice(0, 10);
+            const span = bookingMinuteSpan(
+              { date: day, end_date: endDateValue, start_time: dto.start_time, end_time: endTime },
+              day,
+            );
+            const providerBookings = await tx.bookings.findMany({
               where: {
                 provider_id: resolvedProviderId,
-                date: new Date(dto.date),
-                start_time: dto.start_time,
-                end_time: endTime,
+                // An open-ended booking has no end yet: the pre-check already judged it.
+                is_open_ended: false,
                 // QUI-1151: a cancelled booking or one of a cancelled order does not hold the slot.
                 ...occupyingBookingWhere(),
+                ...bookingsOverlappingRangeWhere(addDaysToDateString(day, -1), endDateValue ?? day),
               },
+              select: { date: true, end_date: true, start_time: true, end_time: true },
             });
+            const providerBooked = providerBookings.filter((other) =>
+              spansOverlap(span, bookingMinuteSpan(other, day)),
+            ).length;
 
             // QUI-1168 / Ticket B: a professional who attends simultaneous services
             // may hold two bookings at the very same time.
@@ -713,6 +745,7 @@ export class ReservationsService {
         },
         { isolationLevel: 'Serializable' },
       );
+      });
     } catch (caught) {
       let err = caught;
       // QUI-1060: two bookings racing for the last seat — the serializable transaction
@@ -722,6 +755,9 @@ export class ReservationsService {
           ErrorCodes.SERVICE_PLAN_008,
           'Otra reserva tomó los cupos de este evento al mismo tiempo: revisa los cupos y vuelve a intentar.',
         );
+      } else if (this.isBookingWriteRace(caught)) {
+        // QUI-966: still racing after the retries: a clear 409, never a 500.
+        err = new VendixHttpException(ErrorCodes.SERVICE_BOOKING_CONCURRENCY_001);
       }
       // Compensar la orden pre-creada para preservar el invariante de
       // QUI-649: reserva y orden nacen juntas o no nacen. Si la
@@ -1184,6 +1220,48 @@ export class ReservationsService {
     });
   }
 
+  /** QUI-966: attempts of a booking write that loses a race with a simultaneous one. */
+  private static readonly BOOKING_WRITE_ATTEMPTS = 5;
+
+  /**
+   * QUI-966 — re-runs a booking write that lost a race with a simultaneous one
+   * (serializable conflict or repeated booking number), with a short random wait so
+   * the racers spread out. Any other error, or the last attempt's, is rethrown.
+   */
+  private async withBookingWriteRetry<T>(run: (attempt: number) => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await run(attempt);
+      } catch (err) {
+        if (attempt >= ReservationsService.BOOKING_WRITE_ATTEMPTS || !this.isBookingWriteRace(err)) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.floor(Math.random() * 60)));
+      }
+    }
+  }
+
+  /** QUI-966: a serializable conflict or a repeated `bookings.booking_number`. */
+  private isBookingWriteRace(err: unknown): boolean {
+    return this.isSerializationFailure(err) || this.isBookingNumberClash(err);
+  }
+
+  /**
+   * P2002 on `bookings.booking_number`. With the pg driver adapter the constraint
+   * arrives in `meta.driverAdapterError.cause.constraint` instead of `meta.target`.
+   */
+  private isBookingNumberClash(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as {
+      code?: unknown;
+      message?: unknown;
+      meta?: { target?: unknown; constraint?: unknown; driverAdapterError?: { cause?: { constraint?: unknown } } };
+    };
+    if (e.code !== 'P2002') return false;
+    const named = JSON.stringify([e.meta?.target, e.meta?.constraint, e.meta?.driverAdapterError?.cause?.constraint]);
+    return named.includes('booking_number') || (typeof e.message === 'string' && e.message.includes('booking_number'));
+  }
+
   /** Postgres serialization failure (40001) as Prisma surfaces it (P2034, or a raw-query error). */
   private isSerializationFailure(err: unknown): boolean {
     if (err instanceof Prisma.PrismaClientKnownRequestError) {
@@ -1586,6 +1664,51 @@ export class ReservationsService {
         'La orden indicada no pertenece a esta tienda.',
         { order_id: orderId },
       );
+    }
+  }
+
+  /**
+   * QUI-966 — a staff booking names its customer and table by id: both must
+   * belong to the store in context (a missing one and another store's one get
+   * the same 404). Storefront and checkout bookings take the customer from the
+   * session or the guest form, so only their table is checked. The skip is
+   * decided by the server-side `options` of those internal callers, never by
+   * `dto.channel`, which any HTTP caller may set.
+   */
+  private async assertBookingRefsInStore(
+    dto: { customer_id?: number | null; table_id?: number | null },
+    storeId: number,
+    options: { checkoutPlanLine?: boolean; storefrontDirect?: boolean } = {},
+  ): Promise<void> {
+    const customerFromSession = !!(options.storefrontDirect || options.checkoutPlanLine);
+    if (dto.customer_id != null && !customerFromSession) {
+      const membership = await this.prisma.store_users.findFirst({
+        where: { store_id: storeId, user_id: dto.customer_id },
+        select: { id: true },
+      });
+      if (!membership) {
+        throw new NotFoundException('El cliente indicado no pertenece a esta tienda.');
+      }
+    }
+    if (dto.table_id != null) {
+      const table = await this.prisma.tables.findFirst({
+        where: { id: dto.table_id, store_id: storeId },
+        select: { id: true },
+      });
+      if (!table) {
+        throw new NotFoundException('La mesa indicada no pertenece a esta tienda.');
+      }
+    }
+  }
+
+  /**
+   * QUI-966 — the booking day may not be before the store's local today
+   * (QUI-1068 rule, shared by create and reschedule).
+   */
+  private async assertNotBeforeStoreToday(storeId: number, date: string): Promise<void> {
+    const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, storeId));
+    if (date.slice(0, 10) < storeToday) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
     }
   }
 
@@ -2438,6 +2561,8 @@ export class ReservationsService {
    */
   async noShow(id: number) {
     // With a deposit balance the booking stays confirmed until the administrator decides (S17).
+    // QUI-966: nobody misses an appointment that has not started yet.
+    await this.assertBookingStarted(id);
     if (await this.reservationDeposits?.deferNoShowIfDeposit(id)) return this.findOneDetail(id);
     const booking = await this.transition(id, 'no_show');
     // A no-show never cancels the order: the desk decides from it.
@@ -2456,6 +2581,21 @@ export class ReservationsService {
       start_time: booking.start_time,
     });
     return booking;
+  }
+
+  /** QUI-966: 400 while the booking's start (store timezone) is still in the future. */
+  private async assertBookingStarted(id: number): Promise<void> {
+    const booking = await this.findOne(id);
+    const tz = await resolveStoreTimezone(this.prisma, booking.store_id);
+    const { startAt } = bookingInterval(
+      { date: booking.date, end_date: booking.end_date, start_time: booking.start_time, end_time: booking.end_time },
+      tz,
+    );
+    if (Date.now() < startAt.getTime()) {
+      throw new BadRequestException(
+        'No se puede marcar como no asistió una cita que todavía no ha empezado.',
+      );
+    }
   }
 
   /**
@@ -2495,6 +2635,8 @@ export class ReservationsService {
     const detail = await this.reservationDeposits.summary(id, booking.deposit_decision_due_at ?? null);
     if (!detail || detail.balance <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
     if (!['pending', 'confirmed'].includes(booking.status)) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_006);
+    // QUI-966: moving the booking here follows the same "not before today" rule as reschedule.
+    await this.assertNotBeforeStoreToday(booking.store_id, dto.new_date);
     await this.rescheduleDirectPath(id, booking, {
       date: dto.new_date,
       start_time: dto.new_start_time,
@@ -2564,6 +2706,8 @@ export class ReservationsService {
   async reschedule(id: number, dto: RescheduleBookingDto) {
     const booking = await this.findOne(id);
     await this.assertReschedulableBooking(booking, dto.date);
+    // QUI-966: a booking is not moved to a day before the store's today.
+    await this.assertNotBeforeStoreToday(booking.store_id, dto.date);
 
     // Solo se pueden reprogramar reservas pendientes o confirmadas
     if (
@@ -2780,6 +2924,8 @@ export class ReservationsService {
     },
   ) {
     await this.assertReschedulableBooking(booking, dto.date);
+    // QUI-966: a reschedule request cannot ask for a day before the store's today.
+    await this.assertNotBeforeStoreToday(booking.store_id, dto.date);
     // Si ya existe una solicitud PENDING para esta reserva, no dejamos
     // crear otra — el cliente debe cancelar la anterior primero.
     const existing = await this.prisma.booking_reschedule_requests.findFirst({
@@ -2874,6 +3020,28 @@ export class ReservationsService {
     }
 
     const booking = await this.findOne(request.booking_id);
+    // QUI-966: a cancelled, completed or no-show booking is not moved by an old request.
+    if (
+      booking.status !== booking_status_enum.pending &&
+      booking.status !== booking_status_enum.confirmed
+    ) {
+      const statusLabel = BOOKING_STATUS_LABELS[booking.status] ?? booking.status;
+      // The request can never apply anymore: close it so it leaves the pending queue.
+      await this.prisma.booking_reschedule_requests.update({
+        where: { id: requestId },
+        data: {
+          status: 'cancelled',
+          decided_by_user_id: ctx.decidedByUserId,
+          decided_at: new Date(),
+          decision_reason: `La reserva está en estado «${statusLabel}»`,
+        },
+      });
+      throw new BadRequestException(
+        `No se puede aprobar la reprogramación de una reserva en estado «${statusLabel}»`,
+      );
+    }
+    // QUI-966: a request whose day already passed in the store is not applied late.
+    await this.assertNotBeforeStoreToday(booking.store_id, this.formatDateOnly(request.requested_date));
 
     // Re-validar slot al momento de aprobar (entre la solicitud y la
     // aprobación algo pudo haber sido ocupado por otro canal).

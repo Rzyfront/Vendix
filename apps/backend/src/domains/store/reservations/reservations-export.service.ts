@@ -7,7 +7,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { ExportBookingsQueryDto } from './dto/export-bookings-query.dto';
 
 /** QUI-975 — Spanish labels for the export (matches the UI labels). */
-const BOOKING_STATUS_LABELS: Record<string, string> = {
+export const BOOKING_STATUS_LABELS: Record<string, string> = {
   pending: 'Pendiente',
   confirmed: 'Confirmada',
   arriving: 'En sala',
