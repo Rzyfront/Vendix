@@ -1436,7 +1436,8 @@ export class ServiceSessionsService {
       payments: ReadonlyArray<{ state: string }>;
     },
     bookingId: number,
-    productId: number,
+    /** QUI-1167: null for a booking without a service (only its station rental line is its own). */
+    productId: number | null,
   ): Promise<'yes' | 'no' | 'charge_in_flight'> {
     if (
       order.service_session_id ||
@@ -1449,7 +1450,9 @@ export class ServiceSessionsService {
     const [otherBooking, foreignLine] = await Promise.all([
       tx.bookings.findFirst({ where: { store_id: storeId, order_id: order.id, id: { not: bookingId } }, select: { id: true } }),
       tx.order_items.findFirst({
-        where: { order_id: order.id, cancelled_at: null, OR: [{ product_id: null }, { product_id: { not: productId } }] },
+        where: productId == null
+          ? { order_id: order.id, cancelled_at: null, OR: [{ product_id: { not: null } }, { service_line_kind: { not: RENTAL_LINE_KIND } }, { service_line_kind: null }] }
+          : { order_id: order.id, cancelled_at: null, OR: [{ product_id: null }, { product_id: { not: productId } }] },
         select: { id: true },
       }),
     ]);

@@ -169,6 +169,22 @@ describe('RentalPrepayService', () => {
   const paidEvent = (purpose = 'service_rental:77', amount = 75000) =>
     ({ store_id: 1, payment_request_id: 31, purpose, amount, method: 'wompi', paid_at: new Date() }) as any;
 
+  describe('QUI-1167 — reserva de una estación sin servicio', () => {
+    const message = 'Esta reserva es solo de la estación (sin servicio): se cobra al iniciar la atención.';
+
+    it('no abre enlace de cobro para reservar: se cobra al iniciar', async () => {
+      const { service, paymentRequests } = build({ booking: { product_id: null, order_id: null, quoted_amount: null } });
+      await expect(service.openLink(77)).rejects.toMatchObject({ errorCode: 'STATION_009', message });
+      expect(paymentRequests.createInTx).not.toHaveBeenCalled();
+    });
+
+    it('no registra un pago en persona ni crea orden', async () => {
+      const { service, ordersService } = build({ booking: { product_id: null, order_id: null, quoted_amount: null } });
+      await expect(service.registerInPerson(77, { store_payment_method_id: 4 })).rejects.toMatchObject({ errorCode: 'STATION_009', message });
+      expect(ordersService.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('openLink (POST :id/prepay-link)', () => {
     it('abre una solicitud service_rental por el abono y devuelve la ruta de pago', async () => {
       const { service, paymentRequests, tx } = build();

@@ -694,7 +694,8 @@ export class OrderLineBookingsService {
     let toCancel = active
       .filter((booking) => {
         if (keep.has(booking.id)) return false;
-        if (booking.product?.requires_station) return true;
+        // QUI-1167: a booking without a service is a station booking.
+        if (booking.product_id === null || booking.product?.requires_station) return true;
         const at = claims.findIndex(
           (line) =>
             line.product_id === booking.product_id &&

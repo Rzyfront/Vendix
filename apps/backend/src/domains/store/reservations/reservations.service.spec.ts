@@ -3142,3 +3142,133 @@ describe('ReservationsService.resolvePanelRescheduleTimes — QUI-1090 r3 P2-2',
     expect(prisma.bookings.findFirst).not.toHaveBeenCalled();
   });
 });
+
+describe('ReservationsService — QUI-1167 reserva de una estación sin servicio', () => {
+  // A future local date so the past-date guard never trips.
+  const day = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
+  const stationOnlyDto = { station_id: 3, date: day, start_time: '10:00', end_time: '12:00', customer_id: 5, channel: 'pos' } as any;
+
+  function build(station: Record<string, unknown> | null = { id: 3, name: 'Cava 1', service_optional: true }) {
+    const bookings: any[] = [];
+    const prisma: any = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_stations: { findFirst: jest.fn().mockResolvedValue(station) },
+      products: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_allocations: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      bookings: {
+        findFirst: jest.fn(({ where }: any) => Promise.resolve(bookings.find((b) => b.id === where.id) ?? null)),
+        create: jest.fn(({ data }: any) => {
+          const row = { id: 40, ...data, customer: { first_name: 'Ana', last_name: 'Ruiz' }, product: null };
+          bookings.push(row);
+          return Promise.resolve({ ...row });
+        }),
+        updateMany: jest.fn(({ where, data }: any) => {
+          const target = bookings.find((b) => b.id === where.id && b.status === where.status);
+          if (!target) return Promise.resolve({ count: 0 });
+          Object.assign(target, data);
+          return Promise.resolve({ count: 1 });
+        }),
+        findUniqueOrThrow: jest.fn(({ where }: any) => Promise.resolve({ ...bookings.find((b) => b.id === where.id) })),
+      },
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+    };
+    const eventEmitter: any = { emit: jest.fn() };
+    const availabilityService: any = { validateNoOverlapForCustomer: jest.fn().mockResolvedValue(undefined), isSlotAvailable: jest.fn() };
+    const coordinator: any = { allocateBooking: jest.fn().mockResolvedValue({ id: 900, station_id: 3 }), releaseBooking: jest.fn() };
+    const service = new ReservationsService(
+      prisma, availabilityService, {} as any, { signUrl: jest.fn((u: string) => Promise.resolve(u)) } as any, eventEmitter,
+      {} as any, {} as any, {} as any, { record: jest.fn() } as any, coordinator,
+    );
+    jest.spyOn(service as any, 'generateBookingNumber').mockResolvedValue('BKG-1');
+    return { service, prisma, bookings, coordinator, eventEmitter, availabilityService };
+  }
+
+  beforeEach(() => {
+    (RequestContextService.getContext as jest.Mock).mockReturnValue({ user_id: 1, store_id: 1, organization_id: 1 });
+  });
+
+  it('crea la reserva sin producto en una estación marcada: aparta la estación, sin orden ni cotización', async () => {
+    const { service, prisma, coordinator, eventEmitter } = build();
+    await expect(service.create(stationOnlyDto)).resolves.toMatchObject({ id: 40, product_id: null, status: 'pending', order_id: null });
+    expect(prisma.bookings.create.mock.calls[0][0].data).toMatchObject({ store_id: 1, product_id: null, customer_id: 5, end_time: '12:00', order_id: null });
+    expect(coordinator.allocateBooking).toHaveBeenCalledWith(prisma, expect.objectContaining({
+      storeId: 1, bookingId: 40, productId: null, stationId: 3, providerId: null, startTime: '10:00', endTime: '12:00',
+    }));
+    expect(prisma.products.findFirst).not.toHaveBeenCalled();
+    expect(prisma.service_stations.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 3, store_id: 1 } }));
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+    expect(eventEmitter.emit).toHaveBeenCalledWith('booking.created', expect.objectContaining({ booking_id: 40, service_name: 'Uso de Cava 1' }));
+  });
+
+  it('una estación sin la marca, o sin estación, no se reserva sin servicio', async () => {
+    const unmarked = build({ id: 3, name: 'Bahía', service_optional: false });
+    await expect(unmarked.service.create(stationOnlyDto)).rejects.toMatchObject({ errorCode: 'STATION_001' });
+    expect(unmarked.prisma.bookings.create).not.toHaveBeenCalled();
+
+    const other = build(null);
+    await expect(other.service.create(stationOnlyDto)).rejects.toMatchObject({ errorCode: 'STATION_001' });
+
+    const noStation = build();
+    await expect(noStation.service.create({ ...stationOnlyDto, station_id: undefined })).rejects.toBeInstanceOf(BadRequestException);
+    expect(noStation.prisma.bookings.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['anticipo', { deposit: { mode: 'desk', amount: 1000 } }],
+    ['variante', { product_variant_id: 9 }],
+    ['hora abierta', { is_open_ended: true }],
+    ['orden existente', { order_id: 77 }],
+    ['domicilio', { service_location_type: 'home' }],
+  ])('sin servicio rechaza %s', async (_label, extra) => {
+    const { service, prisma } = build();
+    await expect(service.create({ ...stationOnlyDto, ...extra })).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
+
+  it('la tienda en línea y el checkout de planes siempre exigen el servicio', async () => {
+    const { service, prisma } = build();
+    await expect(service.create(stationOnlyDto, { storefrontDirect: true })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.create(stationOnlyDto, { checkoutPlanLine: true })).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.service_stations.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('confirmar y cancelar una reserva sin servicio confirma y libera su estación como cualquier reserva de estación', async () => {
+    const { service, prisma, bookings, coordinator } = build();
+    bookings.push({ id: 41, store_id: 1, status: 'pending', product_id: null, product: null, date: new Date(`${day}T00:00:00.000Z`) });
+    jest.spyOn(service, 'findOne').mockImplementation(async (id: number) => ({ ...bookings.find((b) => b.id === id) }) as any);
+    prisma.service_allocations.findFirst.mockResolvedValue({ id: 900, expires_at: null });
+
+    await (service as any).transition(41, 'confirmed');
+    expect(prisma.products.findFirst).not.toHaveBeenCalled();
+    expect(prisma.service_allocations.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 900 }, data: expect.objectContaining({ state: 'confirmed' }) }));
+
+    await (service as any).transition(41, 'cancelled');
+    expect(coordinator.releaseBooking).toHaveBeenCalledWith(prisma, 1, 41, 'cancelled');
+  });
+
+  it('no regresión: una reserva con servicio sin estación no toca asignaciones al confirmar', async () => {
+    const { service, prisma, bookings, coordinator } = build();
+    bookings.push({ id: 42, store_id: 1, status: 'pending', product_id: 10, date: new Date(`${day}T00:00:00.000Z`) });
+    jest.spyOn(service, 'findOne').mockImplementation(async (id: number) => ({ ...bookings.find((b) => b.id === id) }) as any);
+    prisma.products.findFirst.mockResolvedValue({ requires_station: false });
+    await (service as any).transition(42, 'confirmed');
+    expect(prisma.products.findFirst).toHaveBeenCalledWith({ where: { id: 10 }, select: { requires_station: true } });
+    expect(prisma.service_allocations.findFirst).not.toHaveBeenCalled();
+    await (service as any).transition(42, 'cancelled');
+    expect(coordinator.releaseBooking).not.toHaveBeenCalled();
+  });
+
+  it('reprogramar o cambiar el responsable de una reserva sin servicio se rechaza con un mensaje claro', async () => {
+    const { service, bookings } = build();
+    bookings.push({ id: 43, store_id: 1, status: 'confirmed', product_id: null, provider_id: null });
+    jest.spyOn(service, 'findOne').mockImplementation(async (id: number) => ({ ...bookings.find((b) => b.id === id) }) as any);
+    const message = 'Esta reserva es solo de la estación (sin servicio): para cambiar la fecha, la hora o el responsable, cancélala y crea otra.';
+    await expect(service.reschedule(43, { date: day, start_time: '14:00', end_time: '15:00' } as any)).rejects.toThrow(message);
+    await expect(service.assignProvider(43, 7)).rejects.toThrow(message);
+    await expect(service.resolvePanelRescheduleTimes(43, { date: day } as any)).rejects.toThrow(message);
+  });
+});

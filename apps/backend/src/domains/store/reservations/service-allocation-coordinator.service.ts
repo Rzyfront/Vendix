@@ -30,7 +30,8 @@ const DEFAULT_OPEN_END_BLOCK_MINUTES = 360;
 export interface BookingAllocationInput {
   storeId: number;
   bookingId: number;
-  productId: number;
+  /** null = booking of a station marked `service_optional`, used for its space only (QUI-1167). */
+  productId: number | null;
   productVariantId?: number | null;
   stationId?: number | null;
   providerId?: number | null;
@@ -55,10 +56,16 @@ export class ServiceAllocationCoordinator {
   ) {}
 
   async allocateBooking(tx: Prisma.TransactionClient, input: BookingAllocationInput) {
-    const product = await tx.products.findFirst({
-      where: { id: input.productId, store_id: input.storeId },
-      select: { id: true, product_type: true, requires_station: true, booking_mode: true, buffer_minutes: true, service_duration_minutes: true },
-    });
+    // QUI-1167: without a service the booking takes the station alone: it must be named, marked
+    // `service_optional` (checked below) and follows the free-duration rule; no variant applies.
+    const stationOnly = input.productId === null;
+    if (stationOnly && (!input.stationId || input.productVariantId)) throw new VendixHttpException(ErrorCodes.STATION_009);
+    const product = stationOnly
+      ? { id: null, product_type: 'service', requires_station: true, booking_mode: null, buffer_minutes: 0, service_duration_minutes: null }
+      : await tx.products.findFirst({
+          where: { id: input.productId!, store_id: input.storeId },
+          select: { id: true, product_type: true, requires_station: true, booking_mode: true, buffer_minutes: true, service_duration_minutes: true },
+        });
     if (!product?.requires_station) return null;
     if (product.product_type !== 'service') throw new VendixHttpException(ErrorCodes.STATION_001);
     const isOpenEnded = !!input.isOpenEnded;
@@ -73,9 +80,9 @@ export class ServiceAllocationCoordinator {
       throw new VendixHttpException(ErrorCodes.STATION_009);
     }
 
-    const variant = input.productVariantId
+    const variant = input.productVariantId && !stationOnly
       ? await tx.product_variants.findFirst({
-          where: { id: input.productVariantId, product_id: input.productId },
+          where: { id: input.productVariantId, product_id: input.productId! },
           select: { buffer_minutes: true, service_duration_minutes: true },
         })
       : null;
@@ -101,25 +108,28 @@ export class ServiceAllocationCoordinator {
     // Sin estación elegida: se asigna una elegible; si no hay, el error de siempre.
     // S10 (D3): the provider's preferred station goes first; if unusable, today's auto-assignment.
     const stationId = input.stationId
-      ?? await this.preferredStation(tx, { storeId: input.storeId, productId: input.productId, providerId: input.providerId, startAt, endAt })
-      ?? await this.pickStation(tx, { storeId: input.storeId, productId: input.productId, providerId: input.providerId, startAt, endAt });
+      ?? await this.preferredStation(tx, { storeId: input.storeId, productId: input.productId!, providerId: input.providerId, startAt, endAt })
+      ?? await this.pickStation(tx, { storeId: input.storeId, productId: input.productId!, providerId: input.providerId, startAt, endAt });
     if (!stationId) throw new VendixHttpException(ErrorCodes.STATION_012);
 
     const station = await tx.service_stations.findFirst({
       where: { id: stationId, store_id: input.storeId, status: 'active', capacity: 1 },
-      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true },
+      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true, service_optional: true, provider_optional: true },
     });
-    const stationService = station && await tx.service_station_services.findFirst({
-      where: { store_id: input.storeId, station_id: stationId, product_id: input.productId },
+    const stationService = station && !stationOnly && await tx.service_station_services.findFirst({
+      where: { store_id: input.storeId, station_id: stationId, product_id: input.productId! },
       select: { id: true },
     });
     if (!station) throw new VendixHttpException(ErrorCodes.STATION_004);
-    if (!stationService) throw new VendixHttpException(ErrorCodes.STATION_001);
+    if (stationOnly ? !station.service_optional : !stationService) {
+      throw new VendixHttpException(ErrorCodes.STATION_001, stationOnly ? 'Esta estación requiere un servicio para reservarla.' : undefined);
+    }
 
     // Duration rule: fixed stations take exactly the service duration; free ones accept any
     // positive duration that is a multiple of the rental block (S1). Open-ended skips it (D9).
     if (!isOpenEnded) {
-      if (station.booking_duration_mode === 'free') {
+      // A booking without a service has no service duration: it always follows the free rule.
+      if (station.booking_duration_mode === 'free' || stationOnly) {
         const block = station.rental_block_minutes;
         if (requestedMinutes <= 0 || (block && requestedMinutes % block !== 0)) throw new VendixHttpException(ErrorCodes.STATION_009);
       } else if (!duration || requestedMinutes !== duration) {
@@ -133,13 +143,21 @@ export class ServiceAllocationCoordinator {
     if (input.providerId) {
       const [stationProvider, providerService, provider] = await Promise.all([
         tx.service_station_providers.findFirst({ where: { store_id: input.storeId, station_id: stationId, provider_id: input.providerId }, select: { id: true } }),
-        tx.provider_services.findFirst({ where: { provider_id: input.providerId, product_id: input.productId }, select: { id: true } }),
+        // Without a service there is no service to be compatible with: the station assignment is enough.
+        stationOnly ? Promise.resolve({ id: 0 }) : tx.provider_services.findFirst({ where: { provider_id: input.providerId, product_id: input.productId! }, select: { id: true } }),
         tx.service_providers.findFirst({ where: { id: input.providerId, store_id: input.storeId, is_active: true }, select: { id: true, allows_concurrent_services: true } }),
       ]);
       if (!stationProvider || !providerService || !provider) throw new VendixHttpException(ErrorCodes.STATION_001);
       providerConcurrent = provider.allows_concurrent_services === true;
     } else if (product.booking_mode === 'provider_required') {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'Selecciona un proveedor compatible para este servicio.');
+    } else if (stationOnly && !station.provider_optional) {
+      // Same station rule as the walk-in (QUI-1167): a staffed station needs its responsible person.
+      const activeStaff = await tx.service_station_providers.findFirst({
+        where: { store_id: input.storeId, station_id: stationId, provider: { is_active: true } },
+        select: { id: true },
+      });
+      if (activeStaff) throw new VendixHttpException(ErrorCodes.STATION_001, 'Esta estación exige un responsable. Elige quién la atiende.');
     }
 
     const weekday = new Date(`${input.date}T00:00:00.000Z`).getUTCDay();

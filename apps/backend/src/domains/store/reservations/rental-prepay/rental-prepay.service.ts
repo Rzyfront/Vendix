@@ -198,6 +198,9 @@ const STATION_SELECT = {
  * order payment (never the wallet: it is a sale, unlike the deposit). Does not
  * depend on `ReservationsService` (that one depends on this service).
  */
+/** QUI-1167: a booking without a service is charged when its session starts, never before. */
+const STATION_ONLY_PREPAY_MESSAGE = 'Esta reserva es solo de la estación (sin servicio): se cobra al iniciar la atención.';
+
 @Injectable()
 export class RentalPrepayService {
   private readonly logger = new Logger(RentalPrepayService.name);
@@ -237,6 +240,8 @@ export class RentalPrepayService {
    * gets a new token instead of a duplicate. A pending booking is held as
    * `payment_pending` until it is paid; a confirmed one keeps its slot untouched.
    */
+  // QUI-1167: a booking without a service has no order before check-in; its rental and
+  // consumptions are charged on the session account when it starts.
   async openLink(bookingId: number): Promise<{
     payment_path: string;
     payment_url: string | null;
@@ -249,9 +254,10 @@ export class RentalPrepayService {
     const outcome = await this.prisma.$transaction(async (tx): Promise<OpenLinkOutcome> => {
       const booking = await tx.bookings.findFirst({
         where: { id: bookingId, store_id: storeId },
-        select: { id: true, status: true, quoted_amount: true, order_id: true },
+        select: { id: true, status: true, quoted_amount: true, order_id: true, product_id: true },
       });
       if (!booking) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_005);
+      if (booking.product_id === null) throw new VendixHttpException(ErrorCodes.STATION_009, STATION_ONLY_PREPAY_MESSAGE);
       if (!PAYABLE_STATUSES.includes(booking.status)) {
         throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
       }
@@ -460,6 +466,7 @@ export class RentalPrepayService {
     const userId = RequestContextService.getUserId() ?? null;
     const booking = await this.loadBookingForPayment(storeId, bookingId);
     if (!booking) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_005);
+    if (booking.product_id === null) throw new VendixHttpException(ErrorCodes.STATION_009, STATION_ONLY_PREPAY_MESSAGE);
     const transactionId = `SVC-RENTAL-IP-${bookingId}-${dto.request_id ?? randomUUID().slice(0, 8)}`;
     const block = await this.summary(bookingId);
     // A retry of the same dialog (same key) answers with what is already registered, never pays twice.
@@ -1062,10 +1069,15 @@ export class RentalPrepayService {
     customer_id: number | null;
     booking_number: string;
     channel: string;
-    product_id: number;
+    product_id: number | null;
     product_variant_id: number | null;
     quoted_amount: unknown;
   }): Promise<number> {
+    // QUI-1167: a booking without a service has no order before check-in; its rental and
+    // consumptions are charged on the session account when it starts.
+    if (booking.product_id === null) {
+      throw new VendixHttpException(ErrorCodes.STATION_009, STATION_ONLY_PREPAY_MESSAGE);
+    }
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
       select: {

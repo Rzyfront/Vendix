@@ -64,6 +64,7 @@ import {
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
 import { occupyingBookingWhere } from './booking-occupancy.util';
+import { isStationOnlyBooking, STATION_ONLY_BOOKING_UNSUPPORTED } from './station-only-booking.util';
 import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 
@@ -239,7 +240,7 @@ export class ReservationsService {
    * checkout already priced as a plan. Any other caller books a plan with its own order.
    */
   async create(
-    dto: CreateBookingDto,
+    input: CreateBookingDto,
     options: { checkoutPlanLine?: boolean; storefrontDirect?: boolean } = {},
   ) {
     const context = RequestContextService.getContext();
@@ -247,6 +248,15 @@ export class ReservationsService {
     if (!store_id) {
       throw new BadRequestException('No se encontro contexto de tienda');
     }
+    // QUI-1167: without a service, the booking takes a station marked «Usar sin servicio» alone.
+    // Only the staff agenda books that way; the storefront and plan checkout always send a service.
+    if (input.product_id == null) {
+      if (options.storefrontDirect || options.checkoutPlanLine) {
+        throw new BadRequestException('Elige el servicio que quieres reservar.');
+      }
+      return this.createStationOnlyBooking(input, store_id, context?.user_id ?? null);
+    }
+    const dto = input as CreateBookingDto & { product_id: number };
 
     // 1. Validar que el producto existe y requiere reserva
     const product = await this.prisma.products.findFirst({
@@ -843,6 +853,119 @@ export class ReservationsService {
   }
 
   /**
+   * QUI-1167: staff booking of a station marked «Usar sin servicio», for its space only.
+   *
+   * The station is mandatory and the coordinator checks the rest of its rule (marked
+   * service-optional, its schedule and occupancy, the free-duration blocks, the responsible
+   * person when the station demands one and a provider that attends simultaneous services).
+   * Nothing is charged here: the booking has no order nor quote, and its rental and
+   * consumptions go to the session account when it starts (same as a walk-in without service).
+   * Deposits, prepay, open-ended, plans, variants and home service need a service and are refused.
+   */
+  private async createStationOnlyBooking(dto: CreateBookingDto, store_id: number, userId: number | null) {
+    if (!dto.station_id) {
+      throw new BadRequestException('Elige la estación o el servicio que quieres reservar.');
+    }
+    if (
+      dto.product_variant_id || dto.deposit || dto.is_open_ended || dto.order_id != null ||
+      dto.departure_id != null || dto.pax_adults != null || dto.pax_children != null ||
+      dto.service_location_type === 'home'
+    ) {
+      throw new BadRequestException(
+        'Una reserva sin servicio solo aparta la estación: sin variante, anticipo, plan, hora abierta ni servicio a domicilio.',
+      );
+    }
+    if (!dto.end_time) throw new BadRequestException('Elige la hora de inicio y de fin.');
+    if (!this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
+    const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, store_id));
+    if (dto.date.slice(0, 10) < storeToday) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
+    }
+    if (dto.end_date && dto.end_date.slice(0, 10) < dto.date.slice(0, 10)) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_END_DATE_001);
+    }
+    const station = await this.prisma.service_stations.findFirst({
+      where: { id: dto.station_id, store_id },
+      select: { id: true, name: true, service_optional: true },
+    });
+    if (!station?.service_optional) {
+      throw new VendixHttpException(ErrorCodes.STATION_001, 'Esta estación requiere un servicio para reservarla.');
+    }
+    const endDateValue = dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
+      ? dto.end_date.slice(0, 10)
+      : bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
+    if (dto.customer_id) {
+      await this.availabilityService.validateNoOverlapForCustomer(dto.customer_id, dto.date, dto.start_time, dto.end_time);
+    }
+    const booking_number = await this.generateBookingNumber(store_id, dto.date);
+
+    const booking = await this.prisma.$transaction(
+      async (tx) => {
+        const created = await tx.bookings.create({
+          data: {
+            store_id,
+            customer_id: dto.customer_id,
+            product_id: null,
+            booking_number,
+            date: new Date(dto.date),
+            start_time: dto.start_time,
+            end_time: dto.end_time,
+            end_date: endDateValue ? new Date(endDateValue) : null,
+            is_open_ended: false,
+            status: booking_status_enum.pending,
+            channel: dto.channel || 'pos',
+            cart_item_id: dto.cart_item_id ?? null,
+            notes: dto.notes,
+            order_id: null,
+            table_id: dto.table_id ?? null,
+            provider_id: dto.provider_id ?? null,
+            created_by_user_id: userId ?? undefined,
+            service_location_type: 'shop',
+            updated_at: new Date(),
+          },
+          include: this.BOOKING_INCLUDE,
+        });
+        await this.allocationCoordinator!.allocateBooking(tx, {
+          storeId: store_id,
+          bookingId: created.id,
+          productId: null,
+          stationId: station.id,
+          providerId: dto.provider_id ?? null,
+          date: dto.date.slice(0, 10),
+          startTime: dto.start_time,
+          endTime: dto.end_time,
+          endDate: endDateValue,
+          excludeBookingId: created.id,
+        });
+        await recordTriggerEvent(tx, 'booking.created', {
+          store_id: created.store_id,
+          booking_id: created.id,
+          booking_number: created.booking_number,
+          customer_id: created.customer_id,
+          date: created.date,
+          start_time: created.start_time,
+        });
+        return this.mapBooking(created);
+      },
+      { isolationLevel: 'Serializable' },
+    );
+
+    this.eventEmitter.emit('booking.created', {
+      store_id,
+      booking_id: booking.id,
+      booking_number: booking.booking_number,
+      customer_name: booking.customer
+        ? `${booking.customer.first_name} ${booking.customer.last_name}`
+        : 'Consumidor Final',
+      service_name: `Uso de ${station.name}`,
+      date: dto.date,
+      start_time: dto.start_time,
+      channel: dto.channel || 'pos',
+    });
+    return booking;
+  }
+
+  /**
    * QUI-1090 (B6, P1-1/P1-2): «se reserva por fecha» es una sola regla,
    * `isDateOnlyBooking` (espejo del frontend): servicio de uno o más días, en
    * reserva libre y sin estación. Solo entonces la hora es opcional:
@@ -1020,9 +1143,11 @@ export class ReservationsService {
    * moves date and times) and the new date must be a business day, as when booking.
    */
   private async assertReschedulableBooking(
-    booking: { product_id: number; departure_id?: number | null; pax_adults?: number | null },
+    booking: { product_id: number | null; departure_id?: number | null; pax_adults?: number | null },
     newDate: string,
   ): Promise<void> {
+    // QUI-1167: a booking without a service is not rescheduled in place (no product to re-validate the slot).
+    if (booking.product_id === null) throw new BadRequestException(STATION_ONLY_BOOKING_UNSUPPORTED);
     if (booking.departure_id != null) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_016);
     if (booking.pax_adults == null) return;
     const product = await this.prisma.products.findFirst({
@@ -1652,10 +1777,8 @@ export class ReservationsService {
   async confirmHold(id: number) {
     const booking = await this.findOne(id);
 
-    const product = await this.prisma.products.findFirst({
-      where: { id: booking.product_id },
-      select: { requires_station: true },
-    });
+    // QUI-1167: a booking without a service is always a station booking.
+    const product = await this.stationFlagsOf(booking.product_id);
     if (product?.requires_station && !this.allocationCoordinator) {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
@@ -2018,9 +2141,10 @@ export class ReservationsService {
 
   /** Reglas de `applyFreeBookingProvider` sin escribir; true si el prestador cambia. */
   private async validateFreeBookingProvider(
-    booking: { id: number; product_id: number; provider_id: number | null },
+    booking: { id: number; product_id: number | null; provider_id: number | null },
     providerId: number | null,
   ): Promise<boolean> {
+    if (isStationOnlyBooking(booking)) throw new BadRequestException(STATION_ONLY_BOOKING_UNSUPPORTED);
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
       select: { booking_mode: true, requires_station: true },
@@ -2327,6 +2451,7 @@ export class ReservationsService {
       select: { product_id: true },
     });
     if (!booking) throw new NotFoundException('Reserva no encontrada');
+    if (isStationOnlyBooking(booking)) throw new BadRequestException(STATION_ONLY_BOOKING_UNSUPPORTED);
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
       select: {
@@ -3212,10 +3337,8 @@ export class ReservationsService {
       );
     }
 
-    const product = await this.prisma.products.findFirst({
-      where: { id: booking.product_id },
-      select: { requires_station: true },
-    });
+    // QUI-1167: a booking without a service is always a station booking.
+    const product = await this.stationFlagsOf(booking.product_id);
     if (product?.requires_station && !this.allocationCoordinator) {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
@@ -3281,7 +3404,7 @@ export class ReservationsService {
   async deleteBooking(id: number) {
     const booking = await this.findOne(id);
     if (booking.status !== 'pending') throw new BadRequestException('Solo se pueden eliminar reservas en estado pendiente');
-    const product = await this.prisma.products.findFirst({ where: { id: booking.product_id }, select: { requires_station: true } });
+    const product = await this.stationFlagsOf(booking.product_id);
     if (product?.requires_station && !this.allocationCoordinator) throw new VendixHttpException(ErrorCodes.STATION_012);
     await this.prisma.$transaction(async (tx) => {
       // QUI-1060: only the transaction that still finds the booking pending removes it
@@ -3299,6 +3422,15 @@ export class ReservationsService {
         await tx.bookings.delete({ where: { id } });
       }
     });
+  }
+
+  /**
+   * QUI-1167: whether a booking holds a station. A booking without a service (product_id null) only
+   * exists on a station marked `service_optional`, so it is always a station booking.
+   */
+  private async stationFlagsOf(productId: number | null | undefined): Promise<{ requires_station: boolean | null } | null> {
+    if (productId === null) return { requires_station: true };
+    return this.prisma.products.findFirst({ where: { id: productId }, select: { requires_station: true } });
   }
 
   /**

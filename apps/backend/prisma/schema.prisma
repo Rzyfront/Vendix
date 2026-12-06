@@ -11910,7 +11910,8 @@ model bookings {
   /// and the booking is tied to the order alone. Optional now; legacy
   /// rows stay required by application-level guards.
   customer_id               Int?
-  product_id                Int
+  /// QUI-1167: null = booking of a station marked service_optional, used for its space only (no service).
+  product_id                Int?
   product_variant_id        Int?
   booking_number            String                        @db.VarChar(50)
   date                      DateTime                      @db.Date
@@ -11969,7 +11970,7 @@ model bookings {
 
   store            stores             @relation(fields: [store_id], references: [id])
   customer         users?             @relation("bookings_customer", fields: [customer_id], references: [id])
-  product          products           @relation(fields: [product_id], references: [id])
+  product          products?          @relation(fields: [product_id], references: [id], onDelete: Restrict, onUpdate: Cascade)
   product_variants product_variants?  @relation(fields: [product_variant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   order            orders?            @relation(fields: [order_id], references: [id])
   table            tables?            @relation(fields: [table_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
