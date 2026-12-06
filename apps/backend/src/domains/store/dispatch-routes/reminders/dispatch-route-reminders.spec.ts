@@ -46,12 +46,21 @@ describe('dispatch-route-overdue helpers', () => {
 
 describe('DispatchRouteRemindersJob', () => {
   function setup(opts: {
-    routes: Array<{ id: number; store_id: number; planned_date: Date }>;
+    routes: Array<{
+      id: number;
+      store_id: number;
+      planned_date: Date;
+      store?: { industries: string[] };
+    }>;
     existing?: number[];
     settings?: Record<string, unknown>;
   }) {
+    const routes = opts.routes.map((route) => ({
+      store: { industries: ['retail'] },
+      ...route,
+    }));
     const prisma = {
-      dispatch_routes: { findMany: jest.fn(async () => opts.routes) },
+      dispatch_routes: { findMany: jest.fn(async () => routes) },
       store_settings: { findFirst: storeSettings(opts.settings) },
       scheduled_reminders: {
         findMany: jest.fn(async () => (opts.existing ?? []).map((source_id) => ({ source_id }))),
@@ -74,7 +83,11 @@ describe('DispatchRouteRemindersJob', () => {
 
     expect(prisma.dispatch_routes.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { status: { in: ['draft', 'dispatched', 'in_transit'] }, planned_date: { lt: NOW } },
+        where: {
+          status: { in: ['draft', 'dispatched', 'in_transit'] },
+          // 31 días antes de NOW: tope de 30 días + 1 de margen por zona horaria.
+          planned_date: { lt: NOW, gte: new Date('2026-11-05T15:00:00.000Z') },
+        },
       }),
     );
     expect(prisma.scheduled_reminders.createMany).toHaveBeenCalledWith({
@@ -123,6 +136,40 @@ describe('DispatchRouteRemindersJob', () => {
 
     const call = (prisma.scheduled_reminders.createMany.mock.calls[0] as any)[0];
     expect(call.data[0].fire_at).toEqual(new Date('2026-12-06T14:00:00.000Z'));
+  });
+
+  it('no programa avisos para tiendas cuya industria no tiene el módulo de Rutas', async () => {
+    const { job, prisma } = setup({
+      routes: [
+        {
+          id: 1,
+          store_id: 8,
+          planned_date: new Date('2026-12-04T14:00:00.000Z'),
+          store: { industries: ['restaurant'] },
+        },
+      ],
+    });
+
+    expect(await job.run(NOW)).toEqual({ stores: 0, overdue: 0, scheduled: 0 });
+    expect(prisma.store_settings.findFirst).not.toHaveBeenCalled();
+    expect(prisma.scheduled_reminders.createMany).not.toHaveBeenCalled();
+  });
+
+  it('deja de avisar rutas abiertas con más de 30 días desde la fecha planeada', async () => {
+    const { job, prisma } = setup({
+      routes: [
+        // 30 días antes del inicio de hoy en Bogotá: todavía avisa.
+        { id: 1, store_id: 7, planned_date: new Date('2026-11-06T05:00:00.000Z') },
+        // Un instante antes: abandonada, ya no avisa.
+        { id: 2, store_id: 7, planned_date: new Date('2026-11-06T04:59:59.000Z') },
+      ],
+    });
+
+    const result = await job.run(NOW);
+
+    const call = (prisma.scheduled_reminders.createMany.mock.calls[0] as any)[0];
+    expect(call.data.map((row: { source_id: number }) => row.source_id)).toEqual([1]);
+    expect(result).toEqual({ stores: 1, overdue: 1, scheduled: 1 });
   });
 
   it('sin rutas abiertas vencidas no toca la tabla de recordatorios', async () => {

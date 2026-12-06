@@ -246,12 +246,12 @@ export class NotificationsDropdownComponent {
       case 'auto_renew_disabled_no_credential':
       case 'auto_renew_charge_failed':
         return '/admin/subscription/payment';
-      // Flujos: the backend outbox sends `data.url`; this is the fallback.
       // QUI-1124: el backend manda `data.url`; esto es el respaldo.
       case 'dispatch_route_overdue':
         return d?.dispatch_route_id
           ? `/admin/orders/rutas/${d.dispatch_route_id}`
           : '/admin/orders/rutas';
+      // Flujos: the backend outbox sends `data.url`; this is the fallback.
       case 'workflow_task':
         return d?.instance_id
           ? `/admin/workflows/instances/${d.instance_id}`
