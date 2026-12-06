@@ -258,3 +258,51 @@ export function diffOrderSnapshots(
     items: diffOrderItems(before.items, after.items),
   };
 }
+
+/** Fila mínima de `audit_logs` que la línea de tiempo necesita. */
+export interface LegacyAuditLogRow {
+  id: number;
+  action: string;
+  old_values?: unknown;
+  new_values?: unknown;
+  created_at: Date | string | null;
+  users?: { id: number; first_name: string | null; last_name: string | null } | null;
+}
+
+/**
+ * Orden anterior al historial inmutable: proyecta una fila de `audit_logs`
+ * con la forma de evento de la línea de tiempo (`event_type: 'legacy_audit'`,
+ * id string que no choca con los reales). La fila cruda va en
+ * `payload.audit_log` para que el panel la etiquete como siempre. Solo
+ * lectura: no se escribe en `order_events`.
+ */
+export function legacyAuditTimelineEvent(log: LegacyAuditLogRow) {
+  const stateOf = (values: unknown): string | null => {
+    const state = (values as { state?: unknown } | null | undefined)?.state;
+    return typeof state === 'string' ? state : null;
+  };
+  return {
+    id: `audit-log-${log.id}`,
+    event_type: 'legacy_audit' as const,
+    from_state: stateOf(log.old_values),
+    to_state: stateOf(log.new_values),
+    actor: log.users
+      ? {
+          user_id: log.users.id,
+          name: `${log.users.first_name ?? ''} ${log.users.last_name ?? ''}`.trim(),
+        }
+      : null,
+    actor_source: log.users ? ('http' as const) : ('system' as const),
+    payment_id: null,
+    order_item_id: null,
+    amount: null,
+    payload: {
+      audit_log: {
+        action: log.action,
+        old_values: log.old_values ?? null,
+        new_values: log.new_values ?? null,
+      },
+    },
+    created_at: log.created_at,
+  };
+}

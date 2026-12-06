@@ -2131,6 +2131,20 @@ describe('OrdersService', () => {
     it('returns legacy:false with events mapped only from order_events when the order has any', async () => {
       const listForOrder = jest.fn().mockResolvedValue([
         {
+          id: 0,
+          event_type: 'order_created',
+          from_state: null,
+          to_state: 'created',
+          actor_user_id: 5,
+          actor_source: 'http',
+          payment_id: null,
+          order_item_id: null,
+          amount: null,
+          payload: { channel: 'pos' },
+          created_at: new Date('2026-01-01T09:59:00Z'),
+          users: { id: 5, first_name: 'Ana', last_name: 'Lopez' },
+        },
+        {
           id: 1,
           event_type: 'state_changed',
           from_state: 'created',
@@ -2170,6 +2184,7 @@ describe('OrdersService', () => {
       expect(mockPrismaService.audit_logs.findMany).not.toHaveBeenCalled();
       expect(result.legacy).toBe(false);
       expect(result.events).toEqual([
+        expect.objectContaining({ id: 0, event_type: 'order_created' }),
         expect.objectContaining({
           id: 1,
           event_type: 'state_changed',
@@ -2187,6 +2202,86 @@ describe('OrdersService', () => {
           amount: '50000',
           payload: { method: 'card' },
         }),
+      ]);
+    });
+
+    it('prepends prior audit_logs for an order older than the immutable history (no order_created)', async () => {
+      const firstEventAt = new Date('2026-01-01T10:00:00Z');
+      const listForOrder = jest.fn().mockResolvedValue([
+        {
+          id: 1,
+          event_type: 'order_updated',
+          from_state: null,
+          to_state: null,
+          actor_user_id: 5,
+          actor_source: 'http',
+          payment_id: null,
+          order_item_id: null,
+          amount: null,
+          payload: { changes: [] },
+          created_at: firstEventAt,
+          users: { id: 5, first_name: 'Ana', last_name: 'Lopez' },
+        },
+      ]);
+      (service as any).orderHistoryService = {
+        listForOrder,
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
+      mockPrismaService.audit_logs.findMany.mockResolvedValue([
+        {
+          id: 21,
+          action: 'UPDATE',
+          old_values: { state: 'created' },
+          new_values: { state: 'processing' },
+          users: null,
+          created_at: new Date('2025-06-01T00:00:00Z'),
+        },
+        {
+          id: 20,
+          action: 'CREATE',
+          old_values: null,
+          new_values: { state: 'created' },
+          users: { id: 7, first_name: 'Luis', last_name: null },
+          created_at: new Date('2025-05-01T00:00:00Z'),
+        },
+      ]);
+
+      const result = await service.getTimeline(700);
+
+      expect(mockPrismaService.audit_logs.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            resource: 'orders',
+            resource_id: 700,
+            created_at: { lt: firstEventAt },
+          }),
+        }),
+      );
+      expect(result.legacy).toBe(false);
+      expect(result.events).toEqual([
+        expect.objectContaining({
+          id: 'audit-log-20',
+          event_type: 'legacy_audit',
+          to_state: 'created',
+          actor: { user_id: 7, name: 'Luis' },
+          actor_source: 'http',
+          payload: {
+            audit_log: {
+              action: 'CREATE',
+              old_values: null,
+              new_values: { state: 'created' },
+            },
+          },
+        }),
+        expect.objectContaining({
+          id: 'audit-log-21',
+          event_type: 'legacy_audit',
+          from_state: 'created',
+          to_state: 'processing',
+          actor: null,
+          actor_source: 'system',
+        }),
+        expect.objectContaining({ id: 1, event_type: 'order_updated' }),
       ]);
     });
 

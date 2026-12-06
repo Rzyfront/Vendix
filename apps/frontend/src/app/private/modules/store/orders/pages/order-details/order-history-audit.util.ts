@@ -59,6 +59,19 @@ export function matchesOrderHistoryFilter(
   return filter === 'all' || orderEventCategory(evt) === filter;
 }
 
+/**
+ * Orden anterior al historial inmutable: fila de `audit_logs` que el backend
+ * antepone como `legacy_audit`. Devuelve la fila cruda para etiquetarla con el
+ * mismo texto de siempre; `null` en cualquier otro evento.
+ */
+export function legacyAuditRow(
+  evt: Pick<OrderEvent, 'event_type' | 'payload'>,
+): Record<string, unknown> | null {
+  if (evt.event_type !== 'legacy_audit') return null;
+  const row = evt.payload?.['audit_log'];
+  return row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
+}
+
 const FIELD_LABELS: Record<string, string> = {
   customer_alias: 'Nombre del cliente',
   notes: 'Nota del cliente',

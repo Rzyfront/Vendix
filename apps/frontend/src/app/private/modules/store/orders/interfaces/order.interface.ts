@@ -1278,6 +1278,9 @@ export type OrderEventType =
   | 'item_added'
   | 'item_removed'
   | 'item_updated'
+  // Orden anterior al historial inmutable: fila previa de `audit_logs`
+  // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
+  | 'legacy_audit'
   // QUI-1063 — pasos sintéticos de solo lectura derivados del libro de
   // anticipos de la reserva (nunca filas de `order_events`).
   | 'lodging_deposit_received'

@@ -49,6 +49,7 @@ import { forcedTransitionTooltip } from './order-forced-transition.util';
 import {
   auditEventLabel,
   matchesOrderHistoryFilter,
+  legacyAuditRow,
   ORDER_HISTORY_FILTERS,
   orderEventChanges,
   orderEventReason,
@@ -6366,6 +6367,9 @@ export class OrderDetailsPageComponent {
    * formatter needs `this.currencyService`.
    */
   getOrderEventLabel(evt: OrderEvent): string {
+    // Fila previa de `audit_logs` (orden anterior al historial inmutable).
+    const legacyRow = legacyAuditRow(evt);
+    if (legacyRow) return this.getTimelineLabel(legacyRow);
     return orderEventLabel(evt, (amount) =>
       this.currencyService.format(amount),
     );

@@ -140,6 +140,7 @@ import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
+import { legacyAuditTimelineEvent } from './order-history/order-audit-diff.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -7686,6 +7687,34 @@ export class OrdersService {
     const byDate = (a: { created_at: unknown }, b: { created_at: unknown }) =>
       time(a.created_at) - time(b.created_at);
 
+    // `audit_logs` de la orden (rama legacy y su prefijo en órdenes previas
+    // al historial inmutable). `before` limita a lo anterior al primer evento.
+    const loadAuditLogs = (before?: Date) =>
+      this.prisma.audit_logs.findMany({
+        where: {
+          resource: 'orders',
+          resource_id: orderId,
+          action: {
+            notIn: ['VIEW', 'SEARCH', 'view', 'search'],
+          },
+          ...(before ? { created_at: { lt: before } } : {}),
+        },
+        include: {
+          users: {
+            select: {
+              id: true,
+              first_name: true,
+              last_name: true,
+              email: true,
+              avatar_url: true,
+            },
+          },
+        },
+        orderBy: {
+          created_at: 'desc',
+        },
+      });
+
     if (this.orderHistoryService) {
       const events = await this.orderHistoryService.listForOrder(orderId);
       if (events.length > 0) {
@@ -7742,39 +7771,24 @@ export class OrdersService {
               !(row.kind === 'applied' && row.payment_id != null && annotated.has(row.payment_id)),
           ),
         );
+        // Orden anterior al historial inmutable (sin `order_created`): su
+        // historial previo vive solo en `audit_logs`. Se antepone lo anterior
+        // al primer evento para no perderlo al editarla ahora (sin duplicar).
+        const priorAudit = events.some((evt) => evt.event_type === 'order_created')
+          ? []
+          : (
+              await loadAuditLogs(
+                new Date(Math.min(...events.map((evt) => time(evt.created_at)))),
+              )
+            ).map((log) => legacyAuditTimelineEvent(log));
         return {
           legacy: false,
-          events: [...mapped, ...depositEvents].sort(byDate),
+          events: [...priorAudit, ...mapped, ...depositEvents].sort(byDate),
         };
       }
     }
 
-    // Fetch audit logs for this order
-    // Note: StorePrismaService might scope this, but audit_logs are usually queried via findMany
-    // We explicitly filter by resource and resourceId
-    const logs = await this.prisma.audit_logs.findMany({
-      where: {
-        resource: 'orders',
-        resource_id: orderId,
-        action: {
-          notIn: ['VIEW', 'SEARCH', 'view', 'search'],
-        },
-      },
-      include: {
-        users: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-            avatar_url: true,
-          },
-        },
-      },
-      orderBy: {
-        created_at: 'desc',
-      },
-    });
+    const logs = await loadAuditLogs();
 
     // Rama legacy: no hay `payment_registered`, el sintético se mantiene.
     const depositEvents = toDepositEvents(depositRows);

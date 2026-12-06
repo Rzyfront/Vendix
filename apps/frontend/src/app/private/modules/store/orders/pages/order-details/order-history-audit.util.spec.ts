@@ -1,6 +1,7 @@
 import type { OrderEvent } from '../../interfaces/order.interface';
 import {
   auditEventLabel,
+  legacyAuditRow,
   matchesOrderHistoryFilter,
   orderEventCategory,
   orderEventChanges,
@@ -143,6 +144,29 @@ describe('order-history-audit.util', () => {
       expect(matchesOrderHistoryFilter(item, 'all')).toBeTrue();
       expect(matchesOrderHistoryFilter(item, 'items')).toBeTrue();
       expect(matchesOrderHistoryFilter(item, 'payments')).toBeFalse();
+    });
+  });
+
+  describe('orden anterior al historial inmutable (legacy_audit)', () => {
+    it('devuelve la fila cruda de audit_logs para etiquetarla como siempre', () => {
+      const row = { action: 'UPDATE', old_values: { state: 'created' }, new_values: { state: 'processing' } };
+      expect(legacyAuditRow(evt({ event_type: 'legacy_audit', payload: { audit_log: row } }))).toEqual(row);
+    });
+
+    it('sin fila cruda devuelve un objeto vacío y en otros eventos null', () => {
+      expect(legacyAuditRow(evt({ event_type: 'legacy_audit', payload: null }))).toEqual({});
+      expect(legacyAuditRow(evt({ event_type: 'order_updated' }))).toBeNull();
+    });
+
+    it('no muestra píldoras de cambios ni motivo y solo aparece en «Todo»', () => {
+      const legacy = evt({
+        event_type: 'legacy_audit',
+        payload: { audit_log: { action: 'CREATE', old_values: null, new_values: { state: 'created' } } },
+      });
+      expect(orderEventChanges(legacy, fmt)).toEqual([]);
+      expect(orderEventReason(legacy)).toBeNull();
+      expect(matchesOrderHistoryFilter(legacy, 'all')).toBeTrue();
+      expect(matchesOrderHistoryFilter(legacy, 'edits')).toBeFalse();
     });
   });
 });
