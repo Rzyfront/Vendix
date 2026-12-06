@@ -127,13 +127,17 @@ export class ServiceAllocationCoordinator {
       }
     }
 
+    // QUI-1168: a provider that attends simultaneous services skips the provider
+    // overlap checks; the station occupancy is still enforced.
+    let providerConcurrent = false;
     if (input.providerId) {
       const [stationProvider, providerService, provider] = await Promise.all([
         tx.service_station_providers.findFirst({ where: { store_id: input.storeId, station_id: stationId, provider_id: input.providerId }, select: { id: true } }),
         tx.provider_services.findFirst({ where: { provider_id: input.providerId, product_id: input.productId }, select: { id: true } }),
-        tx.service_providers.findFirst({ where: { id: input.providerId, store_id: input.storeId, is_active: true }, select: { id: true } }),
+        tx.service_providers.findFirst({ where: { id: input.providerId, store_id: input.storeId, is_active: true }, select: { id: true, allows_concurrent_services: true } }),
       ]);
       if (!stationProvider || !providerService || !provider) throw new VendixHttpException(ErrorCodes.STATION_001);
+      providerConcurrent = provider.allows_concurrent_services === true;
     } else if (product.booking_mode === 'provider_required') {
       throw new VendixHttpException(ErrorCodes.STATION_001, 'Selecciona un proveedor compatible para este servicio.');
     }
@@ -255,13 +259,13 @@ export class ServiceAllocationCoordinator {
     if (overlaps.some((allocation) => allocation.station_id === stationId)) {
       throw new VendixHttpException(ErrorCodes.STATION_002);
     }
-    if (input.providerId && overlaps.some((allocation) => allocation.provider_id === input.providerId)) {
+    if (input.providerId && !providerConcurrent && overlaps.some((allocation) => allocation.provider_id === input.providerId)) {
       throw new VendixHttpException(ErrorCodes.STATION_003);
     }
 
     // Legacy bookings predate allocations. Conservatively keep their provider
     // interval exclusive until they are completed or reconciled.
-    if (input.providerId) {
+    if (input.providerId && !providerConcurrent) {
       const legacyRows = await tx.bookings.findMany({
         where: {
           store_id: input.storeId,
@@ -292,6 +296,7 @@ export class ServiceAllocationCoordinator {
           store_id: input.storeId,
           station_id: stationId,
           provider_id: input.providerId ?? null,
+          ...(providerConcurrent ? { provider_concurrent: true } : {}),
           booking_id: input.bookingId,
           session_id: null,
           start_at: startAt,
@@ -435,22 +440,27 @@ export class ServiceAllocationCoordinator {
     });
     // QUI-1151: a walk-in may take the time of a cancelled booking or of a cancelled order.
     await this.releaseNonOccupyingAllocations(tx, input);
+    // QUI-1168: a provider that attends simultaneous services is never busy
+    // (only the station occupancy is checked for it).
+    const providerConcurrent = input.providerId
+      ? (await tx.service_providers.findFirst({ where: { id: input.providerId, store_id: input.storeId }, select: { allows_concurrent_services: true } }))?.allows_concurrent_services === true
+      : false;
     const overlap = await tx.service_allocations.findFirst({
       where: {
         store_id: input.storeId,
         state: { in: ACTIVE_STATES },
         start_at: { lt: input.endAt },
         end_at: { gt: input.startAt },
-        OR: [{ station_id: input.stationId }, ...(input.providerId ? [{ provider_id: input.providerId }] : [])],
+        OR: [{ station_id: input.stationId }, ...(input.providerId && !providerConcurrent ? [{ provider_id: input.providerId }] : [])],
         AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
       },
       select: { station_id: true, provider_id: true },
     });
     if (overlap?.station_id === input.stationId) throw new VendixHttpException(ErrorCodes.STATION_002);
-    if (input.providerId && overlap?.provider_id === input.providerId) throw new VendixHttpException(ErrorCodes.STATION_003);
+    if (input.providerId && !providerConcurrent && overlap?.provider_id === input.providerId) throw new VendixHttpException(ErrorCodes.STATION_003);
     try {
       return await tx.service_allocations.create({
-        data: { store_id: input.storeId, station_id: input.stationId, provider_id: input.providerId, booking_id: null, session_id: input.sessionId, start_at: input.startAt, end_at: input.endAt, state: 'in_service', updated_at: now },
+        data: { store_id: input.storeId, station_id: input.stationId, provider_id: input.providerId, ...(providerConcurrent ? { provider_concurrent: true } : {}), booking_id: null, session_id: input.sessionId, start_at: input.startAt, end_at: input.endAt, state: 'in_service', updated_at: now },
       });
     } catch (error) {
       if (this.isExclusionConflict(error)) throw new VendixHttpException(ErrorCodes.STATION_008);

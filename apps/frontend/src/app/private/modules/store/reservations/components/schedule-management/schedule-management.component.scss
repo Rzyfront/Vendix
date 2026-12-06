@@ -433,6 +433,11 @@
   @apply text-xs text-text-secondary;
 }
 
+// QUI-1168: simultaneous-services switch, same look as a schedule option.
+.schedule-concurrent {
+  @apply flex items-center gap-3 rounded-xl border border-border p-3;
+}
+
 .schedule-option__check {
   @apply flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border text-surface;
 

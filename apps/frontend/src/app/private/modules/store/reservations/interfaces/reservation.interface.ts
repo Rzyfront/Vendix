@@ -457,6 +457,11 @@ export interface ServiceProvider {
    * false = own weekly schedule. Absent (older API) reads as true.
    */
   uses_store_hours?: boolean;
+  /**
+   * QUI-1168: true = can be booked at the same time in several services
+   * (no overlap limit). Absent (older API) reads as false.
+   */
+  allows_concurrent_services?: boolean;
   /** Detail only: the provider has active own schedule rows saved. */
   has_own_schedule?: boolean;
   employee?: { id: number; first_name: string; last_name: string; position?: string } | null;

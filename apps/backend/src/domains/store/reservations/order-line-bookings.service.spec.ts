@@ -79,6 +79,14 @@ function memoryDb(opts: {
         ),
       ),
     },
+    // QUI-1168: the professional's simultaneous-services setting (read from its assignments).
+    service_providers: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        (opts.providerServices ?? []).find(
+          (ps) => ps.provider_id === where.id && ps.provider.store_id === where.store_id,
+        )?.provider ?? null,
+      ),
+    },
     service_deposits: {
       findMany: jest.fn(async ({ where }: any) =>
         (opts.deposits ?? []).filter(
@@ -335,6 +343,28 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       ),
     ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
     expect(db.state.bookings).toHaveLength(1);
+  });
+
+  it('QUI-1168: un profesional con servicios simultáneos se agenda a la misma hora aunque ya tenga cita', async () => {
+    const concurrentServices = providerServices.map((ps) =>
+      ps.provider_id === 5 ? { ...ps, provider: { ...ps.provider, allows_concurrent_services: true } } : ps,
+    );
+    const db = memoryDb({
+      products,
+      providerServices: concurrentServices,
+      bookings: [
+        { id: 1, store_id: STORE, provider_id: 5, date: new Date('2030-01-10'), start_time: '12:30', end_time: '13:30', status: 'confirmed', booking_number: 'BKG-20300110-0001' },
+      ],
+    });
+
+    await expect(
+      db.$transaction((tx) =>
+        build().service.createForOrder(tx, { storeId: STORE, orderId: 1, customerId: 9, lines: [plainLine] }),
+      ),
+    ).resolves.toBeDefined();
+    expect(db.state.bookings).toHaveLength(2);
+    // Same professional, overlapping times (12:00-13:00 over 12:30-13:30).
+    expect(db.state.bookings.map((b) => [b.provider_id, b.start_time])).toEqual([[5, '12:30'], [5, '12:00']]);
   });
 
   it('QUI-1151: la cita de una orden cancelada no ocupa al profesional; la de una orden viva sí', async () => {

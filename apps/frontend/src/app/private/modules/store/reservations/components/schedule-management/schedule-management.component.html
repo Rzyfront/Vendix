@@ -469,6 +469,21 @@
               </div>
             </div>
 
+            <!-- QUI-1168: opt-in simultaneous services (off by default). -->
+            <div class="schedule-concurrent" data-testid="provider-concurrent-services">
+              <span class="schedule-option__icon"><app-icon name="users" [size]="16"/></span>
+              <span class="schedule-option__text">
+                <span class="schedule-option__title">Puede atender servicios simultáneos</span>
+                <span class="schedule-option__hint">Se ofrece a la misma hora en varios servicios aunque ya tenga citas, dentro de su horario y la capacidad de la estación.</span>
+              </span>
+              <app-toggle
+                [checked]="p.allows_concurrent_services === true"
+                [disabled]="savingConcurrentServices()"
+                [ariaLabel]="'Puede atender servicios simultáneos'"
+                (toggled)="setAllowsConcurrentServices($event)"
+              />
+            </div>
+
             @if (ownScheduleDraft()) {
               <div class="schedule-inherited" data-testid="own-schedule-draft-notice">
                 <app-icon name="info" [size]="14"/>
