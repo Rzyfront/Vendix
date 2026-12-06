@@ -142,6 +142,44 @@ describe('Organization UsersService — stores only of the own organization', ()
     expect(staffProvisioning.provisionStaffMembership).not.toHaveBeenCalled();
   });
 
+  it('create with organization_id of another organization fails and creates nothing', async () => {
+    const { prisma, tx, staffProvisioning, service } = build();
+
+    const error = await asOrgAdmin(() =>
+      service.create({
+        ...createDto,
+        organization_id: 2,
+        main_store_id: FOREIGN_STORE,
+      } as never),
+    ).catch((e) => e);
+
+    expect(error).toBeInstanceOf(VendixHttpException);
+    expect((error as VendixHttpException).errorCode).toBe(
+      ErrorCodes.ORG_USER_ORG_001.code,
+    );
+    expect((error as VendixHttpException).getStatus()).toBe(404);
+    expect(prisma.withoutScope().$transaction).not.toHaveBeenCalled();
+    expect(tx.users.create).not.toHaveBeenCalled();
+    expect(staffProvisioning.provisionStaffMembership).not.toHaveBeenCalled();
+  });
+
+  it('create with its own organization_id in the body works as today', async () => {
+    const { staffProvisioning, service } = build();
+
+    await asOrgAdmin(() =>
+      service.create({
+        ...createDto,
+        organization_id: ORG,
+        main_store_id: OWN_STORE,
+      } as never),
+    );
+
+    expect(staffProvisioning.provisionStaffMembership).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ storeId: OWN_STORE, organizationId: ORG }),
+    );
+  });
+
   it('create with a store of the same organization works as today', async () => {
     const { staffProvisioning, service } = build();
 
@@ -258,6 +296,29 @@ describe('OrganizationUsersController — a foreign store is a real 404', () => 
       const error = await call().catch((e: unknown) => e);
       expectStoreNotInOrg(error);
     }
+    expect(responseService.error).not.toHaveBeenCalled();
+  });
+
+  it('create rethrows a foreign organization as a real 404', async () => {
+    const usersService = {
+      create: jest.fn(async () => {
+        throw new VendixHttpException(ErrorCodes.ORG_USER_ORG_001);
+      }),
+    };
+    const responseService = { error: jest.fn() };
+    const controller = new UsersController(
+      usersService as never,
+      responseService as never,
+    );
+
+    const error = await controller
+      .create({} as never, {} as never)
+      .catch((e: unknown) => e);
+
+    expect((error as VendixHttpException).errorCode).toBe(
+      ErrorCodes.ORG_USER_ORG_001.code,
+    );
+    expect((error as VendixHttpException).getStatus()).toBe(404);
     expect(responseService.error).not.toHaveBeenCalled();
   });
 });

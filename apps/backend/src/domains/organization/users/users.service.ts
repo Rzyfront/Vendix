@@ -147,7 +147,20 @@ export class UsersService {
 
     // Validar contexto de organización
     const context = RequestContextService.getContext();
-    const target_organization_id = organization_id || context?.organization_id;
+    // Seguridad multi-tienda: fuera del superadmin, el usuario se crea en la
+    // organización del contexto; un `organization_id` distinto en el body se
+    // rechaza (antes saltaba la validación de tienda y creaba personal en
+    // otra organización).
+    if (
+      !context?.is_super_admin &&
+      organization_id &&
+      organization_id !== context?.organization_id
+    ) {
+      throw new VendixHttpException(ErrorCodes.ORG_USER_ORG_001);
+    }
+    const target_organization_id = context?.is_super_admin
+      ? organization_id || context?.organization_id
+      : context?.organization_id;
 
     if (!target_organization_id && !context?.is_super_admin) {
       throw new BadRequestException('Organization context is required');

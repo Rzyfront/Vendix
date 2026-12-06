@@ -1178,6 +1178,15 @@ export const ErrorCodes = {
     devMessage:
       'La tienda elegida no pertenece a esta organización. Elige una de tus tiendas.',
   },
+  // Seguridad multi-tienda: un admin de organización solo crea usuarios en
+  // SU organización; un `organization_id` ajeno en el body se trata como
+  // inexistente (404) para no revelar otras organizaciones.
+  ORG_USER_ORG_001: {
+    code: 'ORG_USER_ORG_001',
+    httpStatus: 404,
+    devMessage:
+      'La organización indicada no es la tuya. Los usuarios solo se crean en tu organización.',
+  },
   // La organización plataforma (`is_platform`) no pasa por el onboarding: el
   // wizard reescribe su alcance y con él la entidad fiscal que emite las
   // facturas de suscripción (incidente del 18-nov-2026).
