@@ -1495,6 +1495,8 @@ export class CatalogService {
       rental_pricing_mode: product.rental_pricing_mode ?? null,
       service_modality: product.service_modality,
       booking_mode: product.booking_mode,
+      // Ticket B (P2-1): seats of a booking without a professional (null = no limit).
+      booking_slot_capacity: product.booking_slot_capacity ?? null,
       preparation_time_minutes: product.preparation_time_minutes ?? null,
       // QUI-1090 (P1-1): campos de la regla «se reserva por fecha» para el carrito invitado.
       requires_station: product.requires_station === true,
@@ -1660,6 +1662,8 @@ export class CatalogService {
       requires_station: product.requires_station === true,
       service_modality: product.service_modality,
       booking_mode: product.booking_mode,
+      // Ticket B (P2-1): seats of a booking without a professional (null = no limit).
+      booking_slot_capacity: product.booking_slot_capacity ?? null,
       preparation_time_minutes: product.preparation_time_minutes ?? null,
       // QUI-1060 F2: la ficha pide la ficha del plan (`plans/:id`) solo cuando esto es true.
       is_plan: isPlanProduct(product),

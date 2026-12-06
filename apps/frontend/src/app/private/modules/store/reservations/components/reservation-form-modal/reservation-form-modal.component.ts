@@ -43,10 +43,16 @@ import {
   isLongServiceSpan,
   windowSpan,
 } from '../../../../../../shared/utils/schedule-window.util';
-import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
+import {
+  arrivalTimeLabel,
+  isDateOnlyBookingService,
+  isHybridBooking,
+  isProviderOptional,
+  usesServiceSlots,
+} from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
-  computePlanReturnDate,
+  computePlanEndDate,
   planPriceFailureMessage,
   planPriceSummary,
   resolvePlanPackagePrice,
@@ -144,6 +150,12 @@ export class ReservationFormModalComponent {
   selectedProvider = signal<any>(null);
   loadingProviders = signal(false);
   isFreeBooking = signal(false);
+  /** Ticket B (agenda híbrida): provider optional like free booking, but validated when chosen. */
+  isHybrid = signal(false);
+  /** Ticket B: the slot grid with free hours applies (hybrid, or free with seats). */
+  readonly showsServiceSlots = computed(() => usesServiceSlots(this.selectedService()));
+  /** Free booking ignores the optional provider for slots; a hybrid one follows it. */
+  readonly ignoresProvider = computed(() => this.isFreeBooking() && !this.isHybrid());
 
   // Slots
   availableSlots = signal<AvailabilitySlot[]>([]);
@@ -386,10 +398,40 @@ export class ReservationFormModalComponent {
       (this.isMultiDayPlanBooking() || (this.planUsesDeparture() && !!this.selectedDeparture()?.departure_time)),
   );
   readonly planTotalPax = computed(() => (Number(this.paxAdults()) || 0) + (Number(this.paxChildren()) || 0));
+  /** Ticket A: a package of N days ends N × 24 h after its entry (departure + N, same time). */
   readonly planReturnDate = computed(() => {
     const date = this.selectedDate();
-    return this.isMultiDayPlanBooking() && date ? computePlanReturnDate(date, this.planDays()) : '';
+    return this.isMultiDayPlanBooking() && date ? computePlanEndDate(date, this.planDays()) : '';
   });
+  /**
+   * PR #1701 r2 (P2-1): entry hour the desk picks for a package of days booked on a free
+   * date when the service has no arrival time ('' = 00:00, as before).
+   */
+  readonly planEntryInput = signal('');
+  /** The package of days asks its entry hour: free date and no arrival time configured. */
+  readonly planAsksEntryTime = computed(
+    () => this.isMultiDayPlanBooking() && !this.planUsesDeparture() && !this.arrivalTime(),
+  );
+  /**
+   * Entry (and end) time of a package of days: the service arrival time, else the hour
+   * picked on a free date, else 00:00 (as the backend).
+   */
+  readonly planEntryTime = computed(
+    () => this.arrivalTime() ?? ((this.planAsksEntryTime() && this.planEntryInput()) || '00:00'),
+  );
+  /**
+   * PR #1701 r2 (P1-1): a package of days on a free date whose service requires a
+   * professional keeps the guide busy for its N × 24 h: the desk picks one or leaves it to
+   * the automatic assignment (the backend assigns a free one and checks the agenda). An
+   * event package (departure) keeps booking without a professional.
+   */
+  readonly planNeedsProvider = computed(
+    () => this.isMultiDayPlanBooking() && !this.isFreeBooking() && !this.planUsesDeparture(),
+  );
+  readonly planProviderOptions = computed(() => [
+    { value: '', label: 'Asignar automáticamente' },
+    ...this.providers().map((provider) => ({ value: String(provider.id), label: providerDisplayName(provider) })),
+  ]);
   readonly planPrice = computed(() => {
     const plan = this.planDetail();
     const service = this.selectedService();
@@ -1179,8 +1221,9 @@ export class ReservationFormModalComponent {
     if (this.initialProduct()) {
       const product = this.initialProduct();
       this.selectedService.set(product);
-      this.isFreeBooking.set(product.booking_mode === 'free_booking');
-      if (product.booking_mode === 'free_booking') this.loadFreeProviders(product.id);
+      this.isFreeBooking.set(isProviderOptional(product.booking_mode));
+      this.isHybrid.set(isHybridBooking(product.booking_mode));
+      if (isProviderOptional(product.booking_mode)) this.loadFreeProviders(product.id);
       if (product.requires_station) this.loadStations();
       // Auto-set today's date para el flujo desde POS
       const today = new Date();
@@ -1313,13 +1356,18 @@ export class ReservationFormModalComponent {
   selectService(service: any): void {
     this.stationEndDate.set('');
     this.selectedService.set(service);
-    this.isFreeBooking.set(service.booking_mode === 'free_booking');
+    this.isFreeBooking.set(isProviderOptional(service.booking_mode));
+    this.isHybrid.set(isHybridBooking(service.booking_mode));
     this.selectedStation.set(null);
     this.stations.set([]);
     this.selectedProvider.set(null);
     this.providers.set([]);
     if (service.requires_station) this.loadStations();
-    if (service.booking_mode === 'free_booking') this.loadFreeProviders(service.id);
+    this.planEntryInput.set('');
+    // F9 (free/hybrid booking) and PR #1701 r2 (a package may need its guide on step 0).
+    if (isProviderOptional(service.booking_mode) || service.service_pricing_type === 'package') {
+      this.loadFreeProviders(service.id);
+    }
   }
 
   /** QUI-1167: stations are read once on open to know whether «Sin servicio» is offered. */
@@ -1336,6 +1384,7 @@ export class ReservationFormModalComponent {
   enterStationOnly(): void {
     this.selectedService.set(null);
     this.isFreeBooking.set(false);
+    this.isHybrid.set(false);
     this.selectedStation.set(null);
     this.stations.set([]);
     this.selectedProvider.set(null);
@@ -1373,6 +1422,11 @@ export class ReservationFormModalComponent {
   onFreeProviderChange(value: unknown): void {
     const provider = this.providers().find((entry) => String(entry.id) === String(value ?? '')) ?? null;
     this.selectProvider(provider);
+    // Ticket B: in a hybrid service the free hours depend on the chosen provider.
+    if (this.isHybrid() && this.currentStep() === this.slotStep()) {
+      this.selectedSlot.set(null);
+      this.loadAvailableSlots();
+    }
   }
 
   private loadStations(): void {
@@ -1431,8 +1485,8 @@ export class ReservationFormModalComponent {
         return;
       }
       if (this.isMultiDayPlanBooking()) {
-        // A plan of days has no time slot: it takes the whole days.
-        this.startTime.set('00:00');
+        // A plan of days has no time slot: it runs N × 24 h from its entry.
+        this.startTime.set(this.planEntryTime());
         this.endTime.set('23:59');
       } else {
         // Hourly plan on a departure: starts at the departure time and lasts the service duration.
@@ -1664,7 +1718,7 @@ export class ReservationFormModalComponent {
     }
     // Load provider schedule for time validation. QUI-1090 (r3 P2-1): in free booking the
     // optional provider is only who attends; slots and validation keep the store's hours.
-    if (provider?.id && !this.isFreeBooking()) {
+    if (provider?.id && !this.ignoresProvider()) {
       this.reservationsService.getProviderSchedule(provider.id).subscribe({
         next: (blocks) => this.providerScheduleBlocks.set(blocks || []),
         error: () => this.providerScheduleBlocks.set([]),
@@ -1681,7 +1735,9 @@ export class ReservationFormModalComponent {
 
     // QUI-1090 (r3 P2-1): free booking never filters slots by the optional provider (the
     // backend answers no slots for a provider in free booking), same as the detail modal.
-    const providerId = this.isFreeBooking() ? undefined : this.selectedProvider()?.id;
+    // Ticket B: a hybrid service filters by the chosen provider (their agenda) or,
+    // without one, gets the service grid limited by its seats.
+    const providerId = this.ignoresProvider() ? undefined : this.selectedProvider()?.id;
     const variantId = this.selectedVariant()?.id;
 
     // Step 3 (Horario) now shows a SINGLE day view, so we only need to
@@ -1768,7 +1824,7 @@ export class ReservationFormModalComponent {
   private chosenProviderBusyMessage(date: string, startTime: string, endTime: string): string | null {
     if (this.skipAvailabilityCheck()) return null;
     const provider = this.selectedProvider();
-    if (!provider?.id || this.isFreeBooking() || this.requiresStation()) return null;
+    if (!provider?.id || this.ignoresProvider() || this.requiresStation()) return null;
     const day = date.split('T')[0];
     const start = this.timeToMinutes(startTime);
     let end = this.timeToMinutes(endTime);
@@ -2186,9 +2242,11 @@ export class ReservationFormModalComponent {
 
     if (this.isPlan()) {
       if (this.isMultiDayPlanBooking()) {
-        dto.start_time = '00:00';
+        dto.start_time = this.planEntryTime();
         dto.end_time = '23:59';
       }
+      // PR #1701 r2: only a package that keeps its guide busy sends one (none = automatic).
+      if (!this.planNeedsProvider()) delete dto.provider_id;
       dto.pax_adults = Number(this.paxAdults());
       dto.pax_children = Number(this.paxChildren()) || 0;
       if (this.planUsesDeparture() && this.planDepartureId() != null) {

@@ -377,3 +377,32 @@ describe('AvailabilityService — qué ocupa la agenda (QUI-1151, QUI-1157, QUI-
     });
   });
 });
+
+describe('PR #1701 r2 — a package of N days keeps its guide busy N × 24 h', () => {
+  const SUN = new Date('2026-08-16T00:00:00.000Z');
+  const TUE = new Date('2026-08-18T00:00:00.000Z');
+
+  it('an appointment of the guide on day 2 of an existing 2-day package is rejected', async () => {
+    // Package Sun 16 09:00 → Tue 18 09:00 (Ana); Monday 17 is its day 2.
+    const tour = { id: 1, provider_id: 5, product_id: 99, status: 'confirmed', date: SUN, end_date: TUE, start_time: '09:00', end_time: '09:00' };
+    const { service } = buildService({ bookings: [tour] });
+    await expect(service.isSlotAvailable(10, MON, '10:00', '11:00', 5)).resolves.toBe(false);
+
+    const { service: free } = buildService({ bookings: [] });
+    await expect(free.isSlotAvailable(10, MON, '10:00', '11:00', 5)).resolves.toBe(true);
+  });
+
+  it('the package checks only the guide bookings over its real span, not the working hours', async () => {
+    // Entry at 00:00 (no arrival time) is outside Ana's 08:00-12:00: still free.
+    const { service } = buildService({ bookings: [] });
+    await expect(service.isProviderFreeForSpan(5, 10, MON, '00:00', '00:00', undefined, '2026-08-19')).resolves.toBe(true);
+    await expect(service.getProvidersFreeForSpan(10, MON, '00:00', '00:00', undefined, '2026-08-19')).resolves.toEqual([ANA]);
+
+    // An appointment on Tue 18 (day 2) blocks it; a package ending at the appointment start does not.
+    const appointment = { id: 2, provider_id: 5, product_id: 10, status: 'confirmed', date: TUE, start_time: '10:00', end_time: '11:00' };
+    const { service: busy } = buildService({ bookings: [appointment] });
+    await expect(busy.isProviderFreeForSpan(5, 10, MON, '09:00', '09:00', undefined, '2026-08-19')).resolves.toBe(false);
+    await expect(busy.getProvidersFreeForSpan(10, MON, '09:00', '09:00', undefined, '2026-08-19')).resolves.toEqual([]);
+    await expect(busy.isProviderFreeForSpan(5, 10, '2026-08-16', '10:00', '10:00', undefined, '2026-08-18')).resolves.toBe(true);
+  });
+});

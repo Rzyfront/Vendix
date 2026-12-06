@@ -648,12 +648,13 @@ export class AuthEffects {
   updateUserSettings$ = createEffect(() =>
     this.actions$.pipe(
       ofType(AuthActions.updateUserSettings),
-      mergeMap(({ user_settings }) =>
+      mergeMap(({ user_settings, silent }) =>
         this.authService.updateSettings(user_settings).pipe(
           map((response) => {
             if (response.success && response.data) {
               return AuthActions.updateUserSettingsSuccess({
                 user_settings: response.data,
+                silent,
               });
             }
             return AuthActions.updateUserSettingsFailure({
@@ -676,7 +677,9 @@ export class AuthEffects {
     () =>
       this.actions$.pipe(
         ofType(AuthActions.updateUserSettingsSuccess),
-        tap(() => {
+        tap(({ silent }) => {
+          // Preferencias de UI (p. ej. «Mostrar canceladas») se guardan sin aviso.
+          if (silent) return;
           this.toast.success('Configuración actualizada correctamente');
         }),
       ),

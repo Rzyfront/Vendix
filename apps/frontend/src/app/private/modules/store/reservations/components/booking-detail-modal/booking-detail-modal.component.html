@@ -346,7 +346,7 @@
               <p class="deposit-hint" data-test="plan-pax">Personas: {{ planPaxLabel() }}</p>
             }
             @if (planReturnDate(); as returnDate) {
-              <p class="deposit-hint" data-test="plan-return">Regreso: {{ itineraryDate(returnDate) }}</p>
+              <p class="deposit-hint" data-test="plan-return">Termina: {{ planEnd(returnDate, booking()?.end_time) }}</p>
             }
             @if (planItinerary(); as plan) {
               @for (day of plan.itinerary; track day.day_number) {
@@ -558,14 +558,14 @@
           </div>
         }
 
-        @if (!isFreeBooking() && (providerIssue() || switchedProvider())) {
+        @if (!isFreeBooking() && (providerIssue() || switchedProvider() || isHybrid())) {
           @if (providersLoading()) {
             <div class="loading-center">
               <app-spinner size="sm" color="primary"></app-spinner>
             </div>
           } @else if (showProviderPicker()) {
             <label class="section-label">
-              {{ switchedProvider() ? 'Profesional' : 'Elegir otro profesional' }}
+              {{ isHybrid() ? 'Profesional (opcional)' : switchedProvider() ? 'Profesional' : 'Elegir otro profesional' }}
             </label>
             @if (switchedProvider()) {
               <p class="provider-target" data-testid="reschedule-provider-target">
@@ -574,6 +574,16 @@
               </p>
             }
             <div class="date-selector" data-testid="reschedule-provider-picker">
+              @if (isHybrid() && b.provider_id == null) {
+                <button
+                  type="button"
+                  class="date-chip"
+                  data-testid="reschedule-no-provider"
+                  [class.selected]="rescheduleProviderId() === null"
+                  (click)="selectRescheduleProvider(null)">
+                  Sin profesional
+                </button>
+              }
               @for (p of serviceProviders(); track p.id) {
                 <button
                   type="button"

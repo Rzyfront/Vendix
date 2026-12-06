@@ -558,6 +558,51 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     expect(ctx.bookings[0].order_id).toBeNull();
   });
 
+  /**
+   * Ticket B (criterio QUI-1168): as a receptionist booking a professional who
+   * attends simultaneous services at the very same time as another of their
+   * bookings, the booking is saved; without that permission it is refused.
+   */
+  describe('Ticket B — profesional con servicios simultáneos a la misma hora', () => {
+    function withProviderTaken(ctx: any, concurrent: boolean) {
+      ctx.prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 7, is_active: true } }),
+      };
+      const original = ctx.prisma.$transaction.getMockImplementation();
+      ctx.prisma.$transaction.mockImplementation((callback: any) =>
+        original((tx: any) =>
+          callback({
+            ...tx,
+            bookings: { ...tx.bookings, count: jest.fn().mockResolvedValue(1) },
+            service_providers: {
+              findFirst: jest.fn().mockResolvedValue({ allows_concurrent_services: concurrent }),
+            },
+          }),
+        ),
+      );
+    }
+
+    it('con simultáneos permitidos guarda la segunda cita a la misma hora', async () => {
+      const ctx = buildServiceForCreate();
+      withProviderTaken(ctx, true);
+
+      await ctx.service.create({ ...baseDto, provider_id: 7, skip_order_creation: true });
+
+      expect(ctx.bookings).toHaveLength(1);
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: 7, start_time: '10:00' });
+    });
+
+    it('sin simultáneos la rechaza: el horario ya no está disponible', async () => {
+      const ctx = buildServiceForCreate();
+      withProviderTaken(ctx, false);
+
+      await expect(
+        ctx.service.create({ ...baseDto, provider_id: 7, skip_order_creation: true }),
+      ).rejects.toThrow('El horario ya no está disponible (reservado por otro usuario)');
+      expect(ctx.bookings).toHaveLength(0);
+    });
+  });
+
   it('QUI-649: a passed order_id attaches the reservation to that order, not a new one', async () => {
     const ctx = buildServiceForCreate();
     await ctx.service.create(
@@ -2209,12 +2254,20 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     ...plan, id: 400, name: 'Spa 2 horas', plan_duration_days: null, plan_departure_mode: 'on_demand',
     service_duration_minutes: 120, service_duration_unit: 'hour',
   };
+  // Ticket A: «Tour 2 días», a package of 2 days by its duration in days, at a free date.
+  const twoDayPackage = {
+    ...plan, id: 500, name: 'Tour 2 días', plan_duration_days: 2, plan_departure_mode: 'on_demand',
+    service_duration_minutes: 2880, service_duration_unit: 'day',
+  };
+  // PR #1701 r2: the same tour guided by Ana (provider_required).
+  const guidedTour = { ...twoDayPackage, id: 501, name: 'Tour 2 días con guía', booking_mode: 'provider_required' };
 
-  function build(options: { reserveSeats?: jest.Mock; prepay?: boolean } = {}) {
+  function build(options: { reserveSeats?: jest.Mock; prepay?: boolean; availability?: Record<string, jest.Mock> } = {}) {
     const bookings: any[] = [];
-    const products = [hourly, plan, stationPlan, stationRatePackage, freeHourlyPackage];
+    const products = [hourly, plan, stationPlan, stationRatePackage, freeHourlyPackage, twoDayPackage, guidedTour];
     const executeRaw = jest.fn().mockResolvedValue(1);
     const bookingsDelegate = {
+      count: jest.fn().mockResolvedValue(0),
       create: jest.fn(({ data }: any) => {
         const created = { id: 999, ...data, product: { name: 'x' }, customer: { first_name: 'Lola', last_name: 'Pérez' } };
         bookings.push(created);
@@ -2264,6 +2317,10 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
           ),
         ),
       },
+      provider_services: {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 4, is_active: true, display_name: 'Ana' } }),
+        findMany: jest.fn().mockResolvedValue([{ provider: { id: 4, is_active: true } }]),
+      },
       $executeRaw: executeRaw,
       $transaction: jest.fn(async (cb: any) => {
         // Rollback double: rows written inside a failing callback disappear.
@@ -2291,7 +2348,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     };
     const service = new ReservationsService(
       prisma,
-      { isSlotAvailable: jest.fn().mockResolvedValue(true), validateNoOverlapForCustomer: jest.fn() } as any,
+      { isSlotAvailable: jest.fn().mockResolvedValue(true), validateNoOverlapForCustomer: jest.fn(), ...options.availability } as any,
       ordersService,
       { signUrl: jest.fn((u: string) => Promise.resolve(u)) } as any,
       { emit: jest.fn() } as any,
@@ -2412,6 +2469,64 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       quantity: 1,
       unit_price: 1_800_000,
       total_price: 1_800_000,
+    });
+  });
+
+  // Ticket A: a package of N days runs N x 24 h from its entry. The panel sends 00:00-23:59;
+  // the booking keeps the entry time (the arrival time when configured) as its end time, on
+  // the end day the plan resolves (departure + N), never the end time the client sent.
+  it('Ticket A: un paquete de días termina a la misma hora de entrada el día fin del plan', async () => {
+    const run = build();
+    await run.service.create({ ...planDto, start_time: '00:00', end_time: '23:59' });
+    expect(run.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00', end_date: new Date('2099-02-12') });
+
+    Object.assign(plan, { service_arrival_time: '09:00' });
+    try {
+      const withArrival = build();
+      await withArrival.service.create({ ...planDto, start_time: '00:00', end_time: '23:59' });
+      expect(withArrival.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00', end_date: new Date('2099-02-12') });
+    } finally {
+      delete (plan as { service_arrival_time?: string }).service_arrival_time;
+    }
+  });
+
+  // PR #1701 r2 (P1-1): in the panel, a package of days with a guide and no event keeps the
+  // guide: assigned (or the one chosen) and checked over the whole N x 24 h.
+  describe('PR #1701 r2: un paquete de días con guía ocupa al guía', () => {
+    const guidedDto: any = { customer_id: 1, product_id: 501, date: '2099-02-10', start_time: '09:00', end_time: '23:59', pax_adults: 2 };
+    const freeDate = (run: ReturnType<typeof build>) =>
+      run.servicePlans.resolveBooking.mockResolvedValue({
+        date: '2099-02-10', endDate: '2099-02-12', departureId: null, paxAdults: 2, paxChildren: 0,
+        totalPax: 2, price: 1_800_000, unitPrice: 1_800_000, priceMode: 'per_group', priceSource: 'base', departureTime: null,
+      });
+
+    it('sin guía elegido, asigna uno libre en todo el paquete y lo guarda', async () => {
+      const getProvidersFreeForSpan = jest.fn().mockResolvedValue([{ id: 4 }]);
+      const isProviderFreeForSpan = jest.fn().mockResolvedValue(true);
+      const run = build({ availability: { getProvidersFreeForSpan, isProviderFreeForSpan } });
+      freeDate(run);
+      await run.service.create(guidedDto);
+      expect(getProvidersFreeForSpan).toHaveBeenCalledWith(501, '2099-02-10', '09:00', '09:00', undefined, '2099-02-12');
+      expect(run.bookings[0]).toMatchObject({ provider_id: 4, start_time: '09:00', end_time: '09:00', end_date: new Date('2099-02-12') });
+    });
+
+    it('con el guía ocupado algún día del paquete, no se guarda', async () => {
+      const isProviderFreeForSpan = jest.fn().mockResolvedValue(false);
+      const run = build({ availability: { getProvidersFreeForSpan: jest.fn(), isProviderFreeForSpan } });
+      freeDate(run);
+      await expect(run.service.create({ ...guidedDto, provider_id: 4 })).rejects.toThrow(
+        'El horario solicitado no está disponible para Ana. Elige otra hora u otro profesional.',
+      );
+      expect(isProviderFreeForSpan).toHaveBeenCalledWith(4, 501, '2099-02-10', '09:00', '09:00', undefined, '2099-02-12');
+      expect(run.bookings).toHaveLength(0);
+    });
+
+    it('en un evento (salida) sigue sin guía ni revisión de agenda', async () => {
+      const getProvidersFreeForSpan = jest.fn();
+      const run = build({ availability: { getProvidersFreeForSpan, isProviderFreeForSpan: jest.fn() } });
+      await run.service.create({ ...guidedDto, departure_id: 2 });
+      expect(getProvidersFreeForSpan).not.toHaveBeenCalled();
+      expect(run.bookings[0].provider_id).toBeNull();
     });
   });
 
@@ -2843,12 +2958,51 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings).toHaveLength(1);
   });
 
-  it('una reserva de plan de varios días no se reagenda', async () => {
-    const { service, bookings } = build();
-    bookings.push({ id: 10, store_id: 1, product_id: 200, status: 'confirmed', departure_id: null, pax_adults: 2, pax_children: 0, product: {} });
-    await expect(
-      service.reschedule(10, { date: '2099-03-01', start_time: '08:00', end_time: '18:00' } as any),
-    ).rejects.toMatchObject({ errorCode: 'SERVICE_PLAN_016' });
+  describe('Ticket A: un paquete de varios días a fecha libre se reprograma con sus N × 24 h', () => {
+    const dayBooking = (productId: number) => ({
+      id: 12, store_id: 1, product_id: productId, customer_id: 1, provider_id: 5, status: 'confirmed', departure_id: null,
+      pax_adults: 2, pax_children: 0, quoted_amount: 900_000, date: new Date('2099-12-10T00:00:00Z'),
+      start_time: '09:00', end_time: '09:00', end_date: new Date('2099-12-12T00:00:00Z'), product: {},
+    });
+
+    it('reprogramar al 15 a las 14:00 lo deja del 15 14:00 al 17 14:00 y conserva personas y precio', async () => {
+      const { service, bookings } = build();
+      bookings.push(dayBooking(500));
+      await service.reschedule(12, { date: '2099-12-15', start_time: '14:00', end_time: '23:59' } as any);
+      expect(bookings[0]).toMatchObject({ start_time: '14:00', end_time: '14:00', pax_adults: 2, quoted_amount: 900_000 });
+      expect(bookings[0].date.toISOString().slice(0, 10)).toBe('2099-12-15');
+      expect(bookings[0].end_date.toISOString().slice(0, 10)).toBe('2099-12-17');
+    });
+
+    it('un paquete antiguo sin duración en minutos usa plan_duration_days (3 días)', async () => {
+      const { service, bookings } = build();
+      bookings.push(dayBooking(200));
+      await service.reschedule(12, { date: '2099-12-15', start_time: '14:00', end_time: '15:00' } as any);
+      expect(bookings[0]).toMatchObject({ start_time: '14:00', end_time: '14:00' });
+      expect(bookings[0].end_date.toISOString().slice(0, 10)).toBe('2099-12-18');
+    });
+
+    it('revisa la agenda del profesional con el fin real (día y hora) y rechaza el choque sin mover la reserva', async () => {
+      const { service, bookings } = build();
+      bookings.push(dayBooking(500));
+      const availability = (service as any).availabilityService;
+      availability.isSlotAvailable.mockResolvedValueOnce(false);
+      await expect(
+        service.reschedule(12, { date: '2099-12-15', start_time: '14:00', end_time: '14:00' } as any),
+      ).rejects.toThrow('El nuevo horario solicitado no está disponible');
+      expect(availability.isSlotAvailable).toHaveBeenCalledWith(500, '2099-12-15', '14:00', '14:00', 5, 12, '2099-12-17');
+      expect(bookings[0].date.toISOString().slice(0, 10)).toBe('2099-12-10');
+    });
+
+    it('tienda: la solicitud de reagenda guarda el fin a la hora de entrada', async () => {
+      const { service, bookings, prisma } = build();
+      bookings.push(dayBooking(500));
+      const booking = await service.findOne(12);
+      await service.requestReschedule(booking, { date: '2099-12-15', start_time: '14:00', end_time: '23:59' }, { requestedByCustomerId: 1 });
+      expect(prisma.booking_reschedule_requests.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ requested_start_time: '14:00', requested_end_time: '14:00' }) }),
+      );
+    });
   });
 
   describe('r5 P1-1: paquete por horas a fecha libre se reagenda como en develop', () => {

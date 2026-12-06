@@ -89,7 +89,9 @@ export interface Product {
   plan_recommendations?: string | null;
   requires_booking?: boolean;
   requires_station?: boolean;
-  booking_mode?: 'provider_required' | 'free_booking';
+  booking_mode?: 'provider_required' | 'free_booking' | 'hybrid';
+  /** Ticket B: seats of the service without a professional (free / hybrid); null = no limit. */
+  booking_slot_capacity?: number | null;
   buffer_minutes?: number;
   is_recurring?: boolean;
   recurrence_interval_days?: number | null;
@@ -445,7 +447,9 @@ export interface CreateProductDto {
   plan_recommendations?: string | null;
   requires_booking?: boolean;
   requires_station?: boolean;
-  booking_mode?: 'provider_required' | 'free_booking';
+  booking_mode?: 'provider_required' | 'free_booking' | 'hybrid';
+  /** Ticket B: seats of the service without a professional (free / hybrid); null = no limit. */
+  booking_slot_capacity?: number | null;
   buffer_minutes?: number;
   is_recurring?: boolean;
   recurrence_interval_days?: number | null;
@@ -578,7 +582,9 @@ export interface UpdateProductDto {
   plan_excludes?: string | null;
   plan_recommendations?: string | null;
   requires_booking?: boolean;
-  booking_mode?: 'provider_required' | 'free_booking';
+  booking_mode?: 'provider_required' | 'free_booking' | 'hybrid';
+  /** Ticket B: seats of the service without a professional (free / hybrid); null = no limit. */
+  booking_slot_capacity?: number | null;
   buffer_minutes?: number;
   is_recurring?: boolean;
   recurrence_interval_days?: number | null;

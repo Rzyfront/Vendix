@@ -29,7 +29,8 @@ describe('plan-receipt.util (QUI-1060 F2)', () => {
   it('muestra evento, regreso, duración, personas e itinerario con fechas reales', () => {
     const html = planReceiptHtml(plan);
     expect(html).toContain('Evento:');
-    expect(html).toContain('Regreso:');
+    expect(html).toContain('Termina:');
+    expect(html).not.toContain('Regreso:');
     expect(html).toContain('3 días / 2 noches');
     expect(html).toContain('2 adultos y 1 niño');
     expect(html).toContain('Día 1 · ');
@@ -38,6 +39,11 @@ describe('plan-receipt.util (QUI-1060 F2)', () => {
     expect(html).toContain('Salida &lt;b&gt;');
     expect(html).not.toContain('Salida <b>');
     expect(html).toContain('Al hotel');
+  });
+
+  it('Ticket A: «Termina» lleva la fecha y la hora de fin de la reserva', () => {
+    const html = planReceiptHtml({ ...plan, end_date: '2099-12-12' }, '09:00:00');
+    expect(html).toMatch(/Termina:<\/span> [^<]*12[^<]*dic[^<]* · 9:00 a\. m\./);
   });
 
   it('a fecha libre dice «Fecha de inicio» y sin actividades no pinta itinerario', () => {

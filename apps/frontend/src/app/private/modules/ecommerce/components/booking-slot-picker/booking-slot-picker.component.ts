@@ -23,6 +23,10 @@ export interface AvailabilitySlot {
   start_time: string;
   end_time: string;
   available: number;
+  /** Ticket B: free seats of a service with seats (0 = full). */
+  total_available?: number;
+  /** QUI-1090: free booking without seats (the hour never fills). */
+  unlimited?: boolean;
 }
 
 @Component({
@@ -38,8 +42,25 @@ export class BookingSlotPickerComponent {
   readonly productVariantId = input<number | undefined>(undefined);
   readonly productName = input<string>('');
   readonly serviceDuration = input<number>(60);
-  readonly bookingMode = input<'provider_required' | 'free_booking'>(
+  readonly bookingMode = input<'provider_required' | 'free_booking' | 'hybrid'>(
     'provider_required',
+  );
+  /** Ticket B: seats of a booking without a professional (null = no limit). */
+  readonly slotCapacity = input<number | null>(null);
+  /**
+   * Ticket B (P2-1): booked without a professional — a free service, or a
+   * hybrid one (online it is booked without choosing a professional).
+   */
+  readonly freeMode = computed(
+    () => this.bookingMode() === 'free_booking' || this.bookingMode() === 'hybrid',
+  );
+  /**
+   * Ticket B (P2-1): the hours come from the server and only those with a
+   * free seat are offered (a hybrid service, or a free one with seats). A
+   * free service without seats keeps the synthetic grid.
+   */
+  readonly seatLimited = computed(
+    () => this.bookingMode() === 'hybrid' || (this.bookingMode() === 'free_booking' && this.slotCapacity() != null),
   );
 
   /**
@@ -183,7 +204,8 @@ export class BookingSlotPickerComponent {
     const normEnd = (initEnd ?? '').slice(0, 5);
     const normDate = initDate.slice(0, 10);
 
-    if (this.bookingMode() === 'free_booking' && normStart) {
+    if (this.freeMode() && normStart) {
+      if (this.seatLimited()) this.freeBookingSlots.set(this.serverFreeSlotsFor(normDate));
       const freeSlot = this.freeBookingSlots().find((s) => s.time === normStart);
       if (!freeSlot) return false;
       this.selectedDate.set(normDate);
@@ -243,7 +265,7 @@ export class BookingSlotPickerComponent {
     this.loading.set(true);
     this.errorLoading.set(false);
 
-    if (this.bookingMode() === 'free_booking') {
+    if (this.freeMode() && !this.seatLimited()) {
       // QUI-1123 r3: same free-entry grid as the booking page (an entry every 30 min).
       this.freeBookingSlots.set(freeEntryClockSlots(this.serviceDuration() || 60));
       this.loading.set(false);
@@ -286,6 +308,11 @@ export class BookingSlotPickerComponent {
           // al comportamiento por defecto (primera fecha con slots).
           const init = this.applyInitialSelection(slots);
           if (init) return;
+          if (this.seatLimited()) {
+            const firstWithSeat = this.availableDates().find((date) => this.serverFreeSlotsFor(date).length > 0);
+            if (firstWithSeat) this.selectDate(firstWithSeat);
+            return;
+          }
           if (slots.length > 0) {
             const firstAvailableDate = slots.find(
               (s: AvailabilitySlot) => s.available > 0,
@@ -305,6 +332,10 @@ export class BookingSlotPickerComponent {
   selectDate(date: string) {
     this.selectedDate.set(date);
     this.selectedSlot.set(null);
+    if (this.seatLimited()) {
+      this.selectedFreeSlot.set(null);
+      this.freeBookingSlots.set(this.serverFreeSlotsFor(date));
+    }
     this.slotsForSelectedDate.set(
       this.availableSlots().filter((s) => s.date === date && s.available > 0),
     );
@@ -360,6 +391,18 @@ export class BookingSlotPickerComponent {
     const suffix = h >= 12 ? 'PM' : 'AM';
     const displayH = h > 12 ? h - 12 : h === 0 ? 12 : h;
     return `${displayH}:${minutes} ${suffix}`;
+  }
+
+  /** Ticket B (P2-1): the server hours of `date` that still have a free seat. */
+  private serverFreeSlotsFor(date: string): { time: string; endTime: string }[] {
+    return this.availableSlots()
+      .filter(
+        (s) =>
+          (s.date ?? '').slice(0, 10) === date &&
+          !!s.start_time &&
+          (s.unlimited === true || s.total_available == null || s.total_available > 0),
+      )
+      .map((s) => ({ time: s.start_time.slice(0, 5), endTime: s.end_time.slice(0, 5) }));
   }
 
   hasAvailableSlotsForDate(date: string): boolean {

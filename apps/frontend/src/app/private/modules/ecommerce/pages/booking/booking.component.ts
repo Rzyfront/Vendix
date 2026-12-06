@@ -50,10 +50,11 @@ import {
   planPaxRangeText,
   toPaxCount,
 } from '../../../../../shared/utils/plan-quote.util';
-import { formatItineraryDate } from '../../../../../shared/utils/plan-itinerary.util';
+import { formatItineraryDate, formatPlanEnd } from '../../../../../shared/utils/plan-itinerary.util';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
 import {
   bookingTimes,
+  arrivalTimeLabel,
   formatArrivalTime,
   isDateOnlyBookingService,
 } from '../../../store/reservations/utils/service-duration.util';
@@ -132,6 +133,8 @@ export class BookingComponent implements OnInit {
                 if (!Array.isArray(list)) return null;
                 return list
                   .filter((slot) => String(slot.date ?? date).slice(0, 10) === date && !!slot.start_time)
+                  // Ticket B (P2-1): a service with seats only offers the hours with a free seat.
+                  .filter((slot) => slot.unlimited === true || slot.total_available == null || slot.total_available > 0)
                   .map((slot) => ({ time: slot.start_time, endTime: slot.end_time }));
               }),
               catchError(() => of(null)),
@@ -425,8 +428,16 @@ export class BookingComponent implements OnInit {
    * hour or less still ends inside the window.
    */
   readonly freeBookingSlots = computed(
-    () => this.freeBookingServerSlots() ?? freeEntryClockSlots(this.durationSource().minutes || 60),
+    () =>
+      this.freeBookingServerSlots() ??
+      // Ticket B (P2-1): a service with seats never falls back to hours nobody checked.
+      (this.seatLimited() ? [] : freeEntryClockSlots(this.durationSource().minutes || 60)),
   );
+  /** Ticket B (P2-1): booked without a professional against the service seats. */
+  readonly seatLimited = computed(() => {
+    const product = this.product();
+    return product?.booking_mode === 'hybrid' || product?.booking_slot_capacity != null;
+  });
   /** Entries the server offers for the chosen date (null while loading, or when the call failed). */
   readonly freeBookingServerSlots = signal<Array<{ time: string; endTime: string }> | null>(null);
   readonly freeBookingSlotsLoading = signal(false);
@@ -648,8 +659,11 @@ export class BookingComponent implements OnInit {
             if (!this.selectedVariantId() && response.data.variants?.length) {
               this.selectedVariantId.set(response.data.variants[0].id);
             }
+            // Ticket B (P2-1): online, a hybrid service is booked without a
+            // professional (its seats decide the hours), like a free one.
             this.isFreeBooking.set(
-              response.data.booking_mode === 'free_booking',
+              response.data.booking_mode === 'free_booking' ||
+                response.data.booking_mode === 'hybrid',
             );
             if (isBookedPlan(response.data)) {
               this.loadPlan();
@@ -694,6 +708,22 @@ export class BookingComponent implements OnInit {
 
   formatPlanDate(date: string): string {
     return formatItineraryDate(date);
+  }
+
+  /**
+   * Ticket A: end of a package of N days, N × 24 h after its entry, so «Termina» shows
+   * date and time. PR #1701 r2 (P2-2): the entry is the one the booking is saved with —
+   * the service arrival time, else the time picked (slot or free time), else 00:00.
+   */
+  formatPlanEnd(date: string): string {
+    return formatPlanEnd(date, arrivalTimeLabel(this.product()) ?? this.pickedStartTime() ?? '00:00');
+  }
+
+  /** Start time the booking sends (same choice as `confirmBooking`); null when it sends none. */
+  private pickedStartTime(): string | null {
+    if (this.isDaysService()) return null;
+    const time = this.usesSyntheticSlots() ? this.freeBookingTime() : this.selectedSlot()?.start_time;
+    return time ? String(time).slice(0, 5) : null;
   }
 
   /** Picking an event fixes its date (and its start time when it has one). */

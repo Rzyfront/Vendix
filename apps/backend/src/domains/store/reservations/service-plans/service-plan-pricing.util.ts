@@ -92,9 +92,22 @@ export {
   planDaysOf,
 } from '@common/utils/service-rules.util';
 
-/** Fecha de regreso (`YYYY-MM-DD`): salida + días − 1. Un plan de 1 día regresa el mismo día. */
+/**
+ * Legacy return date (`YYYY-MM-DD`): departure + days − 1 (a 1-day plan returned the
+ * same day). Only read for bookings saved before the N × 24 h rule and to accept the
+ * end date an older client still sends; new bookings end on `planEndDate`.
+ */
 export function planReturnDate(startDate: string, durationDays: number): string {
   return addDaysToDateString(startDate.slice(0, 10), Math.max(durationDays, 1) - 1);
+}
+
+/**
+ * Ticket A (QUI-1123 for packages) — end day (`YYYY-MM-DD`) of a package of N days:
+ * the departure + N days. The package runs exactly N × 24 h from its entry (it ends
+ * on that day at the entry time), like any other service of N days.
+ */
+export function planEndDate(startDate: string, durationDays: number): string {
+  return addDaysToDateString(startDate.slice(0, 10), Math.max(durationDays, 1));
 }
 
 /** Primer par de tramos que se solapan (por índice original), o null si no hay solape. */

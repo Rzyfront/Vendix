@@ -1346,9 +1346,10 @@ describe('CheckoutService - promotions and coupons', () => {
       );
     }
 
+    // Ticket A: a package of 2 days ends on departure + 2 (N × 24 h from its entry).
     const planResolution = {
       date: '2026-11-02',
-      endDate: '2026-11-03',
+      endDate: '2026-11-04',
       departureId: null,
       paxAdults: 4,
       paxChildren: 0,

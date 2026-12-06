@@ -57,9 +57,11 @@ import {
   isDateOnlyBooking,
   isMultiDayPlan,
   isPlanSale,
+  planDaysOf,
   planEndTime,
   planLineName,
   planResolutionAtEditedPrice,
+  withVariantService,
   type PlanVariantFields,
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
@@ -75,6 +77,15 @@ function planLineItem<T extends { unit_price: number }>(
 ): T {
   return planBooking ? markPlanLine(item, planBooking.price) : item;
 }
+
+/** Product fields a reschedule reads to keep the duration of a long service or package. */
+const RESCHEDULE_DURATION_SELECT = {
+  service_duration_minutes: true,
+  service_duration_unit: true,
+  service_pricing_type: true,
+  plan_duration_days: true,
+  rental_pricing_mode: true,
+} satisfies Prisma.productsSelect;
 
 @Injectable()
 export class ReservationsService {
@@ -146,6 +157,8 @@ export class ReservationsService {
         is_consultation: true,
         requires_station: true,
         booking_mode: true,
+        // Ticket B: the reschedule modal knows whether the service limits its seats.
+        booking_slot_capacity: true,
         // QUI-1090 (B6): la reserva de un servicio de días informa la hora de llegada.
         service_arrival_time: true,
         consultation_template_id: true,
@@ -269,6 +282,7 @@ export class ReservationsService {
         rental_pricing_mode: true,
         service_duration_minutes: true,
         booking_mode: true,
+        booking_slot_capacity: true,
         base_price: true,
         is_on_sale: true,
         sale_price: true,
@@ -415,11 +429,12 @@ export class ReservationsService {
 
     // 2-4. Professional, slot and customer checks (QUI-1089: shared with the
     // bookings created with a POS order, see `BookingRequestValidator`).
-    const { providerId: resolvedProviderId, availabilityChecked } =
+    const { providerId: resolvedProviderId, availabilityChecked, serviceSlotChecked } =
       await this.bookingRequestValidator.resolveProviderAndSlot(this.prisma, {
         storeId: store_id,
         productId: dto.product_id,
         bookingMode: product.booking_mode,
+        bookingSlotCapacity: product.booking_slot_capacity,
         providerId: dto.provider_id,
         customerId: dto.customer_id,
         date: dto.date,
@@ -430,6 +445,8 @@ export class ReservationsService {
         isOpenEnded,
         // Only a multi-day package skips the slot check; an hourly one keeps the normal flow.
         isPlan: !!planBooking && isMultiDayPlan(product),
+        // Ticket A r2: without a departure, a package with a professional checks its agenda.
+        planHasDeparture: planBooking?.departureId != null,
       });
     const shouldSkipAvailability = !availabilityChecked;
 
@@ -547,11 +564,41 @@ export class ReservationsService {
               },
             });
 
-            if (providerBooked > 0) {
+            // QUI-1168 / Ticket B: a professional who attends simultaneous services
+            // may hold two bookings at the very same time.
+            const providerConcurrent =
+              providerBooked > 0 &&
+              (
+                await tx.service_providers.findFirst({
+                  where: { id: resolvedProviderId },
+                  select: { allows_concurrent_services: true },
+                })
+              )?.allows_concurrent_services === true;
+            if (providerBooked > 0 && !providerConcurrent) {
               throw new ConflictException(
                 'El horario ya no está disponible (reservado por otro usuario)',
               );
             }
+          }
+
+          // Ticket B (P2-2): a booking that takes a seat of the service (free with
+          // seats, or hybrid without a professional) re-reads the seats in this
+          // serializable transaction, so two channels cannot take the last one.
+          if (
+            serviceSlotChecked &&
+            !(await this.availabilityService.serviceHasSeat(
+              tx,
+              { id: dto.product_id, booking_slot_capacity: product.booking_slot_capacity },
+              dto.date,
+              dto.start_time,
+              endTime,
+              undefined,
+              endDateValue,
+            ))
+          ) {
+            throw new ConflictException(
+              'El horario ya no está disponible (reservado por otro usuario)',
+            );
           }
 
           const orderIdForBooking = dto.order_id ?? preCreatedOrder?.id ?? null;
@@ -1009,15 +1056,28 @@ export class ReservationsService {
   /**
    * Hourly or minute-long package: it keeps the normal time-slot flow. A booking on a
    * departure that has a time starts then; the end is the start plus the service
-   * duration (also when the caller sends no end). A multi-day package is date-only and
-   * is handled by `applyTimelessStart`.
+   * duration (also when the caller sends no end).
+   * Ticket A: a package of N days is booked by date and runs exactly N × 24 h from its
+   * entry, like the POS: it enters at the service arrival time (else the time sent, else
+   * 00:00) and ends on the plan end day (`planEndDate`, departure + N) at that same time.
+   * The end time the client sends (the panel used to send 23:59) never counts.
    */
   private applyPlanTimeSlot(
-    product: { service_duration_minutes?: number | null; service_pricing_type?: string | null; plan_duration_days?: number | null; service_duration_unit?: string | null },
+    product: {
+      service_duration_minutes?: number | null;
+      service_pricing_type?: string | null;
+      plan_duration_days?: number | null;
+      service_duration_unit?: string | null;
+      service_arrival_time?: string | null;
+    },
     plan: PlanBookingResolution,
     dto: { start_time?: string; end_time?: string },
   ): void {
-    if (isMultiDayPlan(product)) return;
+    if (isMultiDayPlan(product)) {
+      dto.start_time = product.service_arrival_time ?? dto.start_time ?? '00:00';
+      dto.end_time = dto.start_time;
+      return;
+    }
     if (plan.departureTime) dto.start_time = plan.departureTime;
     const minutes = Number(product.service_duration_minutes ?? 0);
     if (plan.departureTime || !dto.end_time) {
@@ -1136,11 +1196,12 @@ export class ReservationsService {
   }
 
   /**
-   * QUI-1060: a plan booking with an event (its seats belong to that event) or a
-   * multi-day plan (return date, nights, itinerary) is not moved to another date.
-   * PR #1510 r5 P1-1: a package by hours or minutes at a free date has neither, so it
-   * is rescheduled as in develop: it keeps its people and price (the reschedule only
-   * moves date and times) and the new date must be a business day, as when booking.
+   * QUI-1060: a plan booking with an event (its seats belong to that event) is not
+   * moved to another date: its seats would stay counted on the old event.
+   * PR #1510 r5 P1-1 / Ticket A: a package at a free date (by hours, minutes or days)
+   * holds no seats, so it is rescheduled keeping its people and price (the reschedule
+   * only moves date and times) and the new date must be a business day, as when
+   * booking. A package of N days keeps its N × 24 h (`rescheduleLongEnd`).
    */
   private async assertReschedulableBooking(
     booking: { product_id: number | null; departure_id?: number | null; pax_adults?: number | null },
@@ -1150,21 +1211,6 @@ export class ReservationsService {
     if (booking.product_id === null) throw new BadRequestException(STATION_ONLY_BOOKING_UNSUPPORTED);
     if (booking.departure_id != null) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_016);
     if (booking.pax_adults == null) return;
-    const product = await this.prisma.products.findFirst({
-      where: { id: booking.product_id },
-      select: {
-        product_type: true,
-        service_pricing_type: true,
-        service_duration_minutes: true,
-        service_duration_unit: true,
-        plan_duration_days: true,
-        booking_mode: true,
-        requires_station: true,
-        requires_booking: true,
-        rental_pricing_mode: true,
-      },
-    });
-    if (isMultiDayPlan(product)) throw new VendixHttpException(ErrorCodes.SERVICE_PLAN_016);
     await this.servicePlans?.assertStoreOpenOn(booking.product_id, newDate.slice(0, 10));
   }
 
@@ -1221,10 +1267,10 @@ export class ReservationsService {
   ): Promise<{ endDate: string | null; endTime: string }> {
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { service_duration_minutes: true, rental_pricing_mode: true },
+      select: RESCHEDULE_DURATION_SELECT,
     });
     const long = product
-      ? await this.durationLongServiceEnd(product, booking.product_variant_id, date, startTime, endTime)
+      ? await this.rescheduleLongEnd(product, booking.product_variant_id, date, startTime, endTime)
       : null;
     const end = long?.fixed ? long.endTime : endTime;
     return { endDate: long?.endDate ?? bookingEndDateFor(date.slice(0, 10), startTime, end), endTime: end };
@@ -1253,6 +1299,34 @@ export class ReservationsService {
     if (!end) return null;
     if (product.rental_pricing_mode !== 'station_rate') return { ...end, fixed: true };
     return endTime?.slice(0, 5) === end.endTime ? { ...end, fixed: false } : null;
+  }
+
+  /**
+   * Ticket A — end of a reschedule. A package of N days (`isMultiDayPlan`, variant
+   * overrides applied) runs exactly N × 24 h from the new entry: it ends N days later
+   * at the entry time, with the days of `planDaysOf` (so an old package with only
+   * `plan_duration_days` and no duration in minutes also gets its full days). Any other
+   * service keeps `longServiceEndFor` (QUI-1123).
+   */
+  private async rescheduleLongEnd(
+    product: Prisma.productsGetPayload<{ select: typeof RESCHEDULE_DURATION_SELECT }>,
+    variantId: number | null | undefined,
+    date: string,
+    startTime: string | null | undefined,
+    endTime: string | null | undefined,
+  ): Promise<{ endDate: string; endTime: string; fixed: boolean } | null> {
+    const variant = variantId
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: variantId },
+          select: { service_duration_minutes: true, service_duration_unit: true, service_pricing_type: true },
+        })
+      : null;
+    const effective = withVariantService(product, variant);
+    if (startTime && product.rental_pricing_mode !== 'station_rate' && isMultiDayPlan(effective)) {
+      const end = longServiceEnd(date, startTime, (planDaysOf(effective) as number) * 24 * 60);
+      if (end) return { ...end, fixed: true };
+    }
+    return this.longServiceEndFor(product, variant, date, startTime, endTime);
   }
 
   /** `longServiceEndFor` reading the variant duration by id. */
@@ -1308,7 +1382,13 @@ export class ReservationsService {
     if (!product) {
       throw new NotFoundException('Producto/servicio no encontrado');
     }
-    if (product.booking_mode !== booking_mode_enum.provider_required || isPlanSale(product)) {
+    // Ticket B (agenda híbrida): a hybrid service validates the professional
+    // the person chooses, so its free professionals are listed too.
+    if (
+      (product.booking_mode !== booking_mode_enum.provider_required &&
+        product.booking_mode !== booking_mode_enum.hybrid) ||
+      isPlanSale(product)
+    ) {
       return { checked: false, providers: [] };
     }
     // Same fallback as `BookingRequestValidator`: with no active professional
@@ -1545,6 +1625,7 @@ export class ReservationsService {
         requires_station: true,
         rental_pricing_mode: true,
         booking_mode: true,
+        booking_slot_capacity: true,
         service_duration_minutes: true,
         service_duration_unit: true,
         service_pricing_type: true,
@@ -1628,13 +1709,17 @@ export class ReservationsService {
       ? planBooking.endDate
       : holdLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
-    if (!isFreeBooking && !(planBooking && isMultiDayPlan(product))) {
+    // Ticket B: a free service with a capacity checks its seats (`isSlotAvailable`
+    // answers true for one without a capacity); a hybrid one checks the chosen
+    // professional, or the service capacity without one.
+    const holdChecksSlot = !isFreeBooking || product.booking_slot_capacity != null;
+    if (holdChecksSlot && !(planBooking && isMultiDayPlan(product))) {
       const isAvailable = await this.availabilityService.isSlotAvailable(
         dto.product_id,
         dto.date,
         dto.start_time,
         dto.end_time,
-        undefined,
+        product.booking_mode === booking_mode_enum.hybrid ? dto.provider_id ?? undefined : undefined,
         undefined,
         holdEndDate,
       );
@@ -2545,11 +2630,11 @@ export class ReservationsService {
     const targetProviderId = dto.provider_id ?? booking.provider_id ?? undefined;
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { requires_station: true, booking_mode: true, service_duration_minutes: true, rental_pricing_mode: true },
+      select: { requires_station: true, booking_mode: true, ...RESCHEDULE_DURATION_SELECT },
     });
-    // QUI-1060 / QUI-1123: a service of N days keeps its full N x 24 h from the new entry.
+    // QUI-1060 / QUI-1123 / Ticket A: a service or package of N days keeps its full N x 24 h from the new entry.
     const rescheduleLongEnd = product
-      ? await this.durationLongServiceEnd(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
+      ? await this.rescheduleLongEnd(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
       : null;
     if (rescheduleLongEnd?.fixed) dto.end_time = rescheduleLongEnd.endTime;
     const rescheduleEndDate =

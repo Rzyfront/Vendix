@@ -39,6 +39,7 @@ import {
   windowSpan,
 } from '@common/utils/schedule-window.util';
 import { daysBetweenDateStrings } from '@common/utils/store-timezone.util';
+import { peakOverlap } from './service-slot-capacity.util';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -108,6 +109,8 @@ export class AvailabilityService {
       /** QUI-1100: the booking being rescheduled does not occupy its own time. */
       exclude_booking_id?: number;
       prisma?: StorePrismaService;
+      /** Ticket B (internal): a hybrid service read through its professionals only. */
+      providers_only?: boolean;
     } = {},
   ): Promise<AvailabilitySlot[]> {
     const { provider_id, product_variant_id, station_id, include_booked, prefer_provider_station, exclude_booking_id } = options;
@@ -121,6 +124,8 @@ export class AvailabilityService {
         service_duration_minutes: true,
         buffer_minutes: true,
         booking_mode: true,
+        // Ticket B: seats of the service without a professional (null = no limit).
+        booking_slot_capacity: true,
         requires_station: true,
         // QUI-1090 (B6): un servicio de días informa su hora de llegada.
         service_duration_unit: true,
@@ -192,6 +197,20 @@ export class AvailabilityService {
       return [];
     }
 
+    // Ticket B (agenda híbrida): without a chosen professional a hybrid service
+    // offers the store-hours grid limited by its capacity, and each slot says
+    // which professionals are free in it (the person may still pick one).
+    // With a professional it follows the `provider_required` path below.
+    if (product.booking_mode === booking_mode_enum.hybrid && !provider_id && !options.providers_only) {
+      return this.serviceCapacitySlots(product, date_from, date_to, duration, buffer, {
+        exclude_booking_id,
+        include_booked,
+        product_variant_id,
+        attachProviders: !options.prisma,
+        prisma: queryPrisma,
+      });
+    }
+
     let providers: {
       id: number;
       display_name: string;
@@ -222,6 +241,16 @@ export class AvailabilityService {
     }
 
     if (isFreeBooking) {
+      // Ticket B: a free service with a capacity counts its bookings; without
+      // one it keeps the legacy grid with no seats (QUI-1090 B5).
+      if (product.booking_slot_capacity != null) {
+        return this.serviceCapacitySlots(product, date_from, date_to, duration, buffer, {
+          exclude_booking_id,
+          include_booked,
+          attachProviders: false,
+          prisma: queryPrisma,
+        });
+      }
       return this.withArrivalTime(
         await this.generateGenericSlots(product_id, date_from, date_to, duration, buffer),
         product,
@@ -504,6 +533,196 @@ export class AvailabilityService {
     if (dayLongServiceMinutes(product) == null) return slots;
     const arrival = product.service_arrival_time ?? null;
     return slots.map((slot) => ({ ...slot, arrival_time: arrival }));
+  }
+
+  /**
+   * Ticket B (agenda híbrida) — slots of a service booked without a
+   * professional (free with a capacity, or hybrid): the store-hours grid of
+   * `generateGenericSlots`, each slot taking at most `booking_slot_capacity`
+   * bookings of this service at the same time (null = no limit). The booking
+   * being rescheduled does not take its own seat, so its time stays offered.
+   * `attachProviders` lists the professionals free in each slot (hybrid).
+   */
+  private async serviceCapacitySlots(
+    product: {
+      id: number;
+      booking_slot_capacity: number | null;
+      service_duration_minutes: number | null;
+      service_duration_unit?: string | null;
+      service_pricing_type?: string | null;
+      plan_duration_days: number | null;
+      service_arrival_time: string | null;
+    },
+    date_from: string,
+    date_to: string,
+    duration: number,
+    buffer: number,
+    options: {
+      exclude_booking_id?: number;
+      include_booked?: boolean;
+      product_variant_id?: number;
+      attachProviders: boolean;
+      prisma: StorePrismaService;
+    },
+  ): Promise<AvailabilitySlot[]> {
+    const generic = await this.generateGenericSlots(product.id, date_from, date_to, duration, buffer, options.prisma);
+    const capacity = product.booking_slot_capacity;
+
+    let freeProvidersFor: ((slot: AvailabilitySlot) => AvailableProvider[]) | null = null;
+    if (options.attachProviders) {
+      const providerSlots = await this.getAvailableSlots(product.id, date_from, date_to, {
+        product_variant_id: options.product_variant_id,
+        exclude_booking_id: options.exclude_booking_id,
+        include_booked: false,
+        providers_only: true,
+      });
+      freeProvidersFor = this.freeProvidersByContainment(providerSlots);
+    }
+
+    const bookings =
+      capacity == null
+        ? []
+        : await options.prisma.bookings.findMany({
+            where: {
+              product_id: product.id,
+              ...bookingsOverlappingRangeWhere(
+                addDaysToDateString(date_from, -1),
+                addDaysToDateString(date_to, daysReachedBy(duration)),
+              ),
+              ...occupyingBookingWhere(),
+              ...(options.exclude_booking_id ? { id: { not: options.exclude_booking_id } } : {}),
+            },
+            select: { date: true, end_date: true, start_time: true, end_time: true },
+          });
+
+    const slots: AvailabilitySlot[] = [];
+    for (const slot of generic) {
+      const available_providers = freeProvidersFor?.(slot) ?? [];
+      if (capacity == null) {
+        slots.push({ ...slot, available_providers });
+        continue;
+      }
+      const span = this.slotSpanFor(slot.start_time, slot.end_time, slot.date, slot.end_date);
+      const booked = peakOverlap(
+        bookings.map((b) => bookingMinuteSpan(b, slot.date)),
+        span,
+      );
+      const remaining = Math.max(0, capacity - booked);
+      if (remaining === 0 && options.include_booked === false) continue;
+      const { unlimited: _unlimited, ...limited } = slot;
+      slots.push({
+        ...limited,
+        available_providers,
+        total_available: remaining,
+        total_capacity: capacity,
+        booked_count: booked,
+        is_booked: remaining === 0,
+      });
+    }
+    return this.withArrivalTime(slots, product);
+  }
+
+  /**
+   * Ticket B (P2-3) — which professionals are free during a store-grid slot.
+   * Their own grid may start at another time than the store (store 08:00,
+   * professional 09:15), so an exact `date|start|end` match would leave the
+   * hour without anybody. A professional is free in a slot when the slot lies
+   * inside the union of that professional's free slots (back-to-back ones
+   * merge). An exact match is still contained, so aligned grids are unchanged.
+   */
+  private freeProvidersByContainment(
+    providerSlots: AvailabilitySlot[],
+  ): (slot: AvailabilitySlot) => AvailableProvider[] {
+    const absoluteSpan = (slot: AvailabilitySlot): Span => {
+      const span = this.slotSpanFor(slot.start_time, slot.end_time, slot.date, slot.end_date);
+      const dayStart = Date.parse(`${slot.date.slice(0, 10)}T00:00:00.000Z`) / 60000;
+      return { startMin: dayStart + span.startMin, endMin: dayStart + span.endMin };
+    };
+    const byProvider = new Map<number, { provider: AvailableProvider; spans: Span[] }>();
+    for (const slot of providerSlots) {
+      const span = absoluteSpan(slot);
+      for (const provider of slot.available_providers ?? []) {
+        const entry = byProvider.get(provider.id) ?? { provider, spans: [] };
+        entry.spans.push(span);
+        byProvider.set(provider.id, entry);
+      }
+    }
+    const merged = [...byProvider.values()].map(({ provider, spans }) => {
+      const sorted = [...spans].sort((a, b) => a.startMin - b.startMin);
+      const runs: Span[] = [];
+      for (const span of sorted) {
+        const last = runs[runs.length - 1];
+        if (last && span.startMin <= last.endMin) last.endMin = Math.max(last.endMin, span.endMin);
+        else runs.push({ ...span });
+      }
+      return { provider, runs };
+    });
+    return (slot) => {
+      const span = absoluteSpan(slot);
+      return merged
+        .filter(({ runs }) => runs.some((run) => run.startMin <= span.startMin && run.endMin >= span.endMin))
+        .map(({ provider }) => provider);
+    };
+  }
+
+  /**
+   * Ticket B (agenda híbrida) — a booking without a professional of a free
+   * service with a capacity, or of a hybrid service: it starts inside the
+   * store hours (when the store configured them; a service of days keeps its
+   * arrival time) and the service has a free seat at that time.
+   */
+  private async serviceSlotFits(
+    product: { id: number; store_id: number; booking_slot_capacity: number | null },
+    date: string,
+    start_time: string,
+    end_time: string,
+    exclude_booking_id?: number,
+    end_date?: string | null,
+  ): Promise<boolean> {
+    const dateStr = date.slice(0, 10);
+    const slot = this.slotSpanFor(start_time, end_time, dateStr, end_date);
+    if (!isMultiDaySpan(slot.endMin - slot.startMin)) {
+      const storeHoursMap = await this.businessHoursService.loadStoreHours(product.store_id);
+      if (storeHoursMap.size > 0) {
+        const coverage = coverageForDate(storeHoursMap, new Date(`${dateStr}T00:00:00.000Z`).getUTCDay());
+        if (!startsWithinSpans(coverage, slot.startMin)) return false;
+      }
+    }
+    return this.serviceHasSeat(this.prisma, product, date, start_time, end_time, exclude_booking_id, end_date);
+  }
+
+  /**
+   * Ticket B (P2-2) — the seat count alone of `serviceSlotFits`, read through
+   * `db`. The booking writer calls it with its serializable transaction right
+   * before inserting, so two channels racing for the last seat cannot both
+   * take it (the same re-check the professional path already does).
+   */
+  async serviceHasSeat(
+    db: Pick<Prisma.TransactionClient, 'bookings'>,
+    product: { id: number; booking_slot_capacity: number | null },
+    date: string,
+    start_time: string,
+    end_time: string,
+    exclude_booking_id?: number,
+    end_date?: string | null,
+  ): Promise<boolean> {
+    const capacity = product.booking_slot_capacity;
+    if (capacity == null) return true;
+    const dateStr = date.slice(0, 10);
+    const slot = this.slotSpanFor(start_time, end_time, dateStr, end_date);
+    const bookings = await db.bookings.findMany({
+      where: {
+        product_id: product.id,
+        ...bookingsOverlappingRangeWhere(
+          addDaysToDateString(dateStr, -1),
+          addDaysToDateString(dateStr, Math.max(1, Math.ceil(slot.endMin / 1440))),
+        ),
+        ...occupyingBookingWhere(),
+        ...(exclude_booking_id ? { id: { not: exclude_booking_id } } : {}),
+      },
+      select: { date: true, end_date: true, start_time: true, end_time: true },
+    });
+    return peakOverlap(bookings.map((b) => bookingMinuteSpan(b, dateStr)), slot) < capacity;
   }
 
   /**
@@ -858,14 +1077,21 @@ export class AvailabilityService {
     // Obtener booking_mode del producto
     const product = await this.prisma.products.findFirst({
       where: { id: product_id },
-      select: { booking_mode: true },
+      select: { id: true, store_id: true, booking_mode: true, booking_slot_capacity: true },
     });
 
     if (!product) return false;
 
-    // free_booking siempre esta disponible
+    // free_booking siempre esta disponible, salvo que el servicio tenga cupos (Ticket B).
     if (product.booking_mode === booking_mode_enum.free_booking) {
-      return true;
+      if (product.booking_slot_capacity == null) return true;
+      return this.serviceSlotFits(product, date, start_time, end_time, exclude_booking_id, end_date);
+    }
+
+    // Ticket B (agenda híbrida): without a professional the service capacity
+    // decides; with one, the professional's agenda (below) does.
+    if (product.booking_mode === booking_mode_enum.hybrid && !provider_id) {
+      return this.serviceSlotFits(product, date, start_time, end_time, exclude_booking_id, end_date);
     }
 
     if (provider_id) {
@@ -957,6 +1183,61 @@ export class AvailabilityService {
     }
 
     return available;
+  }
+
+  /**
+   * Ticket A r2 (PR #1701) — agenda of a package of N days that requires a
+   * professional (no departure): it runs N x 24 h, through nights outside any
+   * working window, so only the professional's own bookings over the real span
+   * (`date start_time` → `end_date end_time`) can block it; the working hours do
+   * not (the entry may be 00:00 when the service has no arrival time). Read in
+   * the opposite direction, the booking it saves keeps the professional busy on
+   * every day of the package (`isProviderAvailableForSlot` reads multi-day
+   * bookings by their real interval).
+   */
+  async isProviderFreeForSpan(
+    provider_id: number,
+    product_id: number,
+    date: string,
+    start_time: string,
+    end_time: string,
+    exclude_booking_id?: number,
+    end_date?: string | null,
+  ): Promise<boolean> {
+    const assignment = await this.prisma.provider_services.findFirst({
+      where: { provider_id, product_id },
+    });
+    if (!assignment) return false;
+    const dateStr = this.formatDate(new Date(date));
+    return this.providerHasNoBookingOverlap(
+      provider_id,
+      dateStr,
+      this.slotSpanFor(start_time, end_time, dateStr, end_date),
+      exclude_booking_id,
+    );
+  }
+
+  /** Ticket A r2 — active professionals of the service free over the package span; see `isProviderFreeForSpan`. */
+  async getProvidersFreeForSpan(
+    product_id: number,
+    date: string,
+    start_time: string,
+    end_time: string,
+    exclude_booking_id?: number,
+    end_date?: string | null,
+  ): Promise<AvailableProvider[]> {
+    const dateStr = this.formatDate(new Date(date));
+    const slot = this.slotSpanFor(start_time, end_time, dateStr, end_date);
+    const providers = await this.prisma.service_providers.findMany({
+      where: { is_active: true, services: { some: { product_id } } },
+      select: { id: true, display_name: true, avatar_url: true },
+    });
+    const free: AvailableProvider[] = [];
+    for (const provider of providers) {
+      if (!(await this.providerHasNoBookingOverlap(provider.id, dateStr, slot, exclude_booking_id))) continue;
+      free.push({ id: provider.id, display_name: provider.display_name || '', avatar_url: provider.avatar_url });
+    }
+    return free;
   }
 
   /**
@@ -1128,6 +1409,20 @@ export class AvailabilityService {
       startsWithinSpans(storeCoverage, slot.startMin);
     if (!(insideBlock && insideStore) && !longServiceEntry) return false;
 
+    return this.providerHasNoBookingOverlap(provider_id, dateStr, slot, exclude_booking_id);
+  }
+
+  /**
+   * True when no occupying booking of the provider overlaps `slot` (minutes from
+   * 00:00 of `dateStr`). A provider with simultaneous services (QUI-1168) is
+   * always free.
+   */
+  private async providerHasNoBookingOverlap(
+    provider_id: number,
+    dateStr: string,
+    slot: Span,
+    exclude_booking_id?: number,
+  ): Promise<boolean> {
     // QUI-1168: a provider with simultaneous services fits any slot of its schedule.
     if ((await this.concurrentProviderIds(this.prisma, [provider_id])).has(provider_id)) return true;
 
@@ -1289,6 +1584,8 @@ export class AvailabilityService {
     date_to: string,
     duration: number,
     buffer: number,
+    /** Ticket B: the caller's client (the unscoped one of the public day overview). */
+    db: StorePrismaService = this.prisma,
   ): Promise<AvailabilitySlot[]> {
     const slots: AvailabilitySlot[] = [];
     // S21: blocks belong to the day they start; scan one day before the range.
@@ -1300,12 +1597,12 @@ export class AvailabilityService {
     // siempre la del horario de la tienda.
 
     // Resolve the store's business-hours master calendar.
-    const product = await this.prisma.products.findFirst({
+    const product = await db.products.findFirst({
       where: { id: product_id },
       select: { store_id: true },
     });
     const storeHoursMap = product
-      ? await this.businessHoursService.loadStoreHours(product.store_id)
+      ? await this.businessHoursService.loadStoreHours(product.store_id, db)
       : new Map<number, ClockWindow[]>();
     // QUI-1154: configured store hours decide the open days, the same rule as
     // the station path and the booking validator: a Saturday or Sunday enabled
@@ -1313,7 +1610,7 @@ export class AvailabilityService {
     // `working_days` setting (Mon-Fri default, no UI edits it) only backs the
     // legacy 08:00-18:00 window of a store that never configured its hours.
     const configuredHours = storeHoursMap.size > 0;
-    const workingDays = configuredHours ? [] : await this.getStoreWorkingDays(product_id);
+    const workingDays = configuredHours ? [] : await this.getStoreWorkingDays(product_id, db);
 
     for (const currentDate of dates) {
       const dateStr = this.formatDate(currentDate);
@@ -1585,9 +1882,36 @@ export class AvailabilityService {
 
     const product = await db.products.findFirst({
       where: { id: product_id },
-      select: { id: true, store_id: true, requires_station: true, booking_mode: true },
+      select: { id: true, store_id: true, requires_station: true, booking_mode: true, booking_slot_capacity: true },
     });
     if (!product) return [];
+
+    // Ticket B (agenda híbrida): a free service with a capacity, or a hybrid
+    // one without a chosen professional, counts the free slots of its grid
+    // (its seats), the same answer as `getAvailableSlots`.
+    const servedByCapacity =
+      !product.requires_station &&
+      ((product.booking_mode === booking_mode_enum.free_booking && product.booking_slot_capacity != null) ||
+        (product.booking_mode === booking_mode_enum.hybrid && !provider_id));
+    if (servedByCapacity) {
+      const slots = await this.getAvailableSlots(product_id, date_from, date_to, {
+        product_variant_id,
+        include_booked: false,
+        prisma: db as unknown as StorePrismaService,
+      });
+      const timezone = await resolveStoreTimezone(db as unknown as StorePrismaService, product.store_id);
+      const now = localCivil(new Date(), timezone);
+      const today = `${now.year}-${pad2(now.month)}-${pad2(now.day)}`;
+      const nowHHMM = `${pad2(now.hour)}:${pad2(now.minute)}`;
+      const unlimited = product.booking_slot_capacity == null;
+      return this.getDatesInRange(date_from, date_to).map((date) => {
+        const dateKey = this.formatDate(date);
+        const count = slots.filter(
+          (slot) => slot.date === dateKey && slot.total_available > 0 && !(dateKey === today && slot.start_time < nowHHMM),
+        ).length;
+        return { date: dateKey, has_slots: count > 0, slots_count: count, ...(unlimited ? { unlimited: true } : {}) };
+      });
+    }
 
     if (product.requires_station) {
       this.assertAvailabilityRange(date_from, date_to);

@@ -41,7 +41,12 @@
     } @else if (selectedDate()) {
       <div class="time-selector">
         <p class="section-label">Horarios disponibles</p>
-        @if (bookingMode() === "free_booking") {
+        @if (freeMode()) {
+          @if (seatLimited() && visibleFreeSlots().length === 0) {
+            <div class="no-slots">
+              <p>Sin disponibilidad para esta fecha</p>
+            </div>
+          }
           <div class="time-grid">
             @for (slot of visibleFreeSlots(); track slot.time) {
               <button
@@ -83,7 +88,7 @@
       </div>
     }
 
-    @if (!daysService() && bookingMode() !== "free_booking" && availableSlots().length === 0) {
+    @if (!daysService() && (!freeMode() || seatLimited()) && availableSlots().length === 0) {
       <div class="no-slots">
         <p>No hay horarios disponibles en los proximos 14 dias</p>
       </div>

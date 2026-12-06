@@ -22,6 +22,7 @@ import { ProductsService } from '../../../products/services/products.service';
 import { Product } from '../../../products/interfaces/product.interface';
 import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
 import { isPlanBooking } from '../../utils/plan-receipt.util';
+import { isHybridBooking } from '../../utils/service-duration.util';
 import {
   planTaskOwnerLabel,
   planTaskStatusClass,
@@ -29,7 +30,7 @@ import {
   sortPlanTasks,
 } from '../../utils/plan-tasks.util';
 import { windowMinutes } from '../../../../../../shared/utils/schedule-window.util';
-import { formatItineraryDate } from '../../../../../../shared/utils/plan-itinerary.util';
+import { formatItineraryDate, formatPlanEnd } from '../../../../../../shared/utils/plan-itinerary.util';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -133,9 +134,11 @@ export class BookingDetailModalComponent {
    */
   showProviderPicker = computed(
     () =>
-      !this.isFreeBooking() &&
-      (this.providerIssue() !== null || this.switchedProvider()) &&
-      this.alternativeProviders().length > 0,
+      (!this.isFreeBooking() &&
+        (this.providerIssue() !== null || this.switchedProvider()) &&
+        this.alternativeProviders().length > 0) ||
+      // Ticket B (agenda híbrida): the professional is optional, so it can always be chosen.
+      (this.isHybrid() && this.serviceProviders().length > 0),
   );
 
   providerIssueMessage = computed(() => {
@@ -167,6 +170,12 @@ export class BookingDetailModalComponent {
   isFreeBooking = computed(
     () => this.booking()?.product?.booking_mode === 'free_booking',
   );
+
+  /**
+   * Ticket B (agenda híbrida): with a professional the reschedule follows their
+   * agenda; without one («Sin profesional») the service seats and store hours.
+   */
+  isHybrid = computed(() => isHybridBooking(this.booking()?.product?.booking_mode));
 
   rescheduleProviderName = computed(() => {
     const id = this.rescheduleProviderId();
@@ -437,6 +446,7 @@ export class BookingDetailModalComponent {
   /** S15: group, return date and public itinerary of a plan booking; null hides the section. */
   readonly planItinerary = signal<PlanBookingItinerary | null>(null);
   protected readonly itineraryDate = formatItineraryDate;
+  protected readonly planEnd = formatPlanEnd;
   /** «4 adultos y 2 niños»; empty when the booking has no group. */
   readonly planPaxLabel = computed(() => {
     const b = this.booking();
@@ -599,7 +609,8 @@ export class BookingDetailModalComponent {
       });
   }
 
-  selectRescheduleProvider(providerId: number): void {
+  /** `null` = «Sin profesional» (Ticket B: only a hybrid booking without a professional offers it). */
+  selectRescheduleProvider(providerId: number | null): void {
     if (this.rescheduleProviderId() === providerId) return;
     this.rescheduleProviderId.set(providerId);
     this.providerIssue.set(null);

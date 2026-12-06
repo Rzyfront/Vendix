@@ -277,6 +277,7 @@ describe('BookingRequestValidator — slot rejected message (QUI-1157)', () => {
     await expect(validator.resolveProviderAndSlot(db, { ...base, providerId: 7 })).resolves.toEqual({
       providerId: 7,
       availabilityChecked: true,
+      serviceSlotChecked: false,
     });
     expect(availability.isSlotAvailable).toHaveBeenCalledWith(9, '2026-12-10', '15:00', '16:00', 7, undefined, undefined);
   });
@@ -286,7 +287,7 @@ describe('BookingRequestValidator — slot rejected message (QUI-1157)', () => {
 
     await expect(
       validator.resolveProviderAndSlot(db, { ...base, bookingMode: booking_mode_enum.free_booking, providerId: 7 }),
-    ).resolves.toEqual({ providerId: 7, availabilityChecked: false });
+    ).resolves.toEqual({ providerId: 7, availabilityChecked: false, serviceSlotChecked: false });
     expect(availability.isSlotAvailable).not.toHaveBeenCalled();
   });
 });

@@ -1386,6 +1386,8 @@ describe('CatalogService public smart search (D.3)', () => {
         'available_stock_units',
         'base_price',
         'booking_mode',
+        // Ticket B: seats of a booking without a professional (public booking rule, not a cost).
+        'booking_slot_capacity',
         'brand',
         'categories',
         'description',

@@ -1,6 +1,8 @@
 import {
   activitiesOutsideDuration,
+  formatClockTime,
   formatPlanDuration,
+  formatPlanEnd,
   groupItineraryByDay,
   itineraryDayDate,
 } from './plan-itinerary.util';
@@ -46,5 +48,14 @@ describe('plan-itinerary.util (QUI-1060 F2)', () => {
     expect(formatPlanDuration(3, 2)).toBe('3 días / 2 noches');
     expect(formatPlanDuration(1, 0)).toBe('1 día');
     expect(formatPlanDuration(null)).toBe('');
+  });
+
+  it('Ticket A: formatPlanEnd muestra la fecha y la hora en que termina el paquete', () => {
+    expect(formatPlanEnd('2099-12-12', '09:00')).toMatch(/12.*dic.*2099 · 9:00 a\. m\.$/);
+    expect(formatPlanEnd('2099-12-12', '14:30:00')).toMatch(/ · 2:30 p\. m\.$/);
+    expect(formatPlanEnd('2099-12-12', '00:00')).toMatch(/ · 12:00 a\. m\.$/);
+    expect(formatPlanEnd('2099-12-12', null)).not.toContain('·');
+    expect(formatPlanEnd(null, '09:00')).toBe('');
+    expect(formatClockTime('25:00')).toBe('');
   });
 });

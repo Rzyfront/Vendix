@@ -118,6 +118,8 @@ const BOOKABLE_PRODUCT_SELECT = {
   requires_station: true,
   rental_pricing_mode: true,
   booking_mode: true,
+  // Ticket B: seats of the service without a professional (null = no limit).
+  booking_slot_capacity: true,
   usage_nature: true,
   is_ingredient: true,
   is_sellable: true,
@@ -392,6 +394,7 @@ export class OrderLineBookingsService {
       storeId,
       productId,
       bookingMode: product.booking_mode,
+      bookingSlotCapacity: product.booking_slot_capacity,
       providerId: b.provider_id ?? null,
       customerId: input.customerId,
       date: b.date!,
@@ -500,6 +503,7 @@ export class OrderLineBookingsService {
       storeId,
       productId: line.productId,
       bookingMode: product.booking_mode,
+      bookingSlotCapacity: product.booking_slot_capacity,
       providerId: b.provider_id ?? null,
       customerId,
       date: b.date!,
@@ -508,6 +512,8 @@ export class OrderLineBookingsService {
       endDate,
       // Only a multi-day package skips the slot check; an hourly one keeps the normal flow.
       isPlan: !!plan && isMultiDayPlan(product),
+      // Ticket A r2: without a departure, a package with a professional checks its agenda.
+      planHasDeparture: plan?.departureId != null,
       // r2 P2-2: the auto-assigned professional must also be free of the
       // bookings this same sale already created (read with the transaction).
       isProviderFree: product.requires_station
