@@ -1502,7 +1502,9 @@ export class ProductCreatePageComponent {
       ? 'Sin reserva previa'
       : c.bookingMode === 'free_booking'
         ? 'Reserva libre'
-        : c.bookingMode === 'provider_required'
+        : c.bookingMode === 'hybrid'
+          ? 'Reserva híbrida'
+          : c.bookingMode === 'provider_required'
           ? 'Reserva con profesional'
           : 'Elige el modo de reserva';
     return `Servicio · ${modality} · ${booking}`;
@@ -2020,6 +2022,7 @@ export class ProductCreatePageComponent {
         plan_recommendations: '',
         requires_booking: false,
         booking_mode: null,
+        booking_slot_capacity: null,
         is_recurring: false,
         is_eligible_for_home_service: false,
         service_instructions: '',
@@ -3156,6 +3159,8 @@ export class ProductCreatePageComponent {
         requires_booking: [false],
         requires_station: [false],
         booking_mode: [null],
+        // Ticket B: seats of the service without a professional (free / hybrid); empty = no limit.
+        booking_slot_capacity: [null as number | null, [Validators.min(1), Validators.max(1000)]],
         is_recurring: [false],
         recurrence_interval_days: [30, [Validators.required, Validators.min(1)]],
         service_instructions: [''],
@@ -3540,6 +3545,7 @@ export class ProductCreatePageComponent {
       requires_booking: product.requires_booking || false,
       requires_station: product.requires_station || false,
       booking_mode: product.booking_mode || null,
+      booking_slot_capacity: product.booking_slot_capacity ?? null,
       is_recurring: product.is_recurring || false,
       recurrence_interval_days: product.recurrence_interval_days || 30,
       service_instructions: product.service_instructions || '',
@@ -5609,6 +5615,17 @@ export class ProductCreatePageComponent {
     return { service_arrival_time: value };
   }
 
+  /**
+   * Ticket B (agenda híbrida): the seats only apply to a service booked without a
+   * professional (free or hybrid). Empty clears the limit; a service with a
+   * professional does not send the key, so its stored value is untouched.
+   */
+  private bookingSlotCapacityPayload(formValue: Record<string, any>): { booking_slot_capacity?: number | null } {
+    const mode = formValue['booking_mode'];
+    if (!formValue['requires_booking'] || (mode !== 'free_booking' && mode !== 'hybrid')) return {};
+    return { booking_slot_capacity: this.numOrNull(formValue['booking_slot_capacity']) };
+  }
+
   /** El formulario del servicio es de tipo paquete: muestra la sección «Plan / paquete». */
   isPackageService(): boolean {
     return this.productForm.get('service_pricing_type')?.value === 'package';
@@ -5830,6 +5847,7 @@ export class ProductCreatePageComponent {
         requires_booking: !!formValue.requires_booking,
         requires_station: !!formValue.requires_station,
         booking_mode: formValue.booking_mode || undefined,
+        ...this.bookingSlotCapacityPayload(formValue),
         is_recurring: !!formValue.is_recurring,
         recurrence_interval_days: formValue.is_recurring ? Number(formValue.recurrence_interval_days || 30) : undefined,
         service_instructions: formValue.service_instructions || undefined,

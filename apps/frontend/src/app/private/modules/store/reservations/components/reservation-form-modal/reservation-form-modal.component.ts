@@ -43,7 +43,13 @@ import {
   isLongServiceSpan,
   windowSpan,
 } from '../../../../../../shared/utils/schedule-window.util';
-import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
+import {
+  arrivalTimeLabel,
+  isDateOnlyBookingService,
+  isHybridBooking,
+  isProviderOptional,
+  usesServiceSlots,
+} from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
   computePlanEndDate,
@@ -144,6 +150,12 @@ export class ReservationFormModalComponent {
   selectedProvider = signal<any>(null);
   loadingProviders = signal(false);
   isFreeBooking = signal(false);
+  /** Ticket B (agenda híbrida): provider optional like free booking, but validated when chosen. */
+  isHybrid = signal(false);
+  /** Ticket B: the slot grid with free hours applies (hybrid, or free with seats). */
+  readonly showsServiceSlots = computed(() => usesServiceSlots(this.selectedService()));
+  /** Free booking ignores the optional provider for slots; a hybrid one follows it. */
+  readonly ignoresProvider = computed(() => this.isFreeBooking() && !this.isHybrid());
 
   // Slots
   availableSlots = signal<AvailabilitySlot[]>([]);
@@ -1209,8 +1221,9 @@ export class ReservationFormModalComponent {
     if (this.initialProduct()) {
       const product = this.initialProduct();
       this.selectedService.set(product);
-      this.isFreeBooking.set(product.booking_mode === 'free_booking');
-      if (product.booking_mode === 'free_booking') this.loadFreeProviders(product.id);
+      this.isFreeBooking.set(isProviderOptional(product.booking_mode));
+      this.isHybrid.set(isHybridBooking(product.booking_mode));
+      if (isProviderOptional(product.booking_mode)) this.loadFreeProviders(product.id);
       if (product.requires_station) this.loadStations();
       // Auto-set today's date para el flujo desde POS
       const today = new Date();
@@ -1343,15 +1356,16 @@ export class ReservationFormModalComponent {
   selectService(service: any): void {
     this.stationEndDate.set('');
     this.selectedService.set(service);
-    this.isFreeBooking.set(service.booking_mode === 'free_booking');
+    this.isFreeBooking.set(isProviderOptional(service.booking_mode));
+    this.isHybrid.set(isHybridBooking(service.booking_mode));
     this.selectedStation.set(null);
     this.stations.set([]);
     this.selectedProvider.set(null);
     this.providers.set([]);
     if (service.requires_station) this.loadStations();
     this.planEntryInput.set('');
-    // F9 (free booking) and PR #1701 r2 (a package may need its guide on step 0).
-    if (service.booking_mode === 'free_booking' || service.service_pricing_type === 'package') {
+    // F9 (free/hybrid booking) and PR #1701 r2 (a package may need its guide on step 0).
+    if (isProviderOptional(service.booking_mode) || service.service_pricing_type === 'package') {
       this.loadFreeProviders(service.id);
     }
   }
@@ -1370,6 +1384,7 @@ export class ReservationFormModalComponent {
   enterStationOnly(): void {
     this.selectedService.set(null);
     this.isFreeBooking.set(false);
+    this.isHybrid.set(false);
     this.selectedStation.set(null);
     this.stations.set([]);
     this.selectedProvider.set(null);
@@ -1407,6 +1422,11 @@ export class ReservationFormModalComponent {
   onFreeProviderChange(value: unknown): void {
     const provider = this.providers().find((entry) => String(entry.id) === String(value ?? '')) ?? null;
     this.selectProvider(provider);
+    // Ticket B: in a hybrid service the free hours depend on the chosen provider.
+    if (this.isHybrid() && this.currentStep() === this.slotStep()) {
+      this.selectedSlot.set(null);
+      this.loadAvailableSlots();
+    }
   }
 
   private loadStations(): void {
@@ -1698,7 +1718,7 @@ export class ReservationFormModalComponent {
     }
     // Load provider schedule for time validation. QUI-1090 (r3 P2-1): in free booking the
     // optional provider is only who attends; slots and validation keep the store's hours.
-    if (provider?.id && !this.isFreeBooking()) {
+    if (provider?.id && !this.ignoresProvider()) {
       this.reservationsService.getProviderSchedule(provider.id).subscribe({
         next: (blocks) => this.providerScheduleBlocks.set(blocks || []),
         error: () => this.providerScheduleBlocks.set([]),
@@ -1715,7 +1735,9 @@ export class ReservationFormModalComponent {
 
     // QUI-1090 (r3 P2-1): free booking never filters slots by the optional provider (the
     // backend answers no slots for a provider in free booking), same as the detail modal.
-    const providerId = this.isFreeBooking() ? undefined : this.selectedProvider()?.id;
+    // Ticket B: a hybrid service filters by the chosen provider (their agenda) or,
+    // without one, gets the service grid limited by its seats.
+    const providerId = this.ignoresProvider() ? undefined : this.selectedProvider()?.id;
     const variantId = this.selectedVariant()?.id;
 
     // Step 3 (Horario) now shows a SINGLE day view, so we only need to
@@ -1802,7 +1824,7 @@ export class ReservationFormModalComponent {
   private chosenProviderBusyMessage(date: string, startTime: string, endTime: string): string | null {
     if (this.skipAvailabilityCheck()) return null;
     const provider = this.selectedProvider();
-    if (!provider?.id || this.isFreeBooking() || this.requiresStation()) return null;
+    if (!provider?.id || this.ignoresProvider() || this.requiresStation()) return null;
     const day = date.split('T')[0];
     const start = this.timeToMinutes(startTime);
     let end = this.timeToMinutes(endTime);

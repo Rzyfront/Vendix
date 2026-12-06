@@ -421,6 +421,8 @@ const REQUIRED_COLUMNS = [
   'subscription_plans.terms_text',
   'subscription_plans.terms_version',
   'subscription_plans.is_api_plan',
+  // Ticket B agenda híbrida (20270220090000): todo SELECT de products la nombra.
+  'products.booking_slot_capacity',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -510,6 +512,8 @@ const REQUIRED_ENUM_VALUES = {
   crm_message_status_enum: ['sending'],
   // Transferencias: recepción parcial y cierre con pérdida (20261215090000).
   transfer_status_enum: ['partially_received', 'closed_with_loss'],
+  // Ticket B agenda híbrida (20270220090000): profesional opcional por servicio.
+  booking_mode_enum: ['hybrid'],
 };
 
 /** La identidad única de un abono CxC manual evita refund duplicado por retry. */

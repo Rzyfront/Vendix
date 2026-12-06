@@ -12,6 +12,10 @@ export interface AvailabilitySlot {
   /** Day the slot ends when it is not its start day (a service that crosses midnight). */
   end_date?: string;
   available: number;
+  /** Ticket B: free seats of a service with seats (0 = full); absent on other services. */
+  total_available?: number;
+  /** QUI-1090: free booking without seats (the hour never fills). */
+  unlimited?: boolean;
   station_id?: number;
   station_name?: string;
   /** The station requires a deposit or a payment to book (A12): hold + payment page. */

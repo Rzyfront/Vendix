@@ -39,7 +39,7 @@ describe('BookingRequestValidator — package of N days with a guide', () => {
   it('without a guide, assigns a free one over the whole package', async () => {
     const { validator, availability, db } = build();
     const result = await validator.resolveProviderAndSlot(db as any, tour);
-    expect(result).toEqual({ providerId: 4, availabilityChecked: true });
+    expect(result).toEqual({ providerId: 4, availabilityChecked: true, serviceSlotChecked: false });
     expect(availability.getProvidersFreeForSpan).toHaveBeenCalledWith(9, '2026-12-10', '09:00', '09:00', undefined, '2026-12-12');
     expect(availability.isProviderFreeForSpan).toHaveBeenCalledWith(4, 9, '2026-12-10', '09:00', '09:00', undefined, '2026-12-12');
   });
@@ -59,7 +59,7 @@ describe('BookingRequestValidator — package of N days with a guide', () => {
   it('«Agendar sin verificar disponibilidad» keeps saving the chosen guide without the check', async () => {
     const { validator, availability, db } = build({ freeForSpan: false });
     const result = await validator.resolveProviderAndSlot(db as any, { ...tour, providerId: 4, skipAvailabilityCheck: true });
-    expect(result).toEqual({ providerId: 4, availabilityChecked: false });
+    expect(result).toEqual({ providerId: 4, availabilityChecked: false, serviceSlotChecked: false });
     expect(availability.isProviderFreeForSpan).not.toHaveBeenCalled();
   });
 
@@ -68,13 +68,14 @@ describe('BookingRequestValidator — package of N days with a guide', () => {
     await expect(event.validator.resolveProviderAndSlot(event.db as any, { ...tour, planHasDeparture: true })).resolves.toEqual({
       providerId: null,
       availabilityChecked: false,
+      serviceSlotChecked: false,
     });
     expect(event.availability.getProvidersFreeForSpan).not.toHaveBeenCalled();
 
     const free = build();
     await expect(
       free.validator.resolveProviderAndSlot(free.db as any, { ...tour, bookingMode: 'free_booking' as any }),
-    ).resolves.toEqual({ providerId: null, availabilityChecked: false });
+    ).resolves.toEqual({ providerId: null, availabilityChecked: false, serviceSlotChecked: false });
     expect(free.availability.getProvidersFreeForSpan).not.toHaveBeenCalled();
   });
 
