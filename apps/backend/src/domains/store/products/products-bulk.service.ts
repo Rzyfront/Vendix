@@ -57,7 +57,27 @@ interface BarcodeOwner {
   product_id: number;
   product_name?: string;
   archived: boolean;
+  /** SKU (minúsculas) de la variante dueña; solo para `kind: 'variant'`. */
+  variant_sku?: string;
 }
+
+/** Código de barras visto en el archivo: primera fila y SKU (minúsculas). */
+type SeenBarcodes = Map<string, { row: number; sku: string }>;
+
+/** Datos de BD para re-validar variantes del archivo en el commit. */
+interface VariantCommitContext {
+  existingProductSkus: Map<string, { id: number; archived: boolean }>;
+  variantOwners: Map<string, { product_id: number; product_name?: string }>;
+  barcodeOwners: Map<string, BarcodeOwner[]>;
+}
+
+/** Chequeo del código de barras de una variante; agrega sus errores a `errors`. */
+type VariantBarcodeCheck = (
+  barcode: string,
+  skuLower: string,
+  rowNumber: number,
+  errors: (string | BulkValidationMessage)[],
+) => void;
 
 @Injectable()
 export class ProductsBulkService {
@@ -1345,16 +1365,19 @@ export class ProductsBulkService {
     // 5. Track duplicate SKUs in batch
     const seenSkus = new Map<string, number>(); // sku -> first row number
 
-    // 5b. Códigos de barras: UNA consulta por tabla sobre el set del archivo.
-    const barcodeOwners = await this.loadBarcodeOwners(
-      products
-        .map((p) => p.barcode)
-        .filter(
-          (b): b is string => typeof b === 'string' && b !== this.NULL_MARKER,
-        ),
+    // 5b. Códigos de barras: UNA consulta por tabla sobre el set del archivo
+    // (productos y variantes, que comparten el espacio de códigos del POS).
+    const productBarcodes = products
+      .map((p) => p.barcode)
+      .filter(
+        (b): b is string => typeof b === 'string' && b !== this.NULL_MARKER,
+      );
+    const barcodeOwnerList = await this.loadBarcodeOwnerList(
+      [...productBarcodes, ...this.collectVariantBarcodes(products)],
       storeId,
     );
-    const seenBarcodes = new Map<string, { row: number; sku: string }>();
+    const barcodeOwners = this.pickBarcodeOwners(barcodeOwnerList);
+    const seenBarcodes: SeenBarcodes = new Map();
 
     // 5b'. Códigos de balanza: una consulta sobre el set del archivo (solo
     // productos no archivados de la tienda, igual que el índice único parcial).
@@ -1885,6 +1908,12 @@ export class ProductsBulkService {
           seenVariantSkus,
           existingProductSkus: skuMap,
           variantOwners,
+          onBarcode: this.buildVariantBarcodeCheck({
+            parentExistingId: item.existing_product_id,
+            parentFileBarcode: product.barcode,
+            barcodeOwners: barcodeOwnerList,
+            seenBarcodes,
+          }),
         });
         item.variants = analyzed;
         totalVariants += analyzed.length;
@@ -2029,6 +2058,7 @@ export class ProductsBulkService {
         skuLower: string,
         errors: (string | BulkValidationMessage)[],
       ) => void;
+      onBarcode?: VariantBarcodeCheck;
     },
   ): {
     sku: string;
@@ -2097,6 +2127,16 @@ export class ProductsBulkService {
           }
         }
         ctx.onSku?.(skuLower, errors);
+      }
+
+      // Código de barras de la variante: misma regla que el del producto
+      // (repetido en el archivo o en uso por otro producto/variante/presentación).
+      const barcode =
+        typeof v.barcode === 'string' && v.barcode !== this.NULL_MARKER
+          ? v.barcode.trim()
+          : '';
+      if (barcode) {
+        ctx.onBarcode?.(barcode, sku.toLowerCase(), rowNumber, errors);
       }
 
       // Precio: vacío = hereda del padre; si viene debe ser un número > 0.
@@ -2212,6 +2252,7 @@ export class ProductsBulkService {
       seenVariantSkus: Map<string, number>;
       existingProductSkus: Map<string, { id: number; archived: boolean }>;
       variantOwners: Map<string, { product_id: number; product_name?: string }>;
+      onBarcode?: VariantBarcodeCheck;
     },
   ): BulkVariantAnalysisItemDto[] {
     const { isTakenByProduct, isOwnVariant, onSku } =
@@ -2222,6 +2263,7 @@ export class ProductsBulkService {
       fileProductSkus: ctx.fileProductSkus,
       seenVariantSkus: ctx.seenVariantSkus,
       onSku,
+      onBarcode: ctx.onBarcode,
     });
 
     return validated.map((r, i) => {
@@ -2277,14 +2319,15 @@ export class ProductsBulkService {
   }
 
   /**
-   * Resuelve a quién pertenece cada barcode del archivo dentro de la tienda
-   * (producto, variante o presentación): una consulta por tabla, no por fila.
+   * Resuelve TODOS los dueños de cada barcode del archivo dentro de la tienda
+   * (productos, variantes y presentaciones): una consulta por tabla, no por
+   * fila. Con datos viejos un código puede tener varios dueños.
    */
-  private async loadBarcodeOwners(
+  private async loadBarcodeOwnerList(
     barcodes: string[],
     storeId: number,
-  ): Promise<Map<string, BarcodeOwner>> {
-    const owners = new Map<string, BarcodeOwner>();
+  ): Promise<Map<string, BarcodeOwner[]>> {
+    const owners = new Map<string, BarcodeOwner[]>();
     const unique = Array.from(new Set(barcodes));
     if (unique.length === 0) return owners;
 
@@ -2308,6 +2351,7 @@ export class ProductsBulkService {
         },
         select: {
           product_id: true,
+          sku: true,
           barcode: true,
           products: { select: { name: true } },
         },
@@ -2322,34 +2366,139 @@ export class ProductsBulkService {
       }),
     ]);
 
-    for (const r of presentationRows) {
-      if (r.barcode)
-        owners.set(r.barcode, {
-          kind: 'presentation',
-          product_id: r.product_id,
-          product_name: r.product?.name,
-          archived: r.product?.state === 'archived',
-        });
+    const add = (barcode: string | null | undefined, owner: BarcodeOwner) => {
+      if (!barcode) return;
+      const list = owners.get(barcode) ?? [];
+      list.push(owner);
+      owners.set(barcode, list);
+    };
+    for (const r of productRows || []) {
+      add(r.barcode, {
+        kind: 'product',
+        product_id: r.id,
+        product_name: r.name,
+        archived: false,
+      });
     }
-    for (const r of variantRows) {
-      if (r.barcode)
-        owners.set(r.barcode, {
-          kind: 'variant',
-          product_id: r.product_id,
-          product_name: r.products?.name,
-          archived: false,
-        });
+    for (const r of variantRows || []) {
+      add(r.barcode, {
+        kind: 'variant',
+        product_id: r.product_id,
+        product_name: r.products?.name,
+        archived: false,
+        variant_sku: r.sku ? String(r.sku).toLowerCase() : undefined,
+      });
     }
-    for (const r of productRows) {
-      if (r.barcode)
-        owners.set(r.barcode, {
-          kind: 'product',
-          product_id: r.id,
-          product_name: r.name,
-          archived: false,
-        });
+    for (const r of presentationRows || []) {
+      add(r.barcode, {
+        kind: 'presentation',
+        product_id: r.product_id,
+        product_name: r.product?.name,
+        archived: r.product?.state === 'archived',
+      });
     }
     return owners;
+  }
+
+  /**
+   * Un dueño por barcode para la validación del código del PRODUCTO, con la
+   * prioridad de siempre: producto > variante > presentación.
+   */
+  private pickBarcodeOwners(
+    list: Map<string, BarcodeOwner[]>,
+  ): Map<string, BarcodeOwner> {
+    const rank = { product: 0, variant: 1, presentation: 2 } as const;
+    const owners = new Map<string, BarcodeOwner>();
+    for (const [barcode, candidates] of list) {
+      const best = [...candidates].sort((a, b) => rank[a.kind] - rank[b.kind])[0];
+      if (best) owners.set(barcode, best);
+    }
+    return owners;
+  }
+
+  /** Códigos de barras (sin vacíos) de las variantes del archivo. */
+  private collectVariantBarcodes(products: any[]): string[] {
+    const out: string[] = [];
+    for (const p of products) {
+      for (const v of Array.isArray(p?.variants) ? p.variants : []) {
+        if (typeof v?.barcode === 'string' && v.barcode !== this.NULL_MARKER) {
+          const barcode = v.barcode.trim();
+          if (barcode) out.push(barcode);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Regla ÚNICA del código de barras de una variante del archivo (análisis y
+   * commit), espejo de lo que hará `createVariant`/`updateVariant`:
+   * - Repetido en el archivo con otro SKU (producto o variante) => error.
+   * - Si la variante ya existe en el padre con ESE código, el commit no lo
+   *   revalida (no cambia): OK aunque haya duplicados viejos.
+   * - Si no, cualquier otro dueño en la tienda (producto, variante,
+   *   presentación) => error. El padre deja de ser dueño cuando el archivo le
+   *   cambia el código (el update corre antes que las variantes).
+   */
+  private buildVariantBarcodeCheck(ctx: {
+    parentExistingId?: number;
+    parentFileBarcode?: unknown;
+    barcodeOwners: Map<string, BarcodeOwner[]>;
+    seenBarcodes: SeenBarcodes;
+  }): VariantBarcodeCheck {
+    const parentBarcodeChanges =
+      typeof ctx.parentFileBarcode === 'string' &&
+      (ctx.parentFileBarcode === this.NULL_MARKER ||
+        ctx.parentFileBarcode.trim() !== '');
+    return (barcode, skuLower, rowNumber, errors) => {
+      const first = ctx.seenBarcodes.get(barcode);
+      if (first && first.sku !== skuLower) {
+        errors.push({
+          code: 'DUPLICATE_BARCODE_IN_BATCH',
+          message: `Código de barras ${barcode} duplicado en el archivo (primera aparición en fila ${first.row})`,
+          field: 'barcode',
+        });
+        return;
+      }
+      if (!first) {
+        ctx.seenBarcodes.set(barcode, { row: rowNumber, sku: skuLower });
+      }
+
+      const owners = ctx.barcodeOwners.get(barcode) ?? [];
+      const isSelf = (o: BarcodeOwner) =>
+        o.kind === 'variant' &&
+        ctx.parentExistingId !== undefined &&
+        o.product_id === ctx.parentExistingId &&
+        o.variant_sku === skuLower;
+      if (owners.some(isSelf)) return;
+
+      const conflict = owners.find(
+        (o) =>
+          !(
+            o.kind === 'product' &&
+            o.product_id === ctx.parentExistingId &&
+            parentBarcodeChanges &&
+            String(ctx.parentFileBarcode).trim() !== barcode
+          ),
+      );
+      if (!conflict) return;
+      const where =
+        conflict.kind === 'variant'
+          ? 'una variante'
+          : conflict.kind === 'presentation'
+            ? 'una presentación de venta'
+            : 'el producto';
+      const ownerName = conflict.product_name
+        ? conflict.kind === 'product'
+          ? ` "${conflict.product_name}"`
+          : ` del producto ${conflict.archived ? 'archivado ' : ''}"${conflict.product_name}"`
+        : '';
+      errors.push({
+        code: 'BARCODE_IN_USE',
+        message: `El código de barras ${barcode} ya está en uso por ${where}${ownerName} de esta tienda`,
+        field: 'barcode',
+      });
+    };
   }
 
   /**
@@ -3177,10 +3326,7 @@ export class ProductsBulkService {
   private async loadVariantCommitContext(
     products: any[],
     storeId: number,
-  ): Promise<{
-    existingProductSkus: Map<string, { id: number; archived: boolean }>;
-    variantOwners: Map<string, { product_id: number; product_name?: string }>;
-  } | null> {
+  ): Promise<VariantCommitContext | null> {
     const variantSkus = new Set<string>();
     const parentSkus = new Set<string>();
     for (const p of products) {
@@ -3199,6 +3345,18 @@ export class ProductsBulkService {
 
     const variantOwners = await this.loadVariantSkuOwners(
       Array.from(variantSkus),
+      storeId,
+    );
+    // Dueños de los códigos de barras de las variantes parseadas (sin códigos
+    // no consulta nada).
+    const barcodeOwners = await this.loadBarcodeOwnerList(
+      this.collectVariantBarcodes(
+        products.map((p) => ({
+          variants: (Array.isArray(p?.variants) ? p.variants : []).filter(
+            (v: any) => v?.[this.ROW_NUMBER_KEY] !== undefined,
+          ),
+        })),
+      ),
       storeId,
     );
     const rows = await this.prisma.products.findMany({
@@ -3222,7 +3380,7 @@ export class ProductsBulkService {
         existingProductSkus.set(key, { id: r.id, archived });
       }
     }
-    return { existingProductSkus, variantOwners };
+    return { existingProductSkus, variantOwners, barcodeOwners };
   }
 
   /**
@@ -3236,14 +3394,24 @@ export class ProductsBulkService {
     product: any,
     fileProductSkus: Set<string>,
     seenVariantSkus: Map<string, number>,
-    dbCtx?: {
-      existingProductSkus: Map<string, { id: number; archived: boolean }>;
-      variantOwners: Map<
-        string,
-        { product_id: number; product_name?: string }
-      >;
-    } | null,
+    dbCtx?: VariantCommitContext | null,
+    seenBarcodes?: SeenBarcodes,
   ): void {
+    // El código del producto entra al registro del lote ANTES que sus
+    // variantes: una variante con el código de su padre u otra fila previa
+    // falla aquí, antes de actualizar nada.
+    const productBarcode =
+      typeof product?.barcode === 'string' && product.barcode !== this.NULL_MARKER
+        ? product.barcode.trim()
+        : '';
+    const parentSkuLower = this.cleanCellText(product?.sku).toLowerCase();
+    if (seenBarcodes && productBarcode && !seenBarcodes.has(productBarcode)) {
+      seenBarcodes.set(productBarcode, {
+        row: product?.[this.ROW_NUMBER_KEY] ?? 0,
+        sku: parentSkuLower,
+      });
+    }
+
     const variants = (
       Array.isArray(product?.variants) ? product.variants : []
     ).filter((v: any) => v?.[this.ROW_NUMBER_KEY] !== undefined);
@@ -3260,20 +3428,32 @@ export class ProductsBulkService {
     const parentOwner = dbCtx?.existingProductSkus.get(
       this.cleanCellText(product.sku).toLowerCase(),
     );
+    const parentExistingId =
+      parentOwner && !parentOwner.archived ? parentOwner.id : undefined;
     const onSku = dbCtx
       ? this.buildVariantSkuDbChecks({
-          parentExistingId:
-            parentOwner && !parentOwner.archived ? parentOwner.id : undefined,
+          parentExistingId,
           existingProductSkus: dbCtx.existingProductSkus,
           variantOwners: dbCtx.variantOwners,
         }).onSku
       : undefined;
+
+    const onBarcode =
+      dbCtx && seenBarcodes
+        ? this.buildVariantBarcodeCheck({
+            parentExistingId,
+            parentFileBarcode: product.barcode,
+            barcodeOwners: dbCtx.barcodeOwners,
+            seenBarcodes,
+          })
+        : undefined;
 
     const validated = this.validateVariantRows(variants, {
       parentBasePrice: parseMoneyCell(product.base_price),
       fileProductSkus,
       seenVariantSkus,
       onSku,
+      onBarcode,
     });
     for (const r of validated) {
       const first = r.errors[0];
@@ -3468,6 +3648,7 @@ export class ProductsBulkService {
       if (sku) fileProductSkus.add(sku);
     }
     const seenVariantSkus = new Map<string, number>();
+    const seenBarcodes: SeenBarcodes = new Map();
     const variantDbCtx = await this.loadVariantCommitContext(
       products as any[],
       storeId,
@@ -3524,6 +3705,7 @@ export class ProductsBulkService {
           fileProductSkus,
           seenVariantSkus,
           variantDbCtx,
+          seenBarcodes,
         );
 
         // La cantidad inicial NUNCA viaja a ProductsService.create/update: el

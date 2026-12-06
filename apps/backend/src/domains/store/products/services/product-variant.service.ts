@@ -20,6 +20,7 @@ import { S3Service } from '@common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { operationIsGoverned } from '../../workflows/gates/approval-gate';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
+import { assertBarcodeUnique } from './barcode-uniqueness.util';
 
 @Injectable()
 export class ProductVariantService {
@@ -193,6 +194,14 @@ export class ProductVariantService {
 
       if (existingSku) {
         throw new ConflictException('El SKU de la variante ya está en uso');
+      }
+
+      // QUI-1118 — mismo espacio de nombres que el escáner del POS: el código
+      // de barras no puede chocar con otro producto, variante o presentación.
+      // Con `tx` quien llama es `ProductsService`, que ya validó el lote
+      // completo antes de abrir la transacción.
+      if (!tx) {
+        await assertBarcodeUnique(prisma, createVariantDto.barcode);
       }
 
       // Subcuenta PUC de la variante — se valida ANTES de abrir la transacción.
@@ -404,6 +413,20 @@ export class ProductVariantService {
         if (existingSku) {
           throw new ConflictException('El SKU ya está en uso');
         }
+      }
+
+      // QUI-1118 — solo si el código cambia: una variante con un duplicado
+      // heredado se sigue pudiendo editar en otros campos. Bajo `tx` ya lo
+      // validó `ProductsService` para todo el lote.
+      const nextBarcode = updateVariantDto.barcode?.trim();
+      if (
+        !tx &&
+        nextBarcode &&
+        nextBarcode !== (existingVariant.barcode?.trim() ?? '')
+      ) {
+        await assertBarcodeUnique(prisma, nextBarcode, {
+          excludeVariantId: variantId,
+        });
       }
 
       // Subcuenta PUC de la variante — semántica PATCH: sólo se valida si el
