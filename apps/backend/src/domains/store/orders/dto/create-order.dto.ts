@@ -19,7 +19,6 @@ import {
   order_channel_enum,
   order_delivery_type_enum,
   order_state_enum,
-  payments_state_enum,
 } from '@prisma/client';
 
 export class CreateOrderItemDto {
@@ -254,9 +253,10 @@ export class CreateOrderDto {
   @IsEnum(order_channel_enum)
   channel?: order_channel_enum;
 
-  @IsOptional()
-  @IsEnum(payments_state_enum)
-  payment_status?: payments_state_enum;
+  // QUI-577: no `payment_status` here. `orders` has no such column (payment is
+  // reflected by the `payments` table); declaring it let the field reach Prisma
+  // through `UpdateOrderDto` and leak the model schema. Not declaring it makes
+  // the global pipe (`forbidNonWhitelisted`) answer a clean 400.
 
   @Transform(({ value }) => parseFloat(value))
   @IsNumber({ maxDecimalPlaces: 2 })

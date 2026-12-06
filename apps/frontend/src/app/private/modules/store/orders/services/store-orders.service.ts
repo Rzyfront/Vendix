@@ -18,11 +18,9 @@ import {
   PaginatedOrdersResponse,
   OrderStats,
   OrderState,
-  PaymentStatus,
   CreateOrderDto,
   CreateOrderItemDto,
   UpdateOrderStatusDto,
-  UpdatePaymentStatusDto,
   PayOrderDto,
   PayOrderResponse,
   ShipOrderDto,
@@ -465,25 +463,6 @@ export class StoreOrdersService {
         return throwError(() => this.buildApiError(error));
       }),
     );
-  }
-
-  /**
-   * Actualizar estado de pago
-   */
-  updatePaymentStatus(
-    orderId: string,
-    update: UpdatePaymentStatusDto,
-  ): Observable<Order> {
-    const url = `${this.apiUrl}/store/orders/${orderId}`;
-
-    return this.http
-      .patch<Order>(url, { payment_status: update.paymentStatus })
-      .pipe(
-        catchError((error) => {
-          console.error('Error updating payment status:', error);
-          return throwError(() => this.buildApiError(error));
-        }),
-      );
   }
 
   /**
