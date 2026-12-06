@@ -1,5 +1,5 @@
 import { ReportCategory, ReportCategoryId, ReportDefinition, ReportType } from '../interfaces/report.interface';
-import { formatPaymentMethods, formatPercentFromFraction } from './report-formatters';
+import { formatPaymentMethods, formatPercentFromFraction, formatStockMoneyCell } from './report-formatters';
 import { acquisitionChannelLabel } from '../../analytics/utils/acquisition-channel.util';
 
 /** Etiquetas ES de los estados committed de una orden de compra. */
@@ -819,8 +819,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'sku', header: 'SKU', type: 'text' },
       { key: 'quantity_on_hand', header: 'En Mano', type: 'number', footer: 'sum' },
       { key: 'quantity_available', header: 'Disponible', type: 'number', footer: 'sum' },
-      { key: 'cost_per_unit', header: 'Costo Unit.', type: 'currency' },
-      { key: 'total_value', header: 'Valor Total', type: 'currency', footer: 'sum' },
+      // QUI-1086: mismo valor que Valoración; sin costo registrado → aviso.
+      { key: 'cost_per_unit', header: 'Costo Unit.', type: 'currency', transform: formatStockMoneyCell },
+      { key: 'total_value', header: 'Valor Total', type: 'currency', footer: 'sum', transform: formatStockMoneyCell },
     ],
     exportFilename: 'info-stock',
     stats: [
@@ -836,14 +837,15 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     // QUI-545: Stock bajo / puntos de reorden. Reusa getLowStockAlerts del
     // service (que ya filtra qty <= reorder_point con el helper compartido)
-    // y le agrega `stock_value_at_risk` (qty * cost_price) para mostrar el
-    // impacto monetario de reponer.
+    // y le agrega `stock_value_at_risk` para mostrar el impacto monetario de
+    // reponer. QUI-1086: existencias y valor salen de la misma foto de
+    // stock_levels que el Resumen y Valoración, no del catálogo.
     id: 'inventory-low-stock',
     category: 'inventory',
     title: 'Stock Bajo',
     description: 'Productos en o por debajo del punto de reorden',
     detailedDescription:
-      'Productos activos con stock_quantity ≤ reorder_point, incluyendo el valor en riesgo (stock_actual × costo) para priorizar la reposición.',
+      'Productos activos con existencias (todas las bodegas de la tienda) ≤ punto de reorden, incluyendo el valor en riesgo al costo de Valoración para priorizar la reposición.',
     icon: 'alert-triangle',
     route: '/admin/reports/inventory/inventory-low-stock',
     requiresDateRange: false,
@@ -871,7 +873,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
           return value ?? '—';
         },
       },
-      { key: 'stock_value_at_risk', header: 'Valor en Riesgo', type: 'currency', footer: 'sum' },
+      { key: 'stock_value_at_risk', header: 'Valor en Riesgo', type: 'currency', footer: 'sum', transform: formatStockMoneyCell },
     ],
     exportFilename: 'stock_bajo',
     stats: [

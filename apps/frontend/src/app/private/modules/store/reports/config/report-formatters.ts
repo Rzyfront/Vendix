@@ -44,3 +44,41 @@ export function formatPercentFromFraction(value: unknown): string {
     }) + '%'
   );
 }
+
+/** QUI-1086: aviso para existencias sin costo registrado (pantalla y XLSX). */
+export const STOCK_WITHOUT_COST_LABEL = 'Sin costo registrado';
+
+function formatMoney(num: number): string {
+  return (
+    '$' +
+    num.toLocaleString('es-CO', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    })
+  );
+}
+
+/**
+ * QUI-1086: celda de dinero de un reporte de existencias (Info de Stock, Stock
+ * Bajo). Igual que el Resumen de Inventario, un producto con unidades sin costo
+ * registrado NO se valora al costo de catálogo: entra en 0 y la celda lo avisa.
+ * Si solo una parte quedó sin costo, muestra el valor conocido y lo marca.
+ */
+export function formatStockMoneyCell(
+  value: unknown,
+  row?: { has_cost?: boolean | null } | null,
+): string {
+  const num = Number(value);
+  const known = value === null || value === undefined || value === '' || isNaN(num)
+    ? 0
+    : num;
+  if (row?.has_cost === false) {
+    return known > 0
+      ? `${formatMoney(known)} (costo parcial)`
+      : STOCK_WITHOUT_COST_LABEL;
+  }
+  if (value === null || value === undefined || value === '' || isNaN(num)) {
+    return '—';
+  }
+  return formatMoney(num);
+}

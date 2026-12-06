@@ -48,6 +48,7 @@ import {
   OUTBOUND_MOVEMENT_TYPES,
   PURCHASE_COMMITTED_STATES,
   resolveStockRowValue,
+  round2,
   shareOfUniverse,
   TRANSFER_MOVEMENT_TYPE,
   sqlStateList,
@@ -71,7 +72,16 @@ export interface LowStockReportRow {
   stock_quantity: number;
   min_stock_level: number;
   reorder_point: number;
+  /**
+   * QUI-1086: valued like the Resumen/Valoración ({@link resolveStockRowValue}),
+   * never with `products.cost_price`.
+   */
   stock_value_at_risk: number;
+  /**
+   * QUI-1086: `false` when part of the on-hand units has no cost layer nor
+   * unit cost and entered the value at 0 (the UI warns, like the Resumen).
+   */
+  has_cost: boolean;
   days_of_stock: null;
   status: 'out_of_stock' | 'low_stock';
 }
@@ -100,8 +110,20 @@ export interface StockLevelExportRow {
   quantity_reserved: number;
   quantity_available: number;
   reorder_point: number;
+  /**
+   * QUI-1086: `total_value / quantity_on_hand` (weighted by the same rows
+   * Valoración reads). With no units on hand, the average unit cost recorded
+   * in its stock rows; never `products.cost_price`.
+   */
   cost_per_unit: number;
+  /** QUI-1086: identical, per product, to the Valoración value. */
   total_value: number;
+  /**
+   * QUI-1086: `false` when part of the on-hand units (or, with none on hand,
+   * the product itself) has no recorded cost: the UI warns instead of
+   * showing a catalog price.
+   */
+  has_cost: boolean;
   status: 'in_stock' | 'low_stock' | 'out_of_stock' | 'overstock';
   /**
    * Unidad de venta en la que están expresadas las cantidades de la fila.
@@ -369,9 +391,28 @@ interface ValuedStockRow {
   location_name: string;
   product_id: number;
   quantity: number;
+  /** `stock_levels.quantity_reserved` (QUI-1086: Info de Stock). */
+  reserved: number;
+  /** `stock_levels.cost_per_unit` when one was recorded; `null` otherwise. */
+  unit_cost: number | null;
   value: number;
   /** `false` = no cost layer and no unit cost: entered the value at 0. */
   costed: boolean;
+}
+
+/**
+ * QUI-1086: one product (= SKU) of the current stock snapshot, summing its
+ * variants and every location of the store, from the SAME valued rows the
+ * Resumen and Valoración read.
+ */
+interface ProductStockSnapshot {
+  quantity: number;
+  reserved: number;
+  value: number;
+  /** On-hand units that entered the value at 0 (no cost layer, no unit cost). */
+  units_without_cost: number;
+  /** Recorded `stock_levels.cost_per_unit` values (for products with no units). */
+  recorded_unit_costs: number[];
 }
 
 /** Cost coverage of a current valuation total. */
@@ -661,22 +702,58 @@ export class InventoryAnalyticsService {
 
     return stockLevels.map((sl: any): ValuedStockRow => {
       const quantity = Number(sl.quantity_on_hand || 0);
+      const unitCost = sl.cost_per_unit ? Number(sl.cost_per_unit) : null;
       const { value, costed } = resolveStockRowValue({
         quantity,
         layerValue: layerValueByStockKey.get(
           this.getStockKey(sl.location_id, sl.product_id, sl.product_variant_id),
         ),
-        unitCost: sl.cost_per_unit ? Number(sl.cost_per_unit) : null,
+        unitCost,
       });
       return {
         location_id: sl.inventory_locations?.id || 0,
         location_name: sl.inventory_locations?.name || 'Sin ubicación',
         product_id: sl.product_id,
         quantity,
+        reserved: Number(sl.quantity_reserved || 0),
+        unit_cost: unitCost,
         value,
         costed,
       };
     });
+  }
+
+  /**
+   * QUI-1086: the current stock snapshot per product (SKU = product: its
+   * variants and every location of the store summed), built from the SAME
+   * valued rows as the Resumen and Valoración. Info de Stock and the low-stock
+   * alerts read quantities and values ONLY from here, never from the
+   * denormalized `products.stock_quantity` nor the catalog `cost_price`.
+   */
+  private async loadProductStockSnapshot(
+    locationId?: number,
+  ): Promise<Map<number, ProductStockSnapshot>> {
+    const context = this.requireStoreContext();
+    const rows = await this.loadCurrentValuedStockRows(context, locationId);
+    const byProduct = new Map<number, ProductStockSnapshot>();
+    for (const row of rows) {
+      const entry = byProduct.get(row.product_id) ?? {
+        quantity: 0,
+        reserved: 0,
+        value: 0,
+        units_without_cost: 0,
+        recorded_unit_costs: [],
+      };
+      entry.quantity += row.quantity;
+      entry.reserved += row.reserved;
+      entry.value += row.value;
+      if (!row.costed && row.quantity > 0) {
+        entry.units_without_cost += row.quantity;
+      }
+      if (row.unit_cost !== null) entry.recorded_unit_costs.push(row.unit_cost);
+      byProduct.set(row.product_id, entry);
+    }
+    return byProduct;
   }
 
   /**
@@ -696,16 +773,23 @@ export class InventoryAnalyticsService {
 
   /**
    * Builds the COMPLETE, unpaginated set of stock-level rows for the current
-   * scope, honoring the `category_id` and `status` filters. Pagination/capping
-   * is applied by the callers that need it, never here — so the export reader
-   * can return every row.
+   * scope, honoring the `category_id`, `location_id` and `status` filters.
+   * Pagination/capping is applied by the callers that need it, never here — so
+   * the export reader can return every row.
+   *
+   * QUI-1086: same universe and rule as the Resumen de Inventario (QUI-616).
+   * Quantities, reservations and values come from the current stock snapshot
+   * ({@link loadProductStockSnapshot}); a tracked product with no stock row is
+   * out of stock; `total_value` is the Valoración value of the product and a
+   * product without a recorded cost is flagged (`has_cost: false`), never
+   * valued at the catalog `cost_price`.
    */
   private async buildStockLevelRows(
     query: InventoryAnalyticsQueryDto,
   ): Promise<StockLevelExportRow[]> {
-    const settings = await this.loadMergedSettings();
+    this.requireStoreContext();
 
-    const productWhere: any = {
+    const productWhere: Prisma.productsWhereInput = {
       state: 'active',
       track_inventory: true,
       ...(query.category_id && {
@@ -717,95 +801,49 @@ export class InventoryAnalyticsService {
       }),
     };
 
-    const products = await this.prisma.products.findMany({
-      where: productWhere,
-      select: {
-        id: true,
-        name: true,
-        sku: true,
-        product_images: {
-          select: { image_url: true },
-          take: 1,
+    const [settings, snapshot, products] = await Promise.all([
+      this.loadMergedSettings(),
+      this.loadProductStockSnapshot(query.location_id),
+      this.prisma.products.findMany({
+        where: productWhere,
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          product_images: {
+            select: { image_url: true },
+            take: 1,
+          },
+          min_stock_level: true,
+          max_stock_level: true,
+          reorder_point: true,
         },
-        stock_quantity: true,
-        cost_price: true,
-        min_stock_level: true,
-        max_stock_level: true,
-        reorder_point: true,
-      },
-      orderBy: {
-        stock_quantity: 'asc',
-      },
-    });
-
-    // QUI-617: cost_per_unit comes from `stock_levels.cost_per_unit` (the
-    // per-location cost recorded by the StockLevelManager at write time) —
-    // not from `products.cost_price` (the current catalog price). Using the
-    // catalog price here would re-evaluate historical on-hand at today's
-    // catalog price; the stock-level cost is auditable per write event.
-    //
-    // We aggregate stock_levels.cost_per_unit per product via a single raw
-    // query (no N+1). The result for a product is the WEIGHTED-AVERAGE cost
-    // across locations, weighted by quantity_on_hand. For a product that
-    // has zero on-hand the cost stays at the catalog price as a fallback.
-    // Cast through a typed handle for $queryRaw: the scoped client's
-    // withoutScope() returns the base PrismaClient which exposes $queryRaw
-    // with a generic T; the previous `(this.prisma as any).withoutScope()`
-    // lost the generic and TS rejected the call (TS2347).
-    const untyped = (this.prisma as any).withoutScope() as {
-      $queryRaw: <T>(query: any) => Promise<T>;
-    };
-    const costRows = await untyped.$queryRaw<Array<{
-      product_id: number;
-      cost_per_unit: string | number;
-      reserved_qty: string | number;
-    }>>(
-      Prisma.sql`
-      SELECT
-        sl.product_id AS product_id,
-        CASE WHEN SUM(sl.quantity_on_hand) > 0
-             THEN SUM(sl.quantity_on_hand * sl.cost_per_unit) / SUM(sl.quantity_on_hand)
-             ELSE 0::decimal
-        END AS cost_per_unit,
-        COALESCE(SUM(sl.quantity_reserved), 0)::decimal AS reserved_qty
-      FROM stock_levels sl
-      INNER JOIN inventory_locations il ON il.id = sl.location_id
-      WHERE il.organization_id = ${RequestContextService.getContext()?.organization_id ?? 0}
-        AND il.store_id = ${RequestContextService.getContext()?.store_id ?? 0}
-      GROUP BY sl.product_id
-    `);
-    const costByProduct = new Map<
-      number,
-      { cost: number; reserved: number }
-    >();
-    for (const r of costRows) {
-      costByProduct.set(Number(r.product_id), {
-        cost: Number(r.cost_per_unit),
-        reserved: Number(r.reserved_qty),
-      });
-    }
+      }),
+    ]);
 
     let results: StockLevelExportRow[] = products.map((product) => {
-      const qty = Number(product.stock_quantity || 0);
-      const snapshot = costByProduct.get(product.id);
-      const cost =
-        snapshot && snapshot.cost > 0
-          ? snapshot.cost
-          : Number(product.cost_price || 0);
-      const quantityReserved = snapshot?.reserved ?? 0;
+      const stock = snapshot.get(product.id);
+      const qty = stock?.quantity ?? 0;
+      const value = stock?.value ?? 0;
+      const quantityReserved = stock?.reserved ?? 0;
+      const recordedCosts = stock?.recorded_unit_costs ?? [];
+      const costPerUnit =
+        qty > 0
+          ? value / qty
+          : recordedCosts.length > 0
+            ? recordedCosts.reduce((sum, cost) => sum + cost, 0) /
+              recordedCosts.length
+            : 0;
+      const hasCost =
+        qty > 0
+          ? (stock?.units_without_cost ?? 0) === 0
+          : recordedCosts.length > 0;
       const reorderPoint = resolveProductLowStockThreshold(settings, product);
       const maxStock = Number(product.max_stock_level || 1000);
 
-      let status: StockLevelExportRow['status'];
-      if (qty === 0) {
-        status = 'out_of_stock';
-      } else if (qty <= reorderPoint) {
-        status = 'low_stock';
-      } else if (qty > maxStock) {
-        status = 'overstock';
-      } else {
-        status = 'in_stock';
-      }
+      const baseStatus = classifyStockStatus(qty, reorderPoint);
+      const status: StockLevelExportRow['status'] =
+        baseStatus === 'in_stock' && qty > maxStock ? 'overstock' : baseStatus;
 
       return {
         product_id: product.id,
@@ -813,18 +851,21 @@ export class InventoryAnalyticsService {
         sku: product.sku,
         image_url: product.product_images?.[0]?.image_url || null,
         quantity_on_hand: qty,
-        // QUI-617: was hard-coded 0. Now sums stock_levels.quantity_reserved
-        // (the per-location soft-reservation count surfaced by StockLevelManager)
-        // for the same store universe as the on-hand read. Net available
-        // reflects what is actually free to sell, not just what is on the shelf.
         quantity_reserved: quantityReserved,
         quantity_available: Math.max(0, qty - quantityReserved),
         reorder_point: reorderPoint,
-        cost_per_unit: cost,
-        total_value: qty * cost,
+        cost_per_unit: costPerUnit,
+        total_value: value,
+        has_cost: hasCost,
         status,
       };
     });
+
+    // Historical order: lowest stock first (was `orderBy stock_quantity asc`).
+    results.sort(
+      (a, b) =>
+        a.quantity_on_hand - b.quantity_on_hand || a.product_id - b.product_id,
+    );
 
     // Filter by status if specified
     if (query.status) {
@@ -936,7 +977,9 @@ export class InventoryAnalyticsService {
     if (!context?.store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
+    // QUI-1086: quantities and value from the same snapshot as the Resumen.
     const settings = await this.loadMergedSettings();
+    const snapshot = await this.loadProductStockSnapshot(query.location_id);
     const products = await this.prisma.products.findMany({
       where: {
         store_id: context.store_id,
@@ -959,18 +1002,23 @@ export class InventoryAnalyticsService {
           orderBy: { category_id: 'asc' },
           take: 1,
         },
-        stock_quantity: true,
-        cost_price: true,
         min_stock_level: true,
         reorder_point: true,
       },
-      orderBy: [{ stock_quantity: 'asc' }, { id: 'asc' }],
+      orderBy: { id: 'asc' },
     });
 
     const rows: LowStockReportRow[] = products
-      .filter((product) => Number(product.stock_quantity ?? 0) <= resolveProductLowStockThreshold(settings, product))
+      .filter(
+        (product) =>
+          classifyStockStatus(
+            snapshot.get(product.id)?.quantity ?? 0,
+            resolveProductLowStockThreshold(settings, product),
+          ) !== 'in_stock',
+      )
       .map((product): LowStockReportRow => {
-        const qty = Number(product.stock_quantity ?? 0);
+        const stock = snapshot.get(product.id);
+        const qty = stock?.quantity ?? 0;
         return {
           product_id: product.id,
           product_name: product.name,
@@ -982,7 +1030,8 @@ export class InventoryAnalyticsService {
           stock_quantity: qty,
           min_stock_level: Number(product.min_stock_level ?? 0),
           reorder_point: resolveProductLowStockThreshold(settings, product),
-          stock_value_at_risk: Math.round(qty * Number(product.cost_price ?? 0) * 100) / 100,
+          stock_value_at_risk: round2(stock?.value ?? 0),
+          has_cost: (stock?.units_without_cost ?? 0) === 0,
           days_of_stock: null,
           status: qty === 0 ? 'out_of_stock' : 'low_stock',
         };

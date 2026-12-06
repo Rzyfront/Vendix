@@ -1014,6 +1014,7 @@ jobs:
           --include='**/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts'
           --include='**/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts'
           --include='**/reports/config/report-industries.spec.ts'
+          --include='**/reports/config/report-formatters.spec.ts'
           --include='**/reports/guards/report-industry.guard.spec.ts'
           --include='**/reports/components/reports-catalog/reports-catalog.component.spec.ts'
           --include='**/reports/hotel-night-audit-access.spec.ts'

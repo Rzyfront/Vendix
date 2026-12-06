@@ -21,11 +21,11 @@ describe('AnalyticsController low-stock XLSX export', () => {
   let body: Buffer | undefined;
   let res: Response;
 
-  const row = (id: number, qty: number, cost: number): LowStockReportRow => ({
+  const row = (id: number, qty: number, cost: number, hasCost = true): LowStockReportRow => ({
     product_id: id, product_name: id === 1 ? 'Árbol' : 'Zorro', sku: `000${id}`,
     image_url: null, category_id: 7, category_name: 'Categoría B',
     quantity_available: qty, stock_quantity: qty, min_stock_level: 5, reorder_point: 5,
-    stock_value_at_risk: qty * cost, days_of_stock: null,
+    stock_value_at_risk: qty * cost, has_cost: hasCost, days_of_stock: null,
     status: qty === 0 ? 'out_of_stock' : 'low_stock',
   });
 
@@ -69,15 +69,18 @@ describe('AnalyticsController low-stock XLSX export', () => {
 
   it('forwards filters to the complete reader and emits a professionally typed XLSX, not CSV', async () => {
     const query: InventoryAnalyticsQueryDto = { category_id: 7, sort_by: 'name', sort_direction: 'desc', page: 20, limit: 1 };
-    const reader = jest.spyOn(inventory, 'getLowStockForExport').mockResolvedValue([row(2, 3, 12.34), row(1, 0, 0)]);
+    const reader = jest.spyOn(inventory, 'getLowStockForExport').mockResolvedValue([row(2, 3, 12.34), row(1, 0, 0, false)]);
     await controller.exportLowStockAlerts(query, res);
     expect(reader).toHaveBeenCalledWith(query);
     expect(reader).toHaveBeenCalledTimes(1);
     expect(headers['Content-Type']).toBe(XLSX_CONTENT_TYPE);
     expect(headers['Content-Disposition']).toContain('stock_bajo_2026-01-31.xlsx');
     const sheet = (await workbook()).getWorksheet('Stock Bajo')!;
-    expect(sheet.getRow(1).values).toEqual([undefined, 'Producto', 'SKU', 'Categoría', 'Stock Actual', 'Stock Mínimo', 'Punto de Reorden', 'Estado', 'Valor en Riesgo']);
+    expect(sheet.getRow(1).values).toEqual([undefined, 'Producto', 'SKU', 'Categoría', 'Stock Actual', 'Stock Mínimo', 'Punto de Reorden', 'Estado', 'Valor en Riesgo', 'Aviso']);
     expect(sheet.getCell('A1').font.bold).toBe(true);
+    // QUI-1086: same warning as the screen for stock without a recorded cost.
+    expect(sheet.getCell('I2').value).toBeNull();
+    expect(sheet.getCell('I3').value).toBe('Sin costo registrado');
     expect(sheet.getCell('A2').value).toBe('Zorro');
     expect(sheet.getCell('B2').value).toBe('0002');
     expect(sheet.getCell('C2').value).toBe('Categoría B');
