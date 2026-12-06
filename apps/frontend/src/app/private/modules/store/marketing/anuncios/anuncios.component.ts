@@ -230,7 +230,7 @@ import { AdCreativeAssetService } from './services/ad-creative-asset.service';
                 (clicked)="shareImage(generationResult()!)"
               >
                 <app-icon slot="icon" name="share-2" [size]="15"></app-icon>
-                Compartir
+                Compartir imagen
               </app-button>
             </div>
           }
@@ -367,10 +367,18 @@ import { AdCreativeAssetService } from './services/ad-creative-asset.service';
               (clicked)="shareImage(selectedAnuncio()!)"
             >
               <app-icon slot="icon" name="share-2" [size]="15"></app-icon>
-              Compartir
+              Compartir imagen
             </app-button>
           }
           @if (ecommerceUrl()) {
+            <app-button
+              variant="outline"
+              size="sm"
+              (clicked)="copyEcommerceUrl()"
+            >
+              <app-icon slot="icon" name="link" [size]="15"></app-icon>
+              Copiar enlace de la tienda
+            </app-button>
             <app-button
               variant="primary"
               size="sm"
@@ -513,7 +521,7 @@ export class AnunciosComponent {
       show: (creative: MarketingAdCreative) => !!creative.image_url,
     },
     {
-      label: 'Compartir',
+      label: 'Compartir imagen',
       icon: 'share-2',
       action: (creative: MarketingAdCreative) => void this.shareImage(creative),
       variant: 'ghost',
@@ -683,7 +691,18 @@ export class AnunciosComponent {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
-  protected startGeneration(id: number): void {
+  protected async copyEcommerceUrl(): Promise<void> {
+    const url = this.ecommerceUrl();
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      this.toastService.success('Enlace de la tienda copiado.');
+    } catch {
+      this.toastService.error('No se pudo copiar el enlace de la tienda.');
+    }
+  }
+
+    protected startGeneration(id: number): void {
     if (this.generatingId()) return;
 
     this.generatingId.set(id);
