@@ -73,4 +73,30 @@ describe('orderGuestContact', () => {
     expect(typed?.document).toBe('1098765432');
     expect(typed?.document_used_for_invoice).toBe(false);
   });
+  it('a NIT with its verification digit glued on the profile is the same document', () => {
+    const typed = orderGuestContact({
+      contact_document_type: 'NIT',
+      contact_document_number: '900123456',
+      users: { ...users, document_type: 'NIT', document_number: '9001234568' },
+    });
+    expect(typed?.document_differs).toBe(false);
+  });
+
+  it('a different NIT still differs', () => {
+    const typed = orderGuestContact({
+      contact_document_type: 'NIT',
+      contact_document_number: '900123456',
+      users: { ...users, document_type: 'NIT', document_number: '8001234561' },
+    });
+    expect(typed?.document_differs).toBe(true);
+  });
+
+  it('a CC one digit longer is a different document', () => {
+    const typed = orderGuestContact({
+      contact_document_type: 'CC',
+      contact_document_number: '109876543',
+      users: { ...users, document_number: '1098765432' },
+    });
+    expect(typed?.document_differs).toBe(true);
+  });
 });

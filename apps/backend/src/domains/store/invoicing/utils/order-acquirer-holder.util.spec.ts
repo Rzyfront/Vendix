@@ -60,6 +60,58 @@ describe('order-acquirer-holder util', () => {
       });
     });
 
+    it('takes the typed name with the typed document, never the profile name', () => {
+      const r = buildDeclaredAcquirer({
+        users: user({ document_type: null, document_number: null, first_name: 'Cliente', last_name: 'Invitado' }),
+        contact_name: 'Ana  María Gómez',
+        contact_document_type: 'CC',
+        contact_document_number: '1098765432',
+        invoice_data_requests: [],
+      });
+      expect(r.uses_typed_document).toBe(true);
+      expect(r.input).toEqual({
+        document_type: 'CC',
+        document_number: '1098765432',
+        legal_name: null,
+        first_name: 'Ana',
+        last_name: 'María Gómez',
+      });
+    });
+
+    it('a typed NIT keeps the typed name as razón social', () => {
+      const r = buildDeclaredAcquirer({
+        users: user({ document_type: null, document_number: null }),
+        contact_name: 'Comercial Andes SAS',
+        contact_document_type: 'NIT',
+        contact_document_number: '900123456',
+        invoice_data_requests: [],
+      });
+      expect(r.input).toMatchObject({ legal_name: 'Comercial Andes SAS', first_name: null, last_name: null });
+    });
+
+    it('a single typed word asks for the surname instead of borrowing the profile', () => {
+      const h = evaluateOrderHolder({
+        users: user({ document_type: null, document_number: null }),
+        contact_name: 'Ana',
+        contact_document_type: 'CC',
+        contact_document_number: '1098765432',
+        invoice_data_requests: [],
+      });
+      expect(h.issue?.missing_fields).toEqual(['last_name']);
+    });
+
+    it('a profile with its own document ignores the typed name too', () => {
+      const r = buildDeclaredAcquirer({
+        users: user(),
+        contact_name: 'Otra Persona',
+        contact_document_type: 'CC',
+        contact_document_number: '555',
+        invoice_data_requests: [],
+      });
+      expect(r.uses_typed_document).toBe(false);
+      expect(r.input).toMatchObject({ first_name: 'Juan', last_name: 'Pérez', document_number: '1020304050' });
+    });
+
     it('keeps the profile document when it has one, ignoring the typed one', () => {
       const r = buildDeclaredAcquirer({
         users: user(),
@@ -84,6 +136,7 @@ describe('order-acquirer-holder util', () => {
       expect(buildDeclaredAcquirer({ users: null, invoice_data_requests: [] })).toEqual({
         source: 'none',
         input: {},
+        uses_typed_document: false,
       });
     });
   });

@@ -3239,6 +3239,7 @@ export class InvoicingService {
   private buildOrderAcquirerSnapshot(
     order: {
       users?: any;
+      contact_name?: string | null;
       contact_document_type?: string | null;
       contact_document_number?: string | null;
       invoice_data_requests?: any[] | null;
@@ -3246,9 +3247,11 @@ export class InvoicingService {
     opts?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
   ) {
     const invoiceDataRequest = order.invoice_data_requests?.[0];
-    const declaredAcquirer = opts?.force_final_consumer
-      ? {}
-      : buildDeclaredAcquirer(order).input;
+    const declared = buildDeclaredAcquirer(order);
+    const declaredAcquirer = opts?.force_final_consumer ? {} : declared.input;
+    // Identidad escrita por el invitado: la ficha fiscal del cliente (DV, tipo
+    // de persona, responsabilidades) no es de esa persona y no se copia.
+    const profileFiscal = !opts?.force_final_consumer && !declared.uses_typed_document;
     const acquirerRail = resolveAcquirerRail(declaredAcquirer);
     return {
       customer_name: acquirerRail.identity.name,
@@ -3258,16 +3261,16 @@ export class InvoicingService {
       customer_document_type: acquirerRail.identity.document_type,
       customer_email: opts?.force_final_consumer ? null : (order.users?.email ?? invoiceDataRequest?.email ?? null),
       customer_phone: opts?.force_final_consumer ? null : (order.users?.phone ?? invoiceDataRequest?.phone ?? null),
-      customer_verification_digit: opts?.force_final_consumer
-        ? null
-        : (order.users?.verification_digit ?? null),
+      customer_verification_digit: profileFiscal
+        ? (order.users?.verification_digit ?? null)
+        : null,
       customer_fiscal_responsibilities:
-        !opts?.force_final_consumer && order.users?.fiscal_responsibilities?.length
+        profileFiscal && order.users?.fiscal_responsibilities?.length
           ? order.users.fiscal_responsibilities
           : undefined,
-      customer_person_type: opts?.force_final_consumer
-        ? undefined
-        : (order.users?.person_type ?? undefined),
+      customer_person_type: profileFiscal
+        ? (order.users?.person_type ?? undefined)
+        : undefined,
     };
   }
 
@@ -3315,6 +3318,7 @@ export class InvoicingService {
             fiscal_responsibilities: true,
           },
         },
+        contact_name: true,
         contact_document_type: true,
         contact_document_number: true,
         invoice_data_requests: { orderBy: { created_at: 'desc' }, take: 1 },

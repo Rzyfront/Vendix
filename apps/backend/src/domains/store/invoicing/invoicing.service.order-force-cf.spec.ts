@@ -145,6 +145,19 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
       expect(data.customer_id).toBe(5);
     });
 
+    it('ficha sin documento con nombre escrito: nombre y documento salen del invitado, sin DV ni responsabilidades de la ficha', async () => {
+      const data = await draft(
+        undefined,
+        { ...profileWithoutDoc, verification_digit: '7', person_type: 'juridica', fiscal_responsibilities: ['O-13'] },
+        { ...typed, contact_name: 'Ana Gómez' },
+      );
+      expect(data.customer_name).toBe('Ana Gómez');
+      expect(data.customer_tax_id).toBe('1098765432');
+      expect(data.customer_verification_digit).toBeNull();
+      expect(data.customer_person_type).toBeUndefined();
+      expect(data.customer_fiscal_responsibilities).toBeUndefined();
+    });
+
     it('ficha con documento: manda la ficha, no el escrito', async () => {
       const data = await draft(undefined, { ...customer, last_name: 'Pérez' }, typed);
       expect(data.customer_tax_id).toBe('1020304050');

@@ -32,6 +32,19 @@ export interface OrderGuestContact {
 const norm = (value?: string | null): string => (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 const docKey = (value?: string | null): string => (value ?? '').toUpperCase().replace(/[^0-9A-Z]/g, '');
 const clean = (value?: string | null): string | null => value?.trim() || null;
+const isNit = (type?: string | null): boolean => ['NIT', '31'].includes((type ?? '').trim().toUpperCase());
+
+/**
+ * Same document? A NIT may carry its verification digit glued on one side
+ * (a new guest profile keeps `9001234568`, the order keeps `900123456`), so
+ * for a NIT one extra trailing digit is not a difference.
+ */
+function sameDocument(a: string, b: string, nit: boolean): boolean {
+  if (a === b) return true;
+  if (!nit) return false;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return long.length === short.length + 1 && long.startsWith(short) && /\d$/.test(long);
+}
 
 /**
  * Contact a guest typed at checkout (name, phone, email, document). The
@@ -64,7 +77,14 @@ export function orderGuestContact(order: GuestContactSource | null | undefined):
       ? [clean(order.contact_document_type), documentNumber].filter(Boolean).join(' ')
       : null,
     differences,
-    document_differs: !!typedDocument && !!profileDocument && typedDocument !== profileDocument,
+    document_differs:
+      !!typedDocument &&
+      !!profileDocument &&
+      !sameDocument(
+        typedDocument,
+        profileDocument,
+        isNit(order.contact_document_type) || isNit(profile?.document_type),
+      ),
     document_used_for_invoice: !!profile && !!typedDocument && !profileDocument,
   };
 }

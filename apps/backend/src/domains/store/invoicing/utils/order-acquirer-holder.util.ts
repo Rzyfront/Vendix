@@ -21,6 +21,8 @@ export interface OrderHolderSourceRows {
     last_name?: string | null;
     verification_digit?: string | null;
   } | null;
+  /** Name typed at a guest checkout (never copied onto the profile). */
+  contact_name?: string | null;
   /** Document typed at a guest checkout (never copied onto the profile). */
   contact_document_type?: string | null;
   contact_document_number?: string | null;
@@ -39,30 +41,54 @@ export interface OrderHolderSourceRows {
  * defect `resolveAcquirerRail` exists to close).
  *
  * Guest checkout: a purchase without a session never rewrites the matched
- * customer's profile, so the document the buyer typed lives on the order
- * (`contact_document_*`). When the profile has NO document, that typed
- * document (type and number together) completes the customer source; a
- * profile that already has one always wins.
+ * customer's profile, so what the buyer typed lives on the order
+ * (`contact_name`, `contact_document_*`). When the profile has NO document,
+ * the typed identity — document AND name together — becomes the source, so the
+ * invoice never carries the profile's name with someone else's document (the
+ * guest may share a phone with that customer, or the profile may only hold the
+ * default «Cliente Invitado» name). Only when nothing was typed as a name does
+ * the profile's name stay. A profile that already has a document always wins.
+ * `uses_typed_document` tells the caller not to copy the profile's fiscal data
+ * (verification digit, person type, responsibilities) onto that identity.
  */
 export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
   source: OrderHolderSource;
   input: AcquirerRailInput;
+  uses_typed_document: boolean;
 } {
   const users = order.users;
   if (users) {
     const typed_number = trim(order.contact_document_number);
     const use_typed = !trim(users.document_number) && Boolean(typed_number);
+    if (!use_typed) {
+      return {
+        source: 'customer',
+        input: {
+          document_type: users.document_type,
+          document_number: users.document_number,
+          legal_name: users.legal_name,
+          first_name: users.first_name,
+          last_name: users.last_name,
+        },
+        uses_typed_document: false,
+      };
+    }
+    const typed_type = trim(order.contact_document_type) || null;
+    const typed_name = trim(order.contact_name).replace(/\s+/g, ' ');
     return {
       source: 'customer',
       input: {
-        document_type: use_typed
-          ? trim(order.contact_document_type) || null
-          : users.document_type,
-        document_number: use_typed ? typed_number : users.document_number,
-        legal_name: users.legal_name,
-        first_name: users.first_name,
-        last_name: users.last_name,
+        document_type: typed_type,
+        document_number: typed_number,
+        ...(typed_name
+          ? splitTypedName(typed_name, typed_type)
+          : {
+              legal_name: users.legal_name,
+              first_name: users.first_name,
+              last_name: users.last_name,
+            }),
       },
+      uses_typed_document: true,
     };
   }
   const request = order.invoice_data_requests?.[0];
@@ -76,9 +102,27 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
         first_name: request.first_name,
         last_name: request.last_name,
       },
+      uses_typed_document: false,
     };
   }
-  return { source: 'none', input: {} };
+  return { source: 'none', input: {}, uses_typed_document: false };
+}
+
+/**
+ * The guest typed ONE name field. A NIT is a company: the whole name is the
+ * razón social. Any other document is a person: first word as name, the rest
+ * as surname (the printed name is the same text); a single word leaves the
+ * surname missing so staff completes it instead of guessing.
+ */
+function splitTypedName(
+  name: string,
+  document_type: string | null,
+): Pick<AcquirerRailInput, 'legal_name' | 'first_name' | 'last_name'> {
+  if (document_type === 'NIT' || document_type === '31') {
+    return { legal_name: name, first_name: null, last_name: null };
+  }
+  const [first, ...rest] = name.split(' ');
+  return { legal_name: null, first_name: first, last_name: rest.join(' ') || null };
 }
 
 export type OrderHolderIssueCode =
@@ -313,7 +357,7 @@ export interface OrderHolderCurrentData {
 export function holderCurrentData(
   order: OrderHolderSourceRows,
 ): OrderHolderCurrentData | null {
-  const { source, input } = buildDeclaredAcquirer(order);
+  const { source, input, uses_typed_document } = buildDeclaredAcquirer(order);
   if (source === 'none') return null;
   const value = (v: string | null | undefined): string | null => trim(v) || null;
   const number = value(input.document_number);
@@ -322,7 +366,9 @@ export function holderCurrentData(
     document_number:
       number && digits(number) === FINAL_CONSUMER_NUMBER ? null : number,
     verification_digit:
-      source === 'customer' ? value(order.users?.verification_digit) : null,
+      source === 'customer' && !uses_typed_document
+        ? value(order.users?.verification_digit)
+        : null,
     legal_name: value(input.legal_name),
     first_name: value(input.first_name),
     last_name: value(input.last_name),
