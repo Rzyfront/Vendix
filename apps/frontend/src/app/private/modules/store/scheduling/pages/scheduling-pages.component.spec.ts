@@ -112,6 +112,9 @@ function setup(sources: SchedulingSources = SOURCES) {
         provide: AuthFacade,
         useValue: {
           isServiceIndustry: signal(true),
+          // Sin preferencia guardada: canceladas ocultas por defecto.
+          userSettings: signal(null),
+          updateUserSettings: () => undefined,
           hasPermission: () => true,
           // Sin permiso de producción: el SSE no se abre en las pruebas.
           hasAnyPermission: () => false,

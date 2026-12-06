@@ -22,7 +22,7 @@ export class AgendaCancelledPreferenceService {
 
   showCancelled(view: AgendaCancelledView): boolean {
     const server = this.sanitize(
-      this.authFacade.userSettings()?.config?.preferences?.[PREFERENCE_KEY],
+      this.settings()?.config?.preferences?.[PREFERENCE_KEY],
     );
     if (server && view in server) return server[view] === true;
     return this.cached()[view] === true;
@@ -30,7 +30,7 @@ export class AgendaCancelledPreferenceService {
 
   save(view: AgendaCancelledView, show: boolean): void {
     if (this.showCancelled(view) === show) return;
-    const current = this.authFacade.userSettings();
+    const current = this.settings();
     const config = current?.config ?? {};
     const preferences = config.preferences ?? {};
     const next: CancelledPreference = {
@@ -43,9 +43,18 @@ export class AgendaCancelledPreferenceService {
     } catch {
       // Sin almacenamiento local: la preferencia igual viaja al servidor.
     }
-    this.authFacade.updateUserSettings({
-      config: { ...config, preferences: { ...preferences, [PREFERENCE_KEY]: next } },
-    });
+    // Sin la acción disponible (p. ej. sesión aún sin cargar) queda la caché local.
+    if (typeof this.authFacade.updateUserSettings !== 'function') return;
+    this.authFacade.updateUserSettings(
+      { config: { ...config, preferences: { ...preferences, [PREFERENCE_KEY]: next } } },
+      { silent: true },
+    );
+  }
+
+  /** Ajustes del usuario o `null` si aún no están disponibles. */
+  private settings(): any {
+    const read = this.authFacade.userSettings;
+    return typeof read === 'function' ? read() : null;
   }
 
   private cached(): CancelledPreference {

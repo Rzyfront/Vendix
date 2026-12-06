@@ -71,11 +71,13 @@ function filtered(query: SchedulingQuery): SchedulingEvent[] {
 let calendarCalls: SchedulingQuery[];
 let eventsCalls: SchedulingQuery[];
 let savedSettings: unknown[];
+let savedOptions: unknown[];
 
 function setup(userSettings: unknown = null) {
   calendarCalls = [];
   eventsCalls = [];
   savedSettings = [];
+  savedOptions = [];
   localStorage.removeItem('vendix_agenda_show_cancelled');
   const api = {
     getSources: () => of(SOURCES),
@@ -98,7 +100,10 @@ function setup(userSettings: unknown = null) {
         useValue: {
           isServiceIndustry: signal(false),
           userSettings: signal(userSettings),
-          updateUserSettings: (s: unknown) => savedSettings.push(s),
+          updateUserSettings: (s: unknown, o?: unknown) => {
+            savedSettings.push(s);
+            savedOptions.push(o);
+          },
           hasPermission: () => true,
         },
       },
@@ -130,6 +135,8 @@ describe('Agenda: canceladas ocultas por defecto (ticket C)', () => {
       // Se recuerda por usuario y por vista.
       expect(savedSettings.length).toBe(1);
       expect(JSON.stringify(savedSettings[0])).toContain('"agenda_show_cancelled":{"calendario":true}');
+      // Alternar la casilla no muestra «Configuración actualizada correctamente».
+      expect(savedOptions[0]).toEqual({ silent: true });
     });
 
     it('al buscar con canceladas ocultas avisa «Hay N canceladas ocultas»', () => {
