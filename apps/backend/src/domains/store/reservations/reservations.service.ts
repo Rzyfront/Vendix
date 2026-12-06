@@ -418,7 +418,7 @@ export class ReservationsService {
 
     // 2-4. Professional, slot and customer checks (QUI-1089: shared with the
     // bookings created with a POS order, see `BookingRequestValidator`).
-    const { providerId: resolvedProviderId, availabilityChecked } =
+    const { providerId: resolvedProviderId, availabilityChecked, serviceSlotChecked } =
       await this.bookingRequestValidator.resolveProviderAndSlot(this.prisma, {
         storeId: store_id,
         productId: dto.product_id,
@@ -566,6 +566,26 @@ export class ReservationsService {
                 'El horario ya no está disponible (reservado por otro usuario)',
               );
             }
+          }
+
+          // Ticket B (P2-2): a booking that takes a seat of the service (free with
+          // seats, or hybrid without a professional) re-reads the seats in this
+          // serializable transaction, so two channels cannot take the last one.
+          if (
+            serviceSlotChecked &&
+            !(await this.availabilityService.serviceHasSeat(
+              tx,
+              { id: dto.product_id, booking_slot_capacity: product.booking_slot_capacity },
+              dto.date,
+              dto.start_time,
+              endTime,
+              undefined,
+              endDateValue,
+            ))
+          ) {
+            throw new ConflictException(
+              'El horario ya no está disponible (reservado por otro usuario)',
+            );
           }
 
           const orderIdForBooking = dto.order_id ?? preCreatedOrder?.id ?? null;

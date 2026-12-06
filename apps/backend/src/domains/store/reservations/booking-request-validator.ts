@@ -62,7 +62,7 @@ export class BookingRequestValidator {
   async resolveProviderAndSlot(
     db: BookingReadClient,
     input: BookingRequestCheck,
-  ): Promise<{ providerId: number | null; availabilityChecked: boolean }> {
+  ): Promise<{ providerId: number | null; availabilityChecked: boolean; serviceSlotChecked: boolean }> {
     let resolvedProviderId: number | null = input.providerId ?? null;
 
     if (input.providerId) {
@@ -158,7 +158,12 @@ export class BookingRequestValidator {
       );
     }
 
-    return { providerId: resolvedProviderId, availabilityChecked: !shouldSkipAvailability };
+    return {
+      providerId: resolvedProviderId,
+      availabilityChecked: !shouldSkipAvailability,
+      // Ticket B (P2-2): the writer re-checks the service seats inside its transaction.
+      serviceSlotChecked: checksServiceSlot,
+    };
   }
 
   /**

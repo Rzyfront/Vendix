@@ -31,7 +31,7 @@ describe('BookingRequestValidator — Ticket B agenda híbrida', () => {
 
     const result = await validator.resolveProviderAndSlot(db, { ...base, bookingMode: 'hybrid' as any });
 
-    expect(result).toEqual({ providerId: null, availabilityChecked: false });
+    expect(result).toEqual({ providerId: null, availabilityChecked: false, serviceSlotChecked: true });
     expect(availability.getAvailableProvidersForSlot).not.toHaveBeenCalled();
     expect(availability.isSlotAvailable).toHaveBeenCalledWith(10, '2026-08-17', '10:00', '11:00', undefined, 1, undefined);
   });
@@ -49,7 +49,7 @@ describe('BookingRequestValidator — Ticket B agenda híbrida', () => {
 
     const result = await validator.resolveProviderAndSlot(db, { ...base, bookingMode: 'hybrid' as any, providerId: 5 });
 
-    expect(result).toEqual({ providerId: 5, availabilityChecked: true });
+    expect(result).toEqual({ providerId: 5, availabilityChecked: true, serviceSlotChecked: false });
     expect(availability.isSlotAvailable).toHaveBeenCalledWith(10, '2026-08-17', '10:00', '11:00', 5, 1, undefined);
   });
 
@@ -63,7 +63,7 @@ describe('BookingRequestValidator — Ticket B agenda híbrida', () => {
       providerId: 5,
     });
 
-    expect(result).toEqual({ providerId: 5, availabilityChecked: false });
+    expect(result).toEqual({ providerId: 5, availabilityChecked: false, serviceSlotChecked: true });
     expect(availability.isSlotAvailable).toHaveBeenCalledWith(10, '2026-08-17', '10:00', '11:00', undefined, 1, undefined);
   });
 
@@ -85,7 +85,7 @@ describe('BookingRequestValidator — Ticket B agenda híbrida', () => {
 
     await expect(
       validator.resolveProviderAndSlot(db, { ...base, bookingMode: 'free_booking' as any, bookingSlotCapacity: null }),
-    ).resolves.toEqual({ providerId: null, availabilityChecked: false });
+    ).resolves.toEqual({ providerId: null, availabilityChecked: false, serviceSlotChecked: false });
     expect(availability.isSlotAvailable).not.toHaveBeenCalled();
   });
 
@@ -94,7 +94,7 @@ describe('BookingRequestValidator — Ticket B agenda híbrida', () => {
 
     await expect(
       validator.resolveProviderAndSlot(db, { ...base, bookingMode: 'hybrid' as any, skipAvailabilityCheck: true }),
-    ).resolves.toEqual({ providerId: null, availabilityChecked: false });
+    ).resolves.toEqual({ providerId: null, availabilityChecked: false, serviceSlotChecked: false });
     expect(availability.isSlotAvailable).not.toHaveBeenCalled();
   });
 
@@ -103,7 +103,7 @@ describe('BookingRequestValidator — Ticket B agenda híbrida', () => {
 
     await expect(
       validator.resolveProviderAndSlot(db, { ...base, bookingMode: 'provider_required' as any }),
-    ).resolves.toEqual({ providerId: null, availabilityChecked: false });
+    ).resolves.toEqual({ providerId: null, availabilityChecked: false, serviceSlotChecked: false });
     expect(availability.isSlotAvailable).not.toHaveBeenCalled();
   });
 });

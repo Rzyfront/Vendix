@@ -568,7 +568,7 @@ export class AvailabilityService {
     const generic = await this.generateGenericSlots(product.id, date_from, date_to, duration, buffer, options.prisma);
     const capacity = product.booking_slot_capacity;
 
-    let providersByKey: Map<string, AvailableProvider[]> | null = null;
+    let freeProvidersFor: ((slot: AvailabilitySlot) => AvailableProvider[]) | null = null;
     if (options.attachProviders) {
       const providerSlots = await this.getAvailableSlots(product.id, date_from, date_to, {
         product_variant_id: options.product_variant_id,
@@ -576,9 +576,7 @@ export class AvailabilityService {
         include_booked: false,
         providers_only: true,
       });
-      providersByKey = new Map(
-        providerSlots.map((slot) => [`${slot.date}|${slot.start_time}|${slot.end_time}`, slot.available_providers]),
-      );
+      freeProvidersFor = this.freeProvidersByContainment(providerSlots);
     }
 
     const bookings =
@@ -599,7 +597,7 @@ export class AvailabilityService {
 
     const slots: AvailabilitySlot[] = [];
     for (const slot of generic) {
-      const available_providers = providersByKey?.get(`${slot.date}|${slot.start_time}|${slot.end_time}`) ?? [];
+      const available_providers = freeProvidersFor?.(slot) ?? [];
       if (capacity == null) {
         slots.push({ ...slot, available_providers });
         continue;
@@ -625,6 +623,49 @@ export class AvailabilityService {
   }
 
   /**
+   * Ticket B (P2-3) — which professionals are free during a store-grid slot.
+   * Their own grid may start at another time than the store (store 08:00,
+   * professional 09:15), so an exact `date|start|end` match would leave the
+   * hour without anybody. A professional is free in a slot when the slot lies
+   * inside the union of that professional's free slots (back-to-back ones
+   * merge). An exact match is still contained, so aligned grids are unchanged.
+   */
+  private freeProvidersByContainment(
+    providerSlots: AvailabilitySlot[],
+  ): (slot: AvailabilitySlot) => AvailableProvider[] {
+    const absoluteSpan = (slot: AvailabilitySlot): Span => {
+      const span = this.slotSpanFor(slot.start_time, slot.end_time, slot.date, slot.end_date);
+      const dayStart = Date.parse(`${slot.date.slice(0, 10)}T00:00:00.000Z`) / 60000;
+      return { startMin: dayStart + span.startMin, endMin: dayStart + span.endMin };
+    };
+    const byProvider = new Map<number, { provider: AvailableProvider; spans: Span[] }>();
+    for (const slot of providerSlots) {
+      const span = absoluteSpan(slot);
+      for (const provider of slot.available_providers ?? []) {
+        const entry = byProvider.get(provider.id) ?? { provider, spans: [] };
+        entry.spans.push(span);
+        byProvider.set(provider.id, entry);
+      }
+    }
+    const merged = [...byProvider.values()].map(({ provider, spans }) => {
+      const sorted = [...spans].sort((a, b) => a.startMin - b.startMin);
+      const runs: Span[] = [];
+      for (const span of sorted) {
+        const last = runs[runs.length - 1];
+        if (last && span.startMin <= last.endMin) last.endMin = Math.max(last.endMin, span.endMin);
+        else runs.push({ ...span });
+      }
+      return { provider, runs };
+    });
+    return (slot) => {
+      const span = absoluteSpan(slot);
+      return merged
+        .filter(({ runs }) => runs.some((run) => run.startMin <= span.startMin && run.endMin >= span.endMin))
+        .map(({ provider }) => provider);
+    };
+  }
+
+  /**
    * Ticket B (agenda híbrida) — a booking without a professional of a free
    * service with a capacity, or of a hybrid service: it starts inside the
    * store hours (when the store configured them; a service of days keeps its
@@ -647,9 +688,29 @@ export class AvailabilityService {
         if (!startsWithinSpans(coverage, slot.startMin)) return false;
       }
     }
+    return this.serviceHasSeat(this.prisma, product, date, start_time, end_time, exclude_booking_id, end_date);
+  }
+
+  /**
+   * Ticket B (P2-2) — the seat count alone of `serviceSlotFits`, read through
+   * `db`. The booking writer calls it with its serializable transaction right
+   * before inserting, so two channels racing for the last seat cannot both
+   * take it (the same re-check the professional path already does).
+   */
+  async serviceHasSeat(
+    db: Pick<Prisma.TransactionClient, 'bookings'>,
+    product: { id: number; booking_slot_capacity: number | null },
+    date: string,
+    start_time: string,
+    end_time: string,
+    exclude_booking_id?: number,
+    end_date?: string | null,
+  ): Promise<boolean> {
     const capacity = product.booking_slot_capacity;
     if (capacity == null) return true;
-    const bookings = await this.prisma.bookings.findMany({
+    const dateStr = date.slice(0, 10);
+    const slot = this.slotSpanFor(start_time, end_time, dateStr, end_date);
+    const bookings = await db.bookings.findMany({
       where: {
         product_id: product.id,
         ...bookingsOverlappingRangeWhere(

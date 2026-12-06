@@ -2,6 +2,11 @@ import { AvailabilityService } from './availability.service';
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { ProvidersService } from './providers/providers.service';
 import { peakOverlap } from './service-slot-capacity.util';
+import { ReservationsService } from './reservations.service';
+import { ConflictException } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
+
+jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({ recordTriggerEvent: jest.fn().mockResolvedValue(false) }));
 import { matchesWhere } from '../../../testing/prisma-where-matcher';
 
 /**
@@ -17,7 +22,14 @@ import { matchesWhere } from '../../../testing/prisma-where-matcher';
 // 2026-08-17 is a Monday.
 const MON = '2026-08-17';
 const monDate = new Date(`${MON}T00:00:00.000Z`);
-const ANA = { id: 5, display_name: 'Ana', avatar_url: null };
+type ProviderRow = {
+  id: number;
+  display_name: string;
+  avatar_url: string | null;
+  allows_concurrent_services?: boolean;
+};
+
+const ANA: ProviderRow = { id: 5, display_name: 'Ana', avatar_url: null };
 
 type BookingRow = {
   id: number;
@@ -28,7 +40,15 @@ type BookingRow = {
   status?: string;
 };
 
-function buildService(opts: { product?: Record<string, unknown>; bookings?: BookingRow[]; provider?: Record<string, unknown> }) {
+type ProviderBlock = { start_time: string; end_time: string };
+
+function buildService(opts: {
+  product?: Record<string, unknown>;
+  bookings?: BookingRow[];
+  provider?: Partial<ProviderRow>;
+  /** The professional's own Monday blocks (default: the store hours 08:00-12:00). */
+  providerBlocks?: ProviderBlock[];
+}) {
   // The store opens Monday 08:00-12:00.
   const hours = new Map([[1, [{ start_time: '08:00', end_time: '12:00' }]]]);
   const businessHoursService = {
@@ -49,7 +69,7 @@ function buildService(opts: { product?: Record<string, unknown>; bookings?: Book
     service_arrival_time: null,
     ...opts.product,
   };
-  const provider = { ...ANA, ...opts.provider };
+  const provider: ProviderRow = { ...ANA, ...opts.provider };
   const rows = (opts.bookings ?? []).map((b) => ({
     date: monDate,
     end_date: null,
@@ -69,9 +89,14 @@ function buildService(opts: { product?: Record<string, unknown>; bookings?: Book
       findFirst: jest.fn().mockResolvedValue({ id: ANA.id, store_id: 1, uses_store_hours: false }),
     },
     provider_schedules: {
-      findMany: jest.fn().mockResolvedValue([
-        { provider_id: 5, day_of_week: 1, start_time: '08:00', end_time: '12:00', is_active: true },
-      ]),
+      findMany: jest.fn().mockResolvedValue(
+        (opts.providerBlocks ?? [{ start_time: '08:00', end_time: '12:00' }]).map((block) => ({
+          provider_id: 5,
+          day_of_week: 1,
+          is_active: true,
+          ...block,
+        })),
+      ),
     },
     provider_exceptions: {
       findMany: jest.fn().mockResolvedValue([]),
@@ -235,6 +260,128 @@ describe('Ticket B — agenda híbrida: reprogramar y agendar validando cupos y 
       });
 
       await expect(service.isSlotAvailable(10, MON, '10:00', '11:00', ANA.id)).resolves.toBe(false);
+    });
+  });
+
+  describe('POS híbrido: profesional con horario desalineado de la tienda (P2-3)', () => {
+    // The store grid enters every 30 min from 08:00; Ana's starts at 09:15, so
+    // none of her entries matches a store hour exactly.
+    it('la tienda abre 08:00 y Ana 09:15: las horas dentro de su turno la listan libre', async () => {
+      const { service } = buildService({
+        product: { booking_mode: 'hybrid', booking_slot_capacity: 1 },
+        providerBlocks: [{ start_time: '09:15', end_time: '12:00' }],
+      });
+
+      const slots = await service.getAvailableSlots(10, MON, MON, { include_booked: false });
+      const providersAt = (time: string) => slots.find((slot) => slot.start_time === time)?.available_providers;
+
+      // The store grid is kept (seats decide the hours) ...
+      expect(gridStarts(slots)).toEqual(['08:00', '09:00', '10:00', '11:00']);
+      // ... and Ana shows wherever the hour lies inside her free time.
+      expect(providersAt('10:00')).toEqual([ANA]);
+      expect(providersAt('10:30')).toEqual([ANA]);
+      // Before she starts she is not offered.
+      expect(providersAt('08:00')).toEqual([]);
+      expect(providersAt('09:00')).toEqual([]);
+    });
+
+    it('una cita de Ana dentro de su turno la saca de la hora de la tienda que la cruza', async () => {
+      const { service } = buildService({
+        product: { booking_mode: 'hybrid', booking_slot_capacity: 2 },
+        providerBlocks: [{ start_time: '09:15', end_time: '12:00' }],
+        bookings: [{ id: 7, product_id: 99, provider_id: 5, start_time: '10:30', end_time: '11:30' }],
+      });
+
+      const slots = await service.getAvailableSlots(10, MON, MON, { include_booked: false });
+
+      expect(slots.find((slot) => slot.start_time === '10:00')?.available_providers).toEqual([]);
+    });
+
+    it('con la grilla alineada sigue igual: Ana libre en cada hora', async () => {
+      const { service } = buildService({ product: { booking_mode: 'hybrid', booking_slot_capacity: 1 } });
+
+      const slots = await service.getAvailableSlots(10, MON, MON, { include_booked: false });
+
+      for (const time of ['08:00', '09:00', '10:00', '11:00']) {
+        expect(slots.find((slot) => slot.start_time === time)?.available_providers).toEqual([ANA]);
+      }
+    });
+  });
+
+  describe('crear: el último cupo no se sobre-reserva (P2-2)', () => {
+    // The fixture Monday is in the past of the real clock: only `Date` moves to the week before.
+    beforeEach(() =>
+      jest.useFakeTimers({
+        now: new Date('2026-08-10T12:00:00.000Z'),
+        doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'],
+      }),
+    );
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    function buildCreate(product: Record<string, unknown>, competitorInTx: BookingRow[]) {
+      const { service: availability, prisma } = buildService({ product: { requires_booking: true, ...product } });
+      const competitors = competitorInTx.map((b) => ({ date: monDate, end_date: null, order_id: null, order: null, status: 'confirmed', provider_id: null, ...b }));
+      // The serializable transaction sees the booking another channel committed
+      // after the pre-check (outside the transaction) found the seat free.
+      const tx: any = {
+        bookings: {
+          findMany: jest.fn(async ({ where }: any) => competitors.filter((row) => matchesWhere(row, where))),
+          count: jest.fn().mockResolvedValue(0),
+          create: jest.fn(async ({ data }: any) => ({ id: 50, ...data, product: { name: 'Corte' }, customer: null })),
+        },
+        service_providers: prisma.service_providers,
+      };
+      prisma.customers = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+      prisma.$transaction = jest.fn(async (cb: (client: unknown) => unknown) => cb(tx));
+      const reservations = new ReservationsService(
+        prisma,
+        availability,
+        { create: jest.fn(), cancel: jest.fn() } as any,
+        { signUrl: jest.fn((u: string) => Promise.resolve(u)) } as any,
+        { emit: jest.fn() } as any,
+        { resolvePrice: jest.fn(() => ({ unitPrice: 1000 })) } as any,
+        {} as any,
+        {} as any,
+        { record: jest.fn() } as any,
+      );
+      jest.spyOn(reservations as any, 'generateBookingNumber').mockResolvedValue('BKG-1');
+      jest.spyOn(reservations as any, 'mapBooking').mockImplementation(async (b: any) => b);
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 1, organization_id: 1 } as any);
+      return { reservations, tx };
+    }
+
+    const dto = { customer_id: 1, product_id: 10, date: MON, start_time: '10:00', end_time: '11:00', skip_order_creation: true } as any;
+
+    it('reserva libre con cupo 1: si otro canal tomó el cupo, responde 409 y no crea la cita', async () => {
+      const { reservations, tx } = buildCreate({}, [B]);
+
+      await expect(reservations.create(dto)).rejects.toThrow(ConflictException);
+      expect(tx.bookings.create).not.toHaveBeenCalled();
+    });
+
+    it('híbrido sin profesional: igual, el re-chequeo del cupo en la transacción la rechaza', async () => {
+      const { reservations, tx } = buildCreate({ booking_mode: 'hybrid' }, [B]);
+
+      await expect(reservations.create(dto)).rejects.toThrow(ConflictException);
+      expect(tx.bookings.create).not.toHaveBeenCalled();
+    });
+
+    it('con el cupo libre en la transacción la cita se crea', async () => {
+      const { reservations, tx } = buildCreate({}, []);
+
+      await expect(reservations.create(dto)).resolves.toBeDefined();
+      expect(tx.bookings.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('reserva libre sin cupos no cambia: no re-chequea y crea aunque haya otra cita', async () => {
+      const { reservations, tx } = buildCreate({ booking_slot_capacity: null }, [B]);
+
+      await expect(reservations.create(dto)).resolves.toBeDefined();
+      expect(tx.bookings.findMany).not.toHaveBeenCalled();
+      expect(tx.bookings.create).toHaveBeenCalledTimes(1);
     });
   });
 
