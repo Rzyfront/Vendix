@@ -543,6 +543,17 @@
                       </span>
                     </div>
                   }
+
+                  @if (guestContactLine(orderData); as typed) {
+                    <div class="customer-contact-line" title="Datos escritos al comprar sin sesión. La ficha del cliente no se cambió.">
+                      <span class="customer-contact-icon">
+                        <app-icon name="user" size="13"></app-icon>
+                      </span>
+                      <span class="customer-contact-copy">
+                        <strong>Escrito al comprar: {{ typed }}</strong>
+                      </span>
+                    </div>
+                  }
                 </div>
               </section>
 

@@ -50,15 +50,9 @@
               <span class="info-meta">{{ phone }}</span>
             }
             @if (contactDifferences().length) {
-              <span class="contact-diff-pill">
-                Difiere de la ficha
-                <app-tooltip size="sm" position="top">
-                  Datos escritos al reservar sin sesión. La ficha del cliente no se cambió.
-                  @for (line of contactDifferences(); track line) {
-                    <br />{{ line }}
-                  }
-                </app-tooltip>
-              </span>
+              <app-tooltip size="sm" position="top" [content]="contactDiffTooltip()">
+                <span class="contact-diff-pill">Difiere de la ficha</span>
+              </app-tooltip>
             }
           </div>
         </div>

@@ -66,6 +66,9 @@ export class BookingDetailModalComponent {
   protected readonly customerName = bookingCustomerName;
   protected readonly customerPhone = bookingCustomerPhone;
   protected readonly contactDifferences = computed(() => bookingContactDifferences(this.booking()));
+  protected readonly contactDiffTooltip = computed(() =>
+    ['Datos escritos al reservar sin sesión. La ficha del cliente no se cambió.', ...this.contactDifferences()].join(' · '),
+  );
   private destroyRef = inject(DestroyRef);
   private reservationsService = inject(ReservationsService);
   private submissionsService = inject(DataCollectionSubmissionsService);
