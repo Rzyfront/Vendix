@@ -46,6 +46,7 @@ import { PaymentMethodsService } from '../../settings/payments/services/payment-
 import { StorePaymentMethod, PaymentMethodState } from '../../settings/payments/interfaces/payment-methods.interface';
 import { OrderCompleteModalComponent, OrderCompletionSubmission } from '../../orders/components/order-complete-modal.component';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { StoreSettingsService } from '../../settings/general/services/store-settings.service';
 // F-225 (ADR-16): mismo kernel de dinero que `pos-cart.service.ts` — ver
 // `apps/frontend/tsconfig.app.json` (`paths`). `Math.abs(a - b) > 0.01`
 // tolera EXACTAMENTE 1 centavo; la traducción fiel es
@@ -1066,6 +1067,20 @@ export class PosSessionCloseModalComponent {
       false,
   );
 
+  private storeSettingsService = inject(StoreSettingsService);
+
+  /**
+   * QUI-1171 — el snapshot de ajustes se toma al iniciar sesión. Desde Cajas
+   * (sin pasar por el POS) un cambio del dueño no llegaría hasta re-loguear,
+   * así que cada apertura del modal relee los ajustes. Best-effort.
+   */
+  private refreshStoreSettings(): void {
+    this.storeSettingsService
+      .getSettings({ forceRefresh: true })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => undefined });
+  }
+
   /** Etiquetas de método de pago: compartidas con el reporte y el ticket. */
   readonly methodLabels = CASH_METHOD_LABELS;
 
@@ -1117,6 +1132,7 @@ export class PosSessionCloseModalComponent {
           this.selectedPending.set({});
           this.form.reset({ actual_closing_amount: null, closing_notes: '' });
           this.refreshCloseState();
+          this.refreshStoreSettings();
         });
       }
     });
@@ -1760,10 +1776,15 @@ export class PosSessionCloseModalComponent {
       // el envelope del 409 no incluye.
       this.refreshCloseState();
 
-      this.toastService.warning(cashCloseErrorMessage(
-        err,
-        'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.',
-      ));
+      // QUI-1171: en arqueo ciego no se nombra el esperado ni un resumen oculto.
+      this.toastService.warning(
+        this.showExpectedCash()
+          ? cashCloseErrorMessage(
+              err,
+              'El efectivo esperado cambió mientras contabas. Revisa el resumen actualizado antes de cerrar.',
+            )
+          : 'Entró un movimiento en esta caja mientras contabas. Vuelve a contar el efectivo antes de cerrar.',
+      );
       return;
     }
 
