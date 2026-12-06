@@ -2887,6 +2887,15 @@
                         {{ getProviderInitials(provider) }}
                       </span>
                       <span class="text-gray-700 font-medium">{{ provider | providerName }}</span>
+                      @if (provider.is_active === false) {
+                        <span
+                          class="inline-flex items-center gap-1 text-xs font-medium text-gray-500"
+                          title="Profesional inactivo: no recibe reservas. Quítalo del selector o actívalo en Profesionales."
+                        >
+                          <app-icon name="user-x" [size]="12"></app-icon>
+                          Inactivo
+                        </span>
+                      }
                     </div>
                   }
                 </div>
@@ -3096,6 +3105,15 @@
                     {{ getProviderInitials(provider) }}
                   </span>
                   <span class="text-gray-700 font-medium">{{ provider | providerName }}</span>
+                  @if (provider.is_active === false) {
+                    <span
+                      class="inline-flex items-center gap-1 text-xs font-medium text-gray-500"
+                      title="Profesional inactivo: no recibe reservas. Quítalo del selector o actívalo en Profesionales."
+                    >
+                      <app-icon name="user-x" [size]="12"></app-icon>
+                      Inactivo
+                    </span>
+                  }
                 </div>
               }
             </div>

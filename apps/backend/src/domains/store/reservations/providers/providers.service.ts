@@ -314,7 +314,16 @@ export class ProvidersService {
   }
 
   async assignService(providerId: number, productId: number) {
-    await this.findOne(providerId);
+    const provider = await this.findOne(providerId);
+
+    // Inactive providers cannot take bookings, so assigning them would only
+    // hide them from the service list (getProvidersForService filters them out).
+    if (provider.is_active === false) {
+      throw new VendixHttpException(
+        ErrorCodes.PROVIDER_INACTIVE_001,
+        'Ese profesional está inactivo. Actívalo en Profesionales para asignarlo.',
+      );
+    }
 
     // Verify product exists in the store.
     // Intentionally do NOT require `requires_booking = true`: provider assignment is
@@ -360,11 +369,19 @@ export class ProvidersService {
     });
   }
 
-  async getProvidersForService(productId: number) {
+  /**
+   * Providers assigned to a service. Booking flows only see active ones; the
+   * product form passes `includeInactive` so an assigned provider that was
+   * later deactivated stays visible (labelled) and can be removed.
+   */
+  async getProvidersForService(
+    productId: number,
+    options: { includeInactive?: boolean } = {},
+  ) {
     return this.prisma.service_providers.findMany({
       where: {
         store_id: this.storeId,
-        is_active: true,
+        ...(options.includeInactive ? {} : { is_active: true }),
         services: { some: { product_id: productId } },
       },
       include: {

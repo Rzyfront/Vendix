@@ -784,8 +784,17 @@ export class ReservationsService {
     );
   }
 
-  getProvidersForService(productId: number): Observable<ServiceProvider[]> {
-    return this.http.get<any>(`${this.apiUrl}/providers/for-service/${productId}`).pipe(
+  /**
+   * Providers assigned to a service. Active only by default (booking flows);
+   * `includeInactive` is for the product form, so a deactivated provider can
+   * still be seen and removed.
+   */
+  getProvidersForService(
+    productId: number,
+    options: { includeInactive?: boolean } = {},
+  ): Observable<ServiceProvider[]> {
+    const query = options.includeInactive ? '?include_inactive=true' : '';
+    return this.http.get<any>(`${this.apiUrl}/providers/for-service/${productId}${query}`).pipe(
       map((response) => response.data || response),
     );
   }

@@ -296,4 +296,55 @@ describe('ProvidersService — proveedores como usuarios de tienda', () => {
       );
     });
   });
+
+  describe('asignar profesionales a un servicio (hotfix proveedores inactivos)', () => {
+    beforeEach(() => {
+      prisma.products = { findFirst: jest.fn().mockResolvedValue({ id: 891 }) };
+      prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 3 }),
+      };
+    });
+
+    it('rechaza asignar un profesional inactivo con PROVIDER_INACTIVE_001 y un motivo claro', async () => {
+      prisma.service_providers.findFirst.mockResolvedValue({ id: 5, store_id: STORE_ID, is_active: false, schedules: [] });
+
+      const error = await service.assignService(5, 891).catch((e) => e);
+
+      expect(error.errorCode).toBe('PROVIDER_INACTIVE_001');
+      expect(error.getResponse().message).toBe(
+        'Ese profesional está inactivo. Actívalo en Profesionales para asignarlo.',
+      );
+      expect(prisma.provider_services.create).not.toHaveBeenCalled();
+    });
+
+    it('asigna un profesional activo como antes', async () => {
+      prisma.service_providers.findFirst.mockResolvedValue({ id: 5, store_id: STORE_ID, is_active: true, schedules: [] });
+
+      await service.assignService(5, 891);
+
+      expect(prisma.provider_services.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { provider_id: 5, product_id: 891 } }),
+      );
+    });
+
+    it('por defecto lista solo los profesionales activos del servicio (agenda, POS, reservas)', async () => {
+      await service.getProvidersForService(891);
+
+      expect(prisma.service_providers.findMany.mock.calls[0][0].where).toEqual({
+        store_id: STORE_ID,
+        is_active: true,
+        services: { some: { product_id: 891 } },
+      });
+    });
+
+    it('con includeInactive lista también los inactivos asignados, para poder quitarlos', async () => {
+      await service.getProvidersForService(891, { includeInactive: true });
+
+      expect(prisma.service_providers.findMany.mock.calls[0][0].where).toEqual({
+        store_id: STORE_ID,
+        services: { some: { product_id: 891 } },
+      });
+    });
+  });
 });
