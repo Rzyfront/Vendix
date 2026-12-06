@@ -106,8 +106,8 @@ export class AccountingFlowsComponent {
   getEntryTypeLabel(entry_type: string): string {
     const labels: Record<string, string> = {
       auto_invoice: 'Factura', auto_payment: 'Pago', auto_expense: 'Gasto',
-      auto_payroll: 'Nomina', auto_inventory: 'Inventario', auto_return: 'Devolucion',
-      auto_purchase: 'Compra', auto_depreciation: 'Depreciacion',
+      auto_payroll: 'Nómina', auto_inventory: 'Inventario', auto_return: 'Devolución',
+      auto_purchase: 'Compra', auto_depreciation: 'Depreciación',
       auto_installment_payment: 'Cuota', adjustment: 'Ajuste', manual: 'Manual',
     };
     return labels[entry_type] || entry_type;

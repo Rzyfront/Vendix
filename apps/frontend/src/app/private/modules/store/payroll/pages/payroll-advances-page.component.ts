@@ -40,7 +40,7 @@ import { AdvanceDetailComponent } from '../components/advances/advance-detail/ad
         ></app-stats>
 
         <app-stats
-          title="Pendientes Aprobacion"
+          title="Pendientes Aprobación"
           [value]="stats()?.total_pending_approval || 0"
           smallText="Por aprobar"
           iconName="clock"

@@ -205,7 +205,7 @@
                   (click)="toggleNotes(row.id)"
                   [attr.aria-label]="'Agregar nota para ' + row.name"
                   [attr.aria-pressed]="false"
-                  title="Agregar nota de preparacion (opcional)"
+                  title="Agregar nota de preparación (opcional)"
                 >
                   <app-icon name="message-square" [size]="12"></app-icon>
                   {{ notesFor(row.id) ? 'Editar nota' : 'Agregar nota' }}

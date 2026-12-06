@@ -246,7 +246,7 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
                       type="date"
                     ></app-input>
                     <app-input
-                      label="Monto de Venta/Recuperacion"
+                      label="Monto de Venta/Recuperación"
                       formControlName="disposal_amount"
                       [control]="dispose_form.get('disposal_amount')"
                       [required]="true"

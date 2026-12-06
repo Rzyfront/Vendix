@@ -62,11 +62,11 @@
             </div>
             <div class="w-full h-4 bg-[var(--color-surface-secondary)] rounded-full overflow-hidden flex">
               <div [style.width]="getBarWidth(current_report.totals.current, current_report.totals.grand_total)" class="bg-success transition-all duration-300" title="Al día"></div>
-              <div [style.width]="getBarWidth(current_report.totals.days_1_30, current_report.totals.grand_total)" class="bg-[color-mix(in_srgb,var(--color-success),var(--color-warning))] transition-all duration-300" title="1-30 dias"></div>
-              <div [style.width]="getBarWidth(current_report.totals.days_31_60, current_report.totals.grand_total)" class="bg-warning transition-all duration-300" title="31-60 dias"></div>
-              <div [style.width]="getBarWidth(current_report.totals.days_61_90, current_report.totals.grand_total)" class="bg-[color-mix(in_srgb,var(--color-warning),var(--color-error))] transition-all duration-300" title="61-90 dias"></div>
-              <div [style.width]="getBarWidth(current_report.totals.days_91_120, current_report.totals.grand_total)" class="bg-error transition-all duration-300" title="91-120 dias"></div>
-              <div [style.width]="getBarWidth(current_report.totals.days_120_plus, current_report.totals.grand_total)" class="bg-[color-mix(in_srgb,var(--color-error),var(--color-text-primary)_35%)] transition-all duration-300" title="120+ dias"></div>
+              <div [style.width]="getBarWidth(current_report.totals.days_1_30, current_report.totals.grand_total)" class="bg-[color-mix(in_srgb,var(--color-success),var(--color-warning))] transition-all duration-300" title="1-30 días"></div>
+              <div [style.width]="getBarWidth(current_report.totals.days_31_60, current_report.totals.grand_total)" class="bg-warning transition-all duration-300" title="31-60 días"></div>
+              <div [style.width]="getBarWidth(current_report.totals.days_61_90, current_report.totals.grand_total)" class="bg-[color-mix(in_srgb,var(--color-warning),var(--color-error))] transition-all duration-300" title="61-90 días"></div>
+              <div [style.width]="getBarWidth(current_report.totals.days_91_120, current_report.totals.grand_total)" class="bg-error transition-all duration-300" title="91-120 días"></div>
+              <div [style.width]="getBarWidth(current_report.totals.days_120_plus, current_report.totals.grand_total)" class="bg-[color-mix(in_srgb,var(--color-error),var(--color-text-primary)_35%)] transition-all duration-300" title="120+ días"></div>
             </div>
             <div class="flex flex-wrap gap-3 mt-2">
               <span class="flex items-center gap-1 text-[10px] text-text-secondary"><span class="w-2 h-2 rounded-full bg-success"></span> Al día</span>

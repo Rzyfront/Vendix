@@ -160,7 +160,7 @@ interface SelectedResourcePreview {
                     <app-textarea
                       formControlName="prompt"
                       label="Idea o instrucciones"
-                      placeholder="Ejemplo: quiero destacar mi tienda y que las personas escaneen el QR para ver el catalogo. Puedes escribirlo o usar Sugerir anuncio."
+                      placeholder="Ejemplo: quiero destacar mi tienda y que las personas escaneen el QR para ver el catálogo. Puedes escribirlo o usar Sugerir anuncio."
                       [rows]="5"
                     ></app-textarea>
 
@@ -924,7 +924,7 @@ interface SelectedResourcePreview {
       <app-modal
         [(isOpen)]="galleryModalOpen"
         title="Galeria de recursos disponibles"
-        subtitle="Logo, QR, sliders, fotos propias y las imagenes de tus productos para guiar la pieza visual."
+        subtitle="Logo, QR, sliders, fotos propias y las imágenes de tus productos para guiar la pieza visual."
         size="lg"
       >
         <div class="space-y-4">
@@ -1093,7 +1093,7 @@ interface SelectedResourcePreview {
 
       <app-modal
         [(isOpen)]="correctionModalOpen"
-        title="Regenerar con correccion"
+        title="Regenerar con corrección"
         subtitle="Describe que debe ajustar la IA y se generara sobre el mismo anuncio."
         size="md"
       >

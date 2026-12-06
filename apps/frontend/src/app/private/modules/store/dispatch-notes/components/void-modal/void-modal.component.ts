@@ -94,9 +94,9 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
         <form [formGroup]="form" class="space-y-4">
           <div>
             <app-textarea
-              label="Motivo de anulacion"
+              label="Motivo de anulación"
               formControlName="void_reason"
-              placeholder="Describe el motivo por el cual se anula esta remision..."
+              placeholder="Describe el motivo por el cual se anula esta remisión..."
               [rows]="4"
               [required]="true"
               [control]="form.get('void_reason')"

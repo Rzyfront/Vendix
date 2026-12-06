@@ -759,7 +759,7 @@ interface Selection {
                         <app-icon-picker
                           [value]="selectedSection()?.icon || ''"
                           (valueChange)="updateSelectedSection('icon', $event)"
-                          placeholder="Icono seccion"
+                          placeholder="Icono sección"
                         />
                       </div>
                       <p class="text-xs" style="color: var(--color-text-muted)">
@@ -940,7 +940,7 @@ interface Selection {
               class="flex-1"
               [ngModel]="section.title"
               (ngModelChange)="updateSectionTitle(si, $event, isChild, parentIndex)"
-              placeholder="Nombre de la seccion"
+              placeholder="Nombre de la sección"
               (click)="$event.stopPropagation()"
             />
             @if (section.icon) {

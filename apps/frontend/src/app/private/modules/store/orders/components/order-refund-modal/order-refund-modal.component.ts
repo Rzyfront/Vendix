@@ -209,12 +209,12 @@ interface RefundItemState {
           <!-- Reason -->
           @if (refundItems().length > 0) {
             <app-textarea
-              label="Razon del reembolso"
+              label="Razón del reembolso"
               [required]="true"
               [ngModel]="reason()"
               (ngModelChange)="reason.set($event)"
               [rows]="2"
-              placeholder="Describe la razon del reembolso..."
+              placeholder="Describe la razón del reembolso..."
             ></app-textarea>
           }
         }
@@ -315,8 +315,8 @@ interface RefundItemState {
                 @if (item.inventoryAction === 'restock' || item.inventoryAction === 'write_off') {
                   <div class="mt-2">
                     <app-selector
-                      label="Ubicacion destino"
-                      placeholder="Seleccionar ubicacion..."
+                      label="Ubicación destino"
+                      placeholder="Seleccionar ubicación..."
                       size="sm"
                       [options]="locationOptions()"
                       [ngModel]="item.locationId"

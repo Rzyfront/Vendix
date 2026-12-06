@@ -116,7 +116,7 @@ interface RoleScopeGroup {
         [title]="
           user() ? user()!.first_name + ' ' + user()!.last_name : 'Usuario'
         "
-        subtitle="Gestionar configuracion del usuario"
+        subtitle="Gestionar configuración del usuario"
       >
         <!-- Loading -->
         @if (detailLoading() && !userDetail()) {
@@ -251,7 +251,7 @@ interface RoleScopeGroup {
                       </div>
                       <app-input
                         formControlName="phone"
-                        label="Telefono"
+                        label="Teléfono"
                         placeholder="+57 300 123 4567"
                         [control]="infoForm.get('phone')"
                       />
@@ -410,7 +410,7 @@ interface RoleScopeGroup {
 
                     <app-selector
                       [formControl]="appTypeControl"
-                      label="Tipo de aplicacion"
+                      label="Tipo de aplicación"
                       [options]="appTypeOptions()"
                       (valueChange)="onAppTypeChange($event)"
                     />
@@ -453,7 +453,7 @@ interface RoleScopeGroup {
                           {{
                             activePanelUITab() === 'STORE_ADMIN'
                               ? 'Tienda'
-                              : 'Organizacion'
+                              : 'Organización'
                           }}
                         </h4>
                         <p class="text-[10px] text-text-secondary">
@@ -555,7 +555,7 @@ interface RoleScopeGroup {
                     </h4>
                     <app-input
                       formControlName="new_password"
-                      label="Nueva contrasena"
+                      label="Nueva contraseña"
                       type="password"
                       placeholder="Nueva contraseña"
                       [required]="true"
@@ -566,9 +566,9 @@ interface RoleScopeGroup {
                     ></app-password-requirements>
                     <app-input
                       formControlName="confirm_password"
-                      label="Confirmar contrasena"
+                      label="Confirmar contraseña"
                       type="password"
-                      placeholder="Repetir contrasena"
+                      placeholder="Repetir contraseña"
                       [required]="true"
                       [control]="passwordForm.get('confirm_password')"
                       [error]="

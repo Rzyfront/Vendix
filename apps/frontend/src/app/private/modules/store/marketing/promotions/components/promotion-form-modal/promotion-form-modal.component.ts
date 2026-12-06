@@ -131,7 +131,7 @@ interface NormalizedTier {
             ></app-input>
           </div>
           <app-input
-            label="Codigo (cupon)"
+            label="Código (cupón)"
             formControlName="code"
             placeholder="Ej: BIENVENIDO20"
             customInputClass="font-mono uppercase"
@@ -140,9 +140,9 @@ interface NormalizedTier {
 
         <!-- Description -->
         <app-textarea
-          label="Descripcion"
+          label="Descripción"
           formControlName="description"
-          placeholder="Descripcion de la promocion..."
+          placeholder="Descripción de la promoción..."
           [rows]="2"
         ></app-textarea>
 
@@ -308,7 +308,7 @@ interface NormalizedTier {
                       formControlName="max_quantity"
                       [min]="1"
                       [error]="tierFieldError(i, 'max_quantity')"
-                      placeholder="Solo ultima"
+                      placeholder="Solo última"
                     ></app-input>
 
                     <app-selector
@@ -491,7 +491,7 @@ interface NormalizedTier {
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           @if (form.get('type')?.value === 'percentage') {
             <app-input
-              label="Descuento maximo"
+              label="Descuento máximo"
               type="number"
               formControlName="max_discount_amount"
               placeholder="Sin limite"
@@ -519,7 +519,7 @@ interface NormalizedTier {
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
           <app-setting-toggle
             label="Aplicar automaticamente"
-            description="Se aplica sin necesidad de codigo"
+            description="Se aplica sin necesidad de código"
             formControlName="is_auto_apply"
           ></app-setting-toggle>
           <app-input

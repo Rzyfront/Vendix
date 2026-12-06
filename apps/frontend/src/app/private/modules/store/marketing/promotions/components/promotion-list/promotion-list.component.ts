@@ -379,7 +379,7 @@ export class PromotionListComponent {
         const labels: Record<string, string> = {
           order: 'Orden',
           product: 'Producto',
-          category: 'Categoria',
+          category: 'Categoría',
         };
         return labels[val] || val;
       },

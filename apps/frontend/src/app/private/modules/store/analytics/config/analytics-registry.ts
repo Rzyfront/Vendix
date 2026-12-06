@@ -166,7 +166,7 @@ export const ANALYTICS_VIEWS: AnalyticsView[] = [
     key: 'sales_by_product',
     title: 'Por Producto',
     description: 'Ranking de productos más vendidos y su contribución',
-    detailedDescription: 'Descubre que productos están generando más receita y cual es su participación en las ventas totales.',
+    detailedDescription: 'Descubre qué productos están generando más ingresos y cuál es su participación en las ventas totales.',
     route: '/admin/analytics/sales/by-product',
     category: 'sales',
     icon: 'package',

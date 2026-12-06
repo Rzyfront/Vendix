@@ -60,7 +60,7 @@ import {
         ></app-stats>
 
         <app-stats
-          title="Organizacion"
+          title="Organización"
           [value]="roleStats()?.organization_roles ?? 0"
           smallText="heredados (solo lectura)"
           iconName="building-2"

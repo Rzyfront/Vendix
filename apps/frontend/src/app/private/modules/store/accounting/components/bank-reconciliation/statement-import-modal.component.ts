@@ -124,7 +124,7 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               [(ngModel)]="columnMapping.date_column"
             ></app-selector>
             <app-selector
-              label="Columna de Descripcion *"
+              label="Columna de Descripción *"
               placeholder="Seleccionar..."
               [options]="columnOptions()"
               [(ngModel)]="columnMapping.description_column"
@@ -136,13 +136,13 @@ import { BankAccount, ColumnMappingConfig } from '../../interfaces/accounting.in
               [(ngModel)]="columnMapping.amount_column"
             ></app-selector>
             <app-selector
-              label="Columna de Debito"
+              label="Columna de Débito"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.debit_column"
             ></app-selector>
             <app-selector
-              label="Columna de Credito"
+              label="Columna de Crédito"
               placeholder="Seleccionar..."
               [options]="columnOptionsWithEmpty()"
               [(ngModel)]="columnMapping.credit_column"

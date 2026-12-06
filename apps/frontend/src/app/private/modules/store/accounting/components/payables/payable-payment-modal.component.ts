@@ -74,7 +74,7 @@ import {
               label="Método de Pago"
               formControlName="payment_method"
               [options]="payment_method_options"
-              placeholder="Seleccionar metodo"
+              placeholder="Seleccionar método"
               [required]="true"
               (valueChange)="form.get('payment_method')!.setValue('' + $event)"
             ></app-selector>
@@ -84,15 +84,15 @@ import {
               label="Referencia"
               formControlName="reference"
               [control]="form.get('reference')"
-              placeholder="Numero de transaccion, cheque, etc."
+              placeholder="Número de transacción, cheque, etc."
             ></app-input>
 
             <!-- Bank Export Reference -->
             <app-input
-              label="Ref. Exportacion Bancaria"
+              label="Ref. Exportación Bancaria"
               formControlName="bank_export_ref"
               [control]="form.get('bank_export_ref')"
-              placeholder="Referencia para exportacion bancaria"
+              placeholder="Referencia para exportación bancaria"
             ></app-input>
 
             <!-- Notes -->

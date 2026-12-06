@@ -66,7 +66,7 @@ import {
             [required]="true"
           ></app-input>
           <app-input
-            label="Codigo del Banco"
+            label="Código del Banco"
             placeholder="Ej: 007"
             [(ngModel)]="form['bank_code']"
           ></app-input>

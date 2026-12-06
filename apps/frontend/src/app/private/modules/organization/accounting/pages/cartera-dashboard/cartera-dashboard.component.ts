@@ -69,14 +69,14 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Vencido"
                 [value]="ar_total_overdue()"
-                smallText="Requiere atencion"
+                smallText="Requiere atención"
                 iconName="alert-triangle"
                 iconBgColor="bg-red-100"
                 iconColor="text-red-600"
                 [loading]="is_loading()"
               ></app-stats>
               <app-stats
-                title="Proximo a Vencer"
+                title="Próximo a Vencer"
                 [value]="ar_due_soon()"
                 smallText="Próximos 7 días"
                 iconName="calendar-clock"
@@ -182,14 +182,14 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Vencido"
                 [value]="ap_total_overdue()"
-                smallText="Requiere atencion"
+                smallText="Requiere atención"
                 iconName="alert-triangle"
                 iconBgColor="bg-red-100"
                 iconColor="text-red-600"
                 [loading]="is_loading()"
               ></app-stats>
               <app-stats
-                title="Proximo a Vencer"
+                title="Próximo a Vencer"
                 [value]="ap_due_soon()"
                 smallText="Próximos 7 días"
                 iconName="calendar-clock"

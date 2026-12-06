@@ -19,7 +19,7 @@ import { InputComponent } from '../../../../../shared/components';
       <div class="flex items-center gap-4">
         <app-input
           type="number"
-          label="Dias de gracia suave"
+          label="Días de gracia suave"
           [(ngModel)]="days"
           (ngModelChange)="emitChange()"
           [min]="0"

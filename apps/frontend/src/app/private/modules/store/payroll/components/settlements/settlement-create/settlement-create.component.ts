@@ -54,7 +54,7 @@ interface SettlementFormControls {
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      title="Nueva Liquidacion"
+      title="Nueva Liquidación"
       size="md"
     >
       <div class="p-4">
@@ -68,7 +68,7 @@ interface SettlementFormControls {
           ></app-selector>
 
           <app-input
-            label="Fecha de Terminacion"
+            label="Fecha de Terminación"
             type="date"
             formControlName="termination_date"
             [control]="form.get('termination_date')"
@@ -76,14 +76,14 @@ interface SettlementFormControls {
           ></app-input>
 
           <app-selector
-            label="Motivo de Terminacion"
+            label="Motivo de Terminación"
             formControlName="termination_reason"
             [options]="reasonOptions"
             [required]="true"
           ></app-selector>
 
           <app-input
-            label="Dias de Salario Pendiente"
+            label="Días de Salario Pendiente"
             type="number"
             formControlName="pending_salary_days"
             [control]="form.get('pending_salary_days')"

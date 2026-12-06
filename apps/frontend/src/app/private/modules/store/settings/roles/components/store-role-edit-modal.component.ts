@@ -121,8 +121,8 @@ export type StoreRoleDetailTab = 'general' | 'users';
                 ></app-input>
                 <app-input
                   formControlName="description"
-                  label="Descripcion"
-                  placeholder="Descripcion opcional del rol"
+                  label="Descripción"
+                  placeholder="Descripción opcional del rol"
                   [control]="roleForm.get('description')"
                 ></app-input>
               </div>

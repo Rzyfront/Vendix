@@ -283,7 +283,7 @@ import {
         (isOpenChange)="isCreateModalOpen.set($event)"
         (cancel)="isCreateModalOpen.set(false)"
         [size]="'sm'"
-        title="Nueva Conciliacion"
+        title="Nueva Conciliación"
       >
         <div class="space-y-4">
           <app-selector

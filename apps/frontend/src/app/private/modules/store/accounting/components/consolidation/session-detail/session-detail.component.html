@@ -275,7 +275,7 @@
             [cardConfig]="adj_card_config"
             [actions]="adj_table_actions"
             [loading]="adj_loading()"
-            emptyMessage="No hay ajustes de consolidacion"
+            emptyMessage="No hay ajustes de consolidación"
             emptyIcon="sliders"
           ></app-responsive-data-view>
         </div>
@@ -286,7 +286,7 @@
         [isOpen]="isAdjustmentModalOpen()"
         (isOpenChange)="isAdjustmentModalOpen.set($event)"
         (cancel)="isAdjustmentModalOpen.set(false)"
-        title="Nuevo Ajuste de Consolidacion"
+        title="Nuevo Ajuste de Consolidación"
         size="md"
       >
         <div class="p-4 space-y-4">
@@ -308,14 +308,14 @@
 
             <div class="grid grid-cols-2 gap-3">
               <app-input
-                label="Debito"
+                label="Débito"
                 formControlName="debit_amount"
                 [control]="adj_form.get('debit_amount')"
                 type="number"
                 placeholder="0.00"
               ></app-input>
               <app-input
-                label="Credito"
+                label="Crédito"
                 formControlName="credit_amount"
                 [control]="adj_form.get('credit_amount')"
                 type="number"
@@ -324,11 +324,11 @@
             </div>
 
             <app-textarea
-              label="Descripcion"
+              label="Descripción"
               formControlName="description"
               [rows]="2"
               [required]="true"
-              placeholder="Descripcion del ajuste"
+              placeholder="Descripción del ajuste"
             ></app-textarea>
           </form>
         </div>

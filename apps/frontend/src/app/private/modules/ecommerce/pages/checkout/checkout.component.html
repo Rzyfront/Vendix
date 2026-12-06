@@ -399,19 +399,19 @@
                 }
 
                 <app-input
-                  label="Direccion"
+                  label="Dirección"
                   formControlName="address_line1"
-                  placeholder="Calle y numero"
+                  placeholder="Calle y número"
                   [control]="address_form.get('address_line1')"
                   [error]="getFieldError('address_line1')"
                   [required]="true"
                 ></app-input>
 
                 <app-input
-                  label="Telefono"
+                  label="Teléfono"
                   formControlName="phone_number"
                   type="tel"
-                  placeholder="Telefono de contacto"
+                  placeholder="Teléfono de contacto"
                   [control]="address_form.get('phone_number')"
                   [error]="getFieldError('phone_number')"
                   [required]="true"
@@ -428,10 +428,10 @@
                 @if (!scope_locked()) {
                   <div class="form-row">
                     <app-selector
-                      label="Pais"
+                      label="País"
                       formControlName="country_code"
                       [options]="countryOptions"
-                      placeholder="Selecciona un pais"
+                      placeholder="Selecciona un país"
                       [errorText]="getFieldError('country_code')"
                       [required]="true"
                     ></app-selector>
@@ -489,9 +489,9 @@
                     }
                     @if (show_postal_code()) {
                     <app-input
-                      label="Codigo Postal"
+                      label="Código Postal"
                       formControlName="postal_code"
-                      placeholder="Codigo postal"
+                      placeholder="Código postal"
                       [control]="address_form.get('postal_code')"
                       [error]="getFieldError('postal_code')"
                     ></app-input>
@@ -801,9 +801,9 @@
                     }
 
                     <app-input
-                      label="Direccion"
+                      label="Dirección"
                       formControlName="address_line1"
-                      placeholder="Calle y numero"
+                      placeholder="Calle y número"
                       [control]="address_form.get('address_line1')"
                       [error]="getFieldError('address_line1')"
                       [required]="true"
@@ -820,10 +820,10 @@
                     @if (!scope_locked()) {
                       <div class="form-row">
                         <app-selector
-                          label="Pais"
+                          label="País"
                           formControlName="country_code"
                           [options]="countryOptions"
-                          placeholder="Selecciona un pais"
+                          placeholder="Selecciona un país"
                           [errorText]="getFieldError('country_code')"
                           [required]="true"
                         ></app-selector>

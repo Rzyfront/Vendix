@@ -52,7 +52,7 @@ import { CategoriesService } from '../../../../products/services/categories.serv
         <!-- Code + Name -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <app-input
-            label="Codigo"
+            label="Código"
             formControlName="code"
             placeholder="Ej: VERANO2026"
             [required]="true"
@@ -79,9 +79,9 @@ import { CategoriesService } from '../../../../products/services/categories.serv
 
         <!-- Description -->
         <app-textarea
-          label="Descripcion"
+          label="Descripción"
           formControlName="description"
-          placeholder="Descripcion del cupon (opcional)..."
+          placeholder="Descripción del cupón (opcional)..."
           [rows]="2"
         ></app-textarea>
 
@@ -140,14 +140,14 @@ import { CategoriesService } from '../../../../products/services/categories.serv
         <!-- Valid From + Valid Until + Min Purchase -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <app-input
-            label="Valido desde"
+            label="Válido desde"
             type="datetime-local"
             formControlName="valid_from"
             [required]="true"
             [error]="form.get('valid_from')?.touched && form.get('valid_from')?.invalid ? 'Requerido' : ''"
           ></app-input>
           <app-input
-            label="Valido hasta"
+            label="Válido hasta"
             type="datetime-local"
             formControlName="valid_until"
             [required]="true"
@@ -157,14 +157,14 @@ import { CategoriesService } from '../../../../products/services/categories.serv
             label="Compra minima"
             [currency]="true"
             formControlName="min_purchase_amount"
-            placeholder="Sin minimo"
+            placeholder="Sin mínimo"
           ></app-input>
         </div>
 
         <!-- Max Discount + Max Uses + Uses Per Customer -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <app-input
-            label="Descuento maximo"
+            label="Descuento máximo"
             [currency]="true"
             formControlName="max_discount_amount"
             placeholder="Sin limite"
@@ -231,7 +231,7 @@ export class CouponModalComponent {
   appliesToOptions: SelectorOption[] = [
     { value: 'ALL_PRODUCTS', label: 'Todos los productos' },
     { value: 'SPECIFIC_PRODUCTS', label: 'Productos especificos' },
-    { value: 'SPECIFIC_CATEGORIES', label: 'Categorías especificas' },
+    { value: 'SPECIFIC_CATEGORIES', label: 'Categorías específicas' },
   ];
 
   form: FormGroup = this.fb.group({

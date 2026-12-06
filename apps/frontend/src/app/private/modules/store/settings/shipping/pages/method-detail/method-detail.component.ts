@@ -110,7 +110,7 @@ import {
           smallText="—"
         />
         <app-stats
-          title="Ingresos envio"
+          title="Ingresos envío"
           [value]="'—'"
           iconName="banknote"
           iconBgColor="bg-blue-100"

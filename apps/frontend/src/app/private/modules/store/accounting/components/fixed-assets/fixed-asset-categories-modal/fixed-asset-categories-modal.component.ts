@@ -99,7 +99,7 @@ import {
                 ></app-input>
 
                 <app-selector
-                  label="Metodo Depreciacion"
+                  label="Método Depreciación"
                   formControlName="default_depreciation_method"
                   [options]="method_options"
                   [required]="true"

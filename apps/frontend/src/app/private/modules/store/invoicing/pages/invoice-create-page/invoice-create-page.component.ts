@@ -3626,7 +3626,7 @@ function findScrollContainer(node: HTMLElement): HTMLElement | null {
                   variant="warning"
                   icon="alert-triangle"
                   tone="token"
-                  heading="Las lineas cambiaron despues de aplicar la base AIU"
+                  heading="Las líneas cambiaron después de aplicar la base AIU"
                 >
                   El reparto escrito corresponde al documento de antes del
                   cambio. Revisa el desglose y, si quieres rehacerlo con las

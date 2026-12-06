@@ -634,7 +634,7 @@ export class OrgReceivablesComponent {
   async confirmWriteOff(receivable: AccountReceivable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Cobrar',
-      message: `Está seguro que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta acción no se puede deshacer.`,
+      message: `¿Está seguro de que desea castigar la cuenta ${receivable.document_number || '#' + receivable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

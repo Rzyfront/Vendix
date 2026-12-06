@@ -249,7 +249,7 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
                 label="Fondo de Pensión"
                 formControlName="pension_fund"
                 [control]="employeeForm.get('pension_fund')"
-                placeholder="Ej: Proteccion"
+                placeholder="Ej: Protección"
               ></app-input>
 
               <app-selector

@@ -52,7 +52,7 @@ import { BackupStatus, SnapshotInfo } from './interfaces';
       <!-- Stats Cards -->
       <div class="stats-container">
         <app-stats
-          title="Ultimo Backup"
+          title="Último Backup"
           [value]="lastBackupValue()"
           [smallText]="lastBackupSmall()"
           iconName="clock"
@@ -70,7 +70,7 @@ import { BackupStatus, SnapshotInfo } from './interfaces';
           [loading]="loadingSnapshots()"
         ></app-stats>
         <app-stats
-          title="Retencion"
+          title="Retención"
           [value]="retentionValue()"
           [smallText]="instanceClassSmall()"
           iconName="calendar"

@@ -415,7 +415,7 @@ export class AccountMappingsComponent {
   getSourceLabel(source: string): string {
     const labels: Record<string, string> = {
       default: 'Default',
-      organization: 'Organizacion',
+      organization: 'Organización',
       store: 'Tienda',
     };
     return labels[source] || source;

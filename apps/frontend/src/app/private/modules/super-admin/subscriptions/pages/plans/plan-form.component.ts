@@ -270,10 +270,10 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
               </div>
 
               <app-input
-                label="Codigo de redencion"
+                label="Código de redención"
                 formControlName="redemption_code"
                 [control]="form.get('redemption_code')"
-                helperText="Opcional. Permite aplicar este plan por codigo aunque no se muestre publicamente."
+                helperText="Opcional. Permite aplicar este plan por código aunque no se muestre públicamente."
               ></app-input>
 
               <app-input
@@ -587,7 +587,7 @@ function emissionValueFor(option: ElectronicEmissionOption): boolean | null {
                 [min]="0"
                 formControlName="grace_period_hard_days"
                 [control]="form.get('grace_period_hard_days')"
-                helperText="Dias adicionales o umbral duro antes de suspension/bloqueo total, segun las reglas de cobro."
+                helperText="Días adicionales o umbral duro antes de suspensión/bloqueo total, según las reglas de cobro."
               ></app-input>
             </div>
 

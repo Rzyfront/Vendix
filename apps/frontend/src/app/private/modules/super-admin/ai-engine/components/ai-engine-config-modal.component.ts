@@ -145,7 +145,7 @@ export function applyPricingPerMillion(
             [required]="true"
             [control]="form.get('label')"
             [disabled]="isSubmitting()"
-            helpText="Nombre para identificar esta configuracion en el panel"
+            helpText="Nombre para identificar esta configuración en el panel"
           ></app-input>
 
           <!-- Model ID -->
@@ -329,7 +329,7 @@ export function applyPricingPerMillion(
 
                 <app-input
                   formControlName="encoding_format"
-                  label="Formato de codificacion"
+                  label="Formato de codificación"
                   placeholder="float"
                   [control]="form.get('encoding_format')"
                   [disabled]="isSubmitting()"

@@ -317,7 +317,7 @@ export const PAYROLL_PLAN_NOTICE =
                 tableSize="sm"
                 [hoverable]="true"
                 (rowClick)="onEmployeeClick($event)"
-                emptyMessage="No hay empleados en esta nomina"
+                emptyMessage="No hay empleados en esta nómina"
               ></app-responsive-data-view>
             </div>
           }

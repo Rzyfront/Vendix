@@ -28,7 +28,7 @@ import { Promotion } from '../../interfaces/promotion.interface';
               type="text"
               [ngModel]="searchValue()"
               (ngModelChange)="onSearchInput($event)"
-              placeholder="Buscar por nombre o codigo..."
+              placeholder="Buscar por nombre o código..."
               class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none"
             />
           </div>
@@ -362,7 +362,7 @@ export class PromotionsListComponent {
     const labels: Record<string, string> = {
       order: 'Orden',
       product: 'Producto',
-      category: 'Categoria',
+      category: 'Categoría',
     };
     return labels[scope] || scope;
   }

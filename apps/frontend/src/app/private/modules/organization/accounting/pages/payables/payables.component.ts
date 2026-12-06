@@ -86,7 +86,7 @@ import type {
         <app-stats
           title="Vencido"
           [value]="formatted_total_overdue()"
-          smallText="Requiere atencion"
+          smallText="Requiere atención"
           iconName="alert-triangle"
           iconBgColor="bg-red-100"
           iconColor="text-red-500"
@@ -95,7 +95,7 @@ import type {
         <app-stats
           title="Programado"
           [value]="formatted_scheduled()"
-          smallText="Proximo a vencer"
+          smallText="Próximo a vencer"
           iconName="calendar-clock"
           iconBgColor="bg-amber-100"
           iconColor="text-amber-500"
@@ -375,7 +375,7 @@ import type {
                 label="Método de Pago"
                 formControlName="payment_method"
                 [options]="payment_method_options"
-                placeholder="Seleccionar metodo"
+                placeholder="Seleccionar método"
                 [required]="true"
                 (valueChange)="payment_form.get('payment_method')!.setValue('' + $event)"
               ></app-selector>
@@ -384,14 +384,14 @@ import type {
                 label="Referencia"
                 formControlName="reference"
                 [control]="payment_form.get('reference')"
-                placeholder="Numero de transaccion, cheque, etc."
+                placeholder="Número de transacción, cheque, etc."
               ></app-input>
 
               <app-input
-                label="Ref. Exportacion Bancaria"
+                label="Ref. Exportación Bancaria"
                 formControlName="bank_export_ref"
                 [control]="payment_form.get('bank_export_ref')"
-                placeholder="Referencia para exportacion bancaria"
+                placeholder="Referencia para exportación bancaria"
               ></app-input>
 
               <app-textarea
@@ -726,7 +726,7 @@ export class OrgPayablesComponent {
   async confirmWriteOff(payable: AccountPayable): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Castigar Cuenta por Pagar',
-      message: `Está seguro que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta acción no se puede deshacer.`,
+      message: `¿Está seguro de que desea castigar la cuenta ${payable.document_number || '#' + payable.id}? Esta acción no se puede deshacer.`,
       confirmText: 'Castigar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',

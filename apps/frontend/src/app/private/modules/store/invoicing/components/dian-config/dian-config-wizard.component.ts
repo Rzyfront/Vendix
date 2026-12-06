@@ -345,7 +345,7 @@ interface PersistedTestResult {
                 label="Que vas a habilitar"
                 formControlName="configuration_type"
                 [options]="configurationTypeOptions()"
-                placeholder="Elige la habilitacion DIAN"
+                placeholder="Elige la habilitación DIAN"
                 tooltipText="Cada tipo de documento tiene una habilitación independiente ante la DIAN."
               ></app-selector>
               <p class="text-[11px] text-text-secondary -mt-2">
@@ -366,7 +366,7 @@ interface PersistedTestResult {
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <app-input size="lg"
-                label="Nombre de la configuracion"
+                label="Nombre de la configuración"
                 formControlName="name"
                 [control]="nameControl"
                 placeholder="Ej: Empresa SAS, Persona Natural"
@@ -391,7 +391,7 @@ interface PersistedTestResult {
                 tooltipText="Escribe el NIT o documento sin el dígito de verificación."
               ></app-input>
               <app-input size="lg"
-                label="Digito de Verificacion (DV)"
+                label="Dígito de Verificación (DV)"
                 formControlName="nit_dv"
                 [control]="nitDvControl"
                 placeholder="Ej: 7"
@@ -552,11 +552,11 @@ interface PersistedTestResult {
               </div>
               <form [formGroup]="certificateForm" class="space-y-4">
                 <app-input size="lg"
-                  label="Contrasena del certificado"
+                  label="Contraseña del certificado"
                   type="password"
                   formControlName="certificate_password"
                   [control]="certificatePasswordControl"
-                  placeholder="Contrasena del archivo .p12"
+                  placeholder="Contraseña del archivo .p12"
                   [required]="!!selectedFile()"
                   [helperText]="selectedFile() ? 'Necesaria para abrir el archivo que acabas de seleccionar.' : 'Solo se pide cuando subes un archivo nuevo.'"
                   tooltipText="La contraseña permite abrir el certificado seleccionado. No se muestra en pantalla."
@@ -907,11 +907,11 @@ interface PersistedTestResult {
                   </div>
                 } @else {
                   <app-selector size="lg"
-                    label="Resolucion para el set de pruebas"
+                    label="Resolución para el set de pruebas"
                     [options]="resolutionOptions()"
                     [ngModel]="selectedResolutionId()"
                     (ngModelChange)="selectedResolutionId.set($event)"
-                    placeholder="Seleccione una resolucion"
+                    placeholder="Seleccione una resolución"
                     tooltipText="Elige la resolución de habilitación asociada al set que vas a enviar."
                   ></app-selector>
                 }

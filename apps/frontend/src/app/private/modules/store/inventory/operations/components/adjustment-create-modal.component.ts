@@ -63,7 +63,7 @@ import {
             <app-selector
               [options]="locations()"
               [ngModel]="selectedLocation()"
-              placeholder="Seleccionar ubicacion"
+              placeholder="Seleccionar ubicación"
               (ngModelChange)="onLocationChange($event)"
             ></app-selector>
           </div>
@@ -695,12 +695,12 @@ export class AdjustmentCreateModalComponent {
 
   getTypeLabel(type: AdjustmentType): string {
     const labels: Record<AdjustmentType, string> = {
-      damage: 'Dano',
-      loss: 'Perdida',
+      damage: 'Daño',
+      loss: 'Pérdida',
       theft: 'Robo',
       expiration: 'Vencido',
       count_variance: 'Conteo',
-      manual_correction: 'Correccion',
+      manual_correction: 'Corrección',
       initial_load: 'Carga inicial',
     };
     return labels[type] || type;

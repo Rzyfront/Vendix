@@ -118,12 +118,12 @@ function asRecord(value: unknown): JsonRecord {
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <app-input
               formControlName="key"
-              label="Key (unico)"
+              label="Key (único)"
               placeholder="product_description_generator"
               [required]="true"
               [control]="form.get('key')"
               [disabled]="isSubmitting() || !!app()"
-              helpText="Identificador unico, no se puede cambiar"
+              helpText="Identificador único, no se puede cambiar"
             ></app-input>
 
             <app-input
@@ -139,15 +139,15 @@ function asRecord(value: unknown): JsonRecord {
           <!-- Description -->
           <app-input
             formControlName="description"
-            label="Descripcion"
-            placeholder="Describe el proposito de esta aplicacion"
+            label="Descripción"
+            placeholder="Describe el propósito de esta aplicación"
             [control]="form.get('description')"
             [disabled]="isSubmitting()"
           ></app-input>
 
           <!-- Config selector -->
           <app-selector
-            label="Configuracion de IA"
+            label="Configuración de IA"
             [placeholder]="
               agentSettingsKind()
                 ? 'Sin modelo (apagado)'
@@ -204,8 +204,8 @@ function asRecord(value: unknown): JsonRecord {
                skipped by the gate, so the backend rejects null. -->
           <div class="space-y-1">
             <app-selector
-              label="Categoria de feature IA"
-              placeholder="Selecciona una categoria"
+              label="Categoría de feature IA"
+              placeholder="Selecciona una categoría"
               [options]="aiFeatureCategoryOptions"
               [formControl]="$any(form.get('ai_feature_category'))"
               [disabled]="isSubmitting()"
@@ -571,7 +571,7 @@ function asRecord(value: unknown): JsonRecord {
               class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text-primary
                      placeholder:text-text-secondary focus:outline-none focus:ring-2 focus:ring-primary/20
                      focus:border-primary disabled:opacity-50 resize-y font-mono"
-              placeholder="Genera una descripcion para: [nombre]. Contexto: [contexto]"
+              placeholder="Genera una descripción para: [nombre]. Contexto: [contexto]"
               [attr.disabled]="isSubmitting() ? '' : null"
             ></textarea>
             <p class="text-xs text-text-secondary">
@@ -618,7 +618,7 @@ function asRecord(value: unknown): JsonRecord {
               placeholder="100"
               [control]="form.get('rate_limit_max')"
               [disabled]="isSubmitting()"
-              helpText="Maximo de peticiones por ventana"
+              helpText="Máximo de peticiones por ventana"
             ></app-input>
 
             <app-input
