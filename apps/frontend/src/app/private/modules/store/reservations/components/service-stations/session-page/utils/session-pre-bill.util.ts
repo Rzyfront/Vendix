@@ -18,12 +18,29 @@ export interface PreBillOrder {
 const num = (value: unknown): number => Number(value ?? 0) || 0;
 const money = (value: number): number => Math.round(value * 100) / 100;
 
-/** QUI-1169: anticipo and abonos already settled on `orderId`, for the pay modal. */
-export function sessionPaidLines(charge: SessionCharge | null | undefined, orderId: number | null | undefined): OrderPaymentPaidLine[] {
+/**
+ * QUI-1169: anticipo and abonos already settled on `orderId`, for the pay modal. With `heldApplied` > 0 (the
+ * session account is the one charged) the anticipo still held is listed too, for the part it pays: it is
+ * applied to the account when the payment is confirmed, never when the modal opens.
+ */
+export function sessionPaidLines(
+  charge: SessionCharge | null | undefined,
+  orderId: number | null | undefined,
+  heldApplied = 0,
+): OrderPaymentPaidLine[] {
   if (orderId == null) return [];
-  return (charge?.lines ?? [])
+  const lines = charge?.lines ?? [];
+  const settled = lines
     .filter((line) => !line.pending && line.order_id === orderId)
     .map((line) => ({ label: line.label, method: line.method, amount: num(line.amount) }));
+  const held = lines.find((line) => line.pending);
+  if (held && heldApplied > 0) settled.push({ label: held.label, method: held.method, amount: money(heldApplied) });
+  return settled;
+}
+
+/** QUI-1169 r1: part of the held anticipo that pays the session account balance (`remaining`). */
+export function heldDepositApplicable(charge: SessionCharge | null | undefined, remaining: number): number {
+  return money(Math.max(0, Math.min(num(charge?.deposit_held), Math.max(0, remaining))));
 }
 
 /**
@@ -47,6 +64,8 @@ export function buildSessionPreBill(input: {
       total: item.final_unit_price != null ? money(num(item.final_unit_price) * num(item.quantity)) : num(item.total_price),
     }));
   if (rental && num(rental.total) > 0) lines.push({ qty: 1, name: 'Alquiler', total: num(rental.total) });
+  const fee = num(charge?.reservation_fee);
+  if (fee > 0) lines.push({ qty: 1, name: 'Gastos de reserva', total: fee });
   const total = charge ? num(charge.total) : money(num(order.grand_total) + num(rental?.total));
   const taxAmount = num(order.tax_amount);
   return {

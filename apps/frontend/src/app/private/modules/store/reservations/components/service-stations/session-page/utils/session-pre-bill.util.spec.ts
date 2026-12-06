@@ -1,4 +1,4 @@
-import { buildSessionPreBill, sessionPaidLines } from './session-pre-bill.util';
+import { buildSessionPreBill, heldDepositApplicable, sessionPaidLines } from './session-pre-bill.util';
 import type { SessionCharge } from '../../service-stations.service';
 
 describe('session-pre-bill.util (QUI-1169)', () => {
@@ -57,5 +57,49 @@ describe('session-pre-bill.util (QUI-1169)', () => {
     expect(doc.total).toBe(180000);
     expect(doc.due).toBe(180000);
     expect(doc.payments).toEqual([]);
+  });
+
+  describe('r1: anticipo retenido sin aplicar al abrir «Cobrar»', () => {
+    const held: SessionCharge = {
+      total: 500000,
+      paid: 0,
+      deposit_held: 200000,
+      due: 300000,
+      deposit_leftover: 0,
+      lines: [{ payment_id: null, order_id: null, kind: 'deposit', label: 'Anticipo', method: 'Efectivo', amount: 200000, paid_at: null, pending: true }],
+    };
+
+    it('anticipo de $200.000 sobre una cuenta de $500.000: descuenta $200.000 y lo lista en «Ya pagado»', () => {
+      expect(heldDepositApplicable(held, 500000)).toBe(200000);
+      expect(sessionPaidLines(held, 200, 200000)).toEqual([{ label: 'Anticipo', method: 'Efectivo', amount: 200000 }]);
+    });
+
+    it('si el anticipo cubre todo lo consumido el saldo queda en 0 (descuenta solo lo consumido)', () => {
+      expect(heldDepositApplicable(held, 100000)).toBe(100000);
+      expect(heldDepositApplicable(held, 0)).toBe(0);
+    });
+
+    it('no regresión: sin anticipo retenido el modal no cambia', () => {
+      expect(heldDepositApplicable(charge, 300000)).toBe(0);
+      expect(heldDepositApplicable(null, 300000)).toBe(0);
+      expect(sessionPaidLines(charge, 200)).toEqual([{ label: 'Anticipo', method: 'Nequi', amount: 200000 }]);
+    });
+
+    it('consumo $100.000, alquiler $300.000, anticipo $200.000 con consumo mínimo: precuenta con «Gastos de reserva» y saldo $300.000', () => {
+      const doc = buildSessionPreBill({
+        order: { grand_total: 100000, order_items: [{ product_name: 'Botella', quantity: 1, total_price: 100000 }] },
+        rental: { order_id: 300, total: 300000, paid: 0, remaining: 300000 },
+        charge: { ...held, total: 500000, due: 300000, reservation_fee: 100000 },
+        customerName: null,
+        fallbackDue: 999,
+      });
+      expect(doc.lines).toEqual([
+        { qty: 1, name: 'Botella', total: 100000 },
+        { qty: 1, name: 'Alquiler', total: 300000 },
+        { qty: 1, name: 'Gastos de reserva', total: 100000 },
+      ]);
+      expect(doc.total).toBe(500000);
+      expect(doc.due).toBe(300000);
+    });
   });
 });

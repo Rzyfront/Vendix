@@ -33,7 +33,7 @@ import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.ut
 import { environment } from '../../../../../../../../environments/environment';
 import { OrderPaymentModalComponent, type OrderPaymentPaidLine } from '../../../../orders/components/order-payment-modal/order-payment-modal.component';
 import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
-import { buildSessionPreBill, sessionPaidLines } from './utils/session-pre-bill.util';
+import { buildSessionPreBill, heldDepositApplicable, sessionPaidLines } from './utils/session-pre-bill.util';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import type { Order, PayOrderDto } from '../../../../orders/interfaces/order.interface';
 import { PaymentMethodsService } from '../../../../settings/payments/services/payment-methods.service';
@@ -360,10 +360,19 @@ export class ServiceSessionPageComponent {
 
   /** Order the pay modal collects: the rental order while collecting the rental, else the session account. */
   private readonly payTarget = computed(() => this.rentalPayOrder() ?? this.order());
-  readonly payBalance = computed(() => {
+  /** Order balance before the held anticipo (what the order itself still owes). */
+  private readonly payOrderBalance = computed(() => {
     const target = this.payTarget();
     return target ? toCents(target.remaining_balance ?? target.grand_total) / 100 : 0;
   });
+  /**
+   * QUI-1169 r1: part of the held anticipo that pays the session account. Shown and discounted here, applied by
+   * the backend only when the payment is confirmed. Never on the separate rental order.
+   */
+  private readonly payHeldDeposit = computed(() =>
+    this.rentalPayOrder() ? 0 : heldDepositApplicable(this.session()?.charge, this.payOrderBalance()),
+  );
+  readonly payBalance = computed(() => Math.max(0, toCents(this.payOrderBalance()) - toCents(this.payHeldDeposit())) / 100);
   readonly payHasPartial = computed(() => {
     const target = this.payTarget();
     const balanceCents = Math.round(this.payBalance() * 100);
@@ -1166,7 +1175,7 @@ export class ServiceSessionPageComponent {
   readonly payOrder = computed(() => this.payTarget() as unknown as Order | null);
 
   /** QUI-1169: anticipo and abonos already settled on the order being charged, with their method. */
-  readonly payPaidLines = computed<OrderPaymentPaidLine[]>(() => sessionPaidLines(this.session()?.charge, this.payTarget()?.id));
+  readonly payPaidLines = computed<OrderPaymentPaidLine[]>(() => sessionPaidLines(this.session()?.charge, this.payTarget()?.id, this.payHeldDeposit()));
 
   // ---------- Pre-bill (QUI-1169) ----------
 
@@ -1175,6 +1184,22 @@ export class ServiceSessionPageComponent {
    * anticipo with its payment method, the abonos and the balance (or «PAGADO»).
    */
   printPreCuenta(): void {
+    const current = this.session();
+    if (!current) return;
+    // Reload first: another user may have added items or payments since this screen loaded.
+    this.api
+      .getSession(current.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (full: SessionDetail | null) => {
+          if (full) this.applySession(full);
+          this.printLoadedPreCuenta();
+        },
+        error: () => this.printLoadedPreCuenta(),
+      });
+  }
+
+  private printLoadedPreCuenta(): void {
     const current = this.session();
     const order = this.order();
     if (!current || !order) {

@@ -210,6 +210,8 @@ export interface SessionCharge {
   deposit_held: number;
   due: number;
   deposit_leftover: number;
+  /** "Gastos de reserva" of the minimum-spend policy, already paid by the anticipo (QUI-1169 r1). */
+  reservation_fee?: number;
   lines: SessionChargeLine[];
 }
 
