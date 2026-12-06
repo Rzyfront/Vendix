@@ -815,9 +815,9 @@ export class ShippingDashboardComponent implements OnInit {
 
   formatDeliveryTime(min_days?: number, max_days?: number): string {
     if (min_days == null && max_days == null) return 'Sin definir';
-    if (min_days === max_days) return `${min_days} dias`;
+    if (min_days === max_days) return `${min_days} días`;
     if (!max_days) return `${min_days}+ dias`;
-    return `${min_days}-${max_days} dias`;
+    return `${min_days}-${max_days} días`;
   }
 
   getMethodIcon(type: string): string {

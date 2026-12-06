@@ -204,7 +204,7 @@ export class DispatchNoteListComponent {
   table_columns: TableColumn[] = [
     {
       key: 'dispatch_number',
-      label: 'No. Remision',
+      label: 'No. Remisión',
       sortable: true,
       width: '130px',
       priority: 1,

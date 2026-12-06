@@ -1255,7 +1255,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
         : 'Empleado sin nombre',
       base_salary_fmt: this.formatNumber(item.base_salary),
       worked_days: item.worked_days,
-      worked_days_label: `${item.worked_days} dias`,
+      worked_days_label: `${item.worked_days} días`,
       total_earnings_fmt: this.formatNumber(item.total_earnings),
       total_deductions_fmt: this.formatNumber(item.total_deductions),
       total_employer_costs_fmt: this.formatNumber(item.total_employer_costs),

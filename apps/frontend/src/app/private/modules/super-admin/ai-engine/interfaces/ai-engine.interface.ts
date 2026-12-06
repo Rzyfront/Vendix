@@ -32,7 +32,7 @@ export const MODEL_TYPE_LABELS: Record<AIModelType, string> = {
   video: 'Video',
   rerank: 'Rerank',
   speech: 'Speech',
-  transcription: 'Transcripcion',
+  transcription: 'Transcripción',
 };
 
 /**

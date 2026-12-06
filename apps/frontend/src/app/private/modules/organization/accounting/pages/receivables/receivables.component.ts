@@ -445,7 +445,7 @@ export class OrgReceivablesComponent {
     { key: 'original_amount', label: 'Monto Original', sortable: true, align: 'right', priority: 2, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'balance', label: 'Saldo', sortable: true, align: 'right', priority: 1, transform: (val: any) => this.currencyService.format(Number(val) || 0) },
     { key: 'due_date', label: 'Vencimiento', sortable: true, align: 'center', priority: 2, transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
-    { key: 'days_overdue', label: 'Días Vencido', align: 'center', priority: 2, transform: (val: any) => (Number(val) > 0 ? `${val} dias` : '—') },
+    { key: 'days_overdue', label: 'Días Vencido', align: 'center', priority: 2, transform: (val: any) => (Number(val) > 0 ? `${val} días` : '—') },
     {
       key: 'status',
       label: 'Estado',
@@ -471,7 +471,7 @@ export class OrgReceivablesComponent {
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
       { key: 'due_date', label: 'Vencimiento', icon: 'calendar', transform: (val: any) => (val ? formatDateOnlyUTC(val) : '—') },
-      { key: 'days_overdue', label: 'Días Vencido', icon: 'alert-triangle', transform: (val: any) => (Number(val) > 0 ? `${val} dias` : 'Al día') },
+      { key: 'days_overdue', label: 'Días Vencido', icon: 'alert-triangle', transform: (val: any) => (Number(val) > 0 ? `${val} días` : 'Al día') },
     ],
     footerKey: 'balance',
     footerLabel: 'Saldo',

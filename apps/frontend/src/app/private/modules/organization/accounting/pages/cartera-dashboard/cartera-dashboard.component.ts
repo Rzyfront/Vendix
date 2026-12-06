@@ -78,7 +78,7 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Proximo a Vencer"
                 [value]="ar_due_soon()"
-                smallText="Proximos 7 dias"
+                smallText="Próximos 7 días"
                 iconName="calendar-clock"
                 iconBgColor="bg-amber-100"
                 iconColor="text-amber-600"
@@ -191,7 +191,7 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Proximo a Vencer"
                 [value]="ap_due_soon()"
-                smallText="Proximos 7 dias"
+                smallText="Próximos 7 días"
                 iconName="calendar-clock"
                 iconBgColor="bg-amber-100"
                 iconColor="text-amber-600"

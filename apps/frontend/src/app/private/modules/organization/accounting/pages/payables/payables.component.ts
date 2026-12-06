@@ -372,7 +372,7 @@ import type {
               ></app-input>
 
               <app-selector
-                label="Metodo de Pago"
+                label="Método de Pago"
                 formControlName="payment_method"
                 [options]="payment_method_options"
                 placeholder="Seleccionar metodo"

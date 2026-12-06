@@ -763,7 +763,7 @@ private route = inject(ActivatedRoute);
   getAdjTypeLabel(type: string): string {
     const labels: Record<string, string> = {
       elimination: 'Eliminacion',
-      reclassification: 'Reclasificacion',
+      reclassification: 'Reclasificación',
       adjustment: 'Ajuste'};
     return labels[type] || type;
   }

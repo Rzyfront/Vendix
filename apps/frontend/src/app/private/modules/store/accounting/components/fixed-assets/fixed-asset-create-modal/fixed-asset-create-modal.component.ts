@@ -59,7 +59,7 @@ import {
           <!-- Row 2: Acquisition Date + Cost -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
             <app-input
-              label="Fecha de Adquisicion"
+              label="Fecha de Adquisición"
               formControlName="acquisition_date"
               [control]="form.get('acquisition_date')"
               [required]="true"
@@ -67,7 +67,7 @@ import {
             ></app-input>
 
             <app-input
-              label="Costo de Adquisicion"
+              label="Costo de Adquisición"
               formControlName="acquisition_cost"
               [control]="form.get('acquisition_cost')"
               [required]="true"

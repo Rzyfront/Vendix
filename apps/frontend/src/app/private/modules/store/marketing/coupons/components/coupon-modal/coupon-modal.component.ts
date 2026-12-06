@@ -128,7 +128,7 @@ import { CategoriesService } from '../../../../products/services/categories.serv
 
         @if (form.get('applies_to')?.value === 'SPECIFIC_CATEGORIES') {
           <app-multi-selector
-            label="Categorias"
+            label="Categorías"
             [options]="categoryOptions()"
             formControlName="category_ids"
             placeholder="Buscar categorias..."

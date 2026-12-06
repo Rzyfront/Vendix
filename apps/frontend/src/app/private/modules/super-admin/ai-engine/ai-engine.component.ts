@@ -1563,7 +1563,7 @@ export class AIEngineComponent implements OnInit {
       video: 'Video',
       rerank: 'Rerank',
       speech: 'Speech',
-      transcription: 'Transcripcion',
+      transcription: 'Transcripción',
     };
     return map[format] || format;
   }

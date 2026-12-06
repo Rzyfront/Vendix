@@ -209,7 +209,7 @@ type AccountingFilter = 'all' | 'unmatched' | 'matched';
                       <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2">
                           <span class="text-[10px] font-mono text-text-secondary">{{ entry.entry_number }}</span>
-                          <span class="text-sm text-text-primary truncate">{{ entry.description || 'Sin descripcion' }}</span>
+                          <span class="text-sm text-text-primary truncate">{{ entry.description || 'Sin descripción' }}</span>
                         </div>
                         <div class="flex items-center gap-2 mt-0.5">
                           <span class="text-[10px] text-text-secondary">{{ entry.entry_date | date:'dd/MM/yyyy':'UTC' }}</span>

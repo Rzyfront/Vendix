@@ -1,7 +1,7 @@
 <app-modal
   [isOpen]="is_open()"
   [dialog]="true"
-  [title]="is_edit_mode() ? 'Editar Remision' : 'Nueva Remision'"
+  [title]="is_edit_mode() ? 'Editar Remisión' : 'Nueva Remisión'"
   size="lg"
   (closed)="handleClose()"
 >
@@ -162,7 +162,7 @@
       Cancelar
     </app-button>
     <app-button variant="primary" size="md" (clicked)="handleSubmit()" [disabled]="form.invalid || items.length === 0">
-      {{ is_edit_mode() ? 'Guardar Cambios' : 'Crear Remision' }}
+      {{ is_edit_mode() ? 'Guardar Cambios' : 'Crear Remisión' }}
     </app-button>
   </div>
 </app-modal>

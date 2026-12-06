@@ -302,7 +302,7 @@ loadRoles(): void {
     this.dialogService
       .confirm({
         title: 'Eliminar Rol',
-        message: `Estas seguro de que deseas eliminar el rol "${role.name}"? Esta accion no se puede deshacer.`,
+        message: `¿Estás seguro de que deseas eliminar el rol "${role.name}"? Esta acción no se puede deshacer.`,
         confirmText: 'Eliminar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger'})

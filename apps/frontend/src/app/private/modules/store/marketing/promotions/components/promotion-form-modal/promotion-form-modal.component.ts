@@ -113,7 +113,7 @@ interface NormalizedTier {
   template: `
     <app-modal
       [isOpen]="true"
-      [title]="promotion() ? 'Editar Promocion' : 'Nueva Promocion'"
+      [title]="promotion() ? 'Editar Promoción' : 'Nueva Promoción'"
       size="lg"
       (closed)="close.emit(undefined)"
     >
@@ -373,14 +373,14 @@ interface NormalizedTier {
             [errorText]="form.get('product_ids')?.touched && form.get('product_ids')?.invalid ? 'Selecciona al menos un producto para esta promocion' : ''"
           ></app-multi-selector>
           <p class="text-xs text-gray-500 -mt-1">
-            La promoción solo aplicará cuando los productos seleccionados esten en el carrito.
+            La promoción solo aplicará cuando los productos seleccionados estén en el carrito.
           </p>
         }
 
         <!-- Category Selector (when scope is category) -->
         @if (form.get('scope')?.value === 'category') {
           <app-multi-selector
-            label="Categorias elegibles"
+            label="Categorías elegibles"
             [options]="categoryOptions()"
             formControlName="category_ids"
             placeholder="Buscar categorias..."
@@ -538,7 +538,7 @@ interface NormalizedTier {
       <div slot="footer" class="flex justify-end items-center gap-3">
         <app-button variant="outline" (clicked)="close.emit(undefined)">Cancelar</app-button>
         <app-button variant="primary" (clicked)="onSubmit()" [disabled]="form.invalid">
-          {{ promotion() ? 'Guardar cambios' : 'Crear Promocion' }}
+          {{ promotion() ? 'Guardar cambios' : 'Crear Promoción' }}
         </app-button>
       </div>
     </app-modal>
@@ -1193,7 +1193,7 @@ export class PromotionFormModalComponent {
         const row = sorted[i];
         const isLast = i === sorted.length - 1;
         if (row.min == null || !Number.isFinite(row.min) || row.min < 1) {
-          return { tiersOrder: `Escala ${i + 1}: cantidad mínima invalida.` };
+          return { tiersOrder: `Escala ${i + 1}: cantidad mínima inválida.` };
         }
         if (!isLast && (row.max == null || !Number.isFinite(row.max))) {
           return { tiersOrder: `Escala ${i + 1}: solo la última escala puede quedar sin máximo.` };

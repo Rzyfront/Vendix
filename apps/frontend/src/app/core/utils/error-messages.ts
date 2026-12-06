@@ -228,7 +228,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   // Marketing
   MKT_AD_STORAGE_001:
-    'El módulo de Anuncios se esta preparando. Intenta de nuevo en unos minutos.',
+    'El módulo de Anuncios se está preparando. Intenta de nuevo en unos minutos.',
   MKT_AD_RATE_LIMIT_001:
     'Alcanzaste el límite diario de 3 anuncios generados para esta tienda. Intenta de nuevo mañana.',
   MKT_AD_RATE_LIMIT_002:
@@ -257,7 +257,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // `message` tal cual en vez de este texto.
   PROD_BARCODE_DUP_001: 'El código de barras ya está en uso en esta tienda.',
   PROD_IMAGE_001: 'Imagen no encontrada.',
-  PROD_CAT_001: 'Categoría o marca invalida.',
+  PROD_CAT_001: 'Categoría o marca inválida.',
   PROD_SVC_001:
     'Los servicios no pueden tener peso, dimensiones ni inventario fisico.',
   PROD_SVC_002: 'No se puede cambiar el tipo de un producto existente.',

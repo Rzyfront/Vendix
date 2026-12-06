@@ -67,7 +67,7 @@ import { AccountingEntriesPanelComponent } from '../../journal-entries/accountin
             </div>
             <div>
               <p class="text-xs text-text-secondary">Método</p>
-              <p class="text-sm">{{ asset()?.depreciation_method === 'straight_line' ? 'Linea Recta' : 'Saldo Decreciente' }}</p>
+              <p class="text-sm">{{ asset()?.depreciation_method === 'straight_line' ? 'Línea Recta' : 'Saldo Decreciente' }}</p>
             </div>
           </div>
 

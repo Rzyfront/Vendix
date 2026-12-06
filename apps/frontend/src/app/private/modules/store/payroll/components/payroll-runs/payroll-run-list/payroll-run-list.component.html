@@ -55,7 +55,7 @@
     @if (!loading() && payrollRuns().length > 0) {
       <div class="px-2 pb-2 pt-3 md:p-4">
         <app-responsive-data-view [data]="payrollRuns()" [columns]="columns" [actions]="tableActions"
-          [cardConfig]="cardConfig" [loading]="loading()" emptyMessage="No hay nominas registradas" emptyIcon="file-text"
+          [cardConfig]="cardConfig" [loading]="loading()" emptyMessage="No hay nóminas registradas" emptyIcon="file-text"
         (rowClick)="onRowClick($event)"></app-responsive-data-view>
         <!-- Pagination -->
         @if (meta(); as meta) {

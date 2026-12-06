@@ -38,7 +38,7 @@ import { DispatchNote } from '../../interfaces/dispatch-note.interface';
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      title="Anular Remision"
+      title="Anular Remisión"
       size="md"
     >
       <!-- Header icon -->

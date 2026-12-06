@@ -377,7 +377,7 @@ constructor() {
   async onDelete(adjustment: InventoryAdjustment): Promise<void> {
     const confirmed = await this.dialogService.confirm({
       title: 'Eliminar ajuste',
-      message: `¿Eliminar el ajuste de ${adjustment.products?.name || 'producto'}? Esta accion no se puede deshacer.`,
+      message: `¿Eliminar el ajuste de ${adjustment.products?.name || 'producto'}? Esta acción no se puede deshacer.`,
       confirmText: 'Eliminar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger'});

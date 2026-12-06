@@ -334,7 +334,7 @@ export class BackupsComponent {
   readonly retentionValue = computed<string>(() => {
     const s = this.status();
     if (!s) return '--';
-    return `${s.retention_days} dias`;
+    return `${s.retention_days} días`;
   });
 
   readonly instanceClassSmall = computed<string>(() => {

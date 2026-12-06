@@ -117,7 +117,7 @@ const formatEndDate = (val: string): string =>
               size="md"
               customClasses="w-10 sm:w-11 !px-0 bg-surface shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none !rounded-[10px] shrink-0"
               (clicked)="create.emit(undefined)"
-              title="Nueva Promocion"
+              title="Nueva Promoción"
               >
               <app-icon slot="icon" name="plus" [size]="18"></app-icon>
             </app-button>

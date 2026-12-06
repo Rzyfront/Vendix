@@ -480,7 +480,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Por Categoría',
     description: 'Desglose de ventas por categoría de producto',
     detailedDescription:
-      'Analiza que categorías de productos generan más ingresos. Útil para decisiones de inventario y marketing.',
+      'Analiza qué categorías de productos generan más ingresos. Útil para decisiones de inventario y marketing.',
     icon: 'tags',
     route: '/admin/reports/sales/sales-by-category',
     requiresDateRange: true,
@@ -539,7 +539,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Por Método de Pago',
     description: 'Distribución por efectivo, tarjeta, transferencia, etc.',
     detailedDescription:
-      'Conoce como prefieren pagar tus clientes. Desglose por método de pago con porcentaje de participación y montos.',
+      'Conoce cómo prefieren pagar tus clientes. Desglose por método de pago con porcentaje de participación y montos.',
     icon: 'credit-card',
     route: '/admin/reports/sales/sales-by-payment',
     requiresDateRange: true,
@@ -1464,7 +1464,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Balance de Prueba',
     description: 'Sumas y saldos por cuenta contable',
     detailedDescription:
-      'Reporte contable fundamental que muestra los débitos y créditos totales de cada cuenta. Verifica que la contabilidad este balanceada.',
+      'Reporte contable fundamental que muestra los débitos y créditos totales de cada cuenta. Verifica que la contabilidad esté balanceada.',
     icon: 'scale',
     route: '/admin/reports/accounting/trial-balance',
     requiresDateRange: true,
@@ -1558,7 +1558,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Libro Mayor',
     description: 'Movimientos detallados por cuenta contable',
     detailedDescription:
-      'Detalle completo de todos los movimientos contables por cuenta. Filtra por cuenta especifica para ver cada débito y crédito registrado.',
+      'Detalle completo de todos los movimientos contables por cuenta. Filtra por cuenta específica para ver cada débito y crédito registrado.',
     icon: 'book-open',
     route: '/admin/reports/accounting/general-ledger',
     requiresDateRange: true,
@@ -1786,7 +1786,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     title: 'Estado de Resultados',
     description: 'Ingreso neto del negocio en el periodo',
     detailedDescription:
-      'El reporte más importante para dueños de negocio: cuanto ganaste realmente? Ingresos por ventas menos costos de mercancía, gastos operativos y otros gastos.',
+      'El reporte más importante para dueños de negocio: ¿cuánto ganaste realmente? Ingresos por ventas menos costos de mercancía, gastos operativos y otros gastos.',
     icon: 'trending-up',
     route: '/admin/reports/financial/profit-loss',
     requiresDateRange: true,

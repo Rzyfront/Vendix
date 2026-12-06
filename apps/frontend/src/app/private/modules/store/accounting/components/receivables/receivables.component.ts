@@ -136,7 +136,7 @@ private carteraService = inject(CarteraService);
       label: 'Días Vencido',
       align: 'center',
       priority: 2,
-      transform: (val: any) => (Number(val) > 0 ? `${val} dias` : '—')},
+      transform: (val: any) => (Number(val) > 0 ? `${val} días` : '—')},
     {
       key: 'status',
       label: 'Estado',
@@ -179,7 +179,7 @@ private carteraService = inject(CarteraService);
         key: 'days_overdue',
         label: 'Días Vencido',
         icon: 'alert-triangle',
-        transform: (val: any) => (Number(val) > 0 ? `${val} dias` : 'Al día')},
+        transform: (val: any) => (Number(val) > 0 ? `${val} días` : 'Al día')},
     ],
     footerKey: 'balance',
     footerLabel: 'Saldo',

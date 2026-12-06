@@ -30,7 +30,7 @@ import {
       [isOpen]="isOpen()"
       (isOpenChange)="isOpenChange.emit($event)"
       (cancel)="onClose()"
-      title="Categorias de Activos Fijos"
+      title="Categorías de Activos Fijos"
       size="lg"
     >
       <div class="p-4 space-y-4 max-h-[70vh] overflow-y-auto">
@@ -54,7 +54,7 @@ import {
                   </div>
                   <div class="flex items-center gap-3 mt-0.5 text-xs text-text-secondary">
                     <span>{{ cat.default_useful_life_months }} meses</span>
-                    <span>{{ cat.default_depreciation_method === 'straight_line' ? 'Linea Recta' : 'Saldo Decreciente' }}</span>
+                    <span>{{ cat.default_depreciation_method === 'straight_line' ? 'Línea Recta' : 'Saldo Decreciente' }}</span>
                     <span>Residual: {{ cat.default_salvage_percentage }}%</span>
                   </div>
                 </div>
