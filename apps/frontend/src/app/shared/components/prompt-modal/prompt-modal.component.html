@@ -12,10 +12,11 @@
     }
     <app-input
       [label]="label()"
-      [helperText]="helperText()"
+      [helperText]="shownHelperText()"
       [maxlength]="maxLength()"
       [placeholder]="placeholder()"
-      [(ngModel)]="inputValue"
+      [ngModel]="inputValue"
+      (ngModelChange)="onValueChange($event)"
       (keyup.enter)="onConfirm()"
       [type]="inputType()"
       [step]="inputType() === 'number' ? '0.01' : undefined"

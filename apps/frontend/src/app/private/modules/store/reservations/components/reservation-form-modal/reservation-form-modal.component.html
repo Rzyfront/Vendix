@@ -828,12 +828,22 @@
                 {{ selectedService()?.service_duration_minutes }} min
               </span>
             }
-            @if (selectedService()?.base_price) {
+            @if (selectedService()?.base_price && !canEditPrice()) {
               <span class="summary-chip">
                 ${{ selectedService()?.base_price | number: "1.0-0" }}
               </span>
             }
           </div>
+          <!-- QUI-1158 pulido: price edit with the calendar rule (permission + service allows it). -->
+          @if (canEditPrice()) {
+            <div class="mt-2">
+              <app-booking-price-edit
+                [price]="chargedPrice() ?? 0"
+                [edit]="priceEdit()"
+                (editChange)="onPriceEdit($event)"
+              />
+            </div>
+          }
         </div>
 
         <!-- Date & Time -->
@@ -872,7 +882,7 @@
                   &middot; {{ paxChildren() }} {{ paxChildren() === 1 ? "niño" : "niños" }}
                 }
               </span>
-              @if (planHasPrice()) {
+              @if (planHasPrice() && !canEditPrice()) {
                 <span class="summary-chip">{{ planPriceValue() | currency }}</span>
               }
             </div>

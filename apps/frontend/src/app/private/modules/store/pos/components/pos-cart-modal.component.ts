@@ -2482,11 +2482,14 @@ export class PosCartModalComponent {
       return;
     }
 
+    // QUI-1158 pulido: a per-person package edits the group total and previews the per person price.
+    const planHints = this.cartService.planPriceEditHints(item);
     const value = await this.dialogService.prompt(
       {
         title: 'Editar precio de venta',
         message: item.product.name,
         placeholder: 'Precio final',
+        ...(planHints ? { label: planHints.label, helperFor: planHints.helperFor } : {}),
         defaultValue: item.finalPrice.toString(),
         confirmText: 'Actualizar',
         cancelText: 'Cancelar',
@@ -2521,12 +2524,13 @@ export class PosCartModalComponent {
       .updateCartItemPrice({ itemId: item.id, finalPrice, reason })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
-          this.toastService.success('Precio actualizado');
-          this.itemPriceEditRequested.emit(item);
-        },
+        // QUI-1158 pulido: the edit is already saved here; asking the POS again opened a
+        // second dialog with the old price that could revert it.
+        next: () => this.toastService.success('Precio actualizado'),
         error: (error) =>
-          this.toastService.error(error.message || 'Error al actualizar precio'),
+          this.toastService.error(
+            extractApiErrorMessage(error) || 'No se pudo actualizar el precio',
+          ),
       });
   }
 

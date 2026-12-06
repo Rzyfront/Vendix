@@ -713,6 +713,8 @@ jobs:
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
+          --include='**/pos/components/pos-cart-modal.component.spec.ts'
+          --include='**/reservation-form-modal/reservation-form-modal.price-edit.spec.ts'
           --include='**/shared/services/print/document-print.service.spec.ts'
           --include='**/analytics/config/analytics-registry.spec.ts'
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'

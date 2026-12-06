@@ -20,6 +20,13 @@ import { isGroupPackage, isMultiDayPlan, planDaysOf } from '../../../../../../sh
 import { isBookedPlan } from '../../../../../../shared/utils/plan-quote.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ReservationsService } from '../../services/reservations.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { BookingPriceEditComponent } from '../../../../../../shared/components/booking-scheduler-modal/booking-price-edit.component';
+import {
+  bookingPriceEditFields,
+  canOverrideBookingPrice,
+  type BookingPriceEdit,
+} from '../../../../../../shared/utils/booking-price-edit.util';
 import { SeriesBase, SeriesFormComponent, seriesSummary } from './series-form/series-form.component';
 import { BookingSeriesResult } from '../../services/reservations.service';
 import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, RegisterPrepayPaymentInput } from '../../interfaces/reservation.interface';
@@ -87,6 +94,7 @@ const occupiesAgenda = (b: Booking): boolean =>
     DecimalPipe,
     DatePipe,
     CurrencyPipe,
+    BookingPriceEditComponent,
   ],
   templateUrl: './reservation-form-modal.component.html',
   styleUrls: ['./reservation-form-modal.component.scss'],
@@ -361,6 +369,49 @@ export class ReservationFormModalComponent {
     const result = this.planPrice();
     return result.ok ? planPriceSummary(result, (value) => this.injector.get(CurrencyFormatService).format(value)) : '';
   });
+  /**
+   * QUI-1158 pulido: what the booking's order charges without an edit (taxes included):
+   * the server quote of a plan, or the catalog price of a simple service. Null while a plan
+   * has no quote yet, so nothing can be edited against an unknown price.
+   */
+  readonly chargedPrice = computed<number | null>(() => {
+    if (this.isPlan()) return this.planQuote() ? this.planPriceValue() : null;
+    const service = this.selectedService();
+    const price = Number(service?.final_price ?? service?.base_price ?? 0);
+    return Number.isFinite(price) ? price : 0;
+  });
+  /**
+   * QUI-1158 pulido: «Nueva reserva» edits the price with the calendar rule (QUI-1165): the
+   * service allows price editing and the user holds `store:pos:price_override`; the server
+   * checks it again. Not in the POS (its cart edits the line) nor for a station rental
+   * (the booking has no order to charge it on).
+   */
+  readonly canEditPrice = computed(() => {
+    const service = this.selectedService();
+    if (this.posMode() || this.requiresStation() || this.chargedPrice() === null) return false;
+    // Only a service that allows editing needs the session (resolved on demand).
+    if (service?.allow_pos_price_override !== true) return false;
+    const auth = this.injector.get(AuthFacade);
+    return canOverrideBookingPrice(service, auth.userPermissions(), auth.userRoles());
+  });
+  /** Edit and the service, group and price it was made for: changing any discards it. */
+  private readonly priceEditState = signal<{ key: string; edit: BookingPriceEdit } | null>(null);
+  private readonly priceEditKey = computed(() =>
+    JSON.stringify([
+      this.selectedService()?.id ?? null,
+      this.chargedPrice(),
+      this.isPlan() ? [this.paxAdults(), this.paxChildren(), this.planDepartureId()] : null,
+    ]),
+  );
+  readonly priceEdit = computed<BookingPriceEdit | null>(() => {
+    const state = this.priceEditState();
+    return state && state.key === this.priceEditKey() ? state.edit : null;
+  });
+
+  onPriceEdit(edit: BookingPriceEdit | null): void {
+    this.priceEditState.set(edit ? { key: this.priceEditKey(), edit } : null);
+  }
+
   /** Visible hint when the chosen date already passed (plans only). */
   readonly planPastDateMessage = computed(() =>
     this.isPlan() && this.selectedDate() && this.selectedDate() < this.todayString
@@ -964,6 +1015,7 @@ export class ReservationFormModalComponent {
 
   onOpen(): void {
     this.currentStep.set(0);
+    this.priceEditState.set(null);
     this.services.set([]);
     this.serviceSearch.set('');
     this.selectedService.set(null);
@@ -1932,6 +1984,7 @@ export class ReservationFormModalComponent {
       provider_id: this.selectedProvider()?.id || undefined,
       station_id: this.requiresStation() ? this.selectedStation()?.id : undefined,
       skip_availability_check: this.skipAvailabilityCheck() || undefined,
+      ...bookingPriceEditFields(this.canEditPrice() ? this.priceEdit() : null),
     };
 
     if (this.isPlan()) {

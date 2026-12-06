@@ -799,6 +799,59 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           });
       });
 
+      it('QUI-1158 pulido: el diálogo de precio de un paquete por persona pide el total del grupo y anticipa el precio por persona que queda en el nombre', (done) => {
+        freeCart([]);
+        (TestBed.inject(CurrencyFormatService) as { format?: (value: number) => string }).format =
+          (value: number) => `$${value}`;
+        const tourBlock = {
+          ...plainBlock,
+          pax_adults: 4,
+          pax_children: 0,
+          plan_price_mode: 'per_person',
+          quoted_price: 3400000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        };
+        service
+          .scheduleServiceLine({ block: tourBlock, line: lineRequest(972, false) })
+          .pipe(
+            switchMap(({ state }) => {
+              const hints = service.planPriceEditHints(state.items[0]);
+              expect(hints?.label).toBe('Precio total del grupo (4 personas)');
+              expect(hints?.helperFor('3000000')).toBe('Quedan 4 personas × $750000 por persona.');
+              expect(hints?.helperFor('')).toBe('Escribe el total del grupo de 4 personas.');
+              return service.updateCartItemPrice({ itemId: state.items[0].id, finalPrice: 3000000 });
+            }),
+          )
+          .subscribe((state) => {
+            // What the dialog previewed is what the line name shows.
+            expect(state.items[0].product.name).toContain('4 personas × $750000');
+            done();
+          });
+      });
+
+      it('QUI-1158 pulido: paquete por grupo y servicio simple conservan el diálogo de siempre (sin pistas)', (done) => {
+        freeCart([]);
+        const planBlock = {
+          ...plainBlock,
+          pax_adults: 3,
+          pax_children: 1,
+          plan_price_mode: 'per_group',
+          quoted_price: 850000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        };
+        service
+          .scheduleServiceLine({ block: planBlock, line: lineRequest(970, false) })
+          .subscribe(({ state }) => {
+            expect(service.planPriceEditHints(state.items[0])).toBeNull();
+            expect(
+              service.planPriceEditHints({ ...state.items[0], booking: undefined }),
+            ).toBeNull();
+            done();
+          });
+      });
+
       it('PR #1510 r5 P3-1: paquete por horas común (sin mín/máx ni eventos) conserva su nombre', (done) => {
         freeCart([]);
         const planBlock = {
