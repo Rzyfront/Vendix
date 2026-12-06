@@ -49,6 +49,11 @@ export interface ManualWeightData {
   enforceStockQuantity?: boolean;
   /** Tope en la principal (999 en masa); `null` = sin tope. Omitido = 999. */
   maxAmount?: number | null;
+  /**
+   * QUI-1148 — unidades de stock disponibles; deshabilita la caja/docena que
+   * no alcanza completa. Omitido/null = sin tope.
+   */
+  availableStock?: number | null;
 }
 
 const DEFAULT_CONFIG: ScaleDeviceConfig = {
@@ -270,6 +275,9 @@ export class PosScaleService implements OnDestroy {
       }
       if (data.maxAmount !== undefined) {
         componentRef.setInput('maxAmount', data.maxAmount);
+      }
+      if (data.availableStock !== undefined) {
+        componentRef.setInput('availableStock', data.availableStock);
       }
 
       const destroy = () => {

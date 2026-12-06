@@ -122,11 +122,17 @@ export interface ManualWeighResult {
             </p>
             <div class="flex flex-wrap gap-2" role="group" aria-label="Unidad de medida">
               @for (u of units(); track u.code) {
+                <!-- QUI-1148: sin stock para una caja/docena completa, la
+                     opción queda deshabilitada con el aviso en el tooltip. -->
                 <button
                   type="button"
                   [attr.aria-pressed]="u.code === unitCode()"
+                  [disabled]="lacksStock(u)"
+                  [attr.title]="stockHint(u)"
+                  [attr.aria-label]="stockHint(u) ?? null"
+                  [attr.data-testid]="'manual-weigh-unit-' + u.code"
                   (click)="unitCode.set(u.code)"
-                  class="min-h-8 px-3 inline-flex items-center gap-1.5 rounded-full border text-xs font-semibold active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                  class="min-h-8 px-3 inline-flex items-center gap-1.5 rounded-full border text-xs font-semibold active:scale-95 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
                   [class]="
                     u.code === unitCode()
                       ? 'border-primary/25 bg-primary/10 text-primary-on-tint'
@@ -238,6 +244,13 @@ export class PosManualWeightModalComponent {
    * peso legado (sin stock) lo apaga: ahí no hay conversión a stock.
    */
   readonly enforceStockQuantity = input<boolean>(true);
+  /**
+   * QUI-1148 — unidades de stock disponibles; `null` = sin tope (sobreventa
+   * permitida o producto sin inventario). Una unidad de varias piezas (caja,
+   * docena) que no alcanza completa se muestra deshabilitada. La unidad de
+   * stock y las menores nunca se deshabilitan: su tope lo valida el carrito.
+   */
+  readonly availableStock = input<number | null>(null);
 
   readonly isOpen = model<boolean>(true);
   readonly confirm = output<ManualWeighResult>();
@@ -265,9 +278,28 @@ export class PosManualWeightModalComponent {
   readonly unitCode = linkedSignal(() => {
     const units = this.units();
     const initial = this.initialUnitCode();
-    if (initial && units.some((u) => u.code === initial)) return initial;
-    return defaultWeighUnit(units)?.code ?? '';
+    const usable = (code: string) =>
+      units.some((u) => u.code === code && !this.lacksStock(u));
+    if (initial && usable(initial)) return initial;
+    const fallback = defaultWeighUnit(units)?.code ?? '';
+    if (usable(fallback)) return fallback;
+    return units.find((u) => !this.lacksStock(u))?.code ?? fallback;
   });
+
+  /** QUI-1148 — la caja/docena pide más piezas de las que hay en stock. */
+  lacksStock(unit: ManualWeighUnit): boolean {
+    const available = this.availableStock();
+    if (available == null || !Number.isFinite(available)) return false;
+    return unit.factorToBase > 1 && unit.factorToBase > available;
+  }
+
+  /** Tooltip de la opción deshabilitada: «No alcanza para 1 docena (hay 8 und)». */
+  stockHint(unit: ManualWeighUnit): string | null {
+    if (!this.lacksStock(unit)) return null;
+    const available = Math.max(0, this.availableStock() ?? 0);
+    const stockCode = this.stockUnitCode();
+    return `No alcanza para 1 ${unit.code} (hay ${available}${stockCode ? ' ' + stockCode : ''})`;
+  }
 
   constructor() {
     // Foco + autoselección al abrir: el cajero digita sin borrar nada.
@@ -352,10 +384,12 @@ export class PosManualWeightModalComponent {
     const qty = this.stockQuantity();
     const stockOk =
       !this.enforceStockQuantity() || (qty != null && qty > 0);
+    const active = this.activeUnit();
     return (
       amount != null &&
       !this.overMax() &&
-      this.activeUnit() != null &&
+      active != null &&
+      !this.lacksStock(active) &&
       this.principalAmount() != null &&
       stockOk
     );
