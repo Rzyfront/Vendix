@@ -131,8 +131,8 @@ export function isMultiDaySpan(minutes: number): boolean {
  * availability offers is exactly what booking accepts. Multi-day services
  * (QUI-1060/QUI-1123) are long services too.
  *
- * QUI-1123 r2/r3 (Rafael): this threshold no longer decides the entry step nor
- * the free entry of a service without provider (`entrySpans`).
+ * QUI-1123 r2/r3 (Rafael): every service also enters every 30 min and a
+ * service without provider longer than an hour has a free entry (`entrySpans`).
  */
 export const LONG_SERVICE_MIN_MINUTES = 720;
 
@@ -141,11 +141,11 @@ export function isLongServiceSpan(minutes: number): boolean {
 }
 
 /**
- * QUI-1155 / QUI-1123 r3 (Rafael) — step between the entry hours of EVERY service:
- * an entry every 30 min, whatever its duration (30 and 60 min services included)
- * and whatever its buffer. The buffer never moves the grid: it only pads the
- * occupancy (`occupancyPadMinutes`). Inside a provider's schedule each span must
- * still fit it, and a package on a fixed departure keeps its fixed hour.
+ * QUI-1155 / QUI-1123 r3 (Rafael) — every service ALSO offers an entry every
+ * 30 min, whatever its duration and buffer. QUI-1123 r4: additive — these
+ * entries are added to the grid the service already offered (`entrySpans`),
+ * they never replace it. Inside a provider's schedule each span must still fit
+ * it, and a package on a fixed departure keeps its fixed hour.
  */
 export const AGENDA_ENTRY_STEP_MINUTES = 30;
 
@@ -164,40 +164,75 @@ export function freeEntryRunsPastWindow(duration: number): boolean {
 }
 
 /**
+ * An entry of `entrySpans`. `stepOnly` marks an entry added by the 30 min step
+ * that the grid of the service did not offer (QUI-1123 r4): only those keep the
+ * buffer free around them (`entryOccupancySpan`).
+ */
+export interface EntrySpan extends Span {
+  stepOnly: boolean;
+}
+
+export interface EntrySpanOptions {
+  /** Minutes after each booking of the service (`buffer_minutes`); spaces its grid. */
+  buffer?: number;
+  /**
+   * QUI-1123 r2: a free booking (no provider): an entry of the 30 min step of a
+   * service longer than an hour only needs its START inside the window.
+   */
+  freeEntry?: boolean;
+  /**
+   * QUI-1123 r4 P1-2: extra minutes that must fit in the window after each span
+   * (a station: the buffer, the interval `ServiceAllocationCoordinator` requires
+   * to fit). Long services (>= 12 h) are still checked by their entry only.
+   */
+  fitTail?: number;
+}
+
+/**
  * Entry spans of a service inside `window` (minutes from the window's start day),
- * one every `AGENDA_ENTRY_STEP_MINUTES` from the window start.
- * - Fitting (a provider's schedule, a station, a short service): every span lies
- *   fully inside the window, so nobody is booked outside their hours.
- * - Free entry: only the entry has to be before the window end; each span lasts
- *   exactly `duration` and may run past the window. Long services (>= 12 h,
- *   QUI-1155) always; with `freeEntry` (QUI-1123 r2: a service without provider,
- *   inside the store hours) every service longer than an hour
- *   (`freeEntryRunsPastWindow`).
+ * sorted and without repeated starts. The UNION of (QUI-1123 r4, additive):
+ * - the grid of the service (as before QUI-1123 r3): anchored at the window
+ *   start in steps of `duration + buffer`, every span fully inside the window;
+ *   a long service (>= 12 h, QUI-1155) every 30 min, only by its START;
+ * - an entry every `AGENDA_ENTRY_STEP_MINUTES` from the window start (QUI-1123
+ *   r3, Rafael), every span fully inside the window, except long services and,
+ *   with `freeEntry`, a service longer than an hour (`freeEntryRunsPastWindow`):
+ *   those only need the entry before the window end and may run past it.
+ * So a 15 or 20 min service keeps its entries every 15 or 20 min, and a 60 min
+ * service with a 15 min buffer keeps 9:15 (window from 8:00) and adds 8:30, 9:00...
  */
 export function entrySpans(
   window: Span,
   duration: number,
-  options: { freeEntry?: boolean } = {},
-): Span[] {
-  const spans: Span[] = [];
-  if (duration <= 0) return spans;
-  const free =
-    isLongServiceSpan(duration) || (options.freeEntry === true && freeEntryRunsPastWindow(duration));
+  options: EntrySpanOptions = {},
+): EntrySpan[] {
+  if (duration <= 0) return [];
+  const buffer = Math.max(0, options.buffer ?? 0);
+  const tail = Math.max(0, options.fitTail ?? 0);
+  const long = isLongServiceSpan(duration);
+  const fits = (start: number) => start + duration + tail <= window.endMin;
+  const byStart = new Map<number, EntrySpan>();
+  const gridStep = long ? AGENDA_ENTRY_STEP_MINUTES : duration + buffer;
+  for (let start = window.startMin; long ? start < window.endMin : fits(start); start += gridStep) {
+    byStart.set(start, { startMin: start, endMin: start + duration, stepOnly: false });
+  }
+  const free = long || (options.freeEntry === true && freeEntryRunsPastWindow(duration));
   for (
     let start = window.startMin;
-    free ? start < window.endMin : start + duration <= window.endMin;
+    free ? start < window.endMin : fits(start);
     start += AGENDA_ENTRY_STEP_MINUTES
   ) {
-    spans.push({ startMin: start, endMin: start + duration });
+    if (!byStart.has(start)) {
+      byStart.set(start, { startMin: start, endMin: start + duration, stepOnly: true });
+    }
   }
-  return spans;
+  return [...byStart.values()].sort((a, b) => a.startMin - b.startMin);
 }
 
 /**
- * QUI-1123 r3 — minutes an entry must keep from the bookings around it: the
- * buffer, for every service. The 30 min step does not space the entries by the
- * buffer, so the buffer pads the span instead (the extra time after a booking
- * stays occupied).
+ * QUI-1123 r3 — minutes an entry of the 30 min step must keep from the bookings
+ * around it: the buffer. That step does not space the entries by the buffer, so
+ * the buffer pads the span instead (the extra time after a booking stays occupied).
  */
 export function occupancyPadMinutes(buffer: number): number {
   return Math.max(0, buffer);
@@ -206,6 +241,16 @@ export function occupancyPadMinutes(buffer: number): number {
 /** `span` widened by `pad` minutes on both sides (see `occupancyPadMinutes`). */
 export function paddedSpan(span: Span, pad: number): Span {
   return pad > 0 ? { startMin: span.startMin - pad, endMin: span.endMin + pad } : span;
+}
+
+/**
+ * QUI-1123 r4 — span checked against the bookings to decide if `entry` is free:
+ * an entry of the grid of the service keeps exactly its previous check (its own
+ * span); only an entry added by the 30 min step is padded with the buffer.
+ */
+export function entryOccupancySpan(entry: EntrySpan, buffer: number): Span {
+  const span = { startMin: entry.startMin, endMin: entry.endMin };
+  return entry.stepOnly ? paddedSpan(span, occupancyPadMinutes(buffer)) : span;
 }
 
 /**

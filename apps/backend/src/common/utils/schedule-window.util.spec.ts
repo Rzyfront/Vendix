@@ -19,6 +19,7 @@ import {
   startsWithin,
   entrySpans,
   freeEntryRunsPastWindow,
+  entryOccupancySpan,
   occupancyPadMinutes,
   paddedSpan,
   isLongServiceSpan,
@@ -399,43 +400,92 @@ describe('schedule-window.util', () => {
   describe('QUI-1155 — entry hours of long services', () => {
     const window = { startMin: 7 * 60, endMin: 19 * 60 };
 
+    const starts = (spans: Array<{ startMin: number }>) => spans.map((s) => s.startMin);
+    /** Grid offered before QUI-1123 r3 (develop), copied verbatim as the non-regression oracle. */
+    const developGrid = (w: { startMin: number; endMin: number }, duration: number, buffer: number) => {
+      const out: number[] = [];
+      if (duration <= 0) return out;
+      if (isLongServiceSpan(duration)) {
+        for (let start = w.startMin; start < w.endMin; start += 30) out.push(start);
+        return out;
+      }
+      for (let start = w.startMin; start + duration <= w.endMin; start += duration + buffer) out.push(start);
+      return out;
+    };
+
     it('a 12 h service gets an entry every 30 minutes; each runs 12 h, past the closing time', () => {
       const spans = entrySpans(window, 720);
-      expect(spans[0]).toEqual({ startMin: 420, endMin: 1140 });
-      expect(spans[1]).toEqual({ startMin: 450, endMin: 1170 });
+      expect(spans[0]).toEqual({ startMin: 420, endMin: 1140, stepOnly: false });
+      expect(spans[1]).toEqual({ startMin: 450, endMin: 1170, stepOnly: false });
       expect(spans).toHaveLength(24); // 07:00 .. 18:30
       // 15:00 runs until 03:00 of the next day.
-      expect(spans.find((s) => s.startMin === 15 * 60)).toEqual({ startMin: 900, endMin: 1620 });
+      expect(spans.find((s) => s.startMin === 15 * 60)).toEqual({ startMin: 900, endMin: 1620, stepOnly: false });
       expect(spans[spans.length - 1].startMin).toBe(18 * 60 + 30);
     });
 
-    // QUI-1123 r3 (Rafael): every service enters every 30 min, 30 and 60 min services
-    // included; the buffer does not take part in the grid (`entrySpans` does not read it).
-    it('every service enters every 30 min and every span fits the window (QUI-1123 r3)', () => {
-      const day = { startMin: 8 * 60, endMin: 10 * 60 };
-      expect(entrySpans(day, 30).map((s) => s.startMin)).toEqual([480, 510, 540, 570]);
-      // 60 min: 08:00, 08:30 and 09:00 (before: 08:00 and 09:00 only).
-      expect(entrySpans(day, 60)).toEqual([
-        { startMin: 480, endMin: 540 },
-        { startMin: 510, endMin: 570 },
-        { startMin: 540, endMin: 600 },
+    // QUI-1123 r4 (additive): the 30 min entries are ADDED to the grid each service
+    // already offered (duration + buffer); no entry of develop disappears.
+    it('services of 30 and 60 min (and 15, 20, 45+15, 60+15) keep at least every entry of develop', () => {
+      const day = { startMin: 8 * 60, endMin: 18 * 60 };
+      for (const [duration, buffer] of [[30, 0], [60, 0], [15, 0], [20, 0], [45, 15], [60, 15], [90, 0], [120, 15]]) {
+        const offered = starts(entrySpans(day, duration, { buffer }));
+        for (const start of developGrid(day, duration, buffer)) {
+          expect({ duration, buffer, start, offered: offered.includes(start) }).toEqual({ duration, buffer, start, offered: true });
+        }
+        // Daily capacity: never fewer entries than develop.
+        expect(offered.length).toBeGreaterThanOrEqual(developGrid(day, duration, buffer).length);
+        // Sorted and without repeated starts.
+        expect(offered).toEqual([...new Set(offered)].sort((a, b) => a - b));
+      }
+    });
+
+    it('15 min keeps an entry every 15 min; 20 min keeps 8:20 and 8:40 and adds 8:30', () => {
+      const day = { startMin: 8 * 60, endMin: 9 * 60 };
+      expect(starts(entrySpans(day, 15))).toEqual([480, 495, 510, 525]);
+      expect(entrySpans(day, 20)).toEqual([
+        { startMin: 480, endMin: 500, stepOnly: false },
+        { startMin: 500, endMin: 520, stepOnly: false },
+        { startMin: 510, endMin: 530, stepOnly: true },
+        { startMin: 520, endMin: 540, stepOnly: false },
       ]);
-      // 45 min (its 15 min buffer is occupancy, not grid): 08:00 .. 09:00.
-      expect(entrySpans(day, 45).map((s) => s.startMin)).toEqual([480, 510, 540]);
+    });
+
+    it('60 min + 15 buffer keeps 9:15 and 10:30 and adds the half hours', () => {
+      const day = { startMin: 8 * 60, endMin: 12 * 60 };
+      const spans = entrySpans(day, 60, { buffer: 15 });
+      expect(starts(spans)).toEqual([480, 510, 540, 555, 570, 600, 630, 660]);
+      expect(spans.filter((s) => !s.stepOnly).map((s) => s.startMin)).toEqual([480, 555, 630]); // 8:00, 9:15, 10:30
+    });
+
+    it('30 and 60 min: the 30 min step adds 8:30 to 60 min; 30 min stays the same', () => {
+      const day = { startMin: 8 * 60, endMin: 10 * 60 };
+      expect(starts(entrySpans(day, 30))).toEqual([480, 510, 540, 570]);
+      expect(entrySpans(day, 60)).toEqual([
+        { startMin: 480, endMin: 540, stepOnly: false },
+        { startMin: 510, endMin: 570, stepOnly: true },
+        { startMin: 540, endMin: 600, stepOnly: false },
+      ]);
+      expect(starts(entrySpans(day, 45, { buffer: 15 }))).toEqual([480, 510, 540]);
       expect(entrySpans(day, 0)).toEqual([]);
       const longer = { startMin: 8 * 60, endMin: 11 * 60 };
-      expect(entrySpans(longer, 90)).toEqual([
-        { startMin: 480, endMin: 570 },
-        { startMin: 510, endMin: 600 },
-        { startMin: 540, endMin: 630 },
-        { startMin: 570, endMin: 660 },
-      ]);
+      expect(starts(entrySpans(longer, 90))).toEqual([480, 510, 540, 570]);
+    });
+
+    it('fitTail: a station 08:00-14:00 with 120 min + 15 buffer never offers 12:00 (QUI-1123 r4 P1-2)', () => {
+      const station = { startMin: 8 * 60, endMin: 14 * 60 };
+      const offered = starts(entrySpans(station, 120, { buffer: 15, fitTail: 15 }));
+      expect(offered).not.toContain(12 * 60);
+      // Develop offered 8:00 and 10:15 (step 135): both still there; the last entry ends at 13:45 + 15.
+      expect(offered).toEqual(expect.arrayContaining([480, 615]));
+      expect(Math.max(...offered)).toBe(11 * 60 + 30);
+      // A long service is still checked by its entry only.
+      expect(starts(entrySpans(station, 720, { buffer: 15, fitTail: 15 }))).toContain(13 * 60 + 30);
     });
 
     it('free entry: an hour or less still fits the window; longer runs past the closing (QUI-1123 r2/r3)', () => {
       const day = { startMin: 8 * 60, endMin: 10 * 60 };
-      expect(entrySpans(day, 60, { freeEntry: true }).map((s) => s.startMin)).toEqual([480, 510, 540]);
-      expect(entrySpans(day, 90, { freeEntry: true }).map((s) => s.startMin)).toEqual([480, 510, 540, 570]);
+      expect(starts(entrySpans(day, 60, { freeEntry: true }))).toEqual([480, 510, 540]);
+      expect(starts(entrySpans(day, 90, { freeEntry: true }))).toEqual([480, 510, 540, 570]);
       expect(freeEntryRunsPastWindow(60)).toBe(false);
       expect(freeEntryRunsPastWindow(61)).toBe(true);
     });
@@ -443,19 +493,21 @@ describe('schedule-window.util', () => {
     it('free entry: a 10 h service without provider enters every 30 min and runs past the closing (QUI-1123 r2)', () => {
       const store = { startMin: 7 * 60, endMin: 18 * 60 };
       // Fitting the window (a provider working 07:00-18:00) it only enters 07:00 .. 08:00.
-      expect(entrySpans(store, 600).map((s) => s.startMin)).toEqual([420, 450, 480]);
+      expect(starts(entrySpans(store, 600))).toEqual([420, 450, 480]);
       const free = entrySpans(store, 600, { freeEntry: true });
       expect(free).toHaveLength(22); // 07:00 .. 17:30
-      expect(free[0]).toEqual({ startMin: 420, endMin: 1020 });
-      expect(free[free.length - 1]).toEqual({ startMin: 17 * 60 + 30, endMin: 17 * 60 + 30 + 600 });
+      expect(free[0]).toEqual({ startMin: 420, endMin: 1020, stepOnly: false });
+      expect(free[free.length - 1]).toEqual({ startMin: 17 * 60 + 30, endMin: 17 * 60 + 30 + 600, stepOnly: true });
     });
 
-    it('the buffer pads the occupancy of every service (QUI-1123 r3)', () => {
+    it('only the entries added by the 30 min step are padded with the buffer (QUI-1123 r4)', () => {
       expect(occupancyPadMinutes(0)).toBe(0);
       expect(occupancyPadMinutes(15)).toBe(15);
       expect(occupancyPadMinutes(-5)).toBe(0);
       expect(paddedSpan({ startMin: 600, endMin: 720 }, 15)).toEqual({ startMin: 585, endMin: 735 });
       expect(paddedSpan({ startMin: 600, endMin: 720 }, 0)).toEqual({ startMin: 600, endMin: 720 });
+      expect(entryOccupancySpan({ startMin: 555, endMin: 615, stepOnly: false }, 15)).toEqual({ startMin: 555, endMin: 615 });
+      expect(entryOccupancySpan({ startMin: 540, endMin: 600, stepOnly: true }, 15)).toEqual({ startMin: 525, endMin: 615 });
     });
 
     it('the long threshold is 12 h', () => {

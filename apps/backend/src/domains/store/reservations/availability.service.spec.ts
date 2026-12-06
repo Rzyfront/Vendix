@@ -824,7 +824,7 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       await expect(service.isSlotAvailable(10, MONDAY, '08:30', '18:30', 5)).resolves.toBe(false);
     });
 
-    it('una cita del profesional ocupa las entradas que la cruzan, con su buffer', async () => {
+    it('una cita del profesional ocupa las entradas que la cruzan, con su buffer, y 10:15 de develop sigue', async () => {
       const { service } = buildService({
         product: { service_duration_minutes: 120, buffer_minutes: 15 },
         storeHours: [{ day_of_week: 1, start_time: '08:00', end_time: '14:00' }],
@@ -834,8 +834,9 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       });
       const slots = await service.getAvailableSlots(10, MONDAY, MONDAY);
       const free = slots.filter((s) => !s.is_booked).map((s) => s.start_time);
-      // 10:00 would leave no buffer after the 08:00-10:00 booking.
-      expect(free).toEqual(['10:30', '11:00', '11:30', '12:00']);
+      // 10:00 (a 30 min step entry) would leave no buffer after the 08:00-10:00 booking;
+      // 10:15, the entry develop offered (grid 120 + 15), keeps its previous check (QUI-1123 r4).
+      expect(free).toEqual(['10:15', '10:30', '11:00', '11:30', '12:00']);
       expect(slots.filter((s) => s.is_booked).map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00']);
     });
   });
@@ -1157,8 +1158,10 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       });
       const slots = await service.getAvailableSlots(10, MONDAY, TUESDAY);
       const crossing = slots.filter((s) => s.end_date);
-      // QUI-1123 r3: an entry every 30 min, so the crossing one is 23:30-00:20.
+      // QUI-1123 r4: the crossing entry of develop (23:20, grid of 50 min) plus the one of
+      // the 30 min step (23:30), each once and dated Monday.
       expect(crossing).toEqual([
+        expect.objectContaining({ date: MONDAY, start_time: '23:20', end_time: '00:10', end_date: TUESDAY }),
         expect.objectContaining({ date: MONDAY, start_time: '23:30', end_time: '00:20', end_date: TUESDAY }),
       ]);
       // Tuesday's own grid starts again at 00:00 and its slots are not dated Monday.
@@ -1233,6 +1236,7 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       });
       const slots = await service.getAvailableSlots(10, MONDAY, MONDAY);
       expect(slots.filter((s) => s.end_date)).toEqual([
+        expect.objectContaining({ date: MONDAY, start_time: '23:20', end_time: '00:10', end_date: TUESDAY }),
         expect.objectContaining({ date: MONDAY, start_time: '23:30', end_time: '00:20', end_date: TUESDAY }),
       ]);
     });
@@ -1392,7 +1396,7 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       expect(free.find((s) => s.start_time === '23:00')).toBeUndefined();
     });
 
-    it('QUI-1123 r2: a 2 h service enters every 30 min and keeps its buffer before a station allocation', async () => {
+    it('QUI-1123 r2/r4: a 2 h service keeps 10:15, enters every 30 min and keeps its buffer before a station allocation', async () => {
       const { service } = buildService({
         product: { ...stationProduct, service_duration_minutes: 120, buffer_minutes: 15 },
         storeHours: [{ day_of_week: 5, start_time: '08:00', end_time: '14:00' }],
@@ -1402,9 +1406,56 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
         allocations: [{ station_id: 3, provider_id: null, start_at: new Date('2026-11-13T16:00:00.000Z'), end_at: new Date('2026-11-13T18:15:00.000Z') }],
       });
       const slots = await service.getAvailableSlots(10, FRIDAY, FRIDAY);
-      expect(slots.map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00']);
+      // 12:00 is not offered: 12:00-14:00 + 15 of buffer ends 14:15, past the station (P1-2).
+      expect(slots.map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00', '10:15', '10:30', '11:00', '11:30']);
       // 09:00-11:00 would leave no buffer before the 11:00 allocation.
       expect(slots.filter((s) => !s.is_booked).map((s) => s.start_time)).toEqual(['08:00', '08:30']);
+    });
+
+    // QUI-1123 r4 P1-2: availability requires what ServiceAllocationCoordinator requires:
+    // `duration + buffer` inside the station (and provider) window.
+    describe('QUI-1123 r4 P1-2 — the last entry leaves room for the buffer', () => {
+      const fridayStation = [{ station_id: 3, weekday: 5, start_time: '08:00', end_time: '14:00', is_active: true }];
+      const starts = (slots: Array<{ start_time: string }>) => slots.map((s) => s.start_time);
+
+      it('station 08:00-14:00, service 120 + 15: never offers 12:00; keeps 08:00 and 10:15 of develop', async () => {
+        const { service } = buildService({
+          product: { ...stationProduct, service_duration_minutes: 120, buffer_minutes: 15 },
+          storeHours: [{ day_of_week: 5, start_time: '08:00', end_time: '14:00' }],
+          stations: [station],
+          stationSchedules: fridayStation,
+        });
+        const offered = starts(await service.getAvailableSlots(10, FRIDAY, FRIDAY));
+        expect(offered).not.toContain('12:00');
+        expect(offered).toEqual(expect.arrayContaining(['08:00', '10:15']));
+        expect(offered[offered.length - 1]).toBe('11:30'); // 11:30-13:30 + 15 = 13:45
+      });
+
+      it('station with a professional (both 08:00-14:00): same rule, 12:00 is not offered', async () => {
+        const { service } = buildService({
+          product: { requires_station: true, booking_mode: 'provider_required', service_duration_minutes: 120, buffer_minutes: 15 },
+          storeHours: [{ day_of_week: 5, start_time: '08:00', end_time: '14:00' }],
+          stations: [station],
+          stationSchedules: fridayStation,
+          providers: ana,
+          stationProviders: [{ station_id: 3, provider_id: 5 }],
+          schedules: [{ provider_id: 5, day_of_week: 5, start_time: '08:00', end_time: '14:00', is_active: true }],
+        });
+        const offered = starts(await service.getAvailableSlots(10, FRIDAY, FRIDAY));
+        expect(offered).not.toContain('12:00');
+        expect(offered).toEqual(expect.arrayContaining(['08:00', '10:15', '11:30']));
+      });
+
+      it('without buffer the last entry still ends at the closing time (unchanged)', async () => {
+        const { service } = buildService({
+          product: { ...stationProduct, service_duration_minutes: 120 },
+          storeHours: [{ day_of_week: 5, start_time: '08:00', end_time: '14:00' }],
+          stations: [station],
+          stationSchedules: fridayStation,
+        });
+        const offered = starts(await service.getAvailableSlots(10, FRIDAY, FRIDAY));
+        expect(offered[offered.length - 1]).toBe('12:00');
+      });
     });
 
     it('opens a weekend cava when the store hours cover it, even with the Mon-Fri working_days default', async () => {
@@ -2140,7 +2191,7 @@ describe('AvailabilityService — servicios largos (QUI-1155, QUI-1123)', () => 
       expect(slots.some((s) => s.end_date)).toBe(false);
     });
 
-    it('el buffer no cambia la rejilla: 60 min con y sin 15 de buffer ofrecen las mismas entradas', async () => {
+    it('60 min + 15 de buffer conserva 09:15 y 10:30 de develop y suma las medias horas (QUI-1123 r4)', async () => {
       const entries = async (buffer: number) => {
         const { service } = buildService({
           product: { service_duration_minutes: 60, buffer_minutes: buffer },
@@ -2148,9 +2199,8 @@ describe('AvailabilityService — servicios largos (QUI-1155, QUI-1123)', () => 
         });
         return (await service.getAvailableSlots(10, MON, MON)).map((s) => s.start_time);
       };
-      const expected = ['08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:00'];
-      expect(await entries(0)).toEqual(expected);
-      expect(await entries(15)).toEqual(expected);
+      expect(await entries(0)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:00']);
+      expect(await entries(15)).toEqual(['08:00', '08:30', '09:00', '09:15', '09:30', '10:00', '10:30', '11:00']);
     });
 
     it('45 min + 15 de buffer: entra cada 30 min y el buffer ocupa alrededor de una cita de 09:00 a 09:45', async () => {
@@ -2165,16 +2215,83 @@ describe('AvailabilityService — servicios largos (QUI-1155, QUI-1123)', () => 
       expect(slots.filter((s) => s.is_booked).map((s) => s.start_time)).toEqual(['08:30', '09:00', '09:30']);
     });
 
-    it('60 min + 15 de buffer: entra cada 30 min y el buffer ocupa alrededor de una cita de 09:00 a 10:00', async () => {
+    it('60 min + 15 de buffer con una cita de 09:00 a 10:00: 08:00 y 10:30 de develop siguen; las medias horas guardan el buffer', async () => {
       const { service } = buildService({
         product: { service_duration_minutes: 60, buffer_minutes: 15 },
         ...hours('08:00', '12:00'),
         bookings: [booking('09:00', '10:00')],
       });
       const slots = await service.getAvailableSlots(10, MON, MON);
-      // 08:00-09:00 dejaría sin buffer antes de la cita de las 09:00; 10:00 no deja el buffer después de ella.
-      expect(slots.filter((s) => !s.is_booked).map((s) => s.start_time)).toEqual(['10:30', '11:00']);
-      expect(slots.filter((s) => s.is_booked).map((s) => s.start_time)).toEqual(['08:00', '08:30', '09:00', '09:30', '10:00']);
+      // 08:00 and 10:30 belong to the grid develop offered (60 + 15) and keep its check;
+      // 08:30 and 10:00 (30 min step) would leave no buffer around the 09:00 booking.
+      expect(slots.filter((s) => !s.is_booked).map((s) => s.start_time)).toEqual(['08:00', '10:30', '11:00']);
+      expect(slots.filter((s) => s.is_booked).map((s) => s.start_time)).toEqual(['08:30', '09:00', '09:15', '09:30', '10:00']);
+    });
+
+    // QUI-1123 r4 (aditivo): the entries of develop (grid duration + buffer) are still
+    // offered, and the 30 min entries are added. Oracle: develop's grid, copied verbatim.
+    describe('QUI-1123 r4 — no regresión: cada servicio ofrece al menos todas las horas de develop', () => {
+      const developGrid = (startMin: number, endMin: number, duration: number, buffer: number) => {
+        const out: string[] = [];
+        for (let m = startMin; m + duration <= endMin; m += duration + buffer) {
+          out.push(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+        }
+        return out;
+      };
+
+      it.each([
+        [30, 0],
+        [60, 0],
+        [15, 0],
+        [20, 0],
+        [45, 15],
+        [60, 15],
+      ])('%i min + %i de buffer: contiene todas las entradas de develop (08:00-18:00)', async (minutes, buffer) => {
+        const { service } = buildService({
+          product: { service_duration_minutes: minutes, buffer_minutes: buffer },
+          ...hours('08:00', '18:00'),
+        });
+        const offered = (await service.getAvailableSlots(10, MON, MON)).map((s) => s.start_time);
+        const before = developGrid(8 * 60, 18 * 60, minutes, buffer);
+        expect(offered).toEqual(expect.arrayContaining(before));
+        expect(offered.length).toBeGreaterThanOrEqual(before.length);
+      });
+
+      it('15 min conserva su entrada cada 15 min; 20 min conserva 08:20 y 08:40 y suma 08:30', async () => {
+        const offered = async (minutes: number) =>
+          (await buildService({ product: { service_duration_minutes: minutes }, ...hours('08:00', '09:00') }).service
+            .getAvailableSlots(10, MON, MON)).map((s) => s.start_time);
+        expect(await offered(15)).toEqual(['08:00', '08:15', '08:30', '08:45']);
+        expect(await offered(20)).toEqual(['08:00', '08:20', '08:30', '08:40']);
+      });
+
+      it('60 + 15: reservando en secuencia caben las 8 citas de develop en un día de 08:00 a 18:00', async () => {
+        const sequence = developGrid(8 * 60, 18 * 60, 60, 15);
+        expect(sequence).toHaveLength(8);
+        const end = (start: string) => `${String(Number(start.slice(0, 2)) + 1).padStart(2, '0')}:${start.slice(3)}`;
+        for (let k = 0; k < sequence.length; k++) {
+          const { service } = buildService({
+            product: { service_duration_minutes: 60, buffer_minutes: 15 },
+            ...hours('08:00', '18:00'),
+            bookings: sequence.slice(0, k).map((start) => booking(start, end(start))),
+          });
+          const slots = await service.getAvailableSlots(10, MON, MON);
+          expect({ k, slot: slots.find((s) => s.start_time === sequence[k])?.is_booked }).toEqual({ k, slot: false });
+        }
+      });
+
+      it('reserva libre (sin profesional) de 20 min: el calendario cuenta al menos las franjas de develop', async () => {
+        const { service, prisma } = buildService({
+          product: { booking_mode: 'free_booking', service_duration_minutes: 20 },
+          storeHours: everyDay('08:00', '10:00'),
+        });
+        const coverage = [{ startMin: 8 * 60, endMin: 10 * 60 }];
+        const count = await (service as any).computeDaySlotsUnscoped(prisma, { id: 10, store_id: 1 }, MON, 1, coverage);
+        // develop: 08:00 .. 09:40 every 20 min (6); plus 08:30 and 09:30 of the 30 min step.
+        expect(count).toBe(8);
+        const slots = await service.getAvailableSlots(10, MON, MON);
+        expect(slots.map((s) => s.start_time)).toEqual(expect.arrayContaining(developGrid(8 * 60, 10 * 60, 20, 0)));
+      });
     });
 
     it('con profesional con horario: solo entradas que caben en su horario, aunque la tienda abra más', async () => {

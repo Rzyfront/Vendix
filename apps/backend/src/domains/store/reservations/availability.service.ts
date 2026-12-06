@@ -24,15 +24,15 @@ import {
   bookingsOverlappingRangeWhere,
   coverageForDate,
   daysReachedBy,
-  AGENDA_ENTRY_STEP_MINUTES,
+  EntrySpan,
+  EntrySpanOptions,
+  entryOccupancySpan,
   entrySpans,
-  freeEntryRunsPastWindow,
   intersectSpans,
   isLongServiceSpan,
   isMultiDaySpan,
   isOvernight,
   occupancyPadMinutes,
-  paddedSpan,
   spansOverlap,
   startsWithinSpans,
   toMinutes,
@@ -173,7 +173,6 @@ export class AvailabilityService {
       product.service_duration_minutes ??
       60;
     const buffer = variant?.buffer_minutes ?? product.buffer_minutes ?? 0;
-    const occupancyPad = occupancyPadMinutes(buffer);
     const isFreeBooking =
       product.booking_mode === booking_mode_enum.free_booking;
 
@@ -221,7 +220,7 @@ export class AvailabilityService {
 
     if (isFreeBooking) {
       return this.withArrivalTime(
-        await this.generateGenericSlots(product_id, date_from, date_to, duration),
+        await this.generateGenericSlots(product_id, date_from, date_to, duration, buffer),
         product,
       );
     }
@@ -383,11 +382,11 @@ export class AvailabilityService {
           );
 
           for (const clamp of clamps) {
-            // QUI-1123 r3: every service enters every 30 min and its whole span
-            // fits the provider's schedule; a long service (>= 12 h, QUI-1155)
-            // only needs its START inside the clamp and runs its whole duration
-            // from there.
-            for (const slot of this.generateSlotSpans(clamp, duration)) {
+            // QUI-1123 r4: the grid of the service plus an entry every 30 min
+            // (additive), each whole span inside the provider's schedule; a long
+            // service (>= 12 h, QUI-1155) only needs its START inside the clamp
+            // and runs its whole duration from there.
+            for (const slot of this.generateSlotSpans(clamp, duration, { buffer })) {
               if (slot.startMin >= ownEnd) continue;
               const expanded = this.expandSlot(dateStr, slot);
               if (expanded.date < date_from || expanded.date > date_to) continue;
@@ -399,12 +398,12 @@ export class AvailabilityService {
               // Intervalos semiabiertos estrictos: reservas pegadas (8:00-8:20 + slot
               // 8:20-8:40) NO se bloquean. Las reservas nocturnas se comparan por su
               // intervalo real (`end_date`).
-              // QUI-1123 r3: padded with the buffer, which the 30 min step does
-              // not leave between consecutive entries.
+              // QUI-1123 r4: only an entry added by the 30 min step is padded
+              // with the buffer; the grid of the service keeps its check.
               const providerBooked = existingBookings.some(
                 (b) =>
                   b.provider_id === provider.id &&
-                  spansOverlap(bookingMinuteSpan(b, dateStr), paddedSpan(slot, occupancyPad)),
+                  spansOverlap(bookingMinuteSpan(b, dateStr), entryOccupancySpan(slot, buffer)),
               );
 
               if (providerBooked) {
@@ -725,9 +724,8 @@ export class AvailabilityService {
           // Past slots of today are skipped (compared on the store-local clock).
           return !(expanded.date === today && expanded.start_time < nowHHMM);
         };
-        // QUI-1123 r3: on the 30 min step the entries are not spaced by the buffer,
-        // so the slot is checked up to `end + buffer`, the interval the booking
-        // validator (ServiceAllocationCoordinator) reserves.
+        // QUI-1123 r3/r4: the slot is checked up to `end + buffer`, the interval
+        // the booking validator (ServiceAllocationCoordinator) reserves.
         const stationBusyAt = (slot: Span) => {
           const slotStart = instantAt(dateStr, slot.startMin);
           const slotEnd = instantAt(dateStr, slot.endMin + occupancyPadMinutes(buffer));
@@ -739,9 +737,14 @@ export class AvailabilityService {
           };
         };
 
+        // QUI-1123 r4 P1-2: like ServiceAllocationCoordinator, `duration + buffer`
+        // must fit the station (and provider) window; a long service (>= 12 h)
+        // only by its entry.
+        const stationEntries: EntrySpanOptions = { buffer, fitTail: occupancyPadMinutes(buffer) };
+
         if (stationOnlyIds.has(station.id)) {
           for (const window of stationWindows) {
-            for (const slot of this.generateSlotSpans(window, duration)) {
+            for (const slot of this.generateSlotSpans(window, duration, stationEntries)) {
               if (slot.startMin >= window.ownEnd) continue;
               if (!inRange(slot)) continue;
               const { exceptionBlocked, stationBusy } = stationBusyAt(slot);
@@ -785,16 +788,16 @@ export class AvailabilityService {
                   endMin: Math.min(stationWindow.endMin, providerWindow.endMin),
                 };
                 if (window.endMin <= window.startMin) continue;
-                // QUI-1123 r3: an entry every 30 min for every service (fitting the
-                // windows; a long service, QUI-1155, only by its START); the whole
-                // span is checked for occupancy below.
-                for (const slot of this.generateSlotSpans(window, duration)) {
+                // QUI-1123 r4: the grid of the service plus an entry every 30 min
+                // (fitting both windows with the buffer; a long service, QUI-1155,
+                // only by its START); the whole span is checked for occupancy below.
+                for (const slot of this.generateSlotSpans(window, duration, stationEntries)) {
                   if (slot.startMin >= ownEnd) continue;
                   if (!inRange(slot)) continue;
                   const { slotStart, slotEnd, exceptionBlocked, stationBusy } = stationBusyAt(slot);
                   if (exceptionBlocked) continue;
                   const providerBusy = allocations.some((allocation) => allocation.provider_id === provider.id && allocation.start_at < slotEnd && allocation.end_at > slotStart)
-                    || existingBookings.some((booking) => booking.provider_id === provider.id && (!booking.expires_at || booking.expires_at > now) && spansOverlap(bookingMinuteSpan(booking, dateStr), paddedSpan(slot, occupancyPadMinutes(buffer))));
+                    || existingBookings.some((booking) => booking.provider_id === provider.id && (!booking.expires_at || booking.expires_at > now) && spansOverlap(bookingMinuteSpan(booking, dateStr), entryOccupancySpan(slot, buffer)));
                   const busy = stationBusy || providerBusy;
                   if (busy && include_booked === false) continue;
                   emit(slot, provider, busy);
@@ -1139,12 +1142,12 @@ export class AvailabilityService {
   /**
    * Entry grid inside a window, anchored at the window start (minutes from the
    * start day 00:00; the end may exceed 1440 for blocks that cross midnight).
-   * QUI-1123 r3: an entry every 30 min for every service (`entrySpans`); each
-   * span fits the window, except a free booking (no provider) longer than an
-   * hour and long services (>= 12 h). The buffer never moves the grid.
+   * QUI-1123 r4: the grid of the service (`duration + buffer`) plus an entry
+   * every 30 min (`entrySpans`); each span fits the window, except a free
+   * booking (no provider) longer than an hour and long services (>= 12 h).
    */
-  private generateSlotSpans(window: Span, duration: number, freeEntry = false): Span[] {
-    return entrySpans(window, duration, { freeEntry });
+  private generateSlotSpans(window: Span, duration: number, options: EntrySpanOptions = {}): EntrySpan[] {
+    return entrySpans(window, duration, options);
   }
 
   /**
@@ -1260,6 +1263,7 @@ export class AvailabilityService {
     date_from: string,
     date_to: string,
     duration: number,
+    buffer: number,
   ): Promise<AvailabilitySlot[]> {
     const slots: AvailabilitySlot[] = [];
     // S21: blocks belong to the day they start; scan one day before the range.
@@ -1298,15 +1302,15 @@ export class AvailabilityService {
 
       // A block that ends where the next open day's block starts (24 h + 24 h)
       // continues into it; slots still START inside their own block.
-      // QUI-1123 r2/r3 (Rafael): without provider every service enters every 30 min
-      // inside the store hours; one longer than an hour runs its whole duration
-      // from there, past the closing time if needed (one of an hour or less still
-      // fits the store hours).
+      // QUI-1123 r2/r3/r4 (Rafael): without provider every service keeps its grid
+      // and also enters every 30 min inside the store hours; one longer than an
+      // hour runs its whole duration from such an entry, past the closing time if
+      // needed (one of an hour or less still fits the store hours).
       const nextDow = (dayOfWeek + 1) % 7;
       const nextBlocks = configuredHours ? storeHoursMap.get(nextDow) ?? [] : [];
-      const daySpans = blocks.flatMap((block) => {
+      const daySpans: Span[] = blocks.flatMap((block) => {
         const ownEnd = windowSpan(block).endMin;
-        return this.generateSlotSpans(continuousSpan(block, nextBlocks), duration, true).filter(
+        return this.generateSlotSpans(continuousSpan(block, nextBlocks), duration, { buffer, freeEntry: true }).filter(
           (slot) => slot.startMin < ownEnd,
         );
       });
@@ -1670,11 +1674,13 @@ export class AvailabilityService {
       where: { id: product.id },
       select: {
         service_duration_minutes: true,
+        buffer_minutes: true,
         booking_mode: true,
       },
     });
     if (!productFull) return 0;
     const duration = productFull.service_duration_minutes ?? 60;
+    const buffer = productFull.buffer_minutes ?? 0;
     const isToday = !!minStartTime;
 
     // free_booking
@@ -1689,7 +1695,7 @@ export class AvailabilityService {
       // QUI-1123 r2: free entry, the same grid as generateGenericSlots.
       let total = storeCoverage.reduce(
         (sum, span) =>
-          sum + this.countTimeSlots(span, duration, minStartTime, true),
+          sum + this.countTimeSlots(span, duration, buffer, minStartTime, true),
         0,
       );
       // Hotfix: same rule as generateGenericSlots — a service longer than every
@@ -1741,7 +1747,7 @@ export class AvailabilityService {
     // empiezan después de medianoche pertenecen al día en que empieza el bloque.
     for (const s of schedules) {
       for (const clamped of intersectSpans(windowSpan(s), storeCoverage)) {
-        const total = this.countTimeSlots(clamped, duration, minStartTime);
+        const total = this.countTimeSlots(clamped, duration, buffer, minStartTime);
         if (total === 0) continue;
         if (!isToday) return total;
         // QUI-1155 / QUI-1060 — a long service (12 h or more) runs its whole
@@ -1884,13 +1890,15 @@ export class AvailabilityService {
     return false;
   }
 
-  /** Count the entries of `window` (`entrySpans` grid) that START on its day
-   *  (before 24:00). When `minStart` is provided, the cursor starts at
+  /** Count the entries of `window` (`entrySpans` grid: the grid of the service
+   *  plus an entry every 30 min, QUI-1123 r4) that START on its day (before
+   *  24:00). When `minStart` is provided, the cursor starts at
    *  `max(window.startMin, minStart)` so slots whose start_time is already in the
    *  past (today, post-clock) are excluded. */
   private countTimeSlots(
     window: Span,
     duration: number,
+    buffer: number,
     minStart?: string,
     freeEntry = false,
   ): number {
@@ -1900,15 +1908,8 @@ export class AvailabilityService {
       if (floor > cur) cur = floor;
     }
     if (duration <= 0 || window.endMin <= cur) return 0;
-    // QUI-1155 / QUI-1123 r3: same grid as `entrySpans` — an entry every 30 min;
-    // long services and the free entry (no provider) of a service longer than an
-    // hour only need their START inside the window.
-    const long = isLongServiceSpan(duration) || (freeEntry && freeEntryRunsPastWindow(duration));
-    let count = 0;
-    while ((long ? cur < window.endMin : cur + duration <= window.endMin) && cur < 1440) {
-      count++;
-      cur += AGENDA_ENTRY_STEP_MINUTES;
-    }
-    return count;
+    return entrySpans({ startMin: cur, endMin: window.endMin }, duration, { buffer, freeEntry }).filter(
+      (entry) => entry.startMin < 1440,
+    ).length;
   }
 }
