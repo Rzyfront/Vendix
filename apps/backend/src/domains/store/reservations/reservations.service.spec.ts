@@ -2214,12 +2214,15 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     ...plan, id: 500, name: 'Tour 2 días', plan_duration_days: 2, plan_departure_mode: 'on_demand',
     service_duration_minutes: 2880, service_duration_unit: 'day',
   };
+  // PR #1701 r2: the same tour guided by Ana (provider_required).
+  const guidedTour = { ...twoDayPackage, id: 501, name: 'Tour 2 días con guía', booking_mode: 'provider_required' };
 
-  function build(options: { reserveSeats?: jest.Mock; prepay?: boolean } = {}) {
+  function build(options: { reserveSeats?: jest.Mock; prepay?: boolean; availability?: Record<string, jest.Mock> } = {}) {
     const bookings: any[] = [];
-    const products = [hourly, plan, stationPlan, stationRatePackage, freeHourlyPackage, twoDayPackage];
+    const products = [hourly, plan, stationPlan, stationRatePackage, freeHourlyPackage, twoDayPackage, guidedTour];
     const executeRaw = jest.fn().mockResolvedValue(1);
     const bookingsDelegate = {
+      count: jest.fn().mockResolvedValue(0),
       create: jest.fn(({ data }: any) => {
         const created = { id: 999, ...data, product: { name: 'x' }, customer: { first_name: 'Lola', last_name: 'Pérez' } };
         bookings.push(created);
@@ -2269,6 +2272,10 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
           ),
         ),
       },
+      provider_services: {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 4, is_active: true, display_name: 'Ana' } }),
+        findMany: jest.fn().mockResolvedValue([{ provider: { id: 4, is_active: true } }]),
+      },
       $executeRaw: executeRaw,
       $transaction: jest.fn(async (cb: any) => {
         // Rollback double: rows written inside a failing callback disappear.
@@ -2296,7 +2303,7 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     };
     const service = new ReservationsService(
       prisma,
-      { isSlotAvailable: jest.fn().mockResolvedValue(true), validateNoOverlapForCustomer: jest.fn() } as any,
+      { isSlotAvailable: jest.fn().mockResolvedValue(true), validateNoOverlapForCustomer: jest.fn(), ...options.availability } as any,
       ordersService,
       { signUrl: jest.fn((u: string) => Promise.resolve(u)) } as any,
       { emit: jest.fn() } as any,
@@ -2436,6 +2443,46 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     } finally {
       delete (plan as { service_arrival_time?: string }).service_arrival_time;
     }
+  });
+
+  // PR #1701 r2 (P1-1): in the panel, a package of days with a guide and no event keeps the
+  // guide: assigned (or the one chosen) and checked over the whole N x 24 h.
+  describe('PR #1701 r2: un paquete de días con guía ocupa al guía', () => {
+    const guidedDto: any = { customer_id: 1, product_id: 501, date: '2099-02-10', start_time: '09:00', end_time: '23:59', pax_adults: 2 };
+    const freeDate = (run: ReturnType<typeof build>) =>
+      run.servicePlans.resolveBooking.mockResolvedValue({
+        date: '2099-02-10', endDate: '2099-02-12', departureId: null, paxAdults: 2, paxChildren: 0,
+        totalPax: 2, price: 1_800_000, unitPrice: 1_800_000, priceMode: 'per_group', priceSource: 'base', departureTime: null,
+      });
+
+    it('sin guía elegido, asigna uno libre en todo el paquete y lo guarda', async () => {
+      const getProvidersFreeForSpan = jest.fn().mockResolvedValue([{ id: 4 }]);
+      const isProviderFreeForSpan = jest.fn().mockResolvedValue(true);
+      const run = build({ availability: { getProvidersFreeForSpan, isProviderFreeForSpan } });
+      freeDate(run);
+      await run.service.create(guidedDto);
+      expect(getProvidersFreeForSpan).toHaveBeenCalledWith(501, '2099-02-10', '09:00', '09:00', undefined, '2099-02-12');
+      expect(run.bookings[0]).toMatchObject({ provider_id: 4, start_time: '09:00', end_time: '09:00', end_date: new Date('2099-02-12') });
+    });
+
+    it('con el guía ocupado algún día del paquete, no se guarda', async () => {
+      const isProviderFreeForSpan = jest.fn().mockResolvedValue(false);
+      const run = build({ availability: { getProvidersFreeForSpan: jest.fn(), isProviderFreeForSpan } });
+      freeDate(run);
+      await expect(run.service.create({ ...guidedDto, provider_id: 4 })).rejects.toThrow(
+        'El horario solicitado no está disponible para Ana. Elige otra hora u otro profesional.',
+      );
+      expect(isProviderFreeForSpan).toHaveBeenCalledWith(4, 501, '2099-02-10', '09:00', '09:00', undefined, '2099-02-12');
+      expect(run.bookings).toHaveLength(0);
+    });
+
+    it('en un evento (salida) sigue sin guía ni revisión de agenda', async () => {
+      const getProvidersFreeForSpan = jest.fn();
+      const run = build({ availability: { getProvidersFreeForSpan, isProviderFreeForSpan: jest.fn() } });
+      await run.service.create({ ...guidedDto, departure_id: 2 });
+      expect(getProvidersFreeForSpan).not.toHaveBeenCalled();
+      expect(run.bookings[0].provider_id).toBeNull();
+    });
   });
 
   // r4 P1-1: the order prices the plan line with the plan price as its shelf price, so an

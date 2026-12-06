@@ -28,6 +28,12 @@ export interface BookingRequestCheck {
   /** QUI-1060: a plan is sold by departures and seats, not by provider slots. */
   isPlan?: boolean;
   /**
+   * Ticket A r2 (PR #1701) — the multi-day package is booked on a departure
+   * (an event with seats). Without one, a package that requires a professional
+   * assigns and checks the professional like any other service.
+   */
+  planHasDeparture?: boolean;
+  /**
    * QUI-1089 r2 — extra check for auto-assignment, read with the caller's
    * transaction: the first available professional that also passes it is
    * assigned (a POS sale skips the ones its earlier lines already booked).
@@ -62,6 +68,14 @@ export class BookingRequestValidator {
     input: BookingRequestCheck,
   ): Promise<{ providerId: number | null; availabilityChecked: boolean }> {
     let resolvedProviderId: number | null = input.providerId ?? null;
+    // Ticket A r2: a package of N days with a professional and no departure keeps the
+    // professional busy over its real span (N x 24 h); only an event package or one
+    // without professionals skips the professional and its agenda.
+    const planAgenda =
+      !!input.isPlan &&
+      !input.planHasDeparture &&
+      input.bookingMode === booking_mode_enum.provider_required;
+    const skipsAsPlan = !!input.isPlan && !planAgenda;
 
     if (input.providerId) {
       const providerAssignment = await db.provider_services.findFirst({
@@ -81,21 +95,24 @@ export class BookingRequestValidator {
       input.bookingMode === booking_mode_enum.provider_required &&
       !input.skipAvailabilityCheck &&
       !input.isOpenEnded &&
-      !input.isPlan
+      !skipsAsPlan
     ) {
       const serviceProviders = await db.provider_services.findMany({
         where: { product_id: input.productId, provider: { store_id: input.storeId } },
         include: { provider: { select: { id: true, is_active: true } } },
       });
       if (serviceProviders.some((sp) => sp.provider.is_active)) {
-        const availableProviders = await this.availability.getAvailableProvidersForSlot(
+        const slotArgs = [
           input.productId,
           input.date,
           input.startTime,
           input.endTime,
           input.excludeBookingId,
           input.endDate,
-        );
+        ] as const;
+        const availableProviders = planAgenda
+          ? await this.availability.getProvidersFreeForSpan(...slotArgs)
+          : await this.availability.getAvailableProvidersForSlot(...slotArgs);
         for (const candidate of availableProviders) {
           if (!input.isProviderFree || (await input.isProviderFree(candidate.id))) {
             resolvedProviderId = candidate.id;
@@ -106,6 +123,8 @@ export class BookingRequestValidator {
           // Every free professional is taken by this same sale.
           throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
         }
+        // Ticket A r2: every guide of the package is busy over its days.
+        if (planAgenda && !resolvedProviderId) throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
         // Providers exist but none is free: the availability check below rejects.
       }
       // No providers configured at all: no provider validation (fallback).
@@ -118,18 +137,29 @@ export class BookingRequestValidator {
       isFreeBooking ||
       noProvidersConfigured ||
       !!input.isOpenEnded ||
-      !!input.isPlan;
+      skipsAsPlan;
 
     if (!shouldSkipAvailability) {
-      const isAvailable = await this.availability.isSlotAvailable(
-        input.productId,
-        input.date,
-        input.startTime,
-        input.endTime,
-        resolvedProviderId ?? undefined,
-        input.excludeBookingId,
-        input.endDate,
-      );
+      const isAvailable = planAgenda
+        ? !!resolvedProviderId &&
+          (await this.availability.isProviderFreeForSpan(
+            resolvedProviderId,
+            input.productId,
+            input.date,
+            input.startTime,
+            input.endTime,
+            input.excludeBookingId,
+            input.endDate,
+          ))
+        : await this.availability.isSlotAvailable(
+            input.productId,
+            input.date,
+            input.startTime,
+            input.endTime,
+            resolvedProviderId ?? undefined,
+            input.excludeBookingId,
+            input.endDate,
+          );
       if (!isAvailable) {
         throw new ConflictException(
           await this.unavailableMessage(db, input.storeId, input.productId, input.providerId),

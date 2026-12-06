@@ -960,6 +960,61 @@ export class AvailabilityService {
   }
 
   /**
+   * Ticket A r2 (PR #1701) — agenda of a package of N days that requires a
+   * professional (no departure): it runs N x 24 h, through nights outside any
+   * working window, so only the professional's own bookings over the real span
+   * (`date start_time` → `end_date end_time`) can block it; the working hours do
+   * not (the entry may be 00:00 when the service has no arrival time). Read in
+   * the opposite direction, the booking it saves keeps the professional busy on
+   * every day of the package (`isProviderAvailableForSlot` reads multi-day
+   * bookings by their real interval).
+   */
+  async isProviderFreeForSpan(
+    provider_id: number,
+    product_id: number,
+    date: string,
+    start_time: string,
+    end_time: string,
+    exclude_booking_id?: number,
+    end_date?: string | null,
+  ): Promise<boolean> {
+    const assignment = await this.prisma.provider_services.findFirst({
+      where: { provider_id, product_id },
+    });
+    if (!assignment) return false;
+    const dateStr = this.formatDate(new Date(date));
+    return this.providerHasNoBookingOverlap(
+      provider_id,
+      dateStr,
+      this.slotSpanFor(start_time, end_time, dateStr, end_date),
+      exclude_booking_id,
+    );
+  }
+
+  /** Ticket A r2 — active professionals of the service free over the package span; see `isProviderFreeForSpan`. */
+  async getProvidersFreeForSpan(
+    product_id: number,
+    date: string,
+    start_time: string,
+    end_time: string,
+    exclude_booking_id?: number,
+    end_date?: string | null,
+  ): Promise<AvailableProvider[]> {
+    const dateStr = this.formatDate(new Date(date));
+    const slot = this.slotSpanFor(start_time, end_time, dateStr, end_date);
+    const providers = await this.prisma.service_providers.findMany({
+      where: { is_active: true, services: { some: { product_id } } },
+      select: { id: true, display_name: true, avatar_url: true },
+    });
+    const free: AvailableProvider[] = [];
+    for (const provider of providers) {
+      if (!(await this.providerHasNoBookingOverlap(provider.id, dateStr, slot, exclude_booking_id))) continue;
+      free.push({ id: provider.id, display_name: provider.display_name || '', avatar_url: provider.avatar_url });
+    }
+    return free;
+  }
+
+  /**
    * Valida que el cliente no tenga reservas superpuestas
    */
   async validateNoOverlapForCustomer(
@@ -1128,6 +1183,20 @@ export class AvailabilityService {
       startsWithinSpans(storeCoverage, slot.startMin);
     if (!(insideBlock && insideStore) && !longServiceEntry) return false;
 
+    return this.providerHasNoBookingOverlap(provider_id, dateStr, slot, exclude_booking_id);
+  }
+
+  /**
+   * True when no occupying booking of the provider overlaps `slot` (minutes from
+   * 00:00 of `dateStr`). A provider with simultaneous services (QUI-1168) is
+   * always free.
+   */
+  private async providerHasNoBookingOverlap(
+    provider_id: number,
+    dateStr: string,
+    slot: Span,
+    exclude_booking_id?: number,
+  ): Promise<boolean> {
     // QUI-1168: a provider with simultaneous services fits any slot of its schedule.
     if ((await this.concurrentProviderIds(this.prisma, [provider_id])).has(provider_id)) return true;
 

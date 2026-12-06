@@ -441,6 +441,8 @@ export class ReservationsService {
         isOpenEnded,
         // Only a multi-day package skips the slot check; an hourly one keeps the normal flow.
         isPlan: !!planBooking && isMultiDayPlan(product),
+        // Ticket A r2: without a departure, a package with a professional checks its agenda.
+        planHasDeparture: planBooking?.departureId != null,
       });
     const shouldSkipAvailability = !availabilityChecked;
 

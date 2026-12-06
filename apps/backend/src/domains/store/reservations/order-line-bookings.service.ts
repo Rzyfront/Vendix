@@ -508,6 +508,8 @@ export class OrderLineBookingsService {
       endDate,
       // Only a multi-day package skips the slot check; an hourly one keeps the normal flow.
       isPlan: !!plan && isMultiDayPlan(product),
+      // Ticket A r2: without a departure, a package with a professional checks its agenda.
+      planHasDeparture: plan?.departureId != null,
       // r2 P2-2: the auto-assigned professional must also be free of the
       // bookings this same sale already created (read with the transaction).
       isProviderFree: product.requires_station

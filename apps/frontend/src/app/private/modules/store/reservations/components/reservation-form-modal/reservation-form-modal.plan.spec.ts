@@ -39,7 +39,7 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
       imports: [ReservationFormModalComponent],
       providers: [
         { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
-        { provide: ReservationsService, useValue: { getAvailability: () => of([]), getCalendar: () => of({}) } },
+        { provide: ReservationsService, useValue: { getAvailability: () => of([]), getCalendar: () => of({}), getProviderSchedule: () => of([]) } },
         { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
         { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
         { provide: PaymentMethodsService, useValue: {} },
@@ -97,6 +97,63 @@ describe('ReservationFormModalComponent — plan en cualquier unidad (S12)', () 
     c.selectedDate.set('2027-03-10');
     expect(c.planReturnDate()).toBe('2027-03-12');
     expect(c.planEntryTime()).toBe('00:00');
+  });
+
+  describe('PR #1701 r2: a package of days with a guide (provider_required)', () => {
+    type SentDto = { provider_id?: number; start_time?: string };
+    const DAYS = { service_duration_minutes: 2880, service_duration_unit: 'day', booking_mode: 'provider_required' };
+    const TWO_DAYS = { plan_duration_days: 2, plan_duration_nights: 1 };
+    const guided = (service: Record<string, unknown> = {}, plan: Partial<ServicePlan> = {}) => {
+      const c = create({ ...DAYS, ...service }, planOf({ ...TWO_DAYS, ...plan }));
+      c.isFreeBooking.set(false);
+      c.providers.set([{ id: 4, display_name: 'Ana' }]);
+      return c;
+    };
+    const submitted = (c: ReservationFormModalComponent): SentDto => {
+      const save = spyOn(c as any, 'saveReservation');
+      c.selectedCustomer.set({ id: 1 } as any);
+      c.selectedDate.set('2999-12-10');
+      c.submit();
+      return save.calls.mostRecent().args[0] as SentDto;
+    };
+
+    it('asks the guide (or the automatic assignment) and sends the one chosen (P1-1)', () => {
+      const c = guided();
+      expect(c.planNeedsProvider()).toBeTrue();
+      expect(c.planProviderOptions().map((o) => o.label)).toEqual(['Asignar automáticamente', 'Ana']);
+      expect(submitted(c).provider_id).toBeUndefined(); // automatic: the backend assigns a free guide
+
+      const chosen = guided();
+      chosen.onFreeProviderChange('4');
+      expect(submitted(chosen).provider_id).toBe(4);
+    });
+
+    it('an event package and a free-booking package keep booking without a guide', () => {
+      const event = guided({}, { plan_departure_mode: 'fixed' });
+      expect(event.planNeedsProvider()).toBeFalse();
+      event.onFreeProviderChange('4');
+      expect('provider_id' in submitted(event)).toBeFalse();
+
+      const free = create(DAYS, planOf(TWO_DAYS));
+      expect(free.planNeedsProvider()).toBeFalse();
+    });
+
+    it('enters at the hour picked when the service has no arrival time (P2-1)', () => {
+      const c = guided();
+      expect(c.planAsksEntryTime()).toBeTrue();
+      expect(c.planEntryTime()).toBe('00:00');
+      c.planEntryInput.set('09:00');
+      expect(c.planEntryTime()).toBe('09:00');
+      expect(submitted(c).start_time).toBe('09:00');
+    });
+
+    it('enters at the arrival time when the service has one', () => {
+      const c = guided({ service_arrival_time: '07:30' });
+      expect(c.planAsksEntryTime()).toBeFalse();
+      c.planEntryInput.set('09:00');
+      expect(c.planEntryTime()).toBe('07:30');
+      expect(submitted(c).start_time).toBe('07:30');
+    });
   });
 
   it('shows the price summary per person and per package, never «No hay tarifa»', () => {

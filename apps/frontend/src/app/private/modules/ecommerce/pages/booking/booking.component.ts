@@ -698,11 +698,19 @@ export class BookingComponent implements OnInit {
   }
 
   /**
-   * Ticket A: end of a package of N days, N × 24 h after its entry: the service arrival
-   * time, else 00:00 (the backend books it that way), so «Termina» shows date and time.
+   * Ticket A: end of a package of N days, N × 24 h after its entry, so «Termina» shows
+   * date and time. PR #1701 r2 (P2-2): the entry is the one the booking is saved with —
+   * the service arrival time, else the time picked (slot or free time), else 00:00.
    */
   formatPlanEnd(date: string): string {
-    return formatPlanEnd(date, arrivalTimeLabel(this.product()) ?? '00:00');
+    return formatPlanEnd(date, arrivalTimeLabel(this.product()) ?? this.pickedStartTime() ?? '00:00');
+  }
+
+  /** Start time the booking sends (same choice as `confirmBooking`); null when it sends none. */
+  private pickedStartTime(): string | null {
+    if (this.isDaysService()) return null;
+    const time = this.usesSyntheticSlots() ? this.freeBookingTime() : this.selectedSlot()?.start_time;
+    return time ? String(time).slice(0, 5) : null;
   }
 
   /** Picking an event fixes its date (and its start time when it has one). */
