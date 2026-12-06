@@ -2513,16 +2513,23 @@ export class OrdersService {
    * QUI-578 — última transición del carril forzado (`forceOrderState`), tipada
    * para que el detalle no interprete `internal_notes`. Suma el nombre de quien
    * la hizo; si el usuario ya no existe, `user_name` queda en null.
+   *
+   * `users` no tiene scope y `user_id` sale de `internal_notes` (texto que el
+   * cliente puede escribir), así que la búsqueda se limita a la organización
+   * del contexto: un id de otra organización devuelve `user_name: null` y no
+   * filtra nombres entre tenants.
    */
   private async loadForcedTransition(internalNotes: string | null) {
     const trace = getOrderForcedTransition(internalNotes);
     if (!trace) return null;
-    const user = trace.user_id
-      ? await this.prisma.users.findUnique({
-          where: { id: trace.user_id },
-          select: { first_name: true, last_name: true },
-        })
-      : null;
+    const organizationId = RequestContextService.getContext()?.organization_id;
+    const user =
+      trace.user_id && organizationId
+        ? await this.prisma.users.findFirst({
+            where: { id: trace.user_id, organization_id: organizationId },
+            select: { first_name: true, last_name: true },
+          })
+        : null;
     const user_name = user
       ? [user.first_name, user.last_name].filter(Boolean).join(' ').trim() || null
       : null;
