@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Observable, Subject, of } from 'rxjs';
 import { PosSessionDetailModalComponent } from './pos-session-detail-modal.component';
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
@@ -24,13 +24,17 @@ describe('PosSessionDetailModalComponent — arqueo ciego (QUI-1171)', () => {
     { id: 1, type: 'sale', amount: 987654, created_at: '2026-12-06T10:00:00Z', payment_method: 'cash' },
   ];
 
-  const render = async (posSettings: unknown, status: string) => {
+  const render = async (
+    posSettings: unknown,
+    status: string,
+    settings$: Observable<unknown> = of({}),
+  ) => {
     pos.set(posSettings);
     getMovements = jasmine.createSpy('getMovements').and.returnValue(of(movements));
     // Sin reporte: el componente muestra el estado vacío y el test no depende
     // del reporte consolidado.
     getCloseReport = jasmine.createSpy('getCloseReport').and.returnValue(of(null));
-    getSettings = jasmine.createSpy('getSettings').and.returnValue(of({}));
+    getSettings = jasmine.createSpy('getSettings').and.returnValue(settings$);
     await TestBed.configureTestingModule({
       imports: [PosSessionDetailModalComponent],
       providers: [
@@ -85,6 +89,24 @@ describe('PosSessionDetailModalComponent — arqueo ciego (QUI-1171)', () => {
     expect(pageText()).toContain('Ventas');
     expect(pageText()).toContain('987');
     expect(getCloseReport).toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('sesión abierta: no carga cifras mientras relee los ajustes de la tienda', async () => {
+    const settings$ = new Subject<unknown>();
+    const fixture = await render({ cash_register: { enabled: true } }, 'open', settings$);
+    expect(pageText()).not.toContain('987');
+    expect(getMovements).not.toHaveBeenCalled();
+    expect(getCloseReport).not.toHaveBeenCalled();
+
+    // Llega la relectura: el dueño apagó el ajuste → arqueo ciego, sin cargar.
+    pos.set({ cash_register: { show_expected_cash_on_close: false } });
+    settings$.next({});
+    settings$.complete();
+    await fixture.whenStable();
+    expect(host.querySelector('[data-testid="blind-count-detail-notice"]')).not.toBeNull();
+    expect(getMovements).not.toHaveBeenCalled();
+    expect(getCloseReport).not.toHaveBeenCalled();
     fixture.destroy();
   });
 });
