@@ -37,8 +37,11 @@
           <div class="shrink-0 w-[52px] text-center">
             <div class="text-sm font-bold text-[var(--color-text-primary)]">{{ formatTime(booking.start_time) }}</div>
           </div>
-          <!-- Info -->
-          <div class="flex-1 min-w-0">
+          <!-- Info (QUI-1151: struck through when the order was cancelled) -->
+          <div
+            class="flex-1 min-w-0"
+            [class.line-through]="isOrderCancelled(booking)"
+            [class.opacity-60]="isOrderCancelled(booking)">
             <p class="text-sm font-semibold text-[var(--color-text-primary)] truncate">
               @if (booking.customer?.first_name || booking.customer?.last_name) {
                 {{ booking.customer?.first_name }} {{ booking.customer?.last_name }}

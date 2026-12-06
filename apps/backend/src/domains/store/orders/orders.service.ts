@@ -3262,9 +3262,10 @@ export class OrdersService {
     const mustForceState = !!targetState && targetState !== order.state;
     if (Object.keys(updateOrderDto).length === 0) {
       if (mustForceState) {
-        await this.orderFlowService.forceOrderState(id, targetState!, {
+        const forced = await this.orderFlowService.forceOrderState(id, targetState!, {
           reason: userReason || 'Transición manual desde la gestión de órdenes',
         });
+        return this.withTransitionWarnings(await this.findOne(id), forced);
       }
       return this.findOne(id);
     }
@@ -3527,14 +3528,24 @@ export class OrdersService {
      * plano y la conserva en el campo `notes` del sobre. Sobreviven las dos.
      */
     if (mustForceState) {
-      await this.orderFlowService.forceOrderState(id, targetState!, {
+      const forced = await this.orderFlowService.forceOrderState(id, targetState!, {
         reason: userReason || 'Transición manual desde la gestión de órdenes',
       });
       // El row devuelto arriba quedó obsoleto: se leyó antes de la transición.
-      return this.findOne(id);
+      return this.withTransitionWarnings(await this.findOne(id), forced);
     }
 
     return updatedOrder;
+  }
+
+  /**
+   * QUI-1151 (pulido): `cancelOrder` devuelve avisos (p. ej. «La reserva … tiene
+   * anticipo; cancélala desde Reservas.») que el PATCH perdía al releer la
+   * orden. Se agregan a la respuesta solo cuando existen.
+   */
+  private withTransitionWarnings<T extends object>(order: T, forced: unknown): T {
+    const warnings = (forced as { warnings?: unknown } | null | undefined)?.warnings;
+    return Array.isArray(warnings) && warnings.length > 0 ? { ...order, warnings } : order;
   }
 
   /**

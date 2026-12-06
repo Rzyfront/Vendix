@@ -251,6 +251,35 @@ describe('CalendarWeekViewComponent — QUI-971 r4 (nada queda tapado)', () => {
     expectEveryBookingClickable(el, clicked, bookings);
   });
 
+  it('QUI-1151: la reserva de una orden cancelada se ve tachada con «Orden cancelada»; la de una orden activa no cambia', () => {
+    const cancelled = {
+      ...booking(1, 'Ana', '09:00', '10:00'),
+      order: { id: 10, order_number: 'ORD-10', state: 'cancelled' },
+    } as Booking;
+    const active = {
+      ...booking(2, 'Beto', '11:00', '12:00'),
+      order: { id: 11, order_number: 'ORD-11', state: 'processing' },
+    } as Booking;
+    // No order at all: the reference look (the fixture week is in the past, so
+    // both may carry «VENCIDA» — what matters is that they read the same).
+    const noOrder = booking(3, 'Caro', '14:00', '15:00');
+    const { el, clicked } = setup({ [TUE]: [cancelled, active, noOrder] });
+
+    const ana = boxOf(el, 'Ana');
+    expect(ana.classList).toContain('order-cancelled');
+    expect(ana.getAttribute('title')).toMatch(/^Orden cancelada · /);
+    expect(ana.querySelector('.booking-expired-badge')?.textContent?.trim()).toBe('Orden cancelada');
+    expect(getComputedStyle(ana.querySelector<HTMLElement>('.booking-customer')!).textDecorationLine).toBe('line-through');
+
+    const beto = boxOf(el, 'Beto');
+    expect(beto.classList).not.toContain('order-cancelled');
+    expect(beto.getAttribute('title')).not.toContain('Orden cancelada');
+    const badge = (box: HTMLElement) => box.querySelector('.booking-expired-badge')?.textContent?.trim() ?? null;
+    expect(badge(beto)).not.toBe('Orden cancelada');
+    expect(badge(beto)).toBe(badge(boxOf(el, 'Caro')));
+    expectEveryBookingClickable(el, clicked, [cancelled, active, noOrder]);
+  });
+
   it('el «+N más» y todas las filas siguen clicables con una cita a las 10:30, también al expandir', () => {
     const stacked = [1, 2, 3, 4, 5].map((id) => booking(id, `Fila${id}`, '10:00', '10:30'));
     const late = booking(6, 'Tardio', '10:30', '11:00');

@@ -15,6 +15,10 @@ import { BadgeComponent, EmptyStateComponent, IconComponent, TooltipComponent, T
 import { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import { Booking, BookingStatus } from '../../interfaces/reservation.interface';
 import { isBookingExpired } from '../calendar/booking-expired.util';
+import {
+  ORDER_CANCELLED_LABEL,
+  isBookingOfCancelledOrder,
+} from '../../utils/booking-order-cancelled.util';
 import { ReservationsService } from '../../services/reservations.service';
 
 const SPANISH_MONTHS = [
@@ -105,7 +109,7 @@ export class TodayReservationsPanelComponent {
   bookingsCount = computed(() => this.displayedBookings().length);
 
   getStatusBorderColor(booking: Booking): string {
-    if (this.isExpired(booking)) return 'var(--color-error)';
+    if (this.isOrderCancelled(booking) || this.isExpired(booking)) return 'var(--color-error)';
     const status = booking.status;
     const map: Record<BookingStatus, string> = {
       pending: 'var(--color-warning)',
@@ -121,7 +125,7 @@ export class TodayReservationsPanelComponent {
   }
 
   getStatusBadgeVariant(booking: Booking): BadgeVariant {
-    if (this.isExpired(booking)) return 'error';
+    if (this.isOrderCancelled(booking) || this.isExpired(booking)) return 'error';
     const status = booking.status;
     const map: Record<BookingStatus, BadgeVariant> = {
       pending: 'warning',
@@ -137,6 +141,7 @@ export class TodayReservationsPanelComponent {
   }
 
   getStatusLabel(booking: Booking): string {
+    if (this.isOrderCancelled(booking)) return ORDER_CANCELLED_LABEL;
     if (this.isExpired(booking)) return 'Vencida';
     const status = booking.status;
     const map: Record<BookingStatus, string> = {
@@ -173,6 +178,15 @@ export class TodayReservationsPanelComponent {
    */
   isExpired(booking: Booking): boolean {
     return isBookingExpired(booking, new Date(), 0);
+  }
+
+  /**
+   * QUI-1151: the booking is alive but its order was cancelled. It no longer
+   * occupies the professional, so the row is struck through with «Orden
+   * cancelada» instead of looking like an active appointment.
+   */
+  isOrderCancelled(booking: Booking): boolean {
+    return isBookingOfCancelledOrder(booking);
   }
 
   /**
@@ -214,7 +228,14 @@ export class TodayReservationsPanelComponent {
    * available to reschedule from the calendar.
    */
   canDismiss(booking: Booking): boolean {
-    return this.isExpired(booking) || booking.status === 'cancelled';
+    return (
+      this.isExpired(booking) ||
+      booking.status === 'cancelled' ||
+      // QUI-1151: a not-yet-started booking of a cancelled order is dismissed
+      // like a cancelled one; one already in progress keeps its actions.
+      (this.isOrderCancelled(booking) &&
+        (booking.status === 'pending' || booking.status === 'confirmed'))
+    );
   }
 
   /**

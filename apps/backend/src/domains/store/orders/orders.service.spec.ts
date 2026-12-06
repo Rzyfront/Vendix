@@ -2831,6 +2831,68 @@ describe('OrdersService', () => {
       },
     );
 
+    it('QUI-1151: cancelar desde el listado guarda el motivo que envía el listado y devuelve los avisos de la cancelación', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
+      const warning = 'La reserva BKG-7 tiene anticipo; cancélala desde Reservas.';
+      mockOrderFlowService.forceOrderState.mockResolvedValueOnce({
+        ...processingOrder,
+        state: 'cancelled',
+        warnings: [warning],
+      });
+      const reread = { id: 590, order_number: 'ORD590', state: 'cancelled' };
+      // `update` lee la orden con `findOne` al entrar y la relee tras forzar.
+      const findOne = jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValueOnce(processingOrder as any)
+        .mockResolvedValueOnce(reread as any);
+
+      const result = await service.update(590, {
+        state: 'cancelled',
+        reason: 'Cancelada desde el listado de órdenes',
+      } as any);
+
+      expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'cancelled', {
+        reason: 'Cancelada desde el listado de órdenes',
+      });
+      expect(result).toEqual({ ...reread, warnings: [warning] });
+      findOne.mockRestore();
+    });
+
+    it('QUI-1151: una cancelación sin motivo (p. ej. desde Reservas) conserva el texto genérico, no el del listado', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
+      mockOrderFlowService.forceOrderState.mockResolvedValueOnce({ ...processingOrder, state: 'cancelled' });
+      const reread = { id: 590, order_number: 'ORD590', state: 'cancelled' };
+      const findOne = jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValueOnce(processingOrder as any)
+        .mockResolvedValueOnce(reread as any);
+
+      await service.update(590, { state: 'cancelled' } as any);
+
+      expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'cancelled', {
+        reason: 'Transición manual desde la gestión de órdenes',
+      });
+      findOne.mockRestore();
+    });
+
+    it('QUI-1151: las demás transiciones del PATCH conservan su motivo y su respuesta', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
+      mockOrderFlowService.forceOrderState.mockResolvedValueOnce({ ...processingOrder, state: 'shipped' });
+      const reread = { id: 590, order_number: 'ORD590', state: 'shipped' };
+      const findOne = jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValueOnce(processingOrder as any)
+        .mockResolvedValueOnce(reread as any);
+
+      const result = await service.update(590, { state: 'shipped' } as any);
+
+      expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'shipped', {
+        reason: 'Transición manual desde la gestión de órdenes',
+      });
+      expect(result).toBe(reread);
+      findOne.mockRestore();
+    });
+
     it('no fuerza nada cuando el estado pedido es el actual', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
 

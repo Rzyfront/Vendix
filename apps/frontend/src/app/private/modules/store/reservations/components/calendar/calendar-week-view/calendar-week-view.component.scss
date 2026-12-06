@@ -233,6 +233,23 @@
     opacity: 0.6;
   }
 
+  // QUI-1151: the booking is still alive but its order was cancelled. It no
+  // longer occupies the slot, so it reads like a cancelled one: faded red,
+  // struck through, with the «Orden cancelada» badge.
+  &.order-cancelled,
+  &.order-cancelled.expired-pending {
+    background: #fee2e2;
+    border-left: 3px solid #ef4444;
+    color: #991b1b;
+    opacity: 0.6;
+
+    .booking-time,
+    .booking-title,
+    .booking-customer {
+      text-decoration: line-through;
+    }
+  }
+
   // Compact "VENCIDA" badge shown only on expired pending bookings.
   // Sits at the bottom of the block — least important position, so it
   // doesn't push the time/title out of view in tight 20-min blocks.
@@ -358,6 +375,20 @@
     &.status-cancelled,
     &.status-no_show {
       opacity: 0.6;
+    }
+
+    // QUI-1151: booking of a cancelled order (see `.booking-block`).
+    &.order-cancelled,
+    &.order-cancelled.expired-pending {
+      background: #fee2e2;
+      border-left-color: #ef4444;
+      color: #991b1b;
+      opacity: 0.6;
+
+      .stack-time,
+      .stack-customer {
+        text-decoration: line-through;
+      }
     }
   }
 

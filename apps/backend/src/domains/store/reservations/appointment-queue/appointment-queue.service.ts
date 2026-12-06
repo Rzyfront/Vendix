@@ -39,6 +39,12 @@ export interface QueueBoardRow {
   /** Minutos hasta el inicio; negativo si la hora ya pasó. */
   minutes_to_start: number;
   priority: number;
+  /**
+   * QUI-1151 (pulido): la orden de la reserva está cancelada. La reserva sigue
+   * en el tablero (en curso o conservada por su anticipo) pero el panel la
+   * pinta tachada con «Orden cancelada» y el monitor no la anuncia.
+   */
+  order_cancelled: boolean;
 }
 
 /**
@@ -182,6 +188,7 @@ export class AppointmentQueueService {
         employee?: { first_name: string; last_name: string | null } | null;
         user?: { first_name: string | null; last_name: string | null } | null;
       } | null;
+      order?: { state: string } | null;
     },
     timezone: string,
     now: Date,
@@ -213,6 +220,7 @@ export class AppointmentQueueService {
       arrival_at: row.arrival_at ?? null,
       minutes_to_start: Math.round((startsAt.getTime() - now.getTime()) / 60_000),
       priority: row.priority ?? 0,
+      order_cancelled: row.order?.state === 'cancelled',
     };
   }
 
@@ -275,6 +283,7 @@ export class AppointmentQueueService {
             user: { select: { first_name: true, last_name: true } },
           },
         },
+        order: { select: { state: true } },
       },
       orderBy: [{ start_time: 'asc' }, { priority: 'asc' }, { created_at: 'asc' }],
     });

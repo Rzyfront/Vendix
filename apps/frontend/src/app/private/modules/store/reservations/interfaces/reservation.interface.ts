@@ -167,6 +167,12 @@ export interface QueueBoardRow {
   /** Minutos hasta el inicio; negativo si la hora ya pasó. */
   minutes_to_start: number;
   priority: number;
+  /**
+   * QUI-1151: la orden de la reserva está cancelada. Se lista tachada con
+   * «Orden cancelada» y nunca es la siguiente en atención. Opcional para
+   * tolerar un backend anterior.
+   */
+  order_cancelled?: boolean;
 }
 
 /** Tablero del día de la pestaña Cola (solo lectura). */

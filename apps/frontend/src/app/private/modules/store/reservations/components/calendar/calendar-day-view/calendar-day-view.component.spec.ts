@@ -275,6 +275,34 @@ describe('CalendarDayViewComponent — QUI-971 r4 (nada queda tapado)', () => {
     });
   }
 
+  it('QUI-1151: la reserva de una orden cancelada se ve tachada con «Orden cancelada»; la de una orden activa no cambia', () => {
+    const cancelledOrder = {
+      ...booking(1, 'Rosa', '15:00', '16:00'),
+      order: { id: 10, order_number: 'ORD-10', state: 'cancelled' },
+    } as Booking;
+    const activeOrder = {
+      ...booking(2, 'Sara', '10:00', '11:00'),
+      order: { id: 11, order_number: 'ORD-11', state: 'processing' },
+    } as Booking;
+    // No order at all: the reference look (the fixture day is in the past, so
+    // both may read «VENCIDA» — what matters is that they read the same).
+    const noOrder = booking(3, 'Tere', '12:00', '13:00');
+    const { el } = setup([cancelledOrder, activeOrder, noOrder]);
+
+    const rosa = boxOf(el, 'Rosa');
+    expect(rosa.classList).toContain('order-cancelled');
+    expect(rosa.querySelector('.booking-status-label')?.textContent?.trim()).toBe('Orden cancelada');
+    expect(rosa.getAttribute('title')).toMatch(/^Orden cancelada · /);
+    expect(getComputedStyle(rosa.querySelector('.booking-title')!).textDecorationLine).toBe('line-through');
+
+    const sara = boxOf(el, 'Sara');
+    expect(sara.classList).not.toContain('order-cancelled');
+    const saraLabel = sara.querySelector('.booking-status-label')?.textContent?.trim();
+    expect(saraLabel).not.toBe('Orden cancelada');
+    expect(saraLabel).toBe(boxOf(el, 'Tere').querySelector('.booking-status-label')?.textContent?.trim());
+    expect(sara.getAttribute('title')).not.toContain('Orden cancelada');
+  });
+
   it('P2-1: la zona vacía de un apilado deja pasar el clic a la reserva de 2 días que tiene debajo', () => {
     const long = booking(1, 'Lara', '10:00', '10:00', { date: '2026-11-16', end_date: '2026-11-18' });
     const pair = [booking(2, 'Mia', '09:00', '10:00'), booking(3, 'Noe', '09:00', '10:00')];

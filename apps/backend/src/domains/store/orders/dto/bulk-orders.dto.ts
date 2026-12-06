@@ -280,6 +280,11 @@ export class BulkOrderResultItemDto {
   code?: string;
   /** Mensaje humano-legible del fallo o confirmación. */
   message?: string;
+  /**
+   * QUI-1151 (pulido): avisos de una orden aplicada con éxito (p. ej. «La
+   * reserva … tiene anticipo; cancélala desde Reservas.»). Ausente si no hay.
+   */
+  warnings?: string[];
 }
 
 /** Resultado agregado de cualquier operación masiva de órdenes. */

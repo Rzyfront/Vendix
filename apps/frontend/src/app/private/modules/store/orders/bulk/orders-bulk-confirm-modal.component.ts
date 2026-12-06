@@ -168,6 +168,13 @@ export class OrdersBulkConfirmModalComponent {
     (this.applyResult()?.results ?? []).filter((r) => r.status === 'error'),
   );
 
+  /** QUI-1151 — filas procesadas que traen avisos para el operador. */
+  readonly warningResults = computed(() =>
+    (this.applyResult()?.results ?? []).filter(
+      (r) => r.status === 'ok' && (r.warnings?.length ?? 0) > 0,
+    ),
+  );
+
   constructor() {
     effect(() => {
       const open = this.modalOpen();

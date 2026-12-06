@@ -699,6 +699,18 @@ export function isOrderItemCancellationPaid(
   );
 }
 
+/**
+ * QUI-1151: the order has appointments that cancelling it also cancels (the
+ * pending or confirmed ones). The cancel modal says so before confirming.
+ */
+export function orderHasScheduledBookings(
+  order: Pick<Order, 'bookings'> | null | undefined,
+): boolean {
+  return (order?.bookings ?? []).some(
+    (booking) => booking.status === 'pending' || booking.status === 'confirmed',
+  );
+}
+
 export function cancellationBody(
   mode: ItemCancellationMode,
   reason: string,
@@ -4999,6 +5011,14 @@ export class OrderDetailsPageComponent {
       advanced.has(this.kitchenStateFor(it)?.status ?? ''),
     );
   });
+
+  /**
+   * QUI-1151: la orden tiene citas que la cancelación también cancela (las
+   * pendientes o confirmadas). El modal lo avisa antes de confirmar.
+   */
+  readonly cancelHasScheduledBookings = computed<boolean>(() =>
+    orderHasScheduledBookings(this.order()),
+  );
 
   /** True con ≥1 avanzado: la decisión reuse/waste es obligatoria. */
   readonly cancelRequiresDisposition = computed<boolean>(

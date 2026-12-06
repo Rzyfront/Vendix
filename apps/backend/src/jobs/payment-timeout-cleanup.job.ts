@@ -10,7 +10,7 @@ import {
   requestProductionSaleSync,
 } from '../domains/store/production/production-sale-sync';
 
-const TIMEOUT_CANCEL_REASON = 'Pago no completado - cancelación automática por timeout (2h)';
+const TIMEOUT_CANCEL_REASON = 'Pago en línea no completado en 2 horas: cancelación automática';
 /**
  * Order-history reason of the bookings released with the order. It does NOT start
  * with `payment_`: a late approval keeps treating this order as not reopenable

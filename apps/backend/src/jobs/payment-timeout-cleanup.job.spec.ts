@@ -119,7 +119,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         order_id: 42,
         store_id: 7,
         disposition: 'release',
-        reason: 'Pago no completado - cancelación automática por timeout (2h)',
+        reason: 'Pago en línea no completado en 2 horas: cancelación automática',
       });
       expect(eventEmitter.emitAsync.mock.invocationCallOrder[0]).toBeGreaterThan(
         prisma.$transaction.mock.invocationCallOrder[0],
@@ -163,7 +163,7 @@ describe('PaymentTimeoutCleanupJob', () => {
 
   describe('QUI-1151 — la orden vencida cancela sus reservas', () => {
     const order = { id: 42, order_number: 'ORD-42', store_id: 7, stores: { organization_id: 3 } };
-    const reason = 'Pago no completado - cancelación automática por timeout (2h)';
+    const reason = 'Pago en línea no completado en 2 horas: cancelación automática';
 
     it('cancela la reserva con el motivo, libera su estación/profesional y devuelve los cupos del plan', async () => {
       const { job, tx, orderHistory, bookingRows } = buildJob({

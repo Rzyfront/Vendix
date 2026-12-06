@@ -14,6 +14,10 @@ import {
 import { IconComponent } from '../../../../../../../shared/components';
 import { Booking, BookingStatus } from '../../../interfaces/reservation.interface';
 import { isBookingExpired as checkBookingExpired } from '../booking-expired.util';
+import {
+  ORDER_CANCELLED_LABEL,
+  isBookingOfCancelledOrder,
+} from '../../../utils/booking-order-cancelled.util';
 import { bookingDaySpan, bookingDurationMinutes, localDayKey } from '../booking-day-span.util';
 import {
   BookingStackGroup,
@@ -349,6 +353,7 @@ export class CalendarDayViewComponent {
   bookingTitle(booking: Booking): string {
     const provider = this.providerName(booking);
     return (
+      (this.isOrderCancelled(booking) ? `${ORDER_CANCELLED_LABEL} · ` : '') +
       this.formatTimeRange(booking.start_time, booking.end_time) +
       ' · ' +
       this.customerName(booking) +
@@ -386,6 +391,17 @@ export class CalendarDayViewComponent {
    */
   isBookingExpired(booking: Booking): boolean {
     return checkBookingExpired(booking, this.currentTimeSignal());
+  }
+
+  /** QUI-1151: label of a live booking whose order was cancelled. */
+  readonly orderCancelledLabel = ORDER_CANCELLED_LABEL;
+
+  /**
+   * QUI-1151: the booking is alive but its order was cancelled; it no longer
+   * occupies the slot, so it is painted struck through with «Orden cancelada».
+   */
+  isOrderCancelled(booking: Booking): boolean {
+    return isBookingOfCancelledOrder(booking);
   }
 
   getFreeSlotTop(slot: FreeSlot): number {
