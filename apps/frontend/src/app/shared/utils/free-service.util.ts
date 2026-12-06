@@ -3,6 +3,8 @@
  * (a free tour, a courtesy appointment). Only services qualify: a physical
  * product at $0 is still treated as a price that was never configured.
  */
+import { isPlanProduct, type ServiceRuleFields } from './service-rules.util';
+
 export const FREE_SERVICE_LABEL = 'Sin costo';
 
 export function isFreeService(
@@ -18,6 +20,33 @@ export function isFreeService(
   if (product.price === null || product.price === undefined) return false;
   const price = Number(product.price);
   return Number.isFinite(price) && Math.round(price * 100) === 0;
+}
+
+/** Product fields the «Sin costo» label reads (storefront card, POS grid, product list). */
+export interface FreeServiceLabelFields extends ServiceRuleFields {
+  price?: number | string | null;
+  /** Server flag: `isPlanProduct` evaluated on the product (catalog). */
+  is_plan?: boolean | null;
+  has_variants?: boolean | null;
+  variant_count?: number | string | null;
+}
+
+/**
+ * QUI-1160 pulido (r3 P2-A) — whether the «Sin costo» LABEL applies. A $0 base price
+ * is not the real price of a plan/tour (priced per event), a service with variants
+ * (priced per variant) or a station rented at its own rate (`station_rate`, priced
+ * by the time slot): those keep showing their price as before. Display only: the
+ * sale gates keep using `isFreeService`.
+ */
+export function showsFreeServiceLabel(
+  product: FreeServiceLabelFields | null | undefined,
+): boolean {
+  if (!product || !isFreeService(product)) return false;
+  const plan =
+    typeof product.is_plan === 'boolean' ? product.is_plan : isPlanProduct(product);
+  if (plan) return false;
+  if (product.has_variants === true || Number(product.variant_count ?? 0) > 0) return false;
+  return product.rental_pricing_mode !== 'station_rate';
 }
 
 /**

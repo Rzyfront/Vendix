@@ -1556,6 +1556,50 @@ describe('ProductsService', () => {
       });
     });
 
+    it('QUI-1160 pulido: el listado expone rental_pricing_mode y variant_count sin include_variants', async () => {
+      const rows = [
+        {
+          id: 1,
+          name: 'Estación',
+          stock_levels: [],
+          product_type: 'service',
+          requires_station: true,
+          rental_pricing_mode: 'station_rate',
+          _count: { product_variants: 0 },
+        },
+        { id: 2, name: 'Tour', stock_levels: [], product_type: 'service', _count: { product_variants: 3 } },
+        { id: 3, name: 'Sin conteo', stock_levels: [] },
+      ];
+      mockPrismaService.products.findMany.mockResolvedValue(rows);
+      mockPrismaService.products.count.mockResolvedValue(rows.length);
+
+      mockPrismaService.stores.findUnique.mockResolvedValue({
+        default_location_id: 1,
+      });
+
+      const admin = await service.findAll({ page: 1, limit: 10 });
+      expect(admin.data.map((p: any) => p.rental_pricing_mode)).toEqual([
+        'station_rate',
+        null,
+        null,
+      ]);
+      expect(admin.data.map((p: any) => p.variant_count)).toEqual([0, 3, 0]);
+      // Without include_variants the admin list still ships no variant rows.
+      expect(admin.data.map((p: any) => p.product_variants)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+
+      const pos = await service.findAll({ page: 1, limit: 10, pos_optimized: true });
+      expect(pos.data.map((p: any) => p.rental_pricing_mode)).toEqual([
+        'station_rate',
+        null,
+        null,
+      ]);
+      expect(pos.data.map((p: any) => p.variant_count)).toEqual([0, 3, 0]);
+    });
+
     describe('exclude_plans — el editor de pedidos del POS no lista planes (SERVICE_PLAN_030)', () => {
       // Positive form (not a NOT block): a normal service has a NULL
       // service_pricing_type and must keep showing.

@@ -38,6 +38,7 @@ import { extractApiError } from '../../../../../shared/utils/http-error.util';
 import {
   FREE_SERVICE_LABEL,
   isFreeService,
+  showsFreeServiceLabel,
 } from '../../../../../shared/utils/free-service.util';
 import { Router } from '@angular/router';
 
@@ -555,7 +556,7 @@ function isMultiTokenQuery(query: string): boolean {
                       <span class="text-[10px] text-slate-400 line-through font-normal">
                         {{ product.final_price | currency }}
                       </span>
-                    } @else if (isFreeService(product)) {
+                    } @else if (showsFreeServiceLabel(product)) {
                       <span>{{ freeServiceLabel }}</span>
                     } @else {
                       <span>{{ promotionalPrice(product) | currency }}</span>
@@ -836,7 +837,7 @@ function isMultiTokenQuery(query: string): boolean {
                             {{ product.final_price | currency }}
                           </span>
                         </div>
-                      } @else if (isFreeService(product)) {
+                      } @else if (showsFreeServiceLabel(product)) {
                         <span
                           class="text-slate-900 font-black text-sm sm:text-base leading-tight truncate"
                           [title]="freeServiceLabel"
@@ -1343,6 +1344,8 @@ export class PosProductSelectionComponent {
   private currencyService = inject(CurrencyFormatService);
   /** QUI-1160: servicio de $0 se muestra «Sin costo». */
   protected readonly isFreeService = isFreeService;
+  /** QUI-1160 pulido: plan, variantes o tarifa de estación muestran su precio. */
+  protected readonly showsFreeServiceLabel = showsFreeServiceLabel;
   protected readonly freeServiceLabel = FREE_SERVICE_LABEL;
   private scaleService = inject(PosScaleService);
   private saleUnitService = inject(PosSaleUnitService);
