@@ -104,6 +104,7 @@ export const MODULE_ROUTES: Record<string, string> = {
   marketing_promotions: '/admin/marketing/promotions',
   marketing_coupons: '/admin/marketing/coupons',
   marketing_anuncios: '/admin/marketing/anuncios',
+  marketing_email_templates: '/admin/marketing/email-templates',
   // Integraciones → Canales (key kept from the former Social Sales module)
   marketing_social_sales: '/admin/integrations/channels',
 

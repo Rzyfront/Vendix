@@ -541,6 +541,11 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         icon: 'image',
         route: '/admin/marketing/anuncios',
       },
+      {
+        label: 'Plantillas de correo',
+        icon: 'mail',
+        route: '/admin/marketing/email-templates',
+      },
     ],
   },
   {

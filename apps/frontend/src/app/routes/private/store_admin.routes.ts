@@ -772,6 +772,13 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           {
+            path: 'email-templates',
+            loadChildren: () =>
+              import('../../private/modules/store/marketing/email-templates/email-templates.routes').then(
+                (m) => m.emailTemplatesRoutes,
+              ),
+          },
+          {
             // Legacy URL: WhatsApp connection moved to Integraciones → Canales.
             path: 'social-sales',
             redirectTo: '/admin/integrations/channels',

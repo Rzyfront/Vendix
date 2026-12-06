@@ -118,6 +118,8 @@ export const DEFAULT_ON_PANEL_KEYS: readonly string[] = [
   'documents_expiring',
   'documents_retention',
   'documents_templates',
+  // QUI-1131: Marketing → Plantillas de correo, visible unless a map says false.
+  'marketing_email_templates',
 ];
 
 /**
@@ -375,6 +377,7 @@ export class MenuFilterService {
     Promociones: 'marketing_promotions',
     Cupones: 'marketing_coupons',
     Anuncios: 'marketing_anuncios',
+    'Plantillas de correo': 'marketing_email_templates',
 
     // STORE_ADMIN - Analíticas (padre + submódulos)
     // Solo mapear los que NO conflictuan con otros módulos
