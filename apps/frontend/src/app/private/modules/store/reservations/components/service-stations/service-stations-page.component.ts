@@ -720,16 +720,20 @@ export class ServiceStationsPageComponent implements OnInit {
    */
   readonly checkinNeedsProvider = computed(() => {
     if (!this.checkinProviderAvailability().some((entry) => entry.status !== 'inactive')) return false;
-    // QUI-1167: a station marked provider_optional opens without one, unless the chosen service demands it.
+    // QUI-1167: the station rule comes from the backend (`usage_rules`); a station that allows working
+    // without a provider opens without one, unless the chosen service demands it.
     const station = this.selectedCheckinStation();
-    if (!station?.provider_optional) return true;
+    if (station?.usage_rules?.provider_required ?? !station?.provider_optional) return true;
     const service = station.services?.find((s) => s.product_id === Number(this.checkinProductId() || 0));
     return service?.product?.booking_mode === 'provider_required';
   });
   /** Staffed station: the specialist selector is shown even when choosing one is optional (QUI-1167). */
   readonly checkinHasStaff = computed(() => this.checkinProviderAvailability().some((entry) => entry.status !== 'inactive'));
   /** QUI-1167: the service is mandatory unless the station is used for its space only. */
-  readonly checkinServiceRequired = computed(() => !this.selectedCheckinStation()?.service_optional);
+  readonly checkinServiceRequired = computed(() => {
+    const station = this.selectedCheckinStation();
+    return station?.usage_rules?.service_required ?? !station?.service_optional;
+  });
 
   private loadCheckinProviderAvailability(): void {
     const stationId = Number(this.checkinStationId() || 0);
@@ -1688,7 +1692,7 @@ export class ServiceStationsPageComponent implements OnInit {
   private defaultCheckinServiceId(station: ServiceStation | null): number {
     // Con un único servicio se preselecciona; con varios se elige a mano (es obligatorio).
     // QUI-1167: si la estación se usa sin servicio, nada se preselecciona (no se cobra un servicio por defecto).
-    if (station?.service_optional) return 0;
+    if (station && !(station.usage_rules?.service_required ?? !station.service_optional)) return 0;
     const linked = station?.services?.map((s) => s.product_id) ?? [];
     const active = linked.filter((id) => this.services().some((s) => s.id === id && (!s.state || s.state === 'active')));
     return active.length === 1 ? active[0] : 0;

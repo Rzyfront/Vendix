@@ -311,8 +311,16 @@ export class PosChargeStationModalComponent {
     );
     return this.plans().filter((p) => linked.has(p.id));
   });
-  /** QUI-1167: same station rule as Asignar — the service is optional only where the station allows it. */
-  readonly serviceRequired = computed(() => !this.selectedStation()?.service_optional);
+  /**
+   * QUI-1167: same station rule as Asignar, read from the backend (`usage_rules`, single source).
+   * The flag fallback only covers a response without it.
+   */
+  readonly serviceRequired = computed(() => {
+    const station = this.selectedStation();
+    return station?.usage_rules?.service_required ?? !station?.service_optional;
+  });
+  /** QUI-1167: the POS has no responsible-person picker; a station that demands one opens from Asignar. */
+  readonly providerRequired = computed(() => this.selectedStation()?.usage_rules?.provider_required === true);
   readonly planOptions = computed(() => {
     const plans = this.stationPlans().map((p) => ({ value: p.id, label: p.name }));
     if (!plans.length || this.serviceRequired()) return plans;
@@ -351,6 +359,10 @@ export class PosChargeStationModalComponent {
       return this.stationPlans().length
         ? 'Selecciona el servicio de la estación.'
         : 'Esta estación no tiene servicios para abrir desde el POS. Asígnalos en Configurar estación → Servicios.';
+    }
+    // Without a service, the backend applies the station's responsible-person rule (QUI-1167 P2-3).
+    if (!this.serviceRequired() && !this.planId() && this.providerRequired()) {
+      return 'Esta estación exige un responsable. Ábrela desde Reservas → Estaciones → Asignar para elegir quién la atiende.';
     }
     if (
       station.deposit_policy &&
