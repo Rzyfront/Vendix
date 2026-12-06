@@ -123,7 +123,9 @@ interface RegisterPrepayArgs {
   inTx?: (tx: Tx, ctx: { orderId: number; paymentId: number }) => Promise<void>;
 }
 
-const PAYABLE_STATUSES: string[] = ['pending', 'confirmed'];
+// QUI-1166: «En sala» (arriving) too: «Iniciar» asks for the minimum on the order, so a booking confirmed
+// without it (legacy, e-mail confirmation) and checked in must still be payable here and then started.
+const PAYABLE_STATUSES: string[] = ['pending', 'confirmed', 'arriving'];
 
 /** What the administrator chose for the money of a cancelled booking (S3). */
 export type PrepayCancelAction = 'refund' | 'credit' | 'retain';

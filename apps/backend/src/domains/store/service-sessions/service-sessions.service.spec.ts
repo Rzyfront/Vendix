@@ -2401,6 +2401,38 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         });
       });
 
+      describe('r3 P1-1: «cobro para reservar» 50 % ($400.000), reserva confirmada sin pago y «En sala» (arriving)', () => {
+        const PREPAY_STATION = { ...STATION, booking_prepay_mode: 'partial', booking_prepay_percent: '50', booking_prepay_amount: null };
+        // «Registrar pago» on the arriving booking leaves `paid` on its order (rental-prepay.service.spec covers that step).
+        const openArrivingWithPaid = async (paid: number) => {
+          stub(PREPAY_STATION, stationRateProduct);
+          prisma.bookings.findFirst.mockResolvedValue(bookingRow({ status: 'arriving', order_id: 55, quoted_amount: '400000.00' }));
+          prisma.service_allocations.findFirst.mockResolvedValue(allocationRow(115));
+          prisma.service_sessions.findFirst.mockResolvedValue(null);
+          const payments = paid ? [{ amount: paid, withheld_amount: 0, state: 'succeeded' }] : [];
+          prisma.orders.findFirst.mockResolvedValue({ state: 'created', payments });
+          tx.orders.findFirst.mockResolvedValueOnce(bookingOrder({ payments }));
+          orderLines([{ id: 1, order_id: 55, product_id: 10, service_line_kind: null, cancelled_at: null }]);
+          return service.open({ booking_id: 7 } as any);
+        };
+
+        it('sin pago, «Iniciar» responde STATION_BOOKING_021 apuntando a «Registrar pago» y no abre nada', async () => {
+          await expect(openArrivingWithPaid(0)).rejects.toMatchObject({
+            errorCode: 'STATION_BOOKING_021',
+            message: expect.stringContaining('«Registrar pago»'),
+          });
+          expect(prisma.$transaction).not.toHaveBeenCalled();
+        });
+
+        it('tras «Registrar pago» del mínimo ($200.000), «Iniciar» abre sobre la orden de la reserva con saldo $200.000', async () => {
+          await expect(openArrivingWithPaid(200000)).resolves.toMatchObject({ order_id: 55, rental_order_id: null });
+          expect(tx.orders.updateMany).toHaveBeenCalledWith({
+            where: { id: 55, store_id: 1, state: { in: ['draft', 'created'] }, service_session_id: null },
+            data: expect.objectContaining({ service_session_id: 30, state: 'draft', total_paid: 200000, remaining_balance: 200000 }),
+          });
+        });
+      });
+
       describe('QUI-1166 P2-10 regresión: estación SIN anticipo con producto de alquiler', () => {
         const openUnpaid = async (product: Record<string, unknown>) => {
           stub(STATION, product);

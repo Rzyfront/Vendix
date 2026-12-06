@@ -343,6 +343,14 @@ describe('RentalPrepayService', () => {
       expect(tx.orders.findUnique).not.toHaveBeenCalled();
     });
 
+    it('r3 P1-1: una reserva «En sala» (arriving) sin el mínimo también recibe el enlace', async () => {
+      const { service, tx, paymentRequests } = build({ booking: { status: 'arriving' } });
+      const result = await service.openLink(77);
+      expect(result.amount).toBe(75000);
+      expect(paymentRequests.createInTx).toHaveBeenCalled();
+      expect(tx.service_allocations.updateMany).not.toHaveBeenCalled();
+    });
+
     it('una reserva cancelada rechaza con RENTAL_PREPAY_004', async () => {
       const { service } = build({ booking: { status: 'cancelled' } });
       await expect(service.openLink(77)).rejects.toMatchObject({
@@ -803,6 +811,28 @@ describe('RentalPrepayService', () => {
       await expect(service.registerInPerson(77, { store_payment_method_id: 5 })).rejects.toMatchObject({
         response: expect.objectContaining({ error_code: 'STATION_BOOKING_016' }),
       });
+    });
+
+    it('r3 P1-1: una reserva confirmada sin pago y «En sala» (arriving) acepta el mínimo y sigue en sala', async () => {
+      const { service, tx } = build({ method: cashMethod, booking: { status: 'arriving' } });
+      expect(await service.summary(77)).toEqual(expect.objectContaining({ remaining: 75000, payable_max: 150000 }));
+      const result = await service.registerInPerson(77, { store_payment_method_id: 4 });
+      expect(Number(tx.payments.create.mock.calls[0][0].data.amount)).toBe(75000);
+      expect(tx.payments.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ order_id: 555, state: 'succeeded' }));
+      // Only a pending booking is confirmed by the payment: an «En sala» booking keeps its status.
+      expect(tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77, store_id: 1, status: 'pending' } }));
+      expect(result.fully_paid).toBe(false);
+    });
+
+    it('r3 P1-1 (no regresión): atendiendo, en curso, cancelada o no asistió siguen sin cobro (RENTAL_PREPAY_004)', async () => {
+      for (const status of ['attending', 'in_progress', 'cancelled', 'no_show']) {
+        const { service, tx } = build({ method: cashMethod, booking: { status } });
+        expect(await service.summary(77)).toEqual(expect.objectContaining({ remaining: 0, payable_max: 0 }));
+        await expect(service.registerInPerson(77, { store_payment_method_id: 4 })).rejects.toMatchObject({
+          response: expect.objectContaining({ error_code: 'RENTAL_PREPAY_004' }),
+        });
+        expect(tx.payments.create).not.toHaveBeenCalled();
+      }
     });
 
     it('QUI-1166: un valor entre el mínimo y el alquiler se acepta', async () => {

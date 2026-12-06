@@ -337,13 +337,13 @@ export class BookingDetailModalComponent {
   });
 
   /**
-   * QUI-1166 «Registrar pago»: a pending or confirmed booking whose order still owes part of the rental. The
-   * minimum is required; once met, the rest can still be paid here (up to `payable_max`).
+   * QUI-1166 «Registrar pago»: a pending, confirmed or «En sala» (arriving) booking whose order still owes part
+   * of the rental. The minimum is required (also to «Iniciar»); once met, the rest can still be paid here (up to `payable_max`).
    */
   canRegisterPrepay = computed(() => {
     const b = this.booking();
     const block = this.prepay();
-    if (!b || !block || (b.status !== 'pending' && b.status !== 'confirmed')) return false;
+    if (!b || !block || !['pending', 'confirmed', 'arriving'].includes(b.status)) return false;
     return Math.max(block.payable_max ?? 0, block.remaining) > 0;
   });
 

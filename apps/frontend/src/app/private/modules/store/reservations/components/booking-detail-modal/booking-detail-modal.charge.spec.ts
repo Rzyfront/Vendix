@@ -107,6 +107,23 @@ describe('BookingDetailModalComponent — anticipo de estación en persona (QUI-
     expect(consumable.registerKind()).toBe('deposit');
   });
 
+  it('r3 P1-1: confirmada sin pago y «En sala»: ofrece «Registrar pago» y «Iniciar» rechazado por el 021 lo abre', () => {
+    const c = create(stationBooking({ status: 'arriving', prepay: rental() } as Partial<Booking>));
+    expect(c.canRegisterPrepay()).toBeTrue();
+    sessionPost.and.returnValue(throwError(() => ({ error: { error_code: 'STATION_BOOKING_021', message: 'Falta el anticipo' } })));
+    c.startBooking();
+    expect(c.registerPaymentOpen()).toBeTrue();
+    expect(c.registerKind()).toBe('prepay');
+  });
+
+  it('no regresión: atendiendo, en curso, cancelada o no asistió no ofrecen «Registrar pago»', () => {
+    for (const status of ['attending', 'in_progress', 'cancelled', 'no_show'] as const) {
+      TestBed.resetTestingModule();
+      const c = create(stationBooking({ status, prepay: rental() } as Partial<Booking>));
+      expect(c.canRegisterPrepay()).withContext(status).toBeFalse();
+    }
+  });
+
   it('no regresión: otro error de «Iniciar» y una reserva sin cobro no abren nada', () => {
     const c = create(stationBooking());
     expect(c.canRegisterPrepay()).toBeFalse();
