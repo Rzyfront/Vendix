@@ -558,6 +558,51 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     expect(ctx.bookings[0].order_id).toBeNull();
   });
 
+  /**
+   * Ticket B (criterio QUI-1168): as a receptionist booking a professional who
+   * attends simultaneous services at the very same time as another of their
+   * bookings, the booking is saved; without that permission it is refused.
+   */
+  describe('Ticket B — profesional con servicios simultáneos a la misma hora', () => {
+    function withProviderTaken(ctx: any, concurrent: boolean) {
+      ctx.prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 7, is_active: true } }),
+      };
+      const original = ctx.prisma.$transaction.getMockImplementation();
+      ctx.prisma.$transaction.mockImplementation((callback: any) =>
+        original((tx: any) =>
+          callback({
+            ...tx,
+            bookings: { ...tx.bookings, count: jest.fn().mockResolvedValue(1) },
+            service_providers: {
+              findFirst: jest.fn().mockResolvedValue({ allows_concurrent_services: concurrent }),
+            },
+          }),
+        ),
+      );
+    }
+
+    it('con simultáneos permitidos guarda la segunda cita a la misma hora', async () => {
+      const ctx = buildServiceForCreate();
+      withProviderTaken(ctx, true);
+
+      await ctx.service.create({ ...baseDto, provider_id: 7, skip_order_creation: true });
+
+      expect(ctx.bookings).toHaveLength(1);
+      expect(ctx.bookings[0]).toMatchObject({ provider_id: 7, start_time: '10:00' });
+    });
+
+    it('sin simultáneos la rechaza: el horario ya no está disponible', async () => {
+      const ctx = buildServiceForCreate();
+      withProviderTaken(ctx, false);
+
+      await expect(
+        ctx.service.create({ ...baseDto, provider_id: 7, skip_order_creation: true }),
+      ).rejects.toThrow('El horario ya no está disponible (reservado por otro usuario)');
+      expect(ctx.bookings).toHaveLength(0);
+    });
+  });
+
   it('QUI-649: a passed order_id attaches the reservation to that order, not a new one', async () => {
     const ctx = buildServiceForCreate();
     await ctx.service.create(

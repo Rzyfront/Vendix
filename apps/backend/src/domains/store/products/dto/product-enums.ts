@@ -44,6 +44,8 @@ export enum ServicePricingType {
 export enum BookingMode {
   PROVIDER_REQUIRED = 'provider_required',
   FREE_BOOKING = 'free_booking',
+  /** Ticket B: the professional is optional (validated when chosen). */
+  HYBRID = 'hybrid',
 }
 
 /**

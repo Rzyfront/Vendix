@@ -779,6 +779,17 @@ export class CreateProductDto {
   @IsEnum(BookingMode)
   booking_mode?: BookingMode;
 
+  @ApiPropertyOptional({
+    description:
+      'Reservas simultáneas que acepta el servicio sin profesional (modo libre o híbrido). null = sin límite.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  @Min(1, { message: 'Los cupos por horario deben ser al menos 1' })
+  @Max(1000, { message: 'Los cupos por horario no pueden superar 1000' })
+  booking_slot_capacity?: number | null;
+
   @IsOptional()
   @IsBoolean()
   @Type(() => Boolean)
@@ -1423,6 +1434,17 @@ export class UpdateProductDto {
   @IsOptional()
   @IsEnum(BookingMode)
   booking_mode?: BookingMode;
+
+  @ApiPropertyOptional({
+    description:
+      'Reservas simultáneas que acepta el servicio sin profesional (modo libre o híbrido). null = sin límite.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  @Min(1, { message: 'Los cupos por horario deben ser al menos 1' })
+  @Max(1000, { message: 'Los cupos por horario no pueden superar 1000' })
+  booking_slot_capacity?: number | null;
 
   @IsOptional()
   @IsBoolean()
@@ -2362,6 +2384,17 @@ export class UpdateProductWithVariantsDto {
   @IsOptional()
   @IsEnum(BookingMode)
   booking_mode?: BookingMode;
+
+  @ApiPropertyOptional({
+    description:
+      'Reservas simultáneas que acepta el servicio sin profesional (modo libre o híbrido). null = sin límite.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  @Min(1, { message: 'Los cupos por horario deben ser al menos 1' })
+  @Max(1000, { message: 'Los cupos por horario no pueden superar 1000' })
+  booking_slot_capacity?: number | null;
 
   @IsOptional()
   @IsBoolean()

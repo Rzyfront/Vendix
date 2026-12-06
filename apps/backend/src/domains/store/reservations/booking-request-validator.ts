@@ -16,6 +16,8 @@ export interface BookingRequestCheck {
   storeId: number;
   productId: number;
   bookingMode: booking_mode_enum | null | undefined;
+  /** Ticket B: seats of the service without a professional; null/absent = no limit. */
+  bookingSlotCapacity?: number | null;
   providerId?: number | null;
   customerId?: number | null;
   date: string;
@@ -60,7 +62,7 @@ export class BookingRequestValidator {
   async resolveProviderAndSlot(
     db: BookingReadClient,
     input: BookingRequestCheck,
-  ): Promise<{ providerId: number | null; availabilityChecked: boolean }> {
+  ): Promise<{ providerId: number | null; availabilityChecked: boolean; serviceSlotChecked: boolean }> {
     let resolvedProviderId: number | null = input.providerId ?? null;
 
     if (input.providerId) {
@@ -119,20 +121,30 @@ export class BookingRequestValidator {
       noProvidersConfigured ||
       !!input.isOpenEnded ||
       !!input.isPlan;
+    // Ticket B (agenda híbrida): a free service with seats, or a hybrid one
+    // booked without a professional, is checked against the service seats and
+    // store hours. A free service without seats keeps skipping the check. It
+    // does not change `availabilityChecked`: that drives the professional re-check.
+    const checksServiceSlot =
+      !input.skipAvailabilityCheck &&
+      !input.isOpenEnded &&
+      !input.isPlan &&
+      ((isFreeBooking && input.bookingSlotCapacity != null) ||
+        (input.bookingMode === booking_mode_enum.hybrid && !resolvedProviderId));
 
-    if (!shouldSkipAvailability) {
+    if (!shouldSkipAvailability || checksServiceSlot) {
       const isAvailable = await this.availability.isSlotAvailable(
         input.productId,
         input.date,
         input.startTime,
         input.endTime,
-        resolvedProviderId ?? undefined,
+        isFreeBooking ? undefined : resolvedProviderId ?? undefined,
         input.excludeBookingId,
         input.endDate,
       );
       if (!isAvailable) {
         throw new ConflictException(
-          await this.unavailableMessage(db, input.storeId, input.productId, input.providerId),
+          await this.unavailableMessage(db, input.storeId, input.productId, isFreeBooking ? null : input.providerId),
         );
       }
     }
@@ -146,7 +158,12 @@ export class BookingRequestValidator {
       );
     }
 
-    return { providerId: resolvedProviderId, availabilityChecked: !shouldSkipAvailability };
+    return {
+      providerId: resolvedProviderId,
+      availabilityChecked: !shouldSkipAvailability,
+      // Ticket B (P2-2): the writer re-checks the service seats inside its transaction.
+      serviceSlotChecked: checksServiceSlot,
+    };
   }
 
   /**

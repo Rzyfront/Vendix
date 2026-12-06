@@ -2424,6 +2424,8 @@ model products {
   /// CP-estaciones-servicio-reservas-qr-presupue A.2: opt-in, preserving legacy behavior.
   requires_station               Boolean                          @default(false)
   booking_mode                   booking_mode_enum                @default(provider_required)
+  /// Ticket B (agenda híbrida): bookings the service takes at the same time without a professional (free or hybrid mode). null = no limit (legacy free booking).
+  booking_slot_capacity          Int?
   buffer_minutes                 Int?                             @default(0)
   is_recurring                   Boolean                          @default(false)
   recurrence_interval_days       Int?
@@ -11013,6 +11015,8 @@ enum booking_service_location_enum {
 enum booking_mode_enum {
   provider_required
   free_booking
+  /// Ticket B (agenda híbrida): the professional is optional; when one is chosen their agenda is validated, without one the service capacity is.
+  hybrid
 }
 
 enum field_type_enum {

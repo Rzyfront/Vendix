@@ -639,6 +639,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                 <p class="text-xs text-text-secondary">
                   @if (isProviderRequired()) {
                     <span class="text-amber-600 font-semibold">* Requerido:</span> Este servicio exige asignar un especialista.
+                  } @else if (isHybrid()) {
+                    <span>Opcional:</span> Si eliges un profesional se valida su agenda; sin profesional se valida el cupo del servicio.
                   } @else {
                     <span>Opcional:</span> Puedes asignar un profesional específico o dejar asignación libre.
                   }
@@ -705,8 +707,8 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     <app-icon name="users" [size]="18"></app-icon>
                   </div>
                   <div class="min-w-0 flex-1">
-                    <h5 class="text-xs font-bold text-text-primary truncate">{{ isFreeBooking() ? 'Sin asignar' : 'Cualquiera disponible' }}</h5>
-                    <p class="text-[10px] text-text-secondary truncate">{{ isFreeBooking() ? 'Sin responsable fijo. Puedes asignarlo al re-agendar.' : 'Asignación automática' }}</p>
+                    <h5 class="text-xs font-bold text-text-primary truncate">{{ isHybrid() ? 'Sin profesional' : isFreeBooking() ? 'Sin asignar' : 'Cualquiera disponible' }}</h5>
+                    <p class="text-[10px] text-text-secondary truncate">{{ isHybrid() ? 'Se agenda con el cupo del servicio.' : isFreeBooking() ? 'Sin responsable fijo. Puedes asignarlo al re-agendar.' : 'Asignación automática' }}</p>
                   </div>
                 </div>
               }
@@ -889,7 +891,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     Especialista Asignado
                   </span>
                   <p class="font-bold text-text-primary mt-0.5">
-                    {{ providerName() || (isFreeBooking() ? 'Sin responsable fijo. Puedes asignarlo al re-agendar.' : 'Cualquiera disponible') }}
+                    {{ providerName() || (isHybrid() ? 'Sin profesional' : isFreeBooking() ? 'Sin responsable fijo. Puedes asignarlo al re-agendar.' : 'Cualquiera disponible') }}
                   </p>
                 </div>
 
@@ -1155,6 +1157,15 @@ export class BookingSchedulerModalComponent {
   /** Free booking: the provider is optional and assigned when the service starts (QUI-1090 E). */
   readonly isFreeBooking = computed<boolean>(() => {
     return this.resolvedProduct()?.booking_mode === 'free_booking';
+  });
+
+  /**
+   * Ticket B (agenda híbrida): the provider is optional; the slots without one
+   * follow the service seats and only the providers free at the chosen time
+   * are offered (the server validates the chosen one's agenda).
+   */
+  readonly isHybrid = computed<boolean>(() => {
+    return this.resolvedProduct()?.booking_mode === 'hybrid';
   });
 
   /**
@@ -1624,7 +1635,7 @@ export class BookingSchedulerModalComponent {
    */
   readonly availableProvidersForSlot = computed<ProviderOption[]>(() => {
     const all = this.providers();
-    if (!this.isProviderRequired() || this.isDaysService()) return all;
+    if ((!this.isProviderRequired() && !this.isHybrid()) || this.isDaysService()) return all;
     if (!this.serviceId() || this.slotsLoadedFor() !== this.date()) return all;
     const slot = this.mergedDaySlots().find((s) => s.start_time === this.startTime());
     if (!slot) return [];
@@ -1911,7 +1922,7 @@ export class BookingSchedulerModalComponent {
     // available at the chosen date+time (e.g. the user moved to a day
     // the professional doesn't work) or at the chosen station.
     effect(() => {
-      if (!this.isProviderRequired() && !this.requiresStation()) return;
+      if (!this.isProviderRequired() && !this.isHybrid() && !this.requiresStation()) return;
       if (this.isDaysService()) return;
       if (!this.serviceId() || this.slotsLoadedFor() !== this.date()) return;
       if (this.slotsError()) return;

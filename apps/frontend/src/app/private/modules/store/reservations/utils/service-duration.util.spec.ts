@@ -5,7 +5,9 @@ import {
   formatArrivalTime,
   isDateOnlyBookingService,
   isDaySpanService,
+  isHybridBooking,
   isProviderOptional,
+  usesServiceSlots,
 } from './service-duration.util';
 
 describe('service-duration.util (QUI-1090 F8/F9)', () => {
@@ -33,10 +35,22 @@ describe('service-duration.util (QUI-1090 F8/F9)', () => {
     expect(arrivalTimeLabel(null)).toBeNull();
   });
 
-  it('el prestador es opcional solo en reserva libre', () => {
+  it('el prestador es opcional en reserva libre y en híbrido (Ticket B)', () => {
     expect(isProviderOptional('free_booking')).toBe(true);
+    expect(isProviderOptional('hybrid')).toBe(true);
     expect(isProviderOptional('provider_required')).toBe(false);
     expect(isProviderOptional(undefined)).toBe(false);
+    expect(isHybridBooking('hybrid')).toBe(true);
+    expect(isHybridBooking('free_booking')).toBe(false);
+  });
+
+  it('Ticket B: ofrece solo horas libres en híbrido o en libre con cupos; libre sin cupos no cambia', () => {
+    expect(usesServiceSlots({ booking_mode: 'hybrid', booking_slot_capacity: null })).toBe(true);
+    expect(usesServiceSlots({ booking_mode: 'free_booking', booking_slot_capacity: 1 })).toBe(true);
+    expect(usesServiceSlots({ booking_mode: 'free_booking', booking_slot_capacity: null })).toBe(false);
+    expect(usesServiceSlots({ booking_mode: 'free_booking' })).toBe(false);
+    expect(usesServiceSlots({ booking_mode: 'provider_required', booking_slot_capacity: 2 })).toBe(false);
+    expect(usesServiceSlots(null)).toBe(false);
   });
 
   it('trata como días un paquete con días aunque la duración venga en horas (QUI-1090 D, P2-2)', () => {
