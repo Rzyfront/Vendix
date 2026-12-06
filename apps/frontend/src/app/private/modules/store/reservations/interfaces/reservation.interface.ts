@@ -277,19 +277,6 @@ export interface BookingQuery {
   sort_order?: 'asc' | 'desc';
 }
 
-/** QUI-1167: body of `POST /store/reservations` for a station marked «Usar sin servicio» (no product, order or price). */
-export interface CreateStationOnlyBookingDto {
-  station_id: number;
-  date: string;
-  start_time: string;
-  end_time: string;
-  end_date?: string;
-  customer_id?: number;
-  provider_id?: number;
-  notes?: string;
-  channel?: string;
-}
-
 export interface CreateBookingDto {
   customer_id: number;
   product_id: number;

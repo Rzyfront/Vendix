@@ -129,6 +129,11 @@ export class BookingConfirmationService {
           data: { used: true, used_at: new Date() },
         });
         if (tokenClaim.count !== 1) throw new VendixHttpException(ErrorCodes.BOOK_CONFIRM_002);
+        // QUI-966: using one link of the email spends the other one too.
+        await tx.booking_confirmation_tokens.updateMany({
+          where: { booking_id: booking.id, used: false },
+          data: { used: true, used_at: new Date() },
+        });
         if (holdsStation) {
           const allocation = await tx.service_allocations.findFirst({
             where: { store_id: booking.store_id, booking_id: booking.id, state: { in: ['held', 'payment_pending', 'confirmed'] }, OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }] },
@@ -205,6 +210,11 @@ export class BookingConfirmationService {
           data: { used: true, used_at: new Date() },
         });
         if (tokenClaim.count !== 1) throw new VendixHttpException(ErrorCodes.BOOK_CONFIRM_002);
+        // QUI-966: using one link of the email spends the other one too.
+        await tx.booking_confirmation_tokens.updateMany({
+          where: { booking_id: booking.id, used: false },
+          data: { used: true, used_at: new Date() },
+        });
         // QUI-1060: the status change is claimed with a conditional update, so only the
         // transaction that really cancels the booking gives its plan seats back. A link
         // opened after the staff or the auto-cancel job cancelled it changes nothing.

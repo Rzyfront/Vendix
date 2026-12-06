@@ -18,7 +18,7 @@ import { IsDateString, IsString, IsOptional, Matches, MaxLength } from 'class-va
  *     devuelven 202 con el `request_id` en el body.
  */
 export class CreateRescheduleRequestDto {
-  @IsDateString()
+  @IsDateString({ strict: true }, { message: 'La fecha debe ser real (AAAA-MM-DD)' })
   date: string;
 
   @IsString()

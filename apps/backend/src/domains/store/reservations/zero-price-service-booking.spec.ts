@@ -96,6 +96,8 @@ describe('Reserva de un servicio de $0 (QUI-1160)', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       tables: { updateMany: jest.fn() },
+      // QUI-966: the customer belongs to the store.
+      store_users: { findFirst: jest.fn().mockResolvedValue({ id: 1 }) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     const coordinator: any = {

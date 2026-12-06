@@ -29,7 +29,7 @@ import {
 } from '../../../../../../shared/utils/booking-price-edit.util';
 import { SeriesBase, SeriesFormComponent, seriesSummary } from './series-form/series-form.component';
 import { BookingSeriesResult } from '../../services/reservations.service';
-import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, CreateStationOnlyBookingDto, RegisterPrepayPaymentInput } from '../../interfaces/reservation.interface';
+import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, RegisterPrepayPaymentInput } from '../../interfaces/reservation.interface';
 import { ServiceStationsService, ServiceStation, StationBookingCharge, StationRentalQuote } from '../service-stations/service-stations.service';
 import { CalendarDayViewComponent, FreeSlot } from '../calendar/calendar-day-view/calendar-day-view.component';
 import { bookingDaySpan } from '../calendar/booking-day-span.util';
@@ -193,66 +193,6 @@ export class ReservationFormModalComponent {
 
   // Agenda directa (sin proveedor ni horario específico)
   directBooking = signal(false);
-
-  // QUI-1167: station-only path («Sin servicio»): reserves the space of a station marked «Usar sin servicio».
-  readonly stationOnly = signal(false);
-  private readonly allStations = signal<ServiceStation[]>([]);
-  readonly stationOnlyStationId = signal<number | null>(null);
-  readonly stationOnlyProviderId = signal('');
-  /** The choice is offered only when the store has at least one active station that can be used without a service. */
-  readonly serviceOptionalStations = computed(() =>
-    this.allStations().filter((station) => station.status === 'active' && station.service_optional === true),
-  );
-  readonly stationOnlyStation = computed(
-    () => this.serviceOptionalStations().find((station) => station.id === this.stationOnlyStationId()) ?? null,
-  );
-  readonly stationOnlyStationOptions = computed(() =>
-    this.serviceOptionalStations().map((station) => ({ value: station.id, label: station.name })),
-  );
-  private readonly stationOnlyActiveProviders = computed(() =>
-    (this.stationOnlyStation()?.providers ?? []).flatMap((entry) =>
-      entry.provider && entry.provider.is_active ? [{ id: entry.provider_id, name: entry.provider.display_name }] : [],
-    ),
-  );
-  readonly stationOnlyProviderLabel = computed(
-    () => this.stationOnlyProviderOptions().find((option) => option.value === this.stationOnlyProviderId())?.label ?? '',
-  );
-  readonly stationOnlyProviderRequired = computed(() => {
-    const station = this.stationOnlyStation();
-    if (!station) return false;
-    return (
-      station.usage_rules?.provider_required === true ||
-      (!station.provider_optional && this.stationOnlyActiveProviders().length > 0)
-    );
-  });
-  readonly stationOnlyProviderOptions = computed(() => [
-    ...(this.stationOnlyProviderRequired() ? [] : [{ value: '', label: 'Sin asignar' }]),
-    ...this.stationOnlyActiveProviders().map((provider) => ({ value: String(provider.id), label: provider.name })),
-  ]);
-  /** Message when the picked time range does not fit the station's rental block; null when it is fine. */
-  readonly stationOnlyBlockError = computed(() => {
-    const block = Number(this.stationOnlyStation()?.rental_block_minutes ?? 0);
-    const start = this.startTime();
-    const end = this.endTime();
-    if (!(block > 0) || !start || !end) return null;
-    const toMinutes = (value: string) => {
-      const [h = '0', m = '0'] = value.split(':');
-      return Number(h) * 60 + Number(m);
-    };
-    let duration = toMinutes(end) - toMinutes(start);
-    if (duration <= 0) duration += 24 * 60;
-    return duration % block === 0 ? null : `La duración debe ser un múltiplo de ${block} minutos (bloque de la estación).`;
-  });
-  readonly stationOnlyCanContinue = computed(
-    () =>
-      !!this.stationOnlyStation() &&
-      !!this.selectedDate() &&
-      this.selectedDate() >= this.todayString &&
-      !!this.startTime() &&
-      !!this.endTime() &&
-      this.stationOnlyBlockError() === null &&
-      (!this.stationOnlyProviderRequired() || !!this.stationOnlyProviderId()),
-  );
 
   // Notes & Submit
   notes = signal('');
@@ -784,7 +724,6 @@ export class ReservationFormModalComponent {
 
   // Computed signals
   readonly wizardSteps = computed<StepsLineItem[]>(() => {
-    if (this.stationOnly()) return [{ label: 'Estación' }, { label: 'Cliente' }, { label: 'Confirmación' }];
     if (this.planBooksByDate()) {
       return [{ label: 'Servicio' }, { label: 'Cliente' }, { label: 'Confirmación' }];
     }
@@ -848,10 +787,10 @@ export class ReservationFormModalComponent {
 
   // Dynamic step numbers
   // Un plan salta proveedor y horario: Servicio → Cliente → Confirmación.
-  readonly providerStep = computed(() => (this.stationOnly() || this.planBooksByDate() || this.isFreeBooking() ? -1 : 1));
+  readonly providerStep = computed(() => (this.planBooksByDate() || this.isFreeBooking() ? -1 : 1));
   /** Plans and day-long services have no time step (QUI-1090 F8). */
   readonly slotStep = computed(() =>
-    this.stationOnly() || this.planBooksByDate() || this.isDaysService() ? -1 : this.isFreeBooking() ? 1 : 2,
+    this.planBooksByDate() || this.isDaysService() ? -1 : this.isFreeBooking() ? 1 : 2,
   );
   readonly customerStep = computed(() => (this.providerStep() >= 0 ? 1 : 0) + (this.slotStep() >= 0 ? 1 : 0) + 1);
   readonly confirmStep = computed(() => this.customerStep() + 1);
@@ -1117,8 +1056,6 @@ export class ReservationFormModalComponent {
 
   readonly canGoNext = computed(() => {
     const step = this.currentStep();
-    // QUI-1167: station-only path; the customer step is optional.
-    if (this.stationOnly()) return step === 0 ? this.stationOnlyCanContinue() : step === this.customerStep();
     // Step 0: Service + Date required AND date must not be in the past.
     // String comparison works for "YYYY-MM-DD" (lexicographic == chronological)
     // and avoids Date-parsing timezone surprises.
@@ -1210,10 +1147,6 @@ export class ReservationFormModalComponent {
     this.depositRequestId = crypto.randomUUID();
     this.repeating.set(false);
     this.directBooking.set(false);
-    this.stationOnly.set(false);
-    this.stationOnlyStationId.set(null);
-    this.stationOnlyProviderId.set('');
-    this.allStations.set([]);
     this.providerScheduleBlocks.set([]);
     this.rawSlotsByDate.set({});
     this.topCustomers.set([]);
@@ -1234,7 +1167,6 @@ export class ReservationFormModalComponent {
       // No cargar lista de servicios — el producto ya viene pre-seleccionado
     } else {
       this.loadServices();
-      this.loadServiceOptionalStations();
     }
 
     // Auto-set cliente si viene pre-seleccionado desde la orden del POS
@@ -1370,42 +1302,6 @@ export class ReservationFormModalComponent {
     }
   }
 
-  /** QUI-1167: stations are read once on open to know whether «Sin servicio» is offered. */
-  private loadServiceOptionalStations(): void {
-    this.serviceStationsService
-      .list(1, 100)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (result) => this.allStations.set(result?.data ?? []),
-        error: () => this.allStations.set([]),
-      });
-  }
-
-  enterStationOnly(): void {
-    this.selectedService.set(null);
-    this.isFreeBooking.set(false);
-    this.isHybrid.set(false);
-    this.selectedStation.set(null);
-    this.stations.set([]);
-    this.selectedProvider.set(null);
-    this.providers.set([]);
-    this.stationOnlyStationId.set(null);
-    this.stationOnlyProviderId.set('');
-    this.stationOnly.set(true);
-  }
-
-  exitStationOnly(): void {
-    this.stationOnly.set(false);
-    this.stationOnlyStationId.set(null);
-    this.stationOnlyProviderId.set('');
-    this.currentStep.set(0);
-  }
-
-  onStationOnlyStationChange(value: unknown): void {
-    this.stationOnlyStationId.set(value == null || value === '' ? null : Number(value));
-    this.stationOnlyProviderId.set('');
-  }
-
   /** F9: providers offered (optionally) in free booking; none is the default («Sin asignar»). */
   private loadFreeProviders(productId: number): void {
     this.reservationsService
@@ -1463,21 +1359,6 @@ export class ReservationFormModalComponent {
     if (!this.canGoNext()) return;
 
     const step = this.currentStep();
-
-    if (this.stationOnly()) {
-      if (step === 0) {
-        if (this.selectedDate() < this.todayString) {
-          this.toastService.warning('No puedes agendar en una fecha que ya pasó. Elige hoy o una fecha futura.');
-          return;
-        }
-        if (this.isPastTime(this.selectedDate(), this.startTime())) {
-          this.toastService.warning(`La hora ${this.formatTime12h(this.startTime())} ya pasó.`);
-          return;
-        }
-      }
-      this.currentStep.set(step + 1);
-      return;
-    }
 
     if (step === 0 && this.planBooksByDate()) {
       if (this.selectedDate() < this.todayString) {
@@ -2194,31 +2075,7 @@ export class ReservationFormModalComponent {
     this.prepayAccountId.set(null);
   }
 
-  /** QUI-1167: books only the space of a station used without a service (no product, order or price). */
-  private submitStationOnly(): void {
-    const station = this.stationOnlyStation();
-    if (!station || !this.selectedDate() || !this.startTime() || !this.endTime()) return;
-    const customerId = Number(this.selectedCustomer()?.id) || 0;
-    const providerId = Number(this.stationOnlyProviderId()) || 0;
-    const dto: CreateStationOnlyBookingDto = {
-      station_id: station.id,
-      date: this.selectedDate(),
-      start_time: this.startTime(),
-      end_time: this.endTime(),
-      channel: this.selectedChannel(),
-      ...(customerId > 0 ? { customer_id: customerId } : {}),
-      ...(providerId > 0 ? { provider_id: providerId } : {}),
-      ...(this.notes() ? { notes: this.notes() } : {}),
-    };
-    this.submitting.set(true);
-    this.saveReservation(dto, null, false);
-  }
-
   submit(): void {
-    if (this.stationOnly()) {
-      this.submitStationOnly();
-      return;
-    }
     const service = this.selectedService();
     const customer = this.selectedCustomer();
     if (!service || !customer) return;
@@ -2328,7 +2185,7 @@ export class ReservationFormModalComponent {
     });
   }
 
-  private saveReservation(dto: CreateBookingDto | CreateStationOnlyBookingDto, payment: RegisterPrepayPaymentInput | null, sendPrepayLink: boolean): void {
+  private saveReservation(dto: CreateBookingDto, payment: RegisterPrepayPaymentInput | null, sendPrepayLink: boolean): void {
     this.reservationsService.createReservation(dto).subscribe({
       next: (booking) => {
         // A payment link has to be handed to the customer before the modal closes (S15).

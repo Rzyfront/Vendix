@@ -307,7 +307,8 @@ export class CheckoutBookingDto {
   @Min(1)
   provider_id?: number;
 
-  @IsDateString()
+  // QUI-966: a non-existent day (2026-02-30) used to overflow into the next month.
+  @IsDateString({ strict: true }, { message: 'La fecha debe ser real (AAAA-MM-DD)' })
   date: string;
 
   /**
