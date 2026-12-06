@@ -1244,6 +1244,7 @@ export class ServiceSessionsService {
       });
     }
     const rentalOrderId = (existing as { rental_order_id?: number | null }).rental_order_id ?? null;
+    let returnedBookingOrderId: number | null = null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // Regla de negocio: la estación no se libera hasta cobrar la cuenta.
@@ -1313,6 +1314,7 @@ export class ServiceSessionsService {
             // voided and the order leaves the open-account state. Without a payment it is cancelled as always.
             if (await this.isPaidBookingOrder(tx, storeId, existing.order_id, existing.booking_id ?? null, id)) {
               await this.returnBookingOrder(tx, storeId, existing.order_id, id);
+              returnedBookingOrderId = existing.order_id;
             } else {
               await tx.orders.updateMany({ where: { id: existing.order_id, store_id: storeId, state: 'draft' }, data: { state: 'cancelled', updated_at: new Date() } });
             }
@@ -1341,6 +1343,16 @@ export class ServiceSessionsService {
       await this.writeProgress(tx, storeId, id, eventType, userId ?? null, dto.public_text ?? null);
       return { id, status: nextStatus, closed_at: terminal ? new Date() : null };
     });
+    if (returnedBookingOrderId) {
+      // QUI-1166: a payment that completed the booking order during the session was not invoiced (the session
+      // account is invoiced when settled). Given back as the booking order, it is invoiced like the separate
+      // rental order was when fully paid; idempotent, and a no-op while a balance is still owed.
+      try {
+        await this.orderFlow.invoicePaidBookingRentalOrder(returnedBookingOrderId);
+      } catch (error) {
+        this.logger.error(`Invoicing the booking order ${returnedBookingOrderId} of session ${id} failed: ${(error as Error).message}`);
+      }
+    }
     this.emit(storeId, id, dto.action === 'resume' ? 'resumed' : dto.action === 'pause' ? 'paused' : nextStatus, { status: nextStatus });
     return { updated, balancePending };
   }

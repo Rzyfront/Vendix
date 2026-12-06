@@ -1229,7 +1229,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
   let service: ServiceSessionsService;
   let prisma: any;
   let deposits: Record<string, jest.Mock>;
-  let orderFlow: { settlePaidServiceSessionOrder: jest.Mock };
+  let orderFlow: { settlePaidServiceSessionOrder: jest.Mock; invoicePaidBookingRentalOrder: jest.Mock };
   let events: { emit: jest.Mock };
   let shippingTax: { taxRowsForCategory: jest.Mock };
   let cashGate: { assertSessionForSales: jest.Mock };
@@ -1251,7 +1251,10 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       announceReceived: jest.fn(),
       announceRefunded: jest.fn(),
     };
-    orderFlow = { settlePaidServiceSessionOrder: jest.fn().mockResolvedValue(undefined) };
+    orderFlow = {
+      settlePaidServiceSessionOrder: jest.fn().mockResolvedValue(undefined),
+      invoicePaidBookingRentalOrder: jest.fn().mockResolvedValue(undefined),
+    };
     events = { emit: jest.fn() };
     shippingTax = { taxRowsForCategory: jest.fn().mockResolvedValue([]) };
     cashGate = { assertSessionForSales: jest.fn().mockResolvedValue(undefined) };
@@ -2752,6 +2755,9 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
               data: { state: 'created', service_session_id: null, updated_at: expect.any(Date) },
             });
             expect(svcCancelCalls(tx)).toEqual([]);
+            // A payment that completed it during the session was not invoiced: given back, it is invoiced like the
+            // separate rental order (the emitter is idempotent and skips it while a balance is owed).
+            expect(orderFlow.invoicePaidBookingRentalOrder).toHaveBeenCalledWith(149);
             expect(tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({
               where: expect.objectContaining({ id: 7, store_id: 1 }),
               data: expect.objectContaining({ status: action === 'cancel' ? 'cancelled' : 'no_show' }),
@@ -2766,6 +2772,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
           expect(svcCancelCalls(tx)).toEqual([[expect.objectContaining({ where: expect.objectContaining({ id: 149, state: 'draft' }) })]]);
           expect(release).toHaveBeenCalledWith('order', 149, 'cancelled', tx);
           expect(tx.order_items.updateMany).not.toHaveBeenCalled();
+          expect(orderFlow.invoicePaidBookingRentalOrder).not.toHaveBeenCalled();
+        });
+
+        it('un fallo del emisor al facturar la orden devuelta no deshace la cancelación', async () => {
+          jest.spyOn(service, 'findOne').mockResolvedValue(merged as any);
+          wireMerged(400000);
+          orderFlow.invoicePaidBookingRentalOrder.mockRejectedValueOnce(new Error('dian down'));
+          await expect(service.transition(21, { action: 'cancel' } as any)).resolves.toMatchObject({ status: 'cancelled' });
+          expect(orderFlow.invoicePaidBookingRentalOrder).toHaveBeenCalledWith(149);
         });
 
         it('regresión: la cuenta SVC propia de la atención (no la orden de la reserva) se cancela como siempre aunque tenga un pago', async () => {
