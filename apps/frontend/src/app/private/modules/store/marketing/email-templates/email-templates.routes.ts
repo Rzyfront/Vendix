@@ -1,4 +1,10 @@
-import { Routes } from '@angular/router';
+import { CanDeactivateFn, Routes } from '@angular/router';
+import type { EmailTemplateEditorPageComponent } from './pages/email-template-editor-page.component';
+
+/** Leaving the editor with unsaved changes asks for confirmation. */
+const confirmUnsavedChanges: CanDeactivateFn<EmailTemplateEditorPageComponent> = (
+  editor,
+) => editor.canLeave();
 
 export const emailTemplatesRoutes: Routes = [
   {
@@ -7,6 +13,7 @@ export const emailTemplatesRoutes: Routes = [
       import('./pages/email-template-editor-page.component').then(
         (c) => c.EmailTemplateEditorPageComponent,
       ),
+    canDeactivate: [confirmUnsavedChanges],
   },
   {
     path: ':id',
@@ -14,6 +21,7 @@ export const emailTemplatesRoutes: Routes = [
       import('./pages/email-template-editor-page.component').then(
         (c) => c.EmailTemplateEditorPageComponent,
       ),
+    canDeactivate: [confirmUnsavedChanges],
   },
   {
     path: '',

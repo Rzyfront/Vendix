@@ -41,6 +41,21 @@ describe('email template variables (QUI-1131)', () => {
     ).toBe('Hola amigo');
   });
 
+  it('gives every text variable a readable default (only links, images and send-time values stay empty)', () => {
+    expect(renderEmailTemplateText('Usa el código {{promotion.code}}', {})).toBe(
+      'Usa el código disponible en la tienda',
+    );
+    expect(renderEmailTemplateText('Total: {{order.total}}', {})).toBe(
+      'Total: el total de tu compra',
+    );
+    const emptyAllowed = /(url$|\.website|\.instagram|\.facebook|\.whatsapp|last_name|^extra\.)/;
+    const empty = EMAIL_TEMPLATE_VARIABLE_GROUPS.flatMap((g) => g.variables)
+      .filter((v) => !v.fallback.trim())
+      .map((v) => v.key)
+      .filter((key) => !emptyAllowed.test(key));
+    expect(empty).toEqual([]);
+  });
+
   it('never leaks the technical name of an unknown variable', () => {
     const text = renderEmailTemplateText('A{{foo.bar}}B{{ nope }}C', {});
     expect(text).toBe('ABC');

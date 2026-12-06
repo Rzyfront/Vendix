@@ -15,6 +15,7 @@ import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-h
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
 import {
   CardComponent,
+  DialogService,
   IconComponent,
   StickyHeaderActionButton,
   StickyHeaderComponent,
@@ -33,7 +34,7 @@ import {
   buildStarterEmailHtml,
   insertAt,
   serializeDocument,
-  stripScripts,
+  sanitizeEmailHtml,
   variableToken,
 } from '../utils/email-template-blocks';
 
@@ -156,8 +157,11 @@ const PREVIEW_DEBOUNCE_MS = 400;
             }
             <!-- The three panes stay mounted so the design frame keeps its
                  document; only the visible one changes. -->
+            <!-- Sandboxed without scripts: the editor reaches the document
+                 (same origin), but nothing inside the template can run. -->
             <iframe
               #designFrame
+              sandbox="allow-same-origin"
               title="Diseño del correo"
               class="h-[640px] w-full rounded-[10px] bg-white"
               [class.hidden]="loading() || view() !== 'design'"
@@ -294,6 +298,7 @@ export class EmailTemplateEditorPageComponent {
   private readonly uploads = inject(ImageUploadService);
   private readonly toast = inject(ToastService);
   private readonly sanitizer = inject(DomSanitizer);
+  private readonly dialog = inject(DialogService);
 
   private readonly designFrame =
     viewChild<ElementRef<HTMLIFrameElement>>('designFrame');
@@ -499,6 +504,18 @@ export class EmailTemplateEditorPageComponent {
     }
   }
 
+  /** Route guard: leaving with unsaved changes asks first. */
+  async canLeave(): Promise<boolean> {
+    if (!this.dirty()) return true;
+    return this.dialog.confirm({
+      title: 'Salir sin guardar',
+      message: 'Hay cambios sin guardar en la plantilla. Si sales, se perderán.',
+      confirmText: 'Salir sin guardar',
+      cancelText: 'Seguir editando',
+      confirmVariant: 'danger',
+    });
+  }
+
   private async save(): Promise<void> {
     const name = this.name().trim();
     const subject = this.subject().trim();
@@ -556,7 +573,7 @@ export class EmailTemplateEditorPageComponent {
     const doc = frame.contentDocument;
     if (!doc) return;
     doc.open();
-    doc.write(stripScripts(html));
+    doc.write(sanitizeEmailHtml(html));
     doc.close();
     doc.designMode = 'on';
     // `document.open()` drops the previous listeners, so attach them again.

@@ -5,7 +5,7 @@ import {
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { of } from 'rxjs';
-import { ToastService } from '../../../../../../shared/components';
+import { DialogService, ToastService } from '../../../../../../shared/components';
 import { ImageUploadService } from '../../../../../../shared/services/image-upload.service';
 import { EmailTemplatesService } from '../email-templates.service';
 import { EmailTemplateEditorPageComponent } from './email-template-editor-page.component';
@@ -13,6 +13,7 @@ import { EmailTemplateEditorPageComponent } from './email-template-editor-page.c
 describe('EmailTemplateEditorPageComponent (QUI-1131)', () => {
   let fixture: ComponentFixture<EmailTemplateEditorPageComponent>;
   let service: jasmine.SpyObj<EmailTemplatesService>;
+  let dialog: jasmine.SpyObj<DialogService>;
 
   const component = () => fixture.componentInstance as any;
   const host = () => fixture.nativeElement as HTMLElement;
@@ -70,6 +71,9 @@ describe('EmailTemplateEditorPageComponent (QUI-1131)', () => {
     );
     service.create.and.returnValue(of({ success: true, data: { id: 9 } as any }));
 
+    dialog = jasmine.createSpyObj('DialogService', ['confirm']);
+    dialog.confirm.and.resolveTo(false);
+
     await TestBed.configureTestingModule({
       imports: [EmailTemplateEditorPageComponent],
       providers: [
@@ -77,6 +81,7 @@ describe('EmailTemplateEditorPageComponent (QUI-1131)', () => {
         { provide: EmailTemplatesService, useValue: service },
         { provide: ImageUploadService, useValue: jasmine.createSpyObj('ImageUploadService', ['uploadFile']) },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: DialogService, useValue: dialog },
         { provide: Router, useValue: jasmine.createSpyObj('Router', ['navigate']) },
         {
           provide: ActivatedRoute,
@@ -151,5 +156,40 @@ describe('EmailTemplateEditorPageComponent (QUI-1131)', () => {
       jasmine.objectContaining({ name: 'Promo' }),
     );
     expect(component().templateId()).toBe(9);
+  });
+
+  it('never runs code pasted in the HTML: the design frame is sandboxed and sanitized', async () => {
+    await setup('5');
+    const win = window as unknown as { __qui1131Xss?: number };
+    delete win.__qui1131Xss;
+    const frame = host().querySelector(
+      'iframe[title="Diseño del correo"]',
+    ) as HTMLIFrameElement;
+    expect(frame.getAttribute('sandbox')).toBe('allow-same-origin');
+
+    component().setView('code');
+    component().onCode(
+      '<html><body><p id="ok">x</p><svg/onload=parent.__qui1131Xss=1>' +
+        '<img src="x"/onerror=parent.__qui1131Xss=1>' +
+        '<a id="l" href="jav&#x61;script:parent.__qui1131Xss=1">l</a></body></html>',
+    );
+    await settle(100);
+
+    const doc = designDoc();
+    expect(doc.getElementById('ok')).not.toBeNull();
+    expect(doc.querySelector('svg')).toBeNull();
+    expect(doc.querySelector('[onerror],[onload]')).toBeNull();
+    expect(doc.getElementById('l')?.getAttribute('href')).toBe('#');
+    expect(win.__qui1131Xss).toBeUndefined();
+  });
+
+  it('asks before leaving with unsaved changes', async () => {
+    await setup('5');
+    expect(await component().canLeave()).toBeTrue();
+    expect(dialog.confirm).not.toHaveBeenCalled();
+
+    component().onName('Cambio');
+    expect(await component().canLeave()).toBeFalse();
+    expect(dialog.confirm).toHaveBeenCalled();
   });
 });

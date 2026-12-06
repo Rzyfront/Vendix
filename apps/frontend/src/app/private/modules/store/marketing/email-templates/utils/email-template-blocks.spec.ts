@@ -3,7 +3,7 @@ import {
   appendBlock,
   buildStarterEmailHtml,
   insertAt,
-  stripScripts,
+  sanitizeEmailHtml,
   variableToken,
 } from './email-template-blocks';
 
@@ -49,13 +49,31 @@ describe('email template blocks (QUI-1131)', () => {
   });
 
   it('strips scripts and inline handlers before the designer renders the HTML', () => {
+    const body = (html: string) =>
+      new DOMParser().parseFromString(sanitizeEmailHtml(html), 'text/html').body
+        .innerHTML;
+    expect(body('<p onclick="x()">a</p><script>alert(1)</script>')).toBe('<p>a</p>');
     expect(
-      stripScripts('<p onclick="x()">a</p><script>alert(1)</script>'),
-    ).toBe('<p>a</p>');
-    expect(
-      stripScripts(
-        '<iframe src="x"></iframe><a href="javascript:alert(1)">b</a><base href="y">',
-      ),
+      body('<iframe src="x"></iframe><a href="javascript:alert(1)">b</a><base href="y">'),
     ).toBe('<a href="#">b</a>');
+  });
+
+  it('neutralizes the regex-bypass payloads', () => {
+    const body = (html: string) =>
+      new DOMParser().parseFromString(sanitizeEmailHtml(html), 'text/html').body
+        .innerHTML;
+    expect(body('<svg/onload=alert(1)>')).toBe('');
+    expect(body('<img src="x"/onerror=alert(1)>')).toBe('<img src="x">');
+    expect(body('<a href=javascript:alert(1)>a</a>')).toBe('<a href="#">a</a>');
+    expect(body('<a href="jav&#x61;script:alert(1)">a</a>')).toBe('<a href="#">a</a>');
+    expect(body('<p>Compra online = ahorro</p>')).toBe('<p>Compra online = ahorro</p>');
+  });
+
+  it('keeps the starter template intact', () => {
+    const starter = buildStarterEmailHtml();
+    const clean = sanitizeEmailHtml(starter);
+    expect(clean).toContain('data-vx-content="true"');
+    expect(clean).toContain('src="{{store.logo_url}}"');
+    expect(clean).toContain('href="{{store.website}}"');
   });
 });

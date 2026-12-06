@@ -105,6 +105,11 @@ export class S3Service {
     this.s3Client = new S3Client(s3Config);
   }
 
+  /** Bucket the keys of this service belong to. */
+  getBucketName(): string {
+    return this.bucketName;
+  }
+
   /**
    * Optimizes and uploads an image to S3. Optionally generates a thumbnail.
    */

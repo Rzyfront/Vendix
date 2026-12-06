@@ -78,8 +78,9 @@ export class EmailTemplatesController {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
 
+    // QUI-1131: never touch Marketing → Plantillas de correo rows here.
     const existing = await this.prisma.email_templates.findFirst({
-      where: { event_type: eventType },
+      where: { event_type: eventType, kind: 'event' },
     });
 
     let result;
@@ -116,8 +117,9 @@ export class EmailTemplatesController {
   @Delete(':eventType')
   @Permissions('store:settings:write')
   async delete(@Param('eventType') eventType: string) {
+    // QUI-1131: never touch Marketing → Plantillas de correo rows here.
     const existing = await this.prisma.email_templates.findFirst({
-      where: { event_type: eventType },
+      where: { event_type: eventType, kind: 'event' },
     });
 
     if (existing) {

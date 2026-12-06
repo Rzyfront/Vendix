@@ -6,6 +6,10 @@
  * from the data map; a missing or empty value falls back to the inline
  * default, then to the catalog default. The technical name of a variable
  * never reaches the recipient: an unknown variable renders as an empty string.
+ *
+ * Every text variable has a readable catalog default. Only links, images,
+ * the last name (it follows the first name) and the values always known at
+ * send time (`extra.*`) default to empty: a made-up URL would be worse.
  */
 
 export interface EmailTemplateVariable {
@@ -33,22 +37,22 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
         { key: 'customer.first_name', label: 'Nombre', fallback: 'cliente', sample: 'María' },
         { key: 'customer.last_name', label: 'Apellido', fallback: '', sample: 'García' },
         { key: 'customer.full_name', label: 'Nombre completo', fallback: 'cliente', sample: 'María García' },
-        { key: 'customer.email', label: 'Correo', fallback: '', sample: 'maria@correo.com' },
-        { key: 'customer.phone', label: 'Teléfono', fallback: '', sample: '300 123 4567' },
-        { key: 'customer.document_number', label: 'Documento', fallback: '', sample: '1.020.304.050' },
-        { key: 'customer.segment', label: 'Segmento', fallback: '', sample: 'Clientes frecuentes' },
+        { key: 'customer.email', label: 'Correo', fallback: 'tu correo', sample: 'maria@correo.com' },
+        { key: 'customer.phone', label: 'Teléfono', fallback: 'tu teléfono', sample: '300 123 4567' },
+        { key: 'customer.document_number', label: 'Documento', fallback: 'tu documento', sample: '1.020.304.050' },
+        { key: 'customer.segment', label: 'Segmento', fallback: 'nuestros clientes', sample: 'Clientes frecuentes' },
       ],
     },
     {
       key: 'order',
       label: 'Orden',
       variables: [
-        { key: 'order.number', label: 'Número', fallback: '', sample: 'ORD-001245' },
-        { key: 'order.total', label: 'Total', fallback: '', sample: '$ 185.900' },
-        { key: 'order.status', label: 'Estado', fallback: '', sample: 'Entregada' },
-        { key: 'order.date', label: 'Fecha', fallback: '', sample: '6 de diciembre de 2026' },
-        { key: 'order.items_count', label: 'Cantidad de ítems', fallback: '', sample: '3' },
-        { key: 'order.items_summary', label: 'Resumen de ítems', fallback: '', sample: '2 × Camiseta básica, 1 × Gorra' },
+        { key: 'order.number', label: 'Número', fallback: 'tu pedido', sample: 'ORD-001245' },
+        { key: 'order.total', label: 'Total', fallback: 'el total de tu compra', sample: '$ 185.900' },
+        { key: 'order.status', label: 'Estado', fallback: 'en proceso', sample: 'Entregada' },
+        { key: 'order.date', label: 'Fecha', fallback: 'la fecha de tu compra', sample: '6 de diciembre de 2026' },
+        { key: 'order.items_count', label: 'Cantidad de ítems', fallback: 'varios', sample: '3' },
+        { key: 'order.items_summary', label: 'Resumen de ítems', fallback: 'tus productos', sample: '2 × Camiseta básica, 1 × Gorra' },
         { key: 'order.url', label: 'Enlace a la orden', fallback: '', sample: 'https://mitienda.vendix.com/orden/ORD-001245' },
       ],
     },
@@ -56,19 +60,19 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
       key: 'booking',
       label: 'Reserva',
       variables: [
-        { key: 'booking.service', label: 'Servicio', fallback: '', sample: 'Limpieza facial premium' },
-        { key: 'booking.date', label: 'Fecha', fallback: '', sample: '15 de diciembre de 2026' },
-        { key: 'booking.time', label: 'Hora', fallback: '', sample: '10:00 a. m.' },
+        { key: 'booking.service', label: 'Servicio', fallback: 'tu servicio', sample: 'Limpieza facial premium' },
+        { key: 'booking.date', label: 'Fecha', fallback: 'la fecha acordada', sample: '15 de diciembre de 2026' },
+        { key: 'booking.time', label: 'Hora', fallback: 'la hora acordada', sample: '10:00 a. m.' },
         { key: 'booking.provider', label: 'Profesional', fallback: 'nuestro equipo', sample: 'Ana López' },
-        { key: 'booking.number', label: 'Número', fallback: '', sample: 'BK-001234' },
+        { key: 'booking.number', label: 'Número', fallback: 'tu reserva', sample: 'BK-001234' },
       ],
     },
     {
       key: 'product',
       label: 'Producto',
       variables: [
-        { key: 'product.name', label: 'Nombre', fallback: '', sample: 'Camiseta básica' },
-        { key: 'product.price', label: 'Precio', fallback: '', sample: '$ 59.900' },
+        { key: 'product.name', label: 'Nombre', fallback: 'nuestros productos', sample: 'Camiseta básica' },
+        { key: 'product.price', label: 'Precio', fallback: 'precio especial', sample: '$ 59.900' },
         { key: 'product.image_url', label: 'Imagen (URL)', fallback: '', sample: 'https://placehold.co/600x400/png?text=Producto' },
         { key: 'product.url', label: 'Enlace', fallback: '', sample: 'https://mitienda.vendix.com/producto/camiseta-basica' },
       ],
@@ -77,10 +81,10 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
       key: 'promotion',
       label: 'Promoción',
       variables: [
-        { key: 'promotion.name', label: 'Nombre', fallback: '', sample: 'Temporada navideña' },
-        { key: 'promotion.discount', label: 'Descuento', fallback: '', sample: '20 %' },
-        { key: 'promotion.code', label: 'Código', fallback: '', sample: 'NAVIDAD20' },
-        { key: 'promotion.valid_until', label: 'Vigencia', fallback: '', sample: '31 de diciembre de 2026' },
+        { key: 'promotion.name', label: 'Nombre', fallback: 'nuestra promoción', sample: 'Temporada navideña' },
+        { key: 'promotion.discount', label: 'Descuento', fallback: 'un descuento especial', sample: '20 %' },
+        { key: 'promotion.code', label: 'Código', fallback: 'disponible en la tienda', sample: 'NAVIDAD20' },
+        { key: 'promotion.valid_until', label: 'Vigencia', fallback: 'agotar existencias', sample: '31 de diciembre de 2026' },
       ],
     },
     {
@@ -89,9 +93,9 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
       variables: [
         { key: 'store.name', label: 'Nombre', fallback: 'nuestra tienda', sample: 'Tienda Demo' },
         { key: 'store.logo_url', label: 'Logo (URL)', fallback: '', sample: 'https://placehold.co/240x80/png?text=Logo' },
-        { key: 'store.address', label: 'Dirección', fallback: '', sample: 'Calle 10 # 5-20, Riohacha' },
-        { key: 'store.phone', label: 'Teléfono', fallback: '', sample: '605 727 0000' },
-        { key: 'store.email', label: 'Correo', fallback: '', sample: 'hola@tiendademo.com' },
+        { key: 'store.address', label: 'Dirección', fallback: 'nuestra tienda', sample: 'Calle 10 # 5-20, Riohacha' },
+        { key: 'store.phone', label: 'Teléfono', fallback: 'nuestros canales de atención', sample: '605 727 0000' },
+        { key: 'store.email', label: 'Correo', fallback: 'nuestros canales de atención', sample: 'hola@tiendademo.com' },
         { key: 'store.website', label: 'Sitio web', fallback: '', sample: 'https://tiendademo.vendix.com' },
         { key: 'store.instagram', label: 'Instagram', fallback: '', sample: 'https://instagram.com/tiendademo' },
         { key: 'store.facebook', label: 'Facebook', fallback: '', sample: 'https://facebook.com/tiendademo' },

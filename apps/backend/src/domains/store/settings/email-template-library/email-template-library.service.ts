@@ -7,6 +7,7 @@ import { S3Service } from '@common/services/s3.service';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { sanitizeEmailHtml } from '../../../../email/services/email-html-sanitizer';
 import {
   EMAIL_TEMPLATE_VARIABLE_GROUPS,
   buildSampleEmailTemplateData,
@@ -22,40 +23,35 @@ import {
 
 export const EMAIL_TEMPLATE_LIBRARY_KIND = 'library';
 const LIBRARY_EVENT_PREFIX = 'library_';
-/** Store files live under `organizations/...` (see S3PathHelper). */
-const OWN_KEY_PREFIX = 'organizations/';
+
+export { sanitizeEmailHtml };
 
 /**
- * Removes what an email client would never run anyway and what could run in
- * the admin's own browser: `<script>` blocks, embedded frames/objects,
- * `<base>`, meta refreshes, inline `on*=` handlers and `javascript:` URLs.
- * The designer keeps everything else untouched.
+ * S3 keys of a store may only point inside its own organization folder
+ * (`organizations/{slug}-{org_id}/…`, or the legacy `organizations/{org_id}/…`).
+ * Anything else is never converted into a key nor signed.
  */
-export function sanitizeEmailHtml(html: string): string {
-  return (html ?? '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<script\b[^>]*\/?>/gi, '')
-    .replace(/<(iframe|object|embed|applet|frameset)\b[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<\/?(iframe|object|embed|applet|frameset|frame|base)\b[^>]*>/gi, '')
-    .replace(/<meta\b[^>]*http-equiv[^>]*>/gi, '')
-    .replace(/\s+srcdoc\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(
-      /(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi,
-      '$1=$2#$2',
-    );
+export function ownKeyPattern(organizationId: number | undefined): RegExp | null {
+  if (!organizationId) return null;
+  return new RegExp(`^organizations/(?:[^/]*-)?${organizationId}/`);
 }
 
 /**
  * Presigned URLs expire, so an uploaded image is stored by its S3 key and
- * signed again every time the template is read. URLs of other hosts stay.
+ * signed again every time the template is read. URLs of other hosts, other
+ * buckets or other organizations stay as they are.
  */
-export function imageSourcesToKeys(html: string): string {
+export function imageSourcesToKeys(
+  html: string,
+  ownKey: RegExp | null,
+  bucketName?: string,
+): string {
   return (html ?? '').replace(
     /(\bsrc\s*=\s*)(["'])(https?:\/\/[^"']+)\2/gi,
     (match, prefix: string, quote: string, url: string) => {
-      const key = extractS3KeyFromUrl(url.replace(/&amp;/g, '&'));
-      if (!key || key === url || !key.startsWith(OWN_KEY_PREFIX)) return match;
+      if (!ownKey) return match;
+      const key = extractS3KeyFromUrl(url.replace(/&amp;/g, '&'), bucketName);
+      if (!key || key === url || !ownKey.test(key)) return match;
       return `${prefix}${quote}${key}${quote}`;
     },
   );
@@ -193,7 +189,15 @@ export class EmailTemplateLibraryService {
   }
 
   private normalizeHtml(html: string): string {
-    return imageSourcesToKeys(sanitizeEmailHtml(html));
+    return imageSourcesToKeys(
+      sanitizeEmailHtml(html),
+      this.ownKeyPattern(),
+      this.s3Service.getBucketName(),
+    );
+  }
+
+  private ownKeyPattern(): RegExp | null {
+    return ownKeyPattern(RequestContextService.getContext()?.organization_id);
   }
 
   private usedVariables(subject: string, html: string): string[] {
@@ -201,8 +205,16 @@ export class EmailTemplateLibraryService {
   }
 
   private async signImageKeys(html: string): Promise<string> {
+    const ownKey = this.ownKeyPattern();
+    if (!ownKey) return html;
     const pattern = /(\bsrc\s*=\s*)(["'])(organizations\/[^"']+)\2/gi;
-    const keys = [...new Set([...html.matchAll(pattern)].map((m) => m[3]))];
+    const keys = [
+      ...new Set(
+        [...html.matchAll(pattern)]
+          .map((m) => m[3])
+          .filter((key) => ownKey.test(key)),
+      ),
+    ];
     if (!keys.length) return html;
 
     const signed = new Map<string, string>();

@@ -136,19 +136,95 @@ export function serializeDocument(doc: Document): string {
   return `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`;
 }
 
-/**
- * Nothing executable reaches the designer (it renders the HTML in a
- * same-origin frame). The backend applies the same rules when saving.
+/*
+ * Allowlist sanitizer, mirror of the backend one
+ * (`apps/backend/src/email/services/email-html-sanitizer.ts`). It uses the
+ * browser's own parser, so what is checked is exactly what the designer
+ * frame renders; the frame is also sandboxed without scripts.
  */
-export function stripScripts(html: string): string {
-  return (html ?? '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<script\b[^>]*\/?>/gi, '')
-    .replace(/<(iframe|object|embed|applet|frameset)\b[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<\/?(iframe|object|embed|applet|frameset|frame|base)\b[^>]*>/gi, '')
-    .replace(/<meta\b[^>]*http-equiv[^>]*>/gi, '')
-    .replace(/\s+(on[a-z]+|srcdoc)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
+const ALLOWED_TAGS = new Set([
+  'html', 'head', 'body', 'meta', 'title', 'style',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption',
+  'colgroup', 'col',
+  'div', 'span', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'a', 'img', 'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'small', 'big',
+  'sup', 'sub', 'blockquote', 'pre', 'code', 'ul', 'ol', 'li', 'dl', 'dt',
+  'dd', 'center', 'font', 'section', 'header', 'footer', 'article', 'main',
+  'nav', 'aside', 'figure', 'figcaption', 'address', 'abbr', 'cite', 'q',
+  'mark', 'del', 'ins', 'wbr', 'label',
+]);
+
+/** Removed together with their content. Any other unknown tag is unwrapped. */
+const DROP_WITH_CONTENT = new Set([
+  'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+  'noscript', 'noembed', 'noframes', 'template', 'xmp', 'plaintext',
+  'textarea', 'select', 'svg', 'math', 'base', 'link',
+]);
+
+const ALLOWED_ATTRIBUTES = new Set([
+  'style', 'class', 'id', 'align', 'valign', 'width', 'height', 'bgcolor',
+  'background', 'border', 'cellpadding', 'cellspacing', 'color', 'dir',
+  'lang', 'title', 'role', 'colspan', 'rowspan', 'face', 'size', 'alt',
+  'src', 'href', 'target', 'rel', 'name', 'content', 'charset', 'type',
+  'media', 'xmlns', 'start', 'scope', 'nowrap',
+]);
+
+const URL_ATTRIBUTES = new Set(['href', 'src', 'background']);
+const SAFE_SCHEMES = new Set(['http', 'https', 'mailto', 'tel', 'cid']);
+const DANGEROUS_CSS = /expression\s*\(|javascript:|vbscript:|behavior\s*:|-moz-binding/;
+
+/**
+ * Keeps only email-safe tags and attributes: no scripts, frames, SVG, inline
+ * handlers, meta refreshes or `javascript:` URLs, however they are encoded.
+ * Returns a full document.
+ */
+export function sanitizeEmailHtml(html: string): string {
+  const doc = new DOMParser().parseFromString(html ?? '', 'text/html');
+  for (const element of Array.from(doc.querySelectorAll('*'))) {
+    const tag = element.tagName.toLowerCase();
+    if (
+      DROP_WITH_CONTENT.has(tag) ||
+      (tag === 'meta' && element.hasAttribute('http-equiv'))
+    ) {
+      element.remove();
+      continue;
+    }
+    if (!ALLOWED_TAGS.has(tag)) {
+      element.replaceWith(...Array.from(element.childNodes));
+      continue;
+    }
+    for (const { name, value } of Array.from(element.attributes)) {
+      if (!isAllowedAttribute(name)) {
+        element.removeAttribute(name);
+      } else if (URL_ATTRIBUTES.has(name) && !isSafeUrl(value, name === 'src')) {
+        element.setAttribute(name, '#');
+      } else if (name === 'style' && DANGEROUS_CSS.test(normalizeUrl(value))) {
+        element.removeAttribute(name);
+      }
+    }
+  }
+  return serializeDocument(doc);
+}
+
+function isAllowedAttribute(name: string): boolean {
+  return (
+    ALLOWED_ATTRIBUTES.has(name) ||
+    /^data-[a-z0-9_.-]+$/.test(name) ||
+    /^aria-[a-z]+$/.test(name)
+  );
+}
+
+function isSafeUrl(raw: string, isImageSource: boolean): boolean {
+  const url = normalizeUrl(raw);
+  const scheme = /^([a-z][a-z0-9+.-]*):/.exec(url)?.[1];
+  if (!scheme) return !/^[^/?#]*[:&]/.test(url) || url.startsWith('{{');
+  if (SAFE_SCHEMES.has(scheme)) return true;
+  return isImageSource && url.startsWith('data:image/');
+}
+
+/** Attribute values come decoded; drop what browsers ignore in a URL. */
+function normalizeUrl(value: string): string {
+  return value.replace(/[\u0000-\u0020\u007f-\u009f]/g, '').toLowerCase();
 }
 
 function clamp(value: number, min: number, max: number): number {
