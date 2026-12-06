@@ -42,6 +42,8 @@ export interface PromptData {
   label?: string;
   /** Optional helper line under the field. */
   helperText?: string;
+  /** Optional live helper computed from the typed value; wins over `helperText`. */
+  helperFor?: (value: string) => string;
   /** Optional max length of the field. */
   maxLength?: number;
   confirmVariant?: 'primary' | 'danger';
@@ -189,6 +191,7 @@ export class DialogService {
       this.setInput(componentRef, 'inputType', data.inputType);
       this.setInput(componentRef, 'label', data.label);
       this.setInput(componentRef, 'helperText', data.helperText);
+      this.setInput(componentRef, 'helperFor', data.helperFor);
       this.setInput(componentRef, 'maxLength', data.maxLength);
       this.setInput(componentRef, 'confirmVariant', data.confirmVariant);
       this.setInput(componentRef, 'size', config.size);

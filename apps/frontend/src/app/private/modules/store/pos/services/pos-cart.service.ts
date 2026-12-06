@@ -1585,8 +1585,7 @@ export class PosCartService {
 
   /** Name of a plan line: the package name plus its people (and per-person price). */
   private planLabel(booking: CartItemBooking, baseName: string, unitPrice: number): string {
-    const totalPax =
-      booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
+    const totalPax = this.planTotalPax(booking);
     return planLineName(
       baseName,
       {
@@ -1605,21 +1604,61 @@ export class PosCartService {
    * edit; the server names the order line with the same rule. Not a plan line: null.
    */
   private planLabelAtPrice(item: CartItem, finalPrice: number): string | null {
+    const unitPrice = this.planUnitPriceAtPrice(item, finalPrice);
+    const booking = item.booking;
+    if (unitPrice === null || !booking?.plan_base_name) return null;
+    return this.planLabel(booking, booking.plan_base_name, unitPrice);
+  }
+
+  /** Unit (per-person) price a plan line shows when its total is edited to `finalPrice`. */
+  private planUnitPriceAtPrice(item: CartItem, finalPrice: number): number | null {
     const booking = item.booking;
     const quotedUnit = Number(booking?.quoted_unit_price ?? booking?.quoted_price);
     if (!booking?.plan_base_name || booking.pax_adults == null || !Number.isFinite(quotedUnit)) {
       return null;
     }
     const original = Number(item.originalFinalPrice ?? item.finalPrice);
-    const totalPax =
-      booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
+    const totalPax = this.planTotalPax(booking);
     const unitPrice =
       original > 0
         ? (quotedUnit * finalPrice) / original
         : totalPax > 0
           ? finalPrice / totalPax
           : quotedUnit;
-    return this.planLabel(booking, booking.plan_base_name, this.roundMoney(unitPrice));
+    return this.roundMoney(unitPrice);
+  }
+
+  private planTotalPax(booking: CartItemBooking): number {
+    return booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
+  }
+
+  /**
+   * QUI-1158 pulido: texts of the «Editar precio de venta» dialog for a per-person package.
+   * The line holds the whole group, so the field is labelled as the group total and the
+   * helper previews the per-person price the line will show. Any other line: null (the
+   * dialog keeps its usual texts).
+   */
+  planPriceEditHints(
+    item: CartItem,
+  ): { label: string; helperFor: (value: string) => string } | null {
+    const booking = item.booking;
+    if (booking?.plan_price_mode !== 'per_person' || this.planUnitPriceAtPrice(item, 0) === null) {
+      return null;
+    }
+    const totalPax = this.planTotalPax(booking);
+    const people = `${totalPax} ${totalPax === 1 ? 'persona' : 'personas'}`;
+    return {
+      label: `Precio total del grupo (${people})`,
+      helperFor: (value: string) => {
+        const text = String(value ?? '').trim();
+        const price = Number(text);
+        if (!text || !Number.isFinite(price) || price < 0) {
+          return `Escribe el total del grupo de ${people}.`;
+        }
+        const unit = this.planUnitPriceAtPrice(item, price) ?? 0;
+        return `Quedan ${people} × ${this.currencyFormat.format(unit)} por persona.`;
+      },
+    };
   }
 
   /** Immutable update of the schedule stored on one cart line. */

@@ -2079,11 +2079,14 @@ private cartService = inject(PosCartService);
       return;
     }
 
+    // QUI-1158 pulido: a per-person package edits the group total and previews the per person price.
+    const planHints = this.cartService.planPriceEditHints(item);
     const value = await this.dialogService.prompt(
       {
         title: 'Editar precio de venta',
         message: item.product.name,
         placeholder: 'Precio final',
+        ...(planHints ? { label: planHints.label, helperFor: planHints.helperFor } : {}),
         defaultValue: item.finalPrice.toString(),
         confirmText: 'Actualizar',
         cancelText: 'Cancelar',
@@ -2120,7 +2123,9 @@ private cartService = inject(PosCartService);
       .subscribe({
         next: () => this.toastService.success('Precio actualizado'),
         error: (error) =>
-          this.toastService.error(error.message || 'Error al actualizar precio'),
+          this.toastService.error(
+            extractApiErrorMessage(error) || 'No se pudo actualizar el precio',
+          ),
       });
   }
 

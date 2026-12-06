@@ -1,8 +1,8 @@
 import { signal, type EnvironmentProviders, type Provider, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { of } from 'rxjs';
-import { provideHttpClient } from '@angular/common/http';
+import { of, throwError } from 'rxjs';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { PosCartComponent } from './pos-cart.component';
@@ -531,5 +531,120 @@ describe('PosCartComponent · personas del paquete por persona (QUI-1164)', () =
     button('Aumentar cantidad').click();
     expect(updateCartItem).toHaveBeenCalledWith({ itemId: 'line-paquete', quantity: 3 });
     expect(updatePlanLinePax).not.toHaveBeenCalled();
+  });
+});
+
+describe('PosCartComponent · editar precio (QUI-1158 pulido)', () => {
+  let component: PosCartComponent;
+  let prompt: jasmine.Spy;
+  let toastError: jasmine.Spy;
+  let toastSuccess: jasmine.Spy;
+  let updateCartItemPrice: jasmine.Spy;
+  let planPriceEditHints: jasmine.Spy;
+
+  const tourLine = {
+    id: 'line-tour',
+    itemType: 'product',
+    product: {
+      id: 972,
+      name: 'Tour Isla (4 personas × $850000)',
+      allow_pos_price_override: true,
+      track_inventory: false,
+    },
+    quantity: 1,
+    unitPrice: 3400000,
+    finalPrice: 3400000,
+    totalPrice: 3400000,
+    taxAmount: 0,
+    addedAt: new Date(),
+  } as unknown as CartItem;
+
+  function setup(): void {
+    const summary = { subtotal: 0, taxAmount: 0, discountAmount: 0, total: 0, itemCount: 1, totalItems: 1 };
+    const cartState = signal<CartState>({ items: [tourLine], summary } as unknown as CartState);
+    updateCartItemPrice = jasmine.createSpy('updateCartItemPrice').and.returnValue(of(cartState()));
+    planPriceEditHints = jasmine.createSpy('planPriceEditHints').and.returnValue({
+      label: 'Precio total del grupo (4 personas)',
+      helperFor: () => 'Quedan 4 personas × $750000 por persona.',
+    });
+    prompt = jasmine.createSpy('prompt').and.returnValues(
+      Promise.resolve('3000000'),
+      Promise.resolve('precio negociado'),
+    );
+    toastError = jasmine.createSpy('error');
+    toastSuccess = jasmine.createSpy('success');
+    TestBed.configureTestingModule({
+      imports: [PosCartComponent],
+      providers: [
+        ...cartProviders(
+          loose({
+            cartState,
+            cartSummary: signal(summary),
+            isEmpty: of(false),
+            updateCartItemPrice,
+            planPriceEditHints,
+            planPaxPending: signal<ReadonlyMap<string, number>>(new Map()),
+            getPromotionTierProgress: () => [],
+            getCurrentState: () => cartState(),
+          }),
+        ),
+        { provide: ToastService, useValue: loose({ error: toastError, success: toastSuccess }) },
+        { provide: DialogService, useValue: loose({ prompt }) },
+        {
+          provide: AuthFacade,
+          useValue: loose({
+            userPermissions: signal<string[]>(['store:pos:price_override']),
+            userRoles: signal<string[]>([]),
+          }),
+        },
+      ],
+    });
+    TestBed.overrideComponent(PosCartComponent, { set: { template: '' } });
+    component = TestBed.createComponent(PosCartComponent).componentInstance;
+  }
+
+  it('paquete por persona: el diálogo pide el total del grupo y anticipa el precio por persona', async () => {
+    setup();
+    await component.editItemPrice(tourLine);
+    expect(planPriceEditHints).toHaveBeenCalledWith(tourLine);
+    const data = prompt.calls.first().args[0];
+    expect(data.label).toBe('Precio total del grupo (4 personas)');
+    expect(data.helperFor('3000000')).toBe('Quedan 4 personas × $750000 por persona.');
+    expect(updateCartItemPrice).toHaveBeenCalledWith({
+      itemId: 'line-tour',
+      finalPrice: 3000000,
+      reason: 'precio negociado',
+    });
+    expect(toastSuccess).toHaveBeenCalledWith('Precio actualizado');
+  });
+
+  it('no regresión: un servicio simple conserva el diálogo de siempre («Precio final», sin pistas)', async () => {
+    setup();
+    planPriceEditHints.and.returnValue(null);
+    await component.editItemPrice(tourLine);
+    const data = prompt.calls.first().args[0];
+    expect(data.placeholder).toBe('Precio final');
+    expect(data.label).toBeUndefined();
+    expect(data.helperFor).toBeUndefined();
+  });
+
+  it('el servidor rechaza la edición: el cajero lee el motivo en español, no «Http failure response…»', async () => {
+    setup();
+    updateCartItemPrice.and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 403,
+            statusText: 'Forbidden',
+            url: 'https://api.vendix.com/store/orders/123/items',
+            error: { message: 'No tienes permiso para realizar esta operación en POS.' },
+          }),
+      ),
+    );
+    await component.editItemPrice(tourLine);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    const message = toastError.calls.first().args[0] as string;
+    expect(message).toBe('No tienes permiso para realizar esta operación en POS.');
+    expect(message).not.toContain('Http failure response');
   });
 });
