@@ -213,7 +213,7 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
       unit_price: 850_000,
       price_mode: 'per_group',
       total_pax: 4,
-      return_date: '2099-07-03',
+      return_date: '2099-07-04',
       label: 'Expedición Cabo (paquete para 4 personas)',
       group_sized: true,
     });
@@ -235,7 +235,7 @@ describe('ServicePlanPublicService.quotePlan (S7)', () => {
 
   it('con evento: usa el precio del evento y su fecha', async () => {
     const quote = await build().quotePlan(10, { departure_id: 2, pax_adults: 2 });
-    expect(quote).toMatchObject({ price: 1_500_000, return_date: '2099-02-12' });
+    expect(quote).toMatchObject({ price: 1_500_000, return_date: '2099-02-13' });
   });
 
   it('valida mín–máx, adultos, cupos, evento y fecha pasada con el código del servidor', async () => {

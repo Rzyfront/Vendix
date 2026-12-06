@@ -13,7 +13,7 @@ import {
   planUnitPriceOf,
   planLineName,
   planShowsGroupSize,
-  planReturnDate,
+  planEndDate,
   resolvePlanPrice,
   type PlanPriceMode,
 } from '../../store/reservations/service-plans/service-plan-pricing.util';
@@ -322,7 +322,8 @@ export class ServicePlanPublicService {
 
     let returnDate: string | null = null;
     if (date && isMultiDayPlan(product)) {
-      const end = planReturnDate(date, planDaysOf(product) ?? 1);
+      // Ticket A: N días = N × 24 h desde la entrada (termina salida + N).
+      const end = planEndDate(date, planDaysOf(product) ?? 1);
       returnDate = end === date ? null : end;
     }
     return {

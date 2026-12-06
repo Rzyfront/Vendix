@@ -701,6 +701,20 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
     expect(c.isPlan()).toBeTrue();
   });
 
+  it('PR #1701 r2 P2-2: «Termina» usa la hora de la franja elegida (la misma que se guarda)', () => {
+    const c = create({ ...plan, booking_mode: 'provider_required', requires_booking: true });
+    expect(c.formatPlanEnd('2030-01-17')).toContain('12:00');
+    c.selectedSlot.set({ date: '2030-01-15', start_time: '09:00', end_time: '09:00' } as any);
+    expect(c.formatPlanEnd('2030-01-17')).toContain('9:00');
+    expect(c.formatPlanEnd('2030-01-17')).not.toContain('12:00');
+  });
+
+  it('PR #1701 r2 P2-2: con hora de llegada configurada, «Termina» usa esa hora', () => {
+    const arrival = create({ ...plan, booking_mode: 'provider_required', requires_booking: true, service_arrival_time: '07:30' });
+    arrival.selectedSlot.set({ date: '2030-01-15', start_time: '09:00', end_time: '09:00' } as any);
+    expect(arrival.formatPlanEnd('2030-01-17')).toContain('7:30');
+  });
+
   it('un servicio que no es plan no manda personas ni cotiza', () => {
     const c = create({ id: 7, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60, final_price: 30000 });
     c.onDateSelected('2030-01-15');

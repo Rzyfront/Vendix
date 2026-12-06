@@ -52,7 +52,7 @@ import {
 } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
-  computePlanReturnDate,
+  computePlanEndDate,
   planPriceFailureMessage,
   planPriceSummary,
   resolvePlanPackagePrice,
@@ -398,10 +398,40 @@ export class ReservationFormModalComponent {
       (this.isMultiDayPlanBooking() || (this.planUsesDeparture() && !!this.selectedDeparture()?.departure_time)),
   );
   readonly planTotalPax = computed(() => (Number(this.paxAdults()) || 0) + (Number(this.paxChildren()) || 0));
+  /** Ticket A: a package of N days ends N × 24 h after its entry (departure + N, same time). */
   readonly planReturnDate = computed(() => {
     const date = this.selectedDate();
-    return this.isMultiDayPlanBooking() && date ? computePlanReturnDate(date, this.planDays()) : '';
+    return this.isMultiDayPlanBooking() && date ? computePlanEndDate(date, this.planDays()) : '';
   });
+  /**
+   * PR #1701 r2 (P2-1): entry hour the desk picks for a package of days booked on a free
+   * date when the service has no arrival time ('' = 00:00, as before).
+   */
+  readonly planEntryInput = signal('');
+  /** The package of days asks its entry hour: free date and no arrival time configured. */
+  readonly planAsksEntryTime = computed(
+    () => this.isMultiDayPlanBooking() && !this.planUsesDeparture() && !this.arrivalTime(),
+  );
+  /**
+   * Entry (and end) time of a package of days: the service arrival time, else the hour
+   * picked on a free date, else 00:00 (as the backend).
+   */
+  readonly planEntryTime = computed(
+    () => this.arrivalTime() ?? ((this.planAsksEntryTime() && this.planEntryInput()) || '00:00'),
+  );
+  /**
+   * PR #1701 r2 (P1-1): a package of days on a free date whose service requires a
+   * professional keeps the guide busy for its N × 24 h: the desk picks one or leaves it to
+   * the automatic assignment (the backend assigns a free one and checks the agenda). An
+   * event package (departure) keeps booking without a professional.
+   */
+  readonly planNeedsProvider = computed(
+    () => this.isMultiDayPlanBooking() && !this.isFreeBooking() && !this.planUsesDeparture(),
+  );
+  readonly planProviderOptions = computed(() => [
+    { value: '', label: 'Asignar automáticamente' },
+    ...this.providers().map((provider) => ({ value: String(provider.id), label: providerDisplayName(provider) })),
+  ]);
   readonly planPrice = computed(() => {
     const plan = this.planDetail();
     const service = this.selectedService();
@@ -1333,7 +1363,11 @@ export class ReservationFormModalComponent {
     this.selectedProvider.set(null);
     this.providers.set([]);
     if (service.requires_station) this.loadStations();
-    if (isProviderOptional(service.booking_mode)) this.loadFreeProviders(service.id);
+    this.planEntryInput.set('');
+    // F9 (free/hybrid booking) and PR #1701 r2 (a package may need its guide on step 0).
+    if (isProviderOptional(service.booking_mode) || service.service_pricing_type === 'package') {
+      this.loadFreeProviders(service.id);
+    }
   }
 
   /** QUI-1167: stations are read once on open to know whether «Sin servicio» is offered. */
@@ -1451,8 +1485,8 @@ export class ReservationFormModalComponent {
         return;
       }
       if (this.isMultiDayPlanBooking()) {
-        // A plan of days has no time slot: it takes the whole days.
-        this.startTime.set('00:00');
+        // A plan of days has no time slot: it runs N × 24 h from its entry.
+        this.startTime.set(this.planEntryTime());
         this.endTime.set('23:59');
       } else {
         // Hourly plan on a departure: starts at the departure time and lasts the service duration.
@@ -2208,9 +2242,11 @@ export class ReservationFormModalComponent {
 
     if (this.isPlan()) {
       if (this.isMultiDayPlanBooking()) {
-        dto.start_time = '00:00';
+        dto.start_time = this.planEntryTime();
         dto.end_time = '23:59';
       }
+      // PR #1701 r2: only a package that keeps its guide busy sends one (none = automatic).
+      if (!this.planNeedsProvider()) delete dto.provider_id;
       dto.pax_adults = Number(this.paxAdults());
       dto.pax_children = Number(this.paxChildren()) || 0;
       if (this.planUsesDeparture() && this.planDepartureId() != null) {

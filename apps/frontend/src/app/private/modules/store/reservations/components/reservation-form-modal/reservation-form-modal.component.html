@@ -488,11 +488,37 @@
               ></app-input>
             </div>
 
+            @if (planAsksEntryTime()) {
+              <div class="mt-3">
+                <app-input
+                  type="time"
+                  label="Hora de entrada"
+                  [ngModel]="planEntryInput()"
+                  (ngModelChange)="planEntryInput.set($event || '')"
+                  helperText="Sin hora, entra a las 12:00 a. m."
+                  placeholder="HH:mm"
+                ></app-input>
+              </div>
+            }
+
+            @if (planNeedsProvider()) {
+              <div class="mt-3">
+                <app-selector
+                  label="Profesional"
+                  [ngModel]="selectedProvider() ? '' + selectedProvider().id : ''"
+                  (ngModelChange)="onFreeProviderChange($event)"
+                  [options]="planProviderOptions()"
+                  placeholder="Asignar automáticamente"
+                ></app-selector>
+                <p class="text-xs text-text-secondary mt-1">Queda ocupado todo el plan; si ya tiene una cita en esos días, no se podrá guardar.</p>
+              </div>
+            }
+
             <div class="mt-3 space-y-1 text-sm">
               @if (planReturnDate()) {
                 <div class="flex justify-between">
-                  <span class="text-text-secondary">Fecha de regreso</span>
-                  <span class="font-medium text-text-primary">{{ formatDate(planReturnDate()) }}</span>
+                  <span class="text-text-secondary">Termina</span>
+                  <span class="font-medium text-text-primary">{{ formatDate(planReturnDate()) }} &middot; {{ formatTime(planEntryTime()) }}</span>
                 </div>
               }
               @if (planBlockReason(); as reason) {
@@ -1030,7 +1056,7 @@
           </div>
           <div class="confirm-value">
             @if (isMultiDayPlanBooking()) {
-              {{ formatDate(selectedDate()) }} &rarr; {{ formatDate(planReturnDate()) }}
+              {{ formatDate(selectedDate()) }} &middot; {{ formatTime(planEntryTime()) }} &rarr; {{ formatDate(planReturnDate()) }} &middot; {{ formatTime(planEntryTime()) }}
             } @else {
               {{ formatDate(selectedDate()) }}
               @if (isMultiDayService() && endDate()) {
@@ -1076,8 +1102,8 @@
           </div>
         </div>
 
-        <!-- Provider -->
-        @if (selectedProvider()) {
+        <!-- Provider (a package only sends it when it keeps its guide busy) -->
+        @if (selectedProvider() && (!isPlan() || planNeedsProvider())) {
           <div class="confirm-section">
             <div class="confirm-label">
               <app-icon name="user" [size]="14"></app-icon>
