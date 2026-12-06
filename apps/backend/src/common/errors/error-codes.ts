@@ -6641,6 +6641,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Required customer or service subject information is missing',
   },
+  // Hotfix 6-dic — an inactive provider cannot be assigned to a service.
+  PROVIDER_INACTIVE_001: {
+    code: 'PROVIDER_INACTIVE_001',
+    httpStatus: 409,
+    devMessage: 'The service provider is inactive and cannot be assigned to a service',
+  },
   STATION_004: {
     code: 'STATION_004',
     httpStatus: 404,
