@@ -154,7 +154,7 @@ interface ReceiveLineItem {
 
       <!-- Notes -->
       <div class="mt-4">
-        <label class="text-sm font-medium text-text-secondary block mb-1.5">Notas de recepcion</label>
+        <label class="text-sm font-medium text-text-secondary block mb-1.5">Notas de recepción</label>
         <textarea
           class="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
           rows="2"
@@ -184,7 +184,7 @@ interface ReceiveLineItem {
             [disabled]="saving() || !hasItemsToReceive()"
             [loading]="saving()"
           >
-            Confirmar Recepcion
+            Confirmar Recepción
           </app-button>
         </div>
       </div>
@@ -389,7 +389,7 @@ export class PoReceiveModalComponent {
     this.purchaseOrdersService.receivePurchaseOrder(po.id, itemsToReceive, notes).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => {
         this.saving.set(false);
-        this.toastService.success('Mercancia recibida correctamente');
+        this.toastService.success('Mercancía recibida correctamente');
         this.received.emit();
         this.close.emit();
       },
@@ -401,7 +401,7 @@ export class PoReceiveModalComponent {
         this.toastService.error(
           typeof err === 'string' && err.trim()
             ? err
-            : extractApiErrorMessage(err) || 'Error al recibir mercancia',
+            : extractApiErrorMessage(err) || 'Error al recibir mercancía',
         );
       },
     });

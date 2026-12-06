@@ -182,7 +182,7 @@ import {
                 <app-icon name="scan-line" [size]="32" class="text-primary"></app-icon>
               </div>
               <p class="text-sm font-semibold text-text-primary mb-1">
-                Arrastra tu factura aqui
+                Arrastra tu factura aquí
               </p>
               <p class="text-xs text-text-secondary">
                 JPG, PNG, WebP o PDF - Max 10MB
@@ -435,7 +435,7 @@ import {
               <table class="w-full text-sm">
                 <thead>
                   <tr class="border-b border-border text-left">
-                    <th class="pb-2 pr-3 text-text-secondary font-medium">Descripcion</th>
+                    <th class="pb-2 pr-3 text-text-secondary font-medium">Descripción</th>
                     <th class="pb-2 px-3 text-text-secondary font-medium w-16">Cant.</th>
                     <!--
                       El precio que viaja al carrito y a la orden es el NETO: el
@@ -2793,7 +2793,7 @@ export class InvoiceScannerModalComponent {
 
     // Validate size
     if (file.size > this.MAX_FILE_SIZE) {
-      this.fileError.set('El archivo excede el limite de 10MB.');
+      this.fileError.set('El archivo excede el límite de 10MB.');
       return;
     }
 

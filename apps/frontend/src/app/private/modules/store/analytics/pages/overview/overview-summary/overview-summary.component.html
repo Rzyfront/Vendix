@@ -178,10 +178,10 @@
       <div class="catalog-header">
         <div class="catalog-title">
           <h2 class="text-sm font-bold text-[var(--color-text-primary)]">
-            Catalogo de Analiticas
+            Catálogo de Analíticas
           </h2>
           <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
-            Explora todas las vistas disponibles por categoria
+            Explora todas las vistas disponibles por categoría
           </p>
         </div>
       </div>
@@ -206,8 +206,8 @@
       @if (filteredViews().length === 0) {
         <div class="empty-state">
           <app-icon name="search-x" [size]="32" class="empty-icon"></app-icon>
-          <p class="empty-text">No se encontraron analiticas</p>
-          <p class="empty-hint">Prueba con otro termino o categoria</p>
+          <p class="empty-text">No se encontraron analíticas</p>
+          <p class="empty-hint">Prueba con otro termino o categoría</p>
         </div>
       } @else {
         @for (category of viewsByCategory() | keyvalue; track category.key) {

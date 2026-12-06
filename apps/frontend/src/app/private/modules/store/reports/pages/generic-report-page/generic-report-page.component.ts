@@ -250,7 +250,7 @@ export class GenericReportPageComponent {
         return {
           status: 'not_found' as const,
           message:
-            'El reporte filtra por rango de fechas (date_from/date_to) y pagina con page.',
+            'El reporte filtra por rango de fechas (date_from/date_to) y página con page.',
         };
       }
 

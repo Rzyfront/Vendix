@@ -283,7 +283,7 @@ import {
               customClasses="!rounded-xl font-bold shadow-md shadow-primary-200"
             >
               <app-icon name="check-circle" [size]="14" class="mr-1.5" slot="icon" ></app-icon>
-              Confirmar Recepcion
+              Confirmar Recepción
             </app-button>
           }
 
