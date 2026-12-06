@@ -265,6 +265,25 @@ describe('UsersService', () => {
     });
   });
 
+  describe('update — only users of this organization', () => {
+    it('a user the org-scoped client cannot see answers ORG_USER_001 (404) and nothing is written', async () => {
+      // OrganizationPrismaService scopes `users` by organization_id, so a user
+      // of another organization is invisible to findFirst.
+      mockPrismaService.users.findFirst.mockReset();
+      mockPrismaService.users.findFirst.mockResolvedValue(null);
+      mockPrismaService.users.update.mockClear();
+
+      const error = await service
+        .update(99, { first_name: 'Hacked' })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe(ErrorCodes.ORG_USER_001.code);
+      expect(error.getStatus()).toBe(404);
+      expect(mockPrismaService.users.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('username', () => {
     let usernames: {
       assertAvailable: jest.Mock;

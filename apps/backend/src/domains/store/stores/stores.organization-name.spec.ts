@@ -1,3 +1,4 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { StoresService } from './stores.service';
 import { createPrismaMock } from '../../../testing/prisma-mock';
 
@@ -34,7 +35,10 @@ describe('Store StoresService.update — organization name is untouched (QUI-107
       {} as never,
     );
 
-    const updated = await service.update(4, { name: 'Vendix Style Men' } as never);
+    const updated = await RequestContextService.runIsolated(
+      { store_id: 4, is_super_admin: false, is_owner: false },
+      () => service.update(4, { name: 'Vendix Style Men' } as never),
+    );
 
     expect(updated.name).toBe('Vendix Style Men');
     expect((updated as any).organizations.name).toBe('Demo Vendix');

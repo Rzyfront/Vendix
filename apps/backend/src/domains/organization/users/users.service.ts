@@ -7,7 +7,7 @@ import {
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import {
   CreateUserDto,
-  UpdateUserDto,
+  UpdateOrganizationUserDto,
   UserQueryDto,
   UsersDashboardDto,
   UserConfigDto,
@@ -414,7 +414,7 @@ export class UsersService {
     };
   }
 
-  async update(id: number, updateUserDto: UpdateUserDto) {
+  async update(id: number, updateUserDto: UpdateOrganizationUserDto) {
     const user = await this.findOne(id);
     const updateData = { ...updateUserDto };
     if (typeof updateUserDto.email === 'string') {

@@ -3,6 +3,7 @@
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ResponseService } from '@common/responses/response.service';
 import { StoresController } from '../stores.controller';
@@ -97,9 +98,8 @@ describe('StoresController.update — no raw database message (QUI-577)', () => 
     } as unknown as StoresService;
     const controller = new StoresController(service, new ResponseService());
 
-    const res = (await controller.update(1, { name: 'X' })) as {
-      success: boolean;
-    };
-    expect(res.success).toBe(false);
+    await expect(controller.update(1, { name: 'X' })).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 });

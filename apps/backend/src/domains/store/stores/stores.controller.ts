@@ -9,6 +9,7 @@ import {
   Query,
   ParseIntPipe,
   UseGuards,
+  NotFoundException,
 } from '@nestjs/common';
 import { ResponseService } from '@common/responses/response.service';
 import { StoresService } from './stores.service';
@@ -128,7 +129,9 @@ export class StoresController {
       );
     } catch (error) {
       if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
+        // Same answer for a missing id and another tenant's store: a real
+        // 404 that does not reveal whether the store exists.
+        throw new NotFoundException('Tienda no encontrada');
       }
       return this.responseService.error(
         'Error al obtener la tienda',
@@ -151,7 +154,9 @@ export class StoresController {
       );
     } catch (error) {
       if (error?.message?.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
+        // Same answer for a missing id and another tenant's store: a real
+        // 404 that does not reveal whether the store exists.
+        throw new NotFoundException('Tienda no encontrada');
       }
       // QUI-577: never echo `error.message` (it can carry the raw Prisma text
       // with the server path and schema). The global filter maps it to a real
@@ -168,7 +173,9 @@ export class StoresController {
       return this.responseService.deleted('Tienda eliminada exitosamente');
     } catch (error) {
       if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
+        // Same answer for a missing id and another tenant's store: a real
+        // 404 that does not reveal whether the store exists.
+        throw new NotFoundException('Tienda no encontrada');
       }
       if (error.message.includes('Cannot delete store with active orders')) {
         return this.responseService.conflict(
@@ -200,7 +207,9 @@ export class StoresController {
       );
     } catch (error) {
       if (error.message.includes('Store not found')) {
-        return this.responseService.notFound('Tienda no encontrada', 'Store');
+        // Same answer for a missing id and another tenant's store: a real
+        // 404 that does not reveal whether the store exists.
+        throw new NotFoundException('Tienda no encontrada');
       }
       return this.responseService.error(
         'Error al actualizar la configuración de la tienda',

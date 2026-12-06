@@ -223,7 +223,22 @@ export class StoresService {
     };
   }
 
+  /**
+   * `stores` is not store-scoped in StorePrismaService, so every by-id read or
+   * write must be pinned to the store of the request context. Any other id
+   * answers "Store not found" (404) before touching the database, so a store
+   * user can neither edit nor learn about another tenant's store.
+   */
+  private assertContextStore(id: number): void {
+    const context = RequestContextService.getContext();
+    if (context?.is_super_admin) return;
+    if (!context?.store_id || context.store_id !== id) {
+      throw new NotFoundException('Store not found');
+    }
+  }
+
   async findOne(id: number) {
+    this.assertContextStore(id);
     const store = await this.prisma.stores.findUnique({
       where: { id },
       include: {
@@ -493,6 +508,7 @@ export class StoresService {
   }
 
   async getDashboard(id: number, query: StoreDashboardDto) {
+    this.assertContextStore(id);
     const { start_date, end_date } = query;
 
     // Default last 30 days
@@ -681,6 +697,14 @@ export class StoresService {
   }
 
   async getGlobalDashboard() {
+    // `stores` is not store-scoped in StorePrismaService: pin every store count
+    // to the store of the request context so a store user never sees totals
+    // of other tenants. A context without store matches nothing (id 0).
+    const context = RequestContextService.getContext();
+    const scope = context?.is_super_admin
+      ? {}
+      : { id: context?.store_id ?? 0 };
+
     // Get all stores counts by status
     const [
       totalStores,
@@ -693,21 +717,22 @@ export class StoresService {
       totalProducts,
     ] = await Promise.all([
       // Total stores count
-      this.prisma.stores.count(),
+      this.prisma.stores.count({ where: scope }),
 
       // Active stores count
       this.prisma.stores.count({
-        where: { is_active: true },
+        where: { ...scope, is_active: true },
       }),
 
       // Inactive stores count
       this.prisma.stores.count({
-        where: { is_active: false },
+        where: { ...scope, is_active: false },
       }),
 
       // Suspended stores (assuming suspended means inactive with specific conditions)
       this.prisma.stores.count({
         where: {
+          ...scope,
           is_active: false,
           // Add additional conditions if needed for suspended status
         },
@@ -716,6 +741,7 @@ export class StoresService {
       // Draft stores (assuming draft means recently created but not active)
       this.prisma.stores.count({
         where: {
+          ...scope,
           is_active: false,
           created_at: {
             gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000), // Last 7 days
