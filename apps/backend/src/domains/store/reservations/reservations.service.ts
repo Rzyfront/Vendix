@@ -387,7 +387,7 @@ export class ReservationsService {
     // QUI-1089 / QUI-966: a booking only joins an order of this store.
     if (!planBooking) await this.assertOrderInStore(dto.order_id, store_id);
     // QUI-966: the customer and the table must belong to this store too.
-    await this.assertBookingRefsInStore(dto, store_id);
+    await this.assertBookingRefsInStore(dto, store_id, options);
 
     // S21: bookings can cross midnight (`end_time <= start_time` ends on D+1) and, on
     // station services, have no end at all (D9). Daytime bookings keep `end_date` null.
@@ -757,9 +757,7 @@ export class ReservationsService {
         );
       } else if (this.isBookingWriteRace(caught)) {
         // QUI-966: still racing after the retries: a clear 409, never a 500.
-        err = new ConflictException(
-          'Muchas reservas se están creando al mismo tiempo para este horario: vuelve a intentar.',
-        );
+        err = new VendixHttpException(ErrorCodes.SERVICE_BOOKING_CONCURRENCY_001);
       }
       // Compensar la orden pre-creada para preservar el invariante de
       // QUI-649: reserva y orden nacen juntas o no nacen. Si la
@@ -1673,13 +1671,17 @@ export class ReservationsService {
    * QUI-966 — a staff booking names its customer and table by id: both must
    * belong to the store in context (a missing one and another store's one get
    * the same 404). Storefront and checkout bookings take the customer from the
-   * session or the guest form, so only their table is checked.
+   * session or the guest form, so only their table is checked. The skip is
+   * decided by the server-side `options` of those internal callers, never by
+   * `dto.channel`, which any HTTP caller may set.
    */
   private async assertBookingRefsInStore(
-    dto: { customer_id?: number | null; table_id?: number | null; channel?: string | null },
+    dto: { customer_id?: number | null; table_id?: number | null },
     storeId: number,
+    options: { checkoutPlanLine?: boolean; storefrontDirect?: boolean } = {},
   ): Promise<void> {
-    if (dto.customer_id != null && dto.channel !== 'ecommerce') {
+    const customerFromSession = !!(options.storefrontDirect || options.checkoutPlanLine);
+    if (dto.customer_id != null && !customerFromSession) {
       const membership = await this.prisma.store_users.findFirst({
         where: { store_id: storeId, user_id: dto.customer_id },
         select: { id: true },
@@ -2633,6 +2635,8 @@ export class ReservationsService {
     const detail = await this.reservationDeposits.summary(id, booking.deposit_decision_due_at ?? null);
     if (!detail || detail.balance <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_005);
     if (!['pending', 'confirmed'].includes(booking.status)) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_006);
+    // QUI-966: moving the booking here follows the same "not before today" rule as reschedule.
+    await this.assertNotBeforeStoreToday(booking.store_id, dto.new_date);
     await this.rescheduleDirectPath(id, booking, {
       date: dto.new_date,
       start_time: dto.new_start_time,
