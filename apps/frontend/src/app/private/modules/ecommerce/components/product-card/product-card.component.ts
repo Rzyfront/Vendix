@@ -879,11 +879,6 @@ export class ProductCardComponent {
     return this.hasActiveDiscount() || !!this.product().active_promotion?.badge_label;
   }
 
-  /**
-   * Price shown front-and-center on the card. Falls back to the existing
-   * `final_price` (already tax-inclusive) when there is no promotional
-   * override so non-discounted products keep their previous layout.
-   */
   /** QUI-1160: un servicio de $0 se anuncia «Sin costo», no «$ 0». */
   protected readonly freeServiceLabel = FREE_SERVICE_LABEL;
   isFreeService(): boolean {
@@ -893,6 +888,11 @@ export class ProductCardComponent {
     );
   }
 
+  /**
+   * Price shown front-and-center on the card. Falls back to the existing
+   * `final_price` (already tax-inclusive) when there is no promotional
+   * override so non-discounted products keep their previous layout.
+   */
   displayPrice(): number {
     const product = this.product();
 
