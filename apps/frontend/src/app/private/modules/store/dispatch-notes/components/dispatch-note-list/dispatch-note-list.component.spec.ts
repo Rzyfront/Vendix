@@ -196,4 +196,24 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     expect(service.invoice).toHaveBeenCalledWith(21);
     expect(toast.success).toHaveBeenCalledWith('Saldo cobrado y remisión cerrada');
   });
+
+  it('orden de venta entregada: solo «Cerrar remisión», sin cobro, avisa «Remisión cerrada»', async () => {
+    const salesOrderNote = {
+      ...withBalance,
+      sales_order_id: 9,
+      pending_collection_amount: 0,
+    } as DispatchNote;
+    const closeShow = list().table_actions.find((a) => a.label === 'Cerrar remisión')
+      ?.show as (dn: DispatchNote) => boolean;
+    expect(closeShow(salesOrderNote)).toBeTrue();
+    expect(closeShow(withBalance)).toBeFalse();
+    expect((collectAction()?.show as (dn: DispatchNote) => boolean)(salesOrderNote)).toBeFalse();
+
+    await list().invoiceDispatchNote(salesOrderNote);
+    const data = dialog.confirm.calls.mostRecent().args[0];
+    expect(data.confirmText).toBe('Cerrar remisión');
+    expect(data.message).toBe('La remisión quedará cerrada. No se registra ningún cobro en tu caja.');
+    expect(service.invoice).toHaveBeenCalledWith(21);
+    expect(toast.success).toHaveBeenCalledWith('Remisión cerrada');
+  });
 });

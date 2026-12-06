@@ -57,7 +57,12 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import {
+  canCloseWithoutCollection,
   canCollectAndClose,
+  CLOSE_ERROR,
+  CLOSE_LABEL,
+  CLOSE_MESSAGE,
+  CLOSE_SUCCESS,
   collectAndCloseMessage,
   COLLECT_AND_CLOSE_ERROR,
   COLLECT_AND_CLOSE_LABEL,
@@ -342,6 +347,13 @@ export class DispatchNoteListComponent {
       action: (dn: DispatchNote) => this.invoiceDispatchNote(dn),
       variant: 'primary',
       show: (dn: DispatchNote) => canCollectAndClose(dn),
+    },
+    {
+      label: CLOSE_LABEL,
+      icon: 'circle-check',
+      action: (dn: DispatchNote) => this.invoiceDispatchNote(dn),
+      variant: 'primary',
+      show: (dn: DispatchNote) => canCloseWithoutCollection(dn),
     },
     {
       label: 'Imprimir',
@@ -652,15 +664,25 @@ export class DispatchNoteListComponent {
 
   async invoiceDispatchNote(dn: DispatchNote): Promise<void> {
     const order = dn.order?.order_number || dn.order_id;
-    const confirmed = await this.dialogService.confirm({
-      title: `${COLLECT_AND_CLOSE_LABEL} la remisión ${dn.dispatch_number}`,
-      message: collectAndCloseMessage(
-        this.currencyService.format(pendingCollectionAmount(dn)),
-        order,
-      ),
-      confirmText: COLLECT_AND_CLOSE_LABEL,
-      cancelText: 'Volver',
-    });
+    const closeOnly = canCloseWithoutCollection(dn);
+    const confirmed = await this.dialogService.confirm(
+      closeOnly
+        ? {
+            title: `${CLOSE_LABEL} ${dn.dispatch_number}`,
+            message: CLOSE_MESSAGE,
+            confirmText: CLOSE_LABEL,
+            cancelText: 'Volver',
+          }
+        : {
+            title: `${COLLECT_AND_CLOSE_LABEL} la remisión ${dn.dispatch_number}`,
+            message: collectAndCloseMessage(
+              this.currencyService.format(pendingCollectionAmount(dn)),
+              order,
+            ),
+            confirmText: COLLECT_AND_CLOSE_LABEL,
+            cancelText: 'Volver',
+          },
+    );
     if (!confirmed) return;
 
     this.dispatchNotesService
@@ -668,12 +690,14 @@ export class DispatchNoteListComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
-          this.toastService.success(COLLECT_AND_CLOSE_SUCCESS);
+          this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
           this.loadDispatchNotes();
         },
         // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.
         error: (err) =>
-          this.toastService.error(extractApiError(err).message || COLLECT_AND_CLOSE_ERROR),
+          this.toastService.error(
+            extractApiError(err).message || (closeOnly ? CLOSE_ERROR : COLLECT_AND_CLOSE_ERROR),
+          ),
       });
   }
 

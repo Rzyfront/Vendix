@@ -1,5 +1,6 @@
 import { DispatchNote } from '../interfaces/dispatch-note.interface';
 import {
+  canCloseWithoutCollection,
   canCollectAndClose,
   collectAndCloseMessage,
   pendingCollectionAmount,
@@ -36,5 +37,17 @@ describe('dispatch-collection.util («Cobrar y cerrar»)', () => {
     expect(collectAndCloseMessage('$ 50.000', 'ORD-7')).toContain(
       'La factura electrónica se emite desde la orden #ORD-7.',
     );
+  });
+
+  it('orden de venta: entregada se puede cerrar sin cobro y no ofrece «Cobrar y cerrar»', () => {
+    const dn = note({ sales_order_id: 9, pending_collection_amount: 0 });
+    expect(canCloseWithoutCollection(dn)).toBeTrue();
+    expect(canCollectAndClose(dn)).toBeFalse();
+  });
+
+  it('«Cerrar remisión» no aparece sin orden de venta, ni antes de entregar, ni ya cerrada', () => {
+    expect(canCloseWithoutCollection(note({ pending_collection_amount: 50000 }))).toBeFalse();
+    expect(canCloseWithoutCollection(note({ sales_order_id: 9, status: 'confirmed' }))).toBeFalse();
+    expect(canCloseWithoutCollection(note({ sales_order_id: 9, status: 'invoiced' }))).toBeFalse();
   });
 });

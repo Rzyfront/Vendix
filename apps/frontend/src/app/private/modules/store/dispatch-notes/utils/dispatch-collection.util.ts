@@ -35,3 +35,19 @@ export function collectAndCloseMessage(
     `La factura electrónica se emite desde ${order}.`
   );
 }
+
+/**
+ * Legacy sales-order remisiones (`sales_order_id`) never carry a contra entrega
+ * balance: closing them collects nothing and only moves the sales order to
+ * `invoiced` once all its remisiones are closed. They keep a plain «Cerrar
+ * remisión» action so they are not stuck in «Entregada».
+ */
+export function canCloseWithoutCollection(dn: DispatchNote | null | undefined): boolean {
+  return dn?.status === 'delivered' && dn.sales_order_id != null;
+}
+
+export const CLOSE_LABEL = 'Cerrar remisión';
+export const CLOSE_SUCCESS = 'Remisión cerrada';
+export const CLOSE_ERROR = 'No se pudo cerrar la remisión';
+export const CLOSE_MESSAGE =
+  'La remisión quedará cerrada. No se registra ningún cobro en tu caja.';

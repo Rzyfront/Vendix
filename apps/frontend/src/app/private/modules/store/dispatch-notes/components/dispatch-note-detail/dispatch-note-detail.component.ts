@@ -30,7 +30,12 @@ import {
   isShippingDispatchNote,
   ROUTE_DRIVER_PREVAILS_HINT,
 } from '../../utils/dispatch-shipping.util';
-import { canCollectAndClose, COLLECT_AND_CLOSE_LABEL } from '../../utils/dispatch-collection.util';
+import {
+  canCloseWithoutCollection,
+  canCollectAndClose,
+  CLOSE_LABEL,
+  COLLECT_AND_CLOSE_LABEL,
+} from '../../utils/dispatch-collection.util';
 
 const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
   draft: 'Borrador',
@@ -117,6 +122,7 @@ export class DispatchNoteDetailComponent {
       { id: 'assign-route', label: 'Asignar a ruta', variant: 'outline', icon: 'map-pin', visible: canAssignRoute },
       { id: 'deliver', label: 'Entregar', variant: 'primary', icon: 'truck', visible: status === 'confirmed' },
       { id: 'invoice', label: COLLECT_AND_CLOSE_LABEL, variant: 'primary', icon: 'hand-coins', visible: canCollectAndClose(this.dispatch_note()) },
+      { id: 'close', label: CLOSE_LABEL, variant: 'primary', icon: 'circle-check', visible: canCloseWithoutCollection(this.dispatch_note()) },
       { id: 'print', label: 'Imprimir', variant: 'outline', icon: 'printer', visible: ['confirmed', 'delivered', 'invoiced'].includes(status) },
       { id: 'void', label: 'Anular', variant: 'outline-danger', icon: 'x-circle', visible: status === 'confirmed' },
     ];
@@ -350,7 +356,8 @@ export class DispatchNoteDetailComponent {
       case 'confirm': this.confirmAction.emit(dn); break;
       case 'assign-route': this.assignRouteAction.emit(dn); break;
       case 'deliver': this.deliverAction.emit(dn); break;
-      case 'invoice': this.invoiceAction.emit(dn); break;
+      case 'invoice':
+      case 'close': this.invoiceAction.emit(dn); break;
       case 'print': this.printAction.emit(dn); break;
       case 'void': this.voidAction.emit(dn); break;
     }
