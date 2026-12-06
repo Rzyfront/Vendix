@@ -1,9 +1,10 @@
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import {
   resolveStoreTimezone,
@@ -271,6 +272,7 @@ export class ScheduledOrdersService {
     private readonly prisma: StorePrismaService,
     private readonly availability: FulfillmentAvailabilityService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional() private readonly orderHistory?: OrderHistoryService,
   ) {}
 
   registerProductionStartHook(hook: ProductionStartHook) {
@@ -371,9 +373,42 @@ export class ScheduledOrdersService {
     });
 
     // Espejo informativo; la agenda se lee de `order_fulfillment_schedules`.
-    await tx.orders.update({
+    const order = await tx.orders.update({
       where: { id: order_id },
       data: { estimated_ready_at: start },
+      select: {
+        customer_id: true,
+        customer_alias: true,
+        stores: { select: { organization_id: true } },
+      },
+    });
+
+    // Historial inmutable: el pedido programado queda a nombre de QUIEN lo
+    // programó (usuario del panel/POS o cliente con sesión en la tienda en
+    // línea); si compró como invitado, del cliente de la orden. Misma
+    // transacción: si el registro falla, no se toma el cupo.
+    const guestAlias = order?.customer_alias?.trim() || null;
+    const actor =
+      params.user_id != null
+        ? { actorUserId: params.user_id }
+        : order?.customer_id != null
+          ? { actorUserId: order.customer_id, actorType: 'customer' as const }
+          : guestAlias
+            ? { actorLabel: guestAlias, actorType: 'customer' as const }
+            : {};
+    await this.orderHistory?.record(tx, {
+      orderId: order_id,
+      storeId: store_id,
+      organizationId: order?.stores?.organization_id ?? null,
+      type: 'order_scheduled',
+      ...actor,
+      payload: {
+        channel: 'scheduled',
+        scheduled_start: start.toISOString(),
+        scheduled_end: end.toISOString(),
+        fulfillment_type,
+        ...(schedule.notes ? { notes: schedule.notes } : {}),
+      },
     });
 
     return created;

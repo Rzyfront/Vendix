@@ -652,13 +652,20 @@ model order_events {
   /// payment_registered | payment_cancelled | refund_created | refund_resolved
   /// | customer_changed | item_delivered | item_cancelled |
   /// item_delivery_reverted | shipping_assigned | invoice_issued |
-  /// kitchen_fired.
+  /// kitchen_fired | order_created | state_forced | order_updated |
+  /// item_added | item_removed | item_updated | order_scheduled.
   event_type      String             @db.VarChar(50)
   from_state      order_state_enum?
   to_state        order_state_enum?
   actor_user_id   Int?
   /// 'http' | 'webhook' | 'job' | 'listener' | 'system' (`OrderEventSource`).
   actor_source    String             @db.VarChar(20)
+  /// Nombre de quien hizo el cambio AL MOMENTO del evento (inmutable por los
+  /// triggers append-only). Sobrevive al borrado/renombrado del usuario.
+  /// NULL solo en eventos sin persona (`actor_type = 'system'`).
+  actor_label     String?            @db.VarChar(255)
+  /// 'user' (usuario interno) | 'customer' (cliente) | 'system' (`OrderActorType`).
+  actor_type      String?            @db.VarChar(20)
   /// Sin FK a propósito (dato de correlación, no relación de integridad):
   /// mismo criterio que `payment_id`/`order_item_id` — el evento debe seguir
   /// existiendo aunque el pago o el ítem referenciado se borre/reescriba.

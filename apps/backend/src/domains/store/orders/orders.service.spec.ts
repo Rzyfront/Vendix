@@ -1192,6 +1192,37 @@ describe('OrdersService', () => {
       });
     });
 
+    it('Historial inmutable: la insignia muestra el nombre congelado en el evento aunque el usuario se haya borrado', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      (service as any).orderHistoryService = {
+        findLatestForced: jest.fn().mockResolvedValue({
+          from_state: 'shipped',
+          to_state: 'created',
+          actor_user_id: null, // usuario borrado: la FK lo anuló
+          actor_label: 'Ana Lopez',
+          payload: { forced: true, reason: 'Desatascar', origin: 'force_state' },
+          created_at: new Date('2026-12-06T13:00:00.000Z'),
+        }),
+      };
+      mockPrismaService.users.findFirst.mockClear();
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 18, state: 'created', order_items: [], payments: [], internal_notes: null,
+      });
+
+      const result = await service.findOne(18);
+      ctxSpy.mockRestore();
+      (service as any).orderHistoryService = undefined;
+
+      expect(result.forced_transition).toEqual({
+        from: 'shipped', to: 'created', forced: true,
+        reason: 'Desatascar', user_id: null, user_name: 'Ana Lopez',
+        at: '2026-12-06T13:00:00.000Z',
+      });
+      expect(mockPrismaService.users.findFirst).not.toHaveBeenCalled();
+    });
+
     it('Historial inmutable: sin state_forced en el historial usa la traza previa (órdenes viejas)', async () => {
       const ctxSpy = jest
         .spyOn(RequestContextService, 'getContext')
@@ -2190,7 +2221,7 @@ describe('OrdersService', () => {
           event_type: 'state_changed',
           from_state: 'created',
           to_state: 'processing',
-          actor: { user_id: 5, name: 'Ana Lopez' },
+          actor: { user_id: 5, name: 'Ana Lopez', type: null },
           actor_source: 'http',
         }),
         expect.objectContaining({
@@ -2202,6 +2233,32 @@ describe('OrdersService', () => {
           amount: '50000',
           payload: { method: 'card' },
         }),
+      ]);
+    });
+
+    it('el actor sale de la etiqueta congelada (actor_label) aunque el usuario se renombre o se borre', async () => {
+      const event = (over: Record<string, unknown>) => ({
+        event_type: 'state_changed', from_state: 'created', to_state: 'processing',
+        actor_source: 'http', payment_id: null, order_item_id: null, amount: null,
+        payload: null, created_at: new Date('2026-01-01T10:00:00Z'), ...over,
+      });
+      (service as any).orderHistoryService = {
+        listForOrder: jest.fn().mockResolvedValue([
+          event({ id: 0, event_type: 'order_created', to_state: 'created', from_state: null,
+            actor_user_id: 5, actor_label: 'Ana Lopez', actor_type: 'user',
+            users: { id: 5, first_name: 'Ana María', last_name: 'Gómez' } }),
+          event({ id: 1, actor_user_id: null, actor_label: 'Luis Cliente', actor_type: 'customer', users: null }),
+          event({ id: 2, actor_user_id: null, actor_label: null, actor_type: 'system', actor_source: 'webhook', users: null }),
+        ]),
+        findLatestForced: jest.fn().mockResolvedValue(null),
+      };
+
+      const result = await service.getTimeline(700);
+
+      expect(result.events).toEqual([
+        expect.objectContaining({ id: 0, actor: { user_id: 5, name: 'Ana Lopez', type: 'user' }, actor_type: 'user' }),
+        expect.objectContaining({ id: 1, actor: { user_id: null, name: 'Luis Cliente', type: 'customer' }, actor_type: 'customer' }),
+        expect.objectContaining({ id: 2, actor: null, actor_type: 'system' }),
       ]);
     });
 

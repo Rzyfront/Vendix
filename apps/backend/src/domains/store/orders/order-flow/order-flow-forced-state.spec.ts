@@ -274,7 +274,10 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
       withOrder('processing');
       jest
         .spyOn(service as any, 'deliverOrder')
-        .mockResolvedValue({ id: ORDER_ID });
+        .mockImplementation(async (...args: any[]) => {
+          await args[3].afterStateWrite(prismaMock);
+          return { id: ORDER_ID };
+        });
 
       await service.forceOrderState(ORDER_ID, 'delivered', { reason: 'manual' });
 
@@ -347,7 +350,126 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
         ORDER_ID,
         'finished',
         expect.objectContaining({ finished_at: expect.any(Date) }),
+        { afterStateWrite: expect.any(Function) },
       );
+    });
+  });
+
+  describe('forzado atómico también en cancelled/shipped/delivered/finished (P2-1)', () => {
+    /**
+     * Simula la transacción del método canónico: `updateOrderState` abre UNA
+     * transacción y ejecuta `afterStateWrite` dentro de ella.
+     */
+    const canonicalTx = () =>
+      jest
+        .spyOn(service as any, 'updateOrderState')
+        .mockImplementation(async (_id: any, state: any, _meta: any, opts: any) =>
+          prismaMock.$transaction(async (tx: any) => {
+            await opts?.afterStateWrite?.(tx);
+            return { id: ORDER_ID, state };
+          }),
+        );
+
+    it.each(['shipped', 'delivered', 'finished'] as const)(
+      '%s: la traza y el state_forced se escriben dentro de la transacción del cambio de estado',
+      async (target) => {
+        withOrder(target === 'delivered' ? 'processing' : 'created', {
+          stores: { id: STORE_ID, organization_id: 1, industries: [] },
+        });
+        jest.spyOn(service as any, 'assertKitchenReadyForWholeOrder').mockResolvedValue(undefined);
+        jest.spyOn(service as any, 'emitDeliveredOrderInvoiceIfReady').mockResolvedValue(undefined);
+        canonicalTx();
+        const record = jest.fn().mockResolvedValue({ id: 1 });
+        (service as any).orderHistoryService = { record };
+
+        await service.forceOrderState(ORDER_ID, target, { reason: 'manual' });
+
+        // Una sola transacción: no hay una segunda para la traza.
+        expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+        expect(record).toHaveBeenCalledWith(
+          prismaMock,
+          expect.objectContaining({ type: 'state_forced', toState: target }),
+        );
+      },
+    );
+
+    it.each(['shipped', 'delivered', 'finished'] as const)(
+      '%s: si el state_forced falla, el cambio de estado hace rollback (el error sale del método canónico)',
+      async (target) => {
+        withOrder(target === 'delivered' ? 'processing' : 'created', {
+          stores: { id: STORE_ID, organization_id: 1, industries: [] },
+        });
+        jest.spyOn(service as any, 'assertKitchenReadyForWholeOrder').mockResolvedValue(undefined);
+        jest.spyOn(service as any, 'emitDeliveredOrderInvoiceIfReady').mockResolvedValue(undefined);
+        const updateState = canonicalTx();
+        (service as any).orderHistoryService = {
+          record: jest.fn().mockRejectedValue(new Error('registro falló')),
+        };
+
+        await expect(
+          service.forceOrderState(ORDER_ID, target, { reason: 'manual' }),
+        ).rejects.toThrow('registro falló');
+
+        // El error nace dentro de la transacción del cambio de estado:
+        // updateOrderState no resolvió, así que la orden no cambió.
+        await expect(updateState.mock.results[0].value).rejects.toThrow('registro falló');
+        expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+        expect(eventEmitterMock.emit).not.toHaveBeenCalledWith('order.shipped', expect.anything());
+      },
+    );
+
+    it('cancelled: el claim, la traza y el state_forced comparten la transacción de cancelOrder', async () => {
+      withOrder('processing');
+      const record = jest.fn().mockResolvedValue({ id: 1 });
+      (service as any).orderHistoryService = { record };
+      // La fila recuerda lo último escrito en internal_notes (como la base).
+      let notes: string | null = null;
+      prismaMock.orders.update.mockImplementation(async (args: any) => {
+        if (args.data?.internal_notes !== undefined) notes = args.data.internal_notes;
+        return { id: ORDER_ID, store_id: STORE_ID };
+      });
+      prismaMock.orders.findUnique.mockImplementation(async () => ({ internal_notes: notes }));
+
+      await service.forceOrderState(ORDER_ID, 'cancelled', { reason: 'cliente desistió' });
+
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      const types = record.mock.calls.map((c: any[]) => c[1].type);
+      expect(types).toContain('state_forced');
+      const forcedCall = record.mock.calls.find((c: any[]) => c[1].type === 'state_forced');
+      expect(forcedCall[0]).toBe(prismaMock);
+      expect(forcedCall[1]).toEqual(
+        expect.objectContaining({ fromState: 'processing', toState: 'cancelled' }),
+      );
+      // La traza se escribe DESPUÉS de la metadata de cancelación (no la pisa).
+      const written = JSON.parse(
+        prismaMock.orders.update.mock.calls.at(-1)[0].data.internal_notes,
+      );
+      expect(written._flow_metadata).toEqual(
+        expect.objectContaining({
+          cancellation_reason: 'cliente desistió',
+          forced_transition: expect.objectContaining({ to: 'cancelled' }),
+        }),
+      );
+    });
+
+    it('cancelled: si el state_forced falla, la cancelación entera se revierte', async () => {
+      withOrder('processing');
+      (service as any).orderHistoryService = {
+        record: jest.fn(async (_tx: any, evt: any) => {
+          if (evt.type === 'state_forced') throw new Error('registro falló');
+          return { id: 1 };
+        }),
+      };
+
+      await expect(
+        service.forceOrderState(ORDER_ID, 'cancelled', { reason: 'manual' }),
+      ).rejects.toThrow('registro falló');
+
+      // El error salió de la transacción de cancelOrder (la misma del claim).
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      await expect(prismaMock.$transaction.mock.results[0].value).rejects.toThrow('registro falló');
+      // Sin commit no hay efectos posteriores a la cancelación.
+      expect(stockLevelManagerMock.releaseReservationsByReference).not.toHaveBeenCalled();
     });
   });
 

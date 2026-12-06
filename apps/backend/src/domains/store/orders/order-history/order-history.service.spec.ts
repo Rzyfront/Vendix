@@ -147,6 +147,64 @@ describe('OrderHistoryService', () => {
     });
   });
 
+  describe('actor inmutable (actor_label / actor_type)', () => {
+    const userTx = (user: Record<string, unknown> | null) => ({
+      order_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+      users: { findUnique: jest.fn().mockResolvedValue(user) },
+    });
+
+    it('congela el nombre del usuario interno al momento del evento', async () => {
+      const tx = userTx({
+        id: 42, first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co',
+        user_roles: [{ roles: { name: 'owner' } }],
+      });
+      await service.record(tx as any, { orderId: 10, storeId: 5, type: 'payment_registered', actorUserId: 42 });
+      expect(tx.users.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 42 } }));
+      expect(tx.order_events.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ actor_user_id: 42, actor_label: 'Ana Pérez', actor_type: 'user' }),
+      });
+    });
+
+    it('un usuario con solo el rol customer queda como cliente', async () => {
+      const tx = userTx({
+        id: 9, first_name: 'Luis', last_name: null, email: 'luis@x.co',
+        user_roles: [{ roles: { name: 'customer' } }],
+      });
+      await service.record(tx as any, { orderId: 10, storeId: 5, type: 'order_scheduled', actorUserId: 9 });
+      expect(tx.order_events.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ actor_label: 'Luis', actor_type: 'customer' }),
+      });
+    });
+
+    it('sin nombre usa el email', async () => {
+      const tx = userTx({ id: 3, first_name: ' ', last_name: null, email: 'solo@x.co', user_roles: [] });
+      await service.record(tx as any, { orderId: 10, storeId: 5, type: 'invoice_issued', actorUserId: 3 });
+      expect(tx.order_events.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ actor_label: 'solo@x.co', actor_type: 'user' }),
+      });
+    });
+
+    it('sin persona: actor_type system y etiqueta null (la UI muestra el origen)', async () => {
+      const tx = userTx(null);
+      await service.record(tx as any, { orderId: 10, storeId: 5, type: 'payment_cancelled', source: 'webhook' });
+      expect(tx.users.findUnique).not.toHaveBeenCalled();
+      expect(tx.order_events.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ actor_user_id: null, actor_label: null, actor_type: 'system' }),
+      });
+    });
+
+    it('cliente invitado sin cuenta: la etiqueta explícita (alias) queda como cliente', async () => {
+      const tx = userTx(null);
+      await service.record(tx as any, {
+        orderId: 10, storeId: 5, type: 'order_scheduled', actorLabel: 'Invitada Rosa', actorType: 'customer',
+      });
+      expect(tx.users.findUnique).not.toHaveBeenCalled();
+      expect(tx.order_events.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ actor_user_id: null, actor_label: 'Invitada Rosa', actor_type: 'customer' }),
+      });
+    });
+  });
+
   describe('listForOrder', () => {
     it('consulta order_events por order_id, orden cronológico ascendente (id desempata), con el actor', async () => {
       await service.listForOrder(10);
@@ -306,6 +364,80 @@ describe('OrderHistoryService', () => {
         { field: 'quantity', from: 1, to: 2 },
         { field: 'unit_price', from: 15000, to: 14000 },
         { field: 'total_price', from: 15000, to: 28000 },
+      ]);
+    });
+
+    it('resuelve el actor una sola vez para todos los eventos de la edición', async () => {
+      const before = toOrderAuditSnapshot(orderRow({ internal_notes: 'A', order_items: [item({ id: 1 })] }));
+      const tx = {
+        ...makeTx(orderRow({ internal_notes: 'B', order_items: [item({ id: 1, quantity: 3 })] })),
+        users: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 7, first_name: 'Ana', last_name: 'Pérez', email: null, user_roles: [{ roles: { name: 'manager' } }],
+          }),
+        },
+      };
+      const written = await service.recordChanges(tx as any, {
+        orderId: 10, storeId: 5, before, origin: 'order_editor', actorUserId: 7,
+      });
+      expect(written).toBe(2);
+      expect(tx.users.findUnique).toHaveBeenCalledTimes(1);
+      const rows = tx.order_events.create.mock.calls.map((c: any[]) => c[0].data);
+      for (const row of rows) {
+        expect(row).toEqual(expect.objectContaining({ actor_user_id: 7, actor_label: 'Ana Pérez', actor_type: 'user' }));
+      }
+    });
+
+    it('congela el nombre legible de las referencias (dirección, método de envío, repartidor, variante)', async () => {
+      const before = toOrderAuditSnapshot(
+        orderRow({
+          shipping_address_id: 1,
+          shipping_method_id: 4,
+          claimed_by_carrier_user_id: null,
+          order_items: [item({ id: 1, product_variant_id: 11 })],
+        }),
+      );
+      const tx = {
+        ...makeTx(
+          orderRow({
+            shipping_address_id: 2,
+            shipping_method_id: 5,
+            claimed_by_carrier_user_id: 8,
+            order_items: [item({ id: 1, product_variant_id: 12 })],
+          }),
+        ),
+        addresses: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 1, address_line1: 'Calle 10 # 5-20', address_line2: null, city: 'Bogotá' },
+            { id: 2, address_line1: 'Cra 7 # 1-2', address_line2: 'Apto 301', city: 'Cali' },
+          ]),
+        },
+        shipping_methods: {
+          findMany: jest.fn().mockResolvedValue([{ id: 4, name: 'Domicilio propio' }, { id: 5, name: 'Rappi' }]),
+        },
+        users: {
+          findMany: jest.fn().mockResolvedValue([{ id: 8, first_name: 'Pedro', last_name: 'Moto', email: null }]),
+        },
+        product_variants: {
+          findMany: jest.fn().mockResolvedValue([{ id: 11, name: 'Talla M', sku: 'M' }, { id: 12, name: null, sku: 'SKU-L' }]),
+        },
+      };
+      await service.recordChanges(tx as any, { orderId: 10, storeId: 5, before, origin: 'order_editor' });
+      const rows = tx.order_events.create.mock.calls.map((c: any[]) => c[0].data);
+      const orderChanges = rows.find((r: any) => r.event_type === 'order_updated').payload.changes;
+      expect(orderChanges).toEqual(
+        expect.arrayContaining([
+          { field: 'shipping_method_id', from: 4, to: 5, from_label: 'Domicilio propio', to_label: 'Rappi' },
+          {
+            field: 'shipping_address_id', from: 1, to: 2,
+            from_label: 'Calle 10 # 5-20, Bogotá', to_label: 'Cra 7 # 1-2, Apto 301, Cali',
+          },
+          { field: 'claimed_by_carrier_user_id', from: null, to: 8, to_label: 'Pedro Moto' },
+        ]),
+      );
+      const itemChanges = rows.find((r: any) => r.event_type === 'item_updated').payload.changes;
+      expect(itemChanges).toEqual([
+        { field: 'product_variant_id', from: 11, to: 12, from_label: 'Talla M', to_label: 'SKU-L' },
       ]);
     });
 

@@ -2524,8 +2524,12 @@ export class OrdersService {
    * filtra nombres entre tenants.
    */
   private async loadForcedTransition(orderId: number, internalNotes: string | null) {
-    const trace = await this.resolveForcedTransition(orderId, internalNotes);
-    if (!trace) return null;
+    const resolved = await this.resolveForcedTransition(orderId, internalNotes);
+    if (!resolved) return null;
+    const { actor_label, ...trace } = resolved;
+    // Forzado leído del historial inmutable: el nombre congelado en el evento
+    // manda (renombrar o borrar el usuario después no lo cambia).
+    if (actor_label) return { ...trace, user_name: actor_label };
     const organizationId = RequestContextService.getContext()?.organization_id;
     const user =
       trace.user_id && organizationId
@@ -2550,7 +2554,7 @@ export class OrdersService {
   private async resolveForcedTransition(
     orderId: number,
     internalNotes: string | null,
-  ): Promise<OrderForcedTransition | null> {
+  ): Promise<(OrderForcedTransition & { actor_label?: string | null }) | null> {
     const event = await this.orderHistoryService?.findLatestForced(orderId);
     if (event) {
       const payload = (event.payload ?? {}) as Record<string, unknown>;
@@ -2564,6 +2568,7 @@ export class OrdersService {
         reason,
         user_id: event.actor_user_id ?? null,
         at: event.created_at ? new Date(event.created_at).toISOString() : null,
+        actor_label: event.actor_label ?? null,
       };
     }
     return getOrderForcedTransition(internalNotes);
@@ -7748,13 +7753,21 @@ export class OrdersService {
             event_type: evt.event_type,
             from_state: evt.from_state,
             to_state: evt.to_state,
-            actor: evt.users
-              ? {
-                  user_id: evt.users.id,
-                  name: `${evt.users.first_name ?? ''} ${evt.users.last_name ?? ''}`.trim(),
-                }
-              : null,
+            // El nombre congelado en el evento (`actor_label`, inmutable)
+            // manda: el historial no cambia si el usuario se renombra o se
+            // borra. El nombre vivo solo cubre filas sin etiqueta.
+            actor:
+              evt.actor_label || evt.users
+                ? {
+                    user_id: evt.actor_user_id ?? evt.users?.id ?? null,
+                    name:
+                      evt.actor_label ??
+                      `${evt.users?.first_name ?? ''} ${evt.users?.last_name ?? ''}`.trim(),
+                    type: evt.actor_type ?? null,
+                  }
+                : null,
             actor_source: evt.actor_source,
+            actor_type: evt.actor_type ?? null,
             payment_id: evt.payment_id,
             order_item_id: evt.order_item_id,
             amount: evt.amount,

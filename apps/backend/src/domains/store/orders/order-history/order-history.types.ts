@@ -44,13 +44,24 @@ export type OrderEventType =
    * `changes` (`OrderFieldChange[]`). */
   | 'item_added'
   | 'item_removed'
-  | 'item_updated';
+  | 'item_updated'
+  /** Pedido programado: la orden tomó un cupo de la agenda de cumplimiento
+   * (`ScheduledOrdersService.createForOrder`), en la misma transacción.
+   * Actor = quien lo programó (cliente en la tienda en línea o usuario del
+   * panel/POS). Payload: `channel: 'scheduled'`, `scheduled_start`,
+   * `scheduled_end`, `fulfillment_type`. */
+  | 'order_scheduled';
 
 /** Un campo que cambió: valor anterior y nuevo, ya normalizados a JSON. */
 export interface OrderFieldChange {
   field: string;
   from: string | number | boolean | null;
   to: string | number | boolean | null;
+  /** Nombre legible de `from`/`to` cuando el campo es una referencia (#id):
+   * dirección, método de envío, mesero, repartidor, variante. Congelado al
+   * momento del cambio. */
+  from_label?: string | null;
+  to_label?: string | null;
 }
 
 /**
@@ -80,6 +91,14 @@ export type OrderEventSource = 'http' | 'webhook' | 'job' | 'listener' | 'system
  * el `store_id`, una transacción cruzada (job, webhook) podría escribir un
  * evento sin tienda o con la tienda equivocada.
  */
+/**
+ * Quién hizo el cambio, congelado en `order_events.actor_type` junto al
+ * nombre en `actor_label` (inmutables por los triggers append-only):
+ * `user` = usuario interno del panel/POS, `customer` = cliente (tienda en
+ * línea, WhatsApp), `system` = ninguna persona (webhook, job, listener).
+ */
+export type OrderActorType = 'user' | 'customer' | 'system';
+
 export interface RecordOrderEventInput {
   orderId: number;
   storeId: number;
@@ -89,6 +108,10 @@ export interface RecordOrderEventInput {
   toState?: order_state_enum | null;
   source?: OrderEventSource;
   actorUserId?: number | null;
+  /** Nombre del actor cuando no es un usuario (p. ej. cliente invitado con
+   * alias). Con `actorUserId`, el nombre se resuelve del usuario. */
+  actorLabel?: string | null;
+  actorType?: OrderActorType;
   paymentId?: number | null;
   orderItemId?: number | null;
   amount?: number | string | null;
