@@ -281,7 +281,12 @@ export class ServiceSessionsService {
     });
     if (!productId) {
       // Service usage rule of the station (QUI-1167); the station is only ever service-optional by choice.
-      if (!station || resolveStationUsageRules(station, { hasActiveProviders: false }).service_required) {
+      // A station with no linked service at all is used for its space only (cava / mesa VIP): it can never
+      // demand a service it does not offer, so the walk-in opens without one instead of a dead-end 400.
+      const linkedService = station && !station.service_optional
+        ? await this.prisma.service_station_services.findFirst({ where: { store_id: storeId, station_id: stationId }, select: { id: true } })
+        : null;
+      if (!station || resolveStationUsageRules(station, { hasActiveProviders: false, hasServices: Boolean(linkedService) }).service_required) {
         throw new VendixHttpException(ErrorCodes.STATION_001, 'El walk-in requiere un servicio.');
       }
       if (dto.product_variant_id) throw new VendixHttpException(ErrorCodes.STATION_009, 'La variante necesita un servicio.');

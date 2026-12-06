@@ -27,6 +27,11 @@ describe('ServiceStationsService.getPublicUrl', () => {
   it('QUI-1167: findOne expone la regla de uso de la estación (sin marcas = regla de siempre)', async () => {
     prisma.service_station_providers.findMany.mockResolvedValue([{ provider_id: 7 }]);
     prisma.service_providers = { findMany: jest.fn().mockResolvedValue([{ id: 7, is_active: true }]) };
+    // Sin servicios vinculados la estación solo se usa por su espacio: no puede exigir un servicio (bug prod 6-dic).
+    const spaceOnly: any = await run(() => service.findOne(2));
+    expect(spaceOnly.usage_rules).toEqual({ service_required: false, provider_required: true, has_active_providers: true });
+    prisma.service_station_services.findMany.mockResolvedValue([{ product_id: 10 }]);
+    prisma.products = { findMany: jest.fn().mockResolvedValue([{ id: 10, name: 'Masaje' }]) };
     const legacy: any = await run(() => service.findOne(2));
     expect(legacy.usage_rules).toEqual({ service_required: true, provider_required: true, has_active_providers: true });
     prisma.service_stations.findFirst.mockResolvedValue({ id: 2, public_id: null, service_optional: true, provider_optional: true });

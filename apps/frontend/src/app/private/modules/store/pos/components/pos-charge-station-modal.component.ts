@@ -31,7 +31,11 @@ import {
   PosServiceStationIntegrationService,
   formatRentalDuration,
 } from '../services/pos-service-station-integration.service';
-import type { ServiceStation } from '../../reservations/components/service-stations/service-stations.service';
+import {
+  type ProviderAvailability,
+  type ServiceStation,
+  ServiceStationsService,
+} from '../../reservations/components/service-stations/service-stations.service';
 import {
   OpenSessionDepositComponent,
   OpenSessionDepositValue,
@@ -45,6 +49,25 @@ import {
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import type { CartItem } from '../models/cart.model';
 import { PosServiceSessionPickerComponent } from './pos-service-session-picker.component';
+
+/**
+ * Active responsible people of a station, as selector options. With the availability of right now
+ * (same query as Asignar), whoever cannot be assigned is disabled and shows the reason.
+ */
+export function stationProviderOptions(
+  station: ServiceStation | null | undefined,
+  availability?: ProviderAvailability[] | null,
+): Array<{ value: number; label: string; disabled?: boolean; description?: string }> {
+  return (station?.providers ?? [])
+    .filter((p) => p.provider?.is_active)
+    .map((p) => {
+      const option = { value: Number(p.provider_id), label: p.provider!.display_name };
+      const entry = availability?.find((a) => a.provider_id === option.value);
+      if (!entry || entry.status === 'available') return option;
+      const reason = entry.detail || 'No disponible en este momento';
+      return { ...option, label: `${option.label} (${reason})`, disabled: true, description: reason };
+    });
+}
 
 export interface StationChargedEvent {
   session: PosServiceSession;
@@ -121,6 +144,15 @@ export interface StationChargedEvent {
               [options]="planOptions()"
               [ngModel]="planId()"
               (ngModelChange)="onPlan($event)"
+            />
+          }
+          @if (showProviderPicker()) {
+            <app-selector
+              label="Responsable"
+              placeholder="Elige quién atiende la estación"
+              [options]="providerOptions()"
+              [ngModel]="providerId()"
+              (ngModelChange)="onProvider($event)"
             />
           }
           @if (variantOptions().length > 0) {
@@ -276,6 +308,7 @@ export class PosChargeStationModalComponent {
   private readonly toastService = inject(ToastService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly currencyService = inject(CurrencyFormatService);
+  private readonly stationsApi = inject(ServiceStationsService);
 
   readonly isOpen = input<boolean>(false);
   readonly cartItems = input<CartItem[]>([]);
@@ -297,6 +330,9 @@ export class PosChargeStationModalComponent {
   readonly variantId = signal<number | null>(null);
   readonly customer = signal<CustomerSelectOption | null>(null);
   readonly deposit = signal<OpenSessionDepositValue | null>(null);
+  readonly providerId = signal<number | null>(null);
+  /** Staff availability of the chosen station right now; null when unknown (the list stays as is). */
+  readonly providerAvailability = signal<ProviderAvailability[] | null>(null);
 
   readonly selectedStation = computed<ServiceStation | null>(
     () => this.stations().find((s) => s.id === this.stationId()) ?? null,
@@ -317,10 +353,18 @@ export class PosChargeStationModalComponent {
    */
   readonly serviceRequired = computed(() => {
     const station = this.selectedStation();
-    return station?.usage_rules?.service_required ?? !station?.service_optional;
+    // A station with no linked service is used for its space only: it never demands one.
+    return station?.usage_rules?.service_required ?? (!station?.service_optional && (station?.services?.length ?? 0) > 0);
   });
-  /** QUI-1167: the POS has no responsible-person picker; a station that demands one opens from Asignar. */
+  /** QUI-1167: without a service, a staffed station may demand a responsible; the POS offers its active staff. */
   readonly providerRequired = computed(() => this.selectedStation()?.usage_rules?.provider_required === true);
+  /** Active staff of the chosen station, offered when it is opened without a service and demands a responsible. */
+  readonly providerOptions = computed(() =>
+    stationProviderOptions(this.selectedStation(), this.providerAvailability()),
+  );
+  readonly showProviderPicker = computed(
+    () => !this.serviceRequired() && !this.planId() && this.providerRequired() && this.providerOptions().length > 0,
+  );
   readonly planOptions = computed(() => {
     const plans = this.stationPlans().map((p) => ({ value: p.id, label: p.name }));
     if (!plans.length || this.serviceRequired()) return plans;
@@ -361,8 +405,14 @@ export class PosChargeStationModalComponent {
         : 'Esta estación no tiene servicios para abrir desde el POS. Asígnalos en Configurar estación → Servicios.';
     }
     // Without a service, the backend applies the station's responsible-person rule (QUI-1167 P2-3).
-    if (!this.serviceRequired() && !this.planId() && this.providerRequired()) {
-      return 'Esta estación exige un responsable. Ábrela desde Reservas → Estaciones → Asignar para elegir quién la atiende.';
+    if (!this.serviceRequired() && !this.planId() && this.providerRequired() && this.providerId() == null) {
+      const options = this.providerOptions();
+      if (options.length && options.every((o) => o.disabled)) {
+        return 'Esta estación exige un responsable y nadie de su personal está disponible en este momento.';
+      }
+      return options.length
+        ? 'Esta estación exige un responsable: elige quién la atiende.'
+        : 'Esta estación exige un responsable. Ábrela desde Reservas → Estaciones → Asignar para elegir quién la atiende.';
     }
     if (
       station.deposit_policy &&
@@ -454,6 +504,8 @@ export class PosChargeStationModalComponent {
     this.variantId.set(null);
     this.customer.set(null);
     this.deposit.set(null);
+    this.providerId.set(null);
+    this.providerAvailability.set(null);
   }
 
   private loadOpenData(): void {
@@ -481,9 +533,40 @@ export class PosChargeStationModalComponent {
     this.stationId.set(Number.isInteger(id) && id > 0 ? id : null);
     this.planId.set(null);
     this.variantId.set(null);
+    this.providerId.set(null);
+    this.providerAvailability.set(null);
     const plans = this.stationPlans();
     // QUI-1167: a station used for its space only never gets a service preselected.
     if (plans.length === 1 && this.serviceRequired()) this.onPlan(plans[0].id);
+    this.loadProviderAvailability();
+  }
+
+  /**
+   * Same availability query as Reservas -> Estaciones -> Asignar (schedule, exceptions, other
+   * sessions and bookings), so a responsible out of schedule is marked before confirming.
+   * Window: now + 45 min, the backend default for a walk-in without planned end. On error the
+   * list stays as is and the backend still validates on confirm.
+   */
+  private loadProviderAvailability(): void {
+    const stationId = this.stationId();
+    if (!stationId || !this.providerRequired() || this.providerOptions().length === 0) return;
+    const plannedEnd = new Date(Date.now() + 45 * 60_000).toISOString();
+    this.stationsApi
+      .getProviderAvailability(stationId, plannedEnd)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (list) => {
+          if (this.stationId() !== stationId) return;
+          this.providerAvailability.set(list);
+          const chosen = this.providerId();
+          if (chosen && this.providerOptions().some((o) => o.value === chosen && o.disabled)) {
+            this.providerId.set(null);
+          }
+        },
+        error: () => {
+          if (this.stationId() === stationId) this.providerAvailability.set(null);
+        },
+      });
   }
 
   onPlan(raw: unknown): void {
@@ -492,6 +575,11 @@ export class PosChargeStationModalComponent {
     this.variantId.set(null);
     const options = this.variantOptions();
     if (options.length === 1) this.variantId.set(options[0].value as number);
+  }
+
+  onProvider(raw: unknown): void {
+    const id = Number(raw);
+    this.providerId.set(Number.isInteger(id) && id > 0 ? id : null);
   }
 
   onVariant(raw: unknown): void {
@@ -513,6 +601,7 @@ export class PosChargeStationModalComponent {
         // Walk-in only: a variant never travels with a booking id.
         ...(this.variantId() ? { product_variant_id: this.variantId()! } : {}),
         ...(customer?.id ? { customer_id: customer.id } : {}),
+        ...(this.showProviderPicker() && this.providerId() ? { provider_id: this.providerId()! } : {}),
         ...(deposit ? { deposit } : {}),
         ...(intakeValues.length ? { intake_values: intakeValues } : {}),
         subject: { subject_type: 'person', label: customer?.name || station.name },
