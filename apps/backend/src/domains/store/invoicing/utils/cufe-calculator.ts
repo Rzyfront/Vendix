@@ -61,6 +61,43 @@ export class CufeCalculator {
   }
 
   /**
+   * CUDS of a documento soporte (InvoiceTypeCode `05`) and of its nota de
+   * ajuste (CreditNoteTypeCode `95`).
+   *
+   * Anexo Técnico del documento soporte v1.1 (Res. 000167/2021), §14.1.1.2:
+   *
+   *   CUDS = SHA-384(
+   *     NumDS + FecDS + HorDS + ValDS + '01' + ValImp + ValTot +
+   *     NumSNO + NITABS + Software-PIN + TipoAmbiente
+   *   )
+   *
+   * It is NOT the 15-field CUFE shape of {@link generate}: it carries a single
+   * tax pair (IVA, `0.00` when absent) and the SELLER — the sujeto no obligado
+   * (`NumSNO`) — goes BEFORE the buyer who issues it (`NITABS`). Hashing the
+   * CUFE shape makes the DIAN recompute a different key and reject every
+   * documento soporte with its authorized consecutive already consumed.
+   * The spec asserts the annex's own published vector.
+   */
+  static generateSupportDocumentCuds(params: SupportDocumentCudsParams): string {
+    const raw_string = [
+      params.document_number,
+      params.issue_date,
+      params.issue_time,
+      dianAmount(params.total_before_tax),
+      '01', // CodImp — fixed by the annex
+      dianAmount(params.tax_iva),
+      dianAmount(params.total_amount),
+      dianPartyId(params.seller_id, params.seller_document_type),
+      // El ABS que expide el documento es siempre NIT: su DV se recorta.
+      dianPartyId(params.buyer_nit, params.buyer_document_type ?? '31'),
+      params.software_pin,
+      params.environment || '2', // 1=production, 2=test
+    ].join('');
+
+    return createHash('sha384').update(raw_string).digest('hex');
+  }
+
+  /**
    * CUDE of a RADIAN document event (`ApplicationResponse`).
    *
    * An event carries NO monetary totals, so it does NOT use the 15-field invoice
@@ -232,6 +269,31 @@ export interface EventCudeParams {
   referenced_document_type_code?: string;
   /** Software PIN — an event has no ClTec (Anexo §11.4 rationale). */
   software_pin: string;
+}
+
+export interface SupportDocumentCudsParams {
+  /** `NumDS`: prefix + consecutive. */
+  document_number: string;
+  /** `AAAA-MM-DD` */
+  issue_date: string;
+  /** `HH:mm:ss-05:00` */
+  issue_time: string;
+  /** `ValDS`: `LegalMonetaryTotal/LineExtensionAmount`. */
+  total_before_tax: string;
+  /** `ValImp`: IVA (scheme `01`) total. */
+  tax_iva: string;
+  /** `ValTot`: `LegalMonetaryTotal/PayableAmount`. */
+  total_amount: string;
+  /** `NumSNO`: identification of the seller not obligated to invoice. */
+  seller_id: string;
+  /** DIAN identification type of the seller (`'31'` NIT, `'13'` CC…). */
+  seller_document_type?: string | null;
+  /** `NITABS`: NIT of the buyer that issues the support document. */
+  buyer_nit: string;
+  buyer_document_type?: string | null;
+  software_pin: string;
+  /** `'1'` production, `'2'` test. */
+  environment?: string;
 }
 
 export interface CufeParams {

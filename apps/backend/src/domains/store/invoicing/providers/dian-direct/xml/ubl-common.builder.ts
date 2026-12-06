@@ -432,6 +432,13 @@ export class UblCommonBuilder {
     software_security: DianSoftwareSecurity,
     options?: {
       control?: DianInvoiceControl;
+      /**
+       * Omite `sts:InvoiceControl` entero. Solo para la nota de ajuste del
+       * documento soporte: su anexo (Res. 000167/2021, NSAB*) no define ese
+       * grupo —la serie NAS es interna— y un bloque vacío declara una
+       * autorización inexistente.
+       */
+      omit_invoice_control?: boolean;
       issuer_nit?: string;
       issuer_nit_dv?: string;
       qr_code?: string;
@@ -452,31 +459,35 @@ export class UblCommonBuilder {
       .ele(UBL_NAMESPACES.STS, 'DianExtensions');
 
     // 1. InvoiceControl — numbering resolution authorization + range.
-    const control = options?.control;
-    const invoice_control = dian.ele(UBL_NAMESPACES.STS, 'InvoiceControl');
-    invoice_control
-      .ele(UBL_NAMESPACES.STS, 'InvoiceAuthorization')
-      .txt(control?.invoice_authorization ?? '');
-    const period = invoice_control.ele(
-      UBL_NAMESPACES.STS,
-      'AuthorizationPeriod',
-    );
-    period
-      .ele(UBL_NAMESPACES.CBC, 'StartDate')
-      .txt(control?.authorization_start_date ?? '');
-    period
-      .ele(UBL_NAMESPACES.CBC, 'EndDate')
-      .txt(control?.authorization_end_date ?? '');
-    const authorized = invoice_control.ele(
-      UBL_NAMESPACES.STS,
-      'AuthorizedInvoices',
-    );
-    // Prefix is optional (0..1) — omit the element when the resolution has none.
-    if (control?.prefix) {
-      authorized.ele(UBL_NAMESPACES.STS, 'Prefix').txt(control.prefix);
+    if (!options?.omit_invoice_control) {
+      const control = options?.control;
+      const invoice_control = dian.ele(UBL_NAMESPACES.STS, 'InvoiceControl');
+      invoice_control
+        .ele(UBL_NAMESPACES.STS, 'InvoiceAuthorization')
+        .txt(control?.invoice_authorization ?? '');
+      const period = invoice_control.ele(
+        UBL_NAMESPACES.STS,
+        'AuthorizationPeriod',
+      );
+      period
+        .ele(UBL_NAMESPACES.CBC, 'StartDate')
+        .txt(control?.authorization_start_date ?? '');
+      period
+        .ele(UBL_NAMESPACES.CBC, 'EndDate')
+        .txt(control?.authorization_end_date ?? '');
+      const authorized = invoice_control.ele(
+        UBL_NAMESPACES.STS,
+        'AuthorizedInvoices',
+      );
+      // Prefix is optional (0..1) — omit the element when the resolution has none.
+      if (control?.prefix) {
+        authorized.ele(UBL_NAMESPACES.STS, 'Prefix').txt(control.prefix);
+      }
+      authorized
+        .ele(UBL_NAMESPACES.STS, 'From')
+        .txt(control?.range_from ?? '');
+      authorized.ele(UBL_NAMESPACES.STS, 'To').txt(control?.range_to ?? '');
     }
-    authorized.ele(UBL_NAMESPACES.STS, 'From').txt(control?.range_from ?? '');
-    authorized.ele(UBL_NAMESPACES.STS, 'To').txt(control?.range_to ?? '');
 
     // 2. InvoiceSource — ISO 3166-1 country code of the document source.
     dian

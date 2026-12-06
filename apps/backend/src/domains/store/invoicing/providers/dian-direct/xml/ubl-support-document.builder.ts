@@ -47,6 +47,7 @@ export class UblSupportDocumentBuilder {
 
     UblSupportDocumentBuilder.buildSharedMetadata(doc, {
       data: support_document_data,
+      buyer,
       software_security,
       cuds,
       environment,
@@ -110,6 +111,7 @@ export class UblSupportDocumentBuilder {
 
     UblSupportDocumentBuilder.buildSharedMetadata(doc, {
       data: support_adjustment_data,
+      buyer,
       software_security,
       cuds,
       environment,
@@ -194,6 +196,7 @@ export class UblSupportDocumentBuilder {
     doc: any,
     params: {
       data: ProviderInvoiceData;
+      buyer: DianIssuerData;
       software_security: DianSoftwareSecurity;
       cuds: string;
       environment: 'test' | 'production';
@@ -203,6 +206,7 @@ export class UblSupportDocumentBuilder {
   ): void {
     const {
       data,
+      buyer,
       software_security,
       cuds,
       environment,
@@ -214,7 +218,19 @@ export class UblSupportDocumentBuilder {
         ? UBL_CONSTANTS.PROFILE_EXECUTION_ID_PROD
         : UBL_CONSTANTS.PROFILE_EXECUTION_ID_TEST;
 
-    UblCommonBuilder.buildExtensions(doc, software_security);
+    // Res. 000167/2021: el documento soporte exige `sts:InvoiceControl`
+    // (DSAB04–DSAB12, 1..1 — su numeración la autoriza la DIAN), y ambos
+    // documentos exigen `sts:ProviderID` con el NIT de quien expide
+    // (DSAB19/NSAB19) y `sts:QRCode` (DSAB36/NSAB36). Llamar sin opciones
+    // dejaba los tres vacíos o ausentes: rechazo seguro de la DIAN.
+    const is_adjustment_note = document_type_element === 'CreditNoteTypeCode';
+    UblCommonBuilder.buildExtensions(doc, software_security, {
+      control: is_adjustment_note ? undefined : data.control,
+      omit_invoice_control: is_adjustment_note,
+      issuer_nit: buyer.nit,
+      issuer_nit_dv: buyer.nit_dv,
+      qr_code: UblCommonBuilder.buildQrUrl(environment, cuds),
+    });
     doc.ele(UBL_NAMESPACES.CBC, 'UBLVersionID').txt(UBL_CONSTANTS.UBL_VERSION);
     doc
       .ele(UBL_NAMESPACES.CBC, 'CustomizationID')

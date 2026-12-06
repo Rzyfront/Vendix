@@ -848,6 +848,17 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     this.validateCertificateExpiry(config);
 
     try {
+      // DSAB04–DSAB12 (1..1): sin la autorización de numeración el bloque
+      // `sts:InvoiceControl` sale vacío y la DIAN lo rechaza. Se corta aquí,
+      // antes de firmar y de transmitir.
+      if (!support_document_data.control?.invoice_authorization) {
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_RESOLUTION_MISSING,
+          'El documento soporte no trae la resolución de numeración autorizada ' +
+            '(sts:InvoiceControl). Configura una resolución de tipo documento ' +
+            'soporte activa y vigente antes de transmitir.',
+        );
+      }
       const buyer = await this.loadIssuerData(config);
       // SIN respaldo de dirección a propósito: la contraparte de un documento
       // soporte es un TERCERO, y `buyer` es NUESTRA propia empresa. Ver el
@@ -890,11 +901,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       // equivocada y la DIAN lo rechazaba sin explicar por qué —el XML no
       // transporta ese campo, de modo que nada aguas arriba podía notarlo—, con el
       // consecutivo autorizado ya consumido.
-      const cuds = CufeCalculator.generate({
-        ...key_inputs,
-        technical_key: config.software_pin,
-        environment: config.environment === 'production' ? '1' : '2',
-      });
+      // Y la fórmula NO es la del CUFE: un solo par de impuesto (IVA) y el
+      // vendedor (`NumSNO`) ANTES del comprador (`NITABS`) — Res. 000167/2021
+      // §14.1.1.2. Ver `CufeCalculator.generateSupportDocumentCuds`.
+      const cuds = this.supportDocumentCuds(key_inputs, config);
       const xml = UblSupportDocumentBuilder.buildDocument({
         support_document_data: xml_support_document_data,
         buyer,
@@ -1030,11 +1040,8 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         customer: seller,
       });
 
-      const cuds = CufeCalculator.generate({
-        ...key_inputs,
-        technical_key: config.software_pin,
-        environment: config.environment === 'production' ? '1' : '2',
-      });
+      // Misma fórmula del documento soporte (§14.1.1.2 cubre DS y NAS).
+      const cuds = this.supportDocumentCuds(key_inputs, config);
 
       this.assertOriginalSupportDocumentReference(support_adjustment_data);
 
@@ -2204,6 +2211,32 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
    *   declaró NIT. Con `onlyDigits` un NIT `900123456-7` se hasheaba como
    *   `9001234567` y la DIAN recomputaba con `900123456`: rechazo garantizado.
    */
+  /**
+   * CUDS del documento soporte y de su nota de ajuste a partir de las MISMAS
+   * entradas que la aserción previa a la transmisión relee del XML. En estos
+   * documentos `issuer` es el comprador que expide (ABS) y `customer` el
+   * vendedor no obligado (SNO) — ver `sendSupportDocument`.
+   */
+  private supportDocumentCuds(
+    key_inputs: DocumentKeyHashInputs,
+    config: { software_pin: string; environment: string },
+  ): string {
+    return CufeCalculator.generateSupportDocumentCuds({
+      document_number: key_inputs.invoice_number,
+      issue_date: key_inputs.issue_date,
+      issue_time: key_inputs.issue_time,
+      total_before_tax: key_inputs.total_before_tax,
+      tax_iva: key_inputs.tax_iva,
+      total_amount: key_inputs.total_amount,
+      seller_id: key_inputs.customer_nit,
+      seller_document_type: key_inputs.customer_document_type,
+      buyer_nit: key_inputs.issuer_nit,
+      buyer_document_type: key_inputs.issuer_document_type,
+      software_pin: config.software_pin,
+      environment: config.environment === 'production' ? '1' : '2',
+    });
+  }
+
   private buildKeyInputs(params: {
     document_data: ProviderInvoiceData;
     issue_time: string;

@@ -201,21 +201,44 @@ export const selectDefaultDianConfigEnabled = createSelector(
   },
 );
 
+function dianGateStatus(
+  def: DianConfigGateStatus['default'],
+): DianConfigGateStatus {
+  if (!def) {
+    return { configured: false, reason: 'missing', default: null };
+  }
+  if (def.enablement_status !== 'enabled') {
+    return { configured: false, reason: 'not_enabled', default: def };
+  }
+  if (def.certificate_expiry) {
+    const expiry = new Date(def.certificate_expiry);
+    if (!isNaN(expiry.getTime()) && expiry <= new Date()) {
+      return { configured: false, reason: 'expired_cert', default: def };
+    }
+  }
+  return { configured: true, reason: null, default: def };
+}
+
 export const selectDianConfigStatus = createSelector(
   selectDefaultDianConfig,
-  (def): DianConfigGateStatus => {
-    if (!def) {
-      return { configured: false, reason: 'missing', default: null };
-    }
-    if (def.enablement_status !== 'enabled') {
-      return { configured: false, reason: 'not_enabled', default: def };
-    }
-    if (def.certificate_expiry) {
-      const expiry = new Date(def.certificate_expiry);
-      if (!isNaN(expiry.getTime()) && expiry <= new Date()) {
-        return { configured: false, reason: 'expired_cert', default: def };
-      }
-    }
-    return { configured: true, reason: null, default: def };
+  dianGateStatus,
+);
+
+/**
+ * Gate del documento soporte: mira la configuración DIAN de TIPO
+ * `support_document` (la default del tipo, o la única), no la default de
+ * cualquier tipo. La de facturación de venta no habilita el documento
+ * soporte: la DIAN lo habilita con su propio set de pruebas y el envío exige
+ * esa configuración.
+ */
+export const selectSupportDocumentDianConfigStatus = createSelector(
+  selectDianConfigs,
+  (configs): DianConfigGateStatus => {
+    const of_type = configs.filter(
+      (c) => c.configuration_type === 'support_document',
+    );
+    return dianGateStatus(
+      of_type.find((c) => c.is_default) ?? of_type[0] ?? null,
+    );
   },
 );

@@ -65,9 +65,14 @@ describe('VendorSupportFiscalService', () => {
     const invoiceResolutions = {
       findFirst: jest.fn().mockResolvedValue({
         id: RESOLUTION_ID,
+        resolution_number: '18764000009999',
         prefix: 'DSP',
         current_number: 100,
+        range_from: 1,
         range_to: 999_999,
+        valid_from: new Date('2026-01-01T00:00:00Z'),
+        valid_to: new Date('2099-12-31T00:00:00Z'),
+        is_active: true,
         accounting_entity_id: PLATFORM_ACCOUNTING_ENTITY_ID,
         document_type: 'support_document',
       }),
@@ -365,6 +370,15 @@ describe('VendorSupportFiscalService', () => {
       expect(providerArg.invoice_number).toBe('DSP101');
       expect(providerArg.invoice_type).toBe('support_document');
       expect(providerArg.customer_tax_id).toBe('900123456');
+      // sts:InvoiceControl de la resolución DS (Res. 000167/2021 DSAB04–12).
+      expect(providerArg.control).toEqual(
+        expect.objectContaining({
+          invoice_authorization: '18764000009999',
+          prefix: 'DSP',
+          range_from: '1',
+          range_to: '999999',
+        }),
+      );
 
       // advisory lock was taken
       expect(mocks.tx.$executeRawUnsafe).toHaveBeenCalledWith(

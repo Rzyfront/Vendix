@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { DianDirectProvider } from './dian-direct.provider';
 import {
   DianResponseParserService,
@@ -499,6 +500,89 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
     expect(response.success).toBe(true);
     expect(response.cuds).toBeTruthy();
     expect(response.cuds).not.toBe(ORIGINAL_CUDS);
+  });
+
+  // Res. 000167/2021 v1.1 §14.1.1.2 — CUDS = SHA-384(NumDS + FecDS + HorDS +
+  // ValDS + '01' + ValImp + ValTot + NumSNO + NITABS + Software-PIN + Amb).
+  // Un solo par de impuesto y el VENDEDOR antes del comprador; la forma del
+  // CUFE (tres impuestos, emisor primero) hace que la DIAN rechace todo DS.
+  const DS_CONTROL = {
+    invoice_authorization: '18764000001234',
+    authorization_start_date: '2026-01-01',
+    authorization_end_date: '2027-01-01',
+    prefix: 'NASVS',
+    range_from: '1',
+    range_to: '5000',
+  };
+
+  const annexCuds = (signed: string) => {
+    const issue_time = /<cbc:IssueTime>([^<]+)<\/cbc:IssueTime>/.exec(signed)![1];
+    return createHash('sha384')
+      .update(
+        'NASVS1' +
+          '2026-03-12' +
+          issue_time +
+          '1000.00' +
+          '01' +
+          '0.00' +
+          '1000.00' +
+          '123456789' + // NumSNO — vendedor no obligado (CC, sin DV)
+          '900123456' + // NITABS — comprador que expide, sin DV
+          '12345' + // Software-PIN
+          '2', // habilitación
+      )
+      .digest('hex');
+  };
+
+  it('calcula el CUDS de la nota con la fórmula del anexo del documento soporte', async () => {
+    const { provider, signXml } = makeSendProvider();
+
+    const response = await provider.sendSupportAdjustmentNote(adjustment() as any);
+
+    const signed: string = signXml.mock.calls[0][0];
+    const expected = annexCuds(signed);
+    expect(response.cuds).toBe(expected);
+    expect(signed).toContain(
+      `<cbc:UUID schemeID="2" schemeName="CUDS-SHA384">${expected}</cbc:UUID>`,
+    );
+  });
+
+  it('calcula el CUDS del documento soporte con la fórmula del anexo', async () => {
+    const { provider, signXml } = makeSendProvider();
+
+    const response = await provider.sendSupportDocument(
+      adjustment({
+        invoice_type: 'support_document',
+        original_invoice_number: undefined,
+        original_invoice_cufe: undefined,
+        original_invoice_issue_date: undefined,
+        control: DS_CONTROL,
+      }) as any,
+    );
+
+    const signed: string = signXml.mock.calls[0][0];
+    expect(signed).toContain('<cbc:InvoiceTypeCode>05</cbc:InvoiceTypeCode>');
+    expect(signed).toContain(
+      '<sts:InvoiceAuthorization>18764000001234</sts:InvoiceAuthorization>',
+    );
+    expect(response.cuds).toBe(annexCuds(signed));
+  });
+
+  it('no firma ni transmite un documento soporte sin resolución de numeración', async () => {
+    const { provider, soap, signXml } = makeSendProvider();
+
+    await expect(
+      provider.sendSupportDocument(
+        adjustment({
+          invoice_type: 'support_document',
+          original_invoice_number: undefined,
+          original_invoice_cufe: undefined,
+          original_invoice_issue_date: undefined,
+        }) as any,
+      ),
+    ).rejects.toMatchObject({ errorCode: 'FISCAL_RESOLUTION_MISSING' });
+    expect(signXml).not.toHaveBeenCalled();
+    expect(soap.sendBillSync).not.toHaveBeenCalled();
   });
 
   it('sin el CUDS del original no firma ni transmite: la nota falla antes de salir', async () => {

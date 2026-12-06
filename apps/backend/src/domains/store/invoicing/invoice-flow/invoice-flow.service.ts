@@ -1484,6 +1484,15 @@ export class InvoiceFlowService {
     );
   }
 
+  /**
+   * ¿El documento declara `sts:InvoiceControl`? Todos salvo la nota de ajuste
+   * del documento soporte, cuya serie NAS es interna (Res. 000167/2021 no
+   * define el grupo para ella). El documento soporte en sí lo exige.
+   */
+  private requiresInvoiceControl(invoice_type: string): boolean {
+    return invoice_type !== 'support_adjustment_note';
+  }
+
   private isEquivalentDocumentType(invoice_type: string): boolean {
     return (
       invoice_type === 'pos_equivalent_document' ||
@@ -2449,7 +2458,7 @@ export class InvoiceFlowService {
       );
     }
 
-    if (!this.isSupportDocumentType(invoice.invoice_type)) {
+    if (this.requiresInvoiceControl(invoice.invoice_type)) {
       const control = tryResolveInvoiceControl(
         invoice.resolution,
         'America/Bogota',
@@ -4866,11 +4875,11 @@ export class InvoiceFlowService {
     // `assertProviderSupports` es la comprobación más barata de las dos, además de
     // la que su propio comentario declara como el rechazo temprano.
     //
-    // El documento soporte se excluye porque NO cuelga de una resolución de la
-    // DIAN: su consecutivo es interno del tenant, y el proveedor omite el bloque
-    // para él a propósito. Pedirlo aquí haría lanzar al resolvedor justo donde la
-    // ausencia del bloque es la respuesta correcta.
-    if (!this.isSupportDocumentType(invoice.invoice_type)) {
+    // El documento soporte SÍ lo lleva: su numeración la autoriza la DIAN
+    // (Res. 000167/2021, DSAB04–DSAB12 1..1; `requires_authorized_range` en
+    // FISCAL_DOCUMENT_REQUIREMENTS). Solo la nota de ajuste se excluye: su serie
+    // NAS es interna y su anexo no define el grupo.
+    if (this.requiresInvoiceControl(invoice.invoice_type)) {
       provider_data.control = resolveInvoiceControl(
         invoice.resolution,
         timezone,
