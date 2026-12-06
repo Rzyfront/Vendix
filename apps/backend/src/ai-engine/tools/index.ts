@@ -21,6 +21,7 @@ export { createCrmTagTools } from './domains/crm-tags.tools';
 export { createCrmSegmentTools } from './domains/crm-segments.tools';
 export { createCrmPipelineTools } from './domains/crm-pipeline.tools';
 export { createCrmTaskCampaignTools } from './domains/crm-tasks-campaigns.tools';
+export { createCrmInsightTools } from './domains/crm-insights.tools';
 export { createProductTools } from './domains/products.tools';
 export {
   createCategoryTools,

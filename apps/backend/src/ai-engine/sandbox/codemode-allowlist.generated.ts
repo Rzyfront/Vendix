@@ -4,6 +4,7 @@
 import type { CodeModeAllowlistEntry } from './codemode-allowlist.derive';
 
 export const CODEMODE_ALLOWLIST: readonly CodeModeAllowlistEntry[] = Object.freeze([
+  { name: 'analyze_crm_opportunities', domain: 'customers', version: '1', permissions: ['store:crm_pipeline:read'], parameters_hash: '18e97fc3502a1f7e7a81fc56c6cd0c8ea1cd13dcec6de12425c5d503a941b397' },
   { name: 'analyze_menu_engineering', domain: 'menus', version: '1', permissions: ['store:menu_engineering:read'], parameters_hash: '8f5e6908cdc8779e0bccd408d2cf7202c0997abc880467f7f9aedddc10b97cf3' },
   { name: 'calculate_withholding', domain: 'withholding', version: '1', permissions: ['withholding:read'], parameters_hash: '7c6d4010c35700a58d6d3645f3fc592fcd959ac468ea83be7c2d0c4df4940f35' },
   { name: 'check_booking_availability', domain: 'reservations', version: '1', permissions: ['store:reservations:read'], parameters_hash: 'bcaf4982d5f1d165d9873d8a6713848e9c1eab2d1cce3255abf77aeb83b0b586' },
@@ -147,6 +148,7 @@ export const CODEMODE_ALLOWLIST: readonly CodeModeAllowlistEntry[] = Object.free
   { name: 'preview_refund', domain: 'orders', version: '1', permissions: ['store:orders:order_flow:read'], parameters_hash: '89fc9e23c482c04afca57d4c49705a730eb2cd44148171b00eb70021df646a6e' },
   { name: 'preview_subscription_checkout', domain: 'subscriptions', version: '1', permissions: ['subscriptions:read'], parameters_hash: 'f71e7e086ef4d0776030daf55fd0a82002161529a69eba9c3b6a2309471969d1' },
   { name: 'preview_withholding', domain: 'withholding', version: '1', permissions: ['withholding:read'], parameters_hash: '918c48f6bbe07990095cddad28bc7dbc95841228f7269ebe219afa0bed638534' },
+  { name: 'propose_crm_segments', domain: 'customers', version: '1', permissions: ['store:customers:read'], parameters_hash: '0c4a053c4df110e906fe7f6f51655b32c5c62344cbdb8b93ca4aed709528f3f7' },
   { name: 'quote_lodging_availability', domain: 'lodging', version: '1', permissions: ['store:lodging:reservations:read'], parameters_hash: '913d421edf9944dd1a2281b317639ef31a249318f991948d38939e58989c62bf' },
   { name: 'trace_journal_entry_origin', domain: 'accounting', version: '1', permissions: ['store:accounting:journal_entries:read'], parameters_hash: '32f43137d881a4300e027372c9a0b0e197ad9f75ea2d26b806ea31c990de5dad' },
   { name: 'validate_coupon', domain: 'marketing', version: '1', permissions: ['store:coupons:validate'], parameters_hash: 'a0f7444a8c784ccc86e5cf198a4b18f9a91ae3820e2d0174a9adfc30db6e2b4f' },

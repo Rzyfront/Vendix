@@ -6,6 +6,7 @@ import { createCrmTagTools } from '../../../../ai-engine/tools/domains/crm-tags.
 import { createCrmSegmentTools } from '../../../../ai-engine/tools/domains/crm-segments.tools';
 import { createCrmPipelineTools } from '../../../../ai-engine/tools/domains/crm-pipeline.tools';
 import { createCrmTaskCampaignTools } from '../../../../ai-engine/tools/domains/crm-tasks-campaigns.tools';
+import { createCrmInsightTools } from '../../../../ai-engine/tools/domains/crm-insights.tools';
 import { CustomersService } from '../customers.service';
 import { ResponseModule } from '../../../../common/responses/response.module';
 import { StoreBootstrapHelper } from '../../../../common/helpers/store-bootstrap.helper';
@@ -149,6 +150,11 @@ export class CustomerCrmModule implements OnModuleInit {
         crmSegmentsService: this.crmSegmentsService,
         customersService,
         auditService,
+      }),
+      ...createCrmInsightTools({
+        segmentQueryService: this.segmentQueryService,
+        customersService,
+        crmPipelineService: this.crmPipelineService,
       }),
     ]);
   }
