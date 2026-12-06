@@ -1218,8 +1218,9 @@ export class OrderFlowService {
   private async appendFlowMetadata(
     orderId: number,
     patch: Record<string, any>,
+    client: Prisma.TransactionClient | StorePrismaService = this.prisma,
   ): Promise<void> {
-    const current = await this.prisma.orders.findUnique({
+    const current = await client.orders.findUnique({
       where: { id: orderId },
       select: { internal_notes: true },
     });
@@ -1238,7 +1239,7 @@ export class OrderFlowService {
       }
     }
 
-    await this.prisma.orders.update({
+    await client.orders.update({
       where: { id: orderId },
       data: {
         internal_notes: JSON.stringify({
@@ -1324,6 +1325,12 @@ export class OrderFlowService {
        * move inventory: `finished`/`delivered` own their commit transaction.
        */
       inTx?: { tx: Prisma.TransactionClient; afterCommit: Array<() => void> };
+      /**
+       * Runs inside the SAME transaction as the state write and its
+       * `state_changed`, right after them (`forceOrderState` writes its trace
+       * and `state_forced` here). If it throws, the state write rolls back.
+       */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
     },
   ) {
     if (opts?.inTx && (newState === 'finished' || newState === 'delivered')) {
@@ -1547,6 +1554,8 @@ export class OrderFlowService {
               });
             }
 
+            await opts?.afterStateWrite?.(tx);
+
             return { updated_order, commit };
           },
           // Multi-line + serial commits do more work per line than a plain
@@ -1634,6 +1643,8 @@ export class OrderFlowService {
           transition_id: history?.id,
         });
       }
+
+      await opts?.afterStateWrite?.(tx);
 
       return written;
     };
@@ -4735,7 +4746,11 @@ export class OrderFlowService {
     orderId: number,
     dto: ShipOrderDto,
     force = false,
-    opts: { allowExemptDeliveryTypes?: boolean } = {},
+    opts: {
+      allowExemptDeliveryTypes?: boolean;
+      /** Ver `updateOrderState` — misma transacción que el cambio de estado. */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
   ) {
     const order = await this.getOrder(orderId);
 
@@ -4922,12 +4937,17 @@ export class OrderFlowService {
     if (!force) {
       this.validateTransition(order.state as OrderState, 'shipped');
     }
-    const updatedOrder = await this.updateOrderState(orderId, 'shipped', {
-      shipped_at: new Date(),
-      tracking_number: dto.tracking_number,
-      carrier: dto.carrier,
-      shipping_notes: dto.notes,
-    });
+    const updatedOrder = await this.updateOrderState(
+      orderId,
+      'shipped',
+      {
+        shipped_at: new Date(),
+        tracking_number: dto.tracking_number,
+        carrier: dto.carrier,
+        shipping_notes: dto.notes,
+      },
+      opts.afterStateWrite ? { afterStateWrite: opts.afterStateWrite } : undefined,
+    );
 
     // P3.4: dedicated `order.shipped` event picked up by the
     // OrderAutoFulfillmentListener. For ORG-scope orders it auto-creates
@@ -5353,7 +5373,15 @@ export class OrderFlowService {
    * por {@link updateOrderState}, que es lo que garantiza el timestamp, el
    * evento `order.status_changed` y la guarda de cocina.
    */
-  async deliverOrder(orderId: number, dto: DeliverOrderDto, force = false) {
+  async deliverOrder(
+    orderId: number,
+    dto: DeliverOrderDto,
+    force = false,
+    opts: {
+      /** Ver `updateOrderState` — misma transacción que el cambio de estado. */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
+  ) {
     const order = await this.getOrder(orderId);
 
     if (!force && order.state !== 'shipped') {
@@ -5370,11 +5398,16 @@ export class OrderFlowService {
     if (!force) {
       this.validateTransition(order.state as OrderState, 'delivered');
     }
-    const updatedOrder = await this.updateOrderState(orderId, 'delivered', {
-      delivered_at: new Date(),
-      delivery_notes: dto.delivery_notes,
-      delivered_to: dto.delivered_to,
-    });
+    const updatedOrder = await this.updateOrderState(
+      orderId,
+      'delivered',
+      {
+        delivered_at: new Date(),
+        delivery_notes: dto.delivery_notes,
+        delivered_to: dto.delivered_to,
+      },
+      opts.afterStateWrite ? { afterStateWrite: opts.afterStateWrite } : undefined,
+    );
 
     this.logger.log(`Order #${orderId} delivered`);
     // cod-auto-invoicing S2 — entregada y ya cobrada: se factura sola si la
@@ -8019,7 +8052,14 @@ export class OrderFlowService {
     orderId: number,
     dto: CancelOrderDto,
     force = false,
-    options: { keepGatewayFunds?: boolean; autoReleaseReason?: string } = {},
+    options: {
+      keepGatewayFunds?: boolean;
+      autoReleaseReason?: string;
+      /** Runs inside the cancellation transaction, after the claim and the
+       * cancel metadata (`forceOrderState` writes its trace and
+       * `state_forced` here). If it throws, the cancellation rolls back. */
+      afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+    } = {},
   ) {
     const order = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(order);
@@ -8506,7 +8546,7 @@ export class OrderFlowService {
       // Persist cancel metadata (state/updated_at were already set by the
       // claim) and return the fully-included order (same shape updateOrderState
       // returned).
-      return tx.orders.update({
+      const cancelled = await tx.orders.update({
         where: { id: orderId },
         data: { internal_notes, updated_at: new Date() },
         include: {
@@ -8515,6 +8555,8 @@ export class OrderFlowService {
           payments: true,
         },
       });
+      await options.afterStateWrite?.(tx);
+      return cancelled;
       // Explicit budget (repo convention): the 5 s Prisma default expired in
       // rush hour while cancelling a table order with fired dishes.
     }, { timeout: 20_000, maxWait: 5_000 });
@@ -10250,6 +10292,52 @@ export class OrderFlowService {
     }
     const forced = kitchenReversal || !(VALID_TRANSITIONS[from] ?? []).includes(target);
 
+    // La traza en `internal_notes` se conserva por compatibilidad; la fuente
+    // de verdad de la auditoría es el `state_forced` inmutable de
+    // `order_events`, escrito en la MISMA transacción que la traza. (El
+    // cambio de estado en sí lo registra el método canónico como
+    // `state_changed`.) Se escribe DESPUÉS del write de estado para no pisar
+    // la metadata que el método canónico persiste (`cancelled_at`,
+    // `previous_state`, `shipped_at`…).
+    const forcedReason = reason || opts.reason;
+    const userId = RequestContextService.getUserId() ?? null;
+    const writeForcedTrace = async (tx: Prisma.TransactionClient) => {
+      await this.appendFlowMetadata(
+        orderId,
+        {
+          forced_transition: {
+            from,
+            to: target,
+            forced,
+            reason: forcedReason,
+            user_id: userId,
+            at: new Date(),
+          },
+        },
+        tx,
+      );
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId: order.store_id,
+        organizationId:
+          RequestContextService.getContext()?.organization_id ?? null,
+        type: 'state_forced',
+        fromState: from,
+        toState: target,
+        actorUserId: userId,
+        payload: {
+          forced,
+          reason: forcedReason ?? null,
+          origin: 'force_state',
+        },
+      });
+    };
+
+    // Todos los destinos: el cambio de estado, su `state_changed`, la traza y
+    // el `state_forced` hacen commit en UNA transacción. cancelled/shipped/
+    // delivered/finished la abren en su método canónico (claim, inventario,
+    // eventos) y ejecutan `writeForcedTrace` dentro de ella. Si el registro
+    // falla, la orden no cambia de estado.
     let updatedOrder: any;
     switch (target) {
       case 'cancelled':
@@ -10257,37 +10345,44 @@ export class OrderFlowService {
           orderId,
           { reason: opts.reason },
           true,
+          { afterStateWrite: writeForcedTrace },
         );
         break;
       case 'shipped':
-        updatedOrder = await this.shipOrder(orderId, {}, true);
-        break;
-      case 'delivered':
-        updatedOrder = await this.deliverOrder(orderId, {}, true);
-        break;
-      case 'finished':
-        updatedOrder = await this.updateOrderState(orderId, 'finished', {
-          finished_at: new Date(),
+        updatedOrder = await this.shipOrder(orderId, {}, true, {
+          afterStateWrite: writeForcedTrace,
         });
         break;
-      default:
-        updatedOrder = kitchenReversal
-          ? await this.updateOrderState(orderId, target, {}, { deliveredReversalOwner: 'forced' })
-          : await this.updateOrderState(orderId, target);
+      case 'delivered':
+        updatedOrder = await this.deliverOrder(orderId, {}, true, {
+          afterStateWrite: writeForcedTrace,
+        });
+        break;
+      case 'finished':
+        updatedOrder = await this.updateOrderState(
+          orderId,
+          'finished',
+          { finished_at: new Date() },
+          { afterStateWrite: writeForcedTrace },
+        );
+        break;
+      default: {
+        // Estados sin movimiento de inventario: el cambio de estado, su
+        // `state_changed`, la traza y el `state_forced` hacen commit juntos.
+        // Si algo falla, el estado no cambia y no queda un forzado sin auditar.
+        const afterCommit: Array<() => void> = [];
+        updatedOrder = await this.prisma.$transaction(async (tx) => {
+          const written = await this.updateOrderState(orderId, target, {}, {
+            ...(kitchenReversal ? { deliveredReversalOwner: 'forced' as const } : {}),
+            inTx: { tx, afterCommit },
+          });
+          await writeForcedTrace(tx);
+          return written;
+        });
+        for (const publish of afterCommit) publish();
+        break;
+      }
     }
-
-    // Se escribe DESPUÉS del método canónico para no pisar la metadata que él
-    // mismo persiste (`cancelled_at`, `previous_state`, `shipped_at`…).
-    await this.appendFlowMetadata(orderId, {
-      forced_transition: {
-        from,
-        to: target,
-        forced,
-        reason: reason || opts.reason,
-        user_id: RequestContextService.getUserId() ?? null,
-        at: new Date(),
-      },
-    });
 
     this.logger.warn(
       `Order #${orderId} state ${from} -> ${target} via forced lane` +

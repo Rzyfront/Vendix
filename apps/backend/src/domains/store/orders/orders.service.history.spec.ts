@@ -53,7 +53,12 @@ describe('OrdersService.update — customer_changed', () => {
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       accounts_receivable: { findFirst: jest.fn().mockResolvedValue(null) },
     };
-    const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
+    const orderHistoryService = {
+      record: jest.fn().mockResolvedValue(null),
+      snapshot: jest.fn().mockResolvedValue({ values: {}, items: [] }),
+      recordChanges: jest.fn().mockResolvedValue(0),
+      findLatestForced: jest.fn().mockResolvedValue(null),
+    };
     const service = new OrdersService(
       prisma,
       { signUrl: jest.fn(async (u: string) => u) } as any,
@@ -121,5 +126,38 @@ describe('OrdersService.update — customer_changed', () => {
 
     await expect(service.update(ORDER_ID, { customer_id: 217 } as any)).rejects.toThrow('db down');
     expect(orderHistoryService.record).not.toHaveBeenCalled();
+  });
+
+  describe('historial de ediciones (order_updated)', () => {
+    it('editar notas internas: foto previa y diff dentro de la MISMA transacción del write', async () => {
+      mockRequestContext({ store_id: STORE_ID, organization_id: 5, user_id: 3 });
+      const { prisma, orderHistoryService, service } = build();
+
+      await service.update(ORDER_ID, { internal_notes: 'Entregar en portería' } as any);
+
+      // Con la orden bloqueada: una edición concurrente no se cuela en el diff.
+      expect(orderHistoryService.snapshot).toHaveBeenCalledWith(prisma, ORDER_ID, { lock: true });
+      expect(orderHistoryService.recordChanges).toHaveBeenCalledWith(prisma, {
+        orderId: ORDER_ID,
+        storeId: STORE_ID,
+        organizationId: 5,
+        before: { values: {}, items: [] },
+        origin: 'order_update',
+      });
+      const snapshotAt = orderHistoryService.snapshot.mock.invocationCallOrder[0];
+      const writeAt = prisma.orders.update.mock.invocationCallOrder[0];
+      const diffAt = orderHistoryService.recordChanges.mock.invocationCallOrder[0];
+      expect(snapshotAt).toBeLessThan(writeAt);
+      expect(writeAt).toBeLessThan(diffAt);
+    });
+
+    it('si el write falla, el diff no se escribe', async () => {
+      mockRequestContext({ store_id: STORE_ID, organization_id: 5, user_id: 3 });
+      const { prisma, orderHistoryService, service } = build();
+      prisma.orders.update.mockRejectedValue(new Error('db down'));
+
+      await expect(service.update(ORDER_ID, { notes: 'x' } as any)).rejects.toThrow('db down');
+      expect(orderHistoryService.recordChanges).not.toHaveBeenCalled();
+    });
   });
 });

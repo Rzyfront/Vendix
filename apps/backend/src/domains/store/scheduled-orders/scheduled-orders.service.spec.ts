@@ -195,6 +195,73 @@ describe('ScheduledOrdersService', () => {
       expect(changes[0]).toMatchObject({ change_type: 'created', to_status: 'scheduled' });
     });
 
+    describe('historial: el pedido programado queda a nombre de quien lo programó', () => {
+      const withOrderRow = (row: Record<string, unknown>) => (tx: any) => {
+        tx.orders.update = jest.fn(async () => ({ stores: { organization_id: 3 }, ...row }));
+        return tx;
+      };
+
+      it('usuario del panel/POS: actor = ese usuario, canal programado, misma transacción', async () => {
+        const { service, runInTx } = makeHarness();
+        const record = jest.fn(async () => ({ id: 1 }));
+        (service as any).orderHistory = { record };
+        let usedTx: any;
+        await runInTx((tx) => {
+          usedTx = withOrderRow({ customer_id: 7, customer_alias: null })(tx);
+          return service.createForOrder(tx, { store_id: 1, order_id: 50, schedule: SLOT, user_id: 9, now: NOW });
+        });
+        expect(record).toHaveBeenCalledWith(usedTx, {
+          orderId: 50,
+          storeId: 1,
+          organizationId: 3,
+          type: 'order_scheduled',
+          actorUserId: 9,
+          payload: expect.objectContaining({
+            channel: 'scheduled',
+            scheduled_start: SLOT.start,
+            fulfillment_type: 'pickup',
+          }),
+        });
+      });
+
+      it('cliente en la tienda en línea sin user_id: actor = el cliente de la orden', async () => {
+        const { service, runInTx } = makeHarness();
+        const record = jest.fn(async () => ({ id: 1 }));
+        (service as any).orderHistory = { record };
+        await runInTx((tx) =>
+          service.createForOrder(withOrderRow({ customer_id: 7, customer_alias: null })(tx), {
+            store_id: 1, order_id: 50, schedule: SLOT, now: NOW,
+          }),
+        );
+        expect(record).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ actorUserId: 7, actorType: 'customer' }),
+        );
+      });
+
+      it('invitado sin cuenta: actor = el alias del cliente', async () => {
+        const { service, runInTx } = makeHarness();
+        const record = jest.fn(async () => ({ id: 1 }));
+        (service as any).orderHistory = { record };
+        await runInTx((tx) =>
+          service.createForOrder(withOrderRow({ customer_id: null, customer_alias: ' Rosa ' })(tx), {
+            store_id: 1, order_id: 50, schedule: SLOT, now: NOW,
+          }),
+        );
+        const evt = (record.mock.calls[0] as any[])[1];
+        expect(evt).toEqual(expect.objectContaining({ actorLabel: 'Rosa', actorType: 'customer' }));
+        expect(evt.actorUserId).toBeUndefined();
+      });
+
+      it('si el registro falla, el agendamiento falla con él (misma transacción)', async () => {
+        const { service, runInTx } = makeHarness();
+        (service as any).orderHistory = { record: jest.fn(async () => { throw new Error('registro falló'); }) };
+        await expect(
+          runInTx((tx) => service.createForOrder(tx, { store_id: 1, order_id: 50, schedule: SLOT, user_id: 9, now: NOW })),
+        ).rejects.toThrow('registro falló');
+      });
+    });
+
     it('con el ajuste apagado rechaza con SCHED_DISABLED', async () => {
       const { service, runInTx } = makeHarness({});
       await expect(

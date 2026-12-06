@@ -46,6 +46,16 @@ import {
   pendingDeliveryItems,
 } from './order-delivery-summary.util';
 import { forcedTransitionTooltip } from './order-forced-transition.util';
+import {
+  auditEventLabel,
+  matchesOrderHistoryFilter,
+  legacyAuditRow,
+  ORDER_HISTORY_FILTERS,
+  orderEventChanges,
+  orderEventReason,
+  type OrderHistoryChangeView,
+  type OrderHistoryFilter,
+} from './order-history-audit.util';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../../../../environments/environment';
 import {
@@ -1186,10 +1196,18 @@ export function orderEventLabel(
     'event_type' | 'from_state' | 'to_state' | 'amount' | 'payload'
   >,
   formatAmount: (amount: number | string | null | undefined) => string,
+  /** Fecha en la zona horaria de la tienda (pedido programado). */
+  formatDate?: (iso: string) => string,
 ): string {
   if (isLodgingDepositEvent(evt)) {
     return lodgingDepositEventLabel(evt, formatAmount);
   }
+  const auditLabel = auditEventLabel(
+    evt,
+    orderStateLabel,
+    formatDate ? { date: formatDate } : undefined,
+  );
+  if (auditLabel) return auditLabel;
   if (evt.event_type === 'state_changed') {
     return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
   }
@@ -1250,7 +1268,7 @@ export function orderEventActorLabel(
   evt: Pick<OrderEvent, 'actor' | 'actor_source'>,
 ): string {
   const name = evt.actor?.name?.trim();
-  if (name) return name;
+  if (name) return evt.actor?.type === 'customer' ? `${name} (cliente)` : name;
   const sourceLabels: Record<OrderEventSource, string> = {
     system: 'Sistema',
     webhook: 'Pasarela de pago',
@@ -3091,6 +3109,17 @@ export class OrderDetailsPageComponent {
 
   // ── Timeline Computed Signals (mapped to TimelineStep[]) ──
 
+  /** Historial de auditoría — filtro por tipo de la línea de tiempo. */
+  readonly historyFilter = signal<OrderHistoryFilter>('all');
+  readonly historyFilters = ORDER_HISTORY_FILTERS;
+  readonly isEventTimeline = computed<boolean>(
+    () => !this.timelineLegacy() && this.sortedTimeline().length > 0,
+  );
+
+  setHistoryFilter(filter: OrderHistoryFilter): void {
+    this.historyFilter.set(filter);
+  }
+
   readonly history_timeline_steps = computed<TimelineStep[]>(() => {
     const logs = this.sortedTimeline();
     // CP-POS-SVC-PERF-001 / Bugfix — defensive: sortedTimeline already
@@ -3114,7 +3143,21 @@ export class OrderDetailsPageComponent {
     // `event_type` and store-timezone dates. `legacy:true` (orders older
     // than the change) keeps the exact `audit_logs` rendering below.
     if (!this.timelineLegacy()) {
-      const events = logs as OrderEvent[];
+      // Historial de auditoría: filtro simple por tipo (solo rama order_events).
+      const filter = this.historyFilter();
+      const events = (logs as OrderEvent[]).filter((evt) =>
+        matchesOrderHistoryFilter(evt, filter),
+      );
+      if (events.length === 0) {
+        return [
+          {
+            key: 'history-filter-empty',
+            label: 'Sin movimientos de este tipo',
+            status: 'current' as const,
+            date: '',
+          },
+        ];
+      }
       return events.map((evt, i) => ({
         key: `evt-${evt.id ?? i}`,
         label: this.getOrderEventLabel(evt),
@@ -3595,6 +3638,8 @@ export class OrderDetailsPageComponent {
         this.orderId = params.get('id');
         // QUI-885: al cambiar de orden se cierra la configuración de reparto.
         this.showSplitConfig.set(false);
+        // Historial: el filtro de la orden anterior no se arrastra a la nueva.
+        this.historyFilter.set('all');
         // QUI-886: se capturan los query params que el listado preservó en la
         // URL del detalle para devolverlos en "Volver".
         const qp = this.route.snapshot.queryParamMap;
@@ -6330,8 +6375,13 @@ export class OrderDetailsPageComponent {
    * formatter needs `this.currencyService`.
    */
   getOrderEventLabel(evt: OrderEvent): string {
-    return orderEventLabel(evt, (amount) =>
-      this.currencyService.format(amount),
+    // Fila previa de `audit_logs` (orden anterior al historial inmutable).
+    const legacyRow = legacyAuditRow(evt);
+    if (legacyRow) return this.getTimelineLabel(legacyRow);
+    return orderEventLabel(
+      evt,
+      (amount) => this.currencyService.format(amount),
+      (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
     );
   }
 
@@ -6349,6 +6399,19 @@ export class OrderDetailsPageComponent {
   /** Thin delegator to the pure `orderEventActorLabel()`. */
   getOrderEventActorLabel(evt: OrderEvent): string {
     return orderEventActorLabel(evt);
+  }
+
+  /** Historial de auditoría — cambios «de X a Y» de una edición. */
+  getOrderEventChanges(evt: OrderEvent): OrderHistoryChangeView[] {
+    return orderEventChanges(evt, {
+      money: (amount) => this.currencyService.format(amount),
+      date: (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
+    });
+  }
+
+  /** Historial de auditoría — motivo registrado (forzado, quitar ítems…). */
+  getOrderEventReason(evt: OrderEvent): string | null {
+    return orderEventReason(evt);
   }
 
   /** Thin delegator to the pure `isRefundOrderEvent()`. */

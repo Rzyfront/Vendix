@@ -1852,6 +1852,32 @@
             shadow="sm"
             [responsivePadding]="true"
           >
+            @if (isEventTimeline()) {
+              <!-- Historial de auditoría: filtro simple por tipo. -->
+              <div
+                class="flex flex-wrap gap-1.5 pt-1"
+                role="group"
+                aria-label="Filtrar historial por tipo"
+                data-testid="order-history-filters"
+              >
+                @for (f of historyFilters; track f.value) {
+                  <button
+                    type="button"
+                    class="oi-focus inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
+                    [class.bg-primary-50]="historyFilter() === f.value"
+                    [class.border-primary-300]="historyFilter() === f.value"
+                    [class.text-primary-700]="historyFilter() === f.value"
+                    [class.border-border]="historyFilter() !== f.value"
+                    [class.text-text-secondary]="historyFilter() !== f.value"
+                    [attr.aria-pressed]="historyFilter() === f.value"
+                    (click)="setHistoryFilter(f.value)"
+                  >
+                    <app-icon [name]="f.icon" [size]="12"></app-icon>
+                    {{ f.label }}
+                  </button>
+                }
+              </div>
+            }
             <app-timeline
               class="block pt-2"
               [steps]="history_timeline_steps()"
@@ -1931,6 +1957,46 @@
                             ></span>
                             Reembolso
                           </div>
+                        }
+                        @let changes = getOrderEventChanges(step.data);
+                        @if (changes.length > 0) {
+                          <!-- Historial de auditoría: «campo: X → Y» en
+                               píldoras; textos largos completos en tooltip. -->
+                          <div
+                            class="mt-2 flex flex-wrap gap-1.5"
+                            data-testid="order-history-changes"
+                          >
+                            @for (c of changes; track c.field) {
+                              <app-tooltip
+                                [content]="c.full ?? (c.label + ': ' + c.from + ' → ' + c.to)"
+                                color="default"
+                                size="sm"
+                              >
+                                <span
+                                  tabindex="0"
+                                  class="oi-focus inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-[var(--color-surface)] px-2 py-0.5 text-[11px] text-text-secondary"
+                                >
+                                  <span class="font-semibold text-gray-700">{{ c.label }}:</span>
+                                  <span class="line-through decoration-gray-400">{{ c.from }}</span>
+                                  <app-icon name="arrow-right" [size]="10"></app-icon>
+                                  <span class="font-medium text-gray-900">{{ c.to }}</span>
+                                </span>
+                              </app-tooltip>
+                            }
+                          </div>
+                        }
+                        @let reason = getOrderEventReason(step.data);
+                        @if (reason) {
+                          <app-tooltip [content]="'Motivo: ' + reason" color="default" size="sm">
+                            <span
+                              tabindex="0"
+                              class="oi-focus mt-2 inline-flex max-w-[16rem] items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] text-amber-800"
+                              data-testid="order-history-reason"
+                            >
+                              <app-icon name="info" [size]="10"></app-icon>
+                              <span class="truncate">Motivo: {{ reason }}</span>
+                            </span>
+                          </app-tooltip>
                         }
                       }
                     }

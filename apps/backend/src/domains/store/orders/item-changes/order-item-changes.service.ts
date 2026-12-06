@@ -1,5 +1,5 @@
 import { assertSaleNatureProducts } from '../../products/services/product-usage-nature.util';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { requestProductionSaleSync } from '../../production/production-sale-sync';
 import { Prisma } from '@prisma/client';
@@ -14,6 +14,7 @@ import {
 } from '../order-flow/order-flow.service';
 import { OrdersService, PlannedOrderLine } from '../orders.service';
 import { OrderSseService } from '../services/order-sse.service';
+import { OrderHistoryService } from '../order-history/order-history.service';
 import { assertNoActiveFinancialSplit } from '../shared/financial-split-policy';
 import { assertVariantRequiredForPrepared } from '../utils/variant-required.validator';
 import {
@@ -209,6 +210,9 @@ export class OrderItemChangesService {
     private readonly couponsService: CouponsService,
     private readonly priceResolver: PriceResolverService,
     private readonly eventEmitter?: EventEmitter2,
+    // Historial de auditoría inmutable. `@Optional()` para no romper las
+    // specs que construyen el servicio con la lista corta de argumentos.
+    @Optional() private readonly orderHistoryService?: OrderHistoryService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -261,6 +265,8 @@ export class OrderItemChangesService {
           }
           throw err;
         }
+        // Historial de auditoría: foto tomada con la orden ya bloqueada.
+        const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId);
         const plan = await this.buildPlan(tx, orderId, dto, {
           tx,
           expectedVersion: dto.expected_version,
@@ -537,6 +543,17 @@ export class OrderItemChangesService {
             ? { discountOverride: plan.discountOverride }
             : undefined,
         );
+
+        await this.orderHistoryService?.recordChanges(tx, {
+          orderId,
+          storeId,
+          organizationId:
+            RequestContextService.getContext()?.organization_id ?? null,
+          before: auditBefore ?? null,
+          origin: 'order_item_changes',
+          actorUserId: userId,
+          reason: reason || null,
+        });
 
         return { plan, cancelEffects, fireResult, newItemIds, reserveWarnings };
       },

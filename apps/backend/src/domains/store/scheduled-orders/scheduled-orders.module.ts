@@ -15,6 +15,7 @@ import { KitchenFireModule } from '../kitchen-fire/kitchen-fire.module';
 import { EmailModule } from '../../../email/email.module';
 import { ScheduledOrderRemindersJob } from './jobs/scheduled-order-reminders.job';
 import { ScheduledOrderReminderEmailListener } from './listeners/reminder-email.listener';
+import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 
 /**
  * Pedidos programados (venta por encargo): agenda de cumplimiento,
@@ -25,7 +26,7 @@ import { ScheduledOrderReminderEmailListener } from './listeners/reminder-email.
   // Inventario y recetas para el consumo al iniciar producción (S4). Sin
   // ciclo: ninguno de los dos importa pagos, checkout ni este módulo.
   // EmailModule: recordatorio al cliente por email (S5).
-  imports: [ResponseModule, PrismaModule, InventoryModule, RecipesModule, KitchenFireModule, EmailModule],
+  imports: [ResponseModule, PrismaModule, InventoryModule, RecipesModule, KitchenFireModule, EmailModule, OrderHistoryModule],
   // Orden importa: las rutas fijas (availability, exceptions, agenda) antes de `:id`.
   controllers: [
     FulfillmentExceptionsController,

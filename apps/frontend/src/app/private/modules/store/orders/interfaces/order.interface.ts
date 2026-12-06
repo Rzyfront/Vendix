@@ -1270,6 +1270,18 @@ export type OrderEventType =
   | 'kitchen_fired'
   // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).
   | 'bookings_auto_released'
+  // Historial de auditoría inmutable: creación (trigger de base), cambio
+  // manual/forzado de estado y ediciones de campos e ítems.
+  | 'order_created'
+  | 'state_forced'
+  | 'order_updated'
+  | 'item_added'
+  | 'item_removed'
+  | 'item_updated'
+  | 'order_scheduled'
+  // Orden anterior al historial inmutable: fila previa de `audit_logs`
+  // proyectada por el backend (cruda en `payload.audit_log`), solo lectura.
+  | 'legacy_audit'
   // QUI-1063 — pasos sintéticos de solo lectura derivados del libro de
   // anticipos de la reserva (nunca filas de `order_events`).
   | 'lodging_deposit_received'
@@ -1279,9 +1291,15 @@ export type OrderEventType =
 /** Mirrors the backend's `OrderEventSource` (order-history.types.ts). */
 export type OrderEventSource = 'http' | 'webhook' | 'job' | 'listener' | 'system';
 
+/** Quién hizo el cambio (congelado en el evento). */
+export type OrderEventActorType = 'user' | 'customer' | 'system';
+
 export interface OrderEventActor {
-  user_id: number;
+  /** null si el usuario se borró después: el nombre sigue siendo el del evento. */
+  user_id: number | null;
+  /** Nombre al momento del evento (`order_events.actor_label`, inmutable). */
   name: string;
+  type?: OrderEventActorType | null;
 }
 
 /** One row from `order_events`, as mapped by `OrdersService.getTimeline`. */
@@ -1293,6 +1311,7 @@ export interface OrderEvent {
   to_state: OrderState | null;
   actor: OrderEventActor | null;
   actor_source: OrderEventSource;
+  actor_type?: OrderEventActorType | null;
   payment_id: number | null;
   order_item_id: number | null;
   amount: number | string | null;
