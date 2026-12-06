@@ -4,6 +4,8 @@ import type { PaymentSubmit } from '../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPaymentModalComponent } from './order-payment-modal.component';
 import type { Payment } from '../../interfaces/order.interface';
+import { of, Subject } from 'rxjs';
+import { ServiceStationsService } from '../../../reservations/components/service-stations/service-stations.service';
 
 describe('OrderPaymentModalComponent credit abonos', () => {
   const payment = (amount: number): PaymentSubmit => ({
@@ -244,6 +246,146 @@ describe('OrderPaymentModalComponent Fase 2 (paso 8) — cobro manual', () => {
     const component = fixture.componentInstance;
     expect(component.manualAmountExceedsBalance(200)).toBeFalse();
     expect(component.submitLabel()).toBe('Confirmar Pago');
+    fixture.destroy();
+  });
+});
+
+describe('OrderPaymentModalComponent — QUI-1169 r2 held anticipo', () => {
+  let stations: jasmine.SpyObj<{ getSession: (id: number) => unknown }>;
+
+  beforeEach(async () => {
+    stations = jasmine.createSpyObj('ServiceStationsService', ['getSession']);
+    await TestBed.configureTestingModule({
+      imports: [OrderPaymentModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: StoreSettingsFacade, useValue: { tipPolicy: signal(null) } },
+        { provide: ServiceStationsService, useValue: stations },
+      ],
+    })
+      .overrideComponent(OrderPaymentModalComponent, { set: { template: '', imports: [] } })
+      .compileComponents();
+  });
+
+  const create = (inputs: Record<string, unknown>) => {
+    const fixture = TestBed.createComponent(OrderPaymentModalComponent);
+    for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
+    fixture.detectChanges();
+    return fixture;
+  };
+
+  it('charges the balance net of the anticipo given by the host, without the abono mode', () => {
+    const fixture = create({ isOpen: true, order: { id: 9, grand_total: 500000, payments: [] }, heldDeposit: 200000 });
+    const c = fixture.componentInstance;
+    expect(c.chargeAmount()).toBe(300000);
+    expect(c.collectorRemaining()).toBeUndefined();
+    expect(c.submitLabel()).toBe('Confirmar Pago');
+    expect(c.depositCoversAll()).toBeFalse();
+    expect(stations.getSession).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('with the anticipo covering the whole account shows balance 0 and blocks «Confirmar Pago»', () => {
+    const fixture = create({ isOpen: true, order: { id: 9, grand_total: 300000, payments: [] }, heldDeposit: 300000 });
+    const c = fixture.componentInstance;
+    const emitted: unknown[] = [];
+    c.paymentSubmitted.subscribe((v) => emitted.push(v));
+    expect(c.chargeAmount()).toBe(0);
+    expect(c.depositCoversAll()).toBeTrue();
+    expect(c.submitLabel()).toBe('Sin saldo por cobrar');
+    c.submitPayment({ amount: 300000 } as never);
+    expect(emitted.length).toBe(0);
+    fixture.destroy();
+  });
+
+  it('Orders/POS: reads the anticipo of the order session and shows it as already paid', () => {
+    stations.getSession.and.returnValue(
+      of({
+        order_id: 9,
+        settled_at: null,
+        charge: { deposit_held: 200000, lines: [{ order_id: null, label: 'Anticipo', method: 'Efectivo', amount: 200000, pending: true }] },
+      }),
+    );
+    const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
+    const c = fixture.componentInstance;
+    expect(stations.getSession).toHaveBeenCalledOnceWith(30);
+    expect(c.chargeAmount()).toBe(300000);
+    expect(c.effectivePaidLines()).toEqual([{ label: 'Anticipo', method: 'Efectivo', amount: 200000 }]);
+    fixture.destroy();
+  });
+
+  it('no regression: an order without session charges its total and never asks for a session', () => {
+    const fixture = create({ isOpen: true, order: { id: 9, grand_total: 500000, payments: [] } });
+    expect(fixture.componentInstance.chargeAmount()).toBe(500000);
+    expect(fixture.componentInstance.effectivePaidLines()).toEqual([]);
+    expect(stations.getSession).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('r3: blocks confirming while the session anticipo is read, and after a failed read', () => {
+    const pending = new Subject<unknown>();
+    stations.getSession.and.returnValue(pending);
+    const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
+    const c = fixture.componentInstance;
+    const emitted: unknown[] = [];
+    c.paymentSubmitted.subscribe((v) => emitted.push(v));
+    expect(c.sessionChargeStatus()).toBe('loading');
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(0);
+    pending.error(new Error('network'));
+    expect(c.sessionChargeStatus()).toBe('error');
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(0);
+    fixture.destroy();
+  });
+
+  it('no regression: an order without session confirms without waiting for any read', () => {
+    const fixture = create({ isOpen: true, order: { id: 9, grand_total: 500000, payments: [] } });
+    const c = fixture.componentInstance;
+    const emitted: unknown[] = [];
+    c.paymentSubmitted.subscribe((v) => emitted.push(v));
+    expect(c.depositLookupBlocks()).toBeFalse();
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(1);
+    fixture.destroy();
+  });
+
+  it('r4: a role without access to the session (403) can still charge, with a notice and no discount', () => {
+    const denied = new Subject<unknown>();
+    stations.getSession.and.returnValue(denied);
+    const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
+    const c = fixture.componentInstance;
+    const emitted: unknown[] = [];
+    c.paymentSubmitted.subscribe((v) => emitted.push(v));
+    denied.error({ status: 403 });
+    expect(c.sessionChargeStatus()).toBe('forbidden');
+    expect(c.depositLookupBlocks()).toBeFalse();
+    expect(c.chargeAmount()).toBe(500000);
+    c.submitPayment({ amount: 500000 } as never);
+    expect(emitted.length).toBe(1);
+    fixture.destroy();
+  });
+
+  it('r4: a credit abono of a session order defaults to the balance net of the anticipo', () => {
+    stations.getSession.and.returnValue(of({ order_id: 9, settled_at: null, charge: { deposit_held: 20000, lines: [] } }));
+    const fixture = create({
+      isOpen: true,
+      isCreditOrder: true,
+      remainingBalance: 60000,
+      order: { id: 9, service_session_id: 30, grand_total: 100000, payments: [] },
+    });
+    const c = fixture.componentInstance;
+    expect(stations.getSession).toHaveBeenCalledOnceWith(30);
+    expect(c.chargeAmount()).toBe(40000);
+    expect(c.collectorRemaining()).toBe(40000);
+    expect(c.creditAmountExceedsBalance(50000)).toBeTrue();
+    fixture.destroy();
+  });
+
+  it('no regression: the separate rental order of the session is charged in full', () => {
+    stations.getSession.and.returnValue(of({ order_id: 10, settled_at: null, charge: { deposit_held: 200000, lines: [] } }));
+    const fixture = create({ isOpen: true, order: { id: 9, service_session_id: 30, grand_total: 500000, payments: [] } });
+    expect(fixture.componentInstance.chargeAmount()).toBe(500000);
     fixture.destroy();
   });
 });

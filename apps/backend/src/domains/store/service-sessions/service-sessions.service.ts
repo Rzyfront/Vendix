@@ -40,8 +40,10 @@ import { ModuleRef } from '@nestjs/core';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { ServiceDepositsService } from '../service-deposits/service-deposits.service';
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
-import { centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
+import { applicableCents, centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
+import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
 import { STATION_CHARGE_SELECT, stationBookingCharge, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
@@ -106,6 +108,18 @@ function rentalOrderBalance(row: { state: string; grand_total: Prisma.Decimal | 
   const owedCents = row.state === 'cancelled' ? 0 : Math.max(0, toCents(row.grand_total) - paidCents);
   return { paidCents, owedCents };
 }
+/** QUI-1169: payment columns the charge summary reads (paid, state and method). */
+const CHARGE_PAYMENT_SELECT = {
+  id: true,
+  order_id: true,
+  amount: true,
+  withheld_amount: true,
+  state: true,
+  paid_at: true,
+  created_at: true,
+  gateway_response: true,
+  store_payment_method: { select: { display_name: true, system_payment_method: { select: { display_name: true, type: true } } } },
+} satisfies Prisma.paymentsSelect;
 const ITEM_SESSION_STATUSES = ['open', 'in_progress', 'paused'];
 /** Reintentos de un walk-in sin estación cuando otra atención le gana la estación elegida. */
 const MAX_WALK_IN_PICK_RETRIES = 3;
@@ -1644,7 +1658,10 @@ export class ServiceSessionsService {
     return { order_id: rentalOrderId };
   }
 
-  /** Deja la cuenta lista para "Registrar pago" sin cerrar la atención. */
+  /**
+   * Deja la cuenta lista para "Registrar pago" sin cerrar la atención. Solo calcula: no mueve dinero
+   * (QUI-1169 r1). El anticipo retenido se aplica al confirmar el pago (`applyHeldDepositOnCharge`).
+   */
   async prepareCharge(id: number) {
     const { storeId } = this.requireContext();
     const session = await this.findOne(id);
@@ -1666,6 +1683,109 @@ export class ServiceSessionsService {
       );
     }
     return { order_id: session.order_id };
+  }
+
+  /**
+   * QUI-1169 r1: single routine that applies the consumable deposit still held in the ledger to the session
+   * account when the account is actually charged: `flow/pay` and credit abonos, whether the cashier charges from
+   * the session page, Órdenes or the POS. Runs under the order lock and is capped by the ledger balance and the
+   * order remaining, so a peso of the deposit is never applied twice (a second call finds nothing held or nothing
+   * owed). No-op for an order without a session, a session without deposit, a settled session or nothing held.
+   * When the deposit covers the whole account nothing is applied and `SERVICE_DEPOSIT_010` asks to settle, so the
+   * cashier never charges money the customer already paid.
+   */
+  /**
+   * QUI-1169 r3: read-only twin of `applyHeldDepositOnCharge`. Returns what would be applied now (same caps:
+   * ledger balance, order remaining and wallet availability) and raises the same `SERVICE_DEPOSIT_010` /
+   * `SERVICE_DEPOSIT_002`, without moving money, so `flow/pay` can validate the whole charge (cash session,
+   * tenders, amounts) before the deposit is applied.
+   */
+  async previewHeldDepositOnCharge(orderId: number): Promise<{ applicable: number }> {
+    const { storeId } = this.requireContext();
+    const none = { applicable: 0 };
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { store_id: storeId, order_id: orderId },
+      select: { id: true, booking_id: true, deposit_policy: true, settled_at: true },
+    });
+    if (!session || session.settled_at || !session.deposit_policy || !DEPOSIT_POLICIES.includes(session.deposit_policy)) return none;
+    const held = await this.deposits.balanceOf({ sessionId: session.id, bookingId: session.booking_id });
+    const heldCents = toCents(held.balance);
+    if (heldCents <= 0) return none;
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { customer_id: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+    });
+    if (!order) return none;
+    const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
+    if (owedCents <= 0) return none;
+    if (heldCents >= owedCents) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_DEPOSIT_010,
+        'El anticipo cubre toda la cuenta: no hay saldo por cobrar. Usa «Liquidar» en el panel del anticipo de la atención.',
+        { session_id: session.id, order_id: orderId },
+      );
+    }
+    if (!order.customer_id) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002, 'Identifica al cliente para descontar el anticipo del cobro.');
+    }
+    const wallet = await this.prisma.wallets.findFirst({
+      where: { store_id: storeId, customer_id: order.customer_id },
+      select: { balance: true, held_balance: true },
+    });
+    if (!wallet) return none;
+    const cents = applicableCents({
+      balance_cents: heldCents,
+      remaining_cents: owedCents,
+      available_cents: toCents(wallet.balance) - toCents(wallet.held_balance),
+    });
+    return { applicable: cents > 0 ? centsToAmount(cents) : 0 };
+  }
+
+  async applyHeldDepositOnCharge(orderId: number): Promise<{ applied: number }> {
+    const { storeId, userId } = this.requireContext();
+    const none = { applied: 0 };
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { store_id: storeId, order_id: orderId },
+      select: { id: true, booking_id: true, deposit_policy: true, settled_at: true },
+    });
+    if (!session || session.settled_at || !session.deposit_policy || !DEPOSIT_POLICIES.includes(session.deposit_policy)) return none;
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      await lockOrderLifecycle(tx, orderId, storeId);
+      const live = await tx.service_sessions.findFirst({ where: { id: session.id, store_id: storeId }, select: { settled_at: true } });
+      if (live?.settled_at) return null;
+      const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, sessionId: session.id, bookingId: session.booking_id });
+      const heldCents = toCents(held.balance);
+      if (heldCents <= 0) return null;
+      const order = await tx.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: { customer_id: true, currency: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      });
+      if (!order) return null;
+      const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
+      if (owedCents <= 0) return null;
+      if (heldCents >= owedCents) {
+        throw new VendixHttpException(
+          ErrorCodes.SERVICE_DEPOSIT_010,
+          'El anticipo cubre toda la cuenta: no hay saldo por cobrar. Usa «Liquidar» en el panel del anticipo de la atención.',
+          { session_id: session.id, order_id: orderId },
+        );
+      }
+      if (!order.customer_id) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002, 'Identifica al cliente para descontar el anticipo del cobro.');
+      }
+      const applied = await this.deposits.applyToOrderInTx(tx, {
+        store_id: storeId,
+        order_id: orderId,
+        booking_id: session.booking_id,
+        session_id: session.id,
+        user_id: userId ?? null,
+      });
+      return { amount: applied.amount, paymentReceived: applied.payment_received, currency: order.currency };
+    });
+    if (!outcome?.paymentReceived) return none;
+    await this.emitDepositPaymentReceived(orderId, outcome.paymentReceived, outcome.currency ?? (await this.settings.getStoreCurrency()), userId ?? null);
+    this.emit(storeId, session.id, 'deposit_applied', { order_id: orderId });
+    return { applied: outcome.amount };
   }
 
   private async changeProvider(id: number, providerId?: number) {
@@ -1859,17 +1979,10 @@ export class ServiceSessionsService {
                 orderBy: { id: 'asc' },
               },
               // QUI-1170: el panel de resumen muestra cuánto se pagó y con qué método.
+              // QUI-1169: the same rows feed the charge summary and the pre-bill (superset select).
               payments: {
                 orderBy: { id: 'asc' },
-                select: {
-                  id: true,
-                  amount: true,
-                  state: true,
-                  created_at: true,
-                  store_payment_method: {
-                    select: { display_name: true, system_payment_method: { select: { display_name: true } } },
-                  },
-                },
+                select: CHARGE_PAYMENT_SELECT,
               },
               users: {
                 select: { id: true, first_name: true, last_name: true, email: true, phone: true, document_number: true },
@@ -1880,9 +1993,24 @@ export class ServiceSessionsService {
     ]);
     const eventsHaveOlder = recentEvents.length > 100;
     const progressEvents = recentEvents.slice(0, 100).reverse();
+    // The order keeps the `payments` shape QUI-1170 exposes; the extra columns only feed the charge summary.
     const normalizedOrder = order
-      ? (({ users, ...orderData }) => ({
+      ? (({ users, payments, ...orderData }) => ({
           ...orderData,
+          payments: payments?.map((payment) => ({
+            id: payment.id,
+            amount: payment.amount,
+            state: payment.state,
+            created_at: payment.created_at,
+            store_payment_method: payment.store_payment_method
+              ? {
+                  display_name: payment.store_payment_method.display_name,
+                  system_payment_method: payment.store_payment_method.system_payment_method
+                    ? { display_name: payment.store_payment_method.system_payment_method.display_name }
+                    : null,
+                }
+              : null,
+          })),
           customer: users
             ? (({ document_number, ...customer }) => ({ ...customer, identification_number: document_number }))(users)
             : null,
@@ -1904,7 +2032,7 @@ export class ServiceSessionsService {
     const rentalOrder = session.rental_order_id
       ? await this.prisma.orders.findFirst({
           where: { id: session.rental_order_id, store_id: storeId },
-          select: { id: true, state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          select: { id: true, state: true, grand_total: true, payments: { select: CHARGE_PAYMENT_SELECT } },
         })
       : null;
     const rentalBalance = rentalOrder ? rentalOrderBalance(rentalOrder) : null;
@@ -1925,12 +2053,14 @@ export class ServiceSessionsService {
         }
       : null;
     const toCollect = Math.round(((consumption?.remaining ?? 0) + (rental?.remaining ?? 0)) * 100) / 100;
+    const charge = await this.buildChargeSummary(storeId, session, { order, rentalOrder, deposit, consumption, rental, toCollect });
     return {
       ...session,
       deposit,
       rental,
       consumption,
       to_collect: toCollect,
+      charge,
       subjects,
       allocations,
       progress_events: progressEvents,
@@ -1940,6 +2070,70 @@ export class ServiceSessionsService {
       planned_end_at: plannedEnd ? plannedEnd.toISOString() : null,
       next_reservation: toNextReservation(nextRow),
     };
+  }
+
+  /**
+   * QUI-1169: what the customer already paid (rental deposit, applied consumable deposit, partial payments,
+   * each with its method), the consumable deposit still held, and the balance the cashier collects:
+   * consumption + rental − deposit − payments. `null` without an account.
+   */
+  private async buildChargeSummary(
+    storeId: number,
+    session: { id: number; booking_id: number | null; opened_at: Date | null; settled_at: Date | null },
+    parts: {
+      order: { payments?: ChargePaymentSource[] | null } | null;
+      rentalOrder: { payments?: ChargePaymentSource[] | null } | null;
+      deposit: { received: number; balance: number; leftover_policy?: string | null } | null;
+      consumption: { total: number; remaining: number } | null;
+      rental: { total: number; remaining: number } | null;
+      toCollect: number;
+    },
+  ) {
+    if (!parts.consumption && !parts.rental) return null;
+    const heldCents = parts.deposit && !session.settled_at ? Math.max(0, toCents(parts.deposit.balance)) : 0;
+    const depositMethods = parts.deposit && toCents(parts.deposit.received) > 0 ? await this.depositMethodLabels(storeId, session) : [];
+    return buildSessionCharge({
+      openedAt: session.opened_at ?? null,
+      totalCents: toCents(parts.consumption?.total ?? 0) + toCents(parts.rental?.total ?? 0),
+      owedCents: toCents(parts.toCollect),
+      payments: [...(parts.order?.payments ?? []), ...(parts.rentalOrder?.payments ?? [])],
+      depositHeldCents: heldCents,
+      depositMethods,
+      depositCoverableCents: toCents(parts.consumption?.remaining ?? 0),
+      reservationFeeCents:
+        heldCents > 0 && parts.deposit?.leftover_policy === 'minimum_spend'
+          ? Math.max(0, toCents(parts.deposit.received) - toCents(parts.consumption?.total ?? 0))
+          : 0,
+    });
+  }
+
+  /** How the consumable deposit was received ("Efectivo", "Nequi"...), distinct and in order. */
+  private async depositMethodLabels(storeId: number, session: { id: number; booking_id: number | null }): Promise<string[]> {
+    const receipts = await this.prisma.service_deposits.findMany({
+      where: {
+        store_id: storeId,
+        kind: 'received',
+        status: 'completed',
+        OR: [{ session_id: session.id }, ...(session.booking_id != null ? [{ booking_id: session.booking_id }] : [])],
+      },
+      orderBy: { id: 'asc' },
+      select: { method: true, store_payment_method_id: true },
+    });
+    const methodIds = [...new Set(receipts.map((row) => row.store_payment_method_id).filter((id): id is number => id != null))];
+    const storeMethods = methodIds.length
+      ? await this.prisma.store_payment_methods.findMany({
+          where: { id: { in: methodIds }, store_id: storeId },
+          select: { id: true, display_name: true, system_payment_method: { select: { display_name: true, type: true } } },
+        })
+      : [];
+    const byId = new Map<number, string | null>(storeMethods.map((row) => [row.id, paymentMethodLabel({ store_payment_method: row })]));
+    const labels = new Set<string>();
+    for (const row of receipts) {
+      const storeLabel = row.store_payment_method_id != null ? byId.get(row.store_payment_method_id) : null;
+      const label = storeLabel ?? (row.method ? cashMethodLabel(String(row.method)) : null);
+      if (label) labels.add(label);
+    }
+    return [...labels];
   }
 
   /**

@@ -94,4 +94,48 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
     const body = String(spy.calls.mostRecent().args[0].body);
     expect(qtyCells(body)).toEqual(['3 x']);
   });
+
+  describe('QUI-1169 — anticipo, abonos y saldo', () => {
+    const printed = async (extra: Record<string, unknown>): Promise<string> => {
+      const spy = spyOn(TestBed.inject(DocumentPrintService), 'print').and.resolveTo(undefined as never);
+      await service.printPreCuentaDoc({
+        lines: [{ qty: 1, name: 'Botella', total: 500000 }],
+        subtotal: 500000,
+        discount: 0,
+        taxAmount: 0,
+        withholding: 0,
+        total: 500000,
+        ...extra,
+      });
+      return String(spy.calls.mostRecent().args[0].body);
+    };
+
+    it('imprime el anticipo con su método, el abono y el saldo por pagar', async () => {
+      const body = await printed({
+        payments: [
+          { label: 'Anticipo', method: 'Nequi', amount: 200000 },
+          { label: 'Abono', method: 'Efectivo', amount: 50000 },
+        ],
+        due: 250000,
+      });
+      expect(body).toContain('Anticipo (Nequi)');
+      expect(body).toContain('-$200000');
+      expect(body).toContain('Abono (Efectivo)');
+      expect(body).toContain('SALDO POR PAGAR');
+      expect(body).toContain('$250000');
+      expect(body).not.toContain('PAGADO<');
+    });
+
+    it('con todo pagado dice «PAGADO»', async () => {
+      const body = await printed({ payments: [{ label: 'Anticipo', method: 'Efectivo', amount: 500000 }], due: 0 });
+      expect(body).toContain('>PAGADO<');
+      expect(body).not.toContain('SALDO POR PAGAR');
+    });
+
+    it('no regresión: sin pagos ni saldo (POS y mesa) no agrega el bloque', async () => {
+      const body = await printed({});
+      expect(body).not.toContain('SALDO POR PAGAR');
+      expect(body).not.toContain('PAGADO');
+    });
+  });
 });

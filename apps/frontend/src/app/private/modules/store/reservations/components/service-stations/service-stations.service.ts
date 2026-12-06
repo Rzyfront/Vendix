@@ -189,6 +189,32 @@ export interface SessionAccountPart {
   remaining: number;
 }
 
+/** QUI-1169: one line of what the customer already paid (or holds as consumable deposit). */
+export interface SessionChargeLine {
+  payment_id: number | null;
+  order_id: number | null;
+  kind: 'deposit' | 'payment';
+  /** "Anticipo" or "Abono". */
+  label: string;
+  method: string | null;
+  amount: number;
+  paid_at: string | null;
+  /** Consumable deposit still held: it is applied to the account when it is charged. */
+  pending: boolean;
+}
+
+/** QUI-1169: consumption + rental − deposit − payments, as `GET /service-sessions/:id` returns it. */
+export interface SessionCharge {
+  total: number;
+  paid: number;
+  deposit_held: number;
+  due: number;
+  deposit_leftover: number;
+  /** "Gastos de reserva" of the minimum-spend policy, already paid by the anticipo (QUI-1169 r1). */
+  reservation_fee?: number;
+  lines: SessionChargeLine[];
+}
+
 export interface ServiceStation {
   id: number;
   name: string;

@@ -2,10 +2,13 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
   effect,
   inject,
+  Injector,
   input,
   output,
+  signal,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -23,7 +26,10 @@ import {
   PaymentMethodType,
   type PaymentMethod,
 } from '../../../../../../shared/models/payment-method.model';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Order } from '../../interfaces/order.interface';
+import { ServiceStationsService, type SessionCharge } from '../../../reservations/components/service-stations/service-stations.service';
+import { heldDepositApplicable, sessionPaidLines } from '../../../reservations/components/service-stations/session-page/utils/session-pre-bill.util';
 import { OrderCouponSectionComponent } from '../order-coupon-section/order-coupon-section.component';
 import { sumSettledPayments } from '../../utils/order-settlement.util';
 import { StorePaymentMethod } from '../../../settings/payments/interfaces/payment-methods.interface';
@@ -43,6 +49,13 @@ export interface OrderPendingPaymentPreset {
 
 const CASH_SESSION_REQUIRED_CODE = 'CASH_SESSION_REQUIRED_001';
 const CASH_SESSION_REQUIRED_MESSAGE = 'Abre tu caja para registrar pagos.';
+
+/** One line of what was already paid, shown read-only in the modal (QUI-1169). */
+export interface OrderPaymentPaidLine {
+  label: string;
+  method?: string | null;
+  amount: number;
+}
 
 /**
  * Order payment / abono modal around the shared payment collector.
@@ -101,6 +114,19 @@ export class OrderPaymentModalComponent {
    */
   readonly pendingPayment = input<OrderPendingPaymentPreset | null>(null);
   readonly remainingBalance = input<number>(0);
+  /**
+   * QUI-1169: what the customer already paid (anticipo, abonos) with its method,
+   * shown above the collector so the cashier sees why only the balance is charged.
+   * Display only: the charged amount still comes from the order balance.
+   */
+  readonly paidLines = input<OrderPaymentPaidLine[]>([]);
+  /**
+   * QUI-1169 r2: anticipo still held that the backend applies to this order when the payment is
+   * confirmed; the modal charges the order balance minus it. `null` (default) = the modal looks it
+   * up itself when the order belongs to a station session (Orders, POS); a number = given by the
+   * host (station session page). Orders without a session are unaffected.
+   */
+  readonly heldDeposit = input<number | null>(null);
   readonly installments = input<any[]>([]);
   readonly creditType = input<string>('');
   readonly preSelectedInstallment = input<any>(null);
@@ -126,6 +152,19 @@ export class OrderPaymentModalComponent {
   private readonly collector = viewChild<PaymentCollectorComponent>('collector');
 
   private readonly settingsFacade = inject(StoreSettingsFacade);
+  /** Resolved only for session orders, so hosts and specs without HTTP keep working as before. */
+  private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+  /** QUI-1169 r2: charge summary of the order's station session, loaded when `heldDeposit` is not given. */
+  private readonly sessionCharge = signal<{ orderId: number; charge: SessionCharge | null } | null>(null);
+  private sessionChargeKey: string | null = null;
+  /** QUI-1169 r3: state of the session anticipo read; confirming waits for it and never charges blind. */
+  /** r4: 'forbidden' = the role cannot read the session (403); the charge goes on without the discount. */
+  readonly sessionChargeStatus = signal<'idle' | 'loading' | 'error' | 'forbidden'>('idle');
+  readonly depositLookupBlocks = computed<boolean>(() => {
+    const status = this.sessionChargeStatus();
+    return status === 'loading' || status === 'error';
+  });
   /** Política de propina configurada (el `allowTip` del template es el techo). */
   protected readonly tipPolicy = this.settingsFacade.tipPolicy;
   /** Base bruta de productos (la misma del backend): subtotal + IVA de la orden. */
@@ -135,6 +174,46 @@ export class OrderPaymentModalComponent {
   });
 
   constructor() {
+    // QUI-1169 r2: Orders/POS do not know the session anticipo; read it from the session once per opening.
+    effect(() => {
+      const order = this.order();
+      const sessionId = order?.service_session_id ?? order?.service_session?.id ?? null;
+      if (!this.isOpen() || this.heldDeposit() != null || !order?.id || !sessionId) {
+        if (!this.isOpen() && this.sessionChargeKey) {
+          this.sessionChargeKey = null;
+          untracked(() => {
+            this.sessionCharge.set(null);
+            this.sessionChargeStatus.set('idle');
+          });
+        }
+        return;
+      }
+      const key = `${order.id}:${sessionId}`;
+      if (this.sessionChargeKey === key) return;
+      this.sessionChargeKey = key;
+      const orderId = Number(order.id);
+      untracked(() => this.sessionChargeStatus.set('loading'));
+      untracked(() =>
+        this.injector
+          .get(ServiceStationsService)
+          .getSession(Number(sessionId))
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (session: { order_id?: number | null; settled_at?: string | null; charge?: SessionCharge | null } | null) => {
+              const owns = !!session && Number(session.order_id) === orderId && !session.settled_at;
+              this.sessionCharge.set(owns ? { orderId, charge: session?.charge ?? null } : null);
+              this.sessionChargeStatus.set('idle');
+            },
+            error: (failure: { status?: number } | null) => {
+              this.sessionCharge.set(null);
+              // QUI-1169 r4: a role without access to the session must still be able to charge; the
+              // backend previews the anticipo and rejects a charge that does not match the balance.
+              this.sessionChargeStatus.set(failure?.status === 403 ? 'forbidden' : 'error');
+            },
+          }),
+      );
+    });
+
     // Fase 2 (paso 8): en el cobro manual se preselecciona el método del pago
     // online pendiente (con su cuenta bancaria) o, sin él, efectivo (mismo
     // patrón que `pos-payment-step`): corre al montar el collector o al
@@ -172,26 +251,67 @@ export class OrderPaymentModalComponent {
    * caps the persisted balance at the live total minus settled payments, falling
    * back to that live balance when the persisted one has not been computed yet.
    */
+  /**
+   * QUI-1169 r2: held anticipo that pays this order on confirm (0 without a session anticipo).
+   * Given by the host, or read from the order's station session. r4: also on a credit abono, where
+   * the backend applies it before the abono, so the abono is capped by the balance net of it.
+   */
+  readonly effectiveHeldDeposit = computed<number>(() => {
+    const given = this.heldDeposit();
+    if (given != null) return Math.max(0, Number(given) || 0);
+    const loaded = this.sessionCharge();
+    const order = this.order();
+    if (!loaded || !order || loaded.orderId !== Number(order.id)) return 0;
+    const live = this.isCreditOrder()
+      ? this.remainingBalance()
+      : (Number(order.grand_total) || 0) - sumSettledPayments(order.payments);
+    return heldDepositApplicable(loaded.charge, live);
+  });
+
+  /** QUI-1169 r4: credit balance the abono can cover, net of the held anticipo (equals `remainingBalance` without one). */
+  readonly creditBalance = computed<number>(() => {
+    const held = this.isCreditOrder() ? this.effectiveHeldDeposit() : 0;
+    return held > 0
+      ? Math.max(0, Math.round((this.remainingBalance() - held) * 100) / 100)
+      : this.remainingBalance();
+  });
+
+  /** What was already paid: the host lines, or the session lines (with the anticipo) read here. */
+  readonly effectivePaidLines = computed<OrderPaymentPaidLine[]>(() => {
+    const given = this.paidLines();
+    if (given.length || this.heldDeposit() != null) return given;
+    const held = this.effectiveHeldDeposit();
+    const loaded = this.sessionCharge();
+    return held > 0 && loaded ? sessionPaidLines(loaded.charge, loaded.orderId, held) : given;
+  });
+
   readonly chargeAmount = computed<number>(() => {
     if (this.isCreditOrder()) {
-      return this.remainingBalance();
+      return this.creditBalance();
     }
     const order = this.order();
     const grandTotal = Number(order?.grand_total) || 0;
+    const held = this.effectiveHeldDeposit();
     if (this.manualPaymentPending()) {
       // QUI-576 / M1 — la retención del cliente también salda la orden.
       const settledAmount = sumSettledPayments(order?.payments);
-      const liveBalance = Math.max(0, Math.round((grandTotal - settledAmount) * 100) / 100);
+      const liveBalance = Math.max(0, Math.round((grandTotal - settledAmount - held) * 100) / 100);
       return this.remainingBalance() > 0
         ? Math.min(this.remainingBalance(), liveBalance)
         : liveBalance;
     }
-    return grandTotal;
+    // QUI-1169 r2: the held anticipo is applied on confirm, so only the rest is charged.
+    return held > 0 ? Math.max(0, Math.round((grandTotal - held) * 100) / 100) : grandTotal;
   });
+
+  /** QUI-1169 r2: the anticipo pays the whole account; nothing to charge here (settle it instead). */
+  readonly depositCoversAll = computed<boolean>(
+    () => this.effectiveHeldDeposit() > 0 && this.chargeAmount() <= 0,
+  );
 
   /** Only feed a remaining balance to the collector for credit abonos. */
   readonly collectorRemaining = computed<number | undefined>(() => {
-    if (this.isCreditOrder()) return this.remainingBalance();
+    if (this.isCreditOrder()) return this.creditBalance();
     // Fase 2 (paso 8): el cobro manual también parte del saldo (con fallback
     // a `chargeAmount`, nunca 0 por un balance aún sin computar).
     if (this.manualPaymentPending()) return this.chargeAmount();
@@ -205,7 +325,13 @@ export class OrderPaymentModalComponent {
 
   readonly submitLabel = computed<string>(() =>
     // Fase 2 (paso 8): el cobro manual REGISTRA (monto + método), no confirma.
-    this.isCreditOrder() ? 'Registrar Abono' : this.manualPaymentPending() ? 'Registrar Pago' : 'Confirmar Pago',
+    this.isCreditOrder()
+      ? 'Registrar Abono'
+      : this.depositCoversAll()
+        ? 'Sin saldo por cobrar'
+        : this.manualPaymentPending()
+          ? 'Registrar Pago'
+          : 'Confirmar Pago',
   );
 
   readonly modalTitle = computed<string>(() =>
@@ -241,7 +367,7 @@ export class OrderPaymentModalComponent {
    * change, but the abono itself must not exceed the debt. */
   creditAmountExceedsBalance(amount: number): boolean {
     return this.isCreditOrder() &&
-      Math.round(Number(amount) * 100) > Math.round(this.remainingBalance() * 100);
+      Math.round(Number(amount) * 100) > Math.round(this.creditBalance() * 100);
   }
 
   /**
@@ -263,6 +389,8 @@ export class OrderPaymentModalComponent {
   submitPayment(submit: PaymentSubmit): void {
     if (
       this.isProcessing() ||
+      this.depositLookupBlocks() ||
+      this.depositCoversAll() ||
       this.creditAmountExceedsBalance(submit.amount) ||
       this.manualAmountExceedsBalance(submit.amount)
     ) return;

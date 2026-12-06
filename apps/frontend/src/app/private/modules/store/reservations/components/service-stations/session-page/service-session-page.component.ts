@@ -31,7 +31,9 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils/api-erro
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { environment } from '../../../../../../../../environments/environment';
-import { OrderPaymentModalComponent } from '../../../../orders/components/order-payment-modal/order-payment-modal.component';
+import { OrderPaymentModalComponent, type OrderPaymentPaidLine } from '../../../../orders/components/order-payment-modal/order-payment-modal.component';
+import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { buildSessionPreBill, heldDepositApplicable, sessionPaidLines } from './utils/session-pre-bill.util';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import type { Order, PayOrderDto } from '../../../../orders/interfaces/order.interface';
 import { PaymentMethodsService } from '../../../../settings/payments/services/payment-methods.service';
@@ -45,6 +47,7 @@ import {
   ServiceStation,
   ServiceStationsService,
   SessionAccountPart,
+  SessionCharge,
   SessionDeposit,
   StationServiceOption,
 } from '../service-stations.service';
@@ -110,6 +113,8 @@ type SessionDetail = ServiceSessionRow & {
   consumption?: SessionAccountPart | null;
   /** S11: what is still to collect across the rental and the consumption orders. */
   to_collect?: number;
+  /** QUI-1169: what was already paid (anticipo, abonos, with method) and the balance to collect. */
+  charge?: SessionCharge | null;
   order_id?: number | null;
   settled_at?: string | null;
   /** Copy of the station rental rate taken when the session opened (S10); null billing mode = legacy session. */
@@ -208,6 +213,7 @@ export class ServiceSessionPageComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly currencyService = inject(CurrencyFormatService);
+  private readonly preCuentaPrint = inject(PosPreCuentaPrintService);
 
   protected readonly Number = Number;
   readonly currencyCode = this.currencyService.currencyCode;
@@ -354,13 +360,26 @@ export class ServiceSessionPageComponent {
 
   /** Order the pay modal collects: the rental order while collecting the rental, else the session account. */
   private readonly payTarget = computed(() => this.rentalPayOrder() ?? this.order());
-  readonly payBalance = computed(() => {
+  /** Order balance before the held anticipo (what the order itself still owes). */
+  private readonly payOrderBalance = computed(() => {
     const target = this.payTarget();
     return target ? toCents(target.remaining_balance ?? target.grand_total) / 100 : 0;
   });
+  /**
+   * QUI-1169 r1: part of the held anticipo that pays the session account. Shown and discounted here, applied by
+   * the backend only when the payment is confirmed. Never on the separate rental order.
+   */
+  readonly payHeldDeposit = computed(() =>
+    this.rentalPayOrder() ? 0 : heldDepositApplicable(this.session()?.charge, this.payOrderBalance()),
+  );
+  readonly payBalance = computed(() => Math.max(0, toCents(this.payOrderBalance()) - toCents(this.payHeldDeposit())) / 100);
+  /**
+   * Abonos already settled on the order. QUI-1169 r2: measured on the order balance WITHOUT the held anticipo,
+   * so the anticipo alone never turns the modal into an editable abono (the modal discounts it via `heldDeposit`).
+   */
   readonly payHasPartial = computed(() => {
     const target = this.payTarget();
-    const balanceCents = Math.round(this.payBalance() * 100);
+    const balanceCents = toCents(this.payOrderBalance());
     return !!target && balanceCents > 0 && balanceCents < toCents(target.grand_total);
   });
 
@@ -381,6 +400,7 @@ export class ServiceSessionPageComponent {
       this.isPaused()
         ? { id: 'resume', label: 'Reanudar', variant: 'outline', icon: 'play', loading: this.saving() }
         : { id: 'pause', label: 'Pausar', variant: 'outline', icon: 'pause', loading: this.saving() },
+      { id: 'precuenta', label: 'Imprimir precuenta', variant: 'outline', icon: 'printer' },
       { id: 'charge', label: 'Cobrar', variant: 'primary', icon: 'credit-card', loading: this.preparingCharge() },
       { id: 'close', label: 'Cerrar', variant: 'danger', icon: 'check-circle', loading: this.saving() },
     ];
@@ -653,6 +673,9 @@ export class ServiceSessionPageComponent {
         break;
       case 'charge':
         this.openCharge();
+        break;
+      case 'precuenta':
+        this.printPreCuenta();
         break;
       case 'close':
         void this.requestClose();
@@ -1155,6 +1178,49 @@ export class ServiceSessionPageComponent {
   /** The order modal reads totals, number and payments; the session order carries them. */
   readonly payOrder = computed(() => this.payTarget() as unknown as Order | null);
 
+  /** QUI-1169: anticipo and abonos already settled on the order being charged, with their method. */
+  readonly payPaidLines = computed<OrderPaymentPaidLine[]>(() => sessionPaidLines(this.session()?.charge, this.payTarget()?.id, this.payHeldDeposit()));
+
+  // ---------- Pre-bill (QUI-1169) ----------
+
+  /**
+   * Prints the pre-bill with the POS ticket format and printer: what was consumed, the
+   * anticipo with its payment method, the abonos and the balance (or «PAGADO»).
+   */
+  printPreCuenta(): void {
+    const current = this.session();
+    if (!current) return;
+    // Reload first: another user may have added items or payments since this screen loaded.
+    this.api
+      .getSession(current.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (full: SessionDetail | null) => {
+          if (full) this.applySession(full);
+          this.printLoadedPreCuenta();
+        },
+        error: () => this.printLoadedPreCuenta(),
+      });
+  }
+
+  private printLoadedPreCuenta(): void {
+    const current = this.session();
+    const order = this.order();
+    if (!current || !order) {
+      this.toast.info('La atención aún no tiene consumos para la precuenta.');
+      return;
+    }
+    void this.preCuentaPrint.printPreCuentaDoc(
+      buildSessionPreBill({
+        order,
+        rental: current.rental,
+        charge: current.charge,
+        customerName: this.customerName(),
+        fallbackDue: this.accountDue(),
+      }),
+    );
+  }
+
   onPaymentSubmitted(submit: PaymentSubmit): void {
     const order = this.payTarget();
     if (!order) return;
@@ -1179,6 +1245,12 @@ export class ServiceSessionPageComponent {
         ...(leg.reference ? { payment_reference: leg.reference } : {}),
         ...(leg.bankAccountId != null ? { bank_account_id: leg.bankAccountId } : {}),
       }));
+    }
+    // QUI-1169 r2: a `draft` session account is always charged for its whole balance (flow/pay ignores
+    // `amount` there), so a smaller typed amount would be recorded as the full balance: refuse it.
+    if (order.state === 'draft' && toCents(submit.amount) < toCents(this.payBalance())) {
+      this.toast.error('La cuenta de la atención se cobra por el saldo completo: no admite abonos parciales desde este cobro.');
+      return;
     }
     // A partly paid account is charged by the typed amount, not by the full total.
     if (this.payHasPartial()) dto.amount = submit.amount;
