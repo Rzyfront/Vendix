@@ -400,10 +400,10 @@ export class ReservationFormModalComponent {
   });
 
   /**
-   * QUI-1123 r3 (Rafael): every service gets an entry every 30 min (30 and 60 min services
-   * included), so its spans may overlap; the buffer never moves the grid (the backend pads
-   * the occupancy with it). A package on a free agenda follows the same rule; a package
-   * booked by date or on a fixed departure time has no time step.
+   * QUI-1123 r3/r4 (Rafael): every service keeps its grid and also gets an entry every 30 min
+   * (30 and 60 min services included), so its spans may overlap (the backend returns both
+   * grids, merged). A package on a free agenda follows the same rule; a package booked by
+   * date or on a fixed departure time has no time step.
    */
   readonly usesEntryStep = computed(() => !this.planBooksByDate());
 
@@ -416,12 +416,14 @@ export class ReservationFormModalComponent {
   );
 
   /**
-   * Row height of the day grid: the 30 min entry step; the duration only for a package
-   * booked by date or on a fixed departure time.
+   * Row height of the day grid: the 30 min entry step, or the duration of a shorter service
+   * (QUI-1123 r4: a 15 or 20 min service keeps its 15 or 20 min rows); the duration only for
+   * a package booked by date or on a fixed departure time.
    */
-  readonly calendarSlotMinutes = computed(() =>
-    this.usesEntryStep() ? AGENDA_ENTRY_STEP_MINUTES : this.serviceDurationMinutes() || 30,
-  );
+  readonly calendarSlotMinutes = computed(() => {
+    const duration = this.serviceDurationMinutes() || 30;
+    return this.usesEntryStep() ? Math.min(AGENDA_ENTRY_STEP_MINUTES, duration) : duration;
+  });
 
   /**
    * QUI-1123: end of the booking, exactly the service duration after the entry time
@@ -1569,14 +1571,22 @@ export class ReservationFormModalComponent {
     slots: AvailabilitySlot[],
   ): Record<string, FreeSlot[]> {
     const out: Record<string, FreeSlot[]> = {};
+    // QUI-1123 r4: every entry start of the day (free or booked), to clip each entry window
+    // at the next entry (the grid of the service and the 30 min step interleave).
+    const startsByDate: Record<string, number[]> = {};
+    for (const slot of slots ?? []) {
+      if (!slot?.date || !slot?.start_time) continue;
+      (startsByDate[slot.date] ??= []).push(this.timeToMinutes(String(slot.start_time).substring(0, 5)));
+    }
     for (const slot of slots ?? []) {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
       if (this.isBookedSlot(slot)) continue;
       const start = String(slot.start_time).substring(0, 5);
-      // QUI-1155 / QUI-1123 r3: an entry on the 30 min step is only its START hour (the
-      // spans overlap and may end on a later day), so the day grid paints the entry window.
+      // QUI-1155 / QUI-1123 r3/r4: an entry on the step is only its START hour (the spans
+      // overlap and may end on a later day), so the day grid paints the entry window: one
+      // row, up to the next entry.
       const end = this.usesEntryStep()
-        ? this.minutesToTime(Math.min(this.timeToMinutes(start) + AGENDA_ENTRY_STEP_MINUTES, 1440))
+        ? this.minutesToTime(this.entryWindowEnd(this.timeToMinutes(start), startsByDate[slot.date] ?? []))
         : String(slot.end_time).substring(0, 5);
       (out[slot.date] ??= []).push({ start, end });
     }
@@ -1805,9 +1815,23 @@ export class ReservationFormModalComponent {
    */
   private slotPickWindow(slot: AvailabilitySlot): { start: number; end: number } {
     const start = this.timeToMinutes(String(slot.start_time).substring(0, 5));
-    if (this.usesEntryStep()) return { start, end: start + AGENDA_ENTRY_STEP_MINUTES };
+    if (this.usesEntryStep()) {
+      const starts = (this.rawSlotsByDate()[slot.date] ?? []).map((s) =>
+        this.timeToMinutes(String(s.start_time).substring(0, 5)),
+      );
+      return { start, end: this.entryWindowEnd(start, starts) };
+    }
     const end = this.timeToMinutes(String(slot.end_time).substring(0, 5));
     return { start, end: end <= start ? end + 1440 : end };
+  }
+
+  /**
+   * QUI-1123 r4 — end (minutes) of the entry window that starts at `start`: one row of the
+   * day grid (`calendarSlotMinutes`), clipped at the next entry of `starts` and at midnight.
+   */
+  private entryWindowEnd(start: number, starts: number[]): number {
+    const next = starts.filter((m) => m > start).reduce((min, m) => Math.min(min, m), Infinity);
+    return Math.min(start + this.calendarSlotMinutes(), next, 1440);
   }
 
   /**

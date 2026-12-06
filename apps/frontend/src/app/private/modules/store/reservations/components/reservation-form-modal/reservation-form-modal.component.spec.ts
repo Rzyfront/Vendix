@@ -223,8 +223,9 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
     return component;
   };
 
-  // QUI-1123 r3: every service, 60 min included, uses the 30 min entry rows.
-  for (const [minutes, rows] of [[720, 30], [2880, 30], [60, 30], [30, 30]] as const) {
+  // QUI-1123 r3/r4: every service, 60 min included, uses the 30 min entry rows; a shorter
+  // one keeps rows of its own duration (15 and 20 min, as before).
+  for (const [minutes, rows] of [[720, 30], [2880, 30], [60, 30], [30, 30], [15, 15], [20, 20]] as const) {
     it(`P1-1: ${minutes} min → filas de ${rows} min en la grilla del día`, () => {
       expect(create({ service_duration_minutes: minutes }).calendarSlotMinutes()).toBe(rows);
     });
@@ -409,6 +410,43 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '09:30')).toBe('Ese horario ya está reservado');
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:00', '09:00')).toBeNull();
       expect(c.validateTimeAgainstProviderSchedule(SAT, '17:30', '18:30')).toContain('fuera del horario del proveedor');
+    });
+
+    // QUI-1123 r4 (additive): the backend returns the grid of the service plus the 30 min
+    // entries; each entry window ends at the next entry, so the painted windows never overlap.
+    it('r4: servicio de 20 min — conserva 08:20 y 08:40, suma 08:30 y las ventanas no se solapan', () => {
+      const c = create({ service_duration_minutes: 20 });
+      availability.and.returnValue(
+        of([slot('08:00', '08:20', true), slot('08:20', '08:40', true), slot('08:30', '08:50', false), slot('08:40', '09:00', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.calendarSlotMinutes()).toBe(20);
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '08:00', end: '08:20' },
+        { start: '08:20', end: '08:30' },
+        { start: '08:40', end: '09:00' },
+      ]);
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:20', '08:40')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:40', '09:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '08:50')).toBe('Ese horario ya está reservado');
+    });
+
+    it('r4: 60 min + 15 de buffer — 09:15 de develop se pinta y se acepta junto a las medias horas', () => {
+      const c = create({ service_duration_minutes: 60, buffer_minutes: 15 });
+      availability.and.returnValue(
+        of([slot('09:00', '10:00', false), slot('09:15', '10:15', true), slot('09:30', '10:30', true), slot('10:00', '11:00', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.calendarSlotMinutes()).toBe(30);
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '09:15', end: '09:30' },
+        { start: '09:30', end: '10:00' },
+        { start: '10:00', end: '10:30' },
+      ]);
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '09:15', '10:15')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '09:00', '10:00')).toBe('Ese horario ya está reservado');
     });
 
     it('paquete de agenda libre entra cada 30 min; el de agenda fija solo a la hora de su salida', () => {

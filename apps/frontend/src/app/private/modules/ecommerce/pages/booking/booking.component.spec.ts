@@ -274,6 +274,18 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(slots[1]).toEqual({ time: '08:30', endTime: '09:30' });
     expect(slots[18]).toEqual({ time: '17:00', endTime: '18:00' });
   });
+
+  // QUI-1123 r4 (additive): the previous grid (step = duration) is kept and the 30 min
+  // entries are added.
+  it('QUI-1123 r4: un servicio de 20 min conserva su rejilla (08:20, 08:40 …) y suma las medias horas', () => {
+    const c = create({ id: 12605, name: 'Cejas', booking_mode: 'free_booking', service_duration_minutes: 20 });
+    const times = c.freeBookingSlots().map((s) => s.time);
+    expect(times.slice(0, 5)).toEqual(['08:00', '08:20', '08:30', '08:40', '09:00']);
+    for (let m = 480; m + 20 <= 1080; m += 20) {
+      expect(times).toContain(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+    }
+    expect(c.freeBookingSlots()[c.freeBookingSlots().length - 1]).toEqual({ time: '17:40', endTime: '18:00' });
+  });
 });
 
 /**

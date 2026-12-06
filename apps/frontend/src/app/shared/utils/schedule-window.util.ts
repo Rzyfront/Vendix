@@ -144,13 +144,14 @@ export function clockTimeOf(minutes: number): string {
 }
 
 /**
- * Agenda entry rule — mirror of the backend `schedule-window.util.ts` (QUI-1155, QUI-1123 r3):
- *  - every service offers an entry every `AGENDA_ENTRY_STEP_MINUTES` (30 and 60 min services
- *    included); the buffer never moves the grid, it only pads the occupancy;
+ * Agenda entry rule — mirror of the backend `schedule-window.util.ts` (QUI-1155, QUI-1123 r3/r4):
+ *  - every service keeps the grid it already offered (anchored at the window start, step
+ *    `duration + buffer`; a service of 12 h or more every 30 min) and ALSO offers an entry every
+ *    `AGENDA_ENTRY_STEP_MINUTES` (additive: no entry of before disappears);
  *  - the whole span must fit in the window (a professional's working hours), except a
- *    service of 12 h or more, and a free booking (no professional) longer than an hour,
- *    which only need the ENTRY inside the window and run their whole duration from it, past
- *    the closing time.
+ *    service of 12 h or more, and a 30 min entry of a free booking (no professional) longer
+ *    than an hour, which only need the ENTRY inside the window and run their whole duration
+ *    from it, past the closing time.
  */
 export const LONG_SERVICE_MIN_MINUTES = 720;
 export const AGENDA_ENTRY_STEP_MINUTES = 30;
@@ -165,25 +166,37 @@ export function freeEntryRunsPastWindow(duration: number): boolean {
   return duration > FREE_ENTRY_FIT_MAX_MINUTES;
 }
 
-/** Entries of a service inside `window` (see the rule above). */
-export function entrySpans(window: Span, duration: number, options: { freeEntry?: boolean } = {}): Span[] {
-  const spans: Span[] = [];
-  if (duration <= 0) return spans;
-  const free = isLongServiceSpan(duration) || (options.freeEntry === true && freeEntryRunsPastWindow(duration));
-  for (
-    let start = window.startMin;
-    free ? start < window.endMin : start + duration <= window.endMin;
-    start += AGENDA_ENTRY_STEP_MINUTES
-  ) {
-    spans.push({ startMin: start, endMin: start + duration });
+/** An entry of `entrySpans`; `stepOnly` marks one added by the 30 min step (QUI-1123 r4). */
+export interface EntrySpan extends Span {
+  stepOnly: boolean;
+}
+
+/** Entries of a service inside `window` (see the rule above), sorted and without repeated starts. */
+export function entrySpans(
+  window: Span,
+  duration: number,
+  options: { buffer?: number; freeEntry?: boolean } = {},
+): EntrySpan[] {
+  if (duration <= 0) return [];
+  const buffer = Math.max(0, options.buffer ?? 0);
+  const long = isLongServiceSpan(duration);
+  const fits = (start: number) => start + duration <= window.endMin;
+  const byStart = new Map<number, EntrySpan>();
+  const gridStep = long ? AGENDA_ENTRY_STEP_MINUTES : duration + buffer;
+  for (let start = window.startMin; long ? start < window.endMin : fits(start); start += gridStep) {
+    byStart.set(start, { startMin: start, endMin: start + duration, stepOnly: false });
   }
-  return spans;
+  const free = long || (options.freeEntry === true && freeEntryRunsPastWindow(duration));
+  for (let start = window.startMin; free ? start < window.endMin : fits(start); start += AGENDA_ENTRY_STEP_MINUTES) {
+    if (!byStart.has(start)) byStart.set(start, { startMin: start, endMin: start + duration, stepOnly: true });
+  }
+  return [...byStart.values()].sort((a, b) => a.startMin - b.startMin);
 }
 
 /**
  * Synthetic grid of a free booking (no professional) on a storefront that does not know the
- * store hours: entries from `openMin` to `closeMin` by the rule above, as `HH:MM` (the end
- * wraps past midnight).
+ * store hours: entries from `openMin` to `closeMin` by the rule above (its previous grid, step
+ * `duration`, plus an entry every 30 min), as `HH:MM` (the end wraps past midnight).
  */
 export function freeEntryClockSlots(
   duration: number,
