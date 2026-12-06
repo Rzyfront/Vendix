@@ -172,6 +172,27 @@ describe('OrdersBulkInvoicingService', () => {
       expect(r.summary.final_consumer).toBe(1);
     });
 
+    it('paid guest-checkout order linked to a complete customer: emits to Consumidor final', async () => {
+      const { service } = build({ orders: [order(1, { is_guest_checkout: true })] });
+      const r = await service.preview({ ids: [1] });
+      expect(r.results[0]).toMatchObject({
+        payment: 'paid',
+        will_emit: true,
+        holder_issue: null,
+        cf_overridable: false,
+        holder: { rail: 'final_consumer', source: 'none', document_number: '222222222222' },
+      });
+      expect(r.summary.final_consumer).toBe(1);
+    });
+
+    it('unpaid guest-checkout order: never credit (blocked as customer_required, like an order without customer)', async () => {
+      const { service } = build({
+        orders: [order(1, { is_guest_checkout: true, payments: [], state: 'created' })],
+      });
+      const r = await service.preview({ ids: [1] });
+      expect(r.results[0]).toMatchObject({ payment: 'blocked', blocked_code: 'customer_required' });
+    });
+
     it('unpaid order of the Consumidor final customer keeps the CF cash opt-in (not blocked)', async () => {
       const { service } = build({
         orders: [order(1, { users: customer({ document_number: '222222222222' }), payments: [], state: 'created' })],
@@ -269,6 +290,13 @@ describe('OrdersBulkInvoicingService', () => {
       const { service, one_shot } = build({
         orders: [order(1, { customer_id: null, users: null, invoice_data_requests: [{ document_type: null, document_number: null, first_name: 'Andrea', last_name: null }] })],
       });
+      const r = await service.execute({ items: [item(1, '222222222222')] });
+      expect(one_shot.emitOrder).toHaveBeenCalledWith(1, undefined, undefined);
+      expect(r.results[0].status).toBe('ok');
+    });
+
+    it('paid guest-checkout order: emits with Consumidor final as expected holder, no opt-in', async () => {
+      const { service, one_shot } = build({ orders: [order(1, { is_guest_checkout: true })] });
       const r = await service.execute({ items: [item(1, '222222222222')] });
       expect(one_shot.emitOrder).toHaveBeenCalledWith(1, undefined, undefined);
       expect(r.results[0].status).toBe('ok');

@@ -284,13 +284,6 @@
   overflow-wrap: anywhere;
 }
 
-.guest-contact-doc {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-
 .guest-contact-pill {
   display: inline-flex;
   align-items: center;

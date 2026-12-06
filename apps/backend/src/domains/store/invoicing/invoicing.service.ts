@@ -113,6 +113,7 @@ import { InvoiceWithholdingInputDto } from './dto/invoice-withholding-input.dto'
 import {
   buildDeclaredAcquirer,
   evaluateOrderHolder,
+  isGuestCheckoutOrder,
   isCfOverridable,
 } from './utils/order-acquirer-holder.util';
 import { resolveAcquirerRail } from './validators/acquirer-rail.resolver';
@@ -3239,19 +3240,21 @@ export class InvoicingService {
   private buildOrderAcquirerSnapshot(
     order: {
       users?: any;
-      contact_name?: string | null;
-      contact_document_type?: string | null;
-      contact_document_number?: string | null;
+      is_guest_checkout?: boolean | null;
       invoice_data_requests?: any[] | null;
     },
     opts?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
   ) {
+    // Compra sin sesión: SIEMPRE Consumidor final (regla del 6-dic), igual que
+    // el opt-in explícito, sin copiar correo, teléfono ni ficha fiscal del
+    // cliente vinculado por correo o teléfono.
+    if (isGuestCheckoutOrder(order)) {
+      opts = { ...opts, force_final_consumer: true };
+    }
     const invoiceDataRequest = order.invoice_data_requests?.[0];
-    const declared = buildDeclaredAcquirer(order);
-    const declaredAcquirer = opts?.force_final_consumer ? {} : declared.input;
-    // Identidad escrita por el invitado: la ficha fiscal del cliente (DV, tipo
-    // de persona, responsabilidades) no es de esa persona y no se copia.
-    const profileFiscal = !opts?.force_final_consumer && !declared.uses_typed_document;
+    const declaredAcquirer = opts?.force_final_consumer
+      ? {}
+      : buildDeclaredAcquirer(order).input;
     const acquirerRail = resolveAcquirerRail(declaredAcquirer);
     return {
       customer_name: acquirerRail.identity.name,
@@ -3261,16 +3264,16 @@ export class InvoicingService {
       customer_document_type: acquirerRail.identity.document_type,
       customer_email: opts?.force_final_consumer ? null : (order.users?.email ?? invoiceDataRequest?.email ?? null),
       customer_phone: opts?.force_final_consumer ? null : (order.users?.phone ?? invoiceDataRequest?.phone ?? null),
-      customer_verification_digit: profileFiscal
-        ? (order.users?.verification_digit ?? null)
-        : null,
+      customer_verification_digit: opts?.force_final_consumer
+        ? null
+        : (order.users?.verification_digit ?? null),
       customer_fiscal_responsibilities:
-        profileFiscal && order.users?.fiscal_responsibilities?.length
+        !opts?.force_final_consumer && order.users?.fiscal_responsibilities?.length
           ? order.users.fiscal_responsibilities
           : undefined,
-      customer_person_type: profileFiscal
-        ? (order.users?.person_type ?? undefined)
-        : undefined,
+      customer_person_type: opts?.force_final_consumer
+        ? undefined
+        : (order.users?.person_type ?? undefined),
     };
   }
 
@@ -3318,9 +3321,7 @@ export class InvoicingService {
             fiscal_responsibilities: true,
           },
         },
-        contact_name: true,
-        contact_document_type: true,
-        contact_document_number: true,
+        is_guest_checkout: true,
         invoice_data_requests: { orderBy: { created_at: 'desc' }, take: 1 },
       },
     });

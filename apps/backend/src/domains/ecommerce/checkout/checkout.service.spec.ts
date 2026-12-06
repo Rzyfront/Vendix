@@ -2012,6 +2012,8 @@ describe('CheckoutService - promotions and coupons', () => {
             ...contact,
             contact_document_type: 'CC',
             contact_document_number: '1098765432',
+            // Compra sin sesión: se factura siempre a Consumidor final.
+            is_guest_checkout: true,
           });
           expect(linkBookings).toHaveBeenCalledWith({
             where: { id: 55, store_id: 1, order_id: null },
@@ -3409,6 +3411,8 @@ describe('CheckoutService - promotions and coupons', () => {
       const data = prisma.orders.create.mock.calls[0][0].data;
       expect(data).not.toHaveProperty('contact_document_type');
       expect(data).not.toHaveProperty('contact_document_number');
+      // Con sesión no es orden de invitado: factura con la ficha como hoy.
+      expect(data).not.toHaveProperty('is_guest_checkout');
     });
 
     it('whatsappCheckout: el invitado deja su contacto en la orden', async () => {
@@ -3433,6 +3437,7 @@ describe('CheckoutService - promotions and coupons', () => {
         contact_email: 'maria@example.com',
         contact_document_type: 'NIT',
         contact_document_number: '900123456',
+        is_guest_checkout: true,
       });
     });
 

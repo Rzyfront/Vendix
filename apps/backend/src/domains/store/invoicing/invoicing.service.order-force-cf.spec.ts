@@ -127,46 +127,41 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
     expect(data.customer_document_type).toBe('CC');
   });
 
-  describe('documento escrito en la compra sin sesión (orders.contact_document_*)', () => {
-    const typed = { contact_document_type: 'CC', contact_document_number: '1098765432' };
-    const profileWithoutDoc = {
-      ...customer,
-      last_name: 'Pérez',
-      document_type: null,
-      document_number: null,
-      verification_digit: null,
-    };
+  describe('compra sin sesión (is_guest_checkout): siempre Consumidor final', () => {
+    const complete = { ...customer, last_name: 'Pérez' };
 
-    it('ficha sin documento: la factura usa el documento escrito en la orden', async () => {
-      const data = await draft(undefined, profileWithoutDoc, typed);
-      expect(data.customer_tax_id).toBe('1098765432');
-      expect(data.customer_document_type).toBe('CC');
-      expect(data.customer_name).toBe('Juan Pérez');
-      expect(data.customer_id).toBe(5);
-    });
-
-    it('ficha sin documento con nombre escrito: nombre y documento salen del invitado, sin DV ni responsabilidades de la ficha', async () => {
-      const data = await draft(
-        undefined,
-        { ...profileWithoutDoc, verification_digit: '7', person_type: 'juridica', fiscal_responsibilities: ['O-13'] },
-        { ...typed, contact_name: 'Ana Gómez' },
-      );
-      expect(data.customer_name).toBe('Ana Gómez');
-      expect(data.customer_tax_id).toBe('1098765432');
+    it('invitado vinculado por correo a un cliente con documento: CF, sin correo, teléfono ni ficha fiscal', async () => {
+      const data = await draft(undefined, complete, { is_guest_checkout: true });
+      expect(data.customer_tax_id).toBe('222222222222');
+      expect(data.customer_name).toBe('Consumidor Final');
+      expect(data.customer_document_type).toBe('13');
+      expect(data.customer_email).toBeNull();
+      expect(data.customer_phone).toBeNull();
       expect(data.customer_verification_digit).toBeNull();
       expect(data.customer_person_type).toBeUndefined();
       expect(data.customer_fiscal_responsibilities).toBeUndefined();
     });
 
-    it('ficha con documento: manda la ficha, no el escrito', async () => {
-      const data = await draft(undefined, { ...customer, last_name: 'Pérez' }, typed);
-      expect(data.customer_tax_id).toBe('1020304050');
-      expect(data.customer_document_type).toBe('CC');
+    it('invitado que escribió su documento: CF, el documento escrito no se usa', async () => {
+      const data = await draft(
+        undefined,
+        { ...customer, last_name: 'Pérez', document_type: null, document_number: null },
+        {
+          is_guest_checkout: true,
+          contact_name: 'Ana Gómez',
+          contact_document_type: 'CC',
+          contact_document_number: '1098765432',
+        },
+      );
+      expect(data.customer_tax_id).toBe('222222222222');
+      expect(data.customer_name).toBe('Consumidor Final');
     });
 
-    it('force_final_consumer sigue saliendo a Consumidor final', async () => {
-      const data = await draft({ force_final_consumer: true }, profileWithoutDoc, typed);
-      expect(data.customer_tax_id).toBe('222222222222');
+    it('cliente con sesión (sin la marca): factura con su ficha como hoy', async () => {
+      const data = await draft(undefined, complete, { is_guest_checkout: false });
+      expect(data.customer_tax_id).toBe('1020304050');
+      expect(data.customer_name).toBe('Juan Pérez');
+      expect(data.customer_email).toBe('juan@x.co');
     });
   });
 

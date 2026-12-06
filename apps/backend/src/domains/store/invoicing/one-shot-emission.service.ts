@@ -24,6 +24,7 @@ import {
   holderCurrentData,
   isCfOverridable,
   isFinalConsumerCustomer,
+  isGuestCheckoutOrder,
   isUnidentifiedHolder,
   OrderHolderSourceRows,
 } from './utils/order-acquirer-holder.util';
@@ -268,9 +269,7 @@ export class OneShotEmissionService {
             verification_digit: true,
           },
         },
-        contact_name: true,
-        contact_document_type: true,
-        contact_document_number: true,
+        is_guest_checkout: true,
         invoice_data_requests: {
           orderBy: { created_at: 'desc' },
           take: 1,
@@ -409,14 +408,27 @@ export class OneShotEmissionService {
       grand_total?: unknown;
       payments?: Array<{ state: string; amount: unknown }>;
       users?: Parameters<typeof evaluateOrderHolder>[0]['users'];
-      contact_name?: string | null;
-      contact_document_type?: string | null;
-      contact_document_number?: string | null;
+      is_guest_checkout?: boolean | null;
       invoice_data_requests?: Parameters<typeof evaluateOrderHolder>[0]['invoice_data_requests'];
     },
     emit_options?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
     credit_requested = false,
   ): Promise<HolderForce | undefined> {
+    // Compra sin sesión: Consumidor final siempre, sin pedir datos. Sólo una
+    // venta a crédito se rechaza: el crédito nunca sale a Consumidor final y
+    // el cliente vinculado por correo o teléfono no es el deudor.
+    if (isGuestCheckoutOrder(order)) {
+      if (await this.findNumberedSalesDocument(order.id)) return undefined;
+      if (order.payment_form === '2' || credit_requested) {
+        // Mismo error que una venta a crédito sin cliente: no abre el modal de
+        // completar titular (al invitado nunca se le piden datos).
+        throw this.creditBlockerError('customer_required', order.id);
+      }
+      // Pagada → Consumidor final directo. Sin cobrar → flujo de saldo (sin
+      // crédito: contado a Consumidor final con «Acuerdo mutuo»).
+      const { remaining } = computeOrderUnpaidBalance(order as any);
+      return remaining.lessThan(0.01) ? { force_final_consumer: true } : undefined;
+    }
     // El titular se evalúa mientras no exista un documento numerado, también
     // en órdenes que ya son crédito (`payment_form '2'`).
     const holder = evaluateOrderHolder(order);
@@ -531,6 +543,7 @@ export class OneShotEmissionService {
     order: {
       state: string;
       customer_id: number | null;
+      is_guest_checkout?: boolean | null;
       payment_form: string | null;
       grand_total: Prisma.Decimal | number | string | null;
       active_financial_split_id: number | null;
@@ -569,12 +582,17 @@ export class OneShotEmissionService {
     order: {
       state: string;
       customer_id: number | null;
+      is_guest_checkout?: boolean | null;
       payments?: ReadonlyArray<{ state: string | null } & CodPromiseProbe> | null;
     },
     settled: Prisma.Decimal,
   ): CreditBlocker {
     if (['cancelled', 'refunded'].includes(order.state)) return 'order_state';
-    if (order.customer_id == null) return 'customer_required';
+    // Compra sin sesión: se factura a Consumidor final, que no es un deudor
+    // identificable; el cliente vinculado por correo o teléfono no cuenta.
+    if (order.customer_id == null || order.is_guest_checkout === true) {
+      return 'customer_required';
+    }
     // Un cobro en vuelo (Wompi pendiente, tarjeta autorizada) cuenta como
     // abono: si se confirma después quedarían caja Y cartera por la misma venta.
     // La promesa contra entrega (`ON_DELIVERY` pendiente) no es un cobro: la

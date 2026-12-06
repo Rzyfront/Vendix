@@ -1380,7 +1380,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
   styleUrls: ['./order-details-page.component.css'],
 })
 export class OrderDetailsPageComponent {
-  /** Guest checkout: contact and document typed at purchase (the profile is never overwritten). */
+  /** Guest checkout: contact typed at purchase (never written to the profile nor used to invoice). */
   protected readonly guestContact = computed(() => orderGuestContact(this.order()));
   protected readonly guestContactDiffTooltip = computed(() => {
     const differences = this.guestContact()?.differences ?? [];

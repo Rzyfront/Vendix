@@ -2883,8 +2883,9 @@ export class CheckoutService {
     // What the visitor typed stays on the order and its bookings: a guest
     // checkout never rewrites the matched customer's profile.
     const guest_contact = is_guest ? toGuestContactColumns(guest_customer) : null;
-    // The typed document stays on the order only (bookings have no document):
-    // invoicing uses it when the customer's profile has none.
+    // The typed document stays on the order only as contact data (bookings
+    // have no document). A guest order is always invoiced to Consumidor Final
+    // (`is_guest_checkout`), even when linked to an existing customer.
     const guest_document = is_guest ? toGuestDocumentColumns(guest_customer) : null;
     // Every scheduled booking (station or not) reserves before order/payment
     // creation: a scheduled sale cannot exist without its slot, so any
@@ -2970,6 +2971,7 @@ export class CheckoutService {
             customer_alias: guest_customer_alias,
             ...(guest_contact ?? {}),
             ...(guest_document ?? {}),
+            ...(is_guest ? { is_guest_checkout: true } : {}),
             // Canal unificado CP-tienda-checkout-whatsapp: "Finalizar por
             // WhatsApp" recorre este mismo núcleo con channel='whatsapp'; el
             // endpoint legacy POST /whatsapp sigue creando channel='whatsapp'
@@ -4021,6 +4023,7 @@ export class CheckoutService {
             customer_alias: wa_guest_customer_alias,
             ...(wa_guest_contact ?? {}),
             ...(wa_guest_document ?? {}),
+            ...(is_guest ? { is_guest_checkout: true } : {}),
             channel: 'whatsapp',
             currency: cart_currency,
             subtotal_amount: subtotal,

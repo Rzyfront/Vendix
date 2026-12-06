@@ -2,6 +2,8 @@ import { ErrorCodes } from 'src/common/errors';
 import {
   buildDeclaredAcquirer,
   evaluateOrderHolder,
+  holderCurrentData,
+  isGuestCheckoutOrder,
 } from './order-acquirer-holder.util';
 
 const user = (over: Record<string, unknown> = {}) => ({
@@ -44,119 +46,55 @@ describe('order-acquirer-holder util', () => {
       });
     });
 
-    it('uses the document typed at a guest checkout when the profile has none', () => {
-      const r = buildDeclaredAcquirer({
-        users: user({ document_type: null, document_number: null }),
-        contact_document_type: 'CC',
-        contact_document_number: '1098765432',
-        invoice_data_requests: [],
-      });
-      expect(r.source).toBe('customer');
-      expect(r.input).toMatchObject({
-        document_type: 'CC',
-        document_number: '1098765432',
-        first_name: 'Juan',
-        last_name: 'Pérez',
-      });
-    });
-
-    it('takes the typed name with the typed document, never the profile name', () => {
-      const r = buildDeclaredAcquirer({
-        users: user({ document_type: null, document_number: null, first_name: 'Cliente', last_name: 'Invitado' }),
-        contact_name: 'Ana  María Gómez',
-        contact_document_type: 'CC',
-        contact_document_number: '1098765432',
-        invoice_data_requests: [],
-      });
-      expect(r.uses_typed_document).toBe(true);
-      expect(r.input).toEqual({
-        document_type: 'CC',
-        document_number: '1098765432',
-        legal_name: null,
-        first_name: 'Ana',
-        last_name: 'María Gómez',
-      });
-    });
-
-    it('a typed NIT keeps the typed name as razón social', () => {
-      const r = buildDeclaredAcquirer({
-        users: user({ document_type: null, document_number: null }),
-        contact_name: 'Comercial Andes SAS',
-        contact_document_type: 'NIT',
-        contact_document_number: '900123456',
-        invoice_data_requests: [],
-      });
-      expect(r.input).toMatchObject({ legal_name: 'Comercial Andes SAS', first_name: null, last_name: null });
-    });
-
-    it('a single typed word asks for the surname instead of borrowing the profile', () => {
-      const h = evaluateOrderHolder({
-        users: user({ document_type: null, document_number: null }),
-        contact_name: 'Ana',
-        contact_document_type: 'CC',
-        contact_document_number: '1098765432',
-        invoice_data_requests: [],
-      });
-      expect(h.issue?.missing_fields).toEqual(['last_name']);
-    });
-
-    it('a profile with its own document ignores the typed name too', () => {
-      const r = buildDeclaredAcquirer({
-        users: user(),
-        contact_name: 'Otra Persona',
-        contact_document_type: 'CC',
-        contact_document_number: '555',
-        invoice_data_requests: [],
-      });
-      expect(r.uses_typed_document).toBe(false);
-      expect(r.input).toMatchObject({ first_name: 'Juan', last_name: 'Pérez', document_number: '1020304050' });
-    });
-
-    it('keeps the profile document when it has one, ignoring the typed one', () => {
-      const r = buildDeclaredAcquirer({
-        users: user(),
-        contact_document_type: 'CE',
-        contact_document_number: '555',
-        invoice_data_requests: [],
-      });
-      expect(r.input).toMatchObject({ document_type: 'CC', document_number: '1020304050' });
-    });
-
-    it('does not take the typed document when the profile is the Consumidor final', () => {
-      const r = buildDeclaredAcquirer({
-        users: user({ document_type: 'CC', document_number: '222222222222' }),
-        contact_document_type: 'CC',
-        contact_document_number: '1098765432',
-        invoice_data_requests: [],
-      });
-      expect(r.input.document_number).toBe('222222222222');
-    });
-
     it('returns an empty input and source none without customer or request', () => {
       expect(buildDeclaredAcquirer({ users: null, invoice_data_requests: [] })).toEqual({
         source: 'none',
         input: {},
-        uses_typed_document: false,
+      });
+    });
+  });
+
+  describe('guest checkout (is_guest_checkout): always Consumidor final', () => {
+    it('linked customer with a complete profile (matched by email) → Consumidor final, no issue', () => {
+      const order = { is_guest_checkout: true, users: user(), invoice_data_requests: [] };
+      expect(isGuestCheckoutOrder(order)).toBe(true);
+      expect(buildDeclaredAcquirer(order)).toEqual({ source: 'none', input: {} });
+      expect(evaluateOrderHolder(order)).toMatchObject({
+        source: 'none',
+        rail: 'final_consumer',
+        document_number: '222222222222',
+        verification_digit: null,
+        issue: null,
+      });
+      expect(holderCurrentData(order)).toBeNull();
+    });
+
+    it('typed document and an incomplete profile → Consumidor final, nothing to complete', () => {
+      const h = evaluateOrderHolder({
+        is_guest_checkout: true,
+        users: user({ document_type: null, document_number: null, last_name: null }),
+        contact_name: 'Ana Gómez',
+        contact_document_type: 'CC',
+        contact_document_number: '1098765432',
+        invoice_data_requests: [
+          { document_type: 'CC', document_number: '1098765432', first_name: 'Ana', last_name: 'Gómez' },
+        ],
+      } as any);
+      expect(h).toMatchObject({ source: 'none', rail: 'final_consumer', issue: null });
+    });
+
+    it('a customer order without the flag keeps using the profile', () => {
+      const order = { is_guest_checkout: false, users: user(), invoice_data_requests: [] };
+      expect(isGuestCheckoutOrder(order)).toBe(false);
+      expect(evaluateOrderHolder(order)).toMatchObject({
+        source: 'customer',
+        rail: 'nominative',
+        document_number: '1020304050',
       });
     });
   });
 
   describe('evaluateOrderHolder', () => {
-    it('guest order with the typed document of a profile without one is nominative', () => {
-      const h = evaluateOrderHolder({
-        users: user({ document_type: null, document_number: null }),
-        contact_document_type: 'CC',
-        contact_document_number: '1098765432',
-        invoice_data_requests: [],
-      });
-      expect(h).toMatchObject({
-        source: 'customer',
-        rail: 'nominative',
-        document_number: '1098765432',
-        issue: null,
-      });
-    });
-
     it('complete customer is nominative with no issue', () => {
       const h = evaluateOrderHolder({ users: user(), invoice_data_requests: [] });
       expect(h).toMatchObject({

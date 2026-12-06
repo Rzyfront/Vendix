@@ -49,8 +49,9 @@ export interface GuestDocumentColumns {
 
 /**
  * Document a visitor typed at a guest checkout, shaped for the order row. It
- * is never copied onto an existing customer's profile; invoicing uses it as
- * the acquirer only when that profile has no document. A NIT keeps only its
+ * is contact data only: never copied onto an existing customer's profile and
+ * never used as the invoice acquirer (guest orders are invoiced to Consumidor
+ * Final, see `orders.is_guest_checkout`). A NIT keeps only its
  * number (the DIAN derives the verification digit from it). Returns null when
  * no number was typed.
  */
