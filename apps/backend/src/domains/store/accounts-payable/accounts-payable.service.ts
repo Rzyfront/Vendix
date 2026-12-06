@@ -16,6 +16,10 @@ import {
 } from '../workflows/gates/approval-gate';
 import { lockPurchaseOrderRow } from '../orders/purchase-orders/purchase-order-row-lock';
 import {
+  applyPaymentToPoSchedulesInTx,
+  syncApSchedulesFromPoInTx,
+} from '../orders/purchase-orders/purchase-order-schedule-payment';
+import {
   LateWithholdingService,
   LatePaymentDeduction,
 } from '../withholding-tax/late-withholding.service';
@@ -288,6 +292,22 @@ export class AccountsPayableService {
           },
           tx,
         );
+
+        // QUI-1087 (D12) — el pago desde CxP se aplica a la cuota pendiente
+        // más antigua del plan de la OC y el sobrante sigue con la siguiente
+        // (mismo reparto que el pago desde la OC sin cuota elegida). Queda el
+        // vínculo pago ↔ cuota sobre el espejo de la OC, y la cuota de CxP
+        // dice lo mismo que la de la OC. Va después del bloqueo de la orden.
+        const touchedSchedules = await applyPaymentToPoSchedulesInTx(
+          tx,
+          ap.source_id,
+          mirror.purchase_order_payment_id,
+          Number(dto.amount),
+          [],
+        );
+        if (touchedSchedules.length > 0) {
+          await syncApSchedulesFromPoInTx(tx, ap_id, touchedSchedules);
+        }
 
         // R9 · DT-76 — misma regla que el pago desde la OC: la retención
         // pendiente de la compra (o una diferida del proveedor) se descuenta

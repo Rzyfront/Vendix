@@ -543,6 +543,10 @@ export class SuppliersService {
     }
     const today = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
     return rows.map((row) => {
+      // QUI-1087 (D13): una OC cancelada no tiene próximo pago.
+      if ((row as { status?: string }).status === 'cancelled') {
+        return { ...row, next_payment_date: null, next_payment_due_in_days: null };
+      }
       let next = map.get(row.id);
       if (!next || !next.date) {
         next = {

@@ -187,6 +187,7 @@ export class PurchaseOrderListComponent {
         size: 'sm',
         colorFn: (value: any) => {
           if (value === 'paid') return '#10b981';     // pagada: verde
+          if (value === 'cancelled') return '#9ca3af'; // cancelada: gris, sin texto
           if (value === null || value === undefined || value === '') return '#9ca3af';
           const num = Number(value);
           if (!Number.isFinite(num)) return '#9ca3af';
@@ -353,10 +354,13 @@ export class PurchaseOrderListComponent {
           const parsedOrders: PurchaseOrder[] = (Array.isArray(orders) ? orders : []).map(
             (order: any) => ({
               ...order,
+              // QUI-1087 (D13): una OC cancelada no muestra próximo pago.
               next_payment_badge:
-                order.payment_status === 'paid'
-                  ? 'paid'
-                  : (order.next_payment_due_in_days ?? null),
+                order.status === 'cancelled'
+                  ? 'cancelled'
+                  : order.payment_status === 'paid'
+                    ? 'paid'
+                    : (order.next_payment_due_in_days ?? null),
             }),
           );
           this.orders.set(parsedOrders);
@@ -609,10 +613,14 @@ export class PurchaseOrderListComponent {
    * Bug 4 frontend — Etiqueta del badge de "Próximo pago" según días restantes.
    * Verde > 7d, amarillo 0–7d, rojo < 0 (vencida), gris si null.
    * QUI-711: 'paid' (OC totalmente pagada) → "Pagada" en verde.
+   * QUI-1087: 'cancelled' (OC cancelada) → nada ("—"): no hay próximo pago.
    * Devuelve solo el label; el color va por CSS class del badge (negociado
    * en el colorMap de la columna: ok / soon / overdue / none).
    */
-  formatNextPaymentBadge(days: number | 'paid' | null | undefined): string {
+  formatNextPaymentBadge(
+    days: number | 'paid' | 'cancelled' | null | undefined,
+  ): string {
+    if (days === 'cancelled') return '—';
     if (days === 'paid') return 'Pagada';
     if (days === null || days === undefined) return 'Sin plan';
     if (days < 0) return `Vencida hace ${Math.abs(days)}d`;
