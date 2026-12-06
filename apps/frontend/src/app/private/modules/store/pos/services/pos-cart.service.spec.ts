@@ -1647,6 +1647,73 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
     });
   });
 
+  it('QUI-1162: un servicio no agendable se repite como ítem normal: suma cantidad en la misma línea', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe(() => {
+      service.addToCart({ product, quantity: 1 }).subscribe((merged) => {
+        expect(merged.items.length).toBe(1);
+        expect(merged.items[0].quantity).toBe(2);
+        expect(merged.items[0].booking).toBeFalsy();
+        done();
+      });
+    });
+  });
+
+  it('QUI-1162: repetir un servicio no agendable con precio editado abre otra línea y conserva lo editado', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItemPrice({ itemId: first.items[0].id, finalPrice: 80000 })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+            expect(state.items.length).toBe(2);
+            const edited = state.items.find((item) => item.isPriceOverridden);
+            expect(edited?.quantity).toBe(1);
+            expect(edited?.finalPrice).toBe(80000);
+            expect(edited?.totalPrice).toBe(80000);
+            const fresh = state.items.find((item) => !item.isPriceOverridden);
+            expect(fresh?.quantity).toBe(1);
+            expect(fresh?.finalPrice).toBe(18500);
+            done();
+          });
+        });
+    });
+  });
+
+  it('QUI-1162: repetir un servicio no agendable con nota abre otra línea y conserva la nota de cada trabajo', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItem({ itemId: first.items[0].id, quantity: 1, notes: 'Placa ABC123' })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+            expect(state.items.length).toBe(2);
+            const noted = state.items.find((item) => item.notes === 'Placa ABC123');
+            expect(noted?.quantity).toBe(1);
+            const fresh = state.items.find((item) => item.notes !== 'Placa ABC123');
+            expect(fresh?.quantity).toBe(1);
+            expect(fresh?.notes).toBeFalsy();
+            done();
+          });
+        });
+    });
+  });
+
+  it('QUI-1162: un servicio agendable sigue en líneas separadas, una por reserva', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: true };
+
+    service.addToCart({ product, quantity: 1 }).subscribe(() => {
+      service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+        expect(state.items.length).toBe(2);
+        expect(state.items.map((item) => item.quantity)).toEqual([1, 1]);
+        done();
+      });
+    });
+  });
+
   it('la variante toma su propio final_price desde el primer agregado', (done) => {
     // La rama de alta CON variante usaba la misma función defectuosa, así que
     // un producto con variantes e impuesto incluido rompía sin repetir nada.

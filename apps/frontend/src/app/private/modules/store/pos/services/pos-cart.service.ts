@@ -1,4 +1,5 @@
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
+import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
 import {
@@ -3082,10 +3083,16 @@ export class PosCartService {
     const hasSerials =
       (request.serial_ids?.length ?? 0) > 0 ||
       (request.serial_numbers?.length ?? 0) > 0;
+    // QUI-1162: only a line that is scheduled (bookable service, station rental
+    // or a line carrying its booking) stays apart, one line per reservation. A
+    // service that is not bookable is a normal item: repeating it adds quantity.
     const isServiceOrBooking =
-      request.product.product_type === 'service' ||
-      request.product.requires_booking === true ||
-      !!request.booking;
+      posProductNeedsSchedule(request.product) || !!request.booking;
+    // QUI-1162: a service line with its own note or an edited price belongs to
+    // one job; repeating the service opens a new line instead of merging into it.
+    const keepsOwnServiceLine = (item: CartItem): boolean =>
+      request.product.product_type === 'service' &&
+      (item.isPriceOverridden === true || !!item.notes);
     const existingItemIndex =
       isWeightProduct || hasSerials || isServiceOrBooking || request.capturedByScale === true
         ? -1 // Don't combine weight items / serialized lines / booked services
@@ -3103,7 +3110,8 @@ export class PosCartService {
               // Otra nota en una adición es otra línea (producción la recibe tal cual).
               this.optionNotesKey(item.option_notes) === this.optionNotesKey(request.option_notes) &&
               !(item.serial_ids?.length || item.serial_numbers?.length) &&
-              !item.booking,
+              !item.booking &&
+              !keepsOwnServiceLine(item),
           );
 
     // Variant-aware pricing (+ adiciones: vista previa del delta por unidad;
