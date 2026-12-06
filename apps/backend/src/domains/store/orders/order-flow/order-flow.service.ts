@@ -9738,22 +9738,9 @@ export class OrderFlowService {
       throw new BadRequestException('This order is not a credit sale');
     }
 
-    // QUI-1169 r1: a held station deposit pays part of the account before the abono.
     let remainingBalance = Number(order.remaining_balance);
-    if (order.service_session_id != null && (await this.applyServiceSessionHeldDeposit(orderId)) > 0) {
-      const refreshed = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { remaining_balance: true } });
-      remainingBalance = Number(refreshed?.remaining_balance ?? 0);
-    }
     if (remainingBalance <= 0) {
       throw new BadRequestException('This order has no remaining balance');
-    }
-
-    // Determine payment amount
-    const paymentAmount = dto.amount || remainingBalance;
-    if (paymentAmount > remainingBalance + 0.01) {
-      throw new BadRequestException(
-        `Payment amount (${paymentAmount}) exceeds remaining balance (${remainingBalance})`,
-      );
     }
 
     if (order.service_session_id != null) {
@@ -9782,6 +9769,25 @@ export class OrderFlowService {
 
     if (!paymentMethod) {
       throw new NotFoundException('Payment method not found');
+    }
+
+    // QUI-1169 r1: a held station deposit pays part of the account before the abono.
+    // r2: applied only after the budget and the payment method were validated, so a
+    // rejected abono never leaves the anticipo applied.
+    if (order.service_session_id != null && (await this.applyServiceSessionHeldDeposit(orderId)) > 0) {
+      const refreshed = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { remaining_balance: true } });
+      remainingBalance = Number(refreshed?.remaining_balance ?? 0);
+      if (remainingBalance <= 0) {
+        throw new BadRequestException('This order has no remaining balance');
+      }
+    }
+
+    // Determine payment amount
+    const paymentAmount = dto.amount || remainingBalance;
+    if (paymentAmount > remainingBalance + 0.01) {
+      throw new BadRequestException(
+        `Payment amount (${paymentAmount}) exceeds remaining balance (${remainingBalance})`,
+      );
     }
 
     // Calculate change for cash

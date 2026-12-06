@@ -6294,6 +6294,47 @@ describe('OrderFlowService.registerCreditPayment — table projection (B.2/T5)',
     expect(h.prismaMock.payments.create).not.toHaveBeenCalled();
   });
 
+  describe('abono con anticipo retenido de la estación (QUI-1169 r2)', () => {
+    const withSession = () => {
+      const h = harness(60, 40);
+      h.prismaMock.orders.findFirst.mockImplementation(async (args: any) =>
+        args?.select?.remaining_balance && !args?.select?.total_paid
+          ? { remaining_balance: 40 }
+          : args?.select?.total_paid
+            ? { total_paid: 60, remaining_balance: 40 }
+            : {
+                id: 1, order_number: 'CR-1', state: 'processing', store_id: 4,
+                organization_id: 1, customer_id: 44, currency: 'COP', payment_form: '2',
+                credit_type: 'libre', grand_total: 100, total_paid: 40, service_session_id: 77,
+                remaining_balance: 60, payments: [], order_installments: [],
+              },
+      );
+      h.prismaMock.service_budgets = { findFirst: jest.fn(async () => ({ amount: 100, currency: 'COP', is_system: true })) };
+      const serviceSessions = { applyHeldDepositOnCharge: jest.fn(async () => ({ applied: 20 })) };
+      const tableSessions = { projectOrderPaymentToTableSession: jest.fn(async () => undefined) };
+      (h.service as any).moduleRef = {
+        get: jest.fn((token: { name?: string }) => (token?.name === 'ServiceSessionsService' ? serviceSessions : tableSessions)),
+      };
+      return { h, serviceSessions };
+    };
+
+    it('un método de pago inválido rechaza el abono sin aplicar el anticipo', async () => {
+      const { h, serviceSessions } = withSession();
+      h.prismaMock.store_payment_methods.findFirst.mockResolvedValue(null);
+      const error = await h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 }).catch((failure) => failure);
+      expect(String(error.message)).toContain('Payment method not found');
+      expect(serviceSessions.applyHeldDepositOnCharge).not.toHaveBeenCalled();
+      expect(h.prismaMock.payments.create).not.toHaveBeenCalled();
+    });
+
+    it('con método válido aplica el anticipo una vez y cobra contra el saldo que queda', async () => {
+      const { h, serviceSessions } = withSession();
+      await h.service.registerCreditPayment(1, { ...CREDIT_DTO, amount: 20 });
+      expect(serviceSessions.applyHeldDepositOnCharge).toHaveBeenCalledTimes(1);
+      expect(Number(h.prismaMock.payments.create.mock.calls[0][0].data.amount)).toBe(20);
+    });
+  });
+
   it('projects the table session only when the credit is fully settled', async () => {
     const h = harness(60, 40);
 
