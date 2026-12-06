@@ -4,9 +4,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ExogenousLineData } from './interfaces/exogenous.interface';
 
 /**
- * FQ5 (RQ5.6): formats of the current generator with known errors. They are
- * neither generated nor downloaded (422 `EXOGENOUS_FORMAT_UNAVAILABLE`) until
- * the new exogenous engine replaces this generator (Q37 = A: not fixed here).
+ * FQ5 (RQ5.6): formats of the current generator with known errors. New
+ * reports of these formats are not generated (422 `EXOGENOUS_FORMAT_UNAVAILABLE`)
+ * until the new exogenous engine replaces this generator (Q37 = A: not fixed
+ * here). Reports already generated keep downloading with a legacy notice
+ * (QUI-1139) so they stay available as audit support.
  */
 /** Notice shown for every blocked legacy format (RQ5.6, exact text). */
 export const BLOCKED_FORMAT_NOTICE =
@@ -32,6 +34,13 @@ export const EXOGENOUS_DRAFT_NOTICE = {
   label: EXOGENOUS_DRAFT_LABEL,
   reason:
     'El generador actual de Vendix será reemplazado por el nuevo motor de exógena; úsalo solo como borrador y apóyate en el auxiliar por tercero.',
+};
+
+/** Notice returned when downloading an existing report of a blocked format (QUI-1139). */
+export const EXOGENOUS_LEGACY_FORMAT_NOTICE = {
+  label: 'Formato anterior',
+  reason:
+    'Este reporte se generó con el formato anterior, que tiene errores conocidos. Consérvalo como soporte y apóyate en el auxiliar por tercero.',
 };
 
 export const EXOGENOUS_AUX_ACTION = {

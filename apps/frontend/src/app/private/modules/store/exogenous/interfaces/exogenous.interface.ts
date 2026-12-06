@@ -41,6 +41,9 @@ export interface ExogenousDownloadResult {
   file_key: string;
   format_code: string;
   fiscal_year: number;
+  draft_notice?: ExogenousDraftNotice;
+  /** Present when the report belongs to a blocked legacy format (QUI-1139). */
+  legacy_format_notice?: ExogenousDraftNotice;
 }
 
 export interface ExogenousStats {

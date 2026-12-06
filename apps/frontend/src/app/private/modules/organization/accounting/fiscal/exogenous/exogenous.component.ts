@@ -158,7 +158,7 @@ interface ExogenousFormat {
           </app-button>
         </div>
         <p class="mt-3 text-sm text-text-secondary">
-          1005, 1006, 1008 y 1009 están bloqueados: {{ blockedNotice }}
+          Generar 1005, 1006, 1008 y 1009 está bloqueado (los reportes ya generados se pueden descargar): {{ blockedNotice }}
         </p>
       </app-card>
 
@@ -254,9 +254,9 @@ export class OrgExogenousComponent {
       icon: 'download',
       variant: 'primary',
       action: (report: ExogenousReport) => this.download(report),
+      // QUI-1139: an existing report always downloads, even for blocked formats.
       show: (report: ExogenousReport) =>
-        ['generated', 'validated', 'submitted'].includes(report.status) &&
-        !isExogenousFormatBlocked(report.format_code),
+        ['generated', 'validated', 'submitted'].includes(report.status),
     },
     {
       label: 'Marcar enviado',
@@ -432,6 +432,8 @@ export class OrgExogenousComponent {
         next: (res) => {
           const url = res?.data?.download_url;
           if (url) {
+            const legacy = res?.data?.legacy_format_notice;
+            if (legacy) this.draftNotice.set(legacy);
             window.open(url, '_blank');
           } else {
             this.actionError.set('No se pudo obtener el enlace de descarga.');

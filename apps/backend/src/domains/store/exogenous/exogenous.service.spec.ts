@@ -3,7 +3,10 @@ import { VendixHttpException } from '@common/errors/vendix-http.exception';
 import { ErrorCodes } from '@common/errors/error-codes';
 import { ExogenousService } from './exogenous.service';
 import { ExogenousAuxiliaryService } from './exogenous-auxiliary.service';
-import { BLOCKED_LEGACY_FORMATS } from './exogenous-generator.service';
+import {
+  BLOCKED_LEGACY_FORMATS,
+  EXOGENOUS_LEGACY_FORMAT_NOTICE,
+} from './exogenous-generator.service';
 
 /**
  * FQ5 · RQ5.5, RQ5.6, RQ5.7: exogenous report collision across stores,
@@ -60,7 +63,7 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
       file_builder,
       {} as any,
     );
-    return { service, raw, generator };
+    return { service, raw, generator, file_builder };
   };
 
   it('la tienda B no pisa el reporte de la tienda A: 409 con el nombre legible y la acción sugerida', async () => {
@@ -103,7 +106,7 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
     expect(raw.exogenous_reports.update).toHaveBeenCalled();
   });
 
-  it('los formatos bloqueados responden 422 al generar y al descargar', async () => {
+  it('los formatos bloqueados responden 422 al generar un reporte nuevo', async () => {
     expect([...BLOCKED_LEGACY_FORMATS.map((f) => f.code)]).toEqual([
       '1005',
       '1006',
@@ -125,20 +128,72 @@ describe('ExogenousService — colisión entre tiendas y formatos bloqueados', (
         'Descargar auxiliar por tercero',
       );
       expect(raw.exogenous_reports.create).not.toHaveBeenCalled();
+    }
+  });
 
+  it('QUI-1139: un reporte ya generado de un formato bloqueado se descarga con aviso de formato anterior', async () => {
+    for (const { code } of BLOCKED_LEGACY_FORMATS) {
       const dl = build({
         id: 3,
         store_id: 1,
+        fiscal_year: 2025,
         format_code: code,
-        status: 'generated',
+        status: 'submitted',
         file_key: 'old.txt',
       });
-      const err = await RequestContextService.run(ctx(1), () =>
-        catchError(() => dl.service.downloadReport(3)),
+      const result: any = await RequestContextService.run(ctx(1), () =>
+        dl.service.downloadReport(3),
       );
-      expect(err.errorCode).toBe(ErrorCodes.EXOGENOUS_FORMAT_UNAVAILABLE.code);
-      expect(err.getStatus()).toBe(422);
+      expect(result.download_url).toBe('https://x');
+      expect(result.file_key).toBe('old.txt');
+      expect(result.format_code).toBe(code);
+      expect(result.legacy_format_notice).toEqual(
+        EXOGENOUS_LEGACY_FORMAT_NOTICE,
+      );
+      expect(dl.raw.exogenous_reports.update).not.toHaveBeenCalled();
     }
+  });
+
+  it('QUI-1139: un 1006 generado sin archivo guardado arma el TXT desde sus líneas y se descarga', async () => {
+    const dl = build({
+      id: 4,
+      store_id: 1,
+      fiscal_year: 2025,
+      format_code: '1006',
+      status: 'generated',
+      file_key: null,
+    });
+    const result: any = await RequestContextService.run(ctx(1), () =>
+      dl.service.downloadReport(4),
+    );
+    expect(dl.file_builder.buildAndUpload).toHaveBeenCalledWith(
+      7,
+      4,
+      '1006',
+      2025,
+      [],
+    );
+    expect(dl.raw.exogenous_reports.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 4 } }),
+    );
+    expect(result.download_url).toBe('https://x');
+    expect(result.legacy_format_notice).toEqual(EXOGENOUS_LEGACY_FORMAT_NOTICE);
+  });
+
+  it('un formato vigente se descarga sin aviso de formato anterior', async () => {
+    const dl = build({
+      id: 5,
+      store_id: 1,
+      fiscal_year: 2025,
+      format_code: '1001',
+      status: 'generated',
+      file_key: 'f.txt',
+    });
+    const result: any = await RequestContextService.run(ctx(1), () =>
+      dl.service.downloadReport(5),
+    );
+    expect(result.download_url).toBe('https://x');
+    expect(result).not.toHaveProperty('legacy_format_notice');
   });
 
   it('un formato permitido se genera como hoy', async () => {

@@ -8,7 +8,9 @@ import {
   BLOCKED_LEGACY_FORMATS,
   EXOGENOUS_AUX_ACTION,
   EXOGENOUS_DRAFT_NOTICE,
+  EXOGENOUS_LEGACY_FORMAT_NOTICE,
   ExogenousGeneratorService,
+  isBlockedLegacyFormat,
 } from './exogenous-generator.service';
 import { ExogenousAuxiliaryService } from './exogenous-auxiliary.service';
 import { ExogenousValidatorService } from './exogenous-validator.service';
@@ -31,7 +33,7 @@ export class ExogenousService {
     private readonly auxiliary: ExogenousAuxiliaryService,
   ) {}
 
-  /** RQ5.6: known-broken formats are neither generated nor downloaded. */
+  /** RQ5.6: known-broken formats are not generated (download stays open, QUI-1139). */
   private assertFormatAvailable(format_code: string) {
     const blocked = BLOCKED_LEGACY_FORMATS.find((f) => f.code === format_code);
     if (blocked) {
@@ -412,7 +414,11 @@ export class ExogenousService {
       throw new VendixHttpException(ErrorCodes.EXO_REPORT_NOT_FOUND);
     }
 
-    this.assertFormatAvailable(report.format_code);
+    // QUI-1139: only new generation is blocked for legacy formats; an existing
+    // report always downloads, flagged with the legacy-format notice.
+    const legacy_format_notice = isBlockedLegacyFormat(report.format_code)
+      ? EXOGENOUS_LEGACY_FORMAT_NOTICE
+      : undefined;
 
     if (report.status !== 'generated' && report.status !== 'submitted') {
       throw new VendixHttpException(ErrorCodes.EXO_DOWNLOAD_FAILED);
@@ -430,6 +436,7 @@ export class ExogenousService {
           format_code: report.format_code,
           fiscal_year: report.fiscal_year,
           draft_notice: EXOGENOUS_DRAFT_NOTICE,
+          ...(legacy_format_notice && { legacy_format_notice }),
         };
       }
 
@@ -465,6 +472,7 @@ export class ExogenousService {
         format_code: report.format_code,
         fiscal_year: report.fiscal_year,
         draft_notice: EXOGENOUS_DRAFT_NOTICE,
+        ...(legacy_format_notice && { legacy_format_notice }),
       };
     } catch (error) {
       this.logger.error(
