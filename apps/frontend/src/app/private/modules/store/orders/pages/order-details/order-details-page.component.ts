@@ -1196,11 +1196,17 @@ export function orderEventLabel(
     'event_type' | 'from_state' | 'to_state' | 'amount' | 'payload'
   >,
   formatAmount: (amount: number | string | null | undefined) => string,
+  /** Fecha en la zona horaria de la tienda (pedido programado). */
+  formatDate?: (iso: string) => string,
 ): string {
   if (isLodgingDepositEvent(evt)) {
     return lodgingDepositEventLabel(evt, formatAmount);
   }
-  const auditLabel = auditEventLabel(evt, orderStateLabel);
+  const auditLabel = auditEventLabel(
+    evt,
+    orderStateLabel,
+    formatDate ? { date: formatDate } : undefined,
+  );
   if (auditLabel) return auditLabel;
   if (evt.event_type === 'state_changed') {
     return `Estado: ${orderStateLabel(evt.from_state)} → ${orderStateLabel(evt.to_state)}`;
@@ -1262,7 +1268,7 @@ export function orderEventActorLabel(
   evt: Pick<OrderEvent, 'actor' | 'actor_source'>,
 ): string {
   const name = evt.actor?.name?.trim();
-  if (name) return name;
+  if (name) return evt.actor?.type === 'customer' ? `${name} (cliente)` : name;
   const sourceLabels: Record<OrderEventSource, string> = {
     system: 'Sistema',
     webhook: 'Pasarela de pago',
@@ -6372,8 +6378,10 @@ export class OrderDetailsPageComponent {
     // Fila previa de `audit_logs` (orden anterior al historial inmutable).
     const legacyRow = legacyAuditRow(evt);
     if (legacyRow) return this.getTimelineLabel(legacyRow);
-    return orderEventLabel(evt, (amount) =>
-      this.currencyService.format(amount),
+    return orderEventLabel(
+      evt,
+      (amount) => this.currencyService.format(amount),
+      (iso) => formatStoreDateTime(iso, this.settingsFacade.timezone()),
     );
   }
 

@@ -40,6 +40,17 @@ describe('order-history-audit.util', () => {
       ).toBe('Orden creada — POS');
     });
 
+    it('Pedido programado con su fecha en la zona de la tienda', () => {
+      expect(
+        orderEventLabel(
+          evt({ event_type: 'order_scheduled', payload: { channel: 'scheduled', scheduled_start: '2026-12-10T15:00:00.000Z' } }),
+          money,
+          fmt.date,
+        ),
+      ).toBe('Pedido programado — fecha:2026-12-10T15:00:00.000Z');
+      expect(orderEventCategory(evt({ event_type: 'order_scheduled' }))).toBe('state');
+    });
+
     it('Estado forzado vs cambio manual legal', () => {
       expect(
         orderEventLabel(
@@ -118,6 +129,50 @@ describe('order-history-audit.util', () => {
       expect(change.to.length).toBe(ORDER_HISTORY_PILL_MAX);
       expect(change.to.endsWith('…')).toBeTrue();
       expect(change.full).toBe(`Nota del cliente: «corta» → «${long}»`);
+    });
+
+    it('referencias (#id) con su nombre legible congelado; sin nombre cae a #id', () => {
+      const changes = orderEventChanges(
+        evt({
+          payload: {
+            changes: [
+              {
+                field: 'shipping_address_id', from: 1, to: 2,
+                from_label: 'Calle 10 # 5-20, Bogotá', to_label: 'Cra 7 # 1-2, Cali',
+              },
+              { field: 'shipping_method_id', from: 4, to: 5, from_label: 'Domicilio propio', to_label: 'Rappi' },
+              { field: 'tip_waiter_id', from: null, to: 8, to_label: 'Pedro Mesero' },
+              { field: 'claimed_by_carrier_user_id', from: 3, to: 9, from_label: null, to_label: 'Moto Uno' },
+            ],
+          },
+        }),
+        fmt,
+      );
+      expect(changes.map((c) => [c.label, c.from, c.to])).toEqual([
+        ['Dirección de envío', 'Calle 10 # 5-20, Bogotá', 'Cra 7 # 1-2, Cali'],
+        ['Método de envío', 'Domicilio propio', 'Rappi'],
+        ['Mesero de la propina', 'vacío', 'Pedro Mesero'],
+        ['Repartidor', '#3', 'Moto Uno'],
+      ]);
+    });
+
+    it('en un ítem, la nota se llama «Nota del ítem» y la variante muestra su nombre', () => {
+      const changes = orderEventChanges(
+        evt({
+          event_type: 'item_updated',
+          payload: {
+            changes: [
+              { field: 'notes', from: null, to: 'Sin cebolla' },
+              { field: 'product_variant_id', from: 11, to: 12, from_label: 'Talla M', to_label: 'Talla L' },
+            ],
+          },
+        }),
+        fmt,
+      );
+      expect(changes.map((c) => [c.label, c.from, c.to])).toEqual([
+        ['Nota del ítem', 'vacío', 'Sin cebolla'],
+        ['Variante', 'Talla M', 'Talla L'],
+      ]);
     });
 
     it('sin cambios en el payload no muestra nada', () => {

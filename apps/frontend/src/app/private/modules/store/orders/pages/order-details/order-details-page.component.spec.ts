@@ -507,6 +507,15 @@ describe('order-truth-and-invoice-tz plan (Paso 7) — orderStateLabel / orderEv
     expect(orderEventActorLabel(evt)).toBe('Ana Pérez');
   });
 
+  it('orderEventActorLabel marca al cliente y usa la etiqueta congelada aunque el usuario ya no exista', () => {
+    expect(
+      orderEventActorLabel(baseEvent({ actor: { user_id: null, name: 'Luis Cliente', type: 'customer' }, actor_source: 'http' })),
+    ).toBe('Luis Cliente (cliente)');
+    expect(
+      orderEventActorLabel(baseEvent({ actor: { user_id: null, name: 'Ana Pérez', type: 'user' }, actor_source: 'http' })),
+    ).toBe('Ana Pérez');
+  });
+
   it('orderEventActorLabel cae al label fijo por actor_source sin actor', () => {
     expect(orderEventActorLabel(baseEvent({ actor: null, actor_source: 'system' }))).toBe('Sistema');
     expect(orderEventActorLabel(baseEvent({ actor: null, actor_source: 'webhook' }))).toBe('Pasarela de pago');

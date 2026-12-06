@@ -23,6 +23,7 @@ export const ORDER_HISTORY_FILTERS: ReadonlyArray<{
 
 const CATEGORY_BY_TYPE: Record<string, Exclude<OrderHistoryFilter, 'all'>> = {
   order_created: 'state',
+  order_scheduled: 'state',
   state_changed: 'state',
   state_forced: 'state',
   item_added: 'items',
@@ -103,6 +104,12 @@ const FIELD_LABELS: Record<string, string> = {
   total_price: 'Total de la línea',
 };
 
+/** Campos que solo existen en el ítem o que cambian de nombre en él. */
+const ITEM_FIELD_LABELS: Record<string, string> = {
+  notes: 'Nota del ítem',
+  discount_amount: 'Descuento del ítem',
+};
+
 const MONEY_FIELDS = new Set([
   'subtotal_amount',
   'discount_amount',
@@ -161,8 +168,11 @@ export function formatOrderHistoryValue(
   field: string,
   value: unknown,
   fmt: OrderHistoryFormatters,
+  /** Nombre legible congelado en el evento (`from_label`/`to_label`). */
+  label?: unknown,
 ): string {
   if (value === null || value === undefined || value === '') return 'vacío';
+  if (typeof label === 'string' && label.trim()) return label.trim();
   if (MONEY_FIELDS.has(field) && (typeof value === 'number' || typeof value === 'string')) {
     return fmt.money(value);
   }
@@ -177,20 +187,28 @@ export function formatOrderHistoryValue(
 
 /** Cambios campo a campo de un `order_updated` / `item_updated`. */
 export function orderEventChanges(
-  evt: Pick<OrderEvent, 'payload'>,
+  evt: Pick<OrderEvent, 'payload'> & Partial<Pick<OrderEvent, 'event_type'>>,
   fmt: OrderHistoryFormatters,
 ): OrderHistoryChangeView[] {
   const raw = evt.payload?.['changes'];
   if (!Array.isArray(raw)) return [];
+  const isItem = evt.event_type === 'item_updated';
   return raw
     .filter(
-      (c): c is { field: string; from: unknown; to: unknown } =>
+      (c): c is {
+        field: string;
+        from: unknown;
+        to: unknown;
+        from_label?: unknown;
+        to_label?: unknown;
+      } =>
         !!c && typeof c === 'object' && typeof (c as { field?: unknown }).field === 'string',
     )
     .map((c) => {
-      const label = FIELD_LABELS[c.field] ?? c.field;
-      const from = formatOrderHistoryValue(c.field, c.from, fmt);
-      const to = formatOrderHistoryValue(c.field, c.to, fmt);
+      const label =
+        (isItem ? ITEM_FIELD_LABELS[c.field] : undefined) ?? FIELD_LABELS[c.field] ?? c.field;
+      const from = formatOrderHistoryValue(c.field, c.from, fmt, c.from_label);
+      const to = formatOrderHistoryValue(c.field, c.to, fmt, c.to_label);
       const truncated =
         from.length > ORDER_HISTORY_PILL_MAX || to.length > ORDER_HISTORY_PILL_MAX;
       return {
@@ -216,6 +234,8 @@ export function orderEventReason(evt: Pick<OrderEvent, 'payload'>): string | nul
 export function auditEventLabel(
   evt: Pick<OrderEvent, 'event_type' | 'from_state' | 'to_state' | 'payload'>,
   stateLabel: (state: string | null | undefined) => string,
+  /** Formatea fechas en la zona horaria de la tienda (pedido programado). */
+  fmt?: Pick<OrderHistoryFormatters, 'date'>,
 ): string | null {
   const payload = evt.payload ?? {};
   const productName =
@@ -225,6 +245,12 @@ export function auditEventLabel(
       const channel = typeof payload['channel'] === 'string' ? payload['channel'] : '';
       const channelLabel = CHANNEL_LABELS[channel] ?? channel;
       return channelLabel ? `Orden creada — ${channelLabel}` : 'Orden creada';
+    }
+    case 'order_scheduled': {
+      const start = payload['scheduled_start'];
+      return typeof start === 'string' && fmt
+        ? `Pedido programado — ${fmt.date(start)}`
+        : 'Pedido programado';
     }
     case 'state_forced':
       return payload['forced'] === true
