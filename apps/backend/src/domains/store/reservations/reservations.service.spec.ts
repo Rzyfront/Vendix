@@ -685,6 +685,61 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     });
   });
 
+  // QUI-1123 — a service of N days runs exactly N x 24 h from its entry. The end
+  // comes from the duration, never from the end date/time the client sends.
+  describe('QUI-1123: servicio de N días = N × 24 h desde la entrada', () => {
+    const withProvider = (minutes: number) => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = {
+        ...ctx.products[0],
+        booking_mode: 'provider_required',
+        service_duration_minutes: minutes,
+        service_duration_unit: 'day',
+      };
+      ctx.prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 5, is_active: true } }),
+      };
+      return ctx;
+    };
+    const endDayOf = (booking: any) => new Date(booking.end_date).toISOString().slice(0, 10);
+
+    it('2 días entrando a las 09:00 terminan en D+2 a las 09:00 aunque el formulario mande una fecha fin D+1', async () => {
+      const ctx = withProvider(2880);
+      await ctx.service.create({
+        ...baseDto,
+        provider_id: 5,
+        start_time: '09:00',
+        end_time: '09:00',
+        end_date: '2099-09-02', // "inclusive" end date of the old form: one day short
+      });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00' });
+      expect(endDayOf(ctx.bookings[0])).toBe('2099-09-03');
+      // The availability check validates the whole span (D -> D+2).
+      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0][6]).toBe('2099-09-03');
+    });
+
+    it('3 días entrando a las 15:30 terminan en D+3 a las 15:30; una hora fin distinta se corrige', async () => {
+      const ctx = withProvider(3 * 1440);
+      await ctx.service.create({ ...baseDto, provider_id: 5, start_time: '15:30', end_time: '18:00' });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '15:30', end_time: '15:30' });
+      expect(endDayOf(ctx.bookings[0])).toBe('2099-09-04');
+    });
+
+    it('servicios de horas siguen igual: 12 h que cruzan la medianoche terminan en D+1 y 1 h no tiene fecha fin', async () => {
+      const twelve = withProvider(720);
+      twelve.products[0].service_duration_unit = 'hour';
+      await twelve.service.create({ ...baseDto, provider_id: 5, start_time: '15:00', end_time: '03:00' });
+      expect(twelve.bookings[0]).toMatchObject({ start_time: '15:00', end_time: '03:00' });
+      expect(endDayOf(twelve.bookings[0])).toBe('2099-09-02');
+
+      const hour = withProvider(60);
+      hour.products[0].service_duration_unit = 'hour';
+      await hour.service.create({ ...baseDto, provider_id: 5, start_time: '10:00', end_time: '11:00' });
+      expect(hour.bookings[0]).toMatchObject({ start_time: '10:00', end_time: '11:00' });
+      expect(hour.bookings[0].end_date ?? null).toBeNull();
+    });
+  });
+
   it('QUI-1090 B9: reserva libre — 50 reservas a la misma hora no fallan', async () => {
     const ctx = buildServiceForCreate();
     ctx.products[0] = { ...ctx.products[0], booking_mode: 'free_booking' };
@@ -1322,6 +1377,26 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
     );
   });
 
+  it('QUI-1123: al aprobar una solicitud, un servicio de 2 días conserva 48 h exactas aunque la solicitud traiga otra hora fin', async () => {
+    const { service, prisma, availabilityService } = build();
+    prisma.products.findFirst.mockResolvedValue({ requires_station: false, booking_mode: 'provider_required', service_duration_minutes: 2880 });
+    const request = {
+      id: 3, booking_id: 7, status: 'pending', requested_date: new Date('2026-11-03T00:00:00Z'),
+      requested_start_time: '09:00', requested_end_time: '18:00',
+    };
+    prisma.booking_reschedule_requests = {
+      findUnique: jest.fn().mockResolvedValue(request),
+      update: jest.fn().mockResolvedValue({ ...request, status: 'approved' }),
+    };
+    await service.approveRescheduleRequest(3, { decidedByUserId: 1 });
+    expect(availabilityService.isSlotAvailable).toHaveBeenCalledWith(10, '2026-11-03', '09:00', '09:00', 1, 7, '2026-11-05');
+    expect(prisma.bookings.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ start_time: '09:00', end_time: '09:00', end_date: new Date('2026-11-05') }),
+      }),
+    );
+  });
+
   it('propagates slot conflicts for the target provider', async () => {
     const { service } = build({ slotAvailable: false });
     await expect(
@@ -1604,6 +1679,54 @@ describe('ReservationsService — station deposits', () => {
     });
     expect(result.payment_path).toBeUndefined();
     expect(result.deposit).toBeUndefined();
+  });
+
+  // QUI-1123 r1 P1-1: a `station_rate` rental chooses its end (any multiple of the
+  // block), so a stay of several days keeps the end date the cashier picked; without
+  // one, an end exactly `entry + block` lands on the block's real day (D+N), not D+1.
+  describe('QUI-1123: alquiler con tarifa por tiempo de la estación por días', () => {
+    const dayRental = (minutes: number) => ({
+      ...stationProduct,
+      rental_pricing_mode: 'station_rate',
+      service_duration_minutes: minutes,
+      service_duration_unit: 'day',
+    });
+
+    it('create: respeta la fecha fin elegida (bloque de 1 día alquilado 3 días: D+3)', async () => {
+      const { service, prisma, coordinator } = build({ product: dayRental(1440) });
+      await service.create({ ...createDto, start_time: '10:00', end_time: '10:00', end_date: '2099-09-04' });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ end_date: new Date('2099-09-04'), start_time: '10:00', end_time: '10:00' }),
+        }),
+      );
+      expect(coordinator.allocateBooking).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ endDate: '2099-09-04' }),
+      );
+    });
+
+    it('create: sin fecha fin, un bloque de 2 días que termina a la hora de entrada ocupa hasta D+2', async () => {
+      const { service, prisma } = build({ product: dayRental(2880) });
+      await service.create({ ...createDto, start_time: '10:00', end_time: '10:00' });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2099-09-03'), end_time: '10:00' }) }),
+      );
+    });
+
+    it('hold: un bloque de 2 días aparta la estación hasta D+2 (no D+1)', async () => {
+      const { service, prisma, coordinator } = build({ product: dayRental(2880) });
+      await service.hold({
+        customer_id: 1, product_id: 100, date: '2099-09-01', start_time: '10:00', end_time: '10:00', station_id: 5,
+      });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2099-09-03'), end_time: '10:00' }) }),
+      );
+      expect(coordinator.allocateBooking).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ endDate: '2099-09-03' }),
+      );
+    });
   });
 
   describe('alquiler: cotización y cobro para reservar (S1, S2, S3, S15, T15)', () => {
@@ -2678,6 +2801,24 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     await service.create({ customer_id: 1, product_id: 300, date: '2099-02-10', departure_id: 2, pax_adults: 4 } as any);
 
     expect(bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', end_date: null, departure_id: 2, pax_adults: 4 });
+  });
+
+  it('QUI-1123 r2: un paquete de agenda fija solo entra a la hora fija de su salida, aunque llegue otra hora', async () => {
+    const { service, bookings, servicePlans } = build();
+    (servicePlans.resolveBooking as jest.Mock).mockResolvedValueOnce({
+      date: '2099-02-10', endDate: null, departureId: 2, paxAdults: 2, paxChildren: 0, totalPax: 2,
+      price: 1_700_000, unitPrice: 850_000, priceMode: 'per_person', priceSource: 'base', departureTime: '07:30',
+    });
+    const prisma = (service as any).prisma;
+    const hourlyPackage = { ...plan, id: 300, plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hours' };
+    prisma.products.findFirst.mockImplementationOnce(() => Promise.resolve(hourlyPackage));
+
+    await service.create({
+      customer_id: 1, product_id: 300, date: '2099-02-10', departure_id: 2, pax_adults: 2,
+      start_time: '13:00', end_time: '21:00',
+    } as any);
+
+    expect(bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', departure_id: 2 });
   });
 
   it('regresión: un servicio por horas sigue apartándose con hold', async () => {

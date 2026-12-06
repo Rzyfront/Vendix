@@ -77,6 +77,16 @@ describe('ReservationsService.getFreeProvidersForBooking (QUI-1157)', () => {
     expect(availability.getAvailableProvidersForSlot.mock.calls[0][5]).toBe('2026-12-12');
   });
 
+  it('QUI-1123: a two-day service is checked up to entry + 48 h whatever end time arrives (like create)', async () => {
+    const { service, availability } = build({ ...hourly, service_duration_minutes: 2880 });
+
+    await service.getFreeProvidersForBooking(9, '2026-12-10', '09:00', '10:00');
+
+    expect(availability.getAvailableProvidersForSlot).toHaveBeenCalledWith(
+      9, '2026-12-10', '09:00', '09:00', undefined, '2026-12-12',
+    );
+  });
+
   it('nobody free: checked with an empty list (the screen says to pick another time)', async () => {
     const { service, availability } = build(hourly);
     availability.getAvailableProvidersForSlot.mockResolvedValue([]);

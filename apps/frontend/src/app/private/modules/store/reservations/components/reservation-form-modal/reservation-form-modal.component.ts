@@ -31,7 +31,11 @@ import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, f
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/plan-quote.util';
 import { bookingPaymentUrl } from '../../utils/booking-display.util';
-import { windowSpan } from '../../../../../../shared/utils/schedule-window.util';
+import {
+  AGENDA_ENTRY_STEP_MINUTES,
+  isLongServiceSpan,
+  windowSpan,
+} from '../../../../../../shared/utils/schedule-window.util';
 import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
@@ -50,12 +54,10 @@ import {
 } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
 
 /**
- * QUI-1155 — services of 12 h or more (mirror of the backend `LONG_SERVICE_MIN_MINUTES`):
- * the agenda offers an entry every `LONG_SERVICE_ENTRY_STEP_MINUTES`, and each entry runs
- * the whole duration from there, past the closing time if needed.
+ * QUI-1123 — a service of a full day or more (mirror of the backend `MULTI_DAY_MIN_MINUTES`):
+ * the backend imposes its end, exactly N x 24 h after the entry.
  */
-const LONG_SERVICE_MINUTES = 720;
-const LONG_SERVICE_ENTRY_STEP_MINUTES = 30;
+const MULTI_DAY_SERVICE_MINUTES = 1440;
 
 /** Professional of a calendar booking (the row id, or the included provider). */
 const bookingProviderId = (b: Booking): number | undefined => b.provider_id ?? b.provider?.id;
@@ -126,8 +128,6 @@ export class ReservationFormModalComponent {
 
   // Date & Channel
   selectedDate = signal('');
-  /** Fecha fin de un servicio de varios días (unidad `day`); vacío = sin fecha fin. */
-  endDate = signal('');
   selectedChannel = signal('pos');
 
   // Providers
@@ -382,7 +382,7 @@ export class ReservationFormModalComponent {
     // The server refused the quote (closed day, event no longer open, ...): same answer as the booking.
     return this.planQuoteError();
   });
-  /** Servicio normal de varios días: pide fecha fin. Los de horas no cambian. */
+  /** Servicio normal de varios días: la fecha fin se calcula sola (N x 24 h). Los de horas no cambian. */
   readonly isMultiDayService = computed(
     () => this.selectedService()?.service_duration_unit === 'day' && !this.isPlan() && !this.loadingPlan(),
   );
@@ -399,17 +399,95 @@ export class ReservationFormModalComponent {
     return 0;
   });
 
-  /** QUI-1155: services of 12 h or more get an entry every 30 min (overlapping spans). */
+  /**
+   * QUI-1123 r3/r4 (Rafael): every service keeps its grid and also gets an entry every 30 min
+   * (30 and 60 min services included), so its spans may overlap (the backend returns both
+   * grids, merged). A package on a free agenda follows the same rule; a package booked by
+   * date or on a fixed departure time has no time step.
+   */
+  readonly usesEntryStep = computed(() => !this.planBooksByDate());
+
+  /**
+   * QUI-1155: services of 12 h or more only need their ENTRY inside the professional's
+   * hours (they run past the closing time by design); shorter ones fit whole.
+   */
   readonly isLongService = computed(
-    () => this.serviceDurationMinutes() >= LONG_SERVICE_MINUTES && !this.isPlan(),
+    () => isLongServiceSpan(this.serviceDurationMinutes()) && !this.planBooksByDate(),
   );
 
   /**
-   * Row height of the day grid: the duration for regular services; the entry step for long
-   * services (QUI-1155), whose 12 h / 48 h rows would collapse the grid to 1-3 rows.
+   * Row height of the day grid: the 30 min entry step, or the duration of a shorter service
+   * (QUI-1123 r4: a 15 or 20 min service keeps its 15 or 20 min rows); the duration only for
+   * a package booked by date or on a fixed departure time.
    */
-  readonly calendarSlotMinutes = computed(() =>
-    this.isLongService() ? LONG_SERVICE_ENTRY_STEP_MINUTES : this.serviceDurationMinutes() || 30,
+  readonly calendarSlotMinutes = computed(() => {
+    const duration = this.serviceDurationMinutes() || 30;
+    return this.usesEntryStep() ? Math.min(AGENDA_ENTRY_STEP_MINUTES, duration) : duration;
+  });
+
+  /**
+   * QUI-1123: end of the booking, exactly the service duration after the entry time
+   * (start time, else the arrival time, else 00:00): a service of N days ends N x 24 h
+   * later. Read-only; the backend derives the same end and ignores another one.
+   */
+  private readonly computedEnd = computed<{ date: string; time: string; daysLater: number } | null>(() => {
+    const date = (this.selectedDate() || '').split('T')[0];
+    const duration = this.serviceDurationMinutes();
+    if (!date || !duration || this.isPlan() || this.loadingPlan()) return null;
+    const startRef = this.startTime() || this.arrivalTime() || '00:00';
+    const [h = 0, m = 0] = startRef.split(':').map(Number);
+    const total = (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0) + duration;
+    const daysLater = Math.floor(total / 1440);
+    const base = new Date(`${date}T00:00:00Z`);
+    if (isNaN(base.getTime())) return null;
+    base.setUTCDate(base.getUTCDate() + daysLater);
+    const minutes = total % 1440;
+    return {
+      date: base.toISOString().slice(0, 10),
+      time: this.minutesToTime(minutes),
+      daysLater,
+    };
+  });
+
+  /**
+   * QUI-1123 r1 P1-1: a station rental priced by time (`station_rate`) chooses its own
+   * end, any multiple of its block (e.g. a one-day block rented for three days).
+   */
+  readonly isStationRate = computed(
+    () => this.requiresStation() && this.selectedService()?.rental_pricing_mode === 'station_rate',
+  );
+  /** End date picked by hand for a `station_rate` rental of several days; empty = derived by the backend. */
+  readonly stationEndDate = signal('');
+  /**
+   * QUI-1123: the end comes from the duration (N x 24 h) and the backend imposes it:
+   * services of a full day or more, except `station_rate` rentals.
+   */
+  readonly endFromDuration = computed(
+    () => this.serviceDurationMinutes() >= MULTI_DAY_SERVICE_MINUTES && !this.isStationRate() && !this.isPlan(),
+  );
+
+  /**
+   * End date (YYYY-MM-DD) sent as `end_date`: the one picked for a `station_rate` rental,
+   * else the one computed from the duration (QUI-1123); empty when unknown.
+   */
+  readonly endDate = computed(() =>
+    this.isStationRate() ? this.stationEndDate() : (this.computedEnd()?.date ?? ''),
+  );
+  /** End time (HH:mm): the chosen one for a `station_rate` rental, else computed from the duration. */
+  readonly computedEndTime = computed(() =>
+    this.isStationRate() ? this.endTime() || this.getEndTime() : (this.computedEnd()?.time ?? ''),
+  );
+  /** Whole days between the entry date and the end (picked or computed). */
+  private readonly endDaysLater = computed(() => {
+    const picked = this.isStationRate() ? this.stationEndDate() : '';
+    if (!picked) return this.computedEnd()?.daysLater ?? 0;
+    const start = Date.parse(`${(this.selectedDate() || '').split('T')[0]}T00:00:00Z`);
+    const end = Date.parse(`${picked}T00:00:00Z`);
+    return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, Math.round((end - start) / 86_400_000)) : 0;
+  });
+  /** End day shown in the hints: the picked one, else the computed one. */
+  private readonly shownEndDate = computed(
+    () => (this.isStationRate() && this.stationEndDate()) || this.computedEnd()?.date || '',
   );
 
   /**
@@ -440,6 +518,15 @@ export class ReservationFormModalComponent {
     const start = this.startTime();
     const end = this.endTime();
     return !!start && !!end && end <= start;
+  });
+  /**
+   * Hint for bookings that end on another day: the real end day when it is 2+ days later
+   * (services of several days, QUI-1123), «el día siguiente» for the overnight case.
+   */
+  readonly endDayHint = computed<string | null>(() => {
+    if (this.endDaysLater() >= 2) return `termina el ${this.formatDate(this.shownEndDate())}`;
+    if (this.endDaysLater() === 1 || this.endsNextDay()) return 'termina el día siguiente';
+    return null;
   });
   /** Booking created with a payment link: the modal stays open to hand the link over. */
   readonly linkedBooking = signal<Booking | null>(null);
@@ -838,7 +925,7 @@ export class ReservationFormModalComponent {
         if (this.planBooksByDate()) return this.selectedDate() >= this.todayString;
       }
       if (this.requiresStation() && !this.selectedStation()) return false;
-      if (this.isMultiDayService() && this.endDate() && this.endDate() < this.selectedDate()) return false;
+      if (this.isStationRate() && this.stationEndDate() && this.stationEndDate() < this.selectedDate()) return false;
       return this.selectedDate() >= this.todayString;
     }
     // Provider step (only in provider mode)
@@ -884,7 +971,7 @@ export class ReservationFormModalComponent {
     this.selectedStation.set(null);
     this.loadingStations.set(false);
     this.selectedDate.set('');
-    this.endDate.set('');
+    this.stationEndDate.set('');
     this.planDetail.set(null);
     this.planUseDeparture.set(true);
     this.planDepartureId.set(null);
@@ -1049,7 +1136,7 @@ export class ReservationFormModalComponent {
   }
 
   selectService(service: any): void {
-    this.endDate.set('');
+    this.stationEndDate.set('');
     this.selectedService.set(service);
     this.isFreeBooking.set(service.booking_mode === 'free_booking');
     this.selectedStation.set(null);
@@ -1484,14 +1571,22 @@ export class ReservationFormModalComponent {
     slots: AvailabilitySlot[],
   ): Record<string, FreeSlot[]> {
     const out: Record<string, FreeSlot[]> = {};
+    // QUI-1123 r4: every entry start of the day (free or booked), to clip each entry window
+    // at the next entry (the grid of the service and the 30 min step interleave).
+    const startsByDate: Record<string, number[]> = {};
+    for (const slot of slots ?? []) {
+      if (!slot?.date || !slot?.start_time) continue;
+      (startsByDate[slot.date] ??= []).push(this.timeToMinutes(String(slot.start_time).substring(0, 5)));
+    }
     for (const slot of slots ?? []) {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
       if (this.isBookedSlot(slot)) continue;
       const start = String(slot.start_time).substring(0, 5);
-      // QUI-1155: a long service entry is only its START hour (the span may end on a
-      // later day), so the day grid paints the entry window instead of the whole span.
-      const end = this.isLongService()
-        ? this.minutesToTime(Math.min(this.timeToMinutes(start) + LONG_SERVICE_ENTRY_STEP_MINUTES, 1440))
+      // QUI-1155 / QUI-1123 r3/r4: an entry on the step is only its START hour (the spans
+      // overlap and may end on a later day), so the day grid paints the entry window: one
+      // row, up to the next entry.
+      const end = this.usesEntryStep()
+        ? this.minutesToTime(this.entryWindowEnd(this.timeToMinutes(start), startsByDate[slot.date] ?? []))
         : String(slot.end_time).substring(0, 5);
       (out[slot.date] ??= []).push({ start, end });
     }
@@ -1578,6 +1673,8 @@ export class ReservationFormModalComponent {
       return;
     }
     this.startTime.set(time);
+    // QUI-1123: "Hora fin" is read-only when the duration imposes it; keep it in step.
+    if (this.endFromDuration()) this.endTime.set(endTime);
   }
 
   /**
@@ -1642,7 +1739,9 @@ export class ReservationFormModalComponent {
     for (const span of spans) {
       if (startMin >= span.start && (long ? startMin < span.end : endMin <= span.end)) {
         // A long entry booked by a later day (overnight span) has no booking on this
-        // day's calendar: the availability already marked it booked.
+        // day's calendar: the availability already marked it booked. A shorter service
+        // keeps develop's rule (QUI-1123 r5): its real clashes come from the chosen
+        // professional's agenda, which honours «Agendar sin verificar disponibilidad».
         if (long && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
         return null; // Valid - slot is within a block
       }
@@ -1711,15 +1810,30 @@ export class ReservationFormModalComponent {
   }
 
   /**
-   * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: its whole
-   * span for a regular service (an overnight end counts on the next day); only its entry
-   * window for a long service (QUI-1155), whose 12 h+ span overlaps the next entries.
+   * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: only its entry
+   * window on the 30 min step (QUI-1155, QUI-1123 r3), whose span overlaps the next entries;
+   * its whole span for a package booked by date or on a fixed departure time (an overnight
+   * end counts on the next day).
    */
   private slotPickWindow(slot: AvailabilitySlot): { start: number; end: number } {
     const start = this.timeToMinutes(String(slot.start_time).substring(0, 5));
-    if (this.isLongService()) return { start, end: start + LONG_SERVICE_ENTRY_STEP_MINUTES };
+    if (this.usesEntryStep()) {
+      const starts = (this.rawSlotsByDate()[slot.date] ?? []).map((s) =>
+        this.timeToMinutes(String(s.start_time).substring(0, 5)),
+      );
+      return { start, end: this.entryWindowEnd(start, starts) };
+    }
     const end = this.timeToMinutes(String(slot.end_time).substring(0, 5));
     return { start, end: end <= start ? end + 1440 : end };
+  }
+
+  /**
+   * QUI-1123 r4 — end (minutes) of the entry window that starts at `start`: one row of the
+   * day grid (`calendarSlotMinutes`), clipped at the next entry of `starts` and at midnight.
+   */
+  private entryWindowEnd(start: number, starts: number[]): number {
+    const next = starts.filter((m) => m > start).reduce((min, m) => Math.min(min, m), Infinity);
+    return Math.min(start + this.calendarSlotMinutes(), next, 1440);
   }
 
   /**

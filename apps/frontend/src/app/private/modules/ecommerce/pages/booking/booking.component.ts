@@ -36,6 +36,7 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
+import { freeEntryClockSlots } from '../../../../../shared/utils/schedule-window.util';
 import {
   PlanQuote,
   isBookedPlan,
@@ -347,24 +348,13 @@ export class BookingComponent implements OnInit {
   );
   freeBookingTime = signal<string | null>(null);
   freeBookingEndTime = signal<string | null>(null);
-  readonly freeBookingSlots = computed(() => {
-    const duration = this.durationSource().minutes || 60;
-    // QUI-1155: a service of 12 h or more never fits 08:00-18:00; like the backend, it
-    // gets an entry every 30 min inside the window and runs its whole duration from it
-    // (the end time wraps past midnight).
-    const long = duration >= 720;
-    const step = long ? 30 : duration;
-    const fits = (mins: number) => (long ? mins < 1080 : mins + duration <= 1080);
-    const hhmm = (mins: number) => {
-      const dayMins = mins % 1440;
-      return `${Math.floor(dayMins / 60).toString().padStart(2, '0')}:${(dayMins % 60).toString().padStart(2, '0')}`;
-    };
-    const slots: { time: string; endTime: string }[] = [];
-    for (let mins = 480; fits(mins); mins += step) {
-      slots.push({ time: hhmm(mins), endTime: hhmm(mins + duration) });
-    }
-    return slots;
-  });
+  /**
+   * QUI-1155 / QUI-1123 r3: a free booking has no professional, so the entry is free — like
+   * the backend, every service gets an entry every 30 min inside the window; one longer than
+   * an hour runs its whole duration from it (the end time wraps past midnight), one of an
+   * hour or less still ends inside the window.
+   */
+  readonly freeBookingSlots = computed(() => freeEntryClockSlots(this.durationSource().minutes || 60));
 
   /**
    * `freeBookingSlots` filtered to hide past start times when the

@@ -254,7 +254,8 @@ describe('AvailabilityService — qué ocupa la agenda (QUI-1151, QUI-1157, QUI-
         exclude_booking_id: 77,
       });
 
-      expect(slots.map((slot) => slot.start_time)).toEqual(['08:00', '09:00', '11:00']);
+      // QUI-1123 r3: an entry every 30 min; 09:30, 10:00 and 10:30 cross the other booking.
+      expect(slots.map((slot) => slot.start_time)).toEqual(['08:00', '08:30', '09:00', '11:00']);
       expect(slots.every((slot) => slot.is_booked === false)).toBe(true);
     });
 
@@ -263,10 +264,14 @@ describe('AvailabilityService — qué ocupa la agenda (QUI-1151, QUI-1157, QUI-
 
       const slots = await service.getAvailableSlots(10, MON, MON, { provider_id: 5 });
 
+      // QUI-1123 r3: an entry every 30 min; every entry that crosses a booking stays booked.
       expect(slots.map((slot) => [slot.start_time, slot.is_booked])).toEqual([
         ['08:00', true],
+        ['08:30', true],
         ['09:00', false],
+        ['09:30', true],
         ['10:00', true],
+        ['10:30', true],
         ['11:00', false],
       ]);
     });
@@ -331,8 +336,9 @@ describe('AvailabilityService — qué ocupa la agenda (QUI-1151, QUI-1157, QUI-
       const [withExclusion] = await service.getProviderDatesWithBookings(5, MON, MON, 10, 77);
       const [withoutExclusion] = await service.getProviderDatesWithBookings(5, MON, MON, 10);
 
-      // 60 min service: 08:00 and 09:00 free up; 10:00 and 11:00 stay with the other booking.
-      expect(withExclusion.available_slot_count).toBe(2);
+      // 60 min service, an entry every 30 min (QUI-1123 r3): 08:00, 08:30 and 09:00 free up;
+      // 09:30 .. 11:00 stay with the other booking.
+      expect(withExclusion.available_slot_count).toBe(3);
       expect(withoutExclusion.available_slot_count).toBe(0);
     });
   });

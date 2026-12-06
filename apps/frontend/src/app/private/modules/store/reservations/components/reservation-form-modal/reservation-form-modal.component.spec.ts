@@ -6,6 +6,7 @@ import { ReservationsService } from '../../services/reservations.service';
 import { ServiceStationsService } from '../service-stations/service-stations.service';
 import { ToastService } from '../../../../../../shared/components';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
+import type { ServicePlan } from '../../../products/services/service-plans.service';
 
 describe('ReservationFormModalComponent — station + schedule rules', () => {
   const stations: any[] = [
@@ -222,7 +223,9 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
     return component;
   };
 
-  for (const [minutes, rows] of [[720, 30], [2880, 30], [60, 60], [30, 30]] as const) {
+  // QUI-1123 r3/r4: every service, 60 min included, uses the 30 min entry rows; a shorter
+  // one keeps rows of its own duration (15 and 20 min, as before).
+  for (const [minutes, rows] of [[720, 30], [2880, 30], [60, 30], [30, 30], [15, 15], [20, 20]] as const) {
     it(`P1-1: ${minutes} min → filas de ${rows} min en la grilla del día`, () => {
       expect(create({ service_duration_minutes: minutes }).calendarSlotMinutes()).toBe(rows);
     });
@@ -274,8 +277,11 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
   });
 
   it('S19 nocturno corto «Cualquiera»: la franja ocupada 22:00–02:00 se reporta reservada', () => {
+    // QUI-1123 r2: 4 h enters every 30 min, so the availability lists each entry.
     const c = create({ service_duration_minutes: 240 });
-    availability.and.returnValue(of([slot('18:00', '22:00', true), slot('22:00', '02:00', false)]));
+    availability.and.returnValue(
+      of([slot('18:00', '22:00', true), slot('22:00', '02:00', false), slot('23:00', '03:00', false)]),
+    );
     c.loadAvailableSlots();
     expect(c.validateTimeAgainstProviderSchedule(SAT, '23:00', '03:00')).toBe('Ese horario ya está reservado');
     expect(c.validateTimeAgainstProviderSchedule(SAT, '18:00', '22:00')).toBeNull();
@@ -321,6 +327,146 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
       expect(c.validateTimeAgainstProviderSchedule(SAT, '23:00', '00:00')).toBeNull();
       expect(c.validateTimeAgainstProviderSchedule(SAT, '05:00', '06:00')).toBeNull();
       expect(c.validateTimeAgainstProviderSchedule(SAT, '05:30', '06:30')).toContain('fuera del horario del proveedor');
+    });
+  });
+
+  it('QUI-1123: 2 días — la entrada ocupada (fin a la misma hora dos días después) se reporta y la libre pasa', () => {
+    const c = create({ service_duration_minutes: 2880, service_duration_unit: 'day' });
+    availability.and.returnValue(of([slot('07:00', '07:00', false), slot('07:30', '07:30', true)]));
+    c.loadAvailableSlots();
+    expect(c.calendarSlotMinutes()).toBe(30);
+    expect(c.dayFreeSlots()).toEqual([{ start: '07:30', end: '08:00' }]);
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '07:00')).toBe('Ese horario ya está reservado');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '07:30', '07:30')).toBeNull();
+    c.providerScheduleBlocks.set(splitShift);
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '12:30', '12:30')).toContain('almuerzo');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '20:00', '20:00')).toContain('fuera del horario del proveedor');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '07:00')).toBe('Ese horario ya está reservado');
+    expect(c.validateTimeAgainstProviderSchedule(SAT, '15:00', '15:00')).toBeNull();
+  });
+
+  describe('QUI-1123 r2 (Rafael): entrada cada 30 min; con profesional respeta su horario', () => {
+    const workday = [{ day_of_week: 6, start_time: '07:00', end_time: '18:00' }];
+    /** One TestBed per component: several in one test need a reset in between. */
+    const fresh = (service: Record<string, unknown>) => {
+      TestBed.resetTestingModule();
+      return create(service);
+    };
+
+    it('tour de 10 h con profesional de 07:00 a 18:00: filas de 30 min y solo entradas que terminan en su horario', () => {
+      const c = create({ service_duration_minutes: 600 });
+      c.providerScheduleBlocks.set(workday);
+      expect(c.usesEntryStep()).toBeTrue();
+      expect(c.isLongService()).toBeFalse();
+      expect(c.calendarSlotMinutes()).toBe(30);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '07:00', '17:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '07:30', '17:30')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:00', '18:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '18:30')).toContain('fuera del horario del proveedor');
+    });
+
+    it('servicio de 2 h: «Cualquiera» reporta reservada la entrada que choca con una cita y la libre pasa', () => {
+      const c = create({ service_duration_minutes: 120 });
+      availability.and.returnValue(
+        of([slot('08:00', '10:00', false), slot('08:30', '10:30', false), slot('10:00', '12:00', true), slot('10:30', '12:30', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '10:00', end: '10:30' },
+        { start: '10:30', end: '11:00' },
+      ]);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '10:30')).toBe('Ese horario ya está reservado');
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '10:30', '12:30')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '16:30', '18:30')).toContain('fuera del horario del proveedor');
+    });
+
+    // QUI-1123 r3 (Rafael): every service enters every 30 min; the buffer never changes the grid.
+    it('r3: todo servicio usa el paso de 30 min (30 y 60 min incluidos) y el buffer no cambia la rejilla', () => {
+      for (const service of [
+        { service_duration_minutes: 30 },
+        { service_duration_minutes: 60 },
+        { service_duration_minutes: 45, buffer_minutes: 15 },
+        { service_duration_minutes: 60, buffer_minutes: 15 },
+        { service_duration_minutes: 90 },
+      ]) {
+        const c = fresh(service);
+        expect(c.usesEntryStep()).withContext(JSON.stringify(service)).toBeTrue();
+        expect(c.calendarSlotMinutes()).withContext(JSON.stringify(service)).toBe(30);
+      }
+    });
+
+    it('r3: servicio de 60 min — «Cualquiera» reporta reservada la entrada que cruza una cita y la libre pasa', () => {
+      const c = create({ service_duration_minutes: 60 });
+      availability.and.returnValue(
+        of([slot('08:00', '09:00', true), slot('08:30', '09:30', false), slot('09:00', '10:00', false), slot('10:00', '11:00', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '08:00', end: '08:30' },
+        { start: '10:00', end: '10:30' },
+      ]);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '09:30')).toBe('Ese horario ya está reservado');
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:00', '09:00')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '17:30', '18:30')).toContain('fuera del horario del proveedor');
+    });
+
+    // QUI-1123 r4 (additive): the backend returns the grid of the service plus the 30 min
+    // entries; each entry window ends at the next entry, so the painted windows never overlap.
+    it('r4: servicio de 20 min — conserva 08:20 y 08:40, suma 08:30 y las ventanas no se solapan', () => {
+      const c = create({ service_duration_minutes: 20 });
+      availability.and.returnValue(
+        of([slot('08:00', '08:20', true), slot('08:20', '08:40', true), slot('08:30', '08:50', false), slot('08:40', '09:00', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.calendarSlotMinutes()).toBe(20);
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '08:00', end: '08:20' },
+        { start: '08:20', end: '08:30' },
+        { start: '08:40', end: '09:00' },
+      ]);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '08:50')).toBe('Ese horario ya está reservado');
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:20', '08:40')).toBeNull();
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:40', '09:00')).toBeNull();
+    });
+
+    it('r4: 60 min + 15 de buffer — 09:15 de develop se pinta y se acepta junto a las medias horas', () => {
+      const c = create({ service_duration_minutes: 60, buffer_minutes: 15 });
+      availability.and.returnValue(
+        of([slot('09:00', '10:00', false), slot('09:15', '10:15', true), slot('09:30', '10:30', true), slot('10:00', '11:00', true)]),
+      );
+      c.loadAvailableSlots();
+      expect(c.calendarSlotMinutes()).toBe(30);
+      expect(c.dayFreeSlots()).toEqual([
+        { start: '09:15', end: '09:30' },
+        { start: '09:30', end: '10:00' },
+        { start: '10:00', end: '10:30' },
+      ]);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '09:00', '10:00')).toBe('Ese horario ya está reservado');
+      c.providerScheduleBlocks.set(workday);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '09:15', '10:15')).toBeNull();
+    });
+
+    it('paquete de agenda libre entra cada 30 min; el de agenda fija solo a la hora de su salida', () => {
+      const pkg = { service_duration_minutes: 480, service_duration_unit: 'hour', service_pricing_type: 'package' };
+      const free = create(pkg);
+      free.planDetail.set({ is_plan: true, plan_departure_mode: 'on_demand', departures: [] } as unknown as ServicePlan);
+      expect(free.isPlan()).toBeTrue();
+      expect(free.planBooksByDate()).toBeFalse();
+      expect(free.usesEntryStep()).toBeTrue();
+      expect(free.calendarSlotMinutes()).toBe(30);
+
+      const fixed = fresh(pkg);
+      fixed.planDetail.set({
+        is_plan: true,
+        plan_departure_mode: 'fixed',
+        departures: [{ id: 2, status: 'open', seats_available: 5, departure_date: SAT, departure_time: '07:30' }],
+      } as unknown as ServicePlan);
+      fixed.planDepartureId.set(2);
+      expect(fixed.planBooksByDate()).toBeTrue();
+      expect(fixed.usesEntryStep()).toBeFalse();
     });
   });
 
@@ -440,5 +586,188 @@ describe('ReservationFormModalComponent — profesional ocupado en otro servicio
     c.bookingsByDate.set({ [DAY]: dayBookings as any });
 
     expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).not.toContain('Ocupado');
+  });
+});
+
+// QUI-1123 r5 (additive): with a chosen professional, an entry the availability returned as
+// booked blocks only a service of 12 h or more (develop's rule). A shorter service is checked
+// against the professional's agenda, which «Agendar sin verificar disponibilidad» skips.
+describe('ReservationFormModalComponent — hora ocupada con profesional elegido (QUI-1123 r5)', () => {
+  const DAY = '2026-12-10'; // Thursday
+  const maria = { id: 7, display_name: 'María Gómez' };
+  const slot = (start: string, end: string, free: boolean) => ({
+    date: DAY,
+    start_time: start,
+    end_time: end,
+    available_providers: free ? [maria] : [],
+    total_available: free ? 1 : 0,
+    is_booked: !free,
+  });
+  const booking = (start: string, end: string) => ({
+    id: 1,
+    product_id: 9,
+    provider_id: maria.id,
+    date: DAY,
+    start_time: start,
+    end_time: end,
+    status: 'confirmed',
+  });
+
+  const create = (service: Record<string, unknown>, slots: unknown[], bookings: unknown[]) => {
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        {
+          provide: ReservationsService,
+          useValue: {
+            getAvailability: () => of(slots),
+            getCalendar: () => of({ [DAY]: bookings }),
+            getProviderSchedule: () => of([{ day_of_week: 4, start_time: '08:00', end_time: '18:00' }]),
+          },
+        },
+        { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const c = TestBed.createComponent(ReservationFormModalComponent).componentInstance;
+    c.selectedService.set({ id: 9, requires_station: false, booking_mode: 'provider_required', ...service });
+    c.selectedDate.set(DAY);
+    c.selectProvider(maria);
+    c.loadAvailableSlots();
+    return c;
+  };
+
+  it('«Corte» de 60 min: con «Agendar sin verificar disponibilidad» acepta la hora ocupada de 15:00', () => {
+    const c = create(
+      { service_duration_minutes: 60 },
+      [slot('14:00', '15:00', true), slot('14:30', '15:30', false), slot('15:00', '16:00', false), slot('15:30', '16:30', false), slot('16:00', '17:00', true)],
+      [booking('15:00', '16:00')],
+    );
+    expect(c.providerScheduleBlocks().length).toBe(1);
+    expect(c.dayFreeSlots().map((s) => s.start)).not.toContain('15:00');
+    // Without the escape the clash with María's appointment is still reported.
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).toBe(
+      'Ocupado: María Gómez ya tiene una cita a esa hora. Elige otra hora.',
+    );
+
+    c.skipAvailabilityCheck.set(true);
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).toBeNull();
+  });
+
+  it('«Corte» de 60 min: 9:45 escrita a mano tras una cita que termina 9:40 no se bloquea', () => {
+    const c = create(
+      { service_duration_minutes: 60 },
+      [slot('08:00', '09:00', false), slot('08:30', '09:30', false), slot('09:00', '10:00', false), slot('09:30', '10:30', false), slot('10:00', '11:00', true)],
+      [booking('08:00', '09:40')],
+    );
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '09:45', '10:45')).toBeNull();
+    // A real clash with her appointment is still caught.
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '09:30', '10:30')).toBe(
+      'Ocupado: María Gómez ya tiene una cita a esa hora. Elige otra hora.',
+    );
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '10:00', '11:00')).toBeNull();
+  });
+
+  // No regression: the overnight clash of a long service has no booking on this day's
+  // calendar, so the booked entry keeps blocking it.
+  for (const service of [
+    { service_duration_minutes: 720 },
+    { service_duration_minutes: 2880, service_duration_unit: 'day' },
+  ]) {
+    it(`${service.service_duration_minutes} min (12 h o varios días): la entrada ocupada sigue bloqueando`, () => {
+      const c = create(service, [slot('14:30', '14:30', true), slot('15:00', '15:00', false), slot('15:30', '15:30', true)], []);
+      expect(c.isLongService()).toBeTrue();
+      expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '15:00')).toBe('Ese horario ya está reservado');
+      expect(c.validateTimeAgainstProviderSchedule(DAY, '15:30', '15:30')).toBeNull();
+    });
+  }
+});
+
+// QUI-1123 r1: a service of N days ends N x 24 h after its entry (read-only end), except a
+// station rental priced by time (`station_rate`), which keeps its editable end date (P1-1).
+describe('ReservationFormModalComponent — fecha fin de servicios por días (QUI-1123 r1)', () => {
+  const DAY = '2099-09-01';
+  let createReservation: jasmine.Spy;
+
+  const create = (service: Record<string, unknown>) => {
+    createReservation = jasmine.createSpy('createReservation').and.returnValue(of({ id: 1 }));
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        {
+          provide: ReservationsService,
+          useValue: { getAvailability: () => of([]), getCalendar: () => of({}), createReservation },
+        },
+        { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined, success: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const c = TestBed.createComponent(ReservationFormModalComponent).componentInstance;
+    c.selectedService.set({ id: 9, name: 'Servicio', ...service });
+    c.selectedCustomer.set({ id: 1 });
+    c.selectedDate.set(DAY);
+    c.startTime.set('10:00');
+    c.endTime.set('10:00');
+    return c;
+  };
+  const sentDto = () => createReservation.calls.mostRecent().args[0];
+
+  it('station_rate: la fecha fin sigue editable y viaja la elegida (bloque de 1 día alquilado 3 días)', () => {
+    const c = create({
+      requires_station: true,
+      booking_mode: 'free_booking',
+      rental_pricing_mode: 'station_rate',
+      service_duration_minutes: 1440,
+      service_duration_unit: 'day',
+    });
+    c.selectedStation.set({ id: 5 } as any);
+    expect(c.isStationRate()).toBeTrue();
+    expect(c.endFromDuration()).toBeFalse();
+    expect(c.endDate()).toBe(''); // nothing picked yet: the backend derives it
+
+    c.stationEndDate.set('2099-08-31');
+    expect(c.canGoNext()).toBeFalse(); // before the start date
+
+    c.stationEndDate.set('2099-09-04');
+    expect(c.canGoNext()).toBeTrue();
+    expect(c.endDayHint()).toContain('termina el');
+    c.submit();
+    expect(sentDto()).toEqual(jasmine.objectContaining({ station_id: 5, end_date: '2099-09-04', end_time: '10:00' }));
+  });
+
+  it('servicio fijo de 2 días: fecha y hora fin calculadas (D+2 a la hora de entrada), solo lectura', () => {
+    const c = create({
+      requires_station: false,
+      booking_mode: 'provider_required',
+      service_duration_minutes: 2880,
+      service_duration_unit: 'day',
+    });
+    expect(c.isStationRate()).toBeFalse();
+    expect(c.endFromDuration()).toBeTrue();
+    expect(c.endDate()).toBe('2099-09-03');
+    expect(c.computedEndTime()).toBe('10:00');
+
+    // The read-only "Hora fin" follows a start typed by hand (inside the professional's hours).
+    c.providerScheduleBlocks.set(
+      [0, 1, 2, 3, 4, 5, 6].map((day_of_week) => ({ day_of_week, start_time: '07:00', end_time: '19:00' })),
+    );
+    c.onStartTimeChange('15:30');
+    expect(c.endTime()).toBe('15:30');
+    expect(c.computedEndTime()).toBe('15:30');
+    c.submit();
+    expect(sentDto()).toEqual(jasmine.objectContaining({ start_time: '15:30', end_time: '15:30', end_date: '2099-09-03' }));
+  });
+
+  it('servicios de horas no cambian: la hora fin sigue editable y no se manda fecha fin', () => {
+    const c = create({ requires_station: false, booking_mode: 'provider_required', service_duration_minutes: 60 });
+    expect(c.endFromDuration()).toBeFalse();
+    c.endTime.set('11:00');
+    c.submit();
+    expect(sentDto().end_time).toBe('11:00');
+    expect(sentDto().end_date).toBeUndefined();
   });
 });

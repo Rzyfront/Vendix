@@ -136,3 +136,75 @@ export function clipBookingToDay(
   const end = Math.min(DAY_MIN, endMin);
   return end > start ? { startMin: start, endMin: end } : null;
 }
+
+/** `HH:MM` of a minute count, wrapped to the clock (1500 → `01:00`). */
+export function clockTimeOf(minutes: number): string {
+  const day = ((minutes % DAY_MIN) + DAY_MIN) % DAY_MIN;
+  return `${String(Math.floor(day / 60)).padStart(2, '0')}:${String(day % 60).padStart(2, '0')}`;
+}
+
+/**
+ * Agenda entry rule — mirror of the backend `schedule-window.util.ts` (QUI-1155, QUI-1123 r3/r4):
+ *  - every service keeps the grid it already offered (anchored at the window start, step
+ *    `duration + buffer`; a service of 12 h or more every 30 min) and ALSO offers an entry every
+ *    `AGENDA_ENTRY_STEP_MINUTES` (additive: no entry of before disappears);
+ *  - the whole span must fit in the window (a professional's working hours), except a
+ *    service of 12 h or more, and a 30 min entry of a free booking (no professional) longer
+ *    than an hour, which only need the ENTRY inside the window and run their whole duration
+ *    from it, past the closing time.
+ */
+export const LONG_SERVICE_MIN_MINUTES = 720;
+export const AGENDA_ENTRY_STEP_MINUTES = 30;
+export const FREE_ENTRY_FIT_MAX_MINUTES = 60;
+
+export function isLongServiceSpan(minutes: number): boolean {
+  return minutes >= LONG_SERVICE_MIN_MINUTES;
+}
+
+/** True when a free booking (no professional) of `duration` may run past the window end. */
+export function freeEntryRunsPastWindow(duration: number): boolean {
+  return duration > FREE_ENTRY_FIT_MAX_MINUTES;
+}
+
+/** An entry of `entrySpans`; `stepOnly` marks one added by the 30 min step (QUI-1123 r4). */
+export interface EntrySpan extends Span {
+  stepOnly: boolean;
+}
+
+/** Entries of a service inside `window` (see the rule above), sorted and without repeated starts. */
+export function entrySpans(
+  window: Span,
+  duration: number,
+  options: { buffer?: number; freeEntry?: boolean } = {},
+): EntrySpan[] {
+  if (duration <= 0) return [];
+  const buffer = Math.max(0, options.buffer ?? 0);
+  const long = isLongServiceSpan(duration);
+  const fits = (start: number) => start + duration <= window.endMin;
+  const byStart = new Map<number, EntrySpan>();
+  const gridStep = long ? AGENDA_ENTRY_STEP_MINUTES : duration + buffer;
+  for (let start = window.startMin; long ? start < window.endMin : fits(start); start += gridStep) {
+    byStart.set(start, { startMin: start, endMin: start + duration, stepOnly: false });
+  }
+  const free = long || (options.freeEntry === true && freeEntryRunsPastWindow(duration));
+  for (let start = window.startMin; free ? start < window.endMin : fits(start); start += AGENDA_ENTRY_STEP_MINUTES) {
+    if (!byStart.has(start)) byStart.set(start, { startMin: start, endMin: start + duration, stepOnly: true });
+  }
+  return [...byStart.values()].sort((a, b) => a.startMin - b.startMin);
+}
+
+/**
+ * Synthetic grid of a free booking (no professional) on a storefront that does not know the
+ * store hours: entries from `openMin` to `closeMin` by the rule above (its previous grid, step
+ * `duration`, plus an entry every 30 min), as `HH:MM` (the end wraps past midnight).
+ */
+export function freeEntryClockSlots(
+  duration: number,
+  openMin = 480,
+  closeMin = 1080,
+): Array<{ time: string; endTime: string }> {
+  return entrySpans({ startMin: openMin, endMin: closeMin }, duration, { freeEntry: true }).map((s) => ({
+    time: clockTimeOf(s.startMin),
+    endTime: clockTimeOf(s.endMin),
+  }));
+}

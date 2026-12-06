@@ -270,8 +270,8 @@
           </div>
         }
 
-        <!-- Servicio de varios días: fecha fin -->
-        @if (isMultiDayService()) {
+        <!-- Alquiler por tiempo de la estación: la fecha fin la elige quien reserva -->
+        @if (isMultiDayService() && isStationRate()) {
           <div class="form-section mt-4">
             <div class="section-header">
               <div class="section-icon-badge schedule-badge">
@@ -283,14 +283,35 @@
             </div>
             <app-input
               type="date"
-              [ngModel]="endDate()"
-              (ngModelChange)="endDate.set($event)"
+              [ngModel]="stationEndDate()"
+              (ngModelChange)="stationEndDate.set($event)"
               [min]="selectedDate() || todayString"
               placeholder="Selecciona fecha fin"
             ></app-input>
-            @if (endDate() && selectedDate() && endDate() < selectedDate()) {
+            @if (stationEndDate() && selectedDate() && stationEndDate() < selectedDate()) {
               <p class="text-xs text-error mt-1">La fecha fin no puede ser anterior a la fecha de inicio.</p>
             }
+            <p class="text-xs text-text-secondary mt-1">
+              Alquiler por tiempo de la estación: elige hasta qué día la ocupas.
+            </p>
+          </div>
+        } @else if (isMultiDayService() && endDate()) {
+          <!-- Servicio de varios días: la fecha fin se calcula sola (read-only) -->
+          <div class="form-section mt-4">
+            <div class="section-header">
+              <div class="section-icon-badge schedule-badge">
+                <app-icon name="calendar" [size]="14"></app-icon>
+              </div>
+              <span class="section-title"
+                ><span class="title-text">Fecha fin</span></span
+              >
+            </div>
+            <p class="text-sm text-text-primary">
+              Termina: {{ formatDate(endDate()) }} &middot; {{ formatTime(computedEndTime()) }}
+            </p>
+            <p class="text-xs text-text-secondary mt-1">
+              Se calcula con la duración del servicio: días completos de 24 horas desde la hora de entrada.
+            </p>
           </div>
         }
 
@@ -570,14 +591,16 @@
         <app-input
           type="time"
           label="Hora fin"
-          [ngModel]="endTime()"
+          [ngModel]="endFromDuration() ? computedEndTime() : endTime()"
           (ngModelChange)="endTime.set($event)"
+          [readonly]="endFromDuration()"
+          [helperText]="endFromDuration() ? 'Se calcula con la duración del servicio' : ''"
           placeholder="HH:mm"
           [required]="true"
         ></app-input>
       </div>
-      @if (endsNextDay()) {
-        <p class="deposit-panel-hint">La reserva termina el día siguiente.</p>
+      @if (endDayHint(); as hint) {
+        <p class="deposit-panel-hint">La reserva {{ hint }}.</p>
       }
 
       <!-- Skip availability toggle -->
@@ -825,7 +848,7 @@
             } @else {
               {{ formatDate(selectedDate()) }}
               @if (isMultiDayService() && endDate()) {
-                &rarr; {{ formatDate(endDate()) }}
+                &rarr; {{ formatDate(endDate()) }} &middot; {{ formatTime(computedEndTime()) }}
               }
               @if (isDaysService()) {
                 @if (arrivalTime()) {
@@ -834,9 +857,9 @@
               } @else {
                 &middot;
                 {{ formatTime(startTime()) }} &rarr;
-                {{ formatTime(endTime() || getEndTime()) }}
-                @if (endsNextDay()) {
-                  <span class="deposit-panel-hint">(termina el día siguiente)</span>
+                {{ formatTime(endFromDuration() ? computedEndTime() : endTime() || getEndTime()) }}
+                @if (endDayHint(); as hint) {
+                  <span class="deposit-panel-hint">({{ hint }})</span>
                 }
               }
             }
