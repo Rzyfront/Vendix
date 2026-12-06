@@ -511,7 +511,7 @@ function staleExpectedNow(err: unknown): number | null {
               Cerrando...
             } @else if (refreshing()) {
               Verificando...
-            } @else if (expectedChanged() && showExpectedCash()) {
+            } @else if (expectedChanged() && showExpectedCash() && !settingsPending()) {
               Confirmar cierre ({{ summary()?.expected_cash_total | currency: 0 }})
             } @else if (expectedChanged()) {
               Confirmar cierre
@@ -1261,6 +1261,8 @@ export class PosSessionCloseModalComponent {
       !pending ||
       this.submitting() ||
       this.refreshing() ||
+      // QUI-1171 — no cerrar mientras se releen los ajustes del arqueo ciego.
+      this.settingsPending() ||
       this.pendingLoading() ||
       this.pendingChanged()
     ) {

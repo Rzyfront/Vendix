@@ -8,6 +8,7 @@ import {
   ReactiveFormsModule,
 } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { EMPTY, Observable, catchError, map, of, switchMap } from 'rxjs';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import {
   ToastService,
@@ -42,6 +43,7 @@ import { LocationsService } from '../inventory/services/locations.service';
 import { InventoryLocation } from '../inventory/interfaces';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
 import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
+import { StoreSettingsService } from '../settings/general/services/store-settings.service';
 
 @Component({
   selector: 'app-cash-registers',
@@ -438,6 +440,18 @@ export class CashRegistersComponent {
   private readonly dialog_service = inject(DialogService);
   private readonly report_print_service = inject(CashSessionReportPrintService);
   private readonly store_settings_facade = inject(StoreSettingsFacade);
+  private readonly store_settings_service = inject(StoreSettingsService);
+
+  /**
+   * QUI-1171 — arqueo ciego: con `pos.cash_register.show_expected_cash_on_close`
+   * en false, el resumen impreso de una sesión no cerrada («Esperado», «= Debe
+   * tener») revelaría el esperado antes del conteo. Ausente = mostrar.
+   */
+  readonly show_expected_cash = computed(
+    () =>
+      this.store_settings_facade.settings()?.pos?.cash_register
+        ?.show_expected_cash_on_close !== false,
+  );
 
   /** `inventory.pos_stock_scope === 'register_location'` ("Bodega de la caja"). */
   readonly is_register_scope = computed(
@@ -832,6 +846,9 @@ export class CashRegistersComponent {
       icon: 'printer',
       variant: 'info',
       tooltip: 'Imprimir el resumen consolidado de la sesión',
+      // QUI-1171 — con arqueo ciego solo se imprime una sesión ya cerrada.
+      show: (row: CashRegisterSession) =>
+        row.status === 'closed' || this.show_expected_cash(),
       action: (row: CashRegisterSession) => this.onPrintSession(row),
     },
   ];
@@ -839,12 +856,32 @@ export class CashRegistersComponent {
   /** Mismo ticket que el cierre y el detalle: pide el reporte y lo imprime. */
   private readonly printing_session_id = signal<number | null>(null);
 
-  private onPrintSession(row: CashRegisterSession): void {
+  onPrintSession(row: CashRegisterSession): void {
     if (this.printing_session_id() !== null) return;
     this.printing_session_id.set(row.id);
-    this.cash_register_service
-      .getCloseReport(row.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    // Una sesión cerrada se imprime directo. Una no cerrada relee los ajustes
+    // (el snapshot es del login) y, con arqueo ciego, no pide el reporte.
+    const settings_check$: Observable<boolean> =
+      row.status === 'closed'
+        ? of(true)
+        : this.store_settings_service.getSettings({ forceRefresh: true }).pipe(
+            map(() => this.show_expected_cash()),
+            catchError(() => of(this.show_expected_cash())),
+          );
+    settings_check$
+      .pipe(
+        switchMap((allowed) => {
+          if (!allowed) {
+            this.printing_session_id.set(null);
+            this.toast_service.warning(
+              'Arqueo ciego activo: el resumen se puede imprimir cuando la sesión esté cerrada',
+            );
+            return EMPTY;
+          }
+          return this.cash_register_service.getCloseReport(row.id);
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: async (report) => {
           try {
@@ -907,6 +944,14 @@ export class CashRegistersComponent {
   // Tab change handler
   onTabChange(tabId: string): void {
     this.active_tab.set(tabId as 'registers' | 'sessions');
+    // QUI-1171 — relee los ajustes (best-effort) para que «Imprimir» respete
+    // un cambio reciente del arqueo ciego en las sesiones abiertas.
+    if (tabId === 'sessions') {
+      this.store_settings_service
+        .getSettings({ forceRefresh: true })
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({ error: () => undefined });
+    }
   }
 
   // Search handlers

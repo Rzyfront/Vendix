@@ -250,6 +250,11 @@ describe('PosSessionCloseModalComponent — DOM del arqueo ciego (QUI-1171)', ()
     settingsRefresh.and.returnValue(settings$);
     const fixture = await render({ cash_register: { enabled: true } });
     expect(text(fixture.nativeElement as HTMLElement)).not.toContain('Efectivo Esperado en Caja');
+    // Ronda 2 (P3): tampoco se puede cerrar con el ajuste aún sin releer.
+    fixture.componentInstance.form
+      .get('actual_closing_amount')!
+      .setValue(1000, { emitModelToViewChange: false });
+    expect(fixture.componentInstance.canClose()).toBeFalse();
 
     settings$.next({});
     settings$.complete();
