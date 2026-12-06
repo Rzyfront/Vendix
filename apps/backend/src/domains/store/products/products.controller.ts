@@ -322,6 +322,28 @@ export class ProductsController {
     }
   }
 
+  /**
+   * GET /api/store/products/barcode-duplicates — QUI-1118.
+   *
+   * Consulta de solo lectura: códigos de barras que la tienda usa en más de
+   * un producto, variante o presentación (de productos no archivados). Son
+   * los códigos que el escáner del POS no puede resolver sin ambigüedad; la
+   * limpieza la decide la tienda. Debe declararse ANTES de `@Get(':id')`.
+   */
+  @ApiOperation({
+    summary:
+      'Listar los códigos de barras repetidos en varios productos, variantes o presentaciones de la tienda',
+  })
+  @Get('barcode-duplicates')
+  @Permissions('store:products:read')
+  async findDuplicateBarcodes() {
+    const result = await this.productsService.findDuplicateBarcodes();
+    return this.responseService.success(
+      result,
+      'Códigos de barras repetidos obtenidos exitosamente',
+    );
+  }
+
   @ApiOperation({
     summary:
       'Ver el detalle completo de un producto: precios, impuestos, stock, variantes, imágenes y presentaciones de venta',

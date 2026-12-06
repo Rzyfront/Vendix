@@ -2,7 +2,12 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
-import { Product, PosProductService, ScaleCodeLookupResult } from './pos-product.service';
+import {
+  BarcodeLookupResult,
+  Product,
+  PosProductService,
+  ScaleCodeLookupResult,
+} from './pos-product.service';
 import { StoreContextService } from '../../../../../core/services/store-context.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 
@@ -221,5 +226,78 @@ describe('PosProductService — editor de pedidos sin planes', () => {
 
   it('una venta nueva no manda el filtro', () => {
     expect(paramsOf({}).has('exclude_plans')).toBeFalse();
+  });
+});
+
+/**
+ * QUI-1118 — escanear un código repetido no agrega a ciegas el primer
+ * producto que devuelva la base: `lookupProductByBarcode` lo marca `duplicated`.
+ */
+describe('PosProductService — lookupProductByBarcode (QUI-1118)', () => {
+  let service: PosProductService;
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: StoreContextService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: () => null } },
+      ],
+    });
+    service = TestBed.inject(PosProductService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  function lookup(data: unknown[]): BarcodeLookupResult | undefined {
+    let out: BarcodeLookupResult | undefined;
+    service.lookupProductByBarcode('7700000000001').subscribe((r) => (out = r));
+    const req = http.expectOne((r) => r.url.endsWith('/store/products'));
+    expect(req.request.params.get('barcode')).toBe('7700000000001');
+    req.flush({ success: true, data });
+    return out;
+  }
+
+  it('un solo producto → found con ese producto', () => {
+    const out = lookup([{ id: 1, name: 'Producto A', sku: 'A-001', price: 1000 }]);
+    expect(out?.status).toBe('found');
+    expect(out?.status === 'found' && out.product.name).toBe('Producto A');
+  });
+
+  it('dos productos con el mismo código → duplicated con ambos nombres', () => {
+    const out = lookup([
+      { id: 1, name: 'Producto A', sku: 'A-001', price: 1000 },
+      { id: 2, name: 'Producto B', sku: 'B-001', price: 2000 },
+    ]);
+    expect(out).toEqual({
+      status: 'duplicated',
+      matches: ['Producto A (A-001)', 'Producto B (B-001)'],
+    });
+  });
+
+  it('dos variantes del mismo producto con el código → duplicated', () => {
+    const out = lookup([
+      {
+        id: 3,
+        name: 'Camiseta',
+        sku: 'C-001',
+        price: 1000,
+        product_variants: [
+          { id: 10, sku: 'C-001-S', barcode: '7700000000001', attributes: [] },
+          { id: 11, sku: 'C-001-M', barcode: '7700000000001', attributes: [] },
+        ],
+      },
+    ]);
+    expect(out).toEqual({
+      status: 'duplicated',
+      matches: ['Camiseta (C-001-S)', 'Camiseta (C-001-M)'],
+    });
+  });
+
+  it('sin resultados → not_found', () => {
+    expect(lookup([])).toEqual({ status: 'not_found' });
   });
 });
