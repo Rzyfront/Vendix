@@ -373,6 +373,21 @@
               }
             </div>
           }
+          <!-- QUI-578: la orden saltó la máquina de estados por el carril
+               forzado; el tooltip dice de qué a qué, quién, cuándo y por qué. -->
+          @if (forcedTransitionHint(); as forcedHint) {
+            <span class="w-px h-3.5 bg-border shrink-0"></span>
+            <app-tooltip [content]="forcedHint" color="default" size="sm" class="shrink-0">
+              <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-forced-state">
+                <app-badge variant="warning" size="sm">
+                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
+                    <app-icon name="triangle-alert" [size]="12" />
+                    Estado forzado
+                  </span>
+                </app-badge>
+              </span>
+            </app-tooltip>
+          }
           @if (isCreditOrder()) {
             <span class="w-px h-3.5 bg-border"></span>
             <div class="flex items-center gap-1.5">

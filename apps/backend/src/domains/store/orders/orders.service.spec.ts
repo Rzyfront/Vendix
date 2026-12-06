@@ -144,7 +144,7 @@ describe('OrdersService', () => {
     shipping_methods: { findFirst: jest.fn() },
     shipping_rates: { findFirst: jest.fn() },
     addresses: { findFirst: jest.fn() },
-    users: { findUnique: jest.fn() },
+    users: { findUnique: jest.fn(), findFirst: jest.fn() },
     stores: { findFirst: jest.fn(), findUnique: jest.fn() },
     payments: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     refunds: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1066,6 +1066,112 @@ describe('OrdersService', () => {
         can_cancel: true, can_cancel_payment: true, reason_code: null,
       });
       expect(result.payments).toMatchObject(payments);
+    });
+
+    const forcedNotes = (forced: boolean, user_id: number) =>
+      JSON.stringify({
+        notes: '',
+        _flow_metadata: {
+          forced_transition: {
+            from: 'processing', to: 'shipped', forced,
+            reason: 'Transición manual desde la gestión de órdenes',
+            user_id, at: '2026-07-30T10:00:00.000Z',
+          },
+        },
+      });
+
+    it('QUI-578: expone la transición forzada tipada con el nombre de quien la hizo', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 11, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 42),
+      });
+      mockPrismaService.users.findFirst.mockResolvedValueOnce({ first_name: 'Ana', last_name: 'Lopez' });
+
+      const result = await service.findOne(11);
+      ctxSpy.mockRestore();
+
+      expect(result.forced_transition).toEqual({
+        from: 'processing', to: 'shipped', forced: true,
+        reason: 'Transición manual desde la gestión de órdenes',
+        user_id: 42, user_name: 'Ana Lopez', at: '2026-07-30T10:00:00.000Z',
+      });
+      expect(mockPrismaService.users.findFirst).toHaveBeenCalledWith({
+        where: { id: 42, organization_id: 1 },
+        select: { first_name: true, last_name: true },
+      });
+      expect(mockPrismaService.users.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('QUI-578: un user_id de otra organización devuelve user_name null', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      mockPrismaService.users.findFirst.mockReset();
+      // El usuario 999 es de otra organización: el filtro por organización no lo encuentra.
+      mockPrismaService.users.findFirst.mockResolvedValueOnce(null);
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 13, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 999),
+      });
+
+      const result = await service.findOne(13);
+      ctxSpy.mockRestore();
+
+      expect(mockPrismaService.users.findFirst).toHaveBeenCalledWith({
+        where: { id: 999, organization_id: 1 },
+        select: { first_name: true, last_name: true },
+      });
+      expect(result.forced_transition).toMatchObject({ user_id: 999, user_name: null });
+    });
+
+    it('QUI-578: sin organización en el contexto no consulta usuarios', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 1 } as any);
+      mockPrismaService.users.findFirst.mockReset();
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 14, state: 'shipped', order_items: [], payments: [],
+        internal_notes: forcedNotes(true, 42),
+      });
+
+      const result = await service.findOne(14);
+      ctxSpy.mockRestore();
+
+      expect(mockPrismaService.users.findFirst).not.toHaveBeenCalled();
+      expect(result.forced_transition).toMatchObject({ user_id: 42, user_name: null });
+    });
+
+    it('QUI-578: una traza con forced=false se expone sin romper el detalle', async () => {
+      const ctxSpy = jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 1 } as any);
+      mockPrismaService.users.findFirst.mockResolvedValueOnce({ first_name: 'Ana', last_name: null });
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 15, state: 'processing', order_items: [], payments: [],
+        internal_notes: forcedNotes(false, 42),
+      });
+
+      const result = await service.findOne(15);
+      ctxSpy.mockRestore();
+
+      expect(result.forced_transition).toMatchObject({ forced: false, user_name: 'Ana' });
+      expect(result.id).toBe(15);
+    });
+
+    it('QUI-578: forced_transition es null sin traza y no consulta usuarios', async () => {
+      mockPrismaService.users.findFirst.mockClear();
+      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
+        id: 12, state: 'processing', order_items: [], payments: [],
+        internal_notes: 'Nota escrita a mano',
+      });
+
+      const result = await service.findOne(12);
+
+      expect(result.forced_transition).toBeNull();
+      expect(mockPrismaService.users.findFirst).not.toHaveBeenCalled();
     });
   });
 
