@@ -14,7 +14,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { StoresService } from './stores.service';
 import {
   CreateStoreDto,
-  UpdateStoreDto,
+  UpdateOwnStoreDto,
   StoreQueryDto,
   UpdateStoreSettingsDto,
 } from './dto';
@@ -141,7 +141,7 @@ export class StoresController {
   @Permissions('store:stores:update')
   async update(
     @Param('id', ParseIntPipe) id: number,
-    @Body() updateStoreDto: UpdateStoreDto,
+    @Body() updateStoreDto: UpdateOwnStoreDto,
   ) {
     try {
       const store = await this.storesService.update(id, updateStoreDto);
@@ -150,13 +150,13 @@ export class StoresController {
         'Tienda actualizada exitosamente',
       );
     } catch (error) {
-      if (error.message.includes('Store not found')) {
+      if (error?.message?.includes('Store not found')) {
         return this.responseService.notFound('Tienda no encontrada', 'Store');
       }
-      return this.responseService.error(
-        'Error al actualizar la tienda',
-        error.message,
-      );
+      // QUI-577: never echo `error.message` (it can carry the raw Prisma text
+      // with the server path and schema). The global filter maps it to a real
+      // status with a safe message.
+      throw error;
     }
   }
 

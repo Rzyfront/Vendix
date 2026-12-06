@@ -8,7 +8,7 @@ import {
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   CreateStoreDto,
-  UpdateStoreDto,
+  UpdateOwnStoreDto,
   StoreQueryDto,
   UpdateStoreSettingsDto,
   StoreDashboardDto,
@@ -251,7 +251,7 @@ export class StoresService {
     };
   }
 
-  async update(id: number, updateStoreDto: UpdateStoreDto) {
+  async update(id: number, updateStoreDto: UpdateOwnStoreDto) {
     await this.findOne(id);
 
     // Extract settings from DTO and remove from main store data

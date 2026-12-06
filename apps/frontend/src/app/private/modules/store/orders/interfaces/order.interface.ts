@@ -957,12 +957,6 @@ export interface UpdateOrderStatusDto {
   notifyCustomer?: boolean;
 }
 
-export interface UpdatePaymentStatusDto {
-  paymentStatus: PaymentStatus;
-  transactionId?: string;
-  notes?: string;
-}
-
 // UI interfaces
 export interface OrderAction {
   id: string;
