@@ -40,6 +40,7 @@ import {
   StartBookingDto,
   AssignBookingProviderDto,
   FreeProvidersQueryDto,
+  ProviderConflictsQueryDto,
 } from './dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import {
@@ -184,6 +185,27 @@ export class ReservationsController {
       query.product_variant_id,
     );
     return this.responseService.success(result, 'Profesionales libres obtenidos');
+  }
+
+  /**
+   * QUI-1123 pulido — appointments of the chosen professional that a booking
+   * saved without checking the agenda would overlap (read only; the screen warns).
+   */
+  @Get('availability/:productId/provider-conflicts')
+  @Permissions('store:reservations:read')
+  async getProviderConflicts(
+    @Param('productId', ParseIntPipe) productId: number,
+    @Query() query: ProviderConflictsQueryDto,
+  ) {
+    const result = await this.reservationsService.getProviderConflictsForBooking(
+      productId,
+      query.provider_id,
+      query.date,
+      query.start_time,
+      query.end_time,
+      query.product_variant_id,
+    );
+    return this.responseService.success(result, 'Citas del profesional en ese horario');
   }
 
   /**

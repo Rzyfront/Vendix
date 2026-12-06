@@ -7,7 +7,7 @@ import { booking_mode_enum } from '@prisma/client';
 import { ReservationsService } from './reservations.service';
 import { ReservationsController } from './reservations.controller';
 import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
-import { FreeProvidersQueryDto } from './dto';
+import { FreeProvidersQueryDto, ProviderConflictsQueryDto } from './dto';
 import { PERMISSIONS_KEY } from '../../auth/decorators/permissions.decorator';
 
 jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({ recordTriggerEvent: jest.fn().mockResolvedValue(false) }));
@@ -288,5 +288,100 @@ describe('BookingRequestValidator — slot rejected message (QUI-1157)', () => {
       validator.resolveProviderAndSlot(db, { ...base, bookingMode: booking_mode_enum.free_booking, providerId: 7 }),
     ).resolves.toEqual({ providerId: 7, availabilityChecked: false });
     expect(availability.isSlotAvailable).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * QUI-1123 pulido — as a store admin booking with «Agendar sin verificar disponibilidad»
+ * (or «Reservar ahora») and a professional, before saving I am told who the booking
+ * collides with («Juan ya tiene una cita de 10:00 a 11:00; se guardará igual»).
+ * Saving keeps the permission; without a collision there is no warning.
+ */
+describe('ReservationsService.getProviderConflictsForBooking (QUI-1123 pulido)', () => {
+  const JUAN = { display_name: 'Juan', user: null, employee: null };
+  const booking = (row: Record<string, unknown>) => ({
+    id: 1,
+    booking_number: 'BKG-1',
+    end_date: null,
+    product: { name: 'Corte' },
+    customer: { first_name: 'Ana', last_name: 'Ruiz' },
+    ...row,
+  });
+  function build(product: Record<string, unknown>, bookings: unknown[]) {
+    const prisma: any = {
+      products: { findFirst: jest.fn().mockResolvedValue(product) },
+      product_variants: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_providers: { findFirst: jest.fn().mockResolvedValue(JUAN) },
+      bookings: { findMany: jest.fn().mockResolvedValue(bookings) },
+    };
+    const service = new ReservationsService(
+      prisma, {} as any, {} as any, { signUrl: jest.fn() } as any, { emit: jest.fn() } as any,
+      {} as any, {} as any, {} as any, { record: jest.fn() } as any,
+    );
+    return { service, prisma };
+  }
+  const tour = { id: 9, service_duration_minutes: 2880, rental_pricing_mode: null };
+  const hourly = { id: 9, service_duration_minutes: 60, rental_pricing_mode: null };
+
+  it('a 2-day tour collides with Juan\'s 10:00-11:00 appointment on its second day', async () => {
+    const { service, prisma } = build(tour, [
+      booking({ id: 5, date: new Date('2026-12-11T00:00:00Z'), start_time: '10:00', end_time: '11:00' }),
+    ]);
+
+    const result = await service.getProviderConflictsForBooking(9, 7, '2026-12-10', '09:00', '09:00');
+
+    expect(result.provider_name).toBe('Juan');
+    expect(result.conflicts).toEqual([
+      expect.objectContaining({ id: 5, date: '2026-12-11', start_time: '10:00', end_time: '11:00', customer_name: 'Ana Ruiz', service_name: 'Corte' }),
+    ]);
+    // Scanned up to the tour's real last day (D+2), from the day before.
+    const where = prisma.bookings.findMany.mock.calls[0][0].where;
+    expect(where.provider_id).toBe(7);
+    expect(where.OR[0].date.lte).toEqual(new Date('2026-12-12T00:00:00.000Z'));
+    expect(where.status.notIn).toEqual(expect.arrayContaining(['cancelled', 'completed', 'no_show']));
+  });
+
+  it('no collision, no warning: an appointment after the slot is not listed', async () => {
+    const { service } = build(hourly, [
+      booking({ id: 6, date: new Date('2026-12-10T00:00:00Z'), start_time: '11:00', end_time: '12:00' }),
+    ]);
+
+    const result = await service.getProviderConflictsForBooking(9, 7, '2026-12-10', '10:00', '11:00');
+
+    expect(result.conflicts).toEqual([]);
+  });
+
+  it('sees an overnight appointment of the day before that spills into the slot', async () => {
+    const { service } = build(hourly, [
+      booking({ id: 8, date: new Date('2026-12-09T00:00:00Z'), end_date: new Date('2026-12-10T00:00:00Z'), start_time: '22:00', end_time: '02:00' }),
+    ]);
+
+    const result = await service.getProviderConflictsForBooking(9, 7, '2026-12-10', '01:00', '02:00');
+
+    expect(result.conflicts.map((c) => c.id)).toEqual([8]);
+  });
+
+  it('a professional of another store (not found in scope) answers 404', async () => {
+    const { service, prisma } = build(hourly, []);
+    prisma.service_providers.findFirst.mockResolvedValue(null);
+
+    await expect(service.getProviderConflictsForBooking(9, 99, '2026-12-10', '10:00', '11:00')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('GET availability/:productId/provider-conflicts requires provider_id and passes it with the variant', async () => {
+    const dto = plainToInstance(ProviderConflictsQueryDto, { date: '2026-12-10', start_time: '09:00', end_time: '09:00', provider_id: '7', product_variant_id: '41' });
+    expect(validateSync(dto)).toEqual([]);
+    expect(validateSync(plainToInstance(ProviderConflictsQueryDto, { date: '2026-12-10', start_time: '09:00', end_time: '09:00' })).map((e) => e.property)).toEqual(['provider_id']);
+    const handler = ReservationsController.prototype.getProviderConflicts;
+    expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe('availability/:productId/provider-conflicts');
+    expect(Reflect.getMetadata(METHOD_METADATA, handler)).toBe(RequestMethod.GET);
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual(['store:reservations:read']);
+    const reservationsService = { getProviderConflictsForBooking: jest.fn().mockResolvedValue({ provider_name: 'Juan', conflicts: [] }) };
+    const controller = Object.assign(Object.create(ReservationsController.prototype), {
+      reservationsService,
+      responseService: { success: jest.fn((data: unknown) => ({ success: true, data })) },
+    }) as ReservationsController;
+    await controller.getProviderConflicts(9, dto);
+    expect(reservationsService.getProviderConflictsForBooking).toHaveBeenCalledWith(9, 7, '2026-12-10', '09:00', '09:00', 41);
   });
 });

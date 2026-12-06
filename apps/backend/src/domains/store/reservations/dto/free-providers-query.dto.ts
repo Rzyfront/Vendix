@@ -24,3 +24,15 @@ export class FreeProvidersQueryDto {
   @Min(1)
   product_variant_id?: number;
 }
+
+/**
+ * QUI-1123 pulido — the booking about to be saved without checking the agenda
+ * (`GET /store/reservations/availability/:productId/provider-conflicts`): which
+ * appointments of this professional it overlaps, so the screen warns first.
+ */
+export class ProviderConflictsQueryDto extends FreeProvidersQueryDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  provider_id: number;
+}
