@@ -28,6 +28,21 @@ describe('resolveCodPendingCollection', () => {
     ).toBe(0);
   });
 
+  it('returns 0 when the order has an active financial split (cuentas divididas)', () => {
+    expect(
+      resolveCodPendingCollection(
+        base({
+          order: {
+            remaining_balance: '50000.00',
+            payment_form: '1',
+            active_financial_split_id: 77,
+            payments: [],
+          },
+        }),
+      ),
+    ).toBe(0);
+  });
+
   it('returns 0 once the remisión is closed (invoiced)', () => {
     expect(resolveCodPendingCollection(base({ status: 'invoiced' }))).toBe(0);
   });

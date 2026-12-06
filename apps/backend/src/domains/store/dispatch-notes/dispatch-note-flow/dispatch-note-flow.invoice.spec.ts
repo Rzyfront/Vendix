@@ -1,6 +1,6 @@
 import { DispatchNoteFlowService } from './dispatch-note-flow.service';
 import { RequestContextService } from '@common/context/request-context.service';
-import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { VendixHttpException, ErrorCodes, FinancialSplitErrors } from 'src/common/errors';
 
 /**
  * QUI-893 B3 — invoicing an off-route contra entrega remisión with a balance
@@ -55,6 +55,21 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
       storeId: 100,
       dispatchNoteId: 900,
       userId: 9,
+    });
+    expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('order with cuentas divididas: the remisión stays delivered, nothing emitted, clear message', async () => {
+    const { service, prisma, eventEmitter, orderFlow } = build();
+    orderFlow.assertStandaloneCodInvoiceCashSession.mockRejectedValue(
+      new VendixHttpException(
+        FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED,
+        'No se puede cobrar y cerrar la remisión: la orden tiene cuentas divididas. Cobra cada cuenta desde la orden o cancela el reparto.',
+      ),
+    );
+    await expect(service.invoice(900)).rejects.toMatchObject({
+      errorCode: 'SPLIT_ACCOUNT_LOCKED',
     });
     expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();

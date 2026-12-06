@@ -123,6 +123,15 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       expect(sessionsService.assertSessionForSales).toHaveBeenCalledWith(USER_ID);
     });
 
+    it('active financial split: rejected with a clear message before the remisión changes, no drawer', async () => {
+      const { service, sessionsService } = build({ order: { active_financial_split_id: 77 } });
+      await expect(gate(service)).rejects.toMatchObject({
+        errorCode: 'SPLIT_ACCOUNT_LOCKED',
+        message: expect.stringContaining('cuentas divididas'),
+      });
+      expect(sessionsService.assertSessionForSales).not.toHaveBeenCalled();
+    });
+
     it('no balance left: nothing to collect, no gate', async () => {
       const { service, sessionsService } = build({ order: { remaining_balance: 0 } });
       await expect(gate(service)).resolves.toBe(false);

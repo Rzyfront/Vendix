@@ -7,7 +7,9 @@
  *   - not on an active route stop (route cash enters at planilla close);
  *   - the order still has `remaining_balance > 0`;
  *   - a credit sale (`payment_form '2'`) only counts with a contra entrega
- *     (ON_DELIVERY) payment promise — pure credit stays in cartera.
+ *     (ON_DELIVERY) payment promise — pure credit stays in cartera;
+ *   - no active financial split (cuentas divididas are collected per account;
+ *     the gate rejects them with SPLIT_ACCOUNT_LOCKED).
  * The UI shows the action only when this returns > 0. Pure, no I/O.
  */
 export interface CodPendingCollectionInput {
@@ -19,6 +21,7 @@ export interface CodPendingCollectionInput {
   order?: {
     remaining_balance: { toString(): string } | number | string | null;
     payment_form: string | null;
+    active_financial_split_id?: number | null;
     /** ON_DELIVERY payment promises of the order (only presence matters). */
     payments?: Array<unknown> | null;
   } | null;
@@ -31,6 +34,7 @@ export function resolveCodPendingCollection(
   if (note.direction && note.direction !== 'outbound') return 0;
   if (note.order_id == null || note.sales_order_id != null) return 0;
   if (!note.order) return 0;
+  if (note.order.active_financial_split_id) return 0;
   const onRoute = (note.dispatch_route_stops ?? []).some(
     (stop) => stop.status !== 'released',
   );
@@ -53,6 +57,7 @@ export function resolveCodPendingCollection(
 export const COD_PENDING_COLLECTION_ORDER_SELECT = {
   remaining_balance: true,
   payment_form: true,
+  active_financial_split_id: true,
   payments: {
     where: {
       store_payment_method: {

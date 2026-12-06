@@ -88,4 +88,14 @@
       (assigned)="onRouteAssigned()"
     ></app-assign-route-modal>
   }
+
+  <!-- «Cobrar y cerrar»: same modal as the detail (with the link to the order) -->
+  @if (collectTargetNote(); as note) {
+    <app-invoice-modal
+      [isOpen]="showCollectModal()"
+      (isOpenChange)="onCollectModalOpenChange($event)"
+      [dispatchNote]="note"
+      (invoiced)="onCollectConfirmed()"
+    ></app-invoice-modal>
+  }
 </div>

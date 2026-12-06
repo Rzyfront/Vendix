@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { DialogService, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -139,8 +139,10 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
       'invoice',
       'getDispatchNotes',
+      'getDispatchNote',
     ]);
     service.invoice.and.returnValue(of(withBalance));
+    service.getDispatchNote.and.returnValue(of(withBalance));
     service.getDispatchNotes.and.returnValue(of({ data: [] } as any));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
     dialog.confirm.and.resolveTo(true);
@@ -185,16 +187,50 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     ).toBeFalse();
   });
 
-  it('confirma con el saldo y la orden, y avisa «Saldo cobrado y remisión cerrada»', async () => {
-    await list().invoiceDispatchNote(withBalance);
-    const data = dialog.confirm.calls.mostRecent().args[0];
-    expect(data.confirmText).toBe('Cobrar y cerrar');
-    expect(data.message).toBe(
-      'Se cobrará el saldo pendiente de $30000 en tu caja y la remisión quedará cerrada. ' +
-        'La factura electrónica se emite desde la orden #ORD-5.',
-    );
+  it('abre el mismo modal del detalle (con enlace a la orden) y avisa «Saldo cobrado y remisión cerrada»', async () => {
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    expect(service.getDispatchNote).toHaveBeenCalledWith(21);
+    expect(dialog.confirm).not.toHaveBeenCalled();
+    expect(cmp.showCollectModal()).toBeTrue();
+    expect(cmp.collectTargetNote()?.id).toBe(21);
+    expect(service.invoice).not.toHaveBeenCalled();
+
+    cmp.onCollectConfirmed();
     expect(service.invoice).toHaveBeenCalledWith(21);
+    expect(cmp.showCollectModal()).toBeFalse();
     expect(toast.success).toHaveBeenCalledWith('Saldo cobrado y remisión cerrada');
+  });
+
+  it('si al abrir ya no hay saldo (cobrada o cuenta dividida), no abre el modal ni cobra', async () => {
+    service.getDispatchNote.and.returnValue(
+      of({ ...withBalance, pending_collection_amount: 0 } as DispatchNote),
+    );
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    expect(cmp.showCollectModal()).toBeFalse();
+    expect(service.invoice).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith('La remisión ya no tiene saldo por cobrar.');
+  });
+
+  it('si el cobro falla, muestra el error del servidor en español y no avisa éxito', async () => {
+    service.invoice.and.returnValue(
+      throwError(() => ({
+        status: 409,
+        error: {
+          error_code: 'SPLIT_ACCOUNT_LOCKED',
+          message:
+            'No se puede cobrar y cerrar la remisión: la orden tiene cuentas divididas. Cobra cada cuenta desde la orden o cancela el reparto.',
+        },
+      })),
+    );
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    cmp.onCollectConfirmed();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      jasmine.stringContaining('cuentas divididas'),
+    );
   });
 
   it('orden de venta entregada: solo «Cerrar remisión», sin cobro, avisa «Remisión cerrada»', async () => {
