@@ -481,3 +481,77 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
     });
   });
 });
+
+describe('DispatchRoutesService — rutas pendientes de cierre (QUI-1124)', () => {
+  const STORE_ID = 100;
+  // 2026-12-06 10:00 en Bogotá; el día empieza a las 05:00 UTC.
+  const NOW = new Date('2026-12-06T15:00:00.000Z');
+  const TODAY_START = new Date('2026-12-06T05:00:00.000Z');
+  let prismaMock: any;
+  let service: DispatchRoutesService;
+
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: STORE_ID,
+      organization_id: 1,
+      user_id: 1,
+      is_super_admin: false,
+    } as any);
+    prismaMock = {
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: {},
+          stores: { timezone: 'America/Bogota' },
+        }),
+      },
+      dispatch_routes: {
+        count: jest.fn().mockResolvedValue(0),
+        aggregate: jest.fn().mockResolvedValue({ _sum: {} }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+    service = new DispatchRoutesService(
+      prismaMock as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { emit: jest.fn() } as any,
+    );
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  const pendingWhere = {
+    store_id: STORE_ID,
+    status: { in: ['draft', 'dispatched', 'in_transit'] },
+    planned_date: { lt: TODAY_START },
+  };
+
+  it('stats cuenta las abiertas con fecha planeada anterior a hoy en la zona de la tienda', async () => {
+    prismaMock.dispatch_routes.count.mockImplementation(async ({ where }: any) =>
+      where.planned_date ? 3 : 1,
+    );
+    const stats = await service.getStats();
+    expect(prismaMock.dispatch_routes.count).toHaveBeenCalledWith({ where: pendingWhere });
+    expect(stats.pending_close).toBe(3);
+    expect(stats.draft).toBe(1);
+  });
+
+  it('el listado con pending_close filtra solo esas rutas sin pisar los demás filtros', async () => {
+    await service.findAll({ page: 1, limit: 10, pending_close: true, status: 'in_transit' } as any);
+    const where = prismaMock.dispatch_routes.findMany.mock.calls[0][0].where;
+    expect(where.status).toBe('in_transit');
+    expect(where.AND).toEqual([pendingWhere]);
+  });
+
+  it('el listado sin pending_close conserva el comportamiento de hoy', async () => {
+    await service.findAll({ page: 1, limit: 10 } as any);
+    const where = prismaMock.dispatch_routes.findMany.mock.calls[0][0].where;
+    expect(where).toEqual({ store_id: STORE_ID });
+    expect(prismaMock.store_settings.findFirst).not.toHaveBeenCalled();
+  });
+});

@@ -65,11 +65,22 @@ describe('NOTIFICATION_CATALOG', () => {
     }
   });
 
-  it('solo los avisos personales de CRM ofrecen correo', () => {
+  it('solo los avisos personales (CRM y rutas pendientes de cierre) ofrecen correo', () => {
     const withEmail = NOTIFICATION_CATALOG.filter((e) => e.channels.email).map(
       (e) => e.type,
     );
-    expect(withEmail.sort()).toEqual([...CRM_TYPES].sort());
+    expect(withEmail.sort()).toEqual([...CRM_TYPES, 'dispatch_route_overdue'].sort());
+  });
+
+  it('QUI-1124: la ruta pendiente de cierre es configurable en su propio módulo', () => {
+    expect(getNotificationCatalogEntry('dispatch_route_overdue')).toMatchObject({
+      group: 'dispatch',
+      defaults: { push: true, email: false },
+      channels: { push: true, email: true },
+      user_configurable: true,
+    });
+    expect(CONFIGURABLE_NOTIFICATION_TYPES).toContain('dispatch_route_overdue');
+    expect(NOTIFICATION_GROUPS.map((g) => g.key)).toContain('dispatch');
   });
 
   it('el resumen diario de tareas solo ofrece correo (F1)', () => {

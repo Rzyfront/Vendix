@@ -5,6 +5,7 @@ import {
   Min,
   IsEnum,
   IsDateString,
+  IsBoolean,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { dispatch_route_status_enum } from '@prisma/client';
@@ -66,4 +67,14 @@ export class DispatchRouteQueryDto {
   @IsOptional()
   @IsDateString()
   date_to?: string;
+
+  /**
+   * QUI-1124 — solo rutas pendientes de cierre: abiertas (Borrador,
+   * Despachada, En ruta) con fecha planeada anterior a hoy en la zona de la
+   * tienda. Se combina con los demás filtros.
+   */
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  @IsBoolean()
+  pending_close?: boolean;
 }

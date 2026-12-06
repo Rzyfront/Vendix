@@ -23,6 +23,10 @@ import { S3Module } from '@common/services/s3.module';
 import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
 import { GeocodingModule } from '../../ecommerce/geocoding/geocoding.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { ReminderSourceRegistry } from '../notifications/reminders/reminder-source.registry';
+import { DispatchRouteReminderSource } from './reminders/dispatch-route-reminders.source';
+import { DispatchRouteRemindersJob } from './reminders/dispatch-route-reminders.job';
 
 @Module({
   imports: [
@@ -43,6 +47,9 @@ import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
     // D-5 manage_dispatch_notes: DispatchNotesModule no importa (ni
     // transitivamente) DispatchRoutesModule → acíclico.
     DispatchNotesModule,
+    // QUI-1124: recordatorio de rutas pendientes de cierre por el motor de
+    // recordatorios. NotificationsModule no importa DispatchRoutesModule.
+    NotificationsModule,
   ],
   controllers: [
     DispatchRoutesController,
@@ -60,6 +67,9 @@ import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
     RouteNumberGenerator,
     RouteTrackingService,
     RouteTrackingSseService,
+    DispatchRouteReminderSource,
+    // Cron: solo corre en el worker (la API desmonta los @Cron en main.ts).
+    DispatchRouteRemindersJob,
   ],
   exports: [
     DispatchRoutesService,
@@ -75,6 +85,8 @@ export class DispatchRoutesModule implements OnModuleInit {
     private readonly routeFlowService: RouteFlowService,
     private readonly dispatchNotesService: DispatchNotesService,
     private readonly vehiclesService: VehiclesService,
+    private readonly reminderSources: ReminderSourceRegistry,
+    private readonly dispatchRouteReminderSource: DispatchRouteReminderSource,
   ) {}
 
   /**
@@ -82,6 +94,7 @@ export class DispatchRoutesModule implements OnModuleInit {
    * `AIEngineModule` (ciclo DI). `AIToolRegistry` viene del módulo global.
    */
   onModuleInit(): void {
+    this.reminderSources.register(this.dispatchRouteReminderSource);
     this.toolRegistry.registerMany(
       createDispatchTools({
         dispatchRoutesService: this.dispatchRoutesService,

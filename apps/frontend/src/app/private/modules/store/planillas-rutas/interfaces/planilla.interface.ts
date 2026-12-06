@@ -210,6 +210,8 @@ export interface DispatchRouteStats {
   in_transit: number;
   closed: number;
   voided: number;
+  /** QUI-1124: abiertas (borrador, despachada, en ruta) con fecha planeada anterior a hoy. */
+  pending_close?: number;
   total_to_collect: number;
   total_collected: number;
   total_cash_variance: number;
@@ -227,6 +229,8 @@ export interface DispatchRouteQuery {
   date_to?: string;
   sort_by?: string;
   sort_order?: 'asc' | 'desc';
+  /** QUI-1124: solo rutas pendientes de cierre. */
+  pending_close?: boolean;
 }
 
 export interface PaginatedDispatchRoutesResponse {

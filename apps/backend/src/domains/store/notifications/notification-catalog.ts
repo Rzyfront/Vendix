@@ -37,7 +37,8 @@ export type NotificationGroupKey =
   | 'credit'
   | 'accounts_payable'
   | 'restaurant'
-  | 'lodging';
+  | 'lodging'
+  | 'dispatch';
 
 export interface NotificationGroup {
   key: NotificationGroupKey;
@@ -71,6 +72,7 @@ export const NOTIFICATION_GROUPS: readonly NotificationGroup[] = [
   { key: 'accounts_payable', label: 'Cuentas por pagar' },
   { key: 'restaurant', label: 'Restaurante' },
   { key: 'lodging', label: 'Hotelería' },
+  { key: 'dispatch', label: 'Rutas de despacho' },
 ];
 
 /** Dispositivo encendido, correo apagado (D1). */
@@ -255,6 +257,14 @@ export const NOTIFICATION_CATALOG: readonly NotificationCatalogEntry[] = [
     'lodging',
     'Renovación del RNT',
     'Cada marzo, para renovar el Registro Nacional de Turismo antes del 31.',
+  ),
+
+  // ── Rutas de despacho: aviso personal a quien puede ver Rutas ─────────────
+  personal(
+    'dispatch_route_overdue',
+    'dispatch',
+    'Ruta pendiente de cierre',
+    'Una vez al día, a la hora del resumen diario de la tienda, por cada ruta que sigue en Borrador, Despachada o En ruta después de su fecha planeada.',
   ),
 ];
 
