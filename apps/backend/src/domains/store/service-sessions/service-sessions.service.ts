@@ -1,8 +1,8 @@
-import { resolveStationUsageRules } from '../service-stations/station-usage-rules.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { entity_type_enum, order_items, Prisma } from '@prisma/client';
 import { filter } from 'rxjs';
+import { resolveStationUsageRules, stationNeedsProvider } from '../service-stations/station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import {
@@ -262,6 +262,7 @@ export class ServiceSessionsService {
         rental_tax_is_inclusive: true,
         ...STATION_CHARGE_SELECT,
         service_optional: true,
+        provider_optional: true,
       },
     });
     if (!productId) {
@@ -270,6 +271,18 @@ export class ServiceSessionsService {
         throw new VendixHttpException(ErrorCodes.STATION_001, 'El walk-in requiere un servicio.');
       }
       if (dto.product_variant_id) throw new VendixHttpException(ErrorCodes.STATION_009, 'La variante necesita un servicio.');
+      // Provider rule of the same station (QUI-1167 P2-3): a staffed station that does not allow working
+      // without a responsible person needs one. Only on this new no-service path; a walk-in with a service
+      // keeps the rule it always had (the POS opens those without a provider).
+      if (!booking && !providerId && !station.provider_optional) {
+        const activeStaff = await this.prisma.service_station_providers.findFirst({
+          where: { store_id: storeId, station_id: stationId, provider: { is_active: true } },
+          select: { id: true },
+        });
+        if (stationNeedsProvider(resolveStationUsageRules(station, { hasActiveProviders: Boolean(activeStaff) }), null)) {
+          throw new VendixHttpException(ErrorCodes.STATION_001, 'Esta estación exige un responsable. Elige quién la atiende.');
+        }
+      }
     }
     const [stationService, product] = !productId ? [null, null] : await Promise.all([
       this.prisma.service_station_services.findFirst({ where: { store_id: storeId, station_id: stationId, product_id: productId } }),
@@ -826,7 +839,7 @@ export class ServiceSessionsService {
     };
 
     const [providers, schedules, exceptions, allocations, bookings] = await Promise.all([
-      this.prisma.service_providers.findMany({ where: { id: { in: ids }, store_id: storeId }, select: { id: true, display_name: true, is_active: true } }),
+      this.prisma.service_providers.findMany({ where: { id: { in: ids }, store_id: storeId }, select: { id: true, display_name: true, is_active: true, allows_concurrent_services: true } }),
       this.businessHours.loadProviderBlocks(ids),
       this.prisma.provider_exceptions.findMany({ where: { provider_id: { in: ids }, date: new Date(`${localDate}T00:00:00.000Z`) }, select: { provider_id: true, is_unavailable: true, custom_start_time: true, custom_end_time: true } }),
       this.prisma.service_allocations.findMany({
@@ -871,6 +884,9 @@ export class ServiceSessionsService {
       if (!spans.some((s) => nowMinutes >= s.startMin && nowMinutes < s.endMin)) {
         return { ...base, status: 'off_schedule' as const, detail: spans.length ? 'Fuera de su horario en este momento' : 'Hoy no trabaja según su horario' };
       }
+      // QUI-1168: a provider that attends simultaneous services is never busy here; it can be the
+      // responsible person of several stations at once (the station occupancy is checked apart).
+      if (provider.allows_concurrent_services === true) return { ...base, status: 'available' as const, detail: null };
       const allocation = allocations.find((a) => a.provider_id === provider.id);
       if (allocation) {
         const where = stationNames.get(allocation.station_id) ?? 'otra estación';

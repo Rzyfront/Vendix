@@ -575,6 +575,57 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       expect(byName['Fuera de turno']).toMatchObject({ status: 'off_schedule' });
     });
 
+    describe('QUI-1167 P1-2 — una persona responsable de varias estaciones (interruptor de QUI-1168)', () => {
+      it('con «servicios simultáneos» encendido queda disponible aunque ya atienda otra estación o tenga reserva', async () => {
+        prisma.service_providers.findMany.mockResolvedValue([
+          { id: 3, display_name: 'Ocupado', is_active: true, allows_concurrent_services: true },
+          { id: 4, display_name: 'Con reserva', is_active: true, allows_concurrent_services: true },
+        ]);
+        const result = await service.assessProviders(3, END, [3, 4]);
+        expect(result).toEqual([
+          expect.objectContaining({ display_name: 'Ocupado', status: 'available', detail: null }),
+          expect.objectContaining({ display_name: 'Con reserva', status: 'available', detail: null }),
+        ]);
+      });
+
+      it('apagado sigue ocupado: la regla de siempre', async () => {
+        prisma.service_providers.findMany.mockResolvedValue([
+          { id: 3, display_name: 'Ocupado', is_active: true, allows_concurrent_services: false },
+        ]);
+        const [result] = await service.assessProviders(3, END, [3]);
+        expect(result).toMatchObject({ status: 'busy', detail: 'Atendiendo en Bahía 2' });
+      });
+
+      it('encendido no salta el horario: fuera de turno sigue fuera de turno', async () => {
+        prisma.service_providers.findMany.mockResolvedValue([
+          { id: 5, display_name: 'Fuera de turno', is_active: true, allows_concurrent_services: true },
+        ]);
+        const [result] = await service.assessProviders(3, END, [5]);
+        expect(result).toMatchObject({ status: 'off_schedule' });
+      });
+
+      it('walk-in: con el interruptor encendido abre la segunda estación; apagado la rechaza', async () => {
+        prisma.service_stations.findFirst = jest.fn().mockResolvedValue({ id: 3 });
+        prisma.products = { findFirst: jest.fn().mockResolvedValue({ id: 10, product_type: 'service', state: 'active' }) };
+        prisma.service_station_services = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+        prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+        jest.spyOn(service as any, 'prepareIntake').mockResolvedValue(null);
+        const tx = jest.fn().mockRejectedValue(new Error('reached-transaction'));
+        prisma.$transaction = tx;
+        prisma.service_providers.findFirst = jest.fn().mockResolvedValue({ id: 3 });
+
+        prisma.service_providers.findMany.mockResolvedValue([{ id: 3, display_name: 'Ocupado', is_active: true, allows_concurrent_services: false }]);
+        await expect(service.open({ station_id: 3, product_id: 10, provider_id: 3 } as any)).rejects.toMatchObject({
+          response: expect.objectContaining({ error_code: 'STATION_001', message: 'No se puede asignar a Ocupado: Atendiendo en Bahía 2.' }),
+        });
+        expect(tx).not.toHaveBeenCalled();
+
+        prisma.service_providers.findMany.mockResolvedValue([{ id: 3, display_name: 'Ocupado', is_active: true, allows_concurrent_services: true }]);
+        await expect(service.open({ station_id: 3, product_id: 10, provider_id: 3 } as any)).rejects.toThrow('reached-transaction');
+        expect(tx).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('una excepción de día libre deja al especialista fuera de turno', async () => {
       prisma.provider_exceptions.findMany.mockResolvedValue([{ provider_id: 2, is_unavailable: true, custom_start_time: null, custom_end_time: null }]);
       const result = await service.assessProviders(3, END, [2]);
@@ -1447,11 +1498,38 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     describe('QUI-1167 — estación sin servicio ni proveedor', () => {
       it('una estación service_optional abre sin servicio: sesión sin producto, orden propia y sin línea de servicio', async () => {
         stub({ id: 3, service_optional: true });
+        prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue(null) }; // sin personal
         await expect(service.open({ station_id: 3 } as any)).resolves.toMatchObject({ id: 30, order_id: 200, status: 'open' });
         expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ station_id: 3, product_id: null });
         expect(prisma.products.findFirst).not.toHaveBeenCalled();
         expect(tx.order_items.create).not.toHaveBeenCalled();
         expect((service as any).allocationCoordinator.allocateSession).toHaveBeenCalledWith(tx, expect.objectContaining({ stationId: 3, providerId: null }));
+      });
+
+      it('P2-3: sin servicio, una estación con personal activo y sin «Usar sin responsable» exige el responsable', async () => {
+        stub({ id: 3, service_optional: true, provider_optional: false });
+        prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+        await expect(service.open({ station_id: 3 } as any)).rejects.toMatchObject({
+          response: expect.objectContaining({ error_code: 'STATION_001', message: 'Esta estación exige un responsable. Elige quién la atiende.' }),
+        });
+        expect(prisma.service_station_providers.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+          where: { store_id: 1, station_id: 3, provider: { is_active: true } },
+        }));
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('P2-3: sin servicio y con «Usar sin responsable» abre sin responsable aunque la estación tenga personal', async () => {
+        stub({ id: 3, service_optional: true, provider_optional: true });
+        prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+        await expect(service.open({ station_id: 3 } as any)).resolves.toMatchObject({ id: 30 });
+        expect(prisma.service_station_providers.findFirst).not.toHaveBeenCalled();
+      });
+
+      it('P2-3 no regresión: con servicio y sin responsable abre como siempre en una estación con personal', async () => {
+        stub({ id: 3, service_optional: true, provider_optional: false });
+        prisma.service_station_providers = { findFirst: jest.fn().mockResolvedValue({ id: 1 }) };
+        await expect(service.open({ station_id: 3, product_id: 10 } as any)).resolves.toMatchObject({ id: 30 });
+        expect(prisma.service_station_providers.findFirst).not.toHaveBeenCalled();
       });
 
       it('una estación sin la marca sigue exigiendo el servicio (regla previa)', async () => {

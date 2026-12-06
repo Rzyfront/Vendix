@@ -1,4 +1,3 @@
-import { resolveStationUsageRules } from './station-usage-rules.util';
 import {
   BadRequestException,
   ConflictException,
@@ -6,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
+import { resolveStationUsageRules } from './station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ALLOCATION_OF_OCCUPYING_BOOKING } from '../reservations/booking-occupancy.util';
