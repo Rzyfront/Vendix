@@ -32,9 +32,7 @@
                   · {{ b.customer.phone }}
                 }
               }
-              @if (b.product) {
-                · {{ b.product.name }}
-              }
+              · {{ b.product?.name ?? 'Uso de la estación' }}
             </div>
           </div>
           <app-button

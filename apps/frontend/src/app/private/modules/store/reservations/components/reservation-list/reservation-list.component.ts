@@ -268,8 +268,9 @@ export class ReservationListComponent {
       icon: 'refresh-cw',
       variant: 'ghost',
       action: (row: any) => this.reschedule.emit(row),
+      // A station-only booking (no service) is cancelled and created again, never moved.
       show: (row: any) =>
-        row.status === 'pending' || row.status === 'confirmed',
+        row.product_id !== null && (row.status === 'pending' || row.status === 'confirmed'),
     },
     {
       label: 'Cancelar',

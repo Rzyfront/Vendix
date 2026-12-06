@@ -63,7 +63,7 @@
               [title]="bookingTitle(booking)"
               (click)="onBookingClick($event, booking)">
               <span class="booking-time">{{ formatTime(booking.start_time) }}</span>
-              <span class="booking-title">{{ booking.product?.name }}</span>
+              <span class="booking-title">{{ booking.product?.name ?? 'Uso de la estación' }}</span>
               <span class="booking-customer">{{ booking.customer?.first_name }}</span>
               @if (booking.provider) {
                 <span class="booking-provider">{{ booking.provider | providerName }}</span>

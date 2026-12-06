@@ -2,7 +2,8 @@ export interface Booking {
   id: number;
   store_id: number;
   customer_id: number;
-  product_id: number;
+  /** null for a station-only booking (QUI-1167): the space is reserved without a service. */
+  product_id: number | null;
   product_variant_id?: number | null;
   booking_number: string;
   date: string;
@@ -27,7 +28,8 @@ export interface Booking {
   created_at: string;
   updated_at: string;
   customer?: { id: number; first_name: string; last_name: string; email: string; phone?: string };
-  product?: { id: number; name: string; service_duration_minutes?: number; image_url?: string; base_price?: number; is_consultation?: boolean; requires_station?: boolean; booking_mode?: string };
+  /** null/absent for a station-only booking (QUI-1167). */
+  product?: null | { id: number; name: string; service_duration_minutes?: number; image_url?: string; base_price?: number; is_consultation?: boolean; requires_station?: boolean; booking_mode?: string };
   product_variant?: { id: number; name?: string; sku?: string };
   created_by?: { id: number; first_name: string; last_name: string };
   order?: BookingOrderSummary;
@@ -275,6 +277,19 @@ export interface BookingQuery {
   sort_order?: 'asc' | 'desc';
 }
 
+/** QUI-1167: body of `POST /store/reservations` for a station marked «Usar sin servicio» (no product, order or price). */
+export interface CreateStationOnlyBookingDto {
+  station_id: number;
+  date: string;
+  start_time: string;
+  end_time: string;
+  end_date?: string;
+  customer_id?: number;
+  provider_id?: number;
+  notes?: string;
+  channel?: string;
+}
+
 export interface CreateBookingDto {
   customer_id: number;
   product_id: number;
@@ -339,7 +354,7 @@ export interface RescheduleRequestBooking {
     email: string | null;
     phone: string | null;
   };
-  product: { id: number; name: string };
+  product: { id: number; name: string } | null;
   provider: { id: number; display_name: string } | null;
 }
 

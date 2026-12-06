@@ -125,11 +125,9 @@ interface GroupedTab {
               <span class="text-sm" style="color: var(--color-text-muted)">
                 {{ sub.booking.date | date: 'mediumDate' }}
               </span>
-              @if (sub.booking.product) {
-                <span class="text-sm" style="color: var(--color-text-muted)">
-                  {{ sub.booking.product.name }}
-                </span>
-              }
+              <span class="text-sm" style="color: var(--color-text-muted)">
+                {{ sub.booking.product?.name ?? 'Uso de la estación' }}
+              </span>
               @if (sub.booking.provider) {
                 <span class="text-sm" style="color: var(--color-text-muted)">
                   {{ sub.booking.provider.display_name }}

@@ -211,7 +211,11 @@ export class ReservationPrintService {
       <p style="margin: 0; font-size: 14px; font-weight: 600; color: #111827;">${booking.product.name}</p>
       ${booking.product.service_duration_minutes ? `<p style="margin: 4px 0 0; font-size: 13px; color: #6b7280;">Duración: ${booking.product.service_duration_minutes} min</p>` : ''}
       ${booking.product.base_price != null ? `<p style="margin: 4px 0 0; font-size: 13px; color: #6b7280;">Precio base: ${fmt(booking.product.base_price)}</p>` : ''}
-    </div>` : ''}
+    </div>` : `
+    <div style="background: #f9fafb; border-radius: 8px; padding: 16px; margin-bottom: 24px;">
+      <h3 style="margin: 0 0 8px; font-size: 11px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: 0.5px;">Servicio</h3>
+      <p style="margin: 0; font-size: 14px; font-weight: 600; color: #111827;">Uso de la estación</p>
+    </div>`}
 
 ${plan ? planReceiptHtml(plan) : ''}    <!-- Profesional -->
     ${providerName ? `

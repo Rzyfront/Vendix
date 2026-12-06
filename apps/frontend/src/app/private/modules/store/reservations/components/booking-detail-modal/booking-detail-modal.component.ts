@@ -279,7 +279,10 @@ export class BookingDetailModalComponent {
   completing = signal(false);
 
   canReschedule = computed(() => {
-    const status = this.booking()?.status;
+    const booking = this.booking();
+    // A station-only booking (no service) cannot be moved or re-assigned: it is cancelled and created again.
+    if (booking?.product_id === null) return false;
+    const status = booking?.status;
     return status === 'pending' || status === 'confirmed';
   });
 
@@ -634,7 +637,7 @@ export class BookingDetailModalComponent {
     // QUI-1100: `b.id` keeps the booking from filling its own day (a 12 h
     // tour with a single guide), so that day stays selectable.
     this.reservationsService
-      .getProviderDates(providerId, dateFrom, dateTo, b?.product_id, b?.id)
+      .getProviderDates(providerId, dateFrom, dateTo, b?.product_id ?? undefined, b?.id)
       .pipe(finalize(() => this.loadingDates.set(false)))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -741,7 +744,7 @@ export class BookingDetailModalComponent {
 
   private loadSlots(date: string): void {
     const b = this.booking();
-    if (!b) return;
+    if (!b || b.product_id === null) return;
 
     this.loadingSlots.set(true);
     // QUI-972: free-booking uses store hours (no provider filter); other
@@ -875,7 +878,7 @@ export class BookingDetailModalComponent {
   startBooking(): void {
     const b = this.booking();
     if (!b) return;
-    if (b.product?.requires_station) {
+    if (b.product?.requires_station || b.product_id === null) {
       this.checkingIn.set(true);
       this.http.post<any>(`${environment.apiUrl}/store/service-sessions`, { booking_id: b.id })
         .pipe(finalize(() => this.checkingIn.set(false)), takeUntilDestroyed(this.destroyRef))

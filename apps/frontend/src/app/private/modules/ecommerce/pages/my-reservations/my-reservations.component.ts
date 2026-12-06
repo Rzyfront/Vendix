@@ -159,6 +159,7 @@ loadBookings(): void {
   // --- Reschedule ---
 
   openRescheduleDialog(booking: CustomerBooking): void {
+    if (booking.product_id === null) return;
     this.reschedulingBooking.set(booking);
     this.rescheduleSelectedDate.set('');
     this.rescheduleSelectedSlot.set(null);

@@ -41,7 +41,7 @@
                     <div class="booking-card">
                         <div class="card-header">
                             <div class="card-title">
-                                <h3>{{ booking.product_name }}</h3>
+                                <h3>{{ booking.product_name || 'Uso de la estación' }}</h3>
                                 <span
                                     class="status-badge"
                                     [style.color]="getStatusConfig(booking.status).color"
@@ -107,10 +107,12 @@
 
                         @if (canModify(booking)) {
                             <div class="card-actions">
-                                <button class="action-btn reschedule" (click)="openRescheduleDialog(booking)">
-                                    <app-icon name="refresh-cw" [size]="14" />
-                                    Reagendar
-                                </button>
+                                @if (booking.product_id !== null) {
+                                    <button class="action-btn reschedule" (click)="openRescheduleDialog(booking)">
+                                        <app-icon name="refresh-cw" [size]="14" />
+                                        Reagendar
+                                    </button>
+                                }
                                 <button class="action-btn cancel" (click)="openCancelDialog(booking.id)">
                                     <app-icon name="x" [size]="14" />
                                     Cancelar
