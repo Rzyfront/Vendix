@@ -61,13 +61,24 @@ function setup(options: {
     ...(options.env ?? {}),
   };
   const prisma = {
-    crm_segments: { findFirst: jest.fn().mockResolvedValue({ filter: { op: 'and', rules: [] } }) },
+    crm_segments: {
+      findMany: jest.fn(({ where, select }: { where: { id: { in: number[] } }; select: Record<string, boolean> }) =>
+        Promise.resolve(
+          where.id.in.map((id) =>
+            select.filter
+              ? { id, filter: { op: 'and', rules: [] }, is_dynamic: true }
+              : { id, name: `S${id}` },
+          ),
+        ),
+      ),
+    },
     crm_campaigns: {
       findFirst: jest.fn().mockResolvedValue(options.campaign === undefined ? draft() : options.campaign),
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
       create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ ...draft(), ...data, segment: { id: 4, name: 'VIP' } })),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     crm_messages: {
       groupBy: jest.fn().mockResolvedValue([]),
@@ -91,6 +102,7 @@ function setup(options: {
     resolveSaved: jest.fn().mockResolvedValue({ store_id: STORE, filter: {}, from: {} }),
     recipients: jest.fn().mockResolvedValue(rows),
     count: jest.fn().mockResolvedValue(rows.length),
+    memberIds: jest.fn().mockResolvedValue(rows.map((row) => row.id)),
     canReadContact: jest.fn().mockReturnValue(false),
   };
   const messaging = { isDryRun: jest.fn().mockReturnValue(env.MESSAGING_DRY_RUN === 'true') };
@@ -215,7 +227,7 @@ describe('CrmCampaignsService', () => {
 
     it('answers 404 for a segment of another store (scoped lookup)', async () => {
       const { service, prisma } = setup();
-      prisma.crm_segments.findFirst.mockResolvedValue(null);
+      prisma.crm_segments.findMany.mockResolvedValue([]);
       await expect(
         errorCode(asStore(() => service.estimate({ segment_id: 99, channel: 'sms', body: 'x' }))),
       ).resolves.toBe('CRM_SEGMENT_002');
@@ -374,6 +386,212 @@ describe('CrmCampaignsService', () => {
     });
     expect(prisma.store_users.count).toHaveBeenCalledWith({
       where: { user_id: { in: [1, 2] }, sms_consent: 'opted_out', consent_updated_at: { gte: started } },
+    });
+  });
+  describe('prepared campaigns and launches (QUI-1133)', () => {
+    const prepared = (overrides: Record<string, unknown> = {}) =>
+      draft({ id: 50, is_prepared: true, segment_id: null, segment_ids: [], segment: null, ...overrides });
+
+    it('estimates several segments as one audience: a customer in both gets one message', async () => {
+      const { service, segments } = setup({ rows: [] });
+      segments.recipients
+        .mockResolvedValueOnce([recipient(1), recipient(2)])
+        .mockResolvedValueOnce([recipient(2), recipient(3)]);
+      segments.memberIds.mockResolvedValueOnce([1, 2]).mockResolvedValueOnce([2, 3]);
+      const estimate = await asStore(() =>
+        service.estimate({ segment_ids: [4, 5], channel: 'sms', body: 'Hola {first_name}' }),
+      );
+      expect(estimate).toMatchObject({
+        segment_id: 4,
+        segment_ids: [4, 5],
+        segment_total: 3,
+        segments_overlap: 1,
+        recipients: 3,
+        excluded_duplicate: 0,
+        estimated_cost: 0.0225,
+      });
+      expect(segments.count).not.toHaveBeenCalled();
+    });
+
+    it('shows a preview with the data of the first eligible recipient', async () => {
+      const { service } = setup();
+      const estimate = await asStore(() =>
+        service.estimate({ segment_id: 4, channel: 'email', subject: 'Hola {first_name}', body: 'En {store_name} te esperamos' }),
+      );
+      expect(estimate.sample).toEqual({
+        customer_name: 'C1 L',
+        subject: 'Hola C1',
+        body: 'En Tienda Sol te esperamos',
+        template_variables: [],
+      });
+    });
+
+    it('refuses an estimate without segments', async () => {
+      const { service } = setup();
+      await expect(
+        errorCode(asStore(() => service.estimate({ channel: 'sms', body: 'x' }))),
+      ).resolves.toBe('CRM_CAMPAIGN_009');
+    });
+
+    it('saves a prepared campaign without segments, schedule or cost, validating its content', async () => {
+      const { service, prisma, segments } = setup();
+      const created = await asStore(() =>
+        service.createPrepared({ name: 'Navidad', channel: 'sms', body: 'Hola {first_name}', prepared: true }),
+      );
+      expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            is_prepared: true,
+            segment_id: null,
+            segment_ids: [],
+            status: 'draft',
+            body: 'Hola {first_name}',
+          }),
+        }),
+      );
+      expect(created.estimate).toBeNull();
+      expect(segments.recipients).not.toHaveBeenCalled();
+      await expect(
+        errorCode(asStore(() => service.createPrepared({ name: 'x', channel: 'sms', prepared: true }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+      await expect(
+        errorCode(asStore(() => service.createPrepared({ name: 'x', channel: 'sms', body: 'x', prepared: true, segment_id: 4 }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
+    it('never sends or estimates a prepared campaign by itself', async () => {
+      const { service, prisma } = setup({ campaign: prepared() });
+      await expect(errorCode(asStore(() => service.send(50, 0)))).resolves.toBe('CRM_CAMPAIGN_008');
+      await expect(errorCode(asStore(() => service.estimateSaved(50)))).resolves.toBe('CRM_CAMPAIGN_008');
+      expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('estimates a launch of the prepared content to the chosen segments', async () => {
+      const { service, segments } = setup({ campaign: prepared() });
+      const estimate = await asStore(() => service.estimateLaunch(50, { segment_ids: [4] }));
+      expect(estimate).toMatchObject({ segment_ids: [4], recipients: 2, estimated_cost: 0.015 });
+      expect(segments.resolveSaved).toHaveBeenCalledTimes(1);
+    });
+
+    it('launches into a new send linked to the prepared campaign and starts it', async () => {
+      const { service, prisma, events, audit } = setup();
+      prisma.crm_campaigns.create.mockResolvedValueOnce({ id: 61 });
+      prisma.crm_campaigns.findFirst
+        .mockResolvedValueOnce(prepared())
+        .mockResolvedValue(draft({ id: 61, launched_from_id: 50, segment_id: 4, segment_ids: [4, 5] }));
+
+      await asStore(() => service.launch(50, { segment_ids: [4, 5], confirm_estimated_cost: 0.015 }));
+
+      expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            name: 'Octubre',
+            channel: 'sms',
+            body: 'Hola {first_name}, 20% hoy',
+            segment_id: 4,
+            segment_ids: [4, 5],
+            launched_from_id: 50,
+            status: 'draft',
+            scheduled_at: null,
+          }),
+        }),
+      );
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: { id: 61, status: 'draft' },
+        data: expect.objectContaining({ status: 'sending' }),
+      });
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ segment_ids: [4, 5], launched_from_id: 50 }) }),
+      );
+      expect(events.emit).toHaveBeenCalledWith(CRM_CAMPAIGN_DISPATCH_EVENT, { campaign_id: 61 });
+      expect(prisma.crm_campaigns.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('schedules a launch for later, so it can still be cancelled before it leaves', async () => {
+      const { service, prisma, events } = setup();
+      prisma.crm_campaigns.create.mockResolvedValueOnce({ id: 62 });
+      prisma.crm_campaigns.findFirst
+        .mockResolvedValueOnce(prepared())
+        .mockResolvedValue(draft({ id: 62, launched_from_id: 50, scheduled_at: FUTURE }));
+
+      await asStore(() =>
+        service.launch(50, { segment_ids: [4], scheduled_at: FUTURE.toISOString(), confirm_estimated_cost: 0.015 }),
+      );
+
+      expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ scheduled_at: FUTURE }) }),
+      );
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: { id: 62, status: 'draft' },
+        data: expect.objectContaining({ status: 'scheduled' }),
+      });
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('a refused launch (cost changed) leaves no draft behind', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_campaigns.create.mockResolvedValueOnce({ id: 63 });
+      prisma.crm_campaigns.findFirst
+        .mockResolvedValueOnce(prepared())
+        .mockResolvedValue(draft({ id: 63, launched_from_id: 50 }));
+
+      await expect(
+        errorCode(asStore(() => service.launch(50, { segment_ids: [4], confirm_estimated_cost: 0.0075 }))),
+      ).resolves.toBe('CRM_CAMPAIGN_003');
+      expect(prisma.crm_campaigns.deleteMany).toHaveBeenCalledWith({ where: { id: 63, status: 'draft' } });
+    });
+
+    it('only launches prepared campaigns that are not archived', async () => {
+      const notPrepared = setup();
+      await expect(
+        errorCode(asStore(() => notPrepared.service.launch(30, { segment_ids: [4], confirm_estimated_cost: 0 }))),
+      ).resolves.toBe('CRM_CAMPAIGN_002');
+      const archived = setup({ campaign: prepared({ status: 'cancelled' }) });
+      await expect(
+        errorCode(asStore(() => archived.service.estimateLaunch(50, { segment_ids: [4] }))),
+      ).resolves.toBe('CRM_CAMPAIGN_002');
+      expect(notPrepared.prisma.crm_campaigns.create).not.toHaveBeenCalled();
+    });
+
+    it('lists every launch of a prepared campaign with its segments and results', async () => {
+      const { service, prisma } = setup({ campaign: prepared() });
+      prisma.crm_campaigns.findMany.mockResolvedValue([
+        draft({ id: 62, launched_from_id: 50, segment_ids: [5], status: 'sent', recipients_sent: 7, recipients_failed: 1, estimated_cost: 0.07 }),
+        draft({ id: 61, launched_from_id: 50, segment_ids: [4, 5], status: 'sent', recipients_sent: 3 }),
+      ]);
+
+      const detail = await asStore(() => service.get(50));
+
+      expect(prisma.crm_campaigns.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { launched_from_id: 50 }, orderBy: { created_at: 'desc' } }),
+      );
+      expect(detail.launches).toHaveLength(2);
+      expect(detail.launches[0]).toMatchObject({
+        id: 62,
+        recipients_sent: 7,
+        recipients_failed: 1,
+        estimated_cost: 0.07,
+        segments: [{ id: 5, name: 'S5' }],
+      });
+      expect(detail.launches[1].segments).toEqual([
+        { id: 4, name: 'S4' },
+        { id: 5, name: 'S5' },
+      ]);
+    });
+
+    it('a single-segment campaign of before keeps its segment in `segments`', async () => {
+      const { service } = setup();
+      const detail = await asStore(() => service.get(30));
+      expect(detail.segments).toEqual([{ id: 4, name: 'VIP' }]);
+      expect(detail.launches).toEqual([]);
+    });
+
+    it('filters the list by kind', async () => {
+      const { service, prisma } = setup();
+      await asStore(() => service.list({ kind: 'prepared' }));
+      expect(prisma.crm_campaigns.count).toHaveBeenCalledWith({ where: { is_prepared: true } });
+      await asStore(() => service.list({}));
+      expect(prisma.crm_campaigns.count).toHaveBeenLastCalledWith({ where: {} });
     });
   });
 });

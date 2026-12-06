@@ -16,9 +16,11 @@ import {
   CampaignEstimate,
   CampaignRecipient,
   CampaignRecipientStatus,
+  CrmCampaign,
   CrmCampaignDetail,
+  CrmSegment,
 } from '../shared/crm-segments.interface';
-import { formatDateTime } from '../shared/crm.utils';
+import { formatDateTime, fromLocalInput } from '../shared/crm.utils';
 import {
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_STATUS_META,
@@ -36,10 +38,17 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
   failed: { label: 'Fallido', variant: 'error' },
 };
 
+/** Most segments one launch may combine (`MAX_CAMPAIGN_SEGMENTS` in the API). */
+const MAX_LAUNCH_SEGMENTS = 10;
+
 /**
  * Campaign detail: delivery funnel (sent, delivered, read, failed, opt-outs),
  * recipients, and the actions its status allows (confirm the cost and send a
  * draft; cancel a draft, scheduled or sending campaign).
+ *
+ * A prepared campaign (QUI-1133) shows its content, a launch panel (one or
+ * more segments, now or scheduled, with a summary of unique recipients,
+ * exclusions, cost and a preview to confirm) and the history of its launches.
  */
 @Component({
   selector: 'app-crm-campaign-detail-modal',
@@ -67,7 +76,23 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
       } @else if (campaign(); as c) {
         <div class="flex flex-col gap-4">
           <div class="flex flex-wrap items-center gap-2">
-            <app-badge [variant]="statusMeta(c.status).variant">{{ statusMeta(c.status).label }}</app-badge>
+            @if (c.is_prepared) {
+              <app-badge [variant]="c.status === 'draft' ? 'info' : 'neutral'">
+                {{ c.status === 'draft' ? 'Prediseñada' : 'Archivada' }}
+              </app-badge>
+            } @else {
+              <app-badge [variant]="statusMeta(c.status).variant">{{ statusMeta(c.status).label }}</app-badge>
+            }
+            @if (c.launched_from; as origin) {
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline"
+                (click)="openCampaign.emit(origin.id)"
+              >
+                <app-icon name="layers" [size]="12"></app-icon>
+                Lanzamiento de «{{ origin.name }}»
+              </button>
+            }
             @if (c.scheduled_at && c.status === 'scheduled') {
               <span class="text-xs text-[var(--color-text-secondary)]">Sale el {{ dateTime(c.scheduled_at) }}</span>
             }
@@ -77,6 +102,212 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
             </app-button>
           </div>
 
+          @if (c.is_prepared) {
+            <div class="flex flex-col gap-1 rounded-2xl border border-[var(--color-border)] p-3 text-sm">
+              <p class="text-xs font-medium text-[var(--color-text-secondary)]">Contenido</p>
+              @if (c.channel === 'whatsapp') {
+                <p class="text-[var(--color-text-primary)]">
+                  Plantilla <strong>{{ c.template_name }}</strong> ({{ c.template_language }})
+                </p>
+                @if (c.template_variables?.length) {
+                  <p class="text-xs text-[var(--color-text-secondary)]">Variables: {{ c.template_variables!.join(' · ') }}</p>
+                }
+              } @else {
+                @if (c.subject) {
+                  <p class="text-[var(--color-text-primary)]"><strong>{{ c.subject }}</strong></p>
+                }
+                <p class="whitespace-pre-line text-[var(--color-text-primary)]">{{ c.body }}</p>
+              }
+            </div>
+
+            @if (c.status === 'draft') {
+              <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
+                <p class="text-sm font-medium text-[var(--color-text-primary)]">Lanzar campaña</p>
+                <div class="flex flex-col gap-1">
+                  <span class="text-xs text-[var(--color-text-secondary)]">
+                    Segmentos (uno o varios). Un cliente que esté en varios recibe un solo mensaje.
+                  </span>
+                  @if (segmentsLoading()) {
+                    <div class="flex justify-center py-2"><app-spinner></app-spinner></div>
+                  } @else if (!segmentOptions().length) {
+                    <p class="text-sm text-[var(--color-text-secondary)]">Aún no tienes segmentos. Crea uno en la pestaña Segmentos.</p>
+                  } @else {
+                    <div class="flex max-h-48 flex-col gap-1 overflow-y-auto" role="group" aria-label="Segmentos del lanzamiento">
+                      @for (option of segmentOptions(); track option.id) {
+                        <label class="flex items-center gap-2 text-sm text-[var(--color-text-primary)]">
+                          <input
+                            type="checkbox"
+                            class="h-4 w-4 accent-[var(--color-primary)]"
+                            [checked]="selectedSegments().includes(option.id)"
+                            [disabled]="!selectedSegments().includes(option.id) && selectedSegments().length >= maxLaunchSegments"
+                            (change)="toggleSegment(option.id)"
+                          />
+                          <span>{{ option.name }}</span>
+                          @if (option.last_count !== null) {
+                            <span class="text-xs text-[var(--color-text-muted)]">· {{ option.last_count }} clientes</span>
+                          }
+                        </label>
+                      }
+                    </div>
+                  }
+                </div>
+                <div class="flex flex-col gap-1">
+                  <label class="text-xs text-[var(--color-text-secondary)]" for="crm-launch-schedule">
+                    Programar lanzamiento (opcional; vacío = enviar al confirmar)
+                  </label>
+                  <input
+                    id="crm-launch-schedule"
+                    type="datetime-local"
+                    class="h-9 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm"
+                    [ngModel]="launchAt()"
+                    (ngModelChange)="setLaunchAt($event)"
+                  />
+                  @if (launchScheduleError()) {
+                    <span class="text-xs text-[var(--color-error)]">{{ launchScheduleError() }}</span>
+                  }
+                </div>
+
+                @if (!estimate()) {
+                  <div>
+                    <app-button
+                      variant="primary"
+                      size="sm"
+                      [disabled]="!selectedSegments().length || !!launchScheduleError()"
+                      [loading]="busy()"
+                      (clicked)="loadLaunchEstimate()"
+                    >
+                      Ver resumen antes de lanzar
+                    </app-button>
+                  </div>
+                } @else {
+                  @let est = estimate()!;
+                  <div class="grid gap-2 sm:grid-cols-2">
+                    <div class="rounded-xl border border-[var(--color-border)] p-3">
+                      <p class="text-xs text-[var(--color-text-secondary)]">Destinatarios únicos</p>
+                      <p class="text-xl font-semibold text-[var(--color-text-primary)]">{{ est.recipients }}</p>
+                      <p class="text-xs text-[var(--color-text-muted)]">
+                        de {{ est.segment_total }} clientes
+                        @if (est.segments_overlap) {
+                          · {{ est.segments_overlap }} en más de un segmento
+                        }
+                      </p>
+                    </div>
+                    <div class="rounded-xl border border-[var(--color-border)] p-3">
+                      <p class="text-xs text-[var(--color-text-secondary)]">Costo estimado</p>
+                      <p class="text-xl font-semibold text-[var(--color-text-primary)]">{{ usd(est.estimated_cost) }}</p>
+                      <p class="text-xs text-[var(--color-text-muted)]">
+                        {{ est.channel === 'whatsapp' ? 'Cobro de Meta por mensaje (USD)' : 'Valor en dólares (USD)' }}
+                      </p>
+                    </div>
+                  </div>
+                  <ul class="flex flex-col gap-0.5 text-xs text-[var(--color-text-secondary)]" role="list">
+                    <li>Excluidos por no tener consentimiento: <strong>{{ est.excluded_no_consent }}</strong></li>
+                    <li>Excluidos por faltarles el {{ est.channel === 'email' ? 'correo' : 'teléfono' }}: <strong>{{ est.excluded_no_address }}</strong></li>
+                    @if (est.excluded_duplicate) {
+                      <li>Excluidos por contacto repetido: <strong>{{ est.excluded_duplicate }}</strong></li>
+                    }
+                  </ul>
+                  @if (est.sample; as sample) {
+                    <div class="flex flex-col gap-1 rounded-xl bg-[var(--color-border)]/30 p-3 text-sm">
+                      <p class="text-xs text-[var(--color-text-secondary)]">Vista previa para {{ sample.customer_name || 'un destinatario' }}</p>
+                      @if (sample.subject) {
+                        <p class="font-semibold text-[var(--color-text-primary)]">{{ sample.subject }}</p>
+                      }
+                      @if (sample.body) {
+                        <p class="whitespace-pre-line text-[var(--color-text-primary)]">{{ sample.body }}</p>
+                      }
+                      @if (sample.template_variables.length) {
+                        <p class="text-[var(--color-text-primary)]">
+                          Plantilla {{ c.template_name }} con: {{ sample.template_variables.join(' · ') }}
+                        </p>
+                      }
+                      @if (est.channel === 'email') {
+                        <p class="text-xs text-[var(--color-text-muted)]">El correo incluye el enlace para darse de baja.</p>
+                      }
+                    </div>
+                  }
+                  @if (costChanged()) {
+                    <p class="text-sm text-[var(--color-text-primary)]" role="alert">
+                      El costo cambió. Revisa la nueva estimación y vuelve a confirmarla.
+                    </p>
+                  }
+                  @if (est.recipients === 0 || est.exceeds_max_recipients || est.exceeds_spend_limit) {
+                    <p class="text-sm text-[var(--color-error)]" role="alert">
+                      @if (est.exceeds_spend_limit) {
+                        El costo supera lo que queda del tope mensual de SMS.
+                      } @else if (est.exceeds_max_recipients) {
+                        El lanzamiento supera el máximo de {{ est.max_recipients }} destinatarios.
+                      } @else {
+                        Ningún cliente de estos segmentos puede recibir esta campaña.
+                      }
+                    </p>
+                  } @else {
+                    <label class="flex items-start gap-2 text-sm text-[var(--color-text-primary)]">
+                      <input
+                        type="checkbox"
+                        class="mt-1 h-4 w-4 accent-[var(--color-primary)]"
+                        [ngModel]="confirmed()"
+                        (ngModelChange)="confirmed.set($event)"
+                      />
+                      <span>
+                        Confirmo el costo estimado de <strong>{{ usd(est.estimated_cost) }}</strong> para
+                        {{ est.recipients }} destinatarios.
+                      </span>
+                    </label>
+                  }
+                  <div class="flex flex-wrap gap-2">
+                    <app-button variant="outline" size="sm" [disabled]="busy()" (clicked)="clearLaunchEstimate()">
+                      Cambiar segmentos
+                    </app-button>
+                    <app-button
+                      variant="primary"
+                      size="sm"
+                      [disabled]="!confirmed() || !canLaunch()"
+                      [loading]="busy()"
+                      (clicked)="launch()"
+                    >
+                      <app-icon name="send" [size]="14" slot="icon"></app-icon>
+                      {{ launchAt() ? 'Programar lanzamiento' : 'Lanzar ahora' }}
+                    </app-button>
+                  </div>
+                }
+              </div>
+            }
+
+            <div class="flex flex-col gap-2">
+              <span class="text-sm font-medium text-[var(--color-text-primary)]">Historial de lanzamientos</span>
+              @if (c.launches.length) {
+                <ul class="flex flex-col divide-y divide-[var(--color-border)]" role="list">
+                  @for (run of c.launches; track run.id) {
+                    <li>
+                      <button
+                        type="button"
+                        class="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2 text-left text-sm"
+                        (click)="openCampaign.emit(run.id)"
+                      >
+                        <span class="min-w-0">
+                          <span class="block font-medium text-[var(--color-text-primary)]">{{ launchDate(run) }}</span>
+                          <span class="block text-xs text-[var(--color-text-secondary)]">{{ segmentNames(run) }}</span>
+                        </span>
+                        <span class="flex flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
+                          <span>{{ run.recipients_sent }} enviados</span>
+                          @if (run.recipients_failed) {
+                            <span class="text-[var(--color-error)]">{{ run.recipients_failed }} fallidos</span>
+                          }
+                          @if (run.estimated_cost !== null) {
+                            <span>{{ usd(run.estimated_cost) }}</span>
+                          }
+                          <app-badge [variant]="statusMeta(run.status).variant">{{ statusMeta(run.status).label }}</app-badge>
+                        </span>
+                      </button>
+                    </li>
+                  }
+                </ul>
+              } @else {
+                <p class="text-sm text-[var(--color-text-secondary)]">Aún no se ha lanzado.</p>
+              }
+            </div>
+          } @else {
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
             @for (metric of metrics(); track metric.label) {
               <div class="rounded-2xl border border-[var(--color-border)] p-3">
@@ -203,6 +434,10 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
               </p>
             }
           </div>
+          }
+          @if (c.is_prepared && error()) {
+            <p class="text-sm text-[var(--color-error)]" role="alert">{{ error() }}</p>
+          }
         </div>
       } @else if (error()) {
         <p class="text-sm text-[var(--color-error)]" role="alert">{{ error() }}</p>
@@ -211,7 +446,7 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
       <div slot="footer" class="flex flex-wrap justify-end gap-3">
         @if (campaign() && canCancel()) {
           <app-button variant="danger" size="md" [disabled]="busy()" (clicked)="confirmCancel.set(true)">
-            Cancelar campaña
+            {{ campaign()!.is_prepared ? 'Archivar campaña' : 'Cancelar campaña' }}
           </app-button>
         }
         <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cerrar</app-button>
@@ -220,9 +455,13 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
 
     <app-confirmation-modal
       [(isOpen)]="confirmCancel"
-      title="Cancelar campaña"
-      message="Los mensajes que sigan en cola no se enviarán. Los ya enviados no se pueden recuperar."
-      confirmText="Cancelar campaña"
+      [title]="campaign()?.is_prepared ? 'Archivar campaña' : 'Cancelar campaña'"
+      [message]="
+        campaign()?.is_prepared
+          ? 'No se podrá lanzar de nuevo. Sus lanzamientos conservan su historial.'
+          : 'Los mensajes que sigan en cola no se enviarán. Los ya enviados no se pueden recuperar.'
+      "
+      [confirmText]="campaign()?.is_prepared ? 'Archivar' : 'Cancelar campaña'"
       cancelText="Volver"
       confirmVariant="danger"
       (confirm)="cancel()"
@@ -237,6 +476,8 @@ export class CampaignDetailModalComponent {
   readonly campaignId = input<number | null>(null);
   /** The campaign was sent, scheduled or cancelled from here. */
   readonly changed = output<void>();
+  /** Open another campaign: a launch from the history or its prepared origin. */
+  readonly openCampaign = output<number>();
 
   protected readonly campaign = signal<CrmCampaignDetail | null>(null);
   protected readonly loading = signal(false);
@@ -253,6 +494,31 @@ export class CampaignDetailModalComponent {
   protected readonly totalPages = signal(1);
   protected readonly statusFilter = signal<'' | CampaignRecipientStatus>('');
 
+  /** Launch of a prepared campaign (QUI-1133). */
+  protected readonly segmentOptions = signal<CrmSegment[]>([]);
+  protected readonly segmentsLoading = signal(false);
+  protected readonly selectedSegments = signal<number[]>([]);
+  protected readonly launchAt = signal('');
+  protected readonly maxLaunchSegments = MAX_LAUNCH_SEGMENTS;
+  protected readonly launchScheduleError = computed(() => {
+    const value = this.launchAt();
+    if (!value) return null;
+    const iso = fromLocalInput(value);
+    return !iso || new Date(iso).getTime() <= Date.now()
+      ? 'La fecha de programación debe ser futura.'
+      : null;
+  });
+  protected readonly canLaunch = computed(() => {
+    const est = this.estimate();
+    return (
+      !!est &&
+      est.recipients > 0 &&
+      !est.exceeds_max_recipients &&
+      !est.exceeds_spend_limit &&
+      !this.launchScheduleError()
+    );
+  });
+
   protected readonly usd = formatUsd;
   protected readonly dateTime = formatDateTime;
   protected readonly name = customerName;
@@ -261,7 +527,10 @@ export class CampaignDetailModalComponent {
     const c = this.campaign();
     if (!c) return '';
     const parts = [CAMPAIGN_CHANNEL_LABELS[c.channel]];
-    if (c.segment) parts.push(`Segmento: ${c.segment.name}`);
+    const segments = c.segments?.length ? c.segments : c.segment ? [c.segment] : [];
+    if (segments.length) {
+      parts.push(`${segments.length > 1 ? 'Segmentos' : 'Segmento'}: ${segments.map((s) => s.name).join(', ')}`);
+    }
     return parts.join(' · ');
   });
 
@@ -299,6 +568,8 @@ export class CampaignDetailModalComponent {
         this.costChanged.set(false);
         this.error.set(null);
         this.statusFilter.set('');
+        this.selectedSegments.set([]);
+        this.launchAt.set('');
         void this.load(id);
       });
     });
@@ -316,6 +587,92 @@ export class CampaignDetailModalComponent {
 
   protected recipientStatus(status: CampaignRecipientStatus) {
     return RECIPIENT_STATUS[status];
+  }
+
+  protected launchDate(run: CrmCampaign): string {
+    if (run.status === 'scheduled' && run.scheduled_at) return `Programado: ${formatDateTime(run.scheduled_at)}`;
+    return formatDateTime(run.started_at || run.scheduled_at || run.created_at);
+  }
+
+  protected segmentNames(run: CrmCampaign): string {
+    const segments = run.segments?.length ? run.segments : run.segment ? [run.segment] : [];
+    return segments.length ? segments.map((s) => s.name).join(', ') : 'Segmentos eliminados';
+  }
+
+  protected toggleSegment(id: number): void {
+    this.selectedSegments.update((ids) =>
+      ids.includes(id)
+        ? ids.filter((item) => item !== id)
+        : ids.length < MAX_LAUNCH_SEGMENTS
+          ? [...ids, id]
+          : ids,
+    );
+    this.clearLaunchEstimate();
+  }
+
+  protected setLaunchAt(value: string): void {
+    this.launchAt.set(value ?? '');
+    this.confirmed.set(false);
+  }
+
+  protected clearLaunchEstimate(): void {
+    this.estimate.set(null);
+    this.confirmed.set(false);
+    this.costChanged.set(false);
+  }
+
+  async loadLaunchEstimate(): Promise<void> {
+    const id = this.campaignId();
+    const segmentIds = this.selectedSegments();
+    if (!id || !segmentIds.length || this.busy()) return;
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      this.estimate.set(await firstValueFrom(this.api.estimateLaunch(id, segmentIds)));
+      this.confirmed.set(false);
+      this.costChanged.set(false);
+    } catch (error) {
+      this.error.set(parseApiError(error).userMessage);
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async launch(): Promise<void> {
+    const id = this.campaignId();
+    const cost = this.estimate()?.estimated_cost;
+    const segmentIds = this.selectedSegments();
+    if (!id || cost === undefined || !segmentIds.length || !this.confirmed() || this.busy()) return;
+    const scheduled = fromLocalInput(this.launchAt());
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      const sent = await firstValueFrom(
+        this.api.launchCampaign(id, {
+          segment_ids: segmentIds,
+          confirm_estimated_cost: cost,
+          ...(scheduled ? { scheduled_at: scheduled } : {}),
+        }),
+      );
+      this.toast.success(sent.status === 'scheduled' ? 'Lanzamiento programado' : 'Lanzamiento iniciado');
+      this.selectedSegments.set([]);
+      this.launchAt.set('');
+      this.clearLaunchEstimate();
+      this.changed.emit();
+      void this.load(id);
+    } catch (error) {
+      const parsed = parseApiError(error);
+      const fresh = (parsed.details as { estimated_cost?: unknown } | null)?.estimated_cost;
+      if (parsed.errorCode === 'CRM_CAMPAIGN_003' && typeof fresh === 'number') {
+        this.estimate.update((est) => (est ? { ...est, estimated_cost: fresh } : est));
+        this.confirmed.set(false);
+        this.costChanged.set(true);
+      } else {
+        this.error.set(parsed.userMessage);
+      }
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   reload(): void {
@@ -393,11 +750,26 @@ export class CampaignDetailModalComponent {
     this.loading.set(true);
     try {
       const detail = await firstValueFrom(this.api.campaign(id));
-      if (this.campaignId() === id) this.campaign.set(detail);
+      if (this.campaignId() !== id) return;
+      this.campaign.set(detail);
+      if (detail.is_prepared && detail.status === 'draft' && !this.segmentOptions().length) {
+        void this.loadSegmentOptions();
+      }
     } catch (error) {
       this.error.set(parseApiError(error).userMessage);
     } finally {
       this.loading.set(false);
+    }
+  }
+
+  private async loadSegmentOptions(): Promise<void> {
+    this.segmentsLoading.set(true);
+    try {
+      this.segmentOptions.set(await firstValueFrom(this.api.segments()));
+    } catch (error) {
+      this.error.set(parseApiError(error).userMessage);
+    } finally {
+      this.segmentsLoading.set(false);
     }
   }
 

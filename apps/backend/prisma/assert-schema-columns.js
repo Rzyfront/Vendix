@@ -39,6 +39,13 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Campañas prediseñadas y lanzamientos a varios segmentos (QUI-1133,
+  // 20270223090000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // campañas y el dispatcher del CRM dan 500.
+  'crm_campaigns.is_prepared',
+  'crm_campaigns.launched_from_id',
+  'crm_campaigns.segment_ids',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // órdenes, la agenda y el checkout dan 500.

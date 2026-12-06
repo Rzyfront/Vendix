@@ -15,8 +15,10 @@ import { CrmCampaignsService } from './crm-campaigns.service';
 import {
   CreateCrmCampaignDto,
   CrmCampaignContentDto,
+  CrmCampaignLaunchAudienceDto,
   CrmCampaignRecipientsQueryDto,
   CrmCampaignsQueryDto,
+  LaunchCrmCampaignDto,
   SendCrmCampaignDto,
 } from './dto/crm-campaigns.dto';
 
@@ -47,8 +49,10 @@ export class CrmCampaignsController {
   @Post()
   async create(@Body() dto: CreateCrmCampaignDto) {
     return this.response.success(
-      await this.service.create(dto),
-      'Campaña creada',
+      dto.prepared
+        ? await this.service.createPrepared(dto)
+        : await this.service.create(dto),
+      dto.prepared ? 'Campaña guardada lista para lanzar' : 'Campaña creada',
     );
   }
 
@@ -70,6 +74,27 @@ export class CrmCampaignsController {
     return this.response.success(
       await this.service.send(id, dto.confirm_estimated_cost),
       'Campaña confirmada',
+    );
+  }
+
+  /** Summary of launching a prepared campaign to these segments (QUI-1133). */
+  @Post(':id/launch/estimate')
+  async estimateLaunch(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CrmCampaignLaunchAudienceDto,
+  ) {
+    return this.response.success(await this.service.estimateLaunch(id, dto));
+  }
+
+  /** Launches a prepared campaign now or scheduled; returns the new send. */
+  @Post(':id/launch')
+  async launch(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: LaunchCrmCampaignDto,
+  ) {
+    return this.response.success(
+      await this.service.launch(id, dto),
+      'Campaña lanzada',
     );
   }
 

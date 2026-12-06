@@ -92,6 +92,23 @@ export function buildAudience(
   return audience;
 }
 
+/**
+ * Union of the recipients of several segments (QUI-1133): a customer present
+ * in more than one is kept once, ordered by id like a single segment.
+ */
+export function mergeSegmentRecipients(
+  perSegment: SegmentRecipientRow[][],
+): SegmentRecipientRow[] {
+  if (perSegment.length === 1) return perSegment[0];
+  const byId = new Map<number, SegmentRecipientRow>();
+  for (const rows of perSegment) {
+    for (const row of rows) {
+      if (!byId.has(Number(row.id))) byId.set(Number(row.id), row);
+    }
+  }
+  return [...byId.values()].sort((a, b) => Number(a.id) - Number(b.id));
+}
+
 export function hasMarketingConsent(
   channel: CampaignChannel,
   consent: string | null | undefined,

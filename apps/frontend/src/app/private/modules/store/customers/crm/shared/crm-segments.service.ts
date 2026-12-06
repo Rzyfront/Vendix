@@ -14,6 +14,7 @@ import {
   CrmCampaignDetail,
   CrmCampaignWithEstimate,
   CrmSegment,
+  LaunchCrmCampaign,
   SaveCrmSegment,
   SaveManualCrmSegment,
   SegmentCustomer,
@@ -115,7 +116,11 @@ export class CrmSegmentsService {
       .pipe(map((r) => r.data));
   }
 
-  campaigns(query: { page?: number; limit?: number }): Observable<CampaignsPage> {
+  campaigns(query: {
+    page?: number;
+    limit?: number;
+    kind?: 'all' | 'prepared' | 'sends';
+  }): Observable<CampaignsPage> {
     return this.http
       .get<ApiResponse<CrmCampaign[]>>(this.campaignsUrl, { params: toParams(query) })
       .pipe(map(toPage));
@@ -144,6 +149,22 @@ export class CrmSegmentsService {
       .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/send`, {
         confirm_estimated_cost: confirmEstimatedCost,
       })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Summary of launching a prepared campaign to these segments. */
+  estimateLaunch(id: number, segmentIds: number[]): Observable<CampaignEstimate> {
+    return this.http
+      .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/${id}/launch/estimate`, {
+        segment_ids: segmentIds,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /** Launches a prepared campaign; returns the new send. */
+  launchCampaign(id: number, body: LaunchCrmCampaign): Observable<CrmCampaignDetail> {
+    return this.http
+      .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/launch`, body)
       .pipe(map((r) => r.data));
   }
 

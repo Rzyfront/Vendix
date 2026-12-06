@@ -38,6 +38,10 @@ const SMS_MAX = 1000;
  * confirm. The API recomputes the estimate on send and answers
  * CRM_CAMPAIGN_003 when it changed: the new cost is shown for a new
  * confirmation.
+ *
+ * Opened without a segment it creates a prepared campaign (QUI-1133): only
+ * the content is saved, "ready to launch"; segments, schedule and cost are
+ * chosen on each launch from its detail.
  */
 @Component({
   selector: 'app-crm-campaign-wizard-modal',
@@ -54,17 +58,23 @@ const SMS_MAX = 1000;
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
-      title="Nueva campaña"
-      [subtitle]="segment() ? 'Segmento: ' + segment()!.name : ''"
+      [title]="prepared() ? 'Nueva campaña prediseñada' : 'Nueva campaña'"
+      [subtitle]="
+        segment()
+          ? 'Segmento: ' + segment()!.name
+          : 'Se guarda lista para lanzar; los segmentos se eligen al lanzarla.'
+      "
       size="lg"
       [fullScreenOnMobile]="true"
     >
       @if (isOpen()) {
-        <ol class="mb-4 flex items-center gap-2 text-xs font-semibold" aria-label="Pasos">
-          <li [class]="step() === 'content' ? 'text-primary' : 'text-[var(--color-text-muted)]'">1. Contenido</li>
-          <li aria-hidden="true">›</li>
-          <li [class]="step() === 'review' ? 'text-primary' : 'text-[var(--color-text-muted)]'">2. Revisión y costo</li>
-        </ol>
+        @if (!prepared()) {
+          <ol class="mb-4 flex items-center gap-2 text-xs font-semibold" aria-label="Pasos">
+            <li [class]="step() === 'content' ? 'text-primary' : 'text-[var(--color-text-muted)]'">1. Contenido</li>
+            <li aria-hidden="true">›</li>
+            <li [class]="step() === 'review' ? 'text-primary' : 'text-[var(--color-text-muted)]'">2. Revisión y costo</li>
+          </ol>
+        }
 
         @if (step() === 'content') {
           <div class="flex flex-col gap-4">
@@ -206,15 +216,17 @@ const SMS_MAX = 1000;
               </p>
             }
 
-            <app-input
-              label="Programar envío (opcional)"
-              type="datetime-local"
-              helperText="Déjalo vacío para enviar apenas confirmes el costo."
-              [ngModel]="scheduledAt()"
-              (ngModelChange)="scheduledAt.set($event)"
-            ></app-input>
-            @if (scheduleError()) {
-              <p class="text-sm text-[var(--color-error)]">{{ scheduleError() }}</p>
+            @if (!prepared()) {
+              <app-input
+                label="Programar envío (opcional)"
+                type="datetime-local"
+                helperText="Déjalo vacío para enviar apenas confirmes el costo."
+                [ngModel]="scheduledAt()"
+                (ngModelChange)="scheduledAt.set($event)"
+              ></app-input>
+              @if (scheduleError()) {
+                <p class="text-sm text-[var(--color-error)]">{{ scheduleError() }}</p>
+              }
             }
           </div>
         } @else {
@@ -293,7 +305,18 @@ const SMS_MAX = 1000;
       }
 
       <div slot="footer" class="flex flex-wrap justify-end gap-3">
-        @if (step() === 'content') {
+        @if (prepared()) {
+          <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cancelar</app-button>
+          <app-button
+            variant="primary"
+            size="md"
+            [disabled]="!contentValid()"
+            [loading]="busy()"
+            (clicked)="savePrepared()"
+          >
+            Guardar lista para lanzar
+          </app-button>
+        } @else if (step() === 'content') {
           <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cancelar</app-button>
           <app-button
             variant="primary"
@@ -334,6 +357,7 @@ export class CampaignWizardModalComponent {
   private readonly toast = inject(ToastService);
 
   readonly isOpen = model(false);
+  /** Without a segment the wizard creates a prepared campaign (QUI-1133). */
   readonly segment = input<CrmSegment | null>(null);
   /** Emits the campaign once created (as draft, scheduled or sending). */
   readonly created = output<CrmCampaign>();
@@ -346,6 +370,7 @@ export class CampaignWizardModalComponent {
   protected readonly smsMax = SMS_MAX;
   protected readonly usd = formatUsd;
 
+  protected readonly prepared = computed(() => !this.segment());
   protected readonly step = signal<WizardStep>('content');
   protected readonly name = signal('');
   protected readonly channel = signal<CampaignChannel>('whatsapp');
@@ -438,6 +463,25 @@ export class CampaignWizardModalComponent {
       this.confirmed.set(false);
       this.costChanged.set(false);
       this.step.set('review');
+    } catch (error) {
+      this.error.set(parseApiError(error).userMessage);
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /** Saves the content ready to launch later, without recipients. */
+  async savePrepared(): Promise<void> {
+    if (!this.prepared() || !this.contentValid() || this.busy()) return;
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      const created = await firstValueFrom(
+        this.api.createCampaign({ ...this.content(), name: this.name().trim(), prepared: true }),
+      );
+      this.toast.success('Campaña guardada lista para lanzar');
+      this.created.emit(created);
+      this.isOpen.set(false);
     } catch (error) {
       this.error.set(parseApiError(error).userMessage);
     } finally {
@@ -541,12 +585,13 @@ export class CampaignWizardModalComponent {
   }
 
   private content(): CampaignContentInput {
-    const segmentId = this.segment()?.id ?? 0;
+    const segmentId = this.segment()?.id;
+    const audience = segmentId ? { segment_id: segmentId } : {};
     const channel = this.channel();
     if (channel === 'whatsapp') {
       const variables = this.variables().map((v) => v.trim()).filter(Boolean);
       return {
-        segment_id: segmentId,
+        ...audience,
         channel,
         template: {
           name: this.templateName().trim(),
@@ -556,7 +601,7 @@ export class CampaignWizardModalComponent {
       };
     }
     return {
-      segment_id: segmentId,
+      ...audience,
       channel,
       body: this.body().trim(),
       ...(channel === 'email' ? { subject: this.subject().trim() } : {}),

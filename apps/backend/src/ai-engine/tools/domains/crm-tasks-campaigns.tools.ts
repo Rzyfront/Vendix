@@ -569,8 +569,10 @@ export function createCrmTaskCampaignTools(
 
   function validateDraftArgs(
     args: Plain,
-  ): { ok: true; dto: CreateCrmCampaignDto } | { ok: false; message: string } {
-    return toValidatedDto(
+  ):
+    | { ok: true; dto: CreateCrmCampaignDto & { segment_id: number } }
+    | { ok: false; message: string } {
+    const checked = toValidatedDto(
       CreateCrmCampaignDto,
       pick(args, [
         'name',
@@ -582,6 +584,14 @@ export function createCrmTaskCampaignTools(
         'scheduled_at',
       ]),
     );
+    if (!checked.ok) return checked;
+    // The DTO also takes `segment_ids` / prepared campaigns (QUI-1133); this
+    // tool drafts over exactly one segment.
+    const segmentId = checked.dto.segment_id;
+    if (!segmentId) {
+      return { ok: false, message: 'segment_id es obligatorio. Obtén el id con list_crm_segments.' };
+    }
+    return { ok: true, dto: Object.assign(checked.dto, { segment_id: segmentId }) };
   }
 
   const createCrmCampaignDraft: RegisteredTool = {
