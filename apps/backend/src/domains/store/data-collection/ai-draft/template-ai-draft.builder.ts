@@ -1,9 +1,18 @@
-import { BadRequestException } from '@nestjs/common';
+import { HttpException } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException, findErrorCodeEntry } from '@common/errors';
 import type { AIEngineService } from '../../../../ai-engine/ai-engine.service';
-import type { AIMessage, AIMessageContentPart } from '../../../../ai-engine/interfaces/ai-provider.interface';
-import { parseAiJson } from '../../../../ai-engine/utils/ai-json.util';
-import type { ReceivedDocumentPagesService } from '../../../received-documents/services/received-document-pages.service';
+import type { AIMessage } from '../../../../ai-engine/interfaces/ai-provider.interface';
+import type { AiDocumentPage, DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
+import { pagesMessageContent } from '@common/ai-ingest/documents/page-content';
+import { buildFormInstruction } from '@common/ai-ingest/documents/form-instruction';
+import { detectQueuedDocument } from '@common/ai-ingest/documents/queued-document';
+import {
+  AiExtractionError,
+  AiExtractionService,
+  ExtractionSchema,
+  newIngestQuotaKey,
+} from '@common/ai-ingest/extraction/ai-extraction.service';
+import type { DocumentIngestProfile } from '@common/ai-ingest/profiles/ingest-profile.interface';
 import {
   TEMPLATE_ENTITY_TYPES,
   TEMPLATE_FIELD_TYPES,
@@ -16,8 +25,47 @@ import { templateJsonSchemaText } from '../template-json/template-json.schema';
 export const TEMPLATE_BUILDER_APP_KEY = 'data_collection_template_builder';
 /** Pages sent to the model: a form rarely needs more, and each page costs tokens. */
 export const TEMPLATE_DRAFT_MAX_PAGES = 3;
+/** Upload ceiling; the page preparation refuses anything larger too. */
+export const TEMPLATE_DRAFT_MAX_BYTES = 10 * 1024 * 1024;
+/** Longest edge of a photo: the 2048 px this reader always sent. */
+const TEMPLATE_DRAFT_IMAGE_MAX_EDGE = 2048;
 
-const MAX_AI_CONTENT_BYTES = 1024 * 1024;
+/**
+ * Lenient shape of the answer for the shared extractor: any JSON object
+ * passes, so the domain validator (`validateTemplateJson`) keeps judging the
+ * template and its repair keeps naming errors by path, as before.
+ */
+const TEMPLATE_DRAFT_SCHEMA: ExtractionSchema = {
+  name: 'data_collection_template',
+  schema: {
+    type: 'object',
+    properties: {
+      schema: { type: 'string' },
+      name: { type: 'string' },
+      description: { type: 'string' },
+      icon: { type: 'string' },
+      entity_type: { type: 'string' },
+      tabs: { type: 'array' },
+      sections: { type: 'array' },
+    },
+  },
+};
+
+/**
+ * ai-ingest profile `data_collection_template` (`mode: document`): a PDF of up
+ * to 10 pages or one photo, of which the first 3 pages go in ONE call.
+ */
+export const DATA_COLLECTION_TEMPLATE_INGEST_PROFILE: DocumentIngestProfile = {
+  key: 'data_collection_template',
+  mode: 'document',
+  documentSchema: TEMPLATE_DRAFT_SCHEMA,
+  limits: {
+    maxPages: 10,
+    pagesPerBatch: TEMPLATE_DRAFT_MAX_PAGES,
+    maxBytes: TEMPLATE_DRAFT_MAX_BYTES,
+  },
+};
+
 const MAX_REPAIR_ECHO_CHARS = 60_000;
 const MAX_REPAIR_ERRORS = 50;
 const MAX_JSON_DEPTH = 20;
@@ -33,8 +81,9 @@ export interface TemplateDraftFile {
 
 /** Collaborators of the extraction. No job state: the queue only calls it. */
 export interface TemplateDraftContext {
-  aiEngine: Pick<AIEngineService, 'run' | 'assertVisionModelLinked'>;
-  pages: Pick<ReceivedDocumentPagesService, 'prepare'>;
+  aiEngine: Pick<AIEngineService, 'assertVisionModelLinked'>;
+  pages: Pick<DocumentPagesService, 'prepareForAi'>;
+  extraction: Pick<AiExtractionService, 'extract'>;
 }
 
 /**
@@ -51,10 +100,18 @@ const INSTRUCTION =
   'Build the data collection template for this form. Return ONLY the JSON object defined in your system instructions.';
 
 /**
- * Pure extraction `(files, ctx) => { json, errors }`: prepares the pages
- * (native PDF text + page images, at most 3), asks the AI Engine for a
- * `vendix.data-collection-template/v1` JSON, validates it with the domain
- * validator and makes ONE repair call with the errors by path when needed.
+ * Pure extraction `(files, ctx) => { json, errors }` on the shared ai-ingest
+ * reader (plan ia-cargas, profile `data_collection_template`):
+ *
+ * 1. `DocumentPagesService.prepareForAi`: PDF native text with its page image,
+ *    photos through the shared image prep; the first 3 pages are sent.
+ * 2. `AiExtractionService.extract`: same app, prompt and variables; a non-JSON
+ *    answer gets the extractor's repair. Every call of one draft shares ONE
+ *    quota key, so a draft charges one unit as every other AI load.
+ * 3. The domain validator judges the template; when it fails, ONE repair call
+ *    carries the errors by path. A repair that cannot improve it keeps the
+ *    first draft with its errors so the user still has something to edit.
+ *
  * Never writes templates or fields: the result is only a draft.
  */
 export async function buildTemplateDraftFromFiles(
@@ -73,32 +130,31 @@ export async function buildTemplateDraftFromFiles(
     field_types: TEMPLATE_FIELD_TYPES.join(', '),
     entity_types: TEMPLATE_ENTITY_TYPES.join(', '),
   };
-  const ask = (messages: AIMessage[]) => askModel(ctx, variables, messages);
+  const quotaKey = newIngestQuotaKey();
+  const ask = (messages: AIMessage[], attempt: number) =>
+    askModel(ctx, { variables, messages, quotaKey, attempt });
 
-  const first = await ask([await pagesMessage(file, ctx)]);
-  const firstParsed = tryParse(first);
+  const first = checkBounded(await ask([await pagesMessage(file, ctx)], 1));
 
-  if (firstParsed.ok) {
-    const validation = validateTemplateJson(firstParsed.value);
-    if (validation.ok) return { json: validation.value, errors: [] };
+  const validation = first.ok
+    ? validateTemplateJson(first.value)
+    : { ok: false as const, errors: [{ path: '', message: `Invalid JSON: ${first.reason}` }] };
+  if (validation.ok) return { json: validation.value, errors: [] };
 
-    // Keep the first draft if the repair cannot improve it: the user still
-    // gets something to edit instead of a dry failure.
-    let repaired: string;
-    try {
-      repaired = await ask([repairMessage(first, validation.errors)]);
-    } catch {
-      return { json: firstParsed.value, errors: validation.errors };
-    }
-    const repairedParsed = tryParse(repaired);
-    if (!repairedParsed.ok) return { json: firstParsed.value, errors: validation.errors };
-    return toResult(repairedParsed.value);
+  // Keep the first draft if the repair cannot improve it: the user still
+  // gets something to edit instead of a dry failure.
+  let repaired: ReturnType<typeof checkBounded>;
+  try {
+    repaired = checkBounded(await ask([repairMessage(first.ok ? first.value : first.raw, validation.errors)], 2));
+  } catch (error) {
+    if (first.ok) return { json: first.value, errors: validation.errors };
+    throw error;
   }
-
-  const repaired = await ask([repairMessage(first, [{ path: '', message: `Invalid JSON: ${firstParsed.reason}` }])]);
-  const repairedParsed = tryParse(repaired);
-  if (!repairedParsed.ok) throw new VendixHttpException(ErrorCodes.DCOL_AI_002);
-  return toResult(repairedParsed.value);
+  if (!repaired.ok) {
+    if (first.ok) return { json: first.value, errors: validation.errors };
+    throw new VendixHttpException(ErrorCodes.DCOL_AI_002);
+  }
+  return toResult(repaired.value);
 }
 
 function toResult(value: unknown): TemplateDraftResult {
@@ -107,22 +163,35 @@ function toResult(value: unknown): TemplateDraftResult {
 }
 
 async function pagesMessage(file: TemplateDraftFile, ctx: TemplateDraftContext): Promise<AIMessage> {
-  let prepared: Awaited<ReturnType<TemplateDraftContext['pages']['prepare']>>;
+  let pages: AiDocumentPage[];
+  let pageCount: number;
   try {
-    prepared = await ctx.pages.prepare({
+    const detected = detectQueuedDocument({
       buffer: file.buffer,
-      mimetype: file.mimeType,
-      size: file.size,
       originalname: file.originalName,
+      mimetype: file.mimeType,
     });
+    const profile = DATA_COLLECTION_TEMPLATE_INGEST_PROFILE.limits;
+    const prepared = await ctx.pages.prepareForAi(
+      { buffer: file.buffer, mimetype: detected.mime, size: file.buffer.length, originalname: file.originalName },
+      {
+        maxPages: profile.maxPages,
+        maxBytes: profile.maxBytes,
+        imageMaxEdge: TEMPLATE_DRAFT_IMAGE_MAX_EDGE,
+        // A form photo stays ONE image and a PDF page keeps its layout image.
+        splitTallImages: false,
+        renderTextPages: true,
+      },
+    );
+    pages = prepared.pages.slice(0, profile.pagesPerBatch);
+    pageCount = prepared.page_count;
   } catch (error) {
-    const detail = error instanceof BadRequestException ? ` ${error.message}` : '';
+    const detail = error instanceof HttpException && error.getStatus() < 500 ? ` ${error.message}` : '';
     throw new VendixHttpException(
       ErrorCodes.DCOL_AI_004,
       `No pudimos leer las páginas del documento.${detail} Si es un PDF escaneado, sube una foto del formulario (JPG o PNG).`,
     );
   }
-  const pages = prepared.pages.slice(0, TEMPLATE_DRAFT_MAX_PAGES);
   if (!pages.length) {
     throw new VendixHttpException(
       ErrorCodes.DCOL_AI_004,
@@ -130,26 +199,16 @@ async function pagesMessage(file: TemplateDraftFile, ctx: TemplateDraftContext):
     );
   }
 
-  const content: AIMessageContentPart[] = [{ type: 'text', text: INSTRUCTION }];
-  if (prepared.page_count > pages.length) {
-    content.push({
-      type: 'text',
-      text: `Only the first ${pages.length} of ${prepared.page_count} pages are attached.`,
-    });
+  let instruction = buildFormInstruction(INSTRUCTION, pages, { totalPages: pages.length, totalBatches: 1 });
+  if (pageCount > pages.length) {
+    instruction += `\n\nOnly the first ${pages.length} of ${pageCount} pages are attached.`;
   }
-  for (const page of pages) {
-    const text = page.text.trim();
-    content.push({
-      type: 'text',
-      text: `Page ${page.page_number}.${text ? ` Text extracted from the PDF:\n${text}` : ' No extracted text: read the image.'}`,
-    });
-    content.push({ type: 'image_url', image_url: { url: page.data_uri, detail: 'high' } });
-  }
-  return { role: 'user', content };
+  return { role: 'user', content: pagesMessageContent(instruction, pages) };
 }
 
-function repairMessage(previous: string, errors: TemplateJsonError[]): AIMessage {
-  const echo = previous.length > MAX_REPAIR_ECHO_CHARS ? `${previous.slice(0, MAX_REPAIR_ECHO_CHARS)}…` : previous;
+function repairMessage(previous: unknown, errors: TemplateJsonError[]): AIMessage {
+  const text = typeof previous === 'string' ? previous : JSON.stringify(previous);
+  const echo = text.length > MAX_REPAIR_ECHO_CHARS ? `${text.slice(0, MAX_REPAIR_ECHO_CHARS)}…` : text;
   const list = errors
     .slice(0, MAX_REPAIR_ERRORS)
     .map((e) => `- ${e.path || '(root)'}: ${e.message}`)
@@ -164,36 +223,45 @@ function repairMessage(previous: string, errors: TemplateJsonError[]): AIMessage
   };
 }
 
+/**
+ * One call through the shared extractor. Its failures keep this reader's
+ * error contract: cut answer → DCOL_AI_003, non-JSON after the extractor's
+ * repair → DCOL_AI_002, provider failure → its Vendix code (the queue
+ * classifies quota/credits/rate limit from it) or DCOL_AI_005.
+ */
 async function askModel(
   ctx: TemplateDraftContext,
-  variables: Record<string, string>,
-  messages: AIMessage[],
-): Promise<string> {
-  const response = await ctx.aiEngine.run(TEMPLATE_BUILDER_APP_KEY, variables, messages);
-  if (!response?.success) {
-    const code = response?.error_code;
+  call: { variables: Record<string, string>; messages: AIMessage[]; quotaKey: string; attempt: number },
+): Promise<unknown> {
+  try {
+    return await ctx.extraction.extract<unknown>({
+      appKey: TEMPLATE_BUILDER_APP_KEY,
+      schema: DATA_COLLECTION_TEMPLATE_INGEST_PROFILE.documentSchema,
+      messages: call.messages,
+      quotaKey: call.quotaKey,
+      variables: call.variables,
+      attempt: call.attempt,
+    });
+  } catch (error) {
+    if (!(error instanceof AiExtractionError)) throw error;
+    if (error.failure === 'truncated') throw new VendixHttpException(ErrorCodes.DCOL_AI_003);
+    if (error.failure === 'invalid') throw new VendixHttpException(ErrorCodes.DCOL_AI_002);
+    const code = error.response?.error_code;
     const known = code ? findErrorCodeEntry(code) : undefined;
     if (known) throw new VendixHttpException(known);
     throw new VendixHttpException(ErrorCodes.DCOL_AI_005);
   }
-  if (response.finish_reason === 'length') throw new VendixHttpException(ErrorCodes.DCOL_AI_003);
-  const content = typeof response.content === 'string' ? response.content : '';
-  if (Buffer.byteLength(content, 'utf8') > MAX_AI_CONTENT_BYTES) throw new VendixHttpException(ErrorCodes.DCOL_AI_003);
-  return content;
 }
 
-function tryParse(content: string): { ok: true; value: unknown } | { ok: false; reason: string } {
-  if (!content.trim()) return { ok: false, reason: 'empty answer' };
-  try {
-    const value = parseAiJson(content);
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-      return { ok: false, reason: 'the answer is not a JSON object' };
-    }
-    if (!isBounded(value)) return { ok: false, reason: 'the JSON is too deep or too large' };
-    return { ok: true, value };
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : 'unparseable' };
+/** The extractor already parsed a JSON object; bound its size and depth. */
+function checkBounded(
+  value: unknown,
+): { ok: true; value: unknown } | { ok: false; reason: string; raw: unknown } {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, reason: 'the answer is not a JSON object', raw: value };
   }
+  if (!isBounded(value)) return { ok: false, reason: 'the JSON is too deep or too large', raw: '' };
+  return { ok: true, value };
 }
 
 function isBounded(value: unknown): boolean {
