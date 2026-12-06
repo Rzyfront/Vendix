@@ -61,7 +61,16 @@ export interface CrmStage {
   color: string | null;
   sort_order?: number;
   is_active?: boolean;
+  /** QUI-1135: on entering the stage, add the customer to this segment (null = off). */
+  on_enter_add_segment_id?: number | null;
+  /** QUI-1135: on entering the stage, remove the customer from this segment (null = off). */
+  on_enter_remove_segment_id?: number | null;
 }
+
+/** QUI-1135: where a manual segment change is made from (shown in the customer history). */
+export type CrmSegmentOrigin =
+  | { source: 'pipeline'; opportunity_id: number }
+  | { source: 'task'; task_id: number };
 
 export interface CrmRfm {
   period_days: number;
@@ -107,7 +116,8 @@ export type CrmTimelineType =
   | 'booking'
   | 'message'
   | 'task'
-  | 'note';
+  | 'note'
+  | 'segment';
 
 export interface CrmTimelineItem {
   type: CrmTimelineType;

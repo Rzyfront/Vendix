@@ -17,9 +17,13 @@ function setup() {
         { id: 5, name: 'Mayoristas', filter: { op: 'and', rules: [] }, is_dynamic: false },
         { id: 7, name: 'Roto', filter: DELETED_TAG_RULE, is_dynamic: true },
       ]),
-      findFirst: jest
-        .fn()
-        .mockResolvedValue({ id: 5, filter: { op: 'and', rules: [] }, is_dynamic: false }),
+      // Answers the segment asked for, as `findFirst({ where: { id } })` does.
+      findFirst: jest.fn(async ({ where }: { where: { id: number } }) => ({
+        id: where.id,
+        name: where.id === 5 ? 'Mayoristas' : `Segmento ${where.id}`,
+        filter: { op: 'and', rules: [] },
+        is_dynamic: false,
+      })) as jest.Mock,
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     crm_segment_members: {
@@ -30,6 +34,9 @@ function setup() {
       createMany: jest.fn().mockResolvedValue({ count: 1 }),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    crm_segment_member_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+    crm_opportunities: { findFirst: jest.fn().mockResolvedValue(null) },
+    crm_tasks: { findFirst: jest.fn().mockResolvedValue(null) },
     crm_customer_tags: {
       findMany: jest.fn().mockResolvedValue([
         { customer_id: ANA, tag: { id: 4, name: 'VIP', color: null } },
@@ -130,7 +137,7 @@ describe('CrmSegmentMembersService', () => {
       where: { segment_id: 3, customer_id: LUIS },
     });
     expect(prisma.crm_segments.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 5 } }),
+      expect.objectContaining({ where: { id: 3 } }),
     );
   });
 
@@ -164,5 +171,134 @@ describe('CrmSegmentMembersService', () => {
     expect(prisma.crm_segment_members.createMany).not.toHaveBeenCalled();
     expect(prisma.crm_segment_members.deleteMany).not.toHaveBeenCalled();
     expect(prisma.crm_segments.updateMany).not.toHaveBeenCalled();
+  });
+
+  describe('history of segment changes (QUI-1135)', () => {
+    it('a real add writes one history row with who, from where and the segment name', async () => {
+      const { service, prisma } = setup();
+      await as(() =>
+        service.add(ANA, 5, {
+          source: 'pipeline',
+          source_label: 'Venta de uniformes',
+          opportunity_id: 30,
+          stage_id: 2,
+        }),
+      );
+      expect(prisma.crm_segment_member_events.create).toHaveBeenCalledWith({
+        data: {
+          store_id: STORE,
+          segment_id: 5,
+          segment_name: 'Mayoristas',
+          customer_id: ANA,
+          action: 'added',
+          source: 'pipeline',
+          source_label: 'Venta de uniformes',
+          opportunity_id: 30,
+          task_id: null,
+          stage_id: 2,
+          created_by_user_id: 9,
+        },
+      });
+    });
+
+    it('without an origin the change is manual (the profile and Vex keep working)', async () => {
+      const { service, prisma } = setup();
+      await as(() => service.remove(ANA, 5));
+      expect(prisma.crm_segment_member_events.create.mock.calls[0][0].data).toMatchObject({
+        action: 'removed',
+        source: 'manual',
+        source_label: null,
+      });
+    });
+
+    it('adding someone already in, or removing someone not in, writes no history', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_segment_members.createMany.mockResolvedValue({ count: 0 });
+      prisma.crm_segment_members.deleteMany.mockResolvedValue({ count: 0 });
+      await as(() => service.add(ANA, 5));
+      await as(() => service.remove(ANA, 5));
+      expect(prisma.crm_segment_member_events.create).not.toHaveBeenCalled();
+      expect(prisma.crm_segments.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('the pipeline origin must be an opportunity of that customer and its title is read here', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_opportunities.findFirst.mockResolvedValue({ id: 30, title: 'Uniformes', stage_id: 2 });
+      const origin = await as(() =>
+        service.resolveOrigin(ANA, { source: 'pipeline', opportunity_id: 30 }),
+      );
+      expect(prisma.crm_opportunities.findFirst).toHaveBeenCalledWith({
+        where: { id: 30, customer_id: ANA },
+        select: { id: true, title: true, stage_id: true },
+      });
+      expect(origin).toEqual({
+        source: 'pipeline',
+        source_label: 'Uniformes',
+        opportunity_id: 30,
+        stage_id: 2,
+      });
+
+      prisma.crm_opportunities.findFirst.mockResolvedValue(null);
+      expect(
+        await code(as(() => service.resolveOrigin(ANA, { source: 'pipeline', opportunity_id: 31 }))),
+      ).toBe('CRM_OPPORTUNITY_001');
+    });
+
+    it('the task origin must be a task of that customer', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_tasks.findFirst.mockResolvedValue({ id: 70, title: 'Llamar', opportunity_id: null });
+      expect(await as(() => service.resolveOrigin(ANA, { source: 'task', task_id: 70 }))).toEqual({
+        source: 'task',
+        source_label: 'Llamar',
+        task_id: 70,
+        opportunity_id: null,
+      });
+      prisma.crm_tasks.findFirst.mockResolvedValue(null);
+      expect(
+        await code(as(() => service.resolveOrigin(ANA, { source: 'task', task_id: 71 }))),
+      ).toBe('CRM_TASK_001');
+      expect(await as(() => service.resolveOrigin(ANA, {}))).toEqual({ source: 'manual' });
+    });
+
+    it('a stage rule removes from one segment and adds to another, marked as automatic', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_segments.findFirst.mockImplementation(async ({ where }: { where: { id: number } }) => ({
+        id: where.id,
+        name: where.id === 5 ? 'Mayoristas' : 'Prospectos',
+        filter: { op: 'and', rules: [] },
+        is_dynamic: false,
+      }));
+      const applied = await as(() =>
+        service.applyStageRule(
+          ANA,
+          { id: 2, name: 'Negociación', on_enter_add_segment_id: 5, on_enter_remove_segment_id: 6 },
+          30,
+        ),
+      );
+      expect(applied).toEqual({ added: 5, removed: 6 });
+      const rows = prisma.crm_segment_member_events.create.mock.calls.map((call: any) => call[0].data);
+      expect(rows).toEqual([
+        expect.objectContaining({ action: 'removed', segment_id: 6, source: 'stage_rule', source_label: 'Negociación', stage_id: 2, opportunity_id: 30 }),
+        expect.objectContaining({ action: 'added', segment_id: 5, source: 'stage_rule', source_label: 'Negociación', stage_id: 2, opportunity_id: 30 }),
+      ]);
+    });
+
+    it('a stage rule pointing to a deleted segment, or failing, never throws', async () => {
+      const { service, prisma } = setup();
+      // Remove (segment 6) fails in the database; add (segment 5) was deleted.
+      prisma.crm_segments.findFirst
+        .mockResolvedValueOnce({ id: 6, name: 'Prospectos', filter: { op: 'and', rules: [] }, is_dynamic: false })
+        .mockResolvedValueOnce(null);
+      prisma.crm_segment_members.deleteMany.mockRejectedValueOnce(new Error('db down'));
+      const applied = await as(() =>
+        service.applyStageRule(
+          ANA,
+          { id: 2, name: 'Negociación', on_enter_add_segment_id: 5, on_enter_remove_segment_id: 6 },
+          30,
+        ),
+      );
+      expect(applied).toEqual({ added: null, removed: null });
+      expect(prisma.crm_segment_member_events.create).not.toHaveBeenCalled();
+    });
   });
 });

@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsObject,
@@ -101,4 +102,28 @@ export class CrmMembershipsQueryDto {
   @IsInt({ each: true })
   @Min(1, { each: true })
   customer_ids!: number[];
+}
+
+/**
+ * QUI-1135: where a manual segment change is made from, so the customer
+ * history shows it. `pipeline` needs the opportunity and `task` the task, both
+ * of that customer; without a source the change is `manual` (the profile).
+ * The stage rule (`stage_rule`) is applied by the server only.
+ */
+export class CrmSegmentChangeOriginDto {
+  @IsOptional()
+  @IsIn(['manual', 'pipeline', 'task'])
+  source?: 'manual' | 'pipeline' | 'task';
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  opportunity_id?: number;
+
+  @IsOptional()
+  @Transform(toInt)
+  @IsInt()
+  @Min(1)
+  task_id?: number;
 }

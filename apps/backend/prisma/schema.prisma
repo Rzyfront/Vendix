@@ -324,6 +324,8 @@ model users {
   crm_created_customer_tags  crm_customer_tags[]          @relation("crm_customer_tags_created_by")
   crm_segment_memberships    crm_segment_members[]        @relation("crm_segment_members_customer")
   crm_created_segment_members crm_segment_members[]       @relation("crm_segment_members_created_by")
+  crm_segment_events          crm_segment_member_events[] @relation("crm_segment_member_events_customer")
+  crm_created_segment_events  crm_segment_member_events[] @relation("crm_segment_member_events_created_by")
   crm_created_segments       crm_segments[]               @relation("crm_segments_created_by")
   crm_opportunities          crm_opportunities[]          @relation("crm_opportunities_customer")
   crm_owned_opportunities    crm_opportunities[]          @relation("crm_opportunities_owner")
@@ -1322,6 +1324,7 @@ model stores {
   crm_tags              crm_tags[]
   crm_customer_tags     crm_customer_tags[]
   crm_segment_members   crm_segment_members[]
+  crm_segment_member_events crm_segment_member_events[]
   crm_segments          crm_segments[]
   crm_pipelines         crm_pipelines[]
   crm_stage_templates   crm_stage_templates[]
@@ -16847,6 +16850,10 @@ model crm_segments {
   created_by users?          @relation("crm_segments_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   campaigns  crm_campaigns[]
   members    crm_segment_members[]
+  events     crm_segment_member_events[]
+  /// Etapas que agregan / quitan clientes de este segmento al entrar (QUI-1135).
+  stages_adding   crm_pipeline_stages[] @relation("crm_stage_on_enter_add_segment")
+  stages_removing crm_pipeline_stages[] @relation("crm_stage_on_enter_remove_segment")
 
   @@unique([store_id, name])
 }
@@ -16868,6 +16875,35 @@ model crm_segment_members {
 
   @@id([segment_id, customer_id])
   @@index([store_id, customer_id])
+}
+
+/// Historial de entradas y salidas de segmento de un cliente (QUI-1135): quién,
+/// desde dónde (`source`: manual | pipeline | stage_rule | task) y cuándo. Solo
+/// se escribe cuando la pertenencia manual cambia de verdad. `segment_name` y
+/// `source_label` guardan el nombre del momento, así el historial sobrevive a
+/// borrados y renombres.
+model crm_segment_member_events {
+  id                 Int      @id @default(autoincrement())
+  store_id           Int
+  segment_id         Int?
+  segment_name       String   @db.VarChar(120)
+  customer_id        Int
+  /// added | removed
+  action             String   @db.VarChar(10)
+  source             String   @db.VarChar(20)
+  source_label       String?  @db.VarChar(200)
+  opportunity_id     Int?
+  task_id            Int?
+  stage_id           Int?
+  created_by_user_id Int?
+  created_at         DateTime @default(now()) @db.Timestamp(6)
+
+  store      stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  segment    crm_segments? @relation(fields: [segment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  customer   users         @relation("crm_segment_member_events_customer", fields: [customer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  created_by users?        @relation("crm_segment_member_events_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([store_id, customer_id, created_at])
 }
 
 /// La DB lleva además un índice único parcial (`crm_pipelines_one_default_per_store`,
@@ -16916,9 +16952,15 @@ model crm_pipeline_stages {
   probability Int?
   color       String? @db.VarChar(20)
   is_active   Boolean @default(true)
+  /// QUI-1135: al entrar a la etapa, agregar el cliente a este segmento (NULL = apagado).
+  on_enter_add_segment_id    Int?
+  /// QUI-1135: al entrar a la etapa, quitar el cliente de este segmento (NULL = apagado).
+  on_enter_remove_segment_id Int?
 
   store         stores              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   pipeline      crm_pipelines       @relation(fields: [pipeline_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  on_enter_add_segment    crm_segments? @relation("crm_stage_on_enter_add_segment", fields: [on_enter_add_segment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  on_enter_remove_segment crm_segments? @relation("crm_stage_on_enter_remove_segment", fields: [on_enter_remove_segment_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   opportunities crm_opportunities[]
   store_users   store_users[]
   /// Tareas que, al completarse, mueven su oportunidad a esta etapa.

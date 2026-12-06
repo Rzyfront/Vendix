@@ -10,6 +10,7 @@ import {
   isStoreCustomer,
   resolveCrmViewer,
 } from '../shared/crm-access';
+import { CrmSegmentMembersService } from '../segments/crm-segment-members.service';
 import {
   CreateCrmOpportunityDto,
   CreateCrmStageDto,
@@ -36,6 +37,8 @@ export const STAGE_SELECT = {
   color: true,
   sort_order: true,
   is_active: true,
+  on_enter_add_segment_id: true,
+  on_enter_remove_segment_id: true,
 } as const;
 
 const OPPORTUNITY_INCLUDE = {
@@ -88,6 +91,7 @@ export class CrmPipelineService {
     private readonly prisma: StorePrismaService,
     private readonly audit: AuditService,
     private readonly bootstrap: StoreBootstrapHelper,
+    private readonly segmentMembers: CrmSegmentMembersService,
   ) {}
 
   /** Pipelines with their stages; creates "Ventas" if the store has none. */
@@ -138,6 +142,7 @@ export class CrmPipelineService {
     const viewer = this.viewer();
     this.assertCanConfigure(viewer);
     const stage = await this.findStage(stageId);
+    await this.assertRuleSegments(dto);
     if (dto.is_active === false && stage.is_active) {
       const open = await this.prisma.crm_opportunities.count({
         where: { stage_id: stageId, status: 'open' },
@@ -155,6 +160,12 @@ export class CrmPipelineService {
           ...(dto.color !== undefined ? { color: dto.color } : {}),
           ...(dto.sort_order !== undefined ? { sort_order: dto.sort_order } : {}),
           ...(dto.is_active !== undefined ? { is_active: dto.is_active } : {}),
+          ...(dto.on_enter_add_segment_id !== undefined
+            ? { on_enter_add_segment_id: dto.on_enter_add_segment_id }
+            : {}),
+          ...(dto.on_enter_remove_segment_id !== undefined
+            ? { on_enter_remove_segment_id: dto.on_enter_remove_segment_id }
+            : {}),
         },
       });
     } catch (error) {
@@ -395,6 +406,7 @@ export class CrmPipelineService {
       include: OPPORTUNITY_INCLUDE,
     });
     await this.syncCustomerStage(dto.customer_id, stage.id);
+    await this.applyStageSegmentRule(dto.customer_id, stage, created.id);
     return this.toOpportunity(created);
   }
 
@@ -671,6 +683,9 @@ export class CrmPipelineService {
       data,
     });
     await this.syncCustomerStage(current.customer_id, stage.id);
+    if (stage.id !== current.stage_id) {
+      await this.applyStageSegmentRule(current.customer_id, stage, current.id);
+    }
     if (data.status !== current.status) {
       await this.auditChange(
         viewer,
@@ -681,6 +696,34 @@ export class CrmPipelineService {
       );
     }
     return this.toOpportunity(await this.findVisible(viewer, current.id));
+  }
+
+  /**
+   * QUI-1135: entering a stage applies its optional segment rule. Off when
+   * the stage has none; never blocks or undoes the stage change.
+   */
+  private async applyStageSegmentRule(
+    customerId: number,
+    stage: StageRow,
+    opportunityId: number,
+  ) {
+    if (!stage.on_enter_add_segment_id && !stage.on_enter_remove_segment_id) {
+      return;
+    }
+    await this.segmentMembers.applyStageRule(customerId, stage, opportunityId);
+  }
+
+  /** The segments a stage rule points to must exist in this store. */
+  private async assertRuleSegments(dto: UpdateCrmStageDto) {
+    const ids = [dto.on_enter_add_segment_id, dto.on_enter_remove_segment_id]
+      .filter((id): id is number => typeof id === 'number');
+    if (!ids.length) return;
+    const found = await this.prisma.crm_segments.count({
+      where: { id: { in: [...new Set(ids)] } },
+    });
+    if (found !== new Set(ids).size) {
+      throw new VendixHttpException(ErrorCodes.CRM_SEGMENT_002);
+    }
   }
 
   /**

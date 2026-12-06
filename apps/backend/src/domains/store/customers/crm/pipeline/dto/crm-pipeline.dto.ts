@@ -88,6 +88,23 @@ export class UpdateCrmStageDto {
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;
+
+  /**
+   * QUI-1135: on entering this stage, add the customer to this segment.
+   * `null` (default) turns the rule off.
+   */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  on_enter_add_segment_id?: number | null;
+
+  /** QUI-1135: on entering this stage, remove the customer from this segment. */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  on_enter_remove_segment_id?: number | null;
 }
 
 export class CrmOpportunitiesQueryDto {
