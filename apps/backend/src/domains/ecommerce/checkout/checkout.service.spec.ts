@@ -1038,6 +1038,19 @@ describe('CheckoutService - promotions and coupons', () => {
         expect(storePrisma.orders.update).not.toHaveBeenCalled();
       });
 
+      // QUI-1161: todas las líneas en $0 sin impuesto. No hay nada que
+      // facturar: no es un fallo y la orden no se marca.
+      it('orden sin valor a facturar (INVOICING_CREATE_004) ⇒ orden creada, sin marca ni error', async () => {
+        const { errorLog } = arrange(vendixError('INVOICING_CREATE_004'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(result.invoice_id).toBeNull();
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+        expect(errorLog).not.toHaveBeenCalledWith(expect.stringContaining('[INVOICING_CREATE_004]'));
+      });
+
       it('error genérico ⇒ igual que hoy: warn, sin marca, orden creada', async () => {
         const { warnLog, errorLog } = arrange(new Error('boom'));
 

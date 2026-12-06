@@ -1344,6 +1344,14 @@ export class CheckoutService {
       // emisión o área sin activar no marcan la orden; con el área activa, un
       // pendiente o fallo real la deja con «Factura sin emitir».
       const code = fiscalErrorCodeOf(error);
+      // QUI-1161: todas las líneas en $0 sin impuesto. No hay factura que
+      // emitir ni consecutivo gastado: no es un fallo y la orden no se marca.
+      if (code === ErrorCodes.INVOICING_CREATE_004.code) {
+        this.logger.log(
+          `Ecommerce order ${orderId}: nothing to invoice (all lines are $0 without tax).`,
+        );
+        return null;
+      }
       const is_plan = code === ErrorCodes.PLAN_MODULE_NOT_INCLUDED.code;
       if (is_plan || code?.startsWith('INVOICING_')) {
         this.logger.error(

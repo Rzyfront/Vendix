@@ -54,6 +54,13 @@ export interface PosFiscalStatus {
    * usuario a corregirlo. Opcional: un backend anterior no lo envía.
    */
   requirements?: InvoiceEmitReadinessFinding[];
+  /**
+   * Motivo tipado de un `not_applicable` que SÍ se le muestra al cajero.
+   * `nothing_to_invoice`: todas las líneas de la venta están en $0 y no hay
+   * factura electrónica que emitir (QUI-1161). Opcional: un backend anterior
+   * no lo envía.
+   */
+  reason?: 'nothing_to_invoice';
 }
 
 /**

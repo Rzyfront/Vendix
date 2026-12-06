@@ -943,6 +943,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este documento ya tiene una factura emitida. Anulala antes de emitir otra.',
   INVOICING_CREATE_003:
     'Los pedidos de venta no registran impuestos, asi que no se pueden facturar. Emite la factura desde la orden.',
+  // QUI-1161: todas las líneas en $0 sin impuesto. No es un error de la venta.
+  INVOICING_CREATE_004:
+    'Esta orden no tiene valor a facturar: todas sus líneas están en $0. No se emitió factura electrónica ni se usó ningún número.',
   // F2-R15: respaldo. `parseApiError` muestra primero el mensaje del backend,
   // que nombra el documento y los planes que lo incluyen.
   PLAN_MODULE_NOT_INCLUDED:

@@ -141,7 +141,11 @@ import {
 // compartida con mesas, pagos y remisiones: ver `createFromOrder`.
 import { resolveOrderLineTaxTotal } from '../taxes/utils/final-price.util';
 import { resolveCategoryTaxType } from '../shipping/utils/shipping-tax.util';
-import { projectOrderInvoiceLines } from './utils/order-invoice-lines.util';
+import {
+  orderHasBillableInvoiceLines,
+  projectOrderInvoiceLines,
+  selectBillableOrderInvoiceLines,
+} from './utils/order-invoice-lines.util';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 // F-090 remediación (Agente E, 2026-09-27) — resuelve la tarifa real de una
 // línea huérfana (población 3 de `aggregateOrderTaxes`) contra el catálogo
@@ -1137,6 +1141,42 @@ export class InvoicingService {
       holder_issue: holder.issue,
       cf_overridable: isCfOverridable(holder.issue),
     };
+  }
+
+  /**
+   * QUI-1161 — ¿la orden tiene algo que facturar?
+   *
+   * Lee las MISMAS líneas que `createFromOrder` (no canceladas, con sus filas
+   * de impuesto) y las juzga con el mismo criterio
+   * (`orderHasBillableInvoiceLines`): `false` sólo cuando todas valen $0 sin
+   * impuesto y no hay envío, el caso en que `createFromOrder` lanzaría
+   * `INVOICING_CREATE_004`. Es una lectura: no crea nada ni toca consecutivos.
+   *
+   * Una orden que no se encuentra devuelve `true`: decidir su 404 es de quien
+   * la vaya a facturar, no de esta pregunta.
+   */
+  async orderHasBillableLines(order_id: number): Promise<boolean> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        discount_amount: true,
+        shipping_cost: true,
+        order_items: {
+          where: { cancelled_at: null },
+          select: {
+            quantity: true,
+            total_price: true,
+            discount_amount: true,
+            tax_amount_item: true,
+            weight: true,
+            price_unit_quantity: true,
+            order_item_taxes: true,
+          },
+        },
+      },
+    });
+    if (!order) return true;
+    return orderHasBillableInvoiceLines(order);
   }
 
   /**
@@ -3486,12 +3526,38 @@ export class InvoicingService {
         { order_id: order.id, detail: `order_discount:${failure.code}` },
       );
     }
+    // QUI-1161 — LÍNEAS EN $0 FUERA DE LA FACTURA. Una línea que queda con
+    // base y cuota en cero (servicio de estación sin tarifa, cortesía, ítem
+    // descontado al 100 %) viajaba al XML con `LineExtensionAmount` 0 y sin
+    // precio de referencia: la DIAN la rechaza (FAW01) y la venta queda
+    // cobrada sin factura válida. Se excluye aquí, DESPUÉS del reparto del
+    // descuento (no recibe parte: su bruto es cero) y ANTES de armar líneas,
+    // cabecera y filas de impuesto, que leen todas este mismo conjunto. La
+    // línea sigue en la orden, el ticket y el detalle.
+    const billable = selectBillableOrderInvoiceLines(
+      order.order_items || [],
+      lineProjection.lines,
+    );
+    const orderItems = billable.items;
+    const projectedLines = billable.lines;
+    if (orderItems.length === 0 && Number(order.shipping_cost || 0) <= 0) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_CREATE_004,
+        `La orden #${order.id} no tiene valor a facturar: todas sus líneas están en $0 y sin impuesto. No se creó la factura electrónica ni se usó ningún número.`,
+        { order_id: order.id, excluded_lines: billable.excluded },
+      );
+    }
+    if (billable.excluded > 0) {
+      this.logger.log(
+        `Order #${order.id}: ${billable.excluded} línea(s) en $0 sin impuesto fuera de la factura electrónica (QUI-1161).`,
+      );
+    }
     // Filas de la orden con la base y las cuotas ya proyectadas: es lo que
     // agregan `aggregateOrderTaxes` y `computeOrderInvoiceSubtotal`, para que
     // cabecera, filas y líneas lean el MISMO número.
-    const projectedOrderItems = (order.order_items || []).map(
+    const projectedOrderItems = orderItems.map(
       (item: any, index: number) => {
-        const line = lineProjection.lines[index];
+        const line = projectedLines[index];
         if (line.reason === 'unchanged') return item;
         return {
           ...item,
@@ -3505,8 +3571,8 @@ export class InvoicingService {
         };
       },
     );
-    const productItems = (order.order_items || []).map((item: any, index: number) => {
-      const projectedLine = lineProjection.lines[index];
+    const productItems = orderItems.map((item: any, index: number) => {
+      const projectedLine = projectedLines[index];
       // Nombre-primero: la descripción del catálogo que trae la línea es
       // respaldo, nunca titular (ver `resolveOrderInvoiceLineDescription`).
       const description = resolveOrderInvoiceLineDescription(item);
@@ -3927,7 +3993,7 @@ export class InvoicingService {
     const split_order_line_taxes =
       needsOrderLineTaxSplit(taxGroups.size, orderLineTaxes) ||
       shippingTax.applies ||
-      lineProjection.lines.some((line) => line.reason !== 'unchanged');
+      projectedLines.some((line) => line.reason !== 'unchanged');
     // Forma base (ver arriba): el split ya se decidió con la inclusividad de
     // ORIGEN; lo que se persiste es base + cuota, así que toda fila de
     // tributo nace `is_inclusive = false` — el gate lee `tax.is_inclusive`
