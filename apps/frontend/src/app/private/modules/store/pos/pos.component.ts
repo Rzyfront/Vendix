@@ -92,6 +92,7 @@ import {
   PosProductService,
   Product,
   PosProductVariant,
+  BarcodeLookupResult,
 } from './services/pos-product.service';
 import { PosCustomerModalComponent } from './components/pos-customer-modal.component';
 import { PosHolderWarningComponent } from './components/pos-holder-warning.component';
@@ -2029,13 +2030,25 @@ export class PosComponent {
     }
 
     this.productService
-      .getProductByBarcode(code)
+      .lookupProductByBarcode(code)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((product: Product | null) => {
-        if (!product) {
+      .subscribe((result: BarcodeLookupResult) => {
+        if (result.status === 'not_found') {
           this.tryVariableBarcodeFallback(code, child);
           return;
         }
+
+        // QUI-1118 — código repetido (datos viejos): no se agrega a ciegas el
+        // que la base devuelva primero; el cajero lo elige a mano.
+        if (result.status === 'duplicated') {
+          this.toastService.error(
+            `El código ${code} está repetido en: ${result.matches.join(', ')}. ` +
+              'Búscalo por nombre para agregar el correcto y corrige el código en Productos.',
+          );
+          return;
+        }
+
+        const product = result.product;
 
         this.visibleProductSelection()?.showScannedProduct(product.name);
 
