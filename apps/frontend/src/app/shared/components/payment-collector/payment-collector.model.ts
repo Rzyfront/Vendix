@@ -212,6 +212,11 @@ export interface PaymentSubmit {
   method: PaymentMethod;
   /** Multi-tender legs (present only on split contado payments). */
   legs?: PaymentLeg[];
+  /**
+   * QUI-1160: the sale has nothing to charge ($0). No payment method travels
+   * and no payment row is created; `storePaymentMethodId` is `null`.
+   */
+  noCharge?: boolean;
 }
 
 /** Lightweight, catalog-free method option (AR/AP and other manual flows). */

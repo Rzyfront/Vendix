@@ -1093,3 +1093,92 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     );
   });
 });
+
+describe('PaymentCollectorComponent — QUI-1160 venta sin nada que cobrar', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let component: PaymentCollectorComponent;
+
+  const emitted = (): PaymentSubmit | undefined => {
+    let payload: PaymentSubmit | undefined;
+    const sub = component.submit.subscribe((p) => (payload = p));
+    component.triggerSubmit();
+    sub.unsubscribe();
+    return payload;
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCollectorComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+        { provide: PaymentMethodsCatalogService, useValue: multiCatalogMock },
+      ],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('context', 'pos');
+    fixture.componentRef.setInput('layout', 'stepped');
+    fixture.componentRef.setInput('allowCredit', true);
+    fixture.componentRef.setInput('requireCustomer', false);
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod]);
+    fixture.componentRef.setInput('amount', 0);
+  });
+
+  it('total $0 permitido: un solo paso «Sin costo» y finaliza sin método de pago', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.detectChanges();
+
+    expect(component.noChargeActive()).toBeTrue();
+    expect(component.subSteps()).toEqual([{ label: 'Sin costo' }]);
+    expect(component.montoIndex()).toBe(0);
+    expect(component.canConfirmAmount()).toBeTrue();
+    expect(component.canSubmit()).toBeTrue();
+    expect(fixture.nativeElement.textContent).toContain('No hay nada que cobrar');
+    expect(emitted()).toEqual(
+      jasmine.objectContaining({
+        noCharge: true,
+        storePaymentMethodId: null,
+        amount: 0,
+        mode: 'contado',
+      }),
+    );
+  });
+
+  it('el cliente obligatorio se sigue exigiendo al finalizar, no al confirmar', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.componentRef.setInput('requireCustomer', true);
+    fixture.detectChanges();
+
+    expect(component.canConfirmAmount()).toBeTrue();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('un reinicio a crédito vuelve a contado en el paso «Sin costo»', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.componentRef.setInput('initialMode', 'credito');
+    fixture.detectChanges();
+
+    expect(component.mode()).toBe('contado');
+    expect(component.subStep()).toBe(0);
+  });
+
+  it('sin permiso del padre, el total $0 sigue pidiendo método (sin regresión)', () => {
+    fixture.detectChanges();
+
+    expect(component.noChargeActive()).toBeFalse();
+    expect(component.subSteps().map((s) => s.label)).toEqual(['Forma de pago', 'Método', 'Monto']);
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('con valor a cobrar no hay paso «Sin costo» aunque el padre lo permita', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.componentRef.setInput('amount', 1000);
+    fixture.detectChanges();
+
+    expect(component.noChargeActive()).toBeFalse();
+    expect(component.canSubmit()).toBeFalse();
+  });
+});

@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
+import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import {
   OrderLineBookingsService,
@@ -1389,22 +1390,38 @@ export class PaymentsService {
         // QUI-576: con `collect_net_of_withholding` los tramos de un
         // multimétodo (siempre métodos directos) suman el NETO a cobrar =
         // total − retención sufrida. Sin la bandera, el bruto (histórico).
-        const paymentRoute = await this.resolvePosPaymentRoute(
-          tx,
-          createPosPaymentDto,
-          this.resolveDirectPayable(
-            this.roundMoney(
-              Number(
-                order?.grand_total ??
-                  order?.total_amount ??
-                  createPosPaymentDto.total_amount ??
-                  0,
-              ),
-            ),
-            wh.lines,
-            createPosPaymentDto.collect_net_of_withholding === true,
-          ).payable,
-        );
+        // QUI-1160 (PR #1683 P1-2): a sale with nothing of value («Sin costo»
+        // services at $0, no discount) has nothing to charge. It finishes
+        // without a payment method and leaves no $0 `payments` row. A 100 %
+        // coupon is not valueless: it keeps its $0 payment, which carries the
+        // discount entry. A table bill keeps the method (its session closes
+        // through the payment projection).
+        const noChargeSale =
+          !!createPosPaymentDto.requires_payment &&
+          !createPosPaymentDto.is_draft &&
+          createPosPaymentDto.store_payment_method_id == null &&
+          !(Array.isArray(createPosPaymentDto.payments) &&
+            createPosPaymentDto.payments.length > 0) &&
+          orderCreation.tableSessionOrderId == null &&
+          isValuelessOrder(order);
+        const paymentRoute = noChargeSale
+          ? { isDigitalPayment: false, isOnDelivery: false }
+          : await this.resolvePosPaymentRoute(
+              tx,
+              createPosPaymentDto,
+              this.resolveDirectPayable(
+                this.roundMoney(
+                  Number(
+                    order?.grand_total ??
+                      order?.total_amount ??
+                      createPosPaymentDto.total_amount ??
+                      0,
+                  ),
+                ),
+                wh.lines,
+                createPosPaymentDto.collect_net_of_withholding === true,
+              ).payable,
+            );
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
             throw new VendixHttpException(
@@ -2003,7 +2020,22 @@ export class PaymentsService {
         let paidSessionId: number | null = null;
         const { isDigitalPayment, isOnDelivery } = paymentRoute;
 
-        if (createPosPaymentDto.requires_payment && !isDigitalPayment) {
+        if (noChargeSale) {
+          // QUI-1160: nothing to charge, so no payment row; the order is paid
+          // in full and follows the same state path as a cash sale.
+          await this.updateOrderPaymentStatus(
+            tx,
+            order.id,
+            'succeeded',
+            deferToFulfillment,
+            hasKitchenItems,
+            {
+              fromState: order.state,
+              storeId: order.store_id,
+              organizationId: order.stores?.organization_id,
+            },
+          );
+        } else if (createPosPaymentDto.requires_payment && !isDigitalPayment) {
           // Direct methods (cash, card, bank_transfer) — process inside transaction
           payment = await this.processPosPaymentTransaction(
             tx,
@@ -2424,6 +2456,17 @@ export class PaymentsService {
                 });
               }
             }
+          } else if (noChargeSale && isImmediateHandover && inventoryCost > 0) {
+            // QUI-1160: a $0 sale with no payment still recognizes the cost of
+            // what left the shelf (5b), without any income entry.
+            this.eventEmitter.emit('order.completed', {
+              order_id: order.id,
+              order_number: order.order_number,
+              organization_id: order.stores?.organization_id,
+              store_id: createPosPaymentDto.store_id,
+              total_cost: inventoryCost,
+              user_id: user.id,
+            });
           }
 
           // 5c. Difere `credit_sale.created` hasta después del commit
@@ -2808,8 +2851,8 @@ export class PaymentsService {
             status: order.state,
             payment_status: payment
               ? payment.state
-              : isDigitalPayment
-                ? 'pending'
+              : noChargeSale
+                ? 'succeeded'
                 : 'pending',
             total_amount: order.grand_total,
             ...settlementSnapshot,

@@ -28,6 +28,11 @@ export interface PaymentRequest {
   bank_account_id?: number;
   /** Stable attempt key for an atomic Wallet + direct multi-tender charge. */
   idempotencyKey?: string;
+  /**
+   * QUI-1160: a sale with nothing of value ($0). No payment method travels and
+   * the backend finishes the sale without a payment row.
+   */
+  noCharge?: boolean;
   /** Optional restaurant tip, resolved to money before submitting. */
   tip_amount?: number;
   tip_type?: 'percentage' | 'fixed';
