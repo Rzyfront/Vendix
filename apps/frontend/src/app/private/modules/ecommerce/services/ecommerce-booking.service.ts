@@ -9,6 +9,8 @@ export interface AvailabilitySlot {
   date: string;
   start_time: string;
   end_time: string;
+  /** Day the slot ends when it is not its start day (a service that crosses midnight). */
+  end_date?: string;
   available: number;
   station_id?: number;
   station_name?: string;

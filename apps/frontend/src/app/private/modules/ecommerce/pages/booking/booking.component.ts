@@ -9,7 +9,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { EMPTY, of } from 'rxjs';
-import { catchError, distinctUntilChanged, switchMap } from 'rxjs/operators';
+import { catchError, distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
@@ -36,7 +36,11 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
-import { freeEntryClockSlots } from '../../../../../shared/utils/schedule-window.util';
+import {
+  endsOnLaterDayLabel,
+  entryEndDate,
+  freeEntryClockSlots,
+} from '../../../../../shared/utils/schedule-window.util';
 import {
   PlanQuote,
   isBookedPlan,
@@ -101,6 +105,45 @@ export class BookingComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
 
   constructor() {
+    // QUI-1155 pulido: the entries of a free booking come from the server (store hours and the
+    // variant duration, the same rule as the POS); the synthetic grid only backs a failed call.
+    toObservable(
+      computed(() => {
+        const date = this.selectedDate();
+        if (!date || !this.usesSyntheticSlots() || this.isDaysService()) return null;
+        return `${this.productId()}|${date.split('T')[0]}|${this.selectedVariantId() ?? ''}`;
+      }),
+    )
+      .pipe(
+        distinctUntilChanged(),
+        switchMap((key) => {
+          this.freeBookingServerSlots.set(null);
+          if (!key) {
+            this.freeBookingSlotsLoading.set(false);
+            return EMPTY;
+          }
+          const [productId, date, variantId] = key.split('|');
+          this.freeBookingSlotsLoading.set(true);
+          return this.bookingService
+            .getAvailability(Number(productId), date, date, variantId ? Number(variantId) : undefined)
+            .pipe(
+              map((response: { data?: AvailabilitySlot[] } | AvailabilitySlot[]) => {
+                const list = Array.isArray(response) ? response : response?.data;
+                if (!Array.isArray(list)) return null;
+                return list
+                  .filter((slot) => String(slot.date ?? date).slice(0, 10) === date && !!slot.start_time)
+                  .map((slot) => ({ time: slot.start_time, endTime: slot.end_time }));
+              }),
+              catchError(() => of(null)),
+            );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((slots) => {
+        this.freeBookingServerSlots.set(slots);
+        this.freeBookingSlotsLoading.set(false);
+      });
+
     // Quote once station, date and start time are chosen; switchMap drops stale calls.
     toObservable(
       computed(() => {
@@ -354,7 +397,12 @@ export class BookingComponent implements OnInit {
    * an hour runs its whole duration from it (the end time wraps past midnight), one of an
    * hour or less still ends inside the window.
    */
-  readonly freeBookingSlots = computed(() => freeEntryClockSlots(this.durationSource().minutes || 60));
+  readonly freeBookingSlots = computed(
+    () => this.freeBookingServerSlots() ?? freeEntryClockSlots(this.durationSource().minutes || 60),
+  );
+  /** Entries the server offers for the chosen date (null while loading, or when the call failed). */
+  readonly freeBookingServerSlots = signal<Array<{ time: string; endTime: string }> | null>(null);
+  readonly freeBookingSlotsLoading = signal(false);
 
   /**
    * `freeBookingSlots` filtered to hide past start times when the
@@ -990,10 +1038,21 @@ export class BookingComponent implements OnInit {
     return `${y}-${m}-${d}`;
   }
 
+  /**
+   * QUI-1155 pulido: «termina mañana 3:00 a. m.» when the chosen entry ends on a later day.
+   * The server end day of a slot wins; a free entry ends `duration` after its start.
+   */
+  endsOnLabel(startTime: string | null | undefined, endTime: string | null | undefined, endDate?: string | null): string | null {
+    const date = this.selectedDate()?.split('T')[0];
+    if (!date || !startTime || !endTime) return null;
+    const minutes = this.durationSource().minutes || 60;
+    return endsOnLaterDayLabel(date, endDate ?? entryEndDate(date, startTime, minutes), endTime);
+  }
+
   formatTime(time: string): string {
     const [hours, minutes] = time.split(':');
     const h = parseInt(hours, 10);
-    const suffix = h >= 12 ? 'PM' : 'AM';
+    const suffix = h >= 12 ? 'p. m.' : 'a. m.';
     const displayH = h > 12 ? h - 12 : h === 0 ? 12 : h;
     return `${displayH}:${minutes} ${suffix}`;
   }
