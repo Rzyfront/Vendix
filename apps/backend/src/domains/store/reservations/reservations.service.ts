@@ -1134,14 +1134,16 @@ export class ReservationsService {
     if (activeProviders === 0) return { checked: false, providers: [] };
 
     const day = date.slice(0, 10);
-    const endDate =
-      (await this.durationMultiDayEndDate(product, undefined, day, startTime, endTime)) ??
-      bookingEndDateFor(day, startTime, endTime);
+    // QUI-1123: the same end `create` saves — a service of N days ends exactly
+    // N x 24 h after its entry; other services keep the legacy end day.
+    const long = this.longServiceEndFor(product, null, day, startTime, endTime);
+    const end = long?.fixed ? long.endTime : endTime;
+    const endDate = long?.endDate ?? bookingEndDateFor(day, startTime, end);
     const providers = await this.availabilityService.getAvailableProvidersForSlot(
       productId,
       day,
       startTime,
-      endTime,
+      end,
       undefined,
       endDate,
     );
