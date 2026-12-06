@@ -22,18 +22,23 @@ export interface OrderGuestContact {
   document: string | null;
   /** Contact fields (nombre, teléfono, correo) that differ from the profile. */
   differences: string[];
-  /** Guest checkout order: its invoice always goes to Consumidor Final. */
+  /** Guest checkout order: invoiced to Consumidor Final unless the buyer sends «Datos de factura». */
   invoices_to_final_consumer: boolean;
 }
 
 const norm = (value?: string | null): string => (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 const clean = (value?: string | null): string | null => value?.trim() || null;
+/** Phone digits without the Colombian country code: `+57 300 111 2233` ≡ `3001112233`. */
+const normPhone = (value?: string | null): string => {
+  const digits = (value ?? '').replace(/\D/g, '');
+  return digits.length === 12 && digits.startsWith('57') ? digits.slice(2) : digits;
+};
 
 /**
  * Contact a guest typed at checkout (name, phone, email, document). The
  * customer profile is never overwritten with it and it is never used to
- * invoice: an order placed without a session is always invoiced to
- * Consumidor Final. Returns null for logged-in or POS orders.
+ * invoice: an order placed without a session is invoiced to Consumidor
+ * Final unless the buyer sends «Datos de factura». Returns null for logged-in or POS orders.
  */
 export function orderGuestContact(order: GuestContactSource | null | undefined): OrderGuestContact | null {
   if (!order) return null;
@@ -48,7 +53,7 @@ export function orderGuestContact(order: GuestContactSource | null | undefined):
   const profileName = [profile?.first_name, profile?.last_name].filter(Boolean).join(' ');
   const differences: string[] = [];
   if (name && norm(name) !== norm(profileName)) differences.push('nombre');
-  if (phone && norm(phone) !== norm(profile?.phone)) differences.push('teléfono');
+  if (phone && normPhone(phone) !== normPhone(profile?.phone)) differences.push('teléfono');
   if (email && norm(email) !== norm(profile?.email)) differences.push('correo');
 
   return {

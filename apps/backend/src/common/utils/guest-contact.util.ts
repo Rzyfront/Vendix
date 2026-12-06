@@ -41,7 +41,7 @@ export function toGuestContactColumns(
   return { contact_name: name, contact_phone: phone, contact_email: email };
 }
 
-/** Document columns of `orders` (see migration 20270223090000). */
+/** Document columns of `orders` (see migration 20270224090000). */
 export interface GuestDocumentColumns {
   contact_document_type: string | null;
   contact_document_number: string | null;
@@ -51,7 +51,8 @@ export interface GuestDocumentColumns {
  * Document a visitor typed at a guest checkout, shaped for the order row. It
  * is contact data only: never copied onto an existing customer's profile and
  * never used as the invoice acquirer (guest orders are invoiced to Consumidor
- * Final, see `orders.is_guest_checkout`). A NIT keeps only its
+ * Final unless the buyer sends «Datos de factura», see
+ * `orders.is_guest_checkout`). A NIT keeps only its
  * number (the DIAN derives the verification digit from it). Returns null when
  * no number was typed.
  */

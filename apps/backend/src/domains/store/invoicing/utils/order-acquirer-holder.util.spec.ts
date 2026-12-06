@@ -83,6 +83,36 @@ describe('order-acquirer-holder util', () => {
       expect(h).toMatchObject({ source: 'none', rail: 'final_consumer', issue: null });
     });
 
+    it.each(['pending', 'expired', 'failed'])(
+      'checkout link not sent by the buyer (request %s) → still Consumidor final',
+      (status) => {
+        const order = {
+          is_guest_checkout: true,
+          users: user(),
+          invoice_data_requests: [{ status, document_type: 'CC', document_number: '1098765432' }],
+        };
+        expect(isGuestCheckoutOrder(order)).toBe(true);
+        expect(evaluateOrderHolder(order)).toMatchObject({ source: 'none', rail: 'final_consumer' });
+      },
+    );
+
+    it.each(['submitted', 'processing', 'completed'])(
+      'buyer sent «Datos de factura» (request %s) → regular nominative flow with the linked profile',
+      (status) => {
+        const order = {
+          is_guest_checkout: true,
+          users: user(),
+          invoice_data_requests: [{ status, document_type: 'CC', document_number: '1020304050' }],
+        };
+        expect(isGuestCheckoutOrder(order)).toBe(false);
+        expect(evaluateOrderHolder(order)).toMatchObject({
+          source: 'customer',
+          rail: 'nominative',
+          document_number: '1020304050',
+        });
+      },
+    );
+
     it('a customer order without the flag keeps using the profile', () => {
       const order = { is_guest_checkout: false, users: user(), invoice_data_requests: [] };
       expect(isGuestCheckoutOrder(order)).toBe(false);

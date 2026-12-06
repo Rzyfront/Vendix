@@ -127,7 +127,7 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
     expect(data.customer_document_type).toBe('CC');
   });
 
-  describe('compra sin sesión (is_guest_checkout): siempre Consumidor final', () => {
+  describe('compra sin sesión (is_guest_checkout): Consumidor final por defecto', () => {
     const complete = { ...customer, last_name: 'Pérez' };
 
     it('invitado vinculado por correo a un cliente con documento: CF, sin correo, teléfono ni ficha fiscal', async () => {
@@ -155,6 +155,30 @@ describe('InvoicingService.createFromOrder — titular y force_final_consumer', 
       );
       expect(data.customer_tax_id).toBe('222222222222');
       expect(data.customer_name).toBe('Consumidor Final');
+    });
+
+    it('invitado con el enlace «Datos de factura» sin usar (pending): sigue saliendo a CF', async () => {
+      const data = await draft(undefined, complete, {
+        is_guest_checkout: true,
+        invoice_data_requests: [{ status: 'pending', document_type: null, document_number: null }],
+      });
+      expect(data.customer_tax_id).toBe('222222222222');
+      expect(data.customer_name).toBe('Consumidor Final');
+    });
+
+    it('invitado que envió «Datos de factura» (processRequest en curso): factura nominativa a la ficha vinculada, como hoy', async () => {
+      // `processRequest` vincula la ficha del comprador y deja la solicitud en
+      // `processing` antes de llamar a `createFromOrder`.
+      const data = await draft(undefined, complete, {
+        is_guest_checkout: true,
+        invoice_data_requests: [
+          { status: 'processing', document_type: 'CC', document_number: '1020304050', first_name: 'Juan', last_name: 'Pérez' },
+        ],
+      });
+      expect(data.customer_tax_id).toBe('1020304050');
+      expect(data.customer_name).toBe('Juan Pérez');
+      expect(data.customer_document_type).toBe('CC');
+      expect(data.customer_email).toBe('juan@x.co');
     });
 
     it('cliente con sesión (sin la marca): factura con su ficha como hoy', async () => {

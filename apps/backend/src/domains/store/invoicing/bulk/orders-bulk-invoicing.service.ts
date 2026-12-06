@@ -279,6 +279,7 @@ export class OrdersBulkInvoicingService {
           orderBy: { created_at: 'desc' },
           take: 1,
           select: {
+            status: true,
             document_type: true,
             document_number: true,
             first_name: true,

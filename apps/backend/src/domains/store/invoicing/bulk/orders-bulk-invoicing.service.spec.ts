@@ -193,6 +193,25 @@ describe('OrdersBulkInvoicingService', () => {
       expect(r.results[0]).toMatchObject({ payment: 'blocked', blocked_code: 'customer_required' });
     });
 
+    it('unpaid guest-checkout order whose buyer sent «Datos de factura»: credit to the linked customer, as before', async () => {
+      const { service } = build({
+        orders: [
+          order(1, {
+            is_guest_checkout: true,
+            payments: [],
+            state: 'created',
+            invoice_data_requests: [{ status: 'completed' }],
+          }),
+        ],
+      });
+      const r = await service.preview({ ids: [1] });
+      expect(r.results[0]).toMatchObject({
+        payment: 'to_credit',
+        blocked_code: null,
+        holder: { rail: 'nominative', source: 'customer' },
+      });
+    });
+
     it('unpaid order of the Consumidor final customer keeps the CF cash opt-in (not blocked)', async () => {
       const { service } = build({
         orders: [order(1, { users: customer({ document_number: '222222222222' }), payments: [], state: 'created' })],

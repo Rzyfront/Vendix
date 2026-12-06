@@ -3245,9 +3245,11 @@ export class InvoicingService {
     },
     opts?: Pick<CreateFromOrderOptions, 'force_final_consumer'>,
   ) {
-    // Compra sin sesión: SIEMPRE Consumidor final (regla del 6-dic), igual que
-    // el opt-in explícito, sin copiar correo, teléfono ni ficha fiscal del
-    // cliente vinculado por correo o teléfono.
+    // Compra sin sesión: Consumidor final por defecto (regla del 6-dic, opción
+    // B), igual que el opt-in explícito, sin copiar correo, teléfono ni ficha
+    // fiscal del cliente vinculado por correo o teléfono. Si el comprador
+    // envió «Datos de factura», `isGuestCheckoutOrder` es falso y la factura
+    // sale a la ficha que `processRequest` vinculó, como antes.
     if (isGuestCheckoutOrder(order)) {
       opts = { ...opts, force_final_consumer: true };
     }

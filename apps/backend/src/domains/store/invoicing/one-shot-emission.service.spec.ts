@@ -1140,6 +1140,18 @@ describe('OneShotEmissionService', () => {
         });
       });
 
+      it('pagada y el comprador envió «Datos de factura»: flujo nominativo normal con la ficha vinculada, sin forzar CF', async () => {
+        const { service, invoicing } = build({
+          order: baseOrder({
+            is_guest_checkout: true,
+            invoice_data_requests: [{ status: 'completed', document_type: 'CC', document_number: '1020304050' }],
+          }),
+        });
+        const r = await service.emitOrder(1);
+        expect(r.state).toBe('issued');
+        expect(invoicing.createFromOrder).toHaveBeenCalledWith(1);
+      });
+
       it('pedida a crédito: INVOICING_CREDIT_CUSTOMER_REQUIRED_001 y no emite', async () => {
         const { service, invoicing } = build({
           order: baseOrder({ is_guest_checkout: true, payments: [], state: 'created' }),

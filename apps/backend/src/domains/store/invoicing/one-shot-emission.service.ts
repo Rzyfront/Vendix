@@ -274,6 +274,7 @@ export class OneShotEmissionService {
           orderBy: { created_at: 'desc' },
           take: 1,
           select: {
+            status: true,
             document_type: true,
             document_number: true,
             first_name: true,
@@ -544,6 +545,7 @@ export class OneShotEmissionService {
       state: string;
       customer_id: number | null;
       is_guest_checkout?: boolean | null;
+      invoice_data_requests?: OrderHolderSourceRows['invoice_data_requests'];
       payment_form: string | null;
       grand_total: Prisma.Decimal | number | string | null;
       active_financial_split_id: number | null;
@@ -583,6 +585,7 @@ export class OneShotEmissionService {
       state: string;
       customer_id: number | null;
       is_guest_checkout?: boolean | null;
+      invoice_data_requests?: OrderHolderSourceRows['invoice_data_requests'];
       payments?: ReadonlyArray<{ state: string | null } & CodPromiseProbe> | null;
     },
     settled: Prisma.Decimal,
@@ -590,7 +593,8 @@ export class OneShotEmissionService {
     if (['cancelled', 'refunded'].includes(order.state)) return 'order_state';
     // Compra sin sesión: se factura a Consumidor final, que no es un deudor
     // identificable; el cliente vinculado por correo o teléfono no cuenta.
-    if (order.customer_id == null || order.is_guest_checkout === true) {
+    // Si el comprador envió «Datos de factura», su ficha es el titular.
+    if (order.customer_id == null || isGuestCheckoutOrder(order)) {
       return 'customer_required';
     }
     // Un cobro en vuelo (Wompi pendiente, tarjeta autorizada) cuenta como

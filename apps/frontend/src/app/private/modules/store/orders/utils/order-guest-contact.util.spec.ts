@@ -14,6 +14,11 @@ describe('orderGuestContact', () => {
     expect(orderGuestContact(null)).toBeNull();
   });
 
+  it('does not flag the phone as different for the +57 prefix or separators', () => {
+    const typed = orderGuestContact({ contact_phone: '+57 300 111 2233', is_guest_checkout: true, users });
+    expect(typed?.differences).toEqual([]);
+  });
+
   it('shows what was typed with no difference when it matches the profile', () => {
     const typed = orderGuestContact({
       contact_name: ' ana  pérez ',
