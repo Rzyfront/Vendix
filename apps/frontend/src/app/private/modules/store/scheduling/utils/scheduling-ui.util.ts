@@ -9,6 +9,7 @@ import type {
   FilterConfig,
 } from '../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { agendaUrl } from '../scheduling-tabs';
+import { SHOW_CANCELLED_KEY } from './cancelled-visibility.util';
 import type {
   SchedulingSources,
   SchedulingStatusGroup,
@@ -62,6 +63,8 @@ export function buildSchedulingFilters(
     type: 'multi-select',
     options: sources.status_groups.map((s) => ({ value: s.value, label: s.label })),
     placeholder: 'Todos los estados',
+    // Canceladas ocultas por defecto: la casilla las muestra (no acota datos).
+    checkbox: { key: SHOW_CANCELLED_KEY, label: 'Mostrar canceladas' },
   });
   if (sources.staff.length) {
     filters.push({

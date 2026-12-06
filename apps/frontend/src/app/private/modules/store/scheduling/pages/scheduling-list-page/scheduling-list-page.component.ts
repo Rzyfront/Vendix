@@ -13,11 +13,13 @@ import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Subscription, finalize } from 'rxjs';
 import {
+  ButtonComponent,
   CardComponent,
   DropdownAction,
   EmptyStateComponent,
   FilterConfig,
   FilterValues,
+  IconComponent,
   InputsearchComponent,
   ItemListCardConfig,
   OptionsDropdownComponent,
@@ -44,6 +46,15 @@ import {
 } from '../../interfaces/scheduling.interface';
 import { SchedulingApiService } from '../../services/scheduling-api.service';
 import { filterValuesToQuery } from '../../utils/scheduling-calendar.util';
+import {
+  SHOW_CANCELLED_KEY,
+  cancelledHidden,
+  cancelledOnlyQuery,
+  hiddenCancelledLabel,
+  isShowCancelled,
+  withCancelledVisibility,
+} from '../../utils/cancelled-visibility.util';
+import { AgendaCancelledPreferenceService } from '../../services/agenda-cancelled-preference.service';
 import { ProductionSseService } from '../../../restaurant-ops/production/services/production-sse.service';
 import { RescheduleRequestsCounterService } from '../../services/reschedule-requests-counter.service';
 import {
@@ -66,7 +77,9 @@ import {
   imports: [
     FormsModule,
     StickyHeaderComponent,
+    ButtonComponent,
     CardComponent,
+    IconComponent,
     InputsearchComponent,
     OptionsDropdownComponent,
     ResponsiveDataViewComponent,
@@ -123,6 +136,13 @@ import {
             <p class="mt-2 text-xs text-warning">
               Hay demasiados pedidos en el rango: acota las fechas para verlos todos.
             </p>
+          }
+          @if (hiddenCancelled() > 0) {
+            <div class="mt-2 flex items-center gap-2 text-xs text-text-secondary" data-testid="hidden-cancelled-hint">
+              <app-icon name="eye-off" [size]="14" />
+              <span>{{ hiddenCancelledText() }}</span>
+              <app-button variant="ghost" size="sm" (clicked)="showCancelled()">Mostrarlas</app-button>
+            </div>
           }
         </div>
 
@@ -187,7 +207,9 @@ export class SchedulingListPageComponent {
   private readonly shellActions = inject(ModuleShellActionsService);
   private readonly sse = inject(ProductionSseService);
   private readonly reschedules = inject(RescheduleRequestsCounterService);
+  private readonly cancelledPref = inject(AgendaCancelledPreferenceService);
   private loadSub: Subscription | null = null;
+  private hiddenSub: Subscription | null = null;
 
   /** Montada como pestaña de Agenda: sin cabecera propia. */
   readonly embedded = input(false);
@@ -201,7 +223,13 @@ export class SchedulingListPageComponent {
   readonly totalItems = signal(0);
   readonly truncated = signal(false);
   readonly search = signal('');
-  readonly filterValues = signal<FilterValues>({});
+  /** Canceladas ocultas por defecto; la casilla se recuerda por usuario. */
+  readonly filterValues = signal<FilterValues>(
+    this.cancelledPref.showCancelled('programacion') ? { [SHOW_CANCELLED_KEY]: 'true' } : {},
+  );
+  /** Canceladas que coinciden con la búsqueda pero están ocultas. */
+  readonly hiddenCancelled = signal(0);
+  readonly hiddenCancelledText = computed(() => hiddenCancelledLabel(this.hiddenCancelled()));
   readonly exportOpen = signal(false);
 
   readonly totalPages = computed(() => Math.max(1, Math.ceil(this.totalItems() / this.limit)));
@@ -214,7 +242,11 @@ export class SchedulingListPageComponent {
     () =>
       !!this.search() ||
       Object.entries(this.filterValues()).some(([key, value]) =>
-        key === 'show' ? false : Array.isArray(value) ? value.length > 0 : !!value,
+        key === 'show' || key === SHOW_CANCELLED_KEY
+          ? false
+          : Array.isArray(value)
+            ? value.length > 0
+            : !!value,
       ),
   );
 
@@ -383,9 +415,11 @@ export class SchedulingListPageComponent {
       this.totalItems.set(0);
       return;
     }
+    const query = this.query(sources);
+    this.loadHiddenCancelled(sources, query);
     if (!silent) this.loading.set(true);
     this.loadSub = this.api
-      .getEvents(this.query(sources))
+      .getEvents(query)
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.loading.set(false)),
@@ -413,9 +447,38 @@ export class SchedulingListPageComponent {
     if (this.hasBookings()) this.reschedules.watch(this.destroyRef);
   }
 
+  /**
+   * Al buscar con las canceladas ocultas, cuenta las que coinciden (misma
+   * consulta, solo canceladas, una fila) para avisar «Hay N canceladas
+   * ocultas». Sin búsqueda no se consulta nada extra.
+   */
+  private loadHiddenCancelled(sources: SchedulingSources, query: SchedulingQuery): void {
+    this.hiddenSub?.unsubscribe();
+    this.hiddenCancelled.set(0);
+    const selected = filterValuesToQuery(this.filterValues()).status_groups;
+    if (!query.search || !cancelledHidden(selected, isShowCancelled(this.filterValues()))) return;
+    if (!sources.types.length) return;
+    this.hiddenSub = this.api
+      .getEvents({ ...cancelledOnlyQuery(query), page: 1, limit: 1 })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => this.hiddenCancelled.set(res.meta?.total ?? res.data.length),
+        error: () => this.hiddenCancelled.set(0),
+      });
+  }
+
+  /** «Mostrarlas» del aviso: marca la casilla y recarga. */
+  showCancelled(): void {
+    this.onFilterChange({ ...this.filterValues(), [SHOW_CANCELLED_KEY]: 'true' });
+  }
+
   /** «Próximos» (desde hoy, cronológico) salvo que elijan fechas o «Todo». */
   private query(sources: SchedulingSources): SchedulingQuery {
-    const base = filterValuesToQuery(this.filterValues());
+    const base = withCancelledVisibility(
+      filterValuesToQuery(this.filterValues()),
+      sources.status_groups.map((s) => s.value),
+      isShowCancelled(this.filterValues()),
+    );
     const showAll = this.filterValues()['show'] === 'all';
     const hasRange = !!(base.from || base.to);
     return {
@@ -436,12 +499,15 @@ export class SchedulingListPageComponent {
 
   onFilterChange(values: FilterValues): void {
     this.filterValues.set({ ...values });
+    this.cancelledPref.save('programacion', isShowCancelled(values));
     this.page.set(1);
     this.load();
   }
 
   clearFilters(): void {
-    this.filterValues.set({});
+    // «Mostrar canceladas» es una preferencia, no un filtro: se conserva.
+    const show = this.filterValues()[SHOW_CANCELLED_KEY];
+    this.filterValues.set(show ? { [SHOW_CANCELLED_KEY]: show } : {});
     this.search.set('');
     this.page.set(1);
     this.load();

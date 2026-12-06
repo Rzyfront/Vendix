@@ -595,9 +595,13 @@ export class AuthFacade {
     return this.visibleModules$;
   }
 
-  updateUserSettings(userSettings: any): void {
+  /** `silent`: guarda sin el aviso «Configuración actualizada correctamente». */
+  updateUserSettings(userSettings: any, options?: { silent?: boolean }): void {
     this.store.dispatch(
-      AuthActions.updateUserSettings({ user_settings: userSettings }),
+      AuthActions.updateUserSettings({
+        user_settings: userSettings,
+        silent: options?.silent,
+      }),
     );
   }
 

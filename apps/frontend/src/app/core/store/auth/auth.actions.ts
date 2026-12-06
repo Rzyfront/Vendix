@@ -310,12 +310,12 @@ export const setOnboardingCompleted = createAction(
 // Update User Settings Actions
 export const updateUserSettings = createAction(
   '[Auth] Update User Settings',
-  props<{ user_settings: any }>(),
+  props<{ user_settings: any; silent?: boolean }>(),
 );
 
 export const updateUserSettingsSuccess = createAction(
   '[Auth] Update User Settings Success',
-  props<{ user_settings: any }>(),
+  props<{ user_settings: any; silent?: boolean }>(),
 );
 
 export const updateUserSettingsFailure = createAction(
