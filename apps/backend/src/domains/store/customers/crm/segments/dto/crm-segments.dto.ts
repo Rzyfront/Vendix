@@ -67,6 +67,39 @@ export class UpdateCrmSegmentDto {
   filter?: Record<string, unknown>;
 }
 
+/** Name of the manual copy that freezes a segment. */
+export class FreezeCrmSegmentDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  description?: string | null;
+}
+
+/** Customers added to or removed from a segment by hand, at most 500. */
+export class CrmSegmentMembersBulkDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  customer_ids!: number[];
+}
+
+/** Emails, document numbers or phones read from an imported file. */
+export class ImportCrmSegmentMembersDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(5000)
+  @IsString({ each: true })
+  @MaxLength(255, { each: true })
+  identifiers!: string[];
+}
+
 export class PreviewCrmSegmentDto {
   @IsObject()
   filter!: Record<string, unknown>;

@@ -10,7 +10,11 @@ const DELETED_TAG_RULE = { op: 'and', rules: [{ field: 'tag', cmp: 'eq', value: 
 
 function setup() {
   const prisma = {
-    store_users: { findFirst: jest.fn().mockResolvedValue({ id: 50 }) },
+    store_users: {
+      findFirst: jest.fn().mockResolvedValue({ id: 50 }),
+      findMany: jest.fn().mockResolvedValue([{ user_id: ANA }, { user_id: LUIS }]),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     crm_segments: {
       findMany: jest.fn().mockResolvedValue([
         { id: 3, name: 'Frecuentes', filter: TAG_RULE, is_dynamic: true },
@@ -34,7 +38,10 @@ function setup() {
       createMany: jest.fn().mockResolvedValue({ count: 1 }),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
-    crm_segment_member_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+    crm_segment_member_events: {
+      create: jest.fn().mockResolvedValue({ id: 1 }),
+      createMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     crm_opportunities: { findFirst: jest.fn().mockResolvedValue(null) },
     crm_tasks: { findFirst: jest.fn().mockResolvedValue(null) },
     crm_customer_tags: {
@@ -58,7 +65,8 @@ function setup() {
     resolveSaved: jest.fn(async (saved: unknown) => ({ saved })),
     count: jest.fn().mockResolvedValue(3),
   };
-  const service = new CrmSegmentMembersService(prisma as never, query as never);
+  const scoped = { ...prisma, withoutScope: () => ({ $queryRaw: prisma.$queryRaw }) };
+  const service = new CrmSegmentMembersService(scoped as never, query as never);
   return { service, prisma, query };
 }
 
@@ -299,6 +307,101 @@ describe('CrmSegmentMembersService', () => {
       );
       expect(applied).toEqual({ added: null, removed: null });
       expect(prisma.crm_segment_member_events.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('in bulk', () => {
+    it('adds only the customers of this store, once, and reports the rest', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_segment_members.findMany.mockResolvedValueOnce([{ customer_id: LUIS }]);
+      const result = await as(() => service.addMany(5, [ANA, LUIS, 99, ANA]));
+
+      expect(prisma.store_users.findMany).toHaveBeenCalledWith({
+        where: { user_id: { in: [ANA, LUIS, 99] } },
+        select: { user_id: true },
+      });
+      expect(prisma.crm_segment_members.createMany).toHaveBeenCalledWith({
+        data: [{ store_id: STORE, segment_id: 5, customer_id: ANA, created_by_user_id: 9 }],
+        skipDuplicates: true,
+      });
+      expect(prisma.crm_segment_member_events.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            store_id: STORE,
+            segment_id: 5,
+            segment_name: 'Mayoristas',
+            customer_id: ANA,
+            action: 'added',
+            source: 'manual',
+            created_by_user_id: 9,
+          },
+        ],
+      });
+      expect(result).toEqual({ added: 1, already: 1, not_found: [99], total: 3 });
+    });
+
+    it('removes only the manual rows of the given customers', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_segment_members.findMany.mockResolvedValueOnce([
+        { customer_id: ANA },
+        { customer_id: LUIS },
+      ]);
+      prisma.crm_segment_members.deleteMany.mockResolvedValueOnce({ count: 2 });
+      const result = await as(() => service.removeMany(5, [ANA, LUIS, 99]));
+      expect(prisma.crm_segment_members.deleteMany).toHaveBeenCalledWith({
+        where: { segment_id: 5, customer_id: { in: [ANA, LUIS] } },
+      });
+      const events = prisma.crm_segment_member_events.createMany.mock.calls[0][0] as {
+        data: Array<{ customer_id: number; action: string; source: string }>;
+      };
+      expect(events.data.map((e) => [e.customer_id, e.action, e.source])).toEqual([
+        [ANA, 'removed', 'manual'],
+        [LUIS, 'removed', 'manual'],
+      ]);
+      expect(result).toEqual({ removed: 2, total: 3 });
+    });
+
+    it('a segment of another store answers 404 and writes nothing', async () => {
+      const { service, prisma } = setup();
+      prisma.crm_segments.findFirst.mockResolvedValue(null);
+      await expect(code(as(() => service.addMany(99, [ANA])))).resolves.toBe('CRM_SEGMENT_002');
+      await expect(code(as(() => service.removeMany(99, [ANA])))).resolves.toBe('CRM_SEGMENT_002');
+      await expect(code(as(() => service.importIdentifiers(99, ['ana@x.co'])))).resolves.toBe(
+        'CRM_SEGMENT_002',
+      );
+      expect(prisma.crm_segment_members.createMany).not.toHaveBeenCalled();
+      expect(prisma.crm_segment_members.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('imports by email, document or phone of this store and lists what did not match', async () => {
+      const { service, prisma } = setup();
+      prisma.$queryRaw.mockResolvedValueOnce([
+        { id: ANA, email: 'ana@shop.co', document: '1020304050', phone: '3001234567' },
+        { id: LUIS, email: null, document: '', phone: '3109876543' },
+      ]);
+      prisma.store_users.findMany.mockResolvedValueOnce([{ user_id: ANA }, { user_id: LUIS }]);
+      prisma.crm_segment_members.findMany.mockResolvedValueOnce([]);
+      prisma.crm_segment_members.createMany.mockResolvedValueOnce({ count: 2 });
+
+      const result = await as(() =>
+        service.importIdentifiers(5, [
+          ' ANA@shop.co ',
+          '1.020.304.050',
+          '+57 310 987 6543',
+          'nadie@x.co',
+          '',
+        ]),
+      );
+
+      const sql = prisma.$queryRaw.mock.calls[0][0] as { values: unknown[] };
+      expect(sql.values).toContain(STORE);
+      expect(result).toEqual({
+        added: 2,
+        already: 0,
+        total: 3,
+        matched: 2,
+        not_found: ['nadie@x.co'],
+      });
     });
   });
 });

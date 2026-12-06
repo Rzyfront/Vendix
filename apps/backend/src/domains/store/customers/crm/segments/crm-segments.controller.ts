@@ -14,19 +14,31 @@ import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { CrmSegmentsService } from './crm-segments.service';
+import { CrmSegmentMembersService } from './crm-segment-members.service';
 import {
   CreateCrmSegmentDto,
   CrmSegmentCustomersQueryDto,
+  CrmSegmentMembersBulkDto,
+  FreezeCrmSegmentDto,
+  ImportCrmSegmentMembersDto,
   PreviewCrmSegmentDto,
   UpdateCrmSegmentDto,
 } from './dto/crm-segments.dto';
 
-/** Saved customer segments (PLAN-CRM §4.5). */
+/**
+ * Saved customer segments (PLAN-CRM §4.5).
+ *
+ *   POST /:id/members          adds customers by hand, in bulk
+ *   POST /:id/members/remove   removes their manual rows, in bulk
+ *   POST /:id/members/import   adds the customers of a file (email/document/phone)
+ *   POST /:id/freeze           copies its members now into a new manual segment
+ */
 @Controller('store/customers/crm/segments')
 @UseGuards(PermissionsGuard)
 export class CrmSegmentsController {
   constructor(
     private readonly service: CrmSegmentsService,
+    private readonly members: CrmSegmentMembersService,
     private readonly response: ResponseService,
   ) {}
 
@@ -88,6 +100,54 @@ export class CrmSegmentsController {
     return this.response.success(
       await this.service.update(id, dto),
       'Segmento actualizado',
+    );
+  }
+
+  @Post(':id/members')
+  @Permissions('store:crm_segments:manage')
+  async addMembers(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CrmSegmentMembersBulkDto,
+  ) {
+    return this.response.success(
+      await this.members.addMany(id, dto.customer_ids),
+      'Clientes agregados al segmento',
+    );
+  }
+
+  @Post(':id/members/remove')
+  @Permissions('store:crm_segments:manage')
+  async removeMembers(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CrmSegmentMembersBulkDto,
+  ) {
+    return this.response.success(
+      await this.members.removeMany(id, dto.customer_ids),
+      'Clientes quitados del segmento',
+    );
+  }
+
+  @Post(':id/members/import')
+  @Permissions('store:crm_segments:manage')
+  async importMembers(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ImportCrmSegmentMembersDto,
+  ) {
+    return this.response.success(
+      await this.members.importIdentifiers(id, dto.identifiers),
+      'Importación terminada',
+    );
+  }
+
+  @Post(':id/freeze')
+  @Permissions('store:crm_segments:manage')
+  async freeze(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: FreezeCrmSegmentDto,
+  ) {
+    return this.response.success(
+      await this.service.freeze(id, dto),
+      'Segmento congelado',
     );
   }
 

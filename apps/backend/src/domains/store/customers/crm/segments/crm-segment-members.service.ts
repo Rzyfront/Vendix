@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { isStoreCustomer, resolveCrmViewer } from '../shared/crm-access';
@@ -40,6 +41,33 @@ export interface StageSegmentRule {
 }
 
 const MANUAL_ORIGIN: SegmentChangeOrigin = { source: 'manual' };
+
+/** Outcome of adding several customers to a segment by hand. */
+export interface BulkAddResult {
+  added: number;
+  /** Already members by hand: nothing changed for them. */
+  already: number;
+  /** Ids that are not customers of this store. */
+  not_found: number[];
+  /** Size of the segment after the change. */
+  total: number | null;
+}
+
+export interface ImportMembersResult extends Omit<BulkAddResult, 'not_found'> {
+  /** Customers found by the identifiers of the file. */
+  matched: number;
+  /** Identifiers of the file without a customer of this store. */
+  not_found: string[];
+}
+
+/** Customers added or removed in one request. */
+export const BULK_MEMBERS_MAX = 500;
+/** Identifiers read from one imported file. */
+export const IMPORT_IDENTIFIERS_MAX = 5000;
+
+const digitsOf = (value: string) => value.replace(/[^0-9]/g, '');
+/** Phones compare by their last 10 digits, so `+57 300…` matches `300…`. */
+const phoneKey = (value: string) => digitsOf(value).slice(-10);
 
 export interface CustomerTagRef {
   id: number;
@@ -291,6 +319,162 @@ export class CrmSegmentMembersService {
     return true;
   }
 
+  /**
+   * Adds several customers by hand (customer list, file import, Vex). Ids that
+   * are not customers of this store are skipped and reported, never written.
+   */
+  async addMany(segmentId: number, customerIds: number[]): Promise<BulkAddResult> {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_SEGMENT_002);
+    const segment = await this.assertSegment(segmentId);
+    const ids = [...new Set(customerIds)];
+    const customers = ids.length
+      ? await this.prisma.store_users.findMany({
+          where: { user_id: { in: ids } },
+          select: { user_id: true },
+        })
+      : [];
+    const valid = new Set(customers.map((row) => row.user_id));
+    const existing = valid.size
+      ? await this.prisma.crm_segment_members.findMany({
+          where: { segment_id: segmentId, customer_id: { in: [...valid] } },
+          select: { customer_id: true },
+        })
+      : [];
+    const already = new Set(existing.map((row) => row.customer_id));
+    const toAdd = ids.filter((id) => valid.has(id) && !already.has(id));
+    let added = 0;
+    if (toAdd.length) {
+      const result = await this.prisma.crm_segment_members.createMany({
+        data: toAdd.map((customerId) => ({
+          store_id: viewer.store_id,
+          segment_id: segmentId,
+          customer_id: customerId,
+          created_by_user_id: viewer.user_id,
+        })),
+        skipDuplicates: true,
+      });
+      added = result.count;
+      if (added) await this.recordEvents('added', toAdd, segment);
+    }
+    return {
+      added,
+      already: already.size,
+      not_found: ids.filter((id) => !valid.has(id)),
+      total: await this.refreshCount(segment),
+    };
+  }
+
+  /** Removes the manual rows of several customers; rules are not touched. */
+  async removeMany(segmentId: number, customerIds: number[]) {
+    const segment = await this.assertSegment(segmentId);
+    const ids = [...new Set(customerIds)];
+    const members = ids.length
+      ? await this.prisma.crm_segment_members.findMany({
+          where: { segment_id: segmentId, customer_id: { in: ids } },
+          select: { customer_id: true },
+        })
+      : [];
+    const removedIds = members.map((row) => row.customer_id);
+    const { count } = removedIds.length
+      ? await this.prisma.crm_segment_members.deleteMany({
+          where: { segment_id: segmentId, customer_id: { in: removedIds } },
+        })
+      : { count: 0 };
+    if (count) await this.recordEvents('removed', removedIds, segment);
+    return { removed: count, total: await this.refreshCount(segment) };
+  }
+
+  /** History rows (QUI-1135) of a bulk change made by hand. */
+  private async recordEvents(
+    action: 'added' | 'removed',
+    customerIds: number[],
+    segment: SavedSegmentRef & { name: string },
+  ) {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_SEGMENT_002);
+    await this.prisma.crm_segment_member_events.createMany({
+      data: customerIds.map((customerId) => ({
+        store_id: viewer.store_id,
+        segment_id: segment.id,
+        segment_name: segment.name,
+        customer_id: customerId,
+        action,
+        source: MANUAL_ORIGIN.source,
+        created_by_user_id: viewer.user_id,
+      })),
+    });
+  }
+
+  /**
+   * Adds the customers of an imported file: each identifier is an email, a
+   * document number or a phone of a customer of this store (case, spaces,
+   * dots and the country prefix do not matter).
+   */
+  async importIdentifiers(
+    segmentId: number,
+    identifiers: string[],
+  ): Promise<ImportMembersResult> {
+    await this.assertSegment(segmentId);
+    const values = [
+      ...new Set(identifiers.map((value) => String(value ?? '').trim()).filter(Boolean)),
+    ];
+    const emails = values.filter((v) => v.includes('@')).map((v) => v.toLowerCase());
+    const numbers = values.filter((v) => !v.includes('@'));
+    const docs = [...new Set(numbers.map(digitsOf).filter(Boolean))];
+    const phones = [...new Set(numbers.map(phoneKey).filter((v) => v.length >= 7))];
+
+    const storeId = resolveCrmViewer(ErrorCodes.CRM_SEGMENT_002).store_id;
+    const rows =
+      emails.length || docs.length || phones.length
+        ? await this.prisma.withoutScope().$queryRaw<
+            Array<{ id: number; email: string | null; document: string; phone: string }>
+          >(Prisma.sql`
+            SELECT u."id",
+                   LOWER(u."email") AS "email",
+                   REGEXP_REPLACE(COALESCE(u."document_number", ''), '[^0-9]', '', 'g') AS "document",
+                   RIGHT(REGEXP_REPLACE(COALESCE(u."phone", ''), '[^0-9]', '', 'g'), 10) AS "phone"
+            FROM "store_users" su
+            JOIN "users" u ON u."id" = su."user_id"
+            WHERE su."store_id" = ${storeId}
+              AND u."state" <> 'archived'
+              AND (
+                LOWER(u."email") IN (${Prisma.join(emails.length ? emails : [''])})
+                OR REGEXP_REPLACE(COALESCE(u."document_number", ''), '[^0-9]', '', 'g')
+                   IN (${Prisma.join(docs.length ? docs : ['-'])})
+                OR RIGHT(REGEXP_REPLACE(COALESCE(u."phone", ''), '[^0-9]', '', 'g'), 10)
+                   IN (${Prisma.join(phones.length ? phones : ['-'])})
+              )`)
+        : [];
+
+    const byEmail = new Map<string, number>();
+    const byDocument = new Map<string, number>();
+    const byPhone = new Map<string, number>();
+    for (const row of rows) {
+      const id = Number(row.id);
+      if (row.email) byEmail.set(row.email, id);
+      if (row.document) byDocument.set(row.document, id);
+      if (row.phone) byPhone.set(row.phone, id);
+    }
+    const matched = new Set<number>();
+    const notFound: string[] = [];
+    for (const value of values) {
+      const id = value.includes('@')
+        ? byEmail.get(value.toLowerCase())
+        : (byDocument.get(digitsOf(value)) ?? byPhone.get(phoneKey(value)));
+      if (id === undefined) notFound.push(value);
+      else matched.add(id);
+    }
+    const result = matched.size
+      ? await this.addMany(segmentId, [...matched])
+      : { added: 0, already: 0, total: null };
+    return {
+      added: result.added,
+      already: result.already,
+      total: result.total,
+      matched: matched.size,
+      not_found: notFound,
+    };
+  }
+
   /** Segments and tags of one customer of this store. */
   async ofCustomer(customerId: number): Promise<CustomerCrmMemberships> {
     await this.assertCustomer(customerId);
@@ -302,15 +486,17 @@ export class CrmSegmentMembersService {
    * change. Best effort: a segment whose rules no longer compile keeps the
    * old count instead of failing the membership change.
    */
-  private async refreshCount(segment: SavedSegmentRef) {
+  private async refreshCount(segment: SavedSegmentRef): Promise<number | null> {
     try {
       const total = await this.query.count(await this.query.resolveSaved(segment));
       await this.prisma.crm_segments.updateMany({
         where: { id: segment.id },
         data: { last_count: total, last_counted_at: new Date() },
       });
+      return total;
     } catch (error) {
       this.logger.warn(`Segment ${segment.id} count not refreshed: ${(error as Error).message}`);
+      return null;
     }
   }
 

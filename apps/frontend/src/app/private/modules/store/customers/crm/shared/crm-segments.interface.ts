@@ -83,6 +83,28 @@ export interface SaveManualCrmSegment {
   is_dynamic: false;
 }
 
+/** Outcome of adding customers to a segment by hand, in bulk. */
+export interface SegmentMembersAddResult {
+  added: number;
+  already: number;
+  not_found: number[];
+  total: number | null;
+}
+
+export interface SegmentMembersRemoveResult {
+  removed: number;
+  total: number | null;
+}
+
+/** Outcome of importing a file of emails, documents or phones. */
+export interface SegmentMembersImportResult {
+  added: number;
+  already: number;
+  matched: number;
+  not_found: string[];
+  total: number | null;
+}
+
 export type CampaignChannel = 'whatsapp' | 'sms' | 'email';
 export type CampaignStatus =
   | 'draft'

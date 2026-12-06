@@ -20,8 +20,11 @@ function setup() {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    crm_segment_members: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
     $queryRaw: jest.fn(),
+    $transaction: jest.fn(),
   };
+  prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma));
   const raw = jest.fn((sql: Prisma.Sql) =>
     Promise.resolve(
       sql.text.includes('AS "count"')
@@ -212,5 +215,50 @@ describe('CrmSegmentsService', () => {
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'DELETE', resource: 'crm_segments', resourceId: 3, storeId: STORE }),
     );
+  });
+});
+
+describe('CrmSegmentsService.freeze', () => {
+  it('copies the members of a rule segment right now into a new manual segment', async () => {
+    const { service, prisma, raw } = setup();
+    raw.mockImplementation((sql: Prisma.Sql) =>
+      Promise.resolve(sql.text.includes('AS "count"') ? [{ count: 2 }] : [{ id: 11 }, { id: 12 }]),
+    );
+    const createMany = prisma.crm_segment_members.createMany;
+    prisma.crm_segments.create.mockImplementationOnce(({ data }) =>
+      Promise.resolve({ id: 30, ...data }),
+    );
+
+    const result = await as(() => service.freeze(3, { name: ' VIP · diciembre ' }));
+
+    expect(prisma.crm_segments.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          store_id: STORE,
+          name: 'VIP · diciembre',
+          is_dynamic: false,
+          filter: { op: 'and', rules: [] },
+          last_count: 2,
+          created_by_user_id: 9,
+        }),
+      }),
+    );
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        { store_id: STORE, segment_id: 30, customer_id: 11, created_by_user_id: 9 },
+        { store_id: STORE, segment_id: 30, customer_id: 12, created_by_user_id: 9 },
+      ],
+      skipDuplicates: true,
+    });
+    expect(result).toMatchObject({ id: 30, is_dynamic: false, last_count: 2 });
+  });
+
+  it('a segment of another store answers 404 and creates nothing', async () => {
+    const { service, prisma } = setup();
+    prisma.crm_segments.findFirst.mockResolvedValueOnce(null);
+    await expect(code(as(() => service.freeze(99, { name: 'Copia' })))).resolves.toBe(
+      'CRM_SEGMENT_002',
+    );
+    expect(prisma.crm_segments.create).not.toHaveBeenCalled();
   });
 });
