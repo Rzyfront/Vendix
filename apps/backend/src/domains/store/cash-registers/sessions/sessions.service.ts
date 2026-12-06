@@ -240,6 +240,10 @@ export interface CashSummary {
   cash_breakdown: CashBreakdown;
 }
 
+/** QUI-1171 — mensaje al pedir el reporte de una caja abierta en cierre ciego. */
+export const BLIND_CLOSE_OPEN_REPORT_MESSAGE =
+  'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra. Cuando la caja se cierre, el detalle queda en Cajas registradoras y llega por correo al dueño.';
+
 /** QUI-1171 — lo único que recibe el navegador tras un cierre ciego. */
 export interface BlindCloseResult {
   id: number;
@@ -514,6 +518,22 @@ export class SessionsService {
       throw new VendixHttpException(
         ErrorCodes.CASH_SESSION_BLIND_CLOSE_001,
         'El cierre de caja ciego está activo: el resumen de la caja no se muestra al cerrar.',
+      );
+    }
+  }
+
+  /**
+   * QUI-1171 — con el cierre ciego activo, el reporte de una caja que aún no
+   * se ha cerrado (esperado, diferencia, ventas) tampoco sale: es el mismo
+   * dato que niega `cash-summary`. Las sesiones cerradas se ven completas
+   * (Cajas registradoras con permiso, correo al dueño).
+   */
+  async assertCloseReportAvailable(session_status: string): Promise<void> {
+    if (session_status === 'closed') return;
+    if (await this.isBlindClose()) {
+      throw new VendixHttpException(
+        ErrorCodes.CASH_SESSION_BLIND_CLOSE_001,
+        BLIND_CLOSE_OPEN_REPORT_MESSAGE,
       );
     }
   }
@@ -1189,6 +1209,7 @@ export class SessionsService {
     if (!session) {
       throw new NotFoundException('Sesión de caja no encontrada');
     }
+    await this.assertCloseReportAvailable(session.status);
 
     const movements = await this.prisma.cash_register_movements.findMany({
       where: { session_id },

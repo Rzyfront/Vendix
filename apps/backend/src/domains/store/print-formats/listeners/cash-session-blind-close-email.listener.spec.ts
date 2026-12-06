@@ -260,6 +260,23 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     expect(text).toContain('Efectivo contado: $905.000');
   });
 
+  it('el HTML del correo sale sin el <script> del diseñador de plantillas', async () => {
+    const render = jest.fn().mockResolvedValue({
+      html:
+        '<html><body><div>TICKET DE CIERRE</div>' +
+        "<script>document.addEventListener('click', function(e){ parent.postMessage({}, '*'); });</script>" +
+        '<SCRIPT type="text/javascript" src="x.js"></SCRIPT></body></html>',
+    });
+    const { listener, sendEmail } = setup({ render });
+
+    await listener.handle(EVENT);
+
+    const html = sendEmail.mock.calls[0][2] as string;
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toContain('postMessage');
+    expect(html).toBe('<html><body><div>TICKET DE CIERRE</div></body></html>');
+  });
+
   it('flag apagado (cierre normal): no envía correo', async () => {
     const { listener, sendEmail, getCloseReport } = setup();
     await listener.handle({ ...EVENT, blind_close: false });

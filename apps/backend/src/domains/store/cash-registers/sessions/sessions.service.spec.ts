@@ -1028,6 +1028,37 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       });
     });
 
+    it('con el flag activo, el reporte de una caja abierta se niega (403) sin leer movimientos', async () => {
+      blindSettings(true);
+      prismaMock.cash_register_sessions.findFirst.mockResolvedValue(OPEN_SESSION);
+      prismaMock.cash_register_movements.findMany.mockClear();
+
+      await expect(service.getCloseReport(SESSION_ID)).rejects.toMatchObject({
+        errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
+      });
+      expect(prismaMock.cash_register_movements.findMany).not.toHaveBeenCalled();
+    });
+
+    it('con el flag activo, el reporte de una sesión cerrada sigue completo (Cajas y correo)', async () => {
+      blindSettings(true);
+      const getSettings = (service as any).settingsService.getSettings;
+      getSettings.mockClear();
+      await expect(
+        service.assertCloseReportAvailable('closed'),
+      ).resolves.toBeUndefined();
+      expect(getSettings).not.toHaveBeenCalled();
+      await expect(
+        service.assertCloseReportAvailable('suspended'),
+      ).rejects.toMatchObject({ errorCode: 'CASH_SESSION_BLIND_CLOSE_001' });
+    });
+
+    it('con el flag apagado, el reporte de una caja abierta sigue disponible', async () => {
+      blindSettings(false);
+      await expect(
+        service.assertCloseReportAvailable('open'),
+      ).resolves.toBeUndefined();
+    });
+
     it('con el flag apagado, el resumen de efectivo sigue disponible', async () => {
       blindSettings(false);
       await expect(service.assertCashSummaryAvailable()).resolves.toBeUndefined();

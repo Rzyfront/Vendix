@@ -131,3 +131,14 @@ export function blindCloseFallbackHtml(lines: string[]): string {
     .join('');
   return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"></head><body style="font-family:monospace;font-size:13px;color:#111;">${body}</body></html>`;
 }
+
+/**
+ * El HTML del ticket trae el `<script>` del diseñador de plantillas (clic →
+ * postMessage). En un correo no sirve y suma en filtros de spam: se quita
+ * antes de enviar, junto con cualquier otro bloque de script.
+ */
+export function stripEmailScripts(html: string): string {
+  return html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[^>]*\/?>/gi, '');
+}

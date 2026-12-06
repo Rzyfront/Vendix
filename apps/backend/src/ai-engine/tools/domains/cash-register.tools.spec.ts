@@ -53,6 +53,8 @@ describe('cash-register.tools · caja', () => {
       },
       ...overrides,
     } as any;
+    // QUI-1171 — por defecto el cierre ciego está apagado (igual que el ajuste).
+    deps.sessionsService.isBlindClose ??= jest.fn().mockResolvedValue(false);
     const tools = createCashRegisterTools(deps as CashRegisterToolDeps);
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
     return { deps: deps as any, tools, byName };
@@ -627,6 +629,158 @@ describe('cash-register.tools · caja', () => {
         'session_id',
         'actual_closing_amount',
       ]);
+    });
+  });
+  describe('QUI-1171 · cierre de caja ciego', () => {
+    const AMOUNT_FIELDS = [
+      'expected',
+      'expected_closing_amount',
+      'actual_closing_amount',
+      'difference',
+      'summary',
+      'discrepancy',
+    ];
+
+    function blindTools() {
+      const built = buildTools();
+      const s = built.deps.sessionsService;
+      s.isBlindClose = jest.fn().mockResolvedValue(true);
+      s.getCashSummary = jest
+        .fn()
+        .mockResolvedValue({ expected_cash_total: 350000 });
+      s.closeSession = jest.fn().mockResolvedValue({
+        ...CLOSED,
+        closed_at: '2026-12-06T18:00:00.000Z',
+        expected_closing_amount: 350000,
+        actual_closing_amount: 320000,
+        difference: -30000,
+        summary: { consolidated: {} },
+      });
+      s.toBlindCloseResult = jest.fn((row: any) => ({
+        id: row.id,
+        status: row.status,
+        cash_register_id: row.cash_register_id,
+        closed_at: row.closed_at,
+        register: { id: 2, name: 'Caja principal' },
+        blind_close: true,
+      }));
+      return built;
+    }
+
+    function expectNoAmounts(value: unknown) {
+      const json = JSON.stringify(value);
+      for (const field of AMOUNT_FIELDS) {
+        expect(json).not.toContain(`"${field}"`);
+      }
+      expect(json).not.toContain('350000');
+      expect(json).not.toContain('30000');
+      expect(json).not.toMatch(/faltan|sobran|Faltante|Sobrante/);
+    }
+
+    it('preview: sin esperado, sin diferencia y sin pedir volver a contar', async () => {
+      const { deps, byName } = blindTools();
+      const prev = await preview(byName.close_cash_session, {
+        session_id: 5,
+        actual_closing_amount: 320000,
+      });
+      expect(deps.sessionsService.getCashSummary).not.toHaveBeenCalled();
+      expect(prev.status).toBe('warning');
+      expect(prev.changes.map((c: any) => c.field)).toEqual([
+        'status',
+        'actual_closing_amount',
+      ]);
+      expect(prev.message).toContain('Cierre de caja ciego activo');
+      expect(prev.message).not.toContain('discrepancy_reviewed');
+      expect(prev.discrepancy).toBeUndefined();
+    });
+
+    it('handler: cierra con el conteo y devuelve un resultado ciego aplicado', async () => {
+      const { deps, byName } = blindTools();
+      const out = await run(byName.close_cash_session, {
+        session_id: 5,
+        actual_closing_amount: 320000,
+      });
+      expect(deps.sessionsService.getCashSummary).not.toHaveBeenCalled();
+      expect(deps.sessionsService.closeSession).toHaveBeenCalledWith(5, {
+        actual_closing_amount: 320000,
+      });
+      expect(out).toEqual({
+        resumen: 'Caja cerrada (sesión #5 — Caja principal).',
+        session_id: 5,
+        resultado: {
+          id: 5,
+          status: 'closed',
+          cash_register_id: 2,
+          closed_at: '2026-12-06T18:00:00.000Z',
+          register: { id: 2, name: 'Caja principal' },
+          blind_close: true,
+        },
+        next_step: expect.stringContaining('Caja cerrada'),
+        applied: true,
+        resource_ids: { session_id: 5 },
+      });
+      expectNoAmounts({ ...out, next_step: undefined });
+    });
+
+    it('handler: sin `applied` si el cierre no quedó con el conteo pedido', async () => {
+      const { deps, byName } = blindTools();
+      deps.sessionsService.closeSession.mockResolvedValue({
+        ...CLOSED,
+        actual_closing_amount: 1,
+      });
+      const out = await run(byName.close_cash_session, {
+        session_id: 5,
+        actual_closing_amount: 320000,
+      });
+      expect(out.applied).toBeUndefined();
+      expect(out.resultado.blind_close).toBe(true);
+    });
+
+    it('si el ajuste no se puede leer, se cierra en modo ciego (sin cifras)', async () => {
+      const { deps, byName } = blindTools();
+      deps.sessionsService.isBlindClose.mockRejectedValue(new Error('boom'));
+      const out = await run(byName.close_cash_session, {
+        session_id: 5,
+        actual_closing_amount: 320000,
+      });
+      expect(deps.sessionsService.getCashSummary).not.toHaveBeenCalled();
+      expect(out.resultado.blind_close).toBe(true);
+    });
+
+    it('flag apagado: conserva la pre-verificación con el esperado', async () => {
+      const { deps, byName } = blindTools();
+      deps.sessionsService.isBlindClose.mockResolvedValue(false);
+      const out = await run(byName.close_cash_session, {
+        session_id: 5,
+        actual_closing_amount: 320000,
+      });
+      expect(deps.sessionsService.getCashSummary).toHaveBeenCalledWith(5);
+      expect(out.discrepancy.direction).toBe('shortage');
+      expect(deps.sessionsService.closeSession).not.toHaveBeenCalled();
+    });
+
+    it('get_cash_session_close_report de una caja abierta: niega con mensaje claro', async () => {
+      const { deps, byName } = buildTools();
+      const denied = Object.assign(
+        new Error('El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra.'),
+        {
+          errorCode: 'CASH_SESSION_BLIND_CLOSE_001',
+          response: {
+            message:
+              'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra.',
+          },
+        },
+      );
+      deps.sessionsService.getCloseReport = jest.fn().mockRejectedValue(denied);
+      const out = await run(byName.get_cash_session_close_report, {
+        session_id: 5,
+      });
+      expect(out).toEqual({
+        error:
+          'El cierre de caja ciego está activo: el reporte de una caja abierta no se muestra.',
+        next_step: expect.stringContaining('Cajas registradoras'),
+      });
+      expectNoAmounts(out);
     });
   });
 });

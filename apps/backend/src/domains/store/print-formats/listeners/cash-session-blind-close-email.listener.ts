@@ -17,6 +17,7 @@ import {
 import {
   blindCloseFallbackHtml,
   buildBlindCloseEmail,
+  stripEmailScripts,
 } from '../../cash-registers/sessions/blind-close-email.template';
 import { PrintGatewayService } from '../services/print-gateway.service';
 
@@ -96,7 +97,9 @@ export class CashSessionBlindCloseEmailListener {
         'cash_session_close',
         event.session_id,
       );
-      html = rendered.html || blindCloseFallbackHtml(content.lines);
+      html = rendered.html
+        ? stripEmailScripts(rendered.html)
+        : blindCloseFallbackHtml(content.lines);
     } catch (error) {
       this.logger.warn(
         `Cierre ciego de la sesión ${event.session_id}: no se pudo renderizar el ticket (${(error as Error)?.message}); se envía el detalle en texto.`,
