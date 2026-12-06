@@ -1738,9 +1738,11 @@ export class ReservationFormModalComponent {
     // Check if the slot falls within ANY block
     for (const span of spans) {
       if (startMin >= span.start && (long ? startMin < span.end : endMin <= span.end)) {
-        // An overlapping entry may collide with a booking that starts inside its span, or
-        // (long service) with one of a later day: the availability already marked it booked.
-        if (this.usesEntryStep() && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
+        // A long entry booked by a later day (overnight span) has no booking on this
+        // day's calendar: the availability already marked it booked. A shorter service
+        // keeps develop's rule (QUI-1123 r5): its real clashes come from the chosen
+        // professional's agenda, which honours «Agendar sin verificar disponibilidad».
+        if (long && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
         return null; // Valid - slot is within a block
       }
     }

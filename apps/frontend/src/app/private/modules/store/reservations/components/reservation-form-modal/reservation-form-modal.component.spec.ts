@@ -365,7 +365,7 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '18:30')).toContain('fuera del horario del proveedor');
     });
 
-    it('servicio de 2 h: la entrada que choca con una cita se reporta reservada y la libre pasa', () => {
+    it('servicio de 2 h: «Cualquiera» reporta reservada la entrada que choca con una cita y la libre pasa', () => {
       const c = create({ service_duration_minutes: 120 });
       availability.and.returnValue(
         of([slot('08:00', '10:00', false), slot('08:30', '10:30', false), slot('10:00', '12:00', true), slot('10:30', '12:30', true)]),
@@ -375,8 +375,8 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
         { start: '10:00', end: '10:30' },
         { start: '10:30', end: '11:00' },
       ]);
-      c.providerScheduleBlocks.set(workday);
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '10:30')).toBe('Ese horario ya está reservado');
+      c.providerScheduleBlocks.set(workday);
       expect(c.validateTimeAgainstProviderSchedule(SAT, '10:30', '12:30')).toBeNull();
       expect(c.validateTimeAgainstProviderSchedule(SAT, '16:30', '18:30')).toContain('fuera del horario del proveedor');
     });
@@ -396,7 +396,7 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
       }
     });
 
-    it('r3: servicio de 60 min — la entrada que cruza una cita se reporta reservada y la libre pasa', () => {
+    it('r3: servicio de 60 min — «Cualquiera» reporta reservada la entrada que cruza una cita y la libre pasa', () => {
       const c = create({ service_duration_minutes: 60 });
       availability.and.returnValue(
         of([slot('08:00', '09:00', true), slot('08:30', '09:30', false), slot('09:00', '10:00', false), slot('10:00', '11:00', true)]),
@@ -406,8 +406,8 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
         { start: '08:00', end: '08:30' },
         { start: '10:00', end: '10:30' },
       ]);
-      c.providerScheduleBlocks.set(workday);
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '09:30')).toBe('Ese horario ya está reservado');
+      c.providerScheduleBlocks.set(workday);
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:00', '09:00')).toBeNull();
       expect(c.validateTimeAgainstProviderSchedule(SAT, '17:30', '18:30')).toContain('fuera del horario del proveedor');
     });
@@ -426,10 +426,10 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
         { start: '08:20', end: '08:30' },
         { start: '08:40', end: '09:00' },
       ]);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '08:50')).toBe('Ese horario ya está reservado');
       c.providerScheduleBlocks.set(workday);
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:20', '08:40')).toBeNull();
       expect(c.validateTimeAgainstProviderSchedule(SAT, '08:40', '09:00')).toBeNull();
-      expect(c.validateTimeAgainstProviderSchedule(SAT, '08:30', '08:50')).toBe('Ese horario ya está reservado');
     });
 
     it('r4: 60 min + 15 de buffer — 09:15 de develop se pinta y se acepta junto a las medias horas', () => {
@@ -444,9 +444,9 @@ describe('ReservationFormModalComponent — servicios de 12 h o más (QUI-1155 r
         { start: '09:30', end: '10:00' },
         { start: '10:00', end: '10:30' },
       ]);
+      expect(c.validateTimeAgainstProviderSchedule(SAT, '09:00', '10:00')).toBe('Ese horario ya está reservado');
       c.providerScheduleBlocks.set(workday);
       expect(c.validateTimeAgainstProviderSchedule(SAT, '09:15', '10:15')).toBeNull();
-      expect(c.validateTimeAgainstProviderSchedule(SAT, '09:00', '10:00')).toBe('Ese horario ya está reservado');
     });
 
     it('paquete de agenda libre entra cada 30 min; el de agenda fija solo a la hora de su salida', () => {
@@ -587,6 +587,102 @@ describe('ReservationFormModalComponent — profesional ocupado en otro servicio
 
     expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).not.toContain('Ocupado');
   });
+});
+
+// QUI-1123 r5 (additive): with a chosen professional, an entry the availability returned as
+// booked blocks only a service of 12 h or more (develop's rule). A shorter service is checked
+// against the professional's agenda, which «Agendar sin verificar disponibilidad» skips.
+describe('ReservationFormModalComponent — hora ocupada con profesional elegido (QUI-1123 r5)', () => {
+  const DAY = '2026-12-10'; // Thursday
+  const maria = { id: 7, display_name: 'María Gómez' };
+  const slot = (start: string, end: string, free: boolean) => ({
+    date: DAY,
+    start_time: start,
+    end_time: end,
+    available_providers: free ? [maria] : [],
+    total_available: free ? 1 : 0,
+    is_booked: !free,
+  });
+  const booking = (start: string, end: string) => ({
+    id: 1,
+    product_id: 9,
+    provider_id: maria.id,
+    date: DAY,
+    start_time: start,
+    end_time: end,
+    status: 'confirmed',
+  });
+
+  const create = (service: Record<string, unknown>, slots: unknown[], bookings: unknown[]) => {
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        {
+          provide: ReservationsService,
+          useValue: {
+            getAvailability: () => of(slots),
+            getCalendar: () => of({ [DAY]: bookings }),
+            getProviderSchedule: () => of([{ day_of_week: 4, start_time: '08:00', end_time: '18:00' }]),
+          },
+        },
+        { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const c = TestBed.createComponent(ReservationFormModalComponent).componentInstance;
+    c.selectedService.set({ id: 9, requires_station: false, booking_mode: 'provider_required', ...service });
+    c.selectedDate.set(DAY);
+    c.selectProvider(maria);
+    c.loadAvailableSlots();
+    return c;
+  };
+
+  it('«Corte» de 60 min: con «Agendar sin verificar disponibilidad» acepta la hora ocupada de 15:00', () => {
+    const c = create(
+      { service_duration_minutes: 60 },
+      [slot('14:00', '15:00', true), slot('14:30', '15:30', false), slot('15:00', '16:00', false), slot('15:30', '16:30', false), slot('16:00', '17:00', true)],
+      [booking('15:00', '16:00')],
+    );
+    expect(c.providerScheduleBlocks().length).toBe(1);
+    expect(c.dayFreeSlots().map((s) => s.start)).not.toContain('15:00');
+    // Without the escape the clash with María's appointment is still reported.
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).toBe(
+      'Ocupado: María Gómez ya tiene una cita a esa hora. Elige otra hora.',
+    );
+
+    c.skipAvailabilityCheck.set(true);
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '16:00')).toBeNull();
+  });
+
+  it('«Corte» de 60 min: 9:45 escrita a mano tras una cita que termina 9:40 no se bloquea', () => {
+    const c = create(
+      { service_duration_minutes: 60 },
+      [slot('08:00', '09:00', false), slot('08:30', '09:30', false), slot('09:00', '10:00', false), slot('09:30', '10:30', false), slot('10:00', '11:00', true)],
+      [booking('08:00', '09:40')],
+    );
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '09:45', '10:45')).toBeNull();
+    // A real clash with her appointment is still caught.
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '09:30', '10:30')).toBe(
+      'Ocupado: María Gómez ya tiene una cita a esa hora. Elige otra hora.',
+    );
+    expect(c.validateTimeAgainstProviderSchedule(DAY, '10:00', '11:00')).toBeNull();
+  });
+
+  // No regression: the overnight clash of a long service has no booking on this day's
+  // calendar, so the booked entry keeps blocking it.
+  for (const service of [
+    { service_duration_minutes: 720 },
+    { service_duration_minutes: 2880, service_duration_unit: 'day' },
+  ]) {
+    it(`${service.service_duration_minutes} min (12 h o varios días): la entrada ocupada sigue bloqueando`, () => {
+      const c = create(service, [slot('14:30', '14:30', true), slot('15:00', '15:00', false), slot('15:30', '15:30', true)], []);
+      expect(c.isLongService()).toBeTrue();
+      expect(c.validateTimeAgainstProviderSchedule(DAY, '15:00', '15:00')).toBe('Ese horario ya está reservado');
+      expect(c.validateTimeAgainstProviderSchedule(DAY, '15:30', '15:30')).toBeNull();
+    });
+  }
 });
 
 // QUI-1123 r1: a service of N days ends N x 24 h after its entry (read-only end), except a
