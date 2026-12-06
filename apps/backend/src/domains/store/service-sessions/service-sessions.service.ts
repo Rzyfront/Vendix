@@ -40,7 +40,7 @@ import { ModuleRef } from '@nestjs/core';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { ServiceDepositsService } from '../service-deposits/service-deposits.service';
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
-import { centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
+import { applicableCents, centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
 import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
@@ -1694,6 +1694,53 @@ export class ServiceSessionsService {
    * When the deposit covers the whole account nothing is applied and `SERVICE_DEPOSIT_010` asks to settle, so the
    * cashier never charges money the customer already paid.
    */
+  /**
+   * QUI-1169 r3: read-only twin of `applyHeldDepositOnCharge`. Returns what would be applied now (same caps:
+   * ledger balance, order remaining and wallet availability) and raises the same `SERVICE_DEPOSIT_010` /
+   * `SERVICE_DEPOSIT_002`, without moving money, so `flow/pay` can validate the whole charge (cash session,
+   * tenders, amounts) before the deposit is applied.
+   */
+  async previewHeldDepositOnCharge(orderId: number): Promise<{ applicable: number }> {
+    const { storeId } = this.requireContext();
+    const none = { applicable: 0 };
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { store_id: storeId, order_id: orderId },
+      select: { id: true, booking_id: true, deposit_policy: true, settled_at: true },
+    });
+    if (!session || session.settled_at || !session.deposit_policy || !DEPOSIT_POLICIES.includes(session.deposit_policy)) return none;
+    const held = await this.deposits.balanceOf({ sessionId: session.id, bookingId: session.booking_id });
+    const heldCents = toCents(held.balance);
+    if (heldCents <= 0) return none;
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { customer_id: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+    });
+    if (!order) return none;
+    const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
+    if (owedCents <= 0) return none;
+    if (heldCents >= owedCents) {
+      throw new VendixHttpException(
+        ErrorCodes.SERVICE_DEPOSIT_010,
+        'El anticipo cubre toda la cuenta: no hay saldo por cobrar. Usa «Liquidar» en el panel del anticipo de la atención.',
+        { session_id: session.id, order_id: orderId },
+      );
+    }
+    if (!order.customer_id) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002, 'Identifica al cliente para descontar el anticipo del cobro.');
+    }
+    const wallet = await this.prisma.wallets.findFirst({
+      where: { store_id: storeId, customer_id: order.customer_id },
+      select: { balance: true, held_balance: true },
+    });
+    if (!wallet) return none;
+    const cents = applicableCents({
+      balance_cents: heldCents,
+      remaining_cents: owedCents,
+      available_cents: toCents(wallet.balance) - toCents(wallet.held_balance),
+    });
+    return { applicable: cents > 0 ? centsToAmount(cents) : 0 };
+  }
+
   async applyHeldDepositOnCharge(orderId: number): Promise<{ applied: number }> {
     const { storeId, userId } = this.requireContext();
     const none = { applied: 0 };

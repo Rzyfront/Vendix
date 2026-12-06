@@ -588,6 +588,36 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
     });
   });
 
+  describe('previewHeldDepositOnCharge (QUI-1169 r3, solo lectura)', () => {
+    const arrange = (opts: { heldCents?: number; grandTotal?: number; customerId?: number | null } = {}) => {
+      const { heldCents = 20_000_000, grandTotal = 500000, customerId = 5 } = opts;
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, booking_id: 12, deposit_policy: 'required', settled_at: null });
+      prisma.orders = { ...(prisma.orders ?? {}), findFirst: jest.fn().mockResolvedValue({ customer_id: customerId, grand_total: grandTotal, payments: [] }) };
+      prisma.wallets = { findFirst: jest.fn().mockResolvedValue({ balance: 1_000_000, held_balance: 0 }) };
+      const deposits = {
+        balanceOf: jest.fn().mockResolvedValue({ received: heldCents / 100, applied: 0, balance: heldCents / 100 }),
+        applyToOrderInTx: jest.fn(),
+      };
+      (service as any).deposits = deposits;
+      prisma.$transaction.mockClear();
+      return { deposits };
+    };
+
+    it('devuelve lo aplicable sin abrir transacción ni aplicar', async () => {
+      const { deposits } = arrange();
+      await expect(service.previewHeldDepositOnCharge(88)).resolves.toEqual({ applicable: 200000 });
+      expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('mismos rechazos que la aplicación: cubre toda la cuenta (010) y sin cliente (002)', async () => {
+      arrange({ grandTotal: 100000 });
+      await expect(service.previewHeldDepositOnCharge(88)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_010' }) });
+      arrange({ customerId: null });
+      await expect(service.previewHeldDepositOnCharge(88)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_002' }) });
+    });
+  });
+
   describe('variantes en la cuenta', () => {
     const txWith = (variant: any, variantCount = 0) => ({
       products: { findFirst: jest.fn().mockResolvedValue({ id: 4, name: 'Aceite', base_price: 50000, product_type: 'physical', track_inventory: false }) },

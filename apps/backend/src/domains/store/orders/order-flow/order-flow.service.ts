@@ -2271,12 +2271,15 @@ export class OrderFlowService {
     }
 
     // QUI-1169 r1: the consumable deposit still held for the station session is
-    // paid money. Apply it to the account before computing the balance, on
-    // every channel (session page, Órdenes, POS). Idempotent and a no-op for
-    // orders without a session or without a held deposit.
-    if (order.service_session_id != null && (await this.applyServiceSessionHeldDeposit(orderId)) > 0) {
-      order = await this.getOrder(orderId);
-    }
+    // paid money, discounted from the balance on every channel (session page,
+    // Órdenes, POS). r3: here it is only PREVIEWED (read-only; same
+    // SERVICE_DEPOSIT_010/002 rejections); it is applied right before the
+    // tenders are created, after the cash session, tenders and amounts were
+    // validated, so a rejected charge never leaves the deposit applied.
+    const heldDepositToApply =
+      order.service_session_id != null
+        ? await this.previewServiceSessionHeldDeposit(orderId)
+        : 0;
 
     // The winning state claim serializes flow/pay attempts. Re-read settled
     // payments AFTER it, before draft reservation or any new payment row.
@@ -2285,7 +2288,7 @@ export class OrderFlowService {
     // this claim only admits pre-fulfillment states
     // (draft/created/shipped/pending_payment), which can never hold a
     // completed refund (REFUNDABLE_STATES = delivered/finished).
-    const settledAmount = getSettledOrderAmount(order);
+    const settledAmount = getSettledOrderAmount(order).plus(heldDepositToApply);
     if (isOrderFullyPaid(order, settledAmount)) {
       if (preClaimState && preClaimState !== 'draft') {
         await this.prisma.orders.updateMany({
@@ -2899,6 +2902,26 @@ export class OrderFlowService {
     // "Registrar pago" sigue disponible para el saldo (paso 6).
     Object.assign(paymentHistoryCtx.paymentMethodTypes, legMethodTypes);
     Object.assign(paymentHistoryCtx.paymentMethodModes, legMethodModes);
+
+    // QUI-1169 r3: every validation that can reject this charge has passed.
+    // The tenders resolve the open cash session inside their transaction, so it
+    // is checked here first with the same rule; only then is the previewed
+    // deposit applied (its own transaction) and the order reloaded.
+    if (heldDepositToApply > 0) {
+      if (!confirmInPlaceMarker && legs.some((leg) => Number(leg.amount) > 0)) {
+        await this.resolveCashSessionForSale();
+      }
+      const appliedDeposit = await this.applyServiceSessionHeldDeposit(orderId);
+      if (Math.round(appliedDeposit * 100) !== Math.round(heldDepositToApply * 100)) {
+        throw this.wrapPaymentFailure('service_deposit_changed', {
+          message: 'El anticipo de la atención cambió durante el cobro. Vuelve a intentarlo.',
+          order_id: orderId,
+          expected: heldDepositToApply,
+          applied: appliedDeposit,
+        });
+      }
+      order = await this.getOrder(orderId);
+    }
 
     if (isPartialCharge) {
       const legPayments = await this.createLegPayments(
@@ -3575,6 +3598,15 @@ export class OrderFlowService {
    * routine). Resolved lazily: ServiceSessionsService injects this service.
    * Returns the amount applied (0 when nothing was held).
    */
+  /** QUI-1169 r3: read-only amount `applyServiceSessionHeldDeposit` would apply now. */
+  private async previewServiceSessionHeldDeposit(orderId: number): Promise<number> {
+    if (!this.moduleRef) return 0;
+    const { ServiceSessionsService: ServiceSessionsToken } = require('../../service-sessions/service-sessions.service') as typeof import('../../service-sessions/service-sessions.service');
+    const serviceSessions = this.moduleRef.get(ServiceSessionsToken, { strict: false });
+    const { applicable } = await serviceSessions.previewHeldDepositOnCharge(orderId);
+    return applicable;
+  }
+
   private async applyServiceSessionHeldDeposit(orderId: number): Promise<number> {
     if (!this.moduleRef) return 0;
     const { ServiceSessionsService: ServiceSessionsToken } = require('../../service-sessions/service-sessions.service') as typeof import('../../service-sessions/service-sessions.service');
