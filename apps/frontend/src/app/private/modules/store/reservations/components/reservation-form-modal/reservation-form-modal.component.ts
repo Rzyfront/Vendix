@@ -2093,11 +2093,11 @@ export class ReservationFormModalComponent {
     // QUI-1123 pulido: saving without checking the agenda keeps its permission to
     // overlap, but first says who the booking collides with (no collision, no warning).
     if (!this.skipAvailabilityCheck() || !dto.provider_id || this.isPlan()) {
-      this.saveReservation(dto, payment);
+      this.saveReservation(dto, payment, sendPrepayLink);
       return;
     }
     this.confirmProviderConflicts(dto, dto.provider_id).then((save) => {
-      if (save) this.saveReservation(dto, payment);
+      if (save) this.saveReservation(dto, payment, sendPrepayLink);
       else this.submitting.set(false);
     });
   }
@@ -2128,7 +2128,7 @@ export class ReservationFormModalComponent {
     });
   }
 
-  private saveReservation(dto: CreateBookingDto, payment: RegisterPrepayPaymentInput | null): void {
+  private saveReservation(dto: CreateBookingDto, payment: RegisterPrepayPaymentInput | null, sendPrepayLink: boolean): void {
     this.reservationsService.createReservation(dto).subscribe({
       next: (booking) => {
         // A payment link has to be handed to the customer before the modal closes (S15).
