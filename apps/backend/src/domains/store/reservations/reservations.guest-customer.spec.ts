@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { ReservationsService } from './reservations.service';
 
 jest.mock('../workflows/engine/workflow-trigger.outbox', () => ({
@@ -65,6 +66,98 @@ describe('Reserva de invitado: el cliente se crea después de validar el horario
       .mockReturnValue({ store_id: 3, organization_id: 1 } as any);
   });
   afterEach(() => jest.restoreAllMocks());
+
+  describe('servicio con estación y todas las estaciones ocupadas (P1 de la revisión)', () => {
+    const stationProduct = { ...product, requires_station: true, product_type: 'service', booking_mode: 'free_booking' };
+    const dto = () => ({
+      product_id: 9,
+      date: future,
+      start_time: '10:00',
+      end_time: '11:00',
+      channel: 'ecommerce',
+    });
+
+    function buildStation() {
+      const built = build(true);
+      built.prisma.products.findFirst.mockResolvedValue(stationProduct);
+      const coordinator: any = {
+        checkBooking: jest.fn().mockRejectedValue(new VendixHttpException(ErrorCodes.STATION_012)),
+        allocateBooking: jest.fn(),
+      };
+      built.service.allocationCoordinator = coordinator;
+      return { ...built, coordinator };
+    }
+
+    it('reserva directa: responde «sin estación» y no crea el cliente invitado ni la reserva', async () => {
+      const { service, prisma, coordinator } = buildStation();
+      jest
+        .spyOn(service.bookingRequestValidator, 'resolveProviderAndSlot')
+        .mockResolvedValue({ providerId: null, availabilityChecked: true, serviceSlotChecked: false });
+      const createCustomer = jest.fn().mockResolvedValue(88);
+
+      await expect(
+        service.create(dto(), { storefrontDirect: true, createCustomer }),
+      ).rejects.toMatchObject({ errorCode: 'STATION_012' });
+
+      expect(coordinator.checkBooking).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({ storeId: 3, productId: 9, date: future, startTime: '10:00', endTime: '11:00' }),
+      );
+      expect(createCustomer).not.toHaveBeenCalled();
+      expect(prisma.bookings.create).not.toHaveBeenCalled();
+      expect(coordinator.allocateBooking).not.toHaveBeenCalled();
+    });
+
+    it('apartado con pago: responde «sin estación» y no crea el cliente invitado ni la reserva', async () => {
+      const { service, prisma, coordinator } = buildStation();
+      const createCustomer = jest.fn().mockResolvedValue(88);
+
+      await expect(service.hold(dto(), { createCustomer })).rejects.toMatchObject({
+        errorCode: 'STATION_012',
+      });
+
+      expect(coordinator.checkBooking).toHaveBeenCalledTimes(1);
+      expect(createCustomer).not.toHaveBeenCalled();
+      expect(prisma.bookings.create).not.toHaveBeenCalled();
+    });
+
+    it('estación libre: comprueba la estación, luego crea el cliente y después escribe', async () => {
+      const { service, coordinator } = buildStation();
+      const order: string[] = [];
+      coordinator.checkBooking.mockImplementation(async () => {
+        order.push('station');
+      });
+      jest
+        .spyOn(service.bookingRequestValidator, 'resolveProviderAndSlot')
+        .mockResolvedValue({ providerId: null, availabilityChecked: true, serviceSlotChecked: false });
+      const createCustomer = jest.fn(async () => {
+        order.push('customer');
+        return 88;
+      });
+      jest.spyOn(service, 'generateBookingNumber').mockImplementation(async () => {
+        order.push('write');
+        throw new Error('stop');
+      });
+
+      await expect(
+        service.create(dto(), { storefrontDirect: true, createCustomer }),
+      ).rejects.toThrow('stop');
+      expect(order).toEqual(['station', 'customer', 'write']);
+    });
+
+    it('cliente ya conocido: no repite la comprobación (la asignación real la hace en la transacción)', async () => {
+      const { service, coordinator } = buildStation();
+      jest
+        .spyOn(service.bookingRequestValidator, 'resolveProviderAndSlot')
+        .mockResolvedValue({ providerId: null, availabilityChecked: true, serviceSlotChecked: false });
+      jest.spyOn(service, 'generateBookingNumber').mockRejectedValue(new Error('stop'));
+
+      await expect(
+        service.create({ ...dto(), customer_id: 41 }, { storefrontDirect: true }),
+      ).rejects.toThrow('stop');
+      expect(coordinator.checkBooking).not.toHaveBeenCalled();
+    });
+  });
 
   describe('reserva directa (create)', () => {
     const dto = () => ({
