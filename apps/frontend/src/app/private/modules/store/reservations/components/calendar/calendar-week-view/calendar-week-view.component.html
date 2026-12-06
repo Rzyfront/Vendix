@@ -11,7 +11,7 @@
   </div>
 
   <!-- Time grid body -->
-  <div class="week-body">
+  <div class="week-body" [style.padding-bottom.px]="gridOverflowPx()">
     <!-- Time labels column -->
     <div class="time-gutter">
       @for (slot of timeSlots(); track slot) {
@@ -40,18 +40,27 @@
           </div>
         }
 
-        <!-- Booking blocks, grouped by start time (QUI-971).
-             Single bookings keep the legacy block; same-hour bookings
-             stack vertically so none hides behind another. -->
-        @for (group of getBookingGroupsForDate(day.date); track group.startKey) {
+        <!-- Booking blocks (QUI-971). Same-span bookings render as one
+             stack with "+N más"; every box sits at its real time.
+             Overlapping boxes: the shorter one is painted on top (z by
+             duration) and indented to the right, so the longer one keeps a
+             visible, clickable strip. -->
+        @for (placed of placedGroupsByDate()[day.date] ?? []; track placed.group.key) {
+          @let group = placed.group;
           @if (group.bookings.length === 1) {
             @let booking = group.bookings[0];
             <div
               class="booking-block"
               [class]="'status-' + booking.status"
               [class.expired-pending]="isBookingExpired(booking)"
-              [style.top.%]="getBlockTop(booking, day.date)"
-              [style.height.%]="getBlockHeight(booking, day.date)"
+              [class.order-cancelled]="isOrderCancelled(booking)"
+              [class.is-overlapping]="placed.overlapsBelow"
+              [style.top.%]="placed.top"
+              [style.height.%]="placed.height"
+              [style.--item-left]="placed.left + '%'"
+              [style.--item-width]="placed.width + '%'"
+              [style.z-index]="placed.layer + 1"
+              [title]="bookingTitle(booking)"
               (click)="onBookingClick($event, booking)">
               <span class="booking-time">{{ formatTime(booking.start_time) }}</span>
               <span class="booking-title">{{ booking.product?.name }}</span>
@@ -59,7 +68,11 @@
               @if (booking.provider) {
                 <span class="booking-provider">{{ booking.provider | providerName }}</span>
               }
-              @if (isBookingExpired(booking)) {
+              @if (isOrderCancelled(booking)) {
+                <!-- QUI-1151: the order was cancelled; the booking no longer
+                     occupies the slot. Same compact badge as "VENCIDA". -->
+                <span class="booking-expired-badge">{{ orderCancelledLabel }}</span>
+              } @else if (isBookingExpired(booking)) {
                 <!-- Compact "VENCIDA" badge for the week-view (which has less
                      vertical space than the day-view). Mirrors the day-view's
                      centered status label but fits in ~12px so it doesn't
@@ -70,9 +83,12 @@
           } @else {
             <div
               class="booking-stack"
-              [style.top.%]="getGroupTop(group, day.date)"
-              [style.min-height.%]="getGroupMinHeight(group, day.date)"
-              (click)="$event.stopPropagation()"
+              [class.is-overlapping]="placed.overlapsBelow"
+              [style.top.%]="placed.top"
+              [style.height.%]="placed.height"
+              [style.--item-left]="placed.left + '%'"
+              [style.--item-width]="placed.width + '%'"
+              [style.z-index]="placed.layer + 1"
               [attr.aria-label]="group.bookings.length + ' citas a las ' + group.startKey">
               @for (stacked of visibleStackBookings(day.date, group); track stacked.id) {
                 <button
@@ -80,8 +96,9 @@
                   class="stack-row"
                   [class]="'status-' + stacked.status"
                   [class.expired-pending]="isBookingExpired(stacked)"
+                  [class.order-cancelled]="isOrderCancelled(stacked)"
                   (click)="onBookingClick($event, stacked)"
-                  [title]="formatTime(stacked.start_time) + ' · ' + customerName(stacked) + (providerName(stacked) ? ' · ' + providerName(stacked) : '')">
+                  [title]="bookingTitle(stacked)">
                   <span class="stack-time">{{ formatTime(stacked.start_time) }}</span>
                   <span class="stack-customer">{{ customerName(stacked) }}</span>
                   @if (providerName(stacked)) {
@@ -93,14 +110,14 @@
                 <button
                   type="button"
                   class="stack-more"
-                  (click)="toggleStackExpanded(day.date, group.startKey, $event)">
+                  (click)="toggleStackExpanded(day.date, group.key, $event)">
                   +{{ stackHiddenCount(day.date, group) }} más
                 </button>
-              } @else if (isStackExpanded(day.date, group.startKey)) {
+              } @else if (isStackExpanded(day.date, group.key)) {
                 <button
                   type="button"
                   class="stack-more"
-                  (click)="toggleStackExpanded(day.date, group.startKey, $event)">
+                  (click)="toggleStackExpanded(day.date, group.key, $event)">
                   Ver menos
                 </button>
               }

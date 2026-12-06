@@ -137,7 +137,12 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
-import { isPlanSale, planLineName } from '../reservations/service-plans/service-plan-pricing.util';
+import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
+import {
+  isPlanSale,
+  planLineName,
+  planResolutionAtEditedPrice,
+} from '../reservations/service-plans/service-plan-pricing.util';
 import {
   OrderLineBookingsService,
   type OrderLineBookingBlock,
@@ -220,6 +225,9 @@ type PersistedOrderLineSnapshot = {
   tax_rate?: unknown;
   tax_amount_item?: unknown;
   final_unit_price?: unknown;
+  is_price_overridden?: boolean | null;
+  price_override_reason?: string | null;
+  price_overridden_by_user_id?: number | null;
   order_item_taxes?: Array<{
     tax_rate_id: number | null;
     tax_name: string;
@@ -746,10 +754,25 @@ export class OrdersService {
     return productType !== 'prepared';
   }
 
-  async create(createOrderDto: CreateOrderDto, creatingUser: any) {
+  async create(
+    createOrderDto: CreateOrderDto,
+    creatingUser: any,
+    /**
+     * QUI-1158 r2 (P2-2): `POST /store/orders` asks to check a declared edited price
+     * (`enforceDeclaredPriceOverrides`). Internal callers apply their own rule first
+     * (quotation conversion: the quoted price; Reservas: the POS price-override rule).
+     */
+    options: { enforcePriceOverridePermission?: boolean } = {},
+  ) {
     // Enforce store context
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
+    const actorUserId =
+      typeof creatingUser === 'number'
+        ? creatingUser
+        : typeof creatingUser?.id === 'number'
+          ? creatingUser.id
+          : context?.user_id ?? null;
 
     if (!store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -972,6 +995,16 @@ export class OrdersService {
       ),
     );
 
+    if (options.enforcePriceOverridePermission) {
+      await this.enforceDeclaredPriceOverrides(
+        store_id,
+        createOrderDto.items,
+        plannedLines,
+        shelfByIndex,
+        lineTaxByProductId,
+      );
+    }
+
     // F4 — comercio no responsable de IVA no puede cobrar IVA en la venta. Se
     // evalúa sobre el impuesto que el SERVIDOR va a persistir, no sobre el que
     // declaró el cliente (un cliente con `tax_amount_item: 0` ya no esquiva la
@@ -1155,6 +1188,13 @@ export class OrdersService {
                       item.is_price_overridden ??
                       Boolean(item.price_override_reason),
                     price_override_reason: item.price_override_reason,
+                    price_overridden_by_user_id:
+                      (item.is_price_overridden ??
+                        Boolean(item.price_override_reason))
+                        ? ((item as any).price_overridden_by_user_id ??
+                          actorUserId ??
+                          undefined)
+                        : undefined,
                     weight: item.weight,
                     weight_unit: item.weight_unit,
                     // Bug 12: persistir UoM de venta al cobro. El ticket y
@@ -2790,11 +2830,16 @@ export class OrdersService {
       }
 
       if (offersDispatchFlow) {
-        actions.push({
-          code: 'dispatch_order',
-          label_key: 'ORD_ACTION_DISPATCH_ORDER',
-          ...canDispatchOrder(snapshot),
-        });
+        // Same gate as OrderFlowService: only home delivery dispatches.
+        // A counter/pickup kitchen order never generates a remisión, so the
+        // button would always render disabled.
+        if (requiresDispatch) {
+          actions.push({
+            code: 'dispatch_order',
+            label_key: 'ORD_ACTION_DISPATCH_ORDER',
+            ...canDispatchOrder(snapshot),
+          });
+        }
         if (isPickupDelivery) {
           actions.push({
             code: 'direct_deliver',
@@ -3217,9 +3262,10 @@ export class OrdersService {
     const mustForceState = !!targetState && targetState !== order.state;
     if (Object.keys(updateOrderDto).length === 0) {
       if (mustForceState) {
-        await this.orderFlowService.forceOrderState(id, targetState!, {
+        const forced = await this.orderFlowService.forceOrderState(id, targetState!, {
           reason: userReason || 'Transición manual desde la gestión de órdenes',
         });
+        return this.withTransitionWarnings(await this.findOne(id), forced);
       }
       return this.findOne(id);
     }
@@ -3482,14 +3528,24 @@ export class OrdersService {
      * plano y la conserva en el campo `notes` del sobre. Sobreviven las dos.
      */
     if (mustForceState) {
-      await this.orderFlowService.forceOrderState(id, targetState!, {
+      const forced = await this.orderFlowService.forceOrderState(id, targetState!, {
         reason: userReason || 'Transición manual desde la gestión de órdenes',
       });
       // El row devuelto arriba quedó obsoleto: se leyó antes de la transición.
-      return this.findOne(id);
+      return this.withTransitionWarnings(await this.findOne(id), forced);
     }
 
     return updatedOrder;
+  }
+
+  /**
+   * QUI-1151 (pulido): `cancelOrder` devuelve avisos (p. ej. «La reserva … tiene
+   * anticipo; cancélala desde Reservas.») que el PATCH perdía al releer la
+   * orden. Se agregan a la respuesta solo cuando existen.
+   */
+  private withTransitionWarnings<T extends object>(order: T, forced: unknown): T {
+    const warnings = (forced as { warnings?: unknown } | null | undefined)?.warnings;
+    return Array.isArray(warnings) && warnings.length > 0 ? { ...order, warnings } : order;
   }
 
   /**
@@ -3699,9 +3755,100 @@ export class OrdersService {
   }
 
   /**
+   * Same POS price-override permission check as `PaymentsService.requireActivePermission`
+   * and `ServiceSessionsService.requirePosPriceOverridePermission`.
+   */
+  private requirePosPriceOverridePermission(): void {
+    const ctx = RequestContextService.getContext();
+    const roles = ctx?.roles || [];
+    const allowed =
+      ctx?.is_super_admin === true ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN') ||
+      (ctx?.permissions || []).includes('store:pos:price_override');
+    if (!allowed) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+  }
+
+  private async assertProductAllowsPriceOverride(
+    storeId: number,
+    productId: number,
+    fallbackName?: string,
+    client: Pick<StorePrismaService, 'products'> = this.prisma,
+  ): Promise<void> {
+    const product = await client.products.findFirst({
+      where: { id: productId, store_id: storeId },
+      select: { name: true, allow_pos_price_override: true },
+    });
+    if (!product?.allow_pos_price_override) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PRICE_OVERRIDE_NOT_ALLOWED_001,
+        `El producto "${product?.name ?? fallbackName ?? productId}" no permite editar el precio en POS.`,
+      );
+    }
+    this.requirePosPriceOverridePermission();
+  }
+
+  /**
+   * QUI-1158 r2 (P2-2): a line of `POST /store/orders` that declares an edited price
+   * (`is_price_overridden` or a reason) needs the same rule as the POS charge and
+   * `PUT /orders/:id/items`: the product allows editing its price in POS and the user holds
+   * `store:pos:price_override`. A declared price equal to the catalog (under 1 cent apart)
+   * is not an edit: the line is saved without the override mark, reason or author. Custom
+   * lines (no product) and plan lines (priced by the server) are not checked here.
+   */
+  private async enforceDeclaredPriceOverrides(
+    storeId: number,
+    items: Array<{
+      product_id?: number | null;
+      product_name?: string;
+      final_unit_price?: unknown;
+      is_price_overridden?: boolean;
+      price_override_reason?: string;
+    }>,
+    plannedLines: PlannedOrderLine[],
+    shelfByIndex: Map<number, number>,
+    ratesByProductId: Map<number, ResolvedLineTax[]>,
+  ): Promise<void> {
+    for (const [index, item] of items.entries()) {
+      const claimsOverride =
+        item.is_price_overridden === true || Boolean(item.price_override_reason);
+      if (!claimsOverride || item.product_id == null || planLineShelfPrice(item) != null) {
+        continue;
+      }
+      const submittedFinal =
+        item.final_unit_price != null &&
+        Number.isFinite(Number(item.final_unit_price)) &&
+        Number(item.final_unit_price) >= 0
+          ? roundMoney(Number(item.final_unit_price))
+          : roundMoney(plannedLines[index].final_unit_price);
+      const catalogFinal = this.resolveCatalogFinalFromShelf(
+        shelfByIndex.get(index),
+        ratesByProductId.get(Number(item.product_id)),
+      );
+      if (catalogFinal !== null && !differsByAtLeastCents(submittedFinal, catalogFinal, 1)) {
+        item.is_price_overridden = false;
+        item.price_override_reason = undefined;
+        continue;
+      }
+      await this.assertProductAllowsPriceOverride(
+        storeId,
+        Number(item.product_id),
+        item.product_name,
+      );
+    }
+  }
+
+  /**
    * Overrides price and name of the lines that schedule a group package with the server
-   * resolution (`unit_price = total_price = package total`, one unit per booking). Other
-   * lines are untouched.
+   * resolution (`unit_price = total_price = package total`, one unit per booking). When an
+   * authorized price override is explicitly requested (`is_price_overridden` + `final_unit_price`,
+   * `allow_pos_price_override` + `store:pos:price_override`), preserves the edited price and
+   * updates the per-person label so order, ticket and invoice match. Other lines are untouched.
    */
   private async applyPlanLinePricing(
     storeId: number,
@@ -3714,6 +3861,9 @@ export class OrdersService {
       final_unit_price?: unknown;
       total_price?: unknown;
       quantity?: unknown;
+      catalog_unit_price?: number;
+      is_price_overridden?: boolean;
+      price_override_reason?: string;
     }>,
   ): Promise<void> {
     if (!this.orderLineBookings) return;
@@ -3727,11 +3877,177 @@ export class OrdersService {
         quantity: item.quantity,
       });
       if (!plan) continue;
+      const editedFinal =
+        item.is_price_overridden === true &&
+        item.final_unit_price !== undefined &&
+        item.final_unit_price !== null &&
+        Number.isFinite(Number(item.final_unit_price)) &&
+        Number(item.final_unit_price) >= 0
+          ? roundMoney(Number(item.final_unit_price))
+          : null;
+      if (editedFinal !== null) {
+        const planRatesByProduct = await this.resolveLineTaxesForOrder([
+          item.product_id,
+        ]);
+        const planRates = planRatesByProduct.get(Number(item.product_id));
+        const planCatalogFinal =
+          this.resolveCatalogFinalFromShelf(plan.price, planRates) ??
+          roundMoney(plan.price);
+        if (differsByAtLeastCents(editedFinal, planCatalogFinal, 1)) {
+          await this.assertProductAllowsPriceOverride(
+            storeId,
+            item.product_id,
+            plan.productName,
+          );
+          item.final_unit_price = editedFinal;
+          item.unit_price = editedFinal;
+          item.total_price = editedFinal;
+          item.catalog_unit_price = item.catalog_unit_price ?? plan.price;
+          item.is_price_overridden = true;
+          item.product_name = planLineName(
+            plan.productName,
+            planResolutionAtEditedPrice(plan, editedFinal, planCatalogFinal),
+          );
+          markPlanLine(item, plan.price);
+          continue;
+        }
+      }
       item.unit_price = plan.price;
       item.total_price = plan.price;
       item.final_unit_price = undefined;
+      item.is_price_overridden = false;
+      item.price_override_reason = undefined;
       item.product_name = planLineName(plan.productName, plan);
       markPlanLine(item, plan.price);
+    }
+  }
+
+  /**
+   * QUI-1158 r2 (P2-1): a line that keeps its existing plan booking (`booking_id`, e.g. a
+   * reservation made from Reservas and opened in the POS) comes back without its schedule
+   * block and with the catalog name the cart knows. The server names it from the booking
+   * (people, price mode) at the price the line is charged, the same rule as a new plan line
+   * (`applyPlanLinePricing`), so order, ticket and invoice never show the old per-person
+   * price after an edit. Only the name changes. The line keeps the name it brought when it
+   * does not say the price it charges (`final_unit_price`, always sent by the POS adopted
+   * cart) or when today's plan rules cannot quote the booking (closed departure, store
+   * closed that day).
+   *
+   * QUI-1158 r3 (P3-1): only a real price change renames. When the order already has a
+   * line of that product/variant charging the same gross (within 1 cent), the line keeps
+   * the stored name and the plan is not quoted, so adding any other item never relabels
+   * the package (even if the product or the plan rules changed since the reservation).
+   */
+  private async nameKeptPlanBookingLines(
+    storeId: number,
+    orderId: number,
+    items: Array<{
+      product_id?: number | null;
+      booking_id?: number;
+      booking?: OrderLineBookingBlock;
+      product_name?: string;
+      final_unit_price?: unknown;
+    }>,
+  ): Promise<void> {
+    if (!this.orderLineBookings) return;
+    const chargedGross = (item: { final_unit_price?: unknown }): number | null => {
+      if (item.final_unit_price == null || item.final_unit_price === '') return null;
+      const gross = Number(item.final_unit_price);
+      return Number.isFinite(gross) && gross >= 0 ? roundMoney(gross) : null;
+    };
+    const keptLines = items.filter(
+      (item) =>
+        typeof item.booking_id === 'number' &&
+        !item.booking &&
+        item.product_id &&
+        chargedGross(item) !== null,
+    );
+    if (keptLines.length === 0) return;
+    const bookings = await this.prisma.bookings.findMany({
+      where: {
+        id: { in: keptLines.map((item) => item.booking_id!) },
+        store_id: storeId,
+        order_id: orderId,
+        pax_adults: { not: null },
+      },
+      select: {
+        id: true,
+        product_id: true,
+        product_variant_id: true,
+        date: true,
+        departure_id: true,
+        pax_adults: true,
+        pax_children: true,
+      },
+    });
+    const bookingById = new Map<number, (typeof bookings)[number]>(
+      bookings.map((booking) => [booking.id, booking]),
+    );
+    if (bookings.length === 0) return;
+    // The rows as stored (not the read model of `findOne`, which recomputes the gross).
+    const persistedPool = await this.prisma.order_items.findMany({
+      where: {
+        order_id: orderId,
+        product_id: { in: Array.from(new Set(bookings.map((booking) => booking.product_id))) },
+      },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        product_name: true,
+        unit_price: true,
+        tax_amount_item: true,
+        final_unit_price: true,
+      },
+    });
+    // Same stored gross as the price-override guard of `updateOrderItems`.
+    const persistedGross = (prev: (typeof persistedPool)[number]): number =>
+      prev.final_unit_price != null && Number.isFinite(Number(prev.final_unit_price))
+        ? roundMoney(Number(prev.final_unit_price))
+        : roundMoney(Number(prev.unit_price ?? 0) + Number(prev.tax_amount_item ?? 0));
+    for (const item of keptLines) {
+      const booking = bookingById.get(item.booking_id!);
+      if (!booking || booking.product_id !== item.product_id) continue;
+      const unchangedIdx = persistedPool.findIndex(
+        (prev) =>
+          (prev.product_id ?? null) === booking.product_id &&
+          (prev.product_variant_id ?? null) === (booking.product_variant_id ?? null) &&
+          !differsByAtLeastCents(chargedGross(item)!, persistedGross(prev), 1),
+      );
+      if (unchangedIdx >= 0) {
+        const [unchanged] = persistedPool.splice(unchangedIdx, 1);
+        if (unchanged.product_name) item.product_name = unchanged.product_name;
+        continue;
+      }
+      let plan: Awaited<ReturnType<OrderLineBookingsService['quotePlanLine']>>;
+      try {
+        plan = await this.orderLineBookings.quotePlanLine(
+          this.prisma as unknown as Prisma.TransactionClient,
+          {
+            storeId,
+            productId: booking.product_id,
+            productVariantId: booking.product_variant_id,
+            block: {
+              date: booking.date.toISOString().slice(0, 10),
+              departure_id: booking.departure_id,
+              pax_adults: booking.pax_adults,
+              pax_children: booking.pax_children,
+            },
+          },
+        );
+      } catch (error: unknown) {
+        if (error instanceof VendixHttpException) continue;
+        throw error;
+      }
+      if (!plan) continue;
+      const rates = (await this.resolveLineTaxesForOrder([booking.product_id])).get(
+        booking.product_id,
+      );
+      const planCatalogFinal =
+        this.resolveCatalogFinalFromShelf(plan.price, rates) ?? roundMoney(plan.price);
+      item.product_name = planLineName(
+        plan.productName,
+        planResolutionAtEditedPrice(plan, chargedGross(item)!, planCatalogFinal),
+      );
     }
   }
 
@@ -3796,6 +4112,7 @@ export class OrdersService {
     // QUI-1060 modo Plan: a group package scheduled on a new line is priced by the
     // server (group size, departure, price mode); the client price never counts.
     await this.applyPlanLinePricing(order.store_id, dto.items);
+    await this.nameKeptPlanBookingLines(order.store_id, id, dto.items);
 
     // Multi-tarifa: revalida permission + recalcula snapshots si las nuevas
     // líneas traen applied_price_tier_id.
@@ -4027,6 +4344,97 @@ export class OrdersService {
         dto.items.filter((_, index) => !keptByIndex.has(index)),
       );
 
+      // QUI-1158: enforce the same price-override guard as POS payment on
+      // non-preserved lines only when the submitted price genuinely differs
+      // (>= 1 cent) from both the catalog price and any previously persisted
+      // line for the same product/variant (so changing qty on an already
+      // overridden line or reverting to catalog never trips a false 403/400).
+      const remainingPersistedPool = [...persistedCandidates];
+      const overrideAuditByIndex = new Map<
+        number,
+        {
+          isPriceOverridden: boolean;
+          reason?: string;
+          overriddenByUserId?: number;
+        }
+      >();
+      for (const [index, item] of dto.items.entries()) {
+        if (keptByIndex.has(index)) continue;
+        const claimsOverride =
+          item.is_price_overridden === true ||
+          Boolean(item.price_override_reason);
+        if (!claimsOverride) continue;
+
+        const submittedFinal =
+          item.final_unit_price != null &&
+          Number.isFinite(Number(item.final_unit_price)) &&
+          Number(item.final_unit_price) >= 0
+            ? roundMoney(Number(item.final_unit_price))
+            : roundMoney(plannedLines[index].final_unit_price);
+        const planPrice = planLineShelfPrice(item);
+        const shelfPrice = planPrice ?? updateItemsShelfByIndex.get(index);
+        const lineRates =
+          item.product_id != null
+            ? updateItemsRatesByProductId.get(Number(item.product_id))
+            : undefined;
+        const catalogFinal = this.resolveCatalogFinalFromShelf(
+          shelfPrice,
+          lineRates,
+        );
+
+        if (
+          catalogFinal !== null &&
+          !differsByAtLeastCents(submittedFinal, catalogFinal, 1)
+        ) {
+          overrideAuditByIndex.set(index, { isPriceOverridden: false });
+          continue;
+        }
+
+        const itemProductId = item.product_id ?? null;
+        const itemVariantId =
+          itemProductId != null ? item.product_variant_id ?? null : null;
+        const matchedIdx = remainingPersistedPool.findIndex((prev) => {
+          if ((prev.product_id ?? null) !== itemProductId) return false;
+          if ((prev.product_variant_id ?? null) !== itemVariantId) return false;
+          const prevFinal =
+            prev.final_unit_price != null &&
+            Number.isFinite(Number(prev.final_unit_price))
+              ? roundMoney(Number(prev.final_unit_price))
+              : roundMoney(
+                  Number(prev.unit_price ?? 0) +
+                    Number(prev.tax_amount_item ?? 0),
+                );
+          return !differsByAtLeastCents(submittedFinal, prevFinal, 1);
+        });
+        if (matchedIdx >= 0) {
+          const [matchedPrev] = remainingPersistedPool.splice(matchedIdx, 1);
+          overrideAuditByIndex.set(index, {
+            isPriceOverridden: true,
+            reason:
+              item.price_override_reason ??
+              matchedPrev.price_override_reason ??
+              undefined,
+            overriddenByUserId:
+              matchedPrev.price_overridden_by_user_id ?? undefined,
+          });
+          continue;
+        }
+
+        if (item.product_id != null && planPrice == null) {
+          await this.assertProductAllowsPriceOverride(
+            order.store_id,
+            item.product_id,
+            item.product_name,
+            tx,
+          );
+        }
+        overrideAuditByIndex.set(index, {
+          isPriceOverridden: true,
+          reason: item.price_override_reason ?? undefined,
+          overriddenByUserId: ctx?.user_id ?? undefined,
+        });
+      }
+
       // F4 — comercio no responsable de IVA no puede cobrar IVA en la venta,
       // evaluado sobre el impuesto que el servidor va a persistir.
       await this.assertSaleVatAllowed(
@@ -4155,6 +4563,22 @@ export class OrdersService {
           item.product_id && item.product_variant_id
             ? variantImageById.get(item.product_variant_id) ?? null
             : null;
+        const kept = keptByIndex.get(index);
+        const overrideAudit = overrideAuditByIndex.get(index);
+        const persistedIsPriceOverridden = kept
+          ? (kept.is_price_overridden ??
+            (item.is_price_overridden ?? Boolean(item.price_override_reason)))
+          : (overrideAudit?.isPriceOverridden ?? false);
+        const persistedOverrideReason = kept
+          ? (kept.price_override_reason ?? item.price_override_reason)
+          : persistedIsPriceOverridden
+            ? (overrideAudit?.reason ?? item.price_override_reason)
+            : undefined;
+        const persistedOverriddenByUserId = kept
+          ? (kept.price_overridden_by_user_id ?? undefined)
+          : persistedIsPriceOverridden
+            ? overrideAudit?.overriddenByUserId
+            : undefined;
         await tx.order_items.create({
           data: {
             order_id: id,
@@ -4177,10 +4601,9 @@ export class OrdersService {
             catalog_unit_price: item.catalog_unit_price,
             catalog_final_price: item.catalog_final_price,
             final_unit_price: planned.final_unit_price,
-            is_price_overridden:
-              item.is_price_overridden ??
-              Boolean(item.price_override_reason),
-            price_override_reason: item.price_override_reason,
+            is_price_overridden: persistedIsPriceOverridden,
+            price_override_reason: persistedOverrideReason,
+            price_overridden_by_user_id: persistedOverriddenByUserId,
             weight: item.weight,
             weight_unit: item.weight_unit,
             item_type:
@@ -5802,18 +6225,50 @@ export class OrdersService {
             const product = await tx.products.findFirst({ where: { id: existing.product_id, store_id: storeId }, select: { requires_station: true } });
             const previousAllocation = product?.requires_station ? await tx.service_allocations.findFirst({ where: { store_id: storeId, booking_id: existing.id, state: { in: ['held', 'payment_pending', 'confirmed', 'in_service'] } }, select: { station_id: true } }) : null;
             if (product?.requires_station) await this.allocationCoordinator!.releaseBooking(tx, storeId, existing.id, 'cancelled');
+            // Preservar al técnico solo en reservas de estación (la
+            // reasignación pasa por el coordinador); fuera de estación se
+            // mantiene el contrato anterior: omitir lo desasigna.
+            const nextProviderId = product?.requires_station
+              ? (b.provider_id ?? existing.provider_id)
+              : (b.provider_id ?? null);
+            // QUI-1123 pulido: reagendar desde el editor aplica la misma regla
+            // del POS (N días = N × 24 h, fin del día que toca) y revisa la
+            // franja y al profesional. Solo si la fecha, la hora de entrada o
+            // el profesional cambian: una reserva que no se mueve se guarda
+            // como antes (la caja reenvía la hora fin de respaldo de los
+            // servicios por días y no debe revalidarse ni recalcularse).
+            const existingDay = existing.date.toISOString().split('T')[0];
+            const slot = {
+              ...b,
+              provider_id: nextProviderId,
+              date: b.date ?? existingDay,
+              start_time: b.start_time ?? existing.start_time,
+              end_time: b.end_time ?? existing.end_time,
+            };
+            const slotChanged =
+              slot.date.slice(0, 10) !== existingDay ||
+              slot.start_time !== existing.start_time ||
+              (nextProviderId ?? null) !== (existing.provider_id ?? null);
+            const editorSlot = slotChanged && this.orderLineBookings
+              ? await this.orderLineBookings.resolveEditorSlot(tx, {
+                  storeId,
+                  productId: existing.product_id,
+                  productVariantId: existing.product_variant_id,
+                  customerId: dto.customer_id ?? null,
+                  booking: slot,
+                  excludeBookingId: existing.id,
+                })
+              : null;
             await tx.bookings.update({
               where: { id: b.booking_id },
               data: {
-                // Preservar al técnico solo en reservas de estación (la
-                // reasignación pasa por el coordinador); fuera de estación se
-                // mantiene el contrato anterior: omitir lo desasigna.
-                provider_id: product?.requires_station
-                  ? (b.provider_id ?? existing.provider_id)
-                  : (b.provider_id ?? null),
+                provider_id: nextProviderId,
                 date: b.date ? new Date(b.date) : undefined,
                 start_time: b.start_time ?? undefined,
-                end_time: b.end_time ?? undefined,
+                end_time: editorSlot ? slot.end_time : (b.end_time ?? undefined),
+                ...(editorSlot
+                  ? { end_date: editorSlot.endDate ? new Date(editorSlot.endDate) : null }
+                  : {}),
                 notes: b.notes ?? undefined,
                 service_location_type:
                   b.service_location_type ?? undefined,
@@ -5828,7 +6283,8 @@ export class OrdersService {
                 providerId: b.provider_id ?? existing.provider_id,
                 date: b.date ?? existing.date.toISOString().split('T')[0],
                 startTime: b.start_time ?? existing.start_time,
-                endTime: b.end_time ?? existing.end_time,
+                endTime: editorSlot ? slot.end_time : (b.end_time ?? existing.end_time),
+                ...(editorSlot ? { endDate: editorSlot.endDate } : {}),
                 excludeBookingId: existing.id,
               });
             }
@@ -5836,6 +6292,20 @@ export class OrdersService {
             // Fresh booking. Generate a stable per-day booking_number
             // so the cashier has a human-readable handle. Mirrors
             // reservations.service.ts:1559.
+            // QUI-1123 pulido: misma regla y mismo validador que la venta POS
+            // (`OrderLineBookingsService.createOne`): un servicio de N días
+            // termina N × 24 h después de la entrada y la franja y el
+            // profesional se revisan antes de guardar.
+            const slot = { ...b, date: b.date, start_time: b.start_time, end_time: b.end_time };
+            const editorSlot = this.orderLineBookings
+              ? await this.orderLineBookings.resolveEditorSlot(tx, {
+                  storeId,
+                  productId: item.product_id!,
+                  productVariantId: item.product_variant_id ?? null,
+                  customerId: dto.customer_id ?? null,
+                  booking: slot,
+                })
+              : null;
             const booking_number = await this.generateBookingNumberForEditor(
               tx,
               storeId,
@@ -5850,10 +6320,13 @@ export class OrdersService {
                   item.product_id ? item.product_variant_id ?? null : null,
                 order_id: orderId,
                 cart_item_id: `oi-${orderItemId}`,
-                provider_id: b.provider_id ?? null,
+                provider_id: editorSlot ? editorSlot.providerId : (b.provider_id ?? null),
                 date: new Date(b.date),
                 start_time: b.start_time,
-                end_time: b.end_time,
+                end_time: slot.end_time,
+                ...(editorSlot
+                  ? { end_date: editorSlot.endDate ? new Date(editorSlot.endDate) : null }
+                  : {}),
                 notes: b.notes ?? null,
                 service_location_type: b.service_location_type ?? 'shop',
                 channel: 'pos',
@@ -5868,8 +6341,9 @@ export class OrdersService {
               await this.allocationCoordinator.allocateBooking(tx, {
                 storeId, bookingId: createdBooking.id, productId: item.product_id!,
                 productVariantId: item.product_variant_id ?? null,
-                stationId: b.station_id, providerId: b.provider_id ?? null,
-                date: b.date, startTime: b.start_time, endTime: b.end_time,
+                stationId: b.station_id, providerId: editorSlot ? editorSlot.providerId : (b.provider_id ?? null),
+                date: b.date, startTime: b.start_time, endTime: slot.end_time,
+                ...(editorSlot ? { endDate: editorSlot.endDate } : {}),
                 excludeBookingId: createdBooking.id,
               });
             }
@@ -7592,6 +8066,7 @@ export class OrdersService {
       weight?: unknown;
       tax_rate?: unknown;
       tax_amount_item?: unknown;
+      is_price_overridden?: boolean;
     },
     priceUnitQuantity: number | null | undefined,
     ratesByProductId: Map<number, ResolvedLineTax[]>,
@@ -7646,16 +8121,49 @@ export class OrdersService {
 
     // A plan line's shelf price is its plan price (see `plan-line-price.util`).
     const planPrice = planLineShelfPrice(item);
-    const resolved = resolveServerLineTax(
-      {
-        unit_price: item.unit_price,
-        final_unit_price: planPrice != null ? undefined : item.final_unit_price,
-        total_price: item.total_price,
-        quantity: item.quantity,
-        weight: item.weight,
-        price_unit_quantity: priceUnitQuantity,
-      },
+    const catalogFinalPrice = this.resolveCatalogFinalFromShelf(
+      planPrice ?? catalogShelfPrice,
       rates,
+    );
+    const candidateEditedGross =
+      item.is_price_overridden === true &&
+      item.final_unit_price != null &&
+      Number.isFinite(Number(item.final_unit_price)) &&
+      Number(item.final_unit_price) >= 0
+        ? roundMoney(Number(item.final_unit_price))
+        : null;
+    const editedGross =
+      candidateEditedGross !== null &&
+      (catalogFinalPrice === null ||
+        differsByAtLeastCents(candidateEditedGross, catalogFinalPrice, 1))
+        ? candidateEditedGross
+        : null;
+    // QUI-1158: an authorized overridden `final_unit_price` is always the gross
+    // price confirmed before checkout (same rule as `PaymentsService.invertDeclaredGross`):
+    // clear every assigned tax rate from it while preserving each rate's catalog `is_inclusive`.
+    const effectiveRates =
+      editedGross !== null && rates && rates.length > 0
+        ? rates.map((r) => ({ ...r, is_inclusive: true }))
+        : rates;
+    const resolved = resolveServerLineTax(
+      editedGross !== null
+        ? {
+            unit_price: editedGross,
+            final_unit_price: editedGross,
+            total_price: editedGross,
+            quantity: item.quantity,
+            weight: item.weight,
+            price_unit_quantity: priceUnitQuantity,
+          }
+        : {
+            unit_price: item.unit_price,
+            final_unit_price: planPrice != null ? undefined : item.final_unit_price,
+            total_price: item.total_price,
+            quantity: item.quantity,
+            weight: item.weight,
+            price_unit_quantity: priceUnitQuantity,
+          },
+      effectiveRates,
       planPrice ?? catalogShelfPrice,
     );
 
@@ -7692,7 +8200,10 @@ export class OrdersService {
         tax_amount: t.tax_amount,
         tax_type: t.tax_type,
         is_compound: t.is_compound,
-        is_inclusive: stationRentalRates?.[i]?.stored_is_inclusive ?? t.is_inclusive,
+        is_inclusive:
+          stationRentalRates?.[i]?.stored_is_inclusive ??
+          rates?.[i]?.is_inclusive ??
+          t.is_inclusive,
       })),
       source: resolved.source,
     };
@@ -7882,11 +8393,31 @@ export class OrdersService {
    * saber si un `unit_price` sin bruto vino como góndola (reservas) o como
    * neto. Dos `findMany` en batch, sin N+1.
    */
+  private resolveCatalogFinalFromShelf(
+    shelfPrice: number | null | undefined,
+    rates: ResolvedLineTax[] | null | undefined,
+  ): number | null {
+    if (shelfPrice == null || !Number.isFinite(shelfPrice) || shelfPrice < 0) {
+      return null;
+    }
+    const rows = (rates ?? []).filter((r) => r != null);
+    if (rows.length === 0) return roundMoney(shelfPrice);
+    const resolved = resolveLineTotals(
+      shelfPrice,
+      rows.map((r) => ({
+        rate: Number(r.rate) > 0 ? Number(r.rate) : 0,
+        is_inclusive: r.is_inclusive === true,
+      })),
+    );
+    return roundMoney(resolved.total);
+  }
+
   private async resolveCatalogShelfPrices(
     items: Array<{
       product_id?: number | null;
       product_variant_id?: number | null;
       final_unit_price?: unknown;
+      is_price_overridden?: boolean;
     }>,
     ratesByProductId: Map<number, ResolvedLineTax[]>,
   ): Promise<Map<number, number>> {
@@ -7896,10 +8427,11 @@ export class OrdersService {
       .filter(
         ({ item }) =>
           item.product_id != null &&
-          item.final_unit_price == null &&
-          (ratesByProductId.get(Number(item.product_id)) ?? []).some(
-            (r) => r.is_inclusive === true && Number(r.rate) > 0,
-          ),
+          (item.is_price_overridden === true ||
+            (item.final_unit_price == null &&
+              (ratesByProductId.get(Number(item.product_id)) ?? []).some(
+                (r) => r.is_inclusive === true && Number(r.rate) > 0,
+              ))),
       );
     if (needs.length === 0) return byIndex;
 

@@ -15,7 +15,9 @@ import {
   addDaysToDateString,
   bookingEndDateFor,
   bookingMinuteSpan,
-  isMultiDaySpan,
+  bookingsOverlappingRangeWhere,
+  longServiceEnd,
+  spansOverlap,
   toMinutes,
 } from '@common/utils/schedule-window.util';
 import {
@@ -27,7 +29,7 @@ import {
   BookingQueryDto,
   CalendarQueryDto,
 } from './dto';
-import { AvailabilityService } from './availability.service';
+import { AvailabilityService, type AvailableProvider } from './availability.service';
 import { OrdersService } from '../orders/orders.service';
 import { resolveStoreTimezone, localDateString } from '@common/utils/store-timezone.util';
 import { S3Service } from '@common/services/s3.service';
@@ -39,7 +41,7 @@ import { TablesService } from '../tables/tables.service';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
-import { BookingRequestValidator } from './booking-request-validator';
+import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
@@ -57,9 +59,12 @@ import {
   isPlanSale,
   planEndTime,
   planLineName,
+  planResolutionAtEditedPrice,
   type PlanVariantFields,
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
+import { occupyingBookingWhere } from './booking-occupancy.util';
+import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
@@ -67,7 +72,7 @@ function planLineItem<T extends { unit_price: number }>(
   planBooking: PlanBookingResolution | null | undefined,
   item: T,
 ): T {
-  return planBooking ? markPlanLine(item, item.unit_price) : item;
+  return planBooking ? markPlanLine(item, planBooking.price) : item;
 }
 
 @Injectable()
@@ -170,6 +175,8 @@ export class ReservationsService {
         id: true,
         display_name: true,
         avatar_url: true,
+        // QUI-972: the reschedule modal warns when the professional is inactive.
+        is_active: true,
         employee: { select: { first_name: true, last_name: true } },
         user: { select: { first_name: true, last_name: true } },
       },
@@ -270,15 +277,31 @@ export class ReservationsService {
         product_type: true,
         service_duration_unit: true,
         service_arrival_time: true,
+        allow_pos_price_override: true,
       },
     });
 
     if (!product) {
       throw new NotFoundException('Producto/servicio no encontrado');
     }
+    const priceOverride = this.resolveAuthorizedBookingPriceOverride(
+      product,
+      dto,
+      options,
+    );
     // Insumo y Uso interno nunca se venden: el cobro los rechazaría (422) y la
     // reserva quedaría trabada. Se valida aquí, antes de crear orden o reserva.
     assertSaleNatureProducts([product]);
+    // QUI-1068: no booking starts before the store's local today (today is
+    // allowed even if the hour already passed, for walk-in customers). Checked
+    // before any write and regardless of skip_availability_check.
+    const storeToday = localDateString(
+      new Date(),
+      await resolveStoreTimezone(this.prisma, store_id),
+    );
+    if (dto.date.slice(0, 10) < storeToday) {
+      throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
+    }
     // QUI-1060: a multi-day booking never ends before it starts.
     if (dto.end_date && dto.end_date.slice(0, 10) < dto.date.slice(0, 10)) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_END_DATE_001);
@@ -310,7 +333,7 @@ export class ReservationsService {
         },
       });
       if (!selectedVariant) {
-        throw new BadRequestException('Variant does not belong to product');
+        throw new BadRequestException('La variante no pertenece al producto');
       }
     }
 
@@ -344,15 +367,23 @@ export class ReservationsService {
     if (isOpenEnded && !product.requires_station) {
       throw new BadRequestException('Solo los servicios con estación admiten reservas sin hora de fin');
     }
-    const endTime = dto.end_time ?? dto.start_time;
+    // QUI-1123: a service of N days runs exactly N x 24 h from its entry. Its end
+    // comes from the duration, never from the end date/time the client sent (a
+    // form "end date" read as inclusive used to leave one day of the service free).
+    // A `station_rate` rental keeps the end the customer chose (`end_date` first).
+    const longEnd = planBooking || isOpenEnded
+      ? null
+      : this.longServiceEndFor(product, selectedVariant, dto.date, dto.start_time, dto.end_time);
+    const endTime = (longEnd?.fixed ? longEnd.endTime : null) ?? dto.end_time ?? dto.start_time;
     const endDateValue = planBooking && isMultiDayPlan(product)
       ? planBooking.endDate
       : isOpenEnded
       ? null
-      : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
-        ? dto.end_date.slice(0, 10)
-        : ((await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, endTime)) ??
-          bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime));
+      : longEnd?.fixed
+        ? longEnd.endDate
+        : dto.end_date && dto.end_date.slice(0, 10) !== dto.date.slice(0, 10)
+          ? dto.end_date.slice(0, 10)
+          : longEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, endTime);
 
     if (!product.requires_booking) {
       throw new BadRequestException(
@@ -444,8 +475,17 @@ export class ReservationsService {
             }
           : undefined,
       });
-      // QUI-1060: a plan is charged at its package price for the group size.
-      const price = planBooking ? planBooking.price : priceResult.unitPrice;
+      // QUI-1060 + QUI-1158: a plan is charged at its package price unless an authorized override applies.
+      const catalogPrice = planBooking ? planBooking.price : priceResult.unitPrice;
+      const price = priceOverride ? priceOverride.finalUnitPrice : catalogPrice;
+      const lineProductName = planBooking
+        ? planLineName(
+            product.name || 'Servicio',
+            priceOverride
+              ? planResolutionAtEditedPrice(planBooking, price, catalogPrice)
+              : planBooking,
+          )
+        : product.name || 'Servicio';
       const createdOrder = await this.ordersService.create(
         {
           customer_id: dto.customer_id,
@@ -453,12 +493,18 @@ export class ReservationsService {
             planLineItem(planBooking, {
               product_id: dto.product_id,
               product_variant_id: dto.product_variant_id,
-              product_name: planBooking
-                ? planLineName(product.name || 'Servicio', planBooking)
-                : product.name || 'Servicio',
+              product_name: lineProductName,
               quantity: 1,
               unit_price: price,
               total_price: price,
+              ...(priceOverride
+                ? {
+                    final_unit_price: priceOverride.finalUnitPrice,
+                    catalog_unit_price: catalogPrice,
+                    is_price_overridden: true,
+                    price_override_reason: priceOverride.reason,
+                  }
+                : {}),
             }),
           ],
           subtotal: price,
@@ -486,13 +532,14 @@ export class ReservationsService {
                 date: new Date(dto.date),
                 start_time: dto.start_time,
                 end_time: endTime,
-                status: { notIn: [booking_status_enum.cancelled] },
+                // QUI-1151: a cancelled booking or one of a cancelled order does not hold the slot.
+                ...occupyingBookingWhere(),
               },
             });
 
             if (providerBooked > 0) {
               throw new ConflictException(
-                'El horario ya no esta disponible (reservado por otro usuario)',
+                'El horario ya no está disponible (reservado por otro usuario)',
               );
             }
           }
@@ -666,12 +713,21 @@ export class ReservationsService {
           service_duration_minutes: selectedVariant.service_duration_minutes ?? null,
         } : undefined,
       });
-      // A station-rate rental is charged at its frozen quote; any other product keeps the catalog price.
+      // A station-rate rental is charged at its frozen quote; a group package uses the plan price;
+      // an authorized override (QUI-1158) takes precedence over either catalog price.
       const quoteNow = rentalQuoted as RentalQuote | null;
-      // A group package is always charged at the server plan price.
-      const lineUnitPrice = planBooking
+      const catalogUnitPrice = planBooking
         ? planBooking.price
         : quoteNow?.pricing_mode === 'station_rate' ? quoteNow.amount : priceResult.unitPrice;
+      const lineUnitPrice = priceOverride ? priceOverride.finalUnitPrice : catalogUnitPrice;
+      const stationLineProductName = planBooking
+        ? planLineName(
+            product.name || 'Servicio',
+            priceOverride
+              ? planResolutionAtEditedPrice(planBooking, lineUnitPrice, catalogUnitPrice)
+              : planBooking,
+          )
+        : product.name || 'Servicio';
       try {
         const createdOrder = await this.ordersService.create({
           customer_id: dto.customer_id,
@@ -679,12 +735,18 @@ export class ReservationsService {
             product_id: dto.product_id,
             product_variant_id: dto.product_variant_id,
             booking_id: booking.id,
-            product_name: planBooking
-              ? planLineName(product.name || 'Servicio', planBooking)
-              : product.name || 'Servicio',
+            product_name: stationLineProductName,
             quantity: 1,
             unit_price: lineUnitPrice,
             total_price: lineUnitPrice,
+            ...(priceOverride
+              ? {
+                  final_unit_price: priceOverride.finalUnitPrice,
+                  catalog_unit_price: catalogUnitPrice,
+                  is_price_overridden: true,
+                  price_override_reason: priceOverride.reason,
+                }
+              : {}),
           })],
           subtotal: lineUnitPrice,
           total_amount: lineUnitPrice,
@@ -842,6 +904,62 @@ export class ReservationsService {
   }
 
   /**
+   * QUI-1166 (P2-9) — the amount a storefront hold of this product freezes as `quoted_amount` when it
+   * is sold as a plan (group size, price mode, departure override): the same `resolvePlanBooking` the
+   * hold runs, so the public rental quote shows exactly what the prepay will charge. Null when the
+   * product (or the chosen variant) is not a plan sale: the caller keeps the station-rate quote.
+   * Read-only; validation errors of the plan (group size, departure) propagate to the caller.
+   */
+  async planHoldQuotedAmount(args: {
+    product_id: number;
+    product_variant_id?: number | null;
+    date: string;
+    departure_id?: number | null;
+    pax_adults?: number | null;
+    pax_children?: number | null;
+  }): Promise<number | null> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: args.product_id },
+      select: {
+        id: true,
+        requires_booking: true,
+        requires_station: true,
+        rental_pricing_mode: true,
+        service_duration_minutes: true,
+        service_duration_unit: true,
+        service_pricing_type: true,
+        plan_duration_days: true,
+        plan_departure_mode: true,
+        plan_min_pax: true,
+        plan_max_pax: true,
+        plan_price_mode: true,
+        base_price: true,
+        is_on_sale: true,
+        sale_price: true,
+      },
+    });
+    if (!product) return null;
+    const variant = args.product_variant_id
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: args.product_variant_id, product_id: args.product_id },
+          select: { id: true, service_pricing_type: true, price_override: true, is_on_sale: true, sale_price: true },
+        })
+      : null;
+    if (!isPlanSale(product, variant)) return null;
+    const plan = await this.resolvePlanBooking(
+      product,
+      {
+        date: args.date,
+        departure_id: args.departure_id ?? null,
+        pax_adults: args.pax_adults ?? null,
+        pax_children: args.pax_children ?? null,
+      },
+      variant,
+    );
+    return plan.price;
+  }
+
+  /**
    * QUI-1060 modo Plan: validates the plan booking (departure mode, open departure,
    * group size, package price, return date). Seats are taken later, inside the
    * booking transaction. A multi-day plan is never a station, open-ended or deposit
@@ -966,59 +1084,281 @@ export class ReservationsService {
   }
 
   /**
-   * End day of a service longer than the open day, derived from its duration.
-   *
-   * - Hotfix (`free_booking`): offered as one departure at opening time ending
-   *   `start + duration` (AvailabilityService.generateGenericSlots). Its `end_time` alone
-   *   cannot tell D+1 from D+2+, so the end day comes from the duration when it lands two
-   *   or more days later.
-   * - QUI-1060 (with professional / station): a service of a full day or more is offered as
-   *   one departure at the opening of the working window (AvailabilityService.getAvailableSlots)
-   *   ending `start + duration`, e.g. `09:00 → 09:00` two days later. When the requested
-   *   `end_time` is exactly `start + duration`, the end day is taken from the duration.
-   *
-   * Returns null otherwise (legacy rule applies: D+1 when `end <= start`).
+   * End of a booking moved to `date start→end`: a service of N days keeps its exact
+   * `N x 24 h` (end time included, QUI-1123); other bookings keep the requested end
+   * time and the legacy end day (D+1 when `end <= start`).
    */
-  /** End day of a booking moved to `date start→end` (multi-day services keep their real end day). */
-  private async rescheduleEndDate(
+  private async rescheduleEnd(
     booking: { product_id: number; product_variant_id?: number | null },
     date: string,
     startTime: string,
     endTime: string,
-  ): Promise<string | null> {
+  ): Promise<{ endDate: string | null; endTime: string }> {
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { booking_mode: true, service_duration_minutes: true },
+      select: { service_duration_minutes: true, rental_pricing_mode: true },
     });
-    return (
-      (product
-        ? await this.durationMultiDayEndDate(product, booking.product_variant_id, date, startTime, endTime)
-        : null) ?? bookingEndDateFor(date.slice(0, 10), startTime, endTime)
-    );
+    const long = product
+      ? await this.durationLongServiceEnd(product, booking.product_variant_id, date, startTime, endTime)
+      : null;
+    const end = long?.fixed ? long.endTime : endTime;
+    return { endDate: long?.endDate ?? bookingEndDateFor(date.slice(0, 10), startTime, end), endTime: end };
   }
 
-  private async durationMultiDayEndDate(
-    product: { booking_mode: booking_mode_enum | null; service_duration_minutes: number | null },
+  /**
+   * QUI-1123 — end of a service of a full day or more: exactly `N x 24 h` from its
+   * entry (`longServiceEnd`). The variant duration wins over the product one.
+   * - Fixed duration (`fixed: true`): always that end; the client end is ignored.
+   * - `station_rate` rental (`fixed: false`): the customer chooses the end (any
+   *   multiple of the block, priced by the booked span), so the derived end day only
+   *   applies when the chosen end time is exactly `entry + duration` (like the POS).
+   * Null for shorter services (legacy rule: D+1 when `end <= start`) and for a
+   * `station_rate` end that does not match the duration.
+   */
+  private longServiceEndFor(
+    product: { service_duration_minutes: number | null; rental_pricing_mode?: string | null },
+    variant: { service_duration_minutes: number | null } | null | undefined,
+    date: string,
+    startTime: string | null | undefined,
+    endTime: string | null | undefined,
+  ): { endDate: string; endTime: string; fixed: boolean } | null {
+    if (!startTime) return null;
+    const duration = variant?.service_duration_minutes ?? product.service_duration_minutes ?? 60;
+    const end = longServiceEnd(date, startTime, duration);
+    if (!end) return null;
+    if (product.rental_pricing_mode !== 'station_rate') return { ...end, fixed: true };
+    return endTime?.slice(0, 5) === end.endTime ? { ...end, fixed: false } : null;
+  }
+
+  /** `longServiceEndFor` reading the variant duration by id. */
+  private async durationLongServiceEnd(
+    product: { service_duration_minutes: number | null; rental_pricing_mode?: string | null },
     variantId: number | null | undefined,
     date: string,
-    startTime: string,
-    endTime?: string | null,
-  ): Promise<string | null> {
+    startTime: string | null | undefined,
+    endTime: string | null | undefined,
+  ): Promise<{ endDate: string; endTime: string; fixed: boolean } | null> {
     const variant = variantId
       ? await this.prisma.product_variants.findFirst({
           where: { id: variantId },
           select: { service_duration_minutes: true },
         })
       : null;
-    const duration = variant?.service_duration_minutes ?? product.service_duration_minutes ?? 60;
-    const endMin = toMinutes(startTime) + duration;
-    const days = Math.floor(endMin / 1440);
-    if (product.booking_mode === booking_mode_enum.free_booking) {
-      return days >= 2 ? addDaysToDateString(date.slice(0, 10), days) : null;
+    return this.longServiceEndFor(product, variant, date, startTime, endTime);
+  }
+
+  /**
+   * QUI-1157 — professionals free for this exact booking (date, start, end), read
+   * with the same rule `create` applies when it saves it: the professional's
+   * schedule, the store hours and their bookings in ANY service, on the real
+   * end day of the booking.
+   *
+   * `checked` is false when saving does not check the professional's agenda
+   * (free booking, group package, or no active professional offers the
+   * service): then any professional of the service can still be chosen and
+   * `providers` is empty.
+   */
+  async getFreeProvidersForBooking(
+    productId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+    productVariantId?: number | null,
+  ): Promise<{ checked: boolean; providers: AvailableProvider[] }> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId },
+      select: {
+        id: true,
+        booking_mode: true,
+        requires_booking: true,
+        requires_station: true,
+        rental_pricing_mode: true,
+        product_type: true,
+        service_pricing_type: true,
+        service_duration_minutes: true,
+        service_duration_unit: true,
+        plan_duration_days: true,
+      },
+    });
+    if (!product) {
+      throw new NotFoundException('Producto/servicio no encontrado');
     }
-    if (!isMultiDaySpan(duration) || !endTime || days < 1) return null;
-    if (endMin % 1440 !== toMinutes(endTime)) return null;
-    return addDaysToDateString(date.slice(0, 10), days);
+    if (product.booking_mode !== booking_mode_enum.provider_required || isPlanSale(product)) {
+      return { checked: false, providers: [] };
+    }
+    // Same fallback as `BookingRequestValidator`: with no active professional
+    // the booking is saved without checking anyone's agenda.
+    const activeProviders = await this.prisma.service_providers.count({
+      where: { is_active: true, services: { some: { product_id: productId } } },
+    });
+    if (activeProviders === 0) return { checked: false, providers: [] };
+
+    const day = date.slice(0, 10);
+    // QUI-1123: the same end `create` saves — a service of N days ends exactly
+    // N x 24 h after its entry; other services keep the legacy end day.
+    // QUI-1123 pulido: the variant duration wins, like `create` (a 3-day variant ends on D+3).
+    const variant = productVariantId
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: productVariantId, product_id: productId },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    const long = this.longServiceEndFor(product, variant, day, startTime, endTime);
+    const end = long?.fixed ? long.endTime : endTime;
+    const endDate = long?.endDate ?? bookingEndDateFor(day, startTime, end);
+    const providers = await this.availabilityService.getAvailableProvidersForSlot(
+      productId,
+      day,
+      startTime,
+      end,
+      undefined,
+      endDate,
+    );
+    return { checked: true, providers };
+  }
+
+  /**
+   * QUI-1123 pulido — appointments of the professional that a booking about to be
+   * saved with «Agendar sin verificar disponibilidad» / «Reservar ahora» overlaps.
+   * Read only: saving keeps the permission to overlap; the screen only warns
+   * «Juan ya tiene una cita de 10:00 a 11:00; se guardará igual» before saving.
+   * The booking's end is the one `create` saves (a service of N days ends
+   * N x 24 h after its entry; the variant duration wins). Cancelled, finished and
+   * no-show bookings, and bookings of a cancelled order, do not count.
+   */
+  async getProviderConflictsForBooking(
+    productId: number,
+    providerId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+    productVariantId?: number | null,
+  ): Promise<{
+    provider_name: string | null;
+    conflicts: Array<{
+      id: number;
+      booking_number: string;
+      date: string;
+      end_date: string | null;
+      start_time: string;
+      end_time: string;
+      customer_name: string;
+      service_name: string;
+    }>;
+  }> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId },
+      select: { id: true, service_duration_minutes: true, rental_pricing_mode: true },
+    });
+    if (!product) {
+      throw new NotFoundException('Producto/servicio no encontrado');
+    }
+    const variant = productVariantId
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: productVariantId, product_id: productId },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    const day = date.slice(0, 10);
+    const long = this.longServiceEndFor(product, variant, day, startTime, endTime);
+    const end = long?.fixed ? long.endTime : endTime;
+    const endDate = long?.endDate ?? bookingEndDateFor(day, startTime, end);
+    const span = bookingMinuteSpan({ date: day, end_date: endDate, start_time: startTime, end_time: end }, day);
+    const provider = await this.prisma.service_providers.findFirst({
+      where: { id: providerId },
+      select: {
+        display_name: true,
+        user: { select: { first_name: true, last_name: true } },
+        employee: { select: { first_name: true, last_name: true } },
+      },
+    });
+    if (!provider) {
+      throw new NotFoundException('Profesional no encontrado');
+    }
+    const candidates = await this.prisma.bookings.findMany({
+      where: {
+        provider_id: providerId,
+        ...occupyingBookingWhere([booking_status_enum.completed, booking_status_enum.no_show]),
+        // From the day before (an overnight booking spills into this one) up to the
+        // booking's last day, plus multi-day ones still running.
+        ...bookingsOverlappingRangeWhere(addDaysToDateString(day, -1), endDate ?? day),
+      },
+      select: {
+        id: true,
+        booking_number: true,
+        date: true,
+        end_date: true,
+        start_time: true,
+        end_time: true,
+        product: { select: { name: true } },
+        customer: { select: { first_name: true, last_name: true } },
+      },
+      orderBy: [{ date: 'asc' }, { start_time: 'asc' }],
+    });
+    const iso = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+    const conflicts = candidates
+      .filter((other) => spansOverlap(span, bookingMinuteSpan(other, day)))
+      .map((other) => ({
+        id: other.id,
+        booking_number: other.booking_number,
+        date: iso(other.date)!,
+        end_date: iso(other.end_date),
+        start_time: other.start_time,
+        end_time: other.end_time,
+        customer_name: [other.customer?.first_name, other.customer?.last_name].filter(Boolean).join(' '),
+        service_name: other.product?.name ?? '',
+      }));
+    return { provider_name: providerDisplayName(provider) || null, conflicts };
+  }
+
+  /**
+   * QUI-1158: validates an optional edited price on booking creation with the
+   * same rule as the POS (`allow_pos_price_override` + `store:pos:price_override`).
+   */
+  private resolveAuthorizedBookingPriceOverride(
+    product: { name?: string | null; allow_pos_price_override?: boolean | null },
+    dto: CreateBookingDto,
+    options: { storefrontDirect?: boolean },
+  ): { finalUnitPrice: number; reason?: string } | null {
+    if (dto.final_unit_price === undefined || dto.final_unit_price === null) {
+      return null;
+    }
+    const parsed = Number(dto.final_unit_price);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      throw new VendixHttpException(
+        ErrorCodes.SYS_VALIDATION_001,
+        'El precio editado debe ser un número válido.',
+      );
+    }
+    if (options.storefrontDirect) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+    if (!product.allow_pos_price_override) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PRICE_OVERRIDE_NOT_ALLOWED_001,
+        `El producto "${product.name ?? 'Servicio'}" no permite editar el precio en POS.`,
+      );
+    }
+    const ctx = RequestContextService.getContext();
+    const roles = ctx?.roles || [];
+    const allowed =
+      ctx?.is_super_admin === true ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN') ||
+      (ctx?.permissions || []).includes('store:pos:price_override');
+    if (!allowed) {
+      throw new VendixHttpException(
+        ErrorCodes.AUTH_PERM_001,
+        'No tienes permiso para realizar esta operación en POS.',
+      );
+    }
+    return {
+      finalUnitPrice: Math.round((parsed + Number.EPSILON) * 100) / 100,
+      reason: dto.price_override_reason?.trim() || undefined,
+    };
   }
 
   /**
@@ -1060,6 +1400,8 @@ export class ReservationsService {
     pax_adults?: number;
     pax_children?: number;
     departure_id?: number;
+    /** QUI-1166: amount chosen to pay online, between the station's minimum and the whole rental. */
+    prepay_amount?: number;
   }) {
     const context = RequestContextService.getContext();
     const store_id = context?.store_id;
@@ -1114,7 +1456,7 @@ export class ReservationsService {
         })
       : null;
     if (dto.product_variant_id && !holdVariant) {
-      throw new BadRequestException('Variant does not belong to product');
+      throw new BadRequestException('La variante no pertenece al producto');
     }
     if (isPlanSale(product, holdVariant)) {
       // A plan hold with no payment step (only a station can charge prepay or deposit) would keep
@@ -1152,10 +1494,14 @@ export class ReservationsService {
     const isFreeBooking =
       product.booking_mode === booking_mode_enum.free_booking;
 
+    // QUI-1123: a service of N days holds exactly N x 24 h from its entry.
+    const holdLongEnd = planBooking
+      ? null
+      : await this.durationLongServiceEnd(product, dto.product_variant_id, dto.date, dto.start_time, dto.end_time);
+    if (holdLongEnd?.fixed) dto.end_time = holdLongEnd.endTime;
     const holdEndDate = planBooking && isMultiDayPlan(product)
       ? planBooking.endDate
-      : (await this.durationMultiDayEndDate(product, dto.product_variant_id, dto.date, dto.start_time, dto.end_time)) ??
-      bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
+      : holdLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
     if (!isFreeBooking && !(planBooking && isMultiDayPlan(product))) {
       const isAvailable = await this.availabilityService.isSlotAvailable(
@@ -1168,7 +1514,7 @@ export class ReservationsService {
         holdEndDate,
       );
       if (!isAvailable) {
-        throw new ConflictException('El horario solicitado no esta disponible');
+        throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
       }
     }
     const HOLD_DURATION_MINUTES = 15;
@@ -1251,13 +1597,16 @@ export class ReservationsService {
             data: { quoted_amount: planBooking.price, updated_at: new Date() },
           });
         }
-        // One charge online (A17): the station's "cobro para reservar" wins; without it the deposit applies (A12).
+        // QUI-1166: one rule for every channel. With a rental price the deposit is the minimum payment of the
+        // rental and it is paid on the booking's order (the "cobro para reservar" path); with a $0 rental the
+        // deposit is consumable and goes through the deposit hold below (A12).
         if (this.rentalPrepay && allocated?.station_id != null) {
           holdPrepay = await this.rentalPrepay.startHoldInTx(tx, {
             storeId: store_id,
             bookingId: created.id,
             stationId: allocated.station_id,
             userId: context?.user_id ?? null,
+            amount: dto.prepay_amount ?? null,
           });
         }
         // A station that requires a deposit holds the slot as `payment_pending` behind a payment page (A12).
@@ -1557,6 +1906,8 @@ export class ReservationsService {
    * Confirma una reserva (pending -> confirmed)
    */
   async confirm(id: number) {
+    // QUI-1166: «Confirmar» never reserves a station booking without the deposit its station asks.
+    await this.reservationDeposits?.assertChargeMet(id, 'confirmar');
     const booking = await this.transition(id, 'confirmed');
     this.eventEmitter.emit('booking.confirmed', {
       store_id: booking.store_id,
@@ -1827,7 +2178,8 @@ export class ReservationsService {
         );
         return;
       }
-      await this.ordersService.update(order.id, { state: 'cancelled' } as any);
+      // QUI-1151 — the order keeps the booking's own reason, not the PATCH default.
+      await this.ordersService.update(order.id, { state: 'cancelled', reason } as any);
       // cancelOrder cancels every pending payment of the order in its own
       // transaction, so the offline pending row (cash on delivery / at the
       // store) dies with the order here.
@@ -2068,13 +2420,15 @@ export class ReservationsService {
     const targetProviderId = dto.provider_id ?? booking.provider_id ?? undefined;
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { requires_station: true, booking_mode: true, service_duration_minutes: true },
+      select: { requires_station: true, booking_mode: true, service_duration_minutes: true, rental_pricing_mode: true },
     });
-    // QUI-1060: a multi-day service keeps its real end day (D+2..), not D+1.
+    // QUI-1060 / QUI-1123: a service of N days keeps its full N x 24 h from the new entry.
+    const rescheduleLongEnd = product
+      ? await this.durationLongServiceEnd(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
+      : null;
+    if (rescheduleLongEnd?.fixed) dto.end_time = rescheduleLongEnd.endTime;
     const rescheduleEndDate =
-      (product
-        ? await this.durationMultiDayEndDate(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
-        : null) ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
+      rescheduleLongEnd?.endDate ?? bookingEndDateFor(dto.date.slice(0, 10), dto.start_time, dto.end_time);
 
     // Validar disponibilidad del nuevo slot (excluyendo la reserva actual)
     const isAvailable = await this.availabilityService.isSlotAvailable(
@@ -2089,7 +2443,7 @@ export class ReservationsService {
 
     if (!isAvailable) {
       throw new ConflictException(
-        'El nuevo horario solicitado no esta disponible',
+        'El nuevo horario solicitado no está disponible',
       );
     }
 
@@ -2231,12 +2585,15 @@ export class ReservationsService {
     // Misma validación de slot que el reschedule directo, para que la
     // solicitud NO se cree sobre un slot ya ocupado. Si el admin
     // aprueba después y algo cambió, la approval vuelve a chequear.
-    const requestedEndDate = await this.rescheduleEndDate(booking, dto.date, dto.start_time, dto.end_time);
+    // QUI-1123: a service of N days asks for its exact N x 24 h (end time included).
+    const requestedEnd = await this.rescheduleEnd(booking, dto.date, dto.start_time, dto.end_time);
+    const requestedEndTime = requestedEnd.endTime;
+    const requestedEndDate = requestedEnd.endDate;
     const isAvailable = await this.availabilityService.isSlotAvailable(
       booking.product_id,
       dto.date,
       dto.start_time,
-      dto.end_time,
+      requestedEndTime,
       booking.provider_id ?? undefined,
       booking.id,
       requestedEndDate,
@@ -2250,7 +2607,7 @@ export class ReservationsService {
       booking.customer_id,
       dto.date,
       dto.start_time,
-      dto.end_time,
+      requestedEndTime,
       booking.id,
     );
 
@@ -2260,7 +2617,7 @@ export class ReservationsService {
         booking_id: booking.id,
         requested_date: new Date(dto.date),
         requested_start_time: dto.start_time,
-        requested_end_time: dto.end_time,
+        requested_end_time: requestedEndTime,
         requested_by_user_id: ctx.requestedByUserId ?? null,
         requested_by_customer_id: ctx.requestedByCustomerId ?? null,
         reason: dto.reason ?? null,
@@ -2275,7 +2632,7 @@ export class ReservationsService {
       request_id: created.id,
       requested_date: dto.date,
       requested_start_time: dto.start_time,
-      requested_end_time: dto.end_time,
+      requested_end_time: requestedEndTime,
       requested_by_customer_id: ctx.requestedByCustomerId ?? null,
       customer_name: `${booking.customer?.first_name ?? ''} ${booking.customer?.last_name ?? ''}`.trim(),
       service_name: booking.product?.name ?? '',
@@ -2310,17 +2667,21 @@ export class ReservationsService {
 
     // Re-validar slot al momento de aprobar (entre la solicitud y la
     // aprobación algo pudo haber sido ocupado por otro canal).
-    const approvedEndDate = await this.rescheduleEndDate(
+    // QUI-1123: a service of N days keeps its exact N x 24 h; the end time of the
+    // request is normalized too (a request saved before the fix may carry another one).
+    const approvedEnd = await this.rescheduleEnd(
       booking,
       this.formatDateOnly(request.requested_date),
       request.requested_start_time,
       request.requested_end_time,
     );
+    const approvedEndDate = approvedEnd.endDate;
+    const approvedEndTime = approvedEnd.endTime;
     const isAvailable = await this.availabilityService.isSlotAvailable(
       booking.product_id,
       this.formatDateOnly(request.requested_date),
       request.requested_start_time,
-      request.requested_end_time,
+      approvedEndTime,
       booking.provider_id ?? undefined,
       booking.id,
       approvedEndDate,
@@ -2337,7 +2698,7 @@ export class ReservationsService {
       if (product?.requires_station) await this.allocationCoordinator!.releaseBooking(tx, booking.store_id, booking.id, 'cancelled');
       const saved = await tx.bookings.update({
         where: { id: booking.id },
-        data: { date: request.requested_date, start_time: request.requested_start_time, end_time: request.requested_end_time, end_date: approvedEndDate ? new Date(approvedEndDate) : null, is_open_ended: false, updated_at: new Date() },
+        data: { date: request.requested_date, start_time: request.requested_start_time, end_time: approvedEndTime, end_date: approvedEndDate ? new Date(approvedEndDate) : null, is_open_ended: false, updated_at: new Date() },
         include: this.BOOKING_INCLUDE,
       });
       if (product?.requires_station) {
@@ -2346,7 +2707,7 @@ export class ReservationsService {
           storeId: booking.store_id, bookingId: booking.id, productId: booking.product_id,
           productVariantId: booking.product_variant_id, stationId: previous?.station_id,
           providerId: booking.provider_id ?? previous?.provider_id, date: this.formatDateOnly(request.requested_date),
-          startTime: request.requested_start_time, endTime: request.requested_end_time, endDate: approvedEndDate,
+          startTime: request.requested_start_time, endTime: approvedEndTime, endDate: approvedEndDate,
           excludeBookingId: booking.id,
         });
       }
@@ -2363,7 +2724,7 @@ export class ReservationsService {
       booking_number: updated.booking_number,
       new_date: this.formatDateOnly(request.requested_date),
       new_start_time: request.requested_start_time,
-      new_end_time: request.requested_end_time,
+      new_end_time: approvedEndTime,
     });
 
     this.eventEmitter.emit('booking.reschedule_approved', {
@@ -2373,7 +2734,7 @@ export class ReservationsService {
       request_id: requestId,
       new_date: this.formatDateOnly(request.requested_date),
       new_start_time: request.requested_start_time,
-      new_end_time: request.requested_end_time,
+      new_end_time: approvedEndTime,
       customer_id: booking.customer_id,
       decision_reason: ctx.decisionReason ?? null,
       // Appointment redesign phase 2 — propagated so the notifications

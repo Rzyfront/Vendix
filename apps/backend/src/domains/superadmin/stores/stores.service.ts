@@ -2,6 +2,7 @@ import {
   Injectable,
   ConflictException,
 } from '@nestjs/common';
+import { prepareStoreDeletionResolutions } from '../../store/invoicing/utils/store-resolution-guard.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
@@ -150,6 +151,7 @@ export class StoresService {
       store_type,
       industries,
       include_non_production,
+      is_active,
     } = query;
     const skip = (page - 1) * Number(limit);
 
@@ -168,6 +170,11 @@ export class StoresService {
 
     if (store_type) {
       where.store_type = store_type;
+    }
+
+    // QUI-742: «Activo»/«Inactivo» del listado. Omitido (= «Todos») no filtra.
+    if (is_active !== undefined) {
+      where.is_active = is_active;
     }
 
     // OR semantics: a store matches if it has at least one of the
@@ -573,6 +580,10 @@ export class StoresService {
         'Cannot delete store with existing users, products, or orders',
       );
     }
+
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
+    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
+    await prepareStoreDeletionResolutions(this.prisma, id);
 
     return this.prisma.stores.delete({
       where: { id },

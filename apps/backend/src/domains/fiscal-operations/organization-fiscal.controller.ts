@@ -11,6 +11,10 @@ import {
 } from '@nestjs/common';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
+import {
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../common/guards/process-readiness.guard';
 import { ResponseService } from '@common/responses/response.service';
 import {
   FiscalOperationsContext,
@@ -52,7 +56,7 @@ import {
 } from './constants/fiscal-responsibilities.catalog';
 
 @Controller('organization/fiscal')
-@UseGuards(PermissionsGuard)
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class OrganizationFiscalController {
   constructor(
     private readonly contextResolver: FiscalContextResolverService,
@@ -150,8 +154,10 @@ export class OrganizationFiscalController {
   async generateObligations(@Body() dto: GenerateFiscalObligationsDto) {
     const context = await this.mutationContext(dto);
     return this.response.created(
-      await this.obligations.generateForContext(context, dto),
-      'Fiscal obligations generated',
+      // FQ4 (RQ4.1): prevalidación + conteo; la UI lee `can_proceed`,
+      // `items`, `created_count` y `message`.
+      await this.obligations.generateWithPreflight(context, dto),
+      'Prevalidación y generación de obligaciones',
     );
   }
 
@@ -201,6 +207,7 @@ export class OrganizationFiscalController {
   }
 
   @Post('declarations/draft')
+  @RequireProcessReady('tax_declaration_draft')
   @Permissions('organization:fiscal:declarations:write')
   async createDraft(@Body() dto: CreateTaxDeclarationDraftDto) {
     const context = await this.mutationContext(dto);

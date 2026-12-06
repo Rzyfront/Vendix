@@ -7,6 +7,7 @@ import {
   ToolPreview,
 } from '../interfaces/tool.interface';
 import { VendixHttpException } from '../../../common/errors';
+import { EmissionPlanGate, emissionLockPreview } from './emission-lock';
 import { PayrollRunsService } from '../../../domains/store/payroll/payroll-runs/payroll-runs.service';
 import { PayrollFlowService } from '../../../domains/store/payroll/payroll-runs/payroll-flow.service';
 import { PilaReportService } from '../../../domains/store/payroll/pila/pila-report.service';
@@ -42,6 +43,11 @@ export interface PayrollToolDeps {
   settlementsService: SettlementsService;
   settlementFlowService: SettlementFlowService;
   payrollBankExportService: PayrollBankExportService;
+  /**
+   * FV0 · TV0.5: plan lock run first in the payroll transmission preview.
+   * Optional; the flow service still enforces it at apply time.
+   */
+  planEmissionGate?: EmissionPlanGate;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -686,6 +692,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PAYROLL_RUNS_MANAGE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args): Promise<ToolPreview> => {
         const runId = toPositiveInt(args.payroll_run_id);
         if (!runId) {
@@ -773,6 +780,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PAYROLL_RUNS_MANAGE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args): Promise<ToolPreview> => {
         const runId = toPositiveInt(args.payroll_run_id);
         if (!runId) {
@@ -870,6 +878,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PAYROLL_RUNS_MANAGE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args): Promise<ToolPreview> => {
         const runId = toPositiveInt(args.payroll_run_id);
@@ -968,8 +977,17 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PAYROLL_RUNS_MANAGE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
-      preview: async (args): Promise<ToolPreview> => {
+      preview: async (args, context): Promise<ToolPreview> => {
+        // FV0 · TV0.5 (R10): transmitir sin plan, bloqueado antes del token.
+        const locked = await emissionLockPreview(deps.planEmissionGate, {
+          family: 'payroll',
+          document: 'payroll',
+          context,
+          target: 'Transmitir la nómina electrónica a la DIAN',
+        });
+        if (locked) return locked;
         const runId = toPositiveInt(args.payroll_run_id);
         if (!runId) {
           return {
@@ -1084,7 +1102,6 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       name: 'export_payroll_ach',
       version: '1',
       domain: 'payroll',
-      irreversible: true,
       readOnly: true,
       description:
         'Genera el archivo plano ACH de dispersión bancaria de una nómina aprobada/pagada (Bancolombia/Davivienda): valida los datos bancarios de cada empleado y devuelve la URL de descarga. Solo lectura de dominio (genera un archivo como un reporte; el service dueño lo sube al storage, igual que POST :id/export-ach).',
@@ -1405,6 +1422,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [NOVELTIES_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args): Promise<ToolPreview> => {
         const validated = toValidatedDto(CreateNoveltyDto, {
           employee_id: args.employee_id,
@@ -1619,6 +1637,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [ADVANCES_APPROVE, ADVANCES_MANAGE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args): Promise<ToolPreview> => {
         const advanceId = toPositiveInt(args.advance_id);
         if (!advanceId) {
@@ -1826,6 +1845,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [SETTLEMENTS_CREATE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args): Promise<ToolPreview> => {
         const validated = toValidatedDto(CreateSettlementDto, {
           employee_id: args.employee_id,
@@ -1960,6 +1980,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [SETTLEMENTS_MANAGE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       preview: async (args): Promise<ToolPreview> => {
         const settlementId = toPositiveInt(args.settlement_id);
         if (!settlementId) {
@@ -2080,6 +2101,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [SETTLEMENTS_MANAGE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'standard',
       irreversible: true,
       preview: async (args): Promise<ToolPreview> => {
         const settlementId = toPositiveInt(args.settlement_id);

@@ -1,3 +1,4 @@
+import { EMPTY_ADVANCED_FILTERS } from '../../components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.model';
 import { createReducer, on } from '@ngrx/store';
 import { AccountingState, initialAccountingState } from '../accounting.state';
 import * as AccountingActions from '../actions/accounting.actions';
@@ -294,6 +295,16 @@ export const accountingReducer = createReducer(
     status_filter,
     page: 1,
   })),
+  on(AccountingActions.setSourceStatusFilter, (state, { source_status_filter }) => ({
+    ...state,
+    source_status_filter,
+    page: 1,
+  })),
+  on(AccountingActions.setSourceDocumentTypeFilter, (state, { source_document_type_filter }) => ({
+    ...state,
+    source_document_type_filter,
+    page: 1,
+  })),
   on(AccountingActions.setPeriodFilter, (state, { period_filter }) => ({
     ...state,
     period_filter,
@@ -305,14 +316,30 @@ export const accountingReducer = createReducer(
     date_to,
     page: 1,
   })),
+  on(AccountingActions.setEntryTypeFilter, (state, { entry_type_filter }) => ({
+    ...state,
+    entry_type_filter,
+    page: 1,
+  })),
+  on(AccountingActions.setAdvancedFilters, (state, { filters }) => ({
+    ...state,
+    advanced_filters: { ...filters },
+    date_from: filters.date_from,
+    date_to: filters.date_to,
+    page: 1,
+  })),
   on(AccountingActions.clearFilters, (state) => ({
     ...state,
     search: '',
     page: 1,
     status_filter: '',
+    source_status_filter: '',
+    source_document_type_filter: '',
     period_filter: null,
     date_from: '',
     date_to: '',
+    entry_type_filter: '',
+    advanced_filters: { ...EMPTY_ADVANCED_FILTERS },
   })),
 
   // ── Account Mappings ────────────────────────────────────────────

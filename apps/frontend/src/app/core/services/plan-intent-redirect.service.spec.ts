@@ -9,6 +9,7 @@ import { EnvironmentSwitchService } from './environment-switch.service';
 import { PlanIntentService, PLAN_INTENT_STORAGE_KEY } from './plan-intent.service';
 import {
   PARTNER_PANEL_ON_ENTER_KEY,
+  PARTNER_PANEL_SWITCH_FAILED,
   PlanIntentRedirectService,
 } from './plan-intent-redirect.service';
 import { PlanIntentStoreChooser } from './plan-intent-store-chooser.service';
@@ -21,6 +22,7 @@ describe('PlanIntentRedirectService', () => {
   let intents: PlanIntentService;
   let router: jasmine.SpyObj<Router>;
   let envSwitch: jasmine.SpyObj<EnvironmentSwitchService>;
+  let logout: jasmine.Spy;
   let chooser: jasmine.SpyObj<PlanIntentStoreChooser>;
   let subs: jasmine.SpyObj<StoreSubscriptionService>;
   let orgStores: { getAllStores: jasmine.Spy };
@@ -36,7 +38,7 @@ describe('PlanIntentRedirectService', () => {
   beforeEach(() => {
     localStorage.removeItem(PLAN_INTENT_STORAGE_KEY);
     environment = 'STORE_ADMIN';
-    toast = jasmine.createSpyObj('ToastService', ['error', 'info']);
+    toast = jasmine.createSpyObj('ToastService', ['error', 'info', 'show']);
     sessionStorage.removeItem(PARTNER_PANEL_ON_ENTER_KEY);
     currentUser = {
       id: 7,
@@ -47,6 +49,7 @@ describe('PlanIntentRedirectService', () => {
     };
     router = jasmine.createSpyObj('Router', ['navigate']);
     router.navigate.and.resolveTo(true);
+    logout = jasmine.createSpy('logout');
     envSwitch = jasmine.createSpyObj('EnvironmentSwitchService', ['performEnvironmentSwitch']);
     envSwitch.performEnvironmentSwitch.and.resolveTo(true);
     chooser = jasmine.createSpyObj('PlanIntentStoreChooser', ['choose']);
@@ -75,39 +78,73 @@ describe('PlanIntentRedirectService', () => {
           useValue: {
             isAuthenticated: () => true,
             getCurrentUser: () => currentUser,
+            logout,
           },
         },
       ],
     });
   });
 
-  it('partner panel requested: after the wizard it shows «disponible pronto» once, without checkout (P2.3)', async () => {
+  it('partner panel requested: after the wizard it opens the partner app once, without checkout (P2.3, K11)', async () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
+    const loadPage = spyOn(service as any, 'loadPage');
     intents.capture({ plan: 'vendix-api', cycle: 'annual', checkoutOnEnter: true });
 
     service.requestPartnerPanelAfterOnboarding();
 
     expect(intents.read()).toBeNull();
     expect(await service.openAfterOnboarding()).toBe('partner-panel');
-    expect(toast.info).toHaveBeenCalledWith(
-      'Tu panel de aliado estará disponible pronto',
-      undefined,
-      8000,
-    );
+    // K11: the session moves to the partner app before the page reloads.
+    expect(envSwitch.performEnvironmentSwitch).toHaveBeenCalledOnceWith('API_PARTNER_ADMIN');
+    // environment.partnerPanelUrl = '/admin': the partner app (S18).
+    expect(loadPage).toHaveBeenCalledWith('/admin');
+    expect(toast.info).not.toHaveBeenCalled();
     expect(router.navigate).not.toHaveBeenCalled();
     // The layout calling it again after a reload does not repeat it.
     expect(await service.openAfterOnboarding()).toBe('none');
-    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(loadPage).toHaveBeenCalledTimes(1);
+    expect(envSwitch.performEnvironmentSwitch).toHaveBeenCalledTimes(1);
   });
 
-  it('openPartnerPanel goes to a configured route', () => {
+  it('openPartnerPanel switches the session to API_PARTNER_ADMIN, then loads the route as a page (K11)', async () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
+    const order: string[] = [];
+    envSwitch.performEnvironmentSwitch.and.callFake(async (env) => {
+      order.push(`switch:${env}`);
+      return true;
+    });
     (router as any).navigateByUrl = jasmine.createSpy('navigateByUrl').and.resolveTo(true);
-    service.openPartnerPanel('/partner');
-    expect((router as any).navigateByUrl).toHaveBeenCalledWith('/partner');
+    const loadPage = spyOn(service as any, 'loadPage').and.callFake((url: string) =>
+      order.push(`load:${url}`),
+    );
+    await service.openPartnerPanel('/admin');
+    expect(order).toEqual(['switch:API_PARTNER_ADMIN', 'load:/admin']);
+    expect(loadPage).toHaveBeenCalledOnceWith('/admin');
+    expect((router as any).navigateByUrl).not.toHaveBeenCalled();
     expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('openPartnerPanel never reloads into the organization panel when the switch fails', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    envSwitch.performEnvironmentSwitch.and.rejectWith(new Error('Forbidden'));
+    const loadPage = spyOn(service as any, 'loadPage');
+    await service.openPartnerPanel('/admin');
+    expect(loadPage).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(PARTNER_PANEL_SWITCH_FAILED);
+    expect(logout).toHaveBeenCalled();
+  });
+
+  it('openPartnerPanel without a configured panel only shows the notice', async () => {
+    intents = TestBed.inject(PlanIntentService);
+    service = TestBed.inject(PlanIntentRedirectService);
+    const loadPage = spyOn(service as any, 'loadPage');
+    await service.openPartnerPanel('');
+    expect(loadPage).not.toHaveBeenCalled();
+    expect(envSwitch.performEnvironmentSwitch).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalled();
   });
 
   it('does nothing without an intent that has a plan', async () => {
@@ -118,7 +155,7 @@ describe('PlanIntentRedirectService', () => {
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
-  it('active on the same plan: clears the intent and does not open checkout', async () => {
+  it('active on the same plan: shows «Ya tienes este plan» with a button to the panel, forgets the plan and does not open checkout (P6)', async () => {
     intents = TestBed.inject(PlanIntentService);
     service = TestBed.inject(PlanIntentRedirectService);
     subs.getCurrent.and.returnValue(
@@ -128,6 +165,12 @@ describe('PlanIntentRedirectService', () => {
     expect(await service.openPurchase('login')).toBe('already-active');
     expect(intents.read()).toBeNull();
     expect(router.navigate).not.toHaveBeenCalled();
+    expect(toast.show).toHaveBeenCalledTimes(1);
+    const shown = toast.show.calls.mostRecent().args[0];
+    expect(shown.title).toBe('Ya tienes este plan');
+    expect(shown.action?.label).toBe('Ir al panel');
+    shown.action!.onClick();
+    expect(router.navigate).toHaveBeenCalledWith(['/admin/dashboard']);
   });
 
   it('different plan: navigates to the checkout of the resolved plan row', async () => {

@@ -7,6 +7,7 @@ import {
 } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { OrgSubscriptionsService } from '../../services/org-subscriptions.service';
+import { isApiPlan } from '../../../../../../core/services/plan-intent.util';
 
 interface PlanOption {
   id: number;
@@ -269,7 +270,9 @@ export class ChangePlanModalComponent {
       .subscribe({
         next: (res) => {
           if (res.success && res.data) {
-            const plans = res.data.map((p: any) => ({
+            // The API plan (Vendix Factura API) is paid per comercio from the
+            // partner app only; a normal organization never switches to it.
+            const plans = res.data.filter((p: any) => !isApiPlan(p)).map((p: any) => ({
               ...p,
               base_price: Number(p.base_price) || 0,
               is_current: p.id === this.currentPlanId(),

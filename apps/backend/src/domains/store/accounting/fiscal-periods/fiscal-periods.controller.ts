@@ -1,10 +1,5 @@
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-  SkipModuleFlowGuard,
-} from '../../../../common/guards/module-flow.guard';
 import { UseGuards } from '@nestjs/common';
 import {
   Controller,
@@ -24,8 +19,7 @@ import { CreateFiscalPeriodDto } from './dto/create-fiscal-period.dto';
 import { UpdateFiscalPeriodDto } from './dto/update-fiscal-period.dto';
 
 @Controller('store/accounting/fiscal-periods')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class FiscalPeriodsController {
   constructor(
     private readonly fiscal_periods_service: FiscalPeriodsService,
@@ -33,10 +27,16 @@ export class FiscalPeriodsController {
   ) {}
 
   @Get()
-  @SkipModuleFlowGuard() // bootstrap: wizard loadInitial() lists fiscal periods while module still WIP
   @Permissions('store:accounting:fiscal_periods:read')
   async findAll() {
     const result = await this.fiscal_periods_service.findAll();
+    return this.response_service.success(result);
+  }
+
+  @Get(':id/close-preflight')
+  @Permissions('store:accounting:fiscal_periods:read')
+  async closePreflight(@Param('id') id: string) {
+    const result = await this.fiscal_periods_service.closePreflight(+id);
     return this.response_service.success(result);
   }
 
@@ -48,7 +48,6 @@ export class FiscalPeriodsController {
   }
 
   @Post()
-  @SkipModuleFlowGuard() // bootstrap: wizard creates the initial fiscal period to satisfy ACTIVE requirements
   @Permissions('store:accounting:fiscal_periods:create')
   @HttpCode(HttpStatus.CREATED)
   async create(@Body() create_dto: CreateFiscalPeriodDto) {

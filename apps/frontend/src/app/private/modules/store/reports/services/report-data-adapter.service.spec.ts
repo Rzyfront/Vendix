@@ -157,4 +157,187 @@ describe('ReportDataAdapterService summary adaptation', () => {
 
     expect(result.data).toEqual(breakdown);
   });
+  // QUI-627 — «Ver reporte» de Adquisición: el endpoint responde
+  // `{ summary, channels, acquisition_basis }`. La tabla sale de `channels` y
+  // las tarjetas de `summary` del MISMO endpoint.
+  const acquisitionPayload = () => ({
+    success: true,
+    data: {
+      summary: {
+        total_customers: 120,
+        total_new_customers: 7,
+        total_orders: 8,
+        total_revenue: 400000,
+        balances: { total_customers: 120 },
+        flows: {
+          new_customers: 7,
+          previous_new_customers: 4,
+          new_customers_growth: 75,
+          acquired_customers: 4,
+          linked_without_purchase: 4,
+          orders: 8,
+          revenue: 400000,
+        },
+        dominant_channel: 'ecommerce',
+      },
+      channels: [
+        { channel: 'ecommerce', customers: 3, orders: 5, revenue: 300000, customers_percentage: 37.5, orders_percentage: 62.5, revenue_percentage: 75, percentage: 37.5 },
+        { channel: 'pos', customers: 1, orders: 3, revenue: 100000, customers_percentage: 12.5, orders_percentage: 37.5, revenue_percentage: 25, percentage: 12.5 },
+        { channel: 'no_purchase', customers: 4, orders: 0, revenue: 0, customers_percentage: 50, orders_percentage: 0, revenue_percentage: 0, percentage: 50 },
+      ],
+      acquisition_basis: {
+        method: 'first_completed_sale',
+        approximation: true,
+        note: 'Canal de la primera compra (aproximación): no hay campo de origen del cliente',
+      },
+    },
+  });
+
+  it('QUI-627: customer-acquisition pinta una fila por canal y las stats del summary del mismo endpoint', () => {
+    const report = getReportById('customer-acquisition')!;
+    const result = adapter.adapt(acquisitionPayload(), report);
+
+    expect(result.data.map((r) => r['channel'])).toEqual([
+      'ecommerce',
+      'pos',
+      'no_purchase',
+    ]);
+    for (const col of report.columns) {
+      expect(result.data[0][col.key]).withContext(col.key).toBeDefined();
+    }
+    expect(result.summaryData?.['total_new_customers']).toBe(7);
+    expect(result.summaryData?.['total_customers']).toBe(120);
+    expect(result.summaryData?.['total_orders']).toBe(8);
+    expect(result.summaryData?.['total_revenue']).toBe(400000);
+    for (const stat of report.stats ?? []) {
+      expect(result.summaryData?.[stat.key]).withContext(stat.key).toBeDefined();
+    }
+  });
+
+  it('QUI-627: customer-acquisition sin clientes rinde tabla vacía y stats en cero', () => {
+    const report = getReportById('customer-acquisition')!;
+    const payload = acquisitionPayload();
+    payload.data.channels = [];
+    payload.data.summary = {
+      ...payload.data.summary,
+      total_customers: 0,
+      total_new_customers: 0,
+      total_orders: 0,
+      total_revenue: 0,
+    };
+
+    const result = adapter.adapt(payload, report);
+
+    expect(result.data).toEqual([]);
+    expect(result.summaryData?.['total_new_customers']).toBe(0);
+    expect(result.summaryData?.['total_revenue']).toBe(0);
+  });
+
+  it('reviews-trend: rowsPath sigue tomando las filas de `series`', () => {
+    const report = getReportById('reviews-trend')!;
+    const series = [
+      { period: '2026-07-01', product_count: 2, product_avg: 4.5, experience_count: 1, experience_avg: 5 },
+      { period: '2026-07-02', product_count: 0, product_avg: null, experience_count: 0, experience_avg: null },
+    ];
+    const result = adapter.adapt(
+      {
+        success: true,
+        data: {
+          series,
+          totals: { product: { count: 2 }, experience: { count: 1 } },
+          rating_distribution: { product: [], experience: [] },
+        },
+      },
+      report,
+    );
+
+    expect(result.data.map((r) => r['period'])).toEqual([
+      '2026-07-01',
+      '2026-07-02',
+    ]);
+    expect(result.data[0]['product_count']).toBe(2);
+  });
+
+  describe('QUI-543 arqueo de caja: preview reducido y footer', () => {
+    const cashSessions = () => getReportById('cash-sessions')!;
+
+    it('la tabla en pantalla usa previewColumns en su orden; el registry conserva todas las columnas', () => {
+      const report = cashSessions();
+      expect(adapter.previewColumns(report).map((c) => c.key)).toEqual([
+        'opened_at',
+        'register_name',
+        'opened_by_name',
+        'total_sales',
+        'payment_methods',
+        'expected_closing_amount',
+        'actual_closing_amount',
+        'difference',
+      ]);
+      // Export intacto: las 12 columnas del XLSX siguen en el registry.
+      const allKeys = report.columns.map((c) => c.key);
+      for (const key of ['closed_at', 'closed_by_name', 'opening_amount', 'total_expenses', 'status']) {
+        expect(allKeys).toContain(key);
+      }
+      expect(report.exportEndpoint).toBe('store/analytics/financial/cash-sessions/export');
+    });
+
+    it('un reporte sin previewColumns muestra todas sus columnas', () => {
+      const report = getReportById('expenses-summary')!;
+      expect(report.previewColumns).toBeUndefined();
+      expect(adapter.previewColumns(report)).toEqual(report.columns);
+    });
+
+    it('footer sum en saldo inicial, ventas, salidas, esperado, contado y diferencia', () => {
+      const footers = Object.fromEntries(
+        cashSessions().columns.filter((c) => c.footer).map((c) => [c.key, c.footer]),
+      );
+      expect(footers).toEqual({
+        opening_amount: 'sum',
+        total_sales: 'sum',
+        total_expenses: 'sum',
+        expected_closing_amount: 'sum',
+        actual_closing_amount: 'sum',
+        difference: 'sum',
+      });
+      const salidas = cashSessions().columns.find((c) => c.key === 'total_expenses')!;
+      expect(salidas.header).toBe('Salidas de caja');
+    });
+
+    it('el footer del preview lee los totales del rango (meta.totals), no la suma de la página', () => {
+      const report = cashSessions();
+      const adapted = adapter.adapt(
+        {
+          success: true,
+          data: [
+            { opened_at: '2026-07-08T15:30:00Z', total_sales: 100, expected_closing_amount: 50, actual_closing_amount: 50, difference: 0, payment_methods: [] },
+          ],
+          meta: {
+            total: 30, page: 1, limit: 10,
+            totals: { opening_amount: 900, total_sales: 5000, total_expenses: 120, expected_closing_amount: 4000, actual_closing_amount: 3990, difference: -10 },
+          },
+        },
+        report,
+      );
+      const footer = adapter.previewFooter(report, adapted.summaryData ?? null);
+      expect(footer.map((f) => [f.key, f.value])).toEqual([
+        ['total_sales', 5000],
+        ['expected_closing_amount', 4000],
+        ['actual_closing_amount', 3990],
+        ['difference', -10],
+      ]);
+    });
+
+    it('la columna Métodos resume el desglose por método de la sesión', () => {
+      const col = cashSessions().columns.find((c) => c.key === 'payment_methods')!;
+      expect(col.header).toBe('Métodos');
+      expect(col.footer).toBeUndefined();
+      expect(
+        col.transform!([
+          { method: 'cash', label: 'Efectivo', count: 2, total: 20000 },
+          { method: 'card', label: 'Tarjeta', count: 1, total: 30000 },
+        ]),
+      ).toBe('Efectivo $20.000 · Tarjeta $30.000');
+      expect(col.transform!([])).toBe('—');
+    });
+  });
 });

@@ -29,6 +29,7 @@ import { SubscriptionPaymentRetryJob } from './subscription-payment-retry.job';
 import { SubscriptionWebhookReconcilerJob } from './subscription-webhook-reconciler.job';
 import { SubscriptionWebhookReconcilerController } from './subscription-webhook-reconciler.controller';
 import { SubscriptionTrialNotifierJob } from './subscription-trial-notifier.job';
+import { ApiPlanExpiryNotifierJob } from './api-plan-expiry-notifier.job';
 import { PlanIntentReminderJob } from './plan-intent-reminder.job';
 import { SubscriptionArchivedPlanNotifierJob } from './subscription-archived-plan-notifier.job';
 import { PaymentMethodExpiryNotifierJob } from './payment-method-expiry-notifier.job';
@@ -67,6 +68,7 @@ import { WompiModule } from '../domains/store/payments/processors/wompi/wompi.mo
 import { PlatformGatewayModule } from '../domains/superadmin/subscriptions/gateway/gateway.module';
 import { ResponseModule } from '../common/responses/response.module';
 import { OrderHistoryModule } from '../domains/store/orders/order-history/order-history.module';
+import { ServiceAllocationModule } from '../domains/store/reservations/service-allocation.module';
 
 @Module({
   imports: [
@@ -74,6 +76,8 @@ import { OrderHistoryModule } from '../domains/store/orders/order-history/order-
     OrderFlowModule,
     PrismaModule,
     OrderHistoryModule,
+    // QUI-1151: OrderLineBookingsService for PaymentTimeoutCleanupJob (only Prisma-backed, no cycle).
+    ServiceAllocationModule,
     SubscriptionsModule,
     EmailModule,
     // Direct imports needed by SubscriptionWebhookReconcilerJob:
@@ -125,6 +129,7 @@ import { OrderHistoryModule } from '../domains/store/orders/order-history/order-
     SubscriptionPaymentRetryJob,
     SubscriptionWebhookReconcilerJob,
     SubscriptionTrialNotifierJob,
+    ApiPlanExpiryNotifierJob,
     PlanIntentReminderJob,
     SubscriptionArchivedPlanNotifierJob,
     PaymentMethodExpiryNotifierJob,

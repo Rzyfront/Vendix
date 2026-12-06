@@ -20,6 +20,10 @@ import type { PlanIntentStoreOption } from '../../shared/components/plan-intent-
 
 export type PurchaseOrigin = 'onboarding' | 'login';
 
+/** Shown when the partner app cannot be opened; the session is closed. */
+export const PARTNER_PANEL_SWITCH_FAILED =
+  'No pudimos abrir tu panel de aliado. Inicia sesión de nuevo para entrar.';
+
 /** Set by «Entrar al panel de aliado»; honored once the wizard completes. */
 export const PARTNER_PANEL_ON_ENTER_KEY = 'vendix_partner_panel_on_enter';
 
@@ -76,16 +80,38 @@ export class PlanIntentRedirectService {
   }
 
   /** Goes to the configured partner panel, or tells it is coming soon. */
-  openPartnerPanel(url: string | null = resolvePartnerPanelUrl()): void {
+  async openPartnerPanel(
+    url: string | null = resolvePartnerPanelUrl(),
+  ): Promise<void> {
     if (!url) {
       this.toast.info(PARTNER_PANEL_SOON_NOTICE, undefined, 8000);
       return;
     }
-    if (/^https?:\/\//i.test(url)) {
-      window.location.assign(url);
+    // K11 — the session still carries the environment of the sign-up
+    // (ORG_ADMIN) and the page boots with the stored one: switch to the
+    // partner app first, or the reload opens the organization panel.
+    let switched = false;
+    try {
+      switched = await this.envSwitch.performEnvironmentSwitch('API_PARTNER_ADMIN');
+    } catch {
+      switched = false;
+    }
+    if (!switched) {
+      // Fail closed: never leave a partner in the organization panel. The
+      // login always opens the partner app for a partner account.
+      this.toast.error(PARTNER_PANEL_SWITCH_FAILED);
+      this.authFacade.logout();
       return;
     }
-    void this.router.navigateByUrl(url);
+    // The partner panel is another app (API_PARTNER_ADMIN): its routes are
+    // only built when the page boots with that environment, so a relative URL
+    // also loads the page instead of navigating inside the current app.
+    this.loadPage(url);
+  }
+
+  /** Full page load (seam for specs: `window.location` cannot be spied). */
+  protected loadPage(url: string): void {
+    window.location.assign(url);
   }
 
   /** Only the owner buys plans; staff must never get a checkout opened. */
@@ -119,7 +145,7 @@ export class PlanIntentRedirectService {
   /** After the onboarding environment switch (or a reminder link), when flagged. */
   async openAfterOnboarding(): Promise<PurchaseOutcome> {
     if (this.consumePartnerPanelOnEnter()) {
-      this.openPartnerPanel();
+      await this.openPartnerPanel();
       return 'partner-panel';
     }
     const from = this.planIntent.consumeCheckoutOnEnter();
@@ -223,7 +249,7 @@ export class PlanIntentRedirectService {
       current?.state === 'active' &&
       (String(current.plan_id) === String(row.id) || current.plan_code === row.code)
     ) {
-      this.planIntent.clearEverywhere();
+      this.notifyAlreadyActive();
       return 'already-active';
     }
 
@@ -239,6 +265,26 @@ export class PlanIntentRedirectService {
       queryParams: { from },
     });
     return 'checkout';
+  }
+
+  /**
+   * P6 = A — the store already has the remembered plan: say so with a button to
+   * the panel, and forget the plan (no checkout, no reminder for it).
+   */
+  private notifyAlreadyActive(): void {
+    this.planIntent.clearEverywhere();
+    this.toast.show({
+      title: 'Ya tienes este plan',
+      description: 'Tu tienda ya tiene activo el plan que elegiste.',
+      variant: 'info',
+      duration: 10000,
+      action: {
+        label: 'Ir al panel',
+        onClick: () => {
+          void this.router.navigate(['/admin/dashboard']);
+        },
+      },
+    });
   }
 
   /** Stores of the organization, last used first; null when they cannot be listed. */

@@ -11,6 +11,10 @@ import { AccountingEntryFailureService } from './accounting-entry-failure.servic
 import { projectOrderDiscountedTaxes } from '../../payments/utils/order-sale-tax-payload.util';
 import { allocateFinancialAccountShippingTax } from '../../shipping/utils/financial-account-shipping-tax.util';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
+import {
+  DocumentRef,
+  SourceDocumentResolverService,
+} from '../source-documents/source-document-resolver.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import {
   PlanFeatureGateService,
@@ -22,6 +26,7 @@ import {
   getCents,
   formatCents,
 } from '../../tables/utils/split-allocation.util';
+import { entryLineStoreId } from '../shared/entry-line-store';
 
 /**
  * QUI-1092: entries posted in the Vendix platform organization's own books
@@ -29,6 +34,12 @@ import {
  * `auto_accounting_enabled`. The customer side of a SaaS charge
  * (`saas_subscription_expense`) does follow it.
  */
+/**
+ * FQ3 r1 · P1-1: advisory-lock namespace that serializes a payroll run's
+ * accrual (approval and payment can request it at the same time).
+ */
+const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
+
 const PLATFORM_BOOK_SOURCE_TYPES: ReadonlySet<string> = new Set([
   'saas_revenue',
   'saas_refund',
@@ -43,6 +54,11 @@ export interface AutoEntryEventData {
   financial_customer?: AutoEntryThirdParty;
   source_type: string;
   source_id: number;
+  /**
+   * FT1 · RT1.6: documento de negocio del asiento cuando el emisor lo conoce
+   * mejor que el catálogo (si no, se deriva de source_type/source_id).
+   */
+  source_document?: DocumentRef | null;
   organization_id: number;
   store_id?: number;
   accounting_entity_id?: number;
@@ -80,6 +96,9 @@ export interface AutoEntryThirdParty {
   type: 'customer' | 'supplier' | 'employee' | string;
   name?: string;
   tax_id?: string;
+  /** FT1 · M5: si no viene, se toma del tercero al contabilizar. */
+  dv?: string | null;
+  document_type?: string | null;
 }
 
 export interface AutoEntryLine {
@@ -95,6 +114,14 @@ export interface AutoEntryLine {
    * y la línea se postea igual que hoy (sin regresión).
    */
   third_party?: AutoEntryThirdParty;
+  /**
+   * F9 · M5a: store of THIS line when it differs from the header (e.g. the
+   * origin and destination of a transfer between stores). Omitted = the
+   * line copies the header store (`entryLineStoreId`).
+   */
+  store_id?: number | null;
+  /** FV6 fix1 (P-FV6.2 = A): centro de costo opcional de la línea. */
+  cost_center_id?: number | null;
 }
 
 /**
@@ -108,8 +135,16 @@ export interface PayrollAccrualItem {
   payroll_item_id: number;
   employee_id: number;
   cost_center: string;
+  /** FV6 fix1: centro de costo del empleado; sella todas sus líneas. */
+  cost_center_id?: number | null;
   employee_name?: string;
   employee_document?: string;
+  /**
+   * F7-R13 · F9 M5a: active primary store of the employee when the accrual is
+   * booked. Stamped on the lines of a run WITHOUT a store (organization run),
+   * so the cost keeps its establishment even if the employee moves later.
+   */
+  primary_store_id?: number | null;
   total_earnings: number;
   total_deductions: number;
   net_pay: number;
@@ -146,6 +181,9 @@ export class AutoEntryService {
    * asiento. `null` = tienda sin timezone configurada (usa el fallback).
    */
   private readonly store_tz_cache = new Map<number, string | null>();
+
+  /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
+  private readonly source_documents = new SourceDocumentResolverService();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -1350,8 +1388,10 @@ export class AutoEntryService {
       'service_deposit.refunded': 'auto_payment',
       'lodging.reservation_payment_retained': 'auto_payment',
       'depreciation.monthly': 'auto_depreciation',
+      'depreciation.period': 'auto_depreciation',
       'disposal.fixed_asset': 'auto_depreciation',
       'withholding.applied': 'auto_expense',
+      'withholding.late_absorbed': 'auto_expense',
       payroll_item: 'auto_payroll',
       'settlement.approved': 'auto_payroll',
       'settlement.paid': 'auto_payroll',
@@ -1421,6 +1461,24 @@ export class AutoEntryService {
       return existing_entry;
     }
 
+    // FT1 · RT1.6: documento origen y tercero completo (DV, tipo de documento)
+    // del asiento nuevo. Resolver nunca bloquea el asiento: si falla, quedan
+    // NULL y se resuelven al leer como los viejos.
+    const source_document = await this.source_documents.describeForWrite(
+      db as any,
+      organization_id,
+      source_type,
+      source_id,
+      event_data.source_document ?? null,
+    );
+    const third_party_identities =
+      await this.source_documents.thirdPartyIdentities(
+        db as any,
+        valid_lines
+          .filter((line) => !line.third_party?.dv || !line.third_party?.document_type)
+          .map((line) => line.third_party),
+      );
+
     // Create the entry and lines in a transaction, auto-posted
     const writeEntry = async (tx: any) => {
       const created_entry = await tx.accounting_entries.create({
@@ -1436,6 +1494,7 @@ export class AutoEntryService {
           description,
           source_type,
           source_id,
+          ...source_document,
           total_debit: new Prisma.Decimal(total_debit),
           total_credit: new Prisma.Decimal(total_credit),
           created_by_user_id: user_id || null,
@@ -1447,6 +1506,9 @@ export class AutoEntryService {
       await tx.accounting_entry_lines.createMany({
         data: valid_lines.map((line) => {
           const account: any = account_map.get(line.account_code);
+          const identity = line.third_party
+            ? third_party_identities.get(`${line.third_party.type}:${line.third_party.id}`)
+            : undefined;
           return {
             entry_id: created_entry.id,
             account_id: account.id,
@@ -1459,6 +1521,13 @@ export class AutoEntryService {
             third_party_type: line.third_party?.type ?? null,
             third_party_name: line.third_party?.name ?? null,
             third_party_tax_id: line.third_party?.tax_id ?? null,
+            third_party_dv: line.third_party?.dv ?? identity?.dv ?? null,
+            third_party_document_type:
+              line.third_party?.document_type ?? identity?.document_type ?? null,
+            // F9 · M5a: its own store when it brings one, else the header's.
+            store_id: entryLineStoreId(line.store_id, created_entry.store_id),
+            // FV6 fix1: centro de costo de la línea (opcional).
+            ...(line.cost_center_id != null && { cost_center_id: line.cost_center_id }),
           };
         }),
       });
@@ -3309,18 +3378,11 @@ export class AutoEntryService {
 
     // 1. Cuenta PUC del banco concreto que recibió el dinero.
     if (settlement.bank_account_id) {
-      const bank = await this.prisma.withoutScope().bank_accounts.findFirst({
-        where: { id: settlement.bank_account_id, organization_id },
-        select: {
-          chart_account: {
-            select: { code: true, accepts_entries: true, is_active: true },
-          },
-        },
-      });
-      const chart = bank?.chart_account;
-      if (chart?.code && chart.accepts_entries && chart.is_active) {
-        return rawLine(chart.code);
-      }
+      const bank_code = await this.resolveBankAccountChartCode(
+        settlement.bank_account_id,
+        organization_id,
+      );
+      if (bank_code) return rawLine(bank_code);
       this.logger.warn(
         `Cuenta bancaria #${settlement.bank_account_id} sin cuenta PUC contabilizable asociada; ` +
           `se resuelve la contrapartida por el medio de pago.`,
@@ -3426,6 +3488,38 @@ export class AutoEntryService {
         financial_customer: data.customer ? { ...data.customer, type: 'customer' } : undefined,
         description: `Financial account payment #${data.payment_id}`, lines: [], user_id: data.user_id,
       });
+    }
+    // QUI-1160: el cobro de una venta de $0 (servicio «Sin costo») no mueve
+    // dinero ni reconoce ingreso. Sin esta salida `createAutoEntry` posteaba
+    // un asiento con todas sus líneas en cero (solo filtra líneas null). Un
+    // cupón del 100 % NO entra aquí: trae subtotal y descuento, y su asiento
+    // (DR descuento / CR ingreso) se conserva tal cual.
+    const withheld_total = (data.withholding_breakdown ?? []).reduce(
+      (sum, line) => sum + Math.max(0, Number(line.amount || 0)),
+      0,
+    );
+    const has_value = [
+      data.amount,
+      data.subtotal_amount,
+      data.tax_amount,
+      data.discount_amount,
+      data.shipping_amount,
+      data.tip_amount,
+      withheld_total,
+    ].some((value) => Number(value || 0) > 0);
+    if (!has_value) {
+      await this.entry_failure_service.recordSkip({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source_type: 'payment.received',
+        source_id: data.payment_id,
+        cause: 'SKIPPED_ZERO_AMOUNT',
+        detail:
+          `Cobro de $0 del pago #${data.payment_id}` +
+          `${data.order_number ? ` (orden ${data.order_number})` : ''}: venta sin costo, no hay dinero ni ingreso que asentar.`,
+        event_payload: data,
+      });
+      return null;
     }
     const customer_third_party: AutoEntryThirdParty | undefined = data.customer
       ? {
@@ -4181,9 +4275,15 @@ export class AutoEntryService {
           select: {
             id: true,
             cost_center: true,
+            cost_center_id: true,
             first_name: true,
             last_name: true,
             document_number: true,
+            employee_stores: {
+              where: { is_primary: true, status: 'active' },
+              select: { store_id: true },
+              take: 1,
+            },
           },
         },
       },
@@ -4191,7 +4291,9 @@ export class AutoEntryService {
     return (rows as any[]).map((r) => ({
       payroll_item_id: r.id,
       employee_id: r.employee_id,
+      primary_store_id: r.employee?.employee_stores?.[0]?.store_id ?? null,
       cost_center: r.employee?.cost_center || 'administrative',
+      cost_center_id: r.employee?.cost_center_id ?? null,
       employee_name: r.employee
         ? `${r.employee.first_name} ${r.employee.last_name}`.trim()
         : undefined,
@@ -4541,10 +4643,15 @@ export class AutoEntryService {
 
   /**
    * Postea la CAUSACIÓN detallada de una corrida (una sola por
-   * `payroll_run_id`). Guarda anti-duplicado por corrida: si el run ya tiene
-   * `accounting_entry_id`, retorna sin re-emitir. `source_type` constante
-   * ('payroll.approved') + `source_id`=run_id hace que el guard de
-   * `postAutoEntry` refuerce la idempotencia a nivel de corrida.
+   * `payroll_run_id`). `source_type` constante ('payroll.approved') +
+   * `source_id`=run_id es la llave de idempotencia.
+   *
+   * FQ3 r1 · P1-1: aprobar y «Marcar pagada» pueden pedir la causación a la vez
+   * («Procesar completo»). Sin candado, los dos lectores veían
+   * `accounting_entry_id` nulo y posteaban dos causaciones (no hay `@@unique`
+   * por origen en `accounting_entries`). Por eso todo ocurre en UNA transacción
+   * serializada por corrida con `pg_advisory_xact_lock`, y la existencia se
+   * relee DENTRO del candado: el segundo en llegar ve el asiento del primero.
    */
   private async postPayrollAccrual(data: {
     payroll_run_id: number;
@@ -4553,52 +4660,120 @@ export class AutoEntryService {
     accounting_entity_id?: number;
     user_id?: number;
   }) {
-    const run = await this.prisma.withoutScope().payroll_runs.findFirst({
-      where: { id: data.payroll_run_id },
-      select: {
-        id: true,
-        accounting_entry_id: true,
-        accounting_entity_id: true,
+    // Holder (not a narrowed `let`): assigned inside the transaction callback.
+    const pending: { event?: AutoEntryEventData } = {};
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${data.payroll_run_id}::integer)`;
+
+          const run = await tx.payroll_runs.findFirst({
+            where: { id: data.payroll_run_id },
+            select: {
+              id: true,
+              accounting_entry_id: true,
+              accounting_entity_id: true,
+              payroll_number: true,
+            },
+          });
+          const existing_id =
+            run?.accounting_entry_id ??
+            (await this.findPayrollAccrualEntryId(data.payroll_run_id, tx));
+          if (existing_id) {
+            this.logger.warn(
+              `Payroll accrual #${data.payroll_run_id}: causación ya existe ` +
+                `(entry #${existing_id}); skip (idempotencia por run_id)`,
+            );
+            return null;
+          }
+
+          const items = await this.loadPayrollAccrualItems(data.payroll_run_id);
+          if (items.length === 0) {
+            this.logger.warn(
+              `Payroll accrual #${data.payroll_run_id}: sin payroll_items; skip`,
+            );
+            return null;
+          }
+
+          const lines: (AutoEntryLine | null)[] = [];
+          for (const item of items) {
+            const item_lines = await this.buildPayrollAccrualLinesForItem(
+              data.organization_id,
+              data.store_id,
+              item,
+            );
+            // F7-R13 · F9 M5a: a run of the organization (header without a
+            // store) books each employee's lines in their primary store, so
+            // the cost by establishment is frozen with the entry. Accounts are
+            // still resolved with the header store (unchanged mapping).
+            const line_store_id =
+              data.store_id == null ? (item.primary_store_id ?? null) : null;
+            // FV6 fix1 (P-FV6.2 = A): every line of the employee carries
+            // their cost center, so Asientos and Libro auxiliar filter by it.
+            const cost_center_id = item.cost_center_id ?? null;
+            lines.push(
+              ...item_lines.map((l) =>
+                l
+                  ? {
+                      ...l,
+                      ...(line_store_id != null && { store_id: line_store_id }),
+                      ...(cost_center_id != null && { cost_center_id }),
+                    }
+                  : l,
+              ),
+            );
+          }
+
+          const event_data: AutoEntryEventData = {
+            source_type: 'payroll.approved',
+            source_id: data.payroll_run_id,
+            organization_id: data.organization_id,
+            store_id: data.store_id,
+            accounting_entity_id:
+              data.accounting_entity_id ??
+              run?.accounting_entity_id ??
+              undefined,
+            description: `Nómina - Causación ${run?.payroll_number ?? 'del período'}`,
+            lines,
+            user_id: data.user_id,
+          };
+          pending.event = event_data;
+          return this.postAutoEntry(event_data, tx);
+        },
+        { timeout: 30000 },
+      );
+    } catch (error) {
+      // Same contract as `createAutoEntry`: never lose the entry silently.
+      if (pending.event) {
+        await this.entry_failure_service.recordFailure(
+          pending.event,
+          error as Error,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Id of the run's accrual entry. `payroll_runs.accounting_entry_id` is the
+   * fast path; the entry itself (`source_type` 'payroll.approved' +
+   * `source_id`) covers a writeback that did not reach the run.
+   */
+  private async findPayrollAccrualEntryId(
+    payroll_run_id: number,
+    db: Prisma.TransactionClient | ReturnType<StorePrismaService['withoutScope']>,
+  ): Promise<number | null> {
+    const entry = await (db as any).accounting_entries.findFirst({
+      // FQ3 r2 · P2-2: an accrual voided by «Revertir aprobación» no longer
+      // counts — re-approving the run books a fresh one.
+      where: {
+        source_type: 'payroll.approved',
+        source_id: payroll_run_id,
+        status: { not: 'voided' },
       },
+      select: { id: true },
     });
-    if (run?.accounting_entry_id) {
-      this.logger.warn(
-        `Payroll accrual #${data.payroll_run_id}: causación ya existe ` +
-          `(entry #${run.accounting_entry_id}); skip (idempotencia por run_id)`,
-      );
-      return null;
-    }
-
-    const items = await this.loadPayrollAccrualItems(data.payroll_run_id);
-    if (items.length === 0) {
-      this.logger.warn(
-        `Payroll accrual #${data.payroll_run_id}: sin payroll_items; skip`,
-      );
-      return null;
-    }
-
-    const lines: (AutoEntryLine | null)[] = [];
-    for (const item of items) {
-      lines.push(
-        ...(await this.buildPayrollAccrualLinesForItem(
-          data.organization_id,
-          data.store_id,
-          item,
-        )),
-      );
-    }
-
-    return this.createAutoEntry({
-      source_type: 'payroll.approved',
-      source_id: data.payroll_run_id,
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      accounting_entity_id:
-        data.accounting_entity_id ?? run?.accounting_entity_id ?? undefined,
-      description: `Nómina - Causación Run #${data.payroll_run_id}`,
-      lines,
-      user_id: data.user_id,
-    });
+    return entry?.id ?? null;
   }
 
   /**
@@ -4645,6 +4820,7 @@ export class AutoEntryService {
         select: {
           id: true,
           accounting_entity_id: true,
+          payroll_number: true,
           accounting_entry_id: true,
         },
       });
@@ -4654,7 +4830,13 @@ export class AutoEntryService {
       // guarda el pago dejaría 2505/2370/2380 con saldo débito huérfano sin
       // el gasto contrapartida. Si la causación existe, accounting_entry_id
       // está seteado (writeback de createAutoEntry para source 'payroll.approved').
-      if (!run?.accounting_entry_id) {
+      const accrual_entry_id =
+        run?.accounting_entry_id ??
+        (await this.findPayrollAccrualEntryId(
+          data.payroll_run_id,
+          this.prisma.withoutScope(),
+        ));
+      if (!accrual_entry_id) {
         const msg =
           `Payroll paid #${data.payroll_run_id}: causación ausente; ` +
           `se omite el asiento de pago para no drenar pasivos sin causación`;
@@ -4747,7 +4929,7 @@ export class AutoEntryService {
         organization_id: data.organization_id,
         store_id: data.store_id,
         accounting_entity_id: run?.accounting_entity_id ?? undefined,
-        description: `Nómina - Pago Run #${data.payroll_run_id}`,
+        description: `Nómina - Pago ${run?.payroll_number ?? 'del período'}`,
         lines,
         user_id: data.user_id,
       });
@@ -6256,6 +6438,12 @@ export class AutoEntryService {
     user_id?: number;
     /** Snapshot del proveedor. Ver onPurchaseOrderReceived. */
     supplier?: { id: number; name?: string; tax_id?: string };
+    /**
+     * R9 · DT-76 — retención tardía descontada del pago (role `practiced`).
+     * El pago cancela `amount` de la deuda; a caja/banco sale `amount − Σ`
+     * y cada retención va como crédito a su pasivo 2365xx.
+     */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
@@ -6265,6 +6453,14 @@ export class AutoEntryService {
           tax_id: data.supplier.tax_id,
         }
       : undefined;
+
+    const withheld = Math.round(
+      (data.withholding_breakdown ?? []).reduce(
+        (sum, line) => sum + Number(line.amount || 0),
+        0,
+      ) * 100,
+    ) / 100;
+    const cash_amount = Math.round((data.amount - withheld) * 100) / 100;
 
     // Débito según naturaleza del pago: anticipo (activo 133005) vs pago normal
     // (extinción de CxP 2205).
@@ -6294,10 +6490,20 @@ export class AutoEntryService {
         cash_bank_key,
         `Pago OC #${data.purchase_order_id}`,
         0,
-        data.amount,
+        cash_amount,
         data.store_id,
       ),
     ]);
+    if (withheld > 0) {
+      lines.push(
+        ...(await this.resolveWithholdingLines({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          breakdown: data.withholding_breakdown,
+          side: 'credit',
+        })),
+      );
+    }
 
     return this.createAutoEntry({
       source_type: data.is_advance
@@ -6500,11 +6706,19 @@ export class AutoEntryService {
     store_id: number;
     organization_id: number;
     store_payment_method_id?: number;
+    /**
+     * QUI-1159 — cuenta bancaria de destino (`payments.bank_account_id`). Con
+     * cuenta PUC contabilizable el débito va a ESE banco; si no, cae a la
+     * cuenta del medio de pago, como siempre.
+     */
+    bank_account_id?: number | null;
     credit_number: string;
     installment_number: number;
     customer_id: number;
     order_id: number;
     user_id?: number;
+    /** Descripción del asiento y sus líneas (por defecto, la de la cuota). */
+    description?: string;
   }) {
     // Resolve payment method to determine cash vs bank
     let payment_method_name: string | undefined;
@@ -6516,22 +6730,41 @@ export class AutoEntryService {
       payment_method_name = spm?.system_payment_method?.name;
     }
 
-    const cash_bank_key = this.resolveCashBankKey(payment_method_name);
     const cuota_ref = `Cuota #${data.installment_number} - Crédito ${data.credit_number}`;
+    const bank_code = data.bank_account_id
+      ? await this.resolveBankAccountChartCode(
+          data.bank_account_id,
+          data.organization_id,
+        )
+      : null;
+    if (data.bank_account_id && !bank_code) {
+      this.logger.warn(
+        `Cuenta bancaria #${data.bank_account_id} sin cuenta PUC contabilizable asociada; ` +
+          `el abono del pago #${data.payment_id} se asienta por el medio de pago.`,
+      );
+    }
+    const debit_description = data.description ?? `Abono ${cuota_ref}`;
 
     const lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        `Abono ${cuota_ref}`,
-        data.amount,
-        0,
-        data.store_id,
-      ),
+      bank_code
+        ? Promise.resolve<AutoEntryLine>({
+            account_code: bank_code,
+            description: debit_description,
+            debit_amount: data.amount,
+            credit_amount: 0,
+          })
+        : this.resolveAccountLine(
+            data.organization_id,
+            this.resolveCashBankKey(payment_method_name),
+            debit_description,
+            data.amount,
+            0,
+            data.store_id,
+          ),
       this.resolveAccountLine(
         data.organization_id,
         'installment_payment.received.accounts_receivable',
-        `Recaudo CxC ${cuota_ref}`,
+        data.description ?? `Recaudo CxC ${cuota_ref}`,
         0,
         data.amount,
         data.store_id,
@@ -6542,10 +6775,36 @@ export class AutoEntryService {
       source_type: 'installment_payment',
       source_id: data.payment_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Abono cuota #${data.installment_number} - Crédito ${data.credit_number}`,
+      store_id: data.store_id,
+      description:
+        data.description ??
+        `Abono cuota #${data.installment_number} - Crédito ${data.credit_number}`,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * Código PUC de la cuenta contable de un banco concreto
+   * (`bank_accounts.chart_account_id`), o `null` si no tiene una que acepte
+   * movimientos y esté activa. Lectura sin scope con el tenant explícito.
+   */
+  private async resolveBankAccountChartCode(
+    bank_account_id: number,
+    organization_id: number,
+  ): Promise<string | null> {
+    const bank = await this.prisma.withoutScope().bank_accounts.findFirst({
+      where: { id: bank_account_id, organization_id },
+      select: {
+        chart_account: {
+          select: { code: true, accepts_entries: true, is_active: true },
+        },
+      },
+    });
+    const chart = bank?.chart_account;
+    return chart?.code && chart.accepts_entries && chart.is_active
+      ? chart.code
+      : null;
   }
 
   /**
@@ -7438,6 +7697,13 @@ export class AutoEntryService {
   async onDepreciationPosted(data: {
     asset_id: number;
     asset_number: string;
+    /**
+     * C-09: one entry per asset AND month. The idempotency key of new entries
+     * is the `depreciation_entries` row (unique per asset and period_date).
+     * Entries created before keep their legacy key `depreciation.monthly` +
+     * asset id (DT-30); callers without the row id keep that legacy key.
+     */
+    depreciation_entry_id?: number;
     organization_id: number;
     store_id?: number;
     amount: number;
@@ -7464,8 +7730,10 @@ export class AutoEntryService {
     ]);
 
     return this.createAutoEntry({
-      source_type: 'depreciation.monthly',
-      source_id: data.asset_id,
+      source_type: data.depreciation_entry_id
+        ? 'depreciation.period'
+        : 'depreciation.monthly',
+      source_id: data.depreciation_entry_id ?? data.asset_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       entry_date: data.period_date,
@@ -7494,6 +7762,8 @@ export class AutoEntryService {
     disposal_amount: number;
     book_value: number;
     gain_loss: number;
+    /** C-21: the entry is dated on the disposal, not on the click. */
+    disposal_date?: Date;
     user_id?: number;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
@@ -7569,6 +7839,7 @@ export class AutoEntryService {
     return this.createAutoEntry({
       source_type: 'disposal.fixed_asset',
       source_id: data.asset_id,
+      ...(data.disposal_date && { entry_date: data.disposal_date }),
       organization_id: data.organization_id,
       store_id: data.store_id,      description: `Baja de activo fijo ${data.asset_number}`,
       lines,
@@ -8281,6 +8552,8 @@ export class AutoEntryService {
     user_id: number;
     /** Snapshot del proveedor cuya cuenta por pagar se cancela. */
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** R9 · DT-76 — retención tardía descontada del pago (CR 2365xx). */
+    withholding_breakdown?: WithholdingLine[];
   }) {
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
@@ -8290,6 +8563,15 @@ export class AutoEntryService {
           tax_id: data.supplier.tax_id,
         }
       : undefined;
+
+    const withheld =
+      Math.round(
+        (data.withholding_breakdown ?? []).reduce(
+          (sum, line) => sum + Number(line.amount || 0),
+          0,
+        ) * 100,
+      ) / 100;
+    const cash_amount = Math.round((data.amount - withheld) * 100) / 100;
 
     const lines = await Promise.all([
       this.resolveAccountLine(
@@ -8306,10 +8588,20 @@ export class AutoEntryService {
         'ap.payment.cash_bank',
         'Banco (pago CxP)',
         0,
-        data.amount,
+        cash_amount,
         data.store_id,
       ),
     ]);
+    if (withheld > 0) {
+      lines.push(
+        ...(await this.resolveWithholdingLines({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          breakdown: data.withholding_breakdown,
+          side: 'credit',
+        })),
+      );
+    }
 
     return this.createAutoEntry({
       source_type: 'ap_payment',
@@ -8325,6 +8617,62 @@ export class AutoEntryService {
    * ap.written_off: DR Cuentas por Pagar → CR Otros Ingresos
    * Write-off of an accounts payable (supplier forgave the debt).
    */
+  /**
+   * withholding.late_absorbed (R9 · DT-76): el contador decide que la empresa
+   * asume la retención de una compra ya pagada → DR gasto (5315) / CR pasivo
+   * de retención por tipo (2365xx/2367xx/2368xx). El proveedor no se toca.
+   * Idempotente por `late_withholdings.id`.
+   */
+  async onLateWithholdingAbsorbed(data: {
+    late_withholding_id: number;
+    purchase_order_id: number;
+    organization_id: number;
+    store_id?: number;
+    accounting_entity_id?: number;
+    amount: number;
+    withholding_breakdown: WithholdingLine[];
+    user_id?: number;
+    supplier?: { id: number; name?: string; tax_id?: string };
+  }) {
+    const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
+      ? {
+          id: data.supplier.id,
+          type: 'supplier',
+          name: data.supplier.name,
+          tax_id: data.supplier.tax_id,
+        }
+      : undefined;
+
+    const lines: (AutoEntryLine | null)[] = [
+      await this.resolveAccountLine(
+        data.organization_id,
+        'withholding.late_absorbed.expense',
+        `Retención asumida — OC #${data.purchase_order_id}`,
+        data.amount,
+        0,
+        data.store_id,
+        supplier_third_party,
+      ),
+      ...(await this.resolveWithholdingLines({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        breakdown: data.withholding_breakdown,
+        side: 'credit',
+      })),
+    ];
+
+    return this.createAutoEntry({
+      source_type: 'withholding.late_absorbed',
+      source_id: data.late_withholding_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      accounting_entity_id: data.accounting_entity_id,
+      description: `Retención tardía asumida — orden de compra #${data.purchase_order_id}`,
+      lines,
+      user_id: data.user_id,
+    });
+  }
+
   async onApWrittenOff(data: {
     ap_id: number;
     organization_id: number;
@@ -8550,12 +8898,33 @@ export class AutoEntryService {
       ),
     ]);
 
+    // F9-R5 (plan r6): a transfer between two stores of the same entity is a
+    // document of several stores, so its header carries no store and it reads
+    // as «Sin establecimiento (organización)» («Traslados internos»), never as
+    // the store that happened to send the event.
+    const between_stores =
+      data.from_store_id != null &&
+      data.to_store_id != null &&
+      data.from_store_id !== data.to_store_id;
+
+    // F9-R5 (P2-3): each line carries its store, so each store's reports
+    // move its own inventory: destination line → to_store, origin line →
+    // from_store.
+    const [destination, origin] = lines;
+    const store_lines = between_stores
+      ? [
+          destination && { ...destination, store_id: data.to_store_id },
+          origin && { ...origin, store_id: data.from_store_id },
+        ]
+      : lines;
+
     return this.createAutoEntry({
       source_type: 'stock_transfer',
       source_id: data.transfer_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description: `Transferencia de inventario ${data.transfer_number}`,
-      lines,
+      store_id: between_stores ? undefined : data.store_id,
+      description: `Transferencia de inventario ${data.transfer_number}`,
+      lines: store_lines,
       user_id: data.user_id,
     });
   }

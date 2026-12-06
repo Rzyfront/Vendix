@@ -1,7 +1,7 @@
 import { signal } from '@angular/core';
 import { FormControl, FormGroup, Validators } from '@angular/forms';
 import { of, throwError } from 'rxjs';
-import { OrderDetailsPageComponent, cancellationBody } from './order-details-page.component';
+import { OrderDetailsPageComponent, cancellationBody, orderHasScheduledBookings } from './order-details-page.component';
 import type { Order, ProductionDisposition } from '../../interfaces/order.interface';
 import type { KitchenDisposition, ProductionCancelItem } from '../../services/store-orders.service';
 
@@ -196,5 +196,22 @@ describe('OrderDetailsPageComponent — S6 disposición de producción por produ
     component.submitCancellation();
     expect(toast.success).toHaveBeenCalledWith('Orden cancelada');
     expect(toast.warning).toHaveBeenCalledWith('La venta se canceló, pero lo producido no se pudo ajustar.', undefined, 10000);
+  });
+});
+
+describe('orderHasScheduledBookings — aviso del modal de cancelar (QUI-1151)', () => {
+  const withBookings = (...statuses: string[]) =>
+    ({ bookings: statuses.map((status, i) => ({ id: i + 1, status })) }) as unknown as Pick<Order, 'bookings'>;
+
+  it('avisa cuando la orden tiene una cita pendiente o confirmada', () => {
+    expect(orderHasScheduledBookings(withBookings('confirmed'))).toBeTrue();
+    expect(orderHasScheduledBookings(withBookings('cancelled', 'pending'))).toBeTrue();
+  });
+
+  it('no avisa sin citas o con citas ya cerradas', () => {
+    expect(orderHasScheduledBookings(withBookings())).toBeFalse();
+    expect(orderHasScheduledBookings({} as Pick<Order, 'bookings'>)).toBeFalse();
+    expect(orderHasScheduledBookings(null)).toBeFalse();
+    expect(orderHasScheduledBookings(withBookings('cancelled', 'completed', 'no_show'))).toBeFalse();
   });
 });

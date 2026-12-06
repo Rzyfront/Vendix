@@ -13,6 +13,7 @@ import { EcommerceBookingService } from '../../../../ecommerce/services/ecommerc
 import { ToastService } from '../../../../../../shared/components';
 import { Booking, AvailabilitySlot, ProviderDateInfo } from '../../interfaces/reservation.interface';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
+import { bookingMultiDaySpan } from '../../utils/booking-display.util';
 import { finalize } from 'rxjs';
 import { Observable } from 'rxjs';
 
@@ -35,6 +36,8 @@ export class RescheduleModalComponent {
 
   readonly isOpen = input<boolean>(false);
   readonly booking = input<Booking | null>(null);
+  /** QUI-1123 pulido: a booking of 24 h or more reads with its return day and days. */
+  readonly multiDaySpan = computed(() => bookingMultiDaySpan(this.booking()));
   /**
    * 'admin' (default) uses the store ReservationsService with provider-aware
    * endpoints. 'ecommerce' uses the customer-facing EcommerceBookingService
@@ -249,32 +252,15 @@ export class RescheduleModalComponent {
     }
 
     this.loadingSlots.set(true);
-    // Pedimos `include_booked=false` al backend y, como defensa profunda,
-    // IGNORAMOS `is_booked` que venga en la respuesta forzando todos los
-    // slots a libres. Doble red de seguridad: por un lado el filtro del
-    // backend (omite booked slots), por otro el override local que garantiza
-    // que el modal nunca pinta OCUPADO falso aunque el cálculo del backend
-    // esté contando mal un booking legacy / huérfano / timezone-strange.
-    // El modal de reagendar solo necesita huecos disponibles — nunca
-    // necesitamos mostrar la franja ocupada.
-    this.reservationsService.getAvailability(b.product_id, date, date, b.provider_id, undefined, false)
+    // QUI-1100: solo horarios libres (`include_booked=false`). La reserva que
+    // se reprograma no ocupa su propio horario (`exclude_booking_id`), así el
+    // horario actual sigue visible y seleccionable. Si el backend devolviera
+    // un horario ocupado, se descarta: nunca se pinta como libre.
+    this.reservationsService.getAvailability(b.product_id, date, date, b.provider_id, undefined, false, b.id)
       .pipe(finalize(() => this.loadingSlots.set(false)))
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (slots) => {
-          // FORCE_OVERRIDE: ignorar por completo `is_booked` del backend.
-          // El cálculo de overlap del backend tiene al menos un bug que
-          // marca slots libres como booked cuando hay bookings legacy con
-          // formatos de fecha u hora raros. Si en el futuro queremos
-          // volver a pintar OCUPADO falso, primero hay que arreglar el
-          // backend (ver `availability.service.ts`).
-          this.slots.set(
-            (slots ?? []).map((s) => ({
-              ...s,
-              is_booked: false,
-              total_available: 1,
-              available_providers: [],
-            })),
-          );
+          this.slots.set((slots ?? []).filter((s) => s.is_booked !== true));
         },
         error: () => this.slots.set([]),
       });

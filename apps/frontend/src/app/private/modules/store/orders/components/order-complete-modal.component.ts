@@ -50,6 +50,8 @@ export interface OrderCompletionSummary {
   order_items?: Array<{
     delivered_at?: string | null;
     cancelled_at?: string | null;
+    /** QUI-1160 pulido — decides whether a $0 order is a «Sin costo» service order. */
+    products?: { product_type?: string | null } | null;
   }>;
   shipping_method_id?: number | null;
   shipping_cost?: number | string | null;
@@ -96,7 +98,7 @@ interface OrderWorkflowStep {
           <section class="rounded-xl border border-border bg-surface p-3 space-y-2">
             <div class="flex items-center justify-between gap-3 text-sm">
               <span class="font-semibold">Avance del cierre</span>
-              <span class="text-text-secondary">{{ completed() }} de {{ total() }} órdenes listas</span>
+              <span class="text-text-secondary">{{ completed() }} de {{ total() }} {{ total() === 1 ? 'orden lista' : 'órdenes listas' }}</span>
             </div>
             <div
               class="h-2 overflow-hidden rounded-full bg-gray-200"
@@ -323,6 +325,8 @@ interface OrderWorkflowStep {
                     DIAN, no es saldo por cobrar)
                   </span>
                 }
+              } @else if (isFreeServiceOrder()) {
+                Orden sin costo: no requiere cobro.
               } @else {
                 El pago ya está registrado.
               }
@@ -465,14 +469,14 @@ interface OrderWorkflowStep {
           }
         } @else {
           <p class="text-sm font-semibold text-emerald-700">
-            Proceso terminado: {{ completed() }} órdenes finalizadas.
+            Proceso terminado: {{ completedSummaryText() }}.
           </p>
           @if (failures().length > 0) {
             <div
               class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
             >
               <p class="font-semibold">
-                {{ failures().length }} órdenes quedaron pendientes:
+                {{ failuresSummaryText() }}:
               </p>
               <ul class="mt-1 list-disc pl-5">
                 @for (failure of failures(); track $index) {
@@ -578,6 +582,32 @@ export class OrderCompleteModalComponent {
     return remaining;
   });
   readonly grandTotal = computed(() => Number(this.order()?.grand_total ?? 0));
+  /**
+   * QUI-1160 — orden de $0 (servicio «Sin costo», cupón 100 %): se cierra sin
+   * medio de pago. Un total no cargado NO cuenta como $0.
+   */
+  readonly isZeroTotal = computed(() => {
+    const total = this.order()?.grand_total;
+    if (total === null || total === undefined || total === '') return false;
+    const value = Number(total);
+    return Number.isFinite(value) && Math.round(value * 100) === 0;
+  });
+  /**
+   * QUI-1160 pulido (r3 P3-5) — «Sin costo» solo rotula una orden de $0 hecha
+   * solo de servicios (mismo criterio que `isZeroTotalServiceOrder` del backend).
+   * Una orden de producto con cupón del 100 % conserva el rótulo de antes. Líneas
+   * no cargadas no cuentan como servicio.
+   */
+  readonly isFreeServiceOrder = computed(() => {
+    if (!this.isZeroTotal()) return false;
+    const live = (this.order()?.order_items ?? []).filter(
+      (item) => item.cancelled_at == null,
+    );
+    return (
+      live.length > 0 &&
+      live.every((item) => item.products?.product_type === 'service')
+    );
+  });
   /** QUI-576 / M1 — neto recibido (Σ amount) y retención del cliente. */
   readonly settlementSummary = computed(() =>
     summarizeOrderSettlement(this.order()?.payments),
@@ -657,6 +687,14 @@ export class OrderCompleteModalComponent {
   readonly currentSequence = computed(() =>
     Math.min(Math.max(1, this.sequence()), Math.max(1, this.total())),
   );
+  readonly completedSummaryText = computed(() => {
+    const count = this.completed();
+    return `${count} ${count === 1 ? 'orden finalizada' : 'órdenes finalizadas'}`;
+  });
+  readonly failuresSummaryText = computed(() => {
+    const count = this.failures().length;
+    return `${count} ${count === 1 ? 'orden quedó pendiente' : 'órdenes quedaron pendientes'}`;
+  });
   readonly stateLabel = computed(() => {
     const labels: Record<string, string> = {
       draft: 'Borrador',
@@ -667,6 +705,8 @@ export class OrderCompleteModalComponent {
       shipped: 'Despachada',
       delivered: 'Entregada',
       finished: 'Finalizada',
+      cancelled: 'Cancelada',
+      refunded: 'Reembolsada',
     };
     const state = this.order()?.state ?? '';
     return labels[state] ?? (state.replaceAll('_', ' ') || 'Sin estado');
@@ -702,13 +742,19 @@ export class OrderCompleteModalComponent {
     const paymentStatus = status('payment', !this.needsPayment());
     steps.push({
       key: 'payment',
-      label: this.needsPayment() ? 'Pago pendiente' : 'Pago registrado',
+      label: this.needsPayment()
+        ? 'Pago pendiente'
+        : this.isFreeServiceOrder()
+          ? 'Sin costo'
+          : 'Pago registrado',
       shortLabel: 'Pago',
       detail: this.needsPayment()
         ? 'Registra el saldo pendiente para continuar'
         : this.order()?.payment_form === '2'
           ? 'Venta a crédito'
-          : 'El pago ya está registrado',
+          : this.isFreeServiceOrder()
+            ? 'Orden de $0: no requiere cobro'
+            : 'El pago ya está registrado',
       icon: 'credit-card',
       status: paymentStatus,
       statusLabel: statusLabel(paymentStatus),

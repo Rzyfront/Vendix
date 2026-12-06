@@ -28,6 +28,7 @@ import {
   StatsComponent,
   StickyHeaderActionButton,
   StickyHeaderComponent,
+  TableNotePillComponent,
   ToastService,
 } from '../../../../../../../shared/components';
 import { formatStoreDateTime, storeToday } from '../../../../../../../shared/utils/date.util';
@@ -53,6 +54,7 @@ import { groupCardsByPlant, plantOrderCountLabel } from '../../utils/production-
 import { ProductionOrderDetailModalComponent } from '../production-order-detail/production-order-detail-modal.component';
 import { ProductionDaySuppliesComponent } from '../production-day-supplies/production-day-supplies.component';
 import { ProductionSessionBarComponent } from '../production-session-bar/production-session-bar.component';
+import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
 
 /** One hour block of the vertical timeline. */
 interface HourGroup {
@@ -90,6 +92,7 @@ const NO_TIME_KEY = 'no-time';
     ProductionOrderDetailModalComponent,
     ProductionDaySuppliesComponent,
     ProductionSessionBarComponent,
+    TableNotePillComponent,
   ],
   template: `
     <div class="w-full overflow-x-hidden">
@@ -272,6 +275,8 @@ const NO_TIME_KEY = 'no-time';
                             </div>
                           </div>
                           <div class="flex flex-wrap items-center gap-1.5">
+                            <!-- QUI-898 — nota informal de la mesa: píldora + tooltip. -->
+                            <app-table-note-pill [note]="card.table_note" />
                             @if (card.carried_over) {
                               <app-badge variant="warning" size="xs">
                                 Viene de un día anterior
@@ -282,6 +287,20 @@ const NO_TIME_KEY = 'no-time';
                             </app-badge>
                           </div>
                         </header>
+
+                        @if (card.order_notes?.trim(); as orderNote) {
+                          <!-- The sale order note is always visible on the card. -->
+                          <div
+                            class="mt-2 flex gap-2 rounded-lg border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs"
+                            role="note"
+                            data-testid="day-card-order-note"
+                          >
+                            <app-icon name="sticky-note" [size]="14" class="mt-0.5 shrink-0 text-warning" />
+                            <p class="min-w-0 whitespace-pre-wrap text-text-primary">
+                              <span class="font-semibold">Nota de la orden:</span> {{ orderNote }}
+                            </p>
+                          </div>
+                        }
 
                         <ul class="mt-2 flex flex-col divide-y divide-border">
                           @for (po of card.production_orders; track po.id) {
@@ -320,7 +339,7 @@ const NO_TIME_KEY = 'no-time';
                                     <app-button
                                       variant="primary"
                                       size="sm"
-                                      [disabled]="processingId() !== null"
+                                      [disabled]="processingId() !== null || dialogOpen()"
                                       [loading]="processingId() === po.id"
                                       (clicked)="startOrder(po)"
                                     >
@@ -332,7 +351,7 @@ const NO_TIME_KEY = 'no-time';
                                     <app-button
                                       variant="primary"
                                       size="sm"
-                                      [disabled]="processingId() !== null"
+                                      [disabled]="processingId() !== null || dialogOpen()"
                                       [loading]="processingId() === po.id"
                                       (clicked)="completeOrder(po)"
                                     >
@@ -344,7 +363,7 @@ const NO_TIME_KEY = 'no-time';
                                     <app-button
                                       variant="outline-danger"
                                       size="sm"
-                                      [disabled]="processingId() !== null"
+                                      [disabled]="processingId() !== null || dialogOpen()"
                                       (clicked)="cancelOrder(po)"
                                     >
                                       Cancelar
@@ -525,6 +544,8 @@ export class ProductionDayListComponent {
   private readonly moreSentinel = viewChild<ElementRef<HTMLElement>>('moreSentinel');
   /** Id of the production order whose action is in flight. */
   readonly processingId = signal<number | null>(null);
+  /** A confirm dialog is open: blocks a second one from a double click. */
+  readonly dialogOpen = signal(false);
 
   readonly detailId = signal<number | null>(null);
   readonly detailOpen = signal(false);
@@ -564,6 +585,8 @@ export class ProductionDayListComponent {
   }
 
   constructor() {
+    // QUI-1013 r1: only Planta makes the operator choose the plant to start.
+    this.productionSession.useSite(this.apiScope === 'manufacturing' ? 'plant' : 'kitchen');
     this.destroyRef.onDestroy(() => this.pager.cancel());
     effect(() => {
       const date = this.date();
@@ -660,7 +683,7 @@ export class ProductionDayListComponent {
       },
       error: (err: unknown) =>
         this.toast.error(
-          typeof err === 'string' ? err : 'No se pudo iniciar la sesión de producción',
+          productionErrorMessage(err, 'No se pudo iniciar la sesión de producción'),
         ),
     });
   }
@@ -695,8 +718,8 @@ export class ProductionDayListComponent {
 
   // --- actions (existing service methods) -------------------------------
   async startOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.processingId() !== null) return;
-    const ok = await this.dialog.confirm({
+    if (this.processingId() !== null || this.dialogOpen()) return;
+    const ok = await this.confirm({
       title: 'Iniciar producción',
       message: `¿Iniciar la producción de "${this.orderTitle(po)}"?`,
       confirmText: 'Iniciar',
@@ -707,7 +730,7 @@ export class ProductionDayListComponent {
   }
 
   async completeOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.processingId() !== null) return;
+    if (this.processingId() !== null || this.dialogOpen()) return;
     if (finishesInPlanta(po.status)) {
       void this.router.navigate([PLANTA_ORDER_DETAIL_BASE, po.id]);
       return;
@@ -718,7 +741,7 @@ export class ProductionDayListComponent {
       this.openDetail(po);
       return;
     }
-    const ok = await this.dialog.confirm({
+    const ok = await this.confirm({
       title: `Finalizar producción de ${this.orderTitle(po)}`,
       message: `Se registrará lo producido (${this.qty(po.planned_qty)}) y quedará reservado para el pedido.`,
       confirmText: 'Finalizar',
@@ -734,8 +757,8 @@ export class ProductionDayListComponent {
   }
 
   async cancelOrder(po: ProductionDayOrder): Promise<void> {
-    if (this.processingId() !== null) return;
-    const ok = await this.dialog.confirm({
+    if (this.processingId() !== null || this.dialogOpen()) return;
+    const ok = await this.confirm({
       title: 'Cancelar producción',
       message: `¿Cancelar la producción de "${this.orderTitle(po)}"? Esta acción no se puede deshacer.`,
       confirmText: 'Cancelar producción',
@@ -744,6 +767,10 @@ export class ProductionDayListComponent {
     });
     if (!ok) return;
     this.run(po, this.service.cancel(po.id), 'Producción cancelada', 'Error al cancelar la producción');
+  }
+
+  private confirm(options: Parameters<DialogService['confirm']>[0]): Promise<boolean | null> {
+    return openDialogOnce(this.dialogOpen, () => this.dialog.confirm(options));
   }
 
   private run(
@@ -764,7 +791,7 @@ export class ProductionDayListComponent {
       },
       error: (err: unknown) => {
         this.processingId.set(null);
-        this.toast.error(typeof err === 'string' ? err : errorMessage);
+        this.toast.error(productionErrorMessage(err, errorMessage));
         this.reload();
       },
     });

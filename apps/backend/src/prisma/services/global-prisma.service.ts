@@ -31,6 +31,18 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.store_api_keys;
   }
 
+  // `/api/v1` idempotency rows carry their own store_id and are always queried
+  // with it explicitly (store of the API key).
+  get api_v1_idempotency_keys() {
+    return this.baseClient.api_v1_idempotency_keys;
+  }
+
+  // `/api/v1/payroll-documents` rows: same rule, always queried with the
+  // store (and environment) of the API key.
+  get api_v1_payroll_documents() {
+    return this.baseClient.api_v1_payroll_documents;
+  }
+
   get suppliers() {
     return this.baseClient.suppliers;
   }
@@ -612,6 +624,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.payroll_runs;
   }
 
+  get payroll_settlements() {
+    return this.baseClient.payroll_settlements;
+  }
+
   get uvt_values() {
     return this.baseClient.uvt_values;
   }
@@ -689,6 +705,40 @@ export class GlobalPrismaService extends BasePrismaService {
 
   get exogenous_reports() {
     return this.baseClient.exogenous_reports;
+  }
+
+  // FF1 (RF2.1, RF4.1): configuración de formatos de exógena por año. Las
+  // plantillas son globales; las copias se filtran siempre por organización y
+  // entidad fiscal en `ExogenousConfigService` (RF0.2).
+  get exogenous_format_templates() {
+    return this.baseClient.exogenous_format_templates;
+  }
+
+  get exogenous_concept_templates() {
+    return this.baseClient.exogenous_concept_templates;
+  }
+
+  get exogenous_configs() {
+    return this.baseClient.exogenous_configs;
+  }
+
+  get exogenous_config_rules() {
+    return this.baseClient.exogenous_config_rules;
+  }
+
+  get exogenous_config_audit() {
+    return this.baseClient.exogenous_config_audit;
+  }
+
+  // FF2 (RF0.2): el motor de la exógena lee el plan de cuentas y la nómina
+  // de UNA entidad fiscal, siempre con organization_id y accounting_entity_id
+  // explícitos en `ExogenousEngineService` (nunca withoutScope()).
+  get chart_of_accounts() {
+    return this.baseClient.chart_of_accounts;
+  }
+
+  get payroll_items() {
+    return this.baseClient.payroll_items;
   }
 
   // ICA Municipal Rates (global - no scoping)

@@ -20,6 +20,7 @@ import { ReportExportModalComponent } from './components/report-export-modal/rep
 import { StatsComponent } from '../../../../shared/components/stats/stats.component';
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
+import { isUnchangedReschedule } from './utils/reschedule-noop.util';
 import {
   Booking,
   BookingStats,
@@ -332,8 +333,9 @@ export class ReservationsComponent {
           this.loadTodayBookings();
           this.calendarRefreshTrigger.update(v => v + 1);
         },
-        error: () => {
-          this.toastService.error('Error al confirmar la reserva');
+        // QUI-1166: a station booking without its deposit is refused with what is missing and how to register it.
+        error: (err) => {
+          this.toastService.error(extractApiErrorMessage(err) || 'Error al confirmar la reserva');
         },
       });
   }
@@ -479,7 +481,7 @@ export class ReservationsComponent {
           this.calendarRefreshTrigger.update(v => v + 1);
         },
         error: () => {
-          this.toastService.error('Error al reagendar la reserva. El horario no esta disponible.');
+          this.toastService.error('Error al reagendar la reserva. El horario no está disponible.');
         },
       });
   }
@@ -531,6 +533,14 @@ export class ReservationsComponent {
       );
       return;
     }
+    // QUI-1100: same day, time and professional is not a reschedule; calling the
+    // server would notify the customer of a change that never happened.
+    const current = this.bookingToReschedule();
+    if (current && isUnchangedReschedule(current, payload)) {
+      this.toastService.info('La reserva ya está en ese horario. No se hicieron cambios.');
+      this.isRescheduleModalOpen.set(false);
+      return;
+    }
     // QUI-1090 (r3 P2-2): a date-only service is rescheduled without hours; the
     // server derives start/end with the same rule as on creation (never 00:00–23:59).
     const body = {
@@ -574,6 +584,24 @@ export class ReservationsComponent {
   }
 
   isExportModalOpen = signal(false);
+
+  /** Range the calendar is showing (`YYYY-MM-DD`), reported by the calendar. */
+  readonly calendarVisibleRange = signal<{ from: string; to: string } | null>(null);
+
+  /**
+   * Default export range (QUI-975, H1): the visible calendar range in the
+   * calendar view; the list date filters in the list view. The modal falls
+   * back to today for an empty bound.
+   */
+  readonly exportDefaultRange = computed(() => {
+    const calendarRange = this.calendarVisibleRange();
+    if (this.activeView() === 'calendar' && calendarRange) return calendarRange;
+    return { from: this.dateFrom(), to: this.dateTo() };
+  });
+
+  onCalendarVisibleRangeChange(range: { from: string; to: string }): void {
+    this.calendarVisibleRange.set(range);
+  }
 
   onExportReport(): void {
     this.isExportModalOpen.set(true);

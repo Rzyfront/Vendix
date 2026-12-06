@@ -9,6 +9,7 @@ import {
   PricingCardSelectEvent,
 } from '../../shared/components/pricing-card/pricing-card.component';
 import { aiPlanBadgeLevel } from '../../shared/components/ai-plan-badge/ai-plan-badge.component';
+import { isApiPlan } from '../../core/services/plan-intent.util';
 import { PlanComparisonTableComponent } from './components/plan-comparison-table/plan-comparison-table.component';
 import { Meta, Title } from '@angular/platform-browser';
 import { applyMarketingPageMetadata, MARKETING_PAGES, marketingOrigin } from '../marketing-page-metadata';
@@ -133,7 +134,16 @@ export class PricingComponent {
   private router = inject(Router);
 
   readonly response = toSignal(this.publicPlansService.list$);
+  /** Todos los planes públicos, incluido el de API (JSON-LD). */
   readonly plans = computed<PublicPlan[]>(() => this.response()?.data ?? []);
+  /** Planes de tienda/ERP: los del selector de ciclo, las tarjetas y la tabla. */
+  readonly storePlans = computed<PublicPlan[]>(() => this.plans().filter((p) => !isApiPlan(p)));
+  /**
+   * P16 = B (Rafael, 2-dic): el plan Vendix Factura API es público en /precios,
+   * en su propia sección y con su botón al onboarding del aliado. Sin insignia
+   * ni medidor de IA (plan sin IA).
+   */
+  readonly apiPlans = computed<PublicPlan[]>(() => this.plans().filter((p) => isApiPlan(p)));
   readonly loading = computed(() => this.response() === undefined);
   readonly hasPlans = computed(() => this.plans().length > 0);
 
@@ -145,7 +155,7 @@ export class PricingComponent {
    */
   readonly cycle = signal<PricingCycle>('monthly');
   readonly availableCycles = computed(() =>
-    PRICING_CYCLES.filter((c) => this.plans().some((p) => normalizePricingCycle(p.billing_cycle) === c.value)),
+    PRICING_CYCLES.filter((c) => this.storePlans().some((p) => normalizePricingCycle(p.billing_cycle) === c.value)),
   );
   /** Moneda de los planes mostrados: una sola se nombra, varias se explican. */
   readonly currencyNote = computed(() => {
@@ -159,7 +169,7 @@ export class PricingComponent {
   readonly cycleNote = computed(() => (this.cycle() === 'lifetime' ? ' en un solo pago' : ' por el ciclo elegido'));
 
   readonly visiblePlans = computed<PublicPlan[]>(() => {
-    const all = this.plans();
+    const all = this.storePlans();
     const inCycle = all.filter((p) => normalizePricingCycle(p.billing_cycle) === this.cycle());
     return inCycle.length > 0 ? inCycle : all;
   });

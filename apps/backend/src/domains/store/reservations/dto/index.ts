@@ -11,5 +11,7 @@ export * from './check-in.dto';
 export * from './cancel-booking.dto';
 export * from './deposit-decision.dto';
 export * from './register-prepay-payment.dto';
+export * from './register-booking-deposit.dto';
 export * from './start-booking.dto';
 export * from './assign-provider.dto';
+export * from './free-providers-query.dto';

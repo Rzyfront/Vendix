@@ -78,15 +78,18 @@ describe('propose_write_batch tool (T34)', () => {
     expect(out.data).toBeUndefined();
   });
 
-  it('gives a distinct next_step for irreversible refusals', async () => {
+  it.each(['irreversible', 'not_compensable'])(
+    'gives a distinct next_step for %s refusals',
+    async (reason) => {
     const propose = jest
       .fn()
-      .mockResolvedValue({ refused: true, reason: 'irreversible', explanation: 'no se puede deshacer' });
+      .mockResolvedValue({ refused: true, reason, explanation: 'no se puede deshacer' });
     const { call } = build(propose);
     const out = await call({ conversation_id: 5, goal: 'g', steps: [step(1)] });
     expect(out.error).toBe('no se puede deshacer');
     expect(out.next_step).toContain('irreversible');
-  });
+    },
+  );
 
   it('passes conversation, goal and steps to propose', async () => {
     const propose = jest.fn().mockResolvedValue({ group_id: null, batches: [] });

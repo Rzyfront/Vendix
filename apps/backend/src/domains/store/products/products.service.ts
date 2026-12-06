@@ -81,6 +81,11 @@ import {
   assertVariantRemovalAllowed,
   VariantRemovalCandidate,
 } from './services/variant-removal-guard.util';
+import {
+  findReservedInventoryChanges,
+  RESERVED_INVENTORY_CHANGE_MESSAGE,
+  type ReservedInventoryChangeInput,
+} from './services/reserved-inventory-change.util';
 import { resolvePackSize } from './services/packaging.util';
 import {
   buildSaleConfigExplanation,
@@ -1074,6 +1079,23 @@ export class ProductsService {
   }
 
   /**
+   * QUI-1163: un paquete nuevo cobra por persona. Al crear un paquete, o al volver
+   * paquete un servicio que no lo era, sin `plan_price_mode` enviado se guarda
+   * `per_person`; lo que mande el cliente gana. Un paquete que ya existe conserva su
+   * modo (el default de la columna sigue en `per_group`: no se migra nada).
+   * Va después de `normalizePlanDurationDays`, que descarta el `null` del cliente.
+   */
+  private defaultPlanPriceMode(
+    dto: Record<string, any>,
+    existing?: { service_pricing_type?: string | null } | null,
+  ): void {
+    if (dto.plan_price_mode != null) return;
+    if (dto.service_pricing_type !== 'package') return;
+    if (existing?.service_pricing_type === 'package') return;
+    dto.plan_price_mode = 'per_person';
+  }
+
+  /**
    * QUI-1060 modo Plan: noches ≤ días y mínimo de personas ≤ máximo, sobre el valor
    * efectivo (lo enviado o, al editar, lo guardado).
    */
@@ -1412,6 +1434,7 @@ export class ProductsService {
           !!sanitizedDto.requires_station,
       );
       this.normalizePlanDurationDays(sanitizedDto);
+      this.defaultPlanPriceMode(sanitizedDto);
       this.assertPlanFields(sanitizedDto);
       // A station-rate service with no booking mode would stay offline-only
       // ("provider_required"): default to free booking. An explicit value wins.
@@ -3646,6 +3669,10 @@ export class ProductsService {
             requires_batch_tracking: product.requires_batch_tracking,
             requires_booking: product.requires_booking,
             requires_station: product.requires_station,
+            // QUI-1160 pulido: la lista y el POS no rotulan «Sin costo» una
+            // estación con tarifa propia ni un servicio con variantes.
+            rental_pricing_mode: product.rental_pricing_mode ?? null,
+            variant_count: product._count?.product_variants ?? 0,
             booking_mode: product.booking_mode,
             buffer_minutes: product.buffer_minutes,
             is_recurring: product.is_recurring,
@@ -3881,6 +3908,10 @@ export class ProductsService {
           requires_batch_tracking: product.requires_batch_tracking,
           requires_booking: product.requires_booking,
           requires_station: product.requires_station,
+          // QUI-1160 pulido: la lista no rotula «Sin costo» una estación con
+          // tarifa propia ni un servicio con variantes (aun sin include_variants).
+          rental_pricing_mode: product.rental_pricing_mode ?? null,
+          variant_count: product._count?.product_variants ?? 0,
           booking_mode: product.booking_mode,
           buffer_minutes: product.buffer_minutes,
           is_recurring: product.is_recurring,
@@ -3997,6 +4028,19 @@ export class ProductsService {
   }
 
   async findOne(id: number) {
+    return this.loadProductDetail(id, { include_archived: false });
+  }
+
+  /**
+   * Lectura enriquecida del detalle. `findOne()` (GET público) oculta los
+   * archivados; solo `update()` la usa con `include_archived` para devolver
+   * el producto que acaba de archivar (QUI-1069). El alcance de tienda no
+   * cambia en ningún caso.
+   */
+  private async loadProductDetail(
+    id: number,
+    options: { include_archived: boolean },
+  ) {
     // Obtener contexto para aplicar scope automático
     const context = RequestContextService.getContext();
     // QUI-727 (A.1) / ADR-10 — proyección por rol: `cocina` no ve dinero.
@@ -4005,7 +4049,10 @@ export class ProductsService {
     const product = await this.prisma.products.findFirst({
       where: {
         id,
-        state: { not: ProductState.ARCHIVED }, // No mostrar productos archivados
+        // No mostrar productos archivados
+        ...(!options.include_archived && {
+          state: { not: ProductState.ARCHIVED },
+        }),
         // Aplicar scope de store_id a menos que sea super admin
         ...(!context?.is_super_admin && {
           store_id: context?.store_id,
@@ -4500,6 +4547,7 @@ export class ProductsService {
         effectiveProductType === ProductType.SERVICE && !!effectiveRequiresStation;
       this.assertRentalPricingMode(sanitizedDto.rental_pricing_mode, isStationService);
       this.normalizePlanDurationDays(sanitizedDto, existingProduct);
+      this.defaultPlanPriceMode(sanitizedDto, existingProduct);
       this.assertPlanFields(sanitizedDto, existingProduct);
       await this.assertPlanDurationChange(id, sanitizedDto, existingProduct);
       // A product that stops being a station service cannot keep a rental mode.
@@ -4588,27 +4636,16 @@ export class ProductsService {
         sanitizedDto,
       );
 
-      // BLOCK: Check for active stock reservations on the product itself
-      const hasActiveReservations =
-        await this.prisma.stock_reservations.findFirst({
-          where: {
-            product_id: id,
-            product_variant_id: null,
-            status: 'active',
-          },
-        });
-      if (hasActiveReservations) {
-        // D.7 — un mismo rechazo, un solo código y un solo estado. Este bloqueo
-        // decía `INV_STOCK_001` (400, «Stock insuficiente»), que describe otra
-        // cosa: aquí SÍ hay stock, lo que pasa es que está comprometido. El
-        // registro de errores y `product-variant.service.ts` ya usaban
-        // `PROD_HAS_RESERVATIONS_001` (409) para el mismo hecho, y el frontend
-        // no puede ramificar sobre un código que cambia según la puerta.
-        throw new VendixHttpException(
-          ErrorCodes.PROD_HAS_RESERVATIONS_001,
-          'Cannot modify product with active stock reservations. Release reservations first.',
-        );
-      }
+      // BLOCK: active stock reservations on the product itself freeze its
+      // inventory, not the whole product (QUI-575, decisión 24A): con un
+      // separado, un traslado o una remisión activa se puede cambiar el precio,
+      // el nombre o los impuestos; solo se rechaza el cambio que toca el stock
+      // o la configuración de inventario (`findReservedInventoryChanges`).
+      await this.assertReservedInventoryUnchanged(
+        id,
+        sanitizedDto,
+        existingProduct,
+      );
 
       // Si se actualiza el slug, verificar que sea único dentro de la tienda
       if (sanitizedDto.slug) {
@@ -5682,6 +5719,15 @@ export class ProductsService {
         return { id: result.id, name: result.name, sku: result.sku };
       }
 
+      // QUI-1069 — archivar desde Editar: `findOne()` oculta los archivados y
+      // respondía 404 aunque el cambio ya estaba guardado. Se relee el mismo
+      // detalle incluyendo archivados solo para este retorno.
+      if (result.state === ProductState.ARCHIVED) {
+        return await this.loadProductDetail(result.id, {
+          include_archived: true,
+        });
+      }
+
       return await this.findOne(result.id);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
@@ -5841,6 +5887,63 @@ export class ProductsService {
   }
 
   /**
+   * QUI-575 (decisión 24A) — `update()` con reservas activas del propio
+   * producto (`product_variant_id: null`) solo se rechaza si el cambio toca su
+   * inventario. D.7: el rechazo sigue siendo `PROD_HAS_RESERVATIONS_001` (409),
+   * el mismo código de las demás puertas, para que el frontend ramifique sobre
+   * un solo código.
+   */
+  private async assertReservedInventoryUnchanged(
+    productId: number,
+    dto: UpdateProductDto,
+    existingProduct: ReservedInventoryChangeInput['existing'],
+  ): Promise<void> {
+    const reservation = await this.prisma.stock_reservations.findFirst({
+      where: {
+        product_id: productId,
+        product_variant_id: null,
+        status: 'active',
+      },
+      select: { id: true },
+    });
+    if (!reservation) return;
+
+    const byLocation = dto.stock_by_location ?? [];
+    const [existingVariantCount, baseLevels] = await Promise.all([
+      this.prisma.product_variants.count({
+        where: { product_id: productId },
+      }),
+      byLocation.length > 0
+        ? this.prisma.stock_levels.findMany({
+            where: { product_id: productId, product_variant_id: null },
+            select: { location_id: true, quantity_available: true },
+          })
+        : Promise.resolve(
+            [] as Array<{ location_id: number; quantity_available: number }>,
+          ),
+    ]);
+
+    const changes = findReservedInventoryChanges({
+      dto,
+      existing: existingProduct,
+      existingVariantCount,
+      baseAvailableByLocation: new Map(
+        baseLevels.map((level) => [
+          level.location_id,
+          level.quantity_available,
+        ]),
+      ),
+    });
+    if (changes.length === 0) return;
+
+    throw new VendixHttpException(
+      ErrorCodes.PROD_HAS_RESERVATIONS_001,
+      RESERVED_INVENTORY_CHANGE_MESSAGE,
+      { reserved_inventory_fields: changes },
+    );
+  }
+
+  /**
    * Reservas activas del producto, variantes INCLUIDAS.
    *
    * Superconjunto deliberado del predicado de `update()` (que sí filtra
@@ -5861,7 +5964,7 @@ export class ProductsService {
     if (reservation) {
       throw new VendixHttpException(
         ErrorCodes.PROD_HAS_RESERVATIONS_001,
-        'El producto tiene reservas de stock activas. Libera las reservas antes de archivarlo.',
+        'El producto tiene reservas de stock activas. Libera las reservas de ventas, o entrega o anula el separado, traslado o remisión que lo reserva, antes de archivarlo.',
       );
     }
   }

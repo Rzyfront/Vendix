@@ -1,4 +1,5 @@
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
+import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
 import { Observable, defer, of, throwError, forkJoin } from 'rxjs';
 import {
@@ -8,6 +9,7 @@ import {
   tap,
   debounceTime,
   distinctUntilChanged,
+  finalize,
   retry,
   switchMap,
 } from 'rxjs/operators';
@@ -70,7 +72,13 @@ import { buildWithholdingPreviewItems } from '../utils/pos-withholding-preview.u
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
 import { WithholdingPreviewResult } from '../../withholding-tax/interfaces/withholding.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
-import { planLineName } from '../../../../../shared/utils/plan-quote.util';
+import { planLineName, type PlanQuote } from '../../../../../shared/utils/plan-quote.util';
+import {
+  PLAN_PAX_LOCKED_MESSAGE,
+  PLAN_PAX_MIN_MESSAGE,
+  canStepPlanLinePax,
+} from '../utils/plan-pax.util';
+import { isFreeService } from '../../../../../shared/utils/free-service.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   catalogInclusiveDefault,
@@ -116,6 +124,14 @@ export class PosCartService {
 
   readonly cartState = signal<CartState>(this.getInitialState());
   readonly loading = signal<boolean>(false);
+  /**
+   * QUI-1164 — per-person package lines being re-quoted after + / −: line id → people
+   * asked for. The cart shows that number and holds the stepper until the answer.
+   */
+  readonly planPaxPending = signal<ReadonlyMap<string, number>>(new Map());
+  /** Latest people request per line: an older answer never overwrites a newer one. */
+  private readonly planPaxRequest = new Map<string, number>();
+  private planPaxSeq = 0;
 
   private destroyRef = inject(DestroyRef);
   private withholdingService = inject(WithholdingTaxService);
@@ -612,6 +628,17 @@ export class PosCartService {
   updateCartItemPrice(
     request: UpdateCartItemPriceRequest,
   ): Observable<CartState> {
+    const adoptedId = this.cartState().linkedOrderId;
+    if (adoptedId != null) {
+      try {
+        return this.replaceAdoptedOrderItems(
+          adoptedId,
+          this.processUpdateCartItemPrice(request).items,
+        );
+      } catch (error) {
+        return throwError(() => error);
+      }
+    }
     return of(request).pipe(
       map((req) => this.processUpdateCartItemPrice(req)),
       tap((newState) => this.cartState.set(newState)),
@@ -1540,18 +1567,7 @@ export class PosCartService {
       ]),
     );
     const baseName = booking.plan_base_name ?? item.product.name;
-    const totalPax =
-      booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
-    const label = planLineName(
-      baseName,
-      {
-        priceMode: booking.plan_price_mode ?? 'per_group',
-        totalPax,
-        unitPrice: booking.quoted_unit_price ?? quoted,
-        groupSized: booking.plan_group_sized,
-      },
-      (value) => this.currencyFormat.format(value),
-    );
+    const label = this.planLabel(booking, baseName, booking.quoted_unit_price ?? quoted);
     return {
       ...item,
       quantity: 1,
@@ -1560,8 +1576,88 @@ export class PosCartService {
       originalFinalPrice: finalPrice,
       totalPrice: finalPrice,
       taxAmount: this.roundMoney(finalPrice - unitPrice),
+      isPriceOverridden: false,
+      priceOverrideReason: undefined,
       product: { ...item.product, name: label },
       booking: { ...booking, plan_base_name: baseName },
+    };
+  }
+
+  /** Name of a plan line: the package name plus its people (and per-person price). */
+  private planLabel(booking: CartItemBooking, baseName: string, unitPrice: number): string {
+    const totalPax = this.planTotalPax(booking);
+    return planLineName(
+      baseName,
+      {
+        priceMode: booking.plan_price_mode ?? 'per_group',
+        totalPax,
+        unitPrice,
+        groupSized: booking.plan_group_sized,
+      },
+      (value) => this.currencyFormat.format(value),
+    );
+  }
+
+  /**
+   * QUI-1153: name of a plan line after the cashier edits its price. The line is the
+   * whole group (quantity 1), so the per-person price follows the same ratio as the
+   * edit; the server names the order line with the same rule. Not a plan line: null.
+   */
+  private planLabelAtPrice(item: CartItem, finalPrice: number): string | null {
+    const unitPrice = this.planUnitPriceAtPrice(item, finalPrice);
+    const booking = item.booking;
+    if (unitPrice === null || !booking?.plan_base_name) return null;
+    return this.planLabel(booking, booking.plan_base_name, unitPrice);
+  }
+
+  /** Unit (per-person) price a plan line shows when its total is edited to `finalPrice`. */
+  private planUnitPriceAtPrice(item: CartItem, finalPrice: number): number | null {
+    const booking = item.booking;
+    const quotedUnit = Number(booking?.quoted_unit_price ?? booking?.quoted_price);
+    if (!booking?.plan_base_name || booking.pax_adults == null || !Number.isFinite(quotedUnit)) {
+      return null;
+    }
+    const original = Number(item.originalFinalPrice ?? item.finalPrice);
+    const totalPax = this.planTotalPax(booking);
+    const unitPrice =
+      original > 0
+        ? (quotedUnit * finalPrice) / original
+        : totalPax > 0
+          ? finalPrice / totalPax
+          : quotedUnit;
+    return this.roundMoney(unitPrice);
+  }
+
+  private planTotalPax(booking: CartItemBooking): number {
+    return booking.quoted_total_pax ?? (booking.pax_adults ?? 0) + (booking.pax_children ?? 0);
+  }
+
+  /**
+   * QUI-1158 pulido: texts of the «Editar precio de venta» dialog for a per-person package.
+   * The line holds the whole group, so the field is labelled as the group total and the
+   * helper previews the per-person price the line will show. Any other line: null (the
+   * dialog keeps its usual texts).
+   */
+  planPriceEditHints(
+    item: CartItem,
+  ): { label: string; helperFor: (value: string) => string } | null {
+    const booking = item.booking;
+    if (booking?.plan_price_mode !== 'per_person' || this.planUnitPriceAtPrice(item, 0) === null) {
+      return null;
+    }
+    const totalPax = this.planTotalPax(booking);
+    const people = `${totalPax} ${totalPax === 1 ? 'persona' : 'personas'}`;
+    return {
+      label: `Precio total del grupo (${people})`,
+      helperFor: (value: string) => {
+        const text = String(value ?? '').trim();
+        const price = Number(text);
+        if (!text || !Number.isFinite(price) || price < 0) {
+          return `Escribe el total del grupo de ${people}.`;
+        }
+        const unit = this.planUnitPriceAtPrice(item, price) ?? 0;
+        return `Quedan ${people} × ${this.currencyFormat.format(unit)} por persona.`;
+      },
     };
   }
 
@@ -1587,6 +1683,120 @@ export class PosCartService {
       this.cartState.set(next);
       return of(next);
     });
+  }
+
+  /**
+   * QUI-1164 — + / − of a per-person package line. The cart shows the group size as
+   * the line quantity; the change goes to the adults (the main type, never below one)
+   * and children keep their count (they change from the service schedule). The server
+   * quote re-prices the group and checks its limits and the event seats; the line stays
+   * one unit (a plan line is one booking). A price the cashier edited keeps its
+   * per-person value (QUI-1153). A rejected quote leaves the line untouched.
+   */
+  updatePlanLinePax(itemId: string, totalPax: number): Observable<CartState> {
+    return defer(() => {
+      const current = this.cartState();
+      const item = current.items.find((candidate) => candidate.id === itemId);
+      if (!item || !canStepPlanLinePax(item, current.linkedOrderId)) {
+        return throwError(() => new Error(PLAN_PAX_LOCKED_MESSAGE));
+      }
+      const booking = item.booking!;
+      const adults = Number(booking.pax_adults ?? 1);
+      const children = Number(booking.pax_children ?? 0);
+      const nextAdults = adults + (Math.floor(Number(totalPax)) - (adults + children));
+      if (!Number.isFinite(nextAdults) || nextAdults < 1) {
+        return throwError(() => new Error(PLAN_PAX_MIN_MESSAGE));
+      }
+      if (nextAdults === adults) return of(current);
+
+      const seq = ++this.planPaxSeq;
+      this.planPaxRequest.set(itemId, seq);
+      this.setPlanPaxPending(itemId, nextAdults + children);
+      const variantId = Number(item.variant_id ?? 0);
+      return this.stationBookings
+        .quotePlan(Number(item.product.id), {
+          date: String(booking.date).slice(0, 10),
+          ...(booking.departure_id != null ? { departure_id: booking.departure_id } : {}),
+          pax_adults: nextAdults,
+          pax_children: children,
+          ...(variantId > 0 ? { product_variant_id: variantId } : {}),
+        })
+        .pipe(
+          map((quote) => this.applyPlanPaxQuote(itemId, seq, nextAdults, quote)),
+          // A rejection frees the line before the error reaches the cashier (the stepper
+          // goes back to the real people with the message); finalize covers a cancel.
+          catchError((err) => {
+            if (this.planPaxRequest.get(itemId) === seq) this.clearPlanPaxRequest(itemId);
+            return throwError(() => err);
+          }),
+          finalize(() => {
+            if (this.planPaxRequest.get(itemId) === seq) this.clearPlanPaxRequest(itemId);
+          }),
+        );
+    });
+  }
+
+  /** QUI-1164 — the line takes the people and the server quote of its latest request. */
+  private applyPlanPaxQuote(
+    itemId: string,
+    seq: number,
+    adults: number,
+    quote: PlanQuote,
+  ): CartState {
+    const current = this.cartState();
+    const index = current.items.findIndex((candidate) => candidate.id === itemId);
+    if (index === -1 || this.planPaxRequest.get(itemId) !== seq) return current;
+    this.clearPlanPaxRequest(itemId);
+
+    const item = current.items[index];
+    const booking: CartItemBooking = {
+      ...item.booking!,
+      pax_adults: adults,
+      plan_price_mode: quote.price_mode,
+      quoted_price: Number(quote.price),
+      quoted_unit_price: Number(quote.unit_price),
+      quoted_total_pax: Number(quote.total_pax),
+      ...(typeof quote.group_sized === 'boolean' ? { plan_group_sized: quote.group_sized } : {}),
+      return_date: quote.return_date ?? null,
+    };
+    // A cashier edit is a ratio of the quoted price: the per-person price stays the agreed one.
+    const original = Number(item.originalFinalPrice ?? item.finalPrice);
+    const edited = item.isPriceOverridden === true && original > 0;
+    const requoted = this.applyPlanQuote({ ...item, booking });
+    const items = [...current.items];
+    items[index] = edited
+      ? requoted
+      : { ...requoted, isPriceOverridden: false, priceOverrideReason: undefined };
+    const next: CartState = {
+      ...current,
+      items,
+      summary: this.calculateSummary(items, current.appliedDiscounts),
+      updatedAt: new Date(),
+    };
+    this.cartState.set(next);
+    if (!edited) return next;
+
+    const repriced = this.processUpdateCartItemPrice({
+      itemId,
+      finalPrice: this.roundMoney((requoted.finalPrice * Number(item.finalPrice)) / original),
+      reason: item.priceOverrideReason,
+    });
+    this.cartState.set(repriced);
+    return repriced;
+  }
+
+  private setPlanPaxPending(itemId: string, totalPax: number): void {
+    const pending = new Map(this.planPaxPending());
+    pending.set(itemId, totalPax);
+    this.planPaxPending.set(pending);
+  }
+
+  private clearPlanPaxRequest(itemId: string): void {
+    this.planPaxRequest.delete(itemId);
+    if (!this.planPaxPending().has(itemId)) return;
+    const pending = new Map(this.planPaxPending());
+    pending.delete(itemId);
+    this.planPaxPending.set(pending);
   }
 
   private fetchOrderState(orderId: number): Observable<CartState> {
@@ -1675,6 +1885,19 @@ export class PosCartService {
         // server creates the reservation inside the same transaction.
         ...(lineBookingId(it) === undefined && newBookingBlock(it)
           ? { booking: newBookingBlock(it) }
+          : {}),
+        // QUI-1158 — forward explicit price-override audit fields so adopted
+        // orders (including scheduled packages/plans) persist edited prices.
+        ...(it.isPriceOverridden === true
+          ? {
+              is_price_overridden: true,
+              ...(it.priceOverrideReason
+                ? { price_override_reason: it.priceOverrideReason }
+                : {}),
+              ...(it.originalFinalPrice != null
+                ? { catalog_final_price: Number(it.originalFinalPrice.toFixed(2)) }
+                : {}),
+            }
           : {}),
         // CP-POS-MODAL-SCOPE-001 / Phase F.4 — `skip_kds` belongs to the
         // flow/pay pipeline (POS-vs-KDS modal on charge), NOT to the items-edit
@@ -2782,6 +3005,9 @@ export class PosCartService {
       quantity,
       sale_unit_code: nextSaleUnitCode,
       stock_units_per_sale_unit: nextStockUnitsPerSaleUnit,
+      sale_unit_dimension: restoresSaleUnit
+        ? (saleUnit.stockUnit?.dimension ?? null)
+        : null,
       price_unit_quantity: nextPriceUnitQuantity,
       unitPrice,
       finalPrice: finalUnitPrice,
@@ -2828,24 +3054,27 @@ export class PosCartService {
     const multiplier = resolveLineUnits(item);
     const taxAmount = (finalPrice - unitPrice) * multiplier;
 
+    const isPriceOverridden =
+      item.itemType === 'custom'
+        ? false
+        // F-225: `>= 0.01` original rechazaba DESDE 1 centavo — traducción
+        // fiel es el umbral por defecto (1) de `differsByAtLeastCents`, no
+        // un umbral inventado.
+        : differsByAtLeastCents(
+            finalPrice,
+            item.originalFinalPrice ?? item.finalPrice,
+          );
+    const planLabel = this.planLabelAtPrice(item, finalPrice);
     const updatedItems = [...currentState.items];
     updatedItems[itemIndex] = {
       ...item,
+      ...(planLabel ? { product: { ...item.product, name: planLabel } } : {}),
       unitPrice: this.roundMoney(unitPrice),
       finalPrice,
       totalPrice: this.roundMoney(finalPrice * multiplier),
       taxAmount: this.roundMoney(taxAmount),
       originalFinalPrice: item.originalFinalPrice ?? item.finalPrice,
-      isPriceOverridden:
-        item.itemType === 'custom'
-          ? false
-          // F-225: `>= 0.01` original rechazaba DESDE 1 centavo — traducción
-          // fiel es el umbral por defecto (1) de `differsByAtLeastCents`, no
-          // un umbral inventado.
-          : differsByAtLeastCents(
-              finalPrice,
-              item.originalFinalPrice ?? item.finalPrice,
-            ),
+      isPriceOverridden,
       priceOverrideReason: request.reason?.trim() || item.priceOverrideReason,
     };
 
@@ -2894,10 +3123,16 @@ export class PosCartService {
     const hasSerials =
       (request.serial_ids?.length ?? 0) > 0 ||
       (request.serial_numbers?.length ?? 0) > 0;
+    // QUI-1162: only a line that is scheduled (bookable service, station rental
+    // or a line carrying its booking) stays apart, one line per reservation. A
+    // service that is not bookable is a normal item: repeating it adds quantity.
     const isServiceOrBooking =
-      request.product.product_type === 'service' ||
-      request.product.requires_booking === true ||
-      !!request.booking;
+      posProductNeedsSchedule(request.product) || !!request.booking;
+    // QUI-1162: a service line with its own note or an edited price belongs to
+    // one job; repeating the service opens a new line instead of merging into it.
+    const keepsOwnServiceLine = (item: CartItem): boolean =>
+      request.product.product_type === 'service' &&
+      (item.isPriceOverridden === true || !!item.notes);
     const existingItemIndex =
       isWeightProduct || hasSerials || isServiceOrBooking || request.capturedByScale === true
         ? -1 // Don't combine weight items / serialized lines / booked services
@@ -2915,7 +3150,8 @@ export class PosCartService {
               // Otra nota en una adición es otra línea (producción la recibe tal cual).
               this.optionNotesKey(item.option_notes) === this.optionNotesKey(request.option_notes) &&
               !(item.serial_ids?.length || item.serial_numbers?.length) &&
-              !item.booking,
+              !item.booking &&
+              !keepsOwnServiceLine(item),
           );
 
     // Variant-aware pricing (+ adiciones: vista previa del delta por unidad;
@@ -2958,9 +3194,15 @@ export class PosCartService {
         taxAmount: this.calculateItemTaxWithBase(request.product, basePrice, mergedUnits),
         finalPrice: finalUnitPrice,
         totalPrice: mergedUnits * finalUnitPrice,
+        originalFinalPrice: finalUnitPrice,
+        isPriceOverridden: false,
+        priceOverrideReason: undefined,
         notes: request.notes || existingItem.notes,
+        ...(existingItem.option_ids?.length || existingItem.isPriceOverridden
+          ? { unitPrice: basePrice }
+          : {}),
         ...(existingItem.option_ids?.length
-          ? { unitPrice: basePrice, option_delta: optionDelta > 0 ? optionDelta : undefined }
+          ? { option_delta: optionDelta > 0 ? optionDelta : undefined }
           : {}),
       };
     } else {
@@ -3048,6 +3290,11 @@ export class PosCartService {
         stock_units_per_sale_unit: annotateSaleUnit
           ? (request.sale_unit_override?.stock_units_per_sale_unit ??
             saleUnit.unitsPerCapture)
+          : null,
+        // QUI-1080 ronda 2 — la unidad elegida comparte dimensión con la de
+        // stock (la conversión lo exige): decide si la línea es medible.
+        sale_unit_dimension: annotateSaleUnit
+          ? (saleUnit.stockUnit?.dimension ?? null)
           : null,
         // QUI-978 — unidad del precio publicado (ver el modelo).
         price_unit_code: annotateSaleUnit
@@ -3174,7 +3421,13 @@ export class PosCartService {
       // QUI-978 — misma regla para la unidad de venta: reeditar en otra
       // unidad la anota; los cambios solo-cantidad la preservan.
       ...('sale_unit_code' in request
-        ? { sale_unit_code: request.sale_unit_code ?? null }
+        ? {
+            sale_unit_code: request.sale_unit_code ?? null,
+            sale_unit_dimension: request.sale_unit_code
+              ? (this.saleUnitService.configFor(item.product).stockUnit
+                  ?.dimension ?? null)
+              : null,
+          }
         : {}),
       ...('stock_units_per_sale_unit' in request
         ? { stock_units_per_sale_unit: request.stock_units_per_sale_unit ?? null }
@@ -3532,7 +3785,12 @@ export class PosCartService {
       });
     }
 
-    if (request.product && request.product.price <= 0) {
+    // QUI-1160: un servicio «Sin costo» ($0) se vende; un producto no.
+    if (
+      request.product &&
+      request.product.price <= 0 &&
+      !isFreeService(request.product)
+    ) {
       errors.push({
         field: 'price',
         message: 'El producto debe tener un precio mayor a 0',

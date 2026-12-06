@@ -1,5 +1,6 @@
 import {
   createSettingsAdminTools,
+  FISCAL_SCOPE_MIGRATION_ORG_ONLY,
   SettingsAdminToolDeps,
 } from './settings-admin.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
@@ -106,17 +107,6 @@ describe('settings-admin.tools · F-82..F-94', () => {
     },
   ];
 
-  const MIGRATION_PREVIEW_UP = {
-    organization_id: 3,
-    current_fiscal_scope: 'STORE',
-    target_fiscal_scope: 'ORGANIZATION',
-    current_operating_scope: 'ORGANIZATION',
-    direction: 'UP',
-    can_apply: true,
-    warnings: [],
-    blockers: [],
-  };
-
   function buildTools(overrides: Record<string, any> = {}) {
     const deps = {
       settingsService: {
@@ -188,17 +178,6 @@ describe('settings-admin.tools · F-82..F-94', () => {
       operatingScopeService: {
         getOperatingScope: jest.fn().mockResolvedValue('STORE'),
       },
-      fiscalScopeMigrationService: {
-        proposeChange: jest.fn().mockResolvedValue(MIGRATION_PREVIEW_UP),
-        applyChange: jest.fn().mockResolvedValue({
-          organization_id: 3,
-          previous_fiscal_scope: 'STORE',
-          new_fiscal_scope: 'ORGANIZATION',
-          audit_log_id: 44,
-          applied_at: '2026-03-01T00:00:00.000Z',
-          forced: false,
-        }),
-      },
       ...overrides,
     } as any;
     const tools = createSettingsAdminTools(deps as SettingsAdminToolDeps);
@@ -238,6 +217,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
     'get_fiscal_scope',
     'list_available_permissions',
     'get_operating_scope',
+    'migrate_fiscal_scope',
   ];
 
   const WRITES = [
@@ -245,7 +225,6 @@ describe('settings-admin.tools · F-82..F-94', () => {
     'start_fiscal_wizard',
     'assign_role_permissions',
     'create_store_role',
-    'migrate_fiscal_scope',
   ];
 
   describe('registro', () => {
@@ -268,16 +247,16 @@ describe('settings-admin.tools · F-82..F-94', () => {
       ]);
     });
 
-    it('declara version 1 y dominio en las 13', () => {
+    it('declara version 1 (migrate_fiscal_scope: 2, ya no escribe) y dominio en las 13', () => {
       const { tools } = buildTools();
       for (const tool of tools) {
-        expect(tool.version).toBe('1');
+        expect(tool.version).toBe(tool.name === 'migrate_fiscal_scope' ? '2' : '1');
         expect(tool.domain).toBe('settings-admin');
         expect(tool.clientSide).toBeUndefined();
       }
     });
 
-    it('los 8 reads son readOnly sin confirmación', () => {
+    it('los 9 reads son readOnly sin confirmación', () => {
       const { tools } = buildTools();
       for (const name of READS) {
         const tool = getTool(tools, name);
@@ -286,7 +265,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
       }
     });
 
-    it('los 5 writes exigen confirmación con preview', () => {
+    it('los 4 writes exigen confirmación con preview', () => {
       const { tools } = buildTools();
       for (const name of WRITES) {
         const tool = getTool(tools, name);
@@ -314,7 +293,7 @@ describe('settings-admin.tools · F-82..F-94', () => {
         assign_role_permissions: ['store:users:update'],
         create_store_role: ['store:users:update'],
         get_operating_scope: ['store:settings:read'],
-        migrate_fiscal_scope: ['organization:settings:fiscal_scope:write'],
+        migrate_fiscal_scope: ['store:settings:read'],
       });
     });
   });
@@ -950,180 +929,25 @@ describe('settings-admin.tools · F-82..F-94', () => {
     });
   });
 
-  describe('F-94 migrate_fiscal_scope', () => {
-    const ARGS = {
-      target_scope: 'ORGANIZATION',
-      reason: 'Consolidar facturación del grupo',
-    };
-
-    it('preview: warning con consecuencia y motivo', async () => {
-      const { tools, deps } = buildTools();
-      const out = await preview(tools, 'migrate_fiscal_scope', ARGS);
-      expect(out).toEqual({
-        status: 'warning',
-        target: 'Alcance fiscal STORE → ORGANIZATION',
-        changes: [
-          {
-            field: 'fiscal_scope',
-            label: 'Alcance fiscal',
-            from: 'STORE',
-            to: 'ORGANIZATION',
-          },
-        ],
-        message:
-          'La consolidación unifica la facturación bajo el NIT de la organización. Motivo: Consolidar facturación del grupo',
-        domain: 'settings-admin',
-      });
-      expect(deps.fiscalScopeMigrationService.proposeChange).toHaveBeenCalledWith(
-        3,
-        'ORGANIZATION',
-        11,
-        'Consolidar facturación del grupo',
-      );
-      expect(deps.fiscalScopeMigrationService.applyChange).not.toHaveBeenCalled();
+  describe('F-94 migrate_fiscal_scope (FV0 · Q25/DT-58: solo orienta)', () => {
+    it.each([
+      [{ target_scope: 'ORGANIZATION', reason: 'Consolidar el NIT de todas' }],
+      [{ target_scope: 'STORE', reason: 'Separar NIT por tienda', force: true }],
+      [{}],
+    ])('siempre responde el error que lleva al panel de la organización (%j)', async (args) => {
+      const { tools } = buildTools();
+      const out = await run(tools, 'migrate_fiscal_scope', args);
+      expect(out.error).toBe(FISCAL_SCOPE_MIGRATION_ORG_ONLY);
+      expect(out.error).toContain('panel de la organización');
     });
 
-    it('happy: aplica tras re-verificar y devuelve auditoría', async () => {
-      const { tools, deps } = buildTools();
-      const out = await run(tools, 'migrate_fiscal_scope', ARGS);
-      expect(
-        deps.fiscalScopeMigrationService.proposeChange,
-      ).toHaveBeenCalledTimes(1);
-      expect(deps.fiscalScopeMigrationService.applyChange).toHaveBeenCalledWith(
-        3,
-        'ORGANIZATION',
-        11,
-        'Consolidar facturación del grupo',
-        false,
-      );
-      expect(out).toEqual({
-        migrated: true,
-        previous_fiscal_scope: 'STORE',
-        new_fiscal_scope: 'ORGANIZATION',
-        forced: false,
-        audit_log_id: 44,
-        applied_at: '2026-03-01T00:00:00.000Z',
-      });
-    });
-
-    it('sad: reason corto → preview error sin proponer', async () => {
-      const { tools, deps } = buildTools();
-      const p = await preview(tools, 'migrate_fiscal_scope', {
-        target_scope: 'ORGANIZATION',
-        reason: 'corto',
-      });
-      expect(p.status).toBe('error');
-      expect(p.message).toMatch('10 caracteres');
-      const out = await run(tools, 'migrate_fiscal_scope', {
-        target_scope: 'ORGANIZATION',
-        reason: 'corto',
-      });
-      expect(out.error).toMatch('10 caracteres');
-      expect(out.next_step).toMatch('auditoría');
-      expect(
-        deps.fiscalScopeMigrationService.proposeChange,
-      ).not.toHaveBeenCalled();
-      expect(deps.fiscalScopeMigrationService.applyChange).not.toHaveBeenCalled();
-    });
-
-    it('sad: DOWN con blockers y sin force → bloqueado por defecto', async () => {
-      const down = {
-        organization_id: 3,
-        current_fiscal_scope: 'ORGANIZATION',
-        target_fiscal_scope: 'STORE',
-        current_operating_scope: 'ORGANIZATION',
-        direction: 'DOWN',
-        can_apply: false,
-        warnings: [],
-        blockers: [
-          { code: 'PENDING_INVOICES', message: '2 facturas con envío pendiente.' },
-          { code: 'OPEN_PERIODS', message: '1 periodo consolidado abierto.' },
-        ],
-      };
-      const { tools, deps } = buildTools({
-        fiscalScopeMigrationService: {
-          proposeChange: jest.fn().mockResolvedValue(down),
-          applyChange: jest.fn(),
-        },
-      });
-      const p = await preview(tools, 'migrate_fiscal_scope', {
-        target_scope: 'STORE',
-        reason: 'Separar facturación por tienda',
-      });
-      expect(p.status).toBe('error');
-      expect(p.message).toMatch('2 facturas');
-      expect(p.message).toMatch('bloqueado por defecto');
-      const out = await run(tools, 'migrate_fiscal_scope', {
-        target_scope: 'STORE',
-        reason: 'Separar facturación por tienda',
-      });
-      expect(out.error).toMatch('Bloqueado por 2');
-      expect(out.next_step).toMatch('force=true');
-      expect(deps.fiscalScopeMigrationService.applyChange).not.toHaveBeenCalled();
-    });
-
-    it('happy: DOWN con force expone blockers forzados y aplica', async () => {
-      const down = {
-        organization_id: 3,
-        current_fiscal_scope: 'ORGANIZATION',
-        target_fiscal_scope: 'STORE',
-        current_operating_scope: 'ORGANIZATION',
-        direction: 'DOWN',
-        can_apply: false,
-        warnings: [],
-        blockers: [{ code: 'OPEN_PERIODS', message: '1 periodo abierto.' }],
-      };
-      const { tools, deps } = buildTools({
-        fiscalScopeMigrationService: {
-          proposeChange: jest.fn().mockResolvedValue(down),
-          applyChange: jest.fn().mockResolvedValue({
-            organization_id: 3,
-            previous_fiscal_scope: 'ORGANIZATION',
-            new_fiscal_scope: 'STORE',
-            audit_log_id: 45,
-            applied_at: '2026-03-02T00:00:00.000Z',
-            forced: true,
-          }),
-        },
-      });
-      const p = await preview(tools, 'migrate_fiscal_scope', {
-        target_scope: 'STORE',
-        reason: 'Separar facturación por tienda',
-        force: true,
-      });
-      expect(p.status).toBe('warning');
-      expect(p.message).toMatch('ADVERTENCIA');
-      expect(p.message).toMatch('1 periodo abierto');
-      const out = await run(tools, 'migrate_fiscal_scope', {
-        target_scope: 'STORE',
-        reason: 'Separar facturación por tienda',
-        force: true,
-      });
-      expect(deps.fiscalScopeMigrationService.applyChange).toHaveBeenCalledWith(
-        3,
-        'STORE',
-        11,
-        'Separar facturación por tienda',
-        true,
-      );
-      expect(out.forced).toBe(true);
-    });
-
-    it('sad: NOOP → preview error', async () => {
-      const { tools } = buildTools({
-        fiscalScopeMigrationService: {
-          proposeChange: jest.fn().mockResolvedValue({
-            ...MIGRATION_PREVIEW_UP,
-            current_fiscal_scope: 'ORGANIZATION',
-            target_fiscal_scope: 'ORGANIZATION',
-            direction: 'NOOP',
-          }),
-          applyChange: jest.fn(),
-        },
-      });
-      const out = await preview(tools, 'migrate_fiscal_scope', ARGS);
-      expect(out.status).toBe('error');
-      expect(out.message).toMatch('actual');
+    it('es lectura: sin confirmación, sin vista previa y sin responsabilidad fiscal', () => {
+      const tool = getTool(buildTools().tools, 'migrate_fiscal_scope');
+      expect(tool.readOnly).toBe(true);
+      expect(tool.requiresConfirmation).toBeUndefined();
+      expect(tool.preview).toBeUndefined();
+      expect(tool.irreversible).toBeUndefined();
+      expect(tool.fiscalResponsibility).toBeUndefined();
     });
   });
 });

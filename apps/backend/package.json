@@ -7,7 +7,7 @@
   "license": "UNLICENSED",
   "scripts": {
     "// ----- BUILD & START -----": "",
-    "build": "nest build",
+    "build": "NODE_OPTIONS=--max-old-space-size=8192 nest build",
     "build:docker": "nest build -b swc -c nest-cli.docker.json",
     "start": "nest start",
     "start:dev": "nest start --watch --config nest-cli.dev.json",
@@ -43,6 +43,7 @@
     "migrate:cost-price": "ts-node -r tsconfig-paths/register scripts/backfill-cost-price.ts",
     "migrate:cart-conversions": "ts-node -r tsconfig-paths/register scripts/backfill-cart-conversions.ts",
     "migrate:wallet-payment-method": "ts-node -r tsconfig-paths/register scripts/backfill-wallet-payment-method.ts",
+    "migrate:accounting-line-store": "ts-node -r tsconfig-paths/register scripts/backfill-accounting-entry-line-store.ts",
     "// ----- DOCKER -----": "",
     "docker:build": "npm run build",
     "docker:start": "npm run start:prod",

@@ -347,8 +347,9 @@ export class PosFiscalEmissionService {
 
     if (!invoice || refresh_account_draft) {
       if (!invoice) {
+        // F2-R4: el texto es el del documento POS (DT-4: el plan primero).
         const eligibility =
-          await this.invoicing.getElectronicEmissionEligibility();
+          await this.invoicing.getElectronicEmissionEligibility('pos_equivalent');
         if (!eligibility.eligible) {
           return this.notApplicable(order_id, eligibility.reason);
         }
@@ -379,6 +380,15 @@ export class PosFiscalEmissionService {
         // de negocio; se propaga con su código para que el cliente la pinte.
         if (account_id !== null && this.errorCodeOf(error) === 'SPLIT_ACCOUNT_UNPAID_INVOICE') {
           throw error;
+        }
+        // QUI-1161: todas las líneas en $0 sin impuesto. No hay documento que
+        // emitir ni consecutivo gastado: no es un fallo, y por eso no deja la
+        // constancia de «venta sin documento» que deja `failed`.
+        if (
+          account_id === null &&
+          this.errorCodeOf(error) === ErrorCodes.INVOICING_CREATE_004.code
+        ) {
+          return this.nothingToInvoice(order_id);
         }
         return this.failed(
           order_id,
@@ -486,9 +496,16 @@ export class PosFiscalEmissionService {
     const invoice = await this.findLatestSalesInvoice(order_id);
 
     if (!invoice) {
-      const eligibility = await this.invoicing.getElectronicEmissionEligibility();
+      const eligibility =
+        await this.invoicing.getElectronicEmissionEligibility('pos_equivalent');
       if (!eligibility.eligible) {
         return this.notApplicable(order_id, eligibility.reason);
+      }
+      // QUI-1161: una venta 100 % en $0 nunca tendrá documento. Sin esta
+      // lectura el sondeo decía «Emitiendo el documento electrónico…» para
+      // siempre sobre una venta que no tiene nada que facturar.
+      if (!(await this.invoicing.orderHasBillableLines(order_id))) {
+        return this.nothingToInvoice(order_id);
       }
       // Antes de declarar «en camino»: si ya quedó constancia de que la
       // creación del documento falló, la emisión NO va en camino y no va a
@@ -804,6 +821,17 @@ export class PosFiscalEmissionService {
       message:
         reason ??
         'Esta tienda no emite facturación electrónica, así que la venta no genera documento DIAN.',
+    };
+  }
+
+  /** QUI-1161: venta sin valor a facturar. Ver `PosFiscalStatus.reason`. */
+  private nothingToInvoice(order_id: number): PosFiscalStatus {
+    return {
+      ...this.notApplicable(
+        order_id,
+        'Esta venta no tiene valor a facturar: todas sus líneas están en $0. No se emitió factura electrónica ni se usó ningún número.',
+      ),
+      reason: 'nothing_to_invoice',
     };
   }
 

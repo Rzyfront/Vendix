@@ -1,4 +1,9 @@
-import { InvoiceEmissionGateService } from './invoice-emission-gate.service';
+import {
+  EMISSION_WIZARD_URL,
+  InvoiceEmissionGateService,
+  emissionDocumentFor,
+} from './invoice-emission-gate.service';
+import { FiscalProcessReadinessService } from '@common/services/fiscal-process-readiness.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 
 /**
@@ -61,10 +66,22 @@ describe('InvoiceEmissionGateService', () => {
     } catch (e: any) {
       expect(e.errorCode).toBe('INVOICING_ENABLEMENT_001');
       expect(e.getStatus()).toBe(403);
+      // DT-3: los dos campos de antes siguen; F2 agrega `family`, `pending`
+      // (certificado + habilitación: la fila no tiene certificado) y el asistente.
       expect(e.getResponse().details).toEqual({
         environment: 'test',
         enablement_status: 'testing',
+        family: 'invoicing',
+        store_id: 10,
+        pending: [
+          { key: 'dian.certificate', label: 'Certificado digital', action_route: '/admin/invoicing/activation' },
+          { key: 'dian.enablement', label: 'Habilitación ante la DIAN en producción', action_route: '/admin/invoicing/activation' },
+        ],
+        wizard_url: EMISSION_WIZARD_URL,
       });
+      expect(e.message).toMatch(
+        /^Así no va a funcionar la emisión: falta el certificado digital y la habilitación ante la DIAN en producción\./,
+      );
     }
   });
 
@@ -165,8 +182,8 @@ describe('InvoiceEmissionGateService', () => {
 
 /**
  * QUI-680: el onboarding fiscal está abierto en todos los planes; el plan sólo
- * bloquea la EMISIÓN. Va después del área (su mensaje sigue siendo el primero)
- * y antes de la habilitación.
+ * bloquea la EMISIÓN. F2 (DT-4): el plan va PRIMERO, antes del área y de la
+ * habilitación.
  */
 describe('InvoiceEmissionGateService — plan (QUI-680)', () => {
   const planError = new VendixHttpException(
@@ -198,6 +215,7 @@ describe('InvoiceEmissionGateService — plan (QUI-680)', () => {
       svc: new InvoiceEmissionGateService(prisma, fiscalScope, fiscalGate, planGate),
       planGate,
       findFirst,
+      fiscalGate,
     };
   };
 
@@ -211,24 +229,52 @@ describe('InvoiceEmissionGateService — plan (QUI-680)', () => {
       svc.assertAreaActive({ organization_id: 6, store_id: 10 }),
     ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
 
-    expect(planGate.assertIncludes).toHaveBeenCalledWith('invoicing', {
-      organization_id: 6,
-      store_id: 10,
-    });
+    expect(planGate.assertIncludes).toHaveBeenCalledWith(
+      'invoicing',
+      { organization_id: 6, store_id: 10 },
+      { document: 'invoice', document_number: undefined },
+    );
     expect(findFirst).not.toHaveBeenCalled();
   });
 
-  it('área inactiva ⇒ sigue siendo INVOICING_AREA_001 y no consulta el plan', async () => {
-    const { svc, planGate } = construirConPlan({
+  it('F2 (DT-4): área inactiva + plan sin FE ⇒ manda el PLAN; no se pregunta el área', async () => {
+    const { svc, planGate, fiscalGate } = construirConPlan({
       areaEnabled: false,
       planBlocks: true,
     });
 
     await expect(
       svc.assertAreaActive({ organization_id: 6, store_id: 10 }),
-    ).rejects.toMatchObject({ errorCode: 'INVOICING_AREA_001' });
+    ).rejects.toMatchObject({ errorCode: 'PLAN_MODULE_NOT_INCLUDED' });
 
-    expect(planGate.assertIncludes).not.toHaveBeenCalled();
+    expect(planGate.assertIncludes).toHaveBeenCalledTimes(1);
+    expect(fiscalGate.isAreaEnabled).not.toHaveBeenCalled();
+  });
+
+  it('F2: área inactiva + plan con FE ⇒ INVOICING_AREA_001 con lo que falta', async () => {
+    const { svc } = construirConPlan({ areaEnabled: false, planBlocks: false });
+    try {
+      await svc.assertAreaActive({ organization_id: 6, store_id: 10 });
+      throw new Error('debía lanzar');
+    } catch (e: any) {
+      expect(e.errorCode).toBe('INVOICING_AREA_001');
+      expect(e.getStatus()).toBe(403);
+      expect(e.message).toMatch(
+        /^Así no va a funcionar la emisión: falta activar la facturación electrónica\./,
+      );
+      expect(e.getResponse().details).toEqual({
+        family: 'invoicing',
+        store_id: 10,
+        pending: [
+          {
+            key: 'fiscal.invoicing_area',
+            label: 'Activar la facturación electrónica',
+            action_route: EMISSION_WIZARD_URL,
+          },
+        ],
+        wizard_url: EMISSION_WIZARD_URL,
+      });
+    }
   });
 
   it('plan que incluye FE ⇒ pasa y sigue a la habilitación', async () => {
@@ -255,5 +301,155 @@ describe('InvoiceEmissionGateService — plan (QUI-680)', () => {
       svc.assertAreaActive({ organization_id: 6, store_id: 10 }),
     ).resolves.toBeUndefined();
     expect(findFirst).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * F2 · T2.1/T2.0: `assertCanEmit` por documento, `evaluate` (el mismo candado
+ * sin lanzar) y su registro como proceso `emission` de `isProcessReady`.
+ */
+describe('InvoiceEmissionGateService — F2', () => {
+  const planError = new VendixHttpException(
+    ErrorCodes.PLAN_MODULE_NOT_INCLUDED,
+    'No puedes emitir facturas porque tu plan Emprendedor no tiene facturación electrónica.',
+    { module: 'invoicing', reason: 'emission', upgrade_url: '/admin/subscription/plans?from=invoicing' },
+  );
+
+  const make = (opts: {
+    planBlocks?: boolean;
+    areaEnabled?: boolean;
+    config?: Record<string, unknown> | null;
+  }) => {
+    const findFirst = jest.fn().mockResolvedValue(opts.config ?? null);
+    const prisma: any = { withoutScope: () => ({ dian_configurations: { findFirst } }) };
+    const fiscalScope: any = { requireFiscalScope: jest.fn().mockResolvedValue('STORE') };
+    const fiscalGate: any = { isAreaEnabled: jest.fn().mockResolvedValue(opts.areaEnabled ?? true) };
+    const planGate: any = {
+      assertIncludes: opts.planBlocks
+        ? jest.fn().mockRejectedValue(planError)
+        : jest.fn().mockResolvedValue(undefined),
+    };
+    const readiness = new FiscalProcessReadinessService({} as any, {} as any);
+    const svc = new InvoiceEmissionGateService(prisma, fiscalScope, fiscalGate, planGate, readiness);
+    svc.onModuleInit();
+    return { svc, planGate, fiscalGate, findFirst, readiness };
+  };
+
+  it('assertCanEmit pasa el documento y el número al plan (DT-73: la tienda del documento)', async () => {
+    const { svc, planGate } = make({});
+    await svc.assertCanEmit('invoicing', 'credit_note', { organization_id: 6, store_id: 44 }, { document_number: 'NC-9' });
+    expect(planGate.assertIncludes).toHaveBeenCalledWith(
+      'invoicing',
+      { organization_id: 6, store_id: 44 },
+      { document: 'credit_note', document_number: 'NC-9' },
+    );
+  });
+
+  it('enablement:false no consulta la habilitación', async () => {
+    const { svc, findFirst } = make({ config: { environment: 'test', enablement_status: 'testing' } });
+    await expect(
+      svc.assertCanEmit('invoicing', 'invoice', { organization_id: 6, store_id: 10 }, { enablement: false }),
+    ).resolves.toBeUndefined();
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('con certificado cargado, el pendiente es solo la habilitación', async () => {
+    const { svc } = make({
+      config: { environment: 'test', enablement_status: 'testing', certificate_s3_key: 'k', certificate_kms_key_id: null },
+    });
+    await expect(svc.assertAreaActive({ organization_id: 6, store_id: 10 })).rejects.toMatchObject({
+      message: expect.stringMatching(/^Así no va a funcionar la emisión: falta la habilitación ante la DIAN en producción\./),
+    });
+  });
+
+  it('evaluate: plan sin emisión ⇒ ready=false, código de plan, alert=false (DT-44)', async () => {
+    const { svc } = make({ planBlocks: true, areaEnabled: false });
+    await expect(svc.evaluate('invoicing', 'pos_equivalent', { organization_id: 6, store_id: 10 })).resolves.toEqual({
+      ready: false,
+      code: 'PLAN_MODULE_NOT_INCLUDED',
+      reason: planError.message,
+      upgrade_url: '/admin/subscription/plans?from=invoicing',
+      pending: [],
+      alert: false,
+    });
+  });
+
+  it('evaluate: área sin activar ⇒ INVOICING_AREA_001, alert=false', async () => {
+    const { svc } = make({ areaEnabled: false });
+    const r = await svc.evaluate('invoicing', 'invoice', { organization_id: 6, store_id: 10 });
+    expect(r).toMatchObject({ ready: false, code: 'INVOICING_AREA_001', alert: false });
+    expect(r.pending.map((p) => p.key)).toEqual(['fiscal.invoicing_area']);
+  });
+
+  it('evaluate: área activa y habilitación pendiente ⇒ alert=true con pending', async () => {
+    const { svc } = make({ config: { environment: 'test', enablement_status: 'testing' } });
+    const r = await svc.evaluate('invoicing', 'invoice', { organization_id: 6, store_id: 10 });
+    expect(r).toMatchObject({ ready: false, code: 'INVOICING_ENABLEMENT_001', alert: true });
+    expect(r.pending.map((p) => p.key)).toEqual(['dian.certificate', 'dian.enablement']);
+  });
+
+  it('evaluate: todo listo ⇒ ready=true, sin aviso (R3)', async () => {
+    const { svc } = make({ config: { environment: 'production', enablement_status: 'enabled' } });
+    await expect(svc.evaluate('invoicing', 'invoice', { organization_id: 6, store_id: 10 })).resolves.toEqual({
+      ready: true,
+      code: null,
+      reason: null,
+      pending: [],
+      alert: false,
+    });
+  });
+
+  describe('T2.0 · isProcessReady("emission") delega en el candado (F2-R6)', () => {
+    it('plan sin emisión ⇒ ready=false con el motivo de plan', async () => {
+      const { readiness } = make({ planBlocks: true });
+      const r = await readiness.isProcessReady('emission', { organization_id: 6, store_id: 10 });
+      expect(r.ready).toBe(false);
+      expect(r.action_label).toBe('emitir documentos electrónicos');
+      expect(r.missing).toEqual([
+        {
+          code: 'PLAN_MODULE_NOT_INCLUDED',
+          message: planError.message,
+          action_route: '/admin/subscription/plans?from=invoicing',
+        },
+      ]);
+    });
+
+    it('sin certificado ⇒ missing con el certificado', async () => {
+      const { readiness } = make({ config: { environment: 'test', enablement_status: 'not_started' } });
+      const r = await readiness.isProcessReady('emission', { organization_id: 6, store_id: 10 });
+      expect(r.ready).toBe(false);
+      expect(r.missing[0]).toEqual({
+        code: 'dian.certificate',
+        message: 'Certificado digital',
+        action_route: '/admin/invoicing/activation',
+      });
+    });
+
+    it('todo listo ⇒ ready=true', async () => {
+      const { readiness } = make({ config: { environment: 'production', enablement_status: 'enabled' } });
+      await expect(readiness.isProcessReady('emission', { organization_id: 6, store_id: 10 })).resolves.toEqual({
+        ready: true,
+        action_label: 'emitir documentos electrónicos',
+        missing: [],
+      });
+    });
+
+    it('sin el módulo de facturación cargado ⇒ error de cableado, nunca «listo»', async () => {
+      const readiness = new FiscalProcessReadinessService({} as any, {} as any);
+      await expect(readiness.isProcessReady('emission', { organization_id: 6, store_id: 10 })).rejects.toThrow(
+        /emission evaluator not registered/,
+      );
+    });
+  });
+
+  it('emissionDocumentFor: cada tipo con su texto', () => {
+    expect(emissionDocumentFor('sales_invoice')).toBe('invoice');
+    expect(emissionDocumentFor('export_invoice')).toBe('invoice');
+    expect(emissionDocumentFor('credit_note')).toBe('credit_note');
+    expect(emissionDocumentFor('debit_note')).toBe('debit_note');
+    expect(emissionDocumentFor('support_document')).toBe('support_document');
+    expect(emissionDocumentFor('support_adjustment_note')).toBe('support_adjustment');
+    expect(emissionDocumentFor('pos_equivalent_document')).toBe('pos_equivalent');
+    expect(emissionDocumentFor(undefined)).toBe('invoice');
   });
 });

@@ -270,8 +270,8 @@
           </div>
         }
 
-        <!-- Servicio de varios días: fecha fin -->
-        @if (isMultiDayService()) {
+        <!-- Alquiler por tiempo de la estación: la fecha fin la elige quien reserva -->
+        @if (isMultiDayService() && isStationRate()) {
           <div class="form-section mt-4">
             <div class="section-header">
               <div class="section-icon-badge schedule-badge">
@@ -283,14 +283,35 @@
             </div>
             <app-input
               type="date"
-              [ngModel]="endDate()"
-              (ngModelChange)="endDate.set($event)"
+              [ngModel]="stationEndDate()"
+              (ngModelChange)="stationEndDate.set($event)"
               [min]="selectedDate() || todayString"
               placeholder="Selecciona fecha fin"
             ></app-input>
-            @if (endDate() && selectedDate() && endDate() < selectedDate()) {
+            @if (stationEndDate() && selectedDate() && stationEndDate() < selectedDate()) {
               <p class="text-xs text-error mt-1">La fecha fin no puede ser anterior a la fecha de inicio.</p>
             }
+            <p class="text-xs text-text-secondary mt-1">
+              Alquiler por tiempo de la estación: elige hasta qué día la ocupas.
+            </p>
+          </div>
+        } @else if (isMultiDayService() && endDate()) {
+          <!-- Servicio de varios días: la fecha fin se calcula sola (read-only) -->
+          <div class="form-section mt-4">
+            <div class="section-header">
+              <div class="section-icon-badge schedule-badge">
+                <app-icon name="calendar" [size]="14"></app-icon>
+              </div>
+              <span class="section-title"
+                ><span class="title-text">Fecha fin</span></span
+              >
+            </div>
+            <p class="text-sm text-text-primary">
+              Termina: {{ formatDate(endDate()) }} &middot; {{ formatTime(computedEndTime()) }}
+            </p>
+            <p class="text-xs text-text-secondary mt-1">
+              Se calcula con la duración del servicio: días completos de 24 horas desde la hora de entrada.
+            </p>
           </div>
         }
 
@@ -498,7 +519,7 @@
                 [freeSlots]="dayFreeSlots()"
                 [unavailableSlots]="unavailableSlots()"
                 [currentDate]="selectedDate() ? parseAsDate(selectedDate()) : today"
-                [slotMinutes]="selectedService()?.service_duration_minutes || 30"
+                [slotMinutes]="calendarSlotMinutes()"
                 (slotClicked)="onCalendarSlotPicked($event)"
               />
             </div>
@@ -570,14 +591,16 @@
         <app-input
           type="time"
           label="Hora fin"
-          [ngModel]="endTime()"
+          [ngModel]="endFromDuration() ? computedEndTime() : endTime()"
           (ngModelChange)="endTime.set($event)"
+          [readonly]="endFromDuration()"
+          [helperText]="endFromDuration() ? 'Se calcula con la duración del servicio' : ''"
           placeholder="HH:mm"
           [required]="true"
         ></app-input>
       </div>
-      @if (endsNextDay()) {
-        <p class="deposit-panel-hint">La reserva termina el día siguiente.</p>
+      @if (endDayHint(); as hint) {
+        <p class="deposit-panel-hint">La reserva {{ hint }}.</p>
       }
 
       <!-- Skip availability toggle -->
@@ -765,6 +788,10 @@
             }
             . Si no se paga a tiempo, se libera.
           </p>
+        } @else if (linkedPrepayAmount() != null) {
+          <p class="deposit-panel-hint">
+            Esperando el anticipo de {{ linkedPrepayAmount() | currency }}. La reserva queda pendiente hasta que se pague.
+          </p>
         }
         @if (paymentUrl(); as url) {
           <input class="deposit-link-input" readonly [value]="url" (focus)="$any($event.target).select()" aria-label="Enlace de pago" />
@@ -805,12 +832,22 @@
                 {{ selectedService()?.service_duration_minutes }} min
               </span>
             }
-            @if (selectedService()?.base_price) {
+            @if (selectedService()?.base_price && !canEditPrice()) {
               <span class="summary-chip">
                 ${{ selectedService()?.base_price | number: "1.0-0" }}
               </span>
             }
           </div>
+          <!-- QUI-1158 pulido: price edit with the calendar rule (permission + service allows it). -->
+          @if (canEditPrice()) {
+            <div class="mt-2">
+              <app-booking-price-edit
+                [price]="chargedPrice() ?? 0"
+                [edit]="priceEdit()"
+                (editChange)="onPriceEdit($event)"
+              />
+            </div>
+          }
         </div>
 
         <!-- Date & Time -->
@@ -825,7 +862,7 @@
             } @else {
               {{ formatDate(selectedDate()) }}
               @if (isMultiDayService() && endDate()) {
-                &rarr; {{ formatDate(endDate()) }}
+                &rarr; {{ formatDate(endDate()) }} &middot; {{ formatTime(computedEndTime()) }}
               }
               @if (isDaysService()) {
                 @if (arrivalTime()) {
@@ -834,9 +871,9 @@
               } @else {
                 &middot;
                 {{ formatTime(startTime()) }} &rarr;
-                {{ formatTime(endTime() || getEndTime()) }}
-                @if (endsNextDay()) {
-                  <span class="deposit-panel-hint">(termina el día siguiente)</span>
+                {{ formatTime(endFromDuration() ? computedEndTime() : endTime() || getEndTime()) }}
+                @if (endDayHint(); as hint) {
+                  <span class="deposit-panel-hint">({{ hint }})</span>
                 }
               }
             }
@@ -849,7 +886,7 @@
                   &middot; {{ paxChildren() }} {{ paxChildren() === 1 ? "niño" : "niños" }}
                 }
               </span>
-              @if (planHasPrice()) {
+              @if (planHasPrice() && !canEditPrice()) {
                 <span class="summary-chip">{{ planPriceValue() | currency }}</span>
               }
             </div>
@@ -968,12 +1005,33 @@
                   [options]="prepayAccountOptions()"
                 ></app-selector>
               }
-              <p class="deposit-panel-hint">Se crea la reserva y se registra el cobro con el valor pendiente de la estación.</p>
+              @if (rentalCharge(); as charge) {
+                <app-input
+                  label="Valor a cobrar"
+                  [currency]="true"
+                  [ngModel]="prepayAmount()"
+                  (ngModelChange)="prepayAmount.set($event)"
+                  [required]="true"
+                ></app-input>
+                <p class="deposit-panel-hint">
+                  Entre {{ charge.min_amount | currency }} (anticipo) y {{ charge.max_amount | currency }} (alquiler). Lo que no se pague queda pendiente en la orden.
+                </p>
+              } @else {
+                <p class="deposit-panel-hint">Se crea la reserva y se registra el cobro con el valor pendiente de la estación.</p>
+              }
+            } @else if (rentalCharge(); as charge) {
+              <p class="deposit-panel-hint">
+                @if (rentalSendsLink()) {
+                  Al crear la reserva recibes el enlace de pago del anticipo de {{ charge.min_amount | currency }}. La reserva queda pendiente hasta que se pague.
+                } @else {
+                  La reserva queda pendiente: cobra el anticipo de {{ charge.min_amount | currency }} desde su detalle antes de confirmarla.
+                }
+              </p>
             }
           </div>
         }
 
-        @if (requiresStation() && selectedStation() && depositPolicy() !== 'none') {
+        @if (requiresStation() && selectedStation() && depositPolicy() !== 'none' && !rentalCharge()) {
           <div class="deposit-panel">
             <div class="deposit-panel-title">
               <app-icon name="wallet" [size]="16"></app-icon>

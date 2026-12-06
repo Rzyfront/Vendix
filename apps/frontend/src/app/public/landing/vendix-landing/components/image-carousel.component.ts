@@ -41,7 +41,7 @@ export class ImageCarouselComponent implements OnInit, OnDestroy {
       subtitle:
         'Controla tu flujo de caja, genera reportes automáticos y toma decisiones basadas en datos.',
       buttonText: 'Comenzar Prueba',
-      buttonLink: '/auth/register',
+      buttonLink: '/auth/register?intent=trial',
       secondaryButtonText: 'Ver Demo',
     },
   ];

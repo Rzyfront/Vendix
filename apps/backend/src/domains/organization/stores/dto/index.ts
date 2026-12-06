@@ -6,6 +6,7 @@ import {
   MaxLength,
   MinLength,
   IsInt,
+  Min,
   IsBoolean,
   IsObject,
   IsIn,
@@ -15,6 +16,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { StoreIndustry } from '../../../store/stores/dto';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 export enum StoreType {
   PHYSICAL = 'physical',
@@ -196,11 +198,15 @@ export class StoreQueryDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   page?: number = 1;
 
+  // No upper bound on purpose: the frontend requests limit=200 and pages
+  // through all stores (QUI-1075).
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
   limit?: number = 10;
 
   @IsOptional()
@@ -212,8 +218,8 @@ export class StoreQueryDto {
   store_type?: StoreType;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 }
 
@@ -272,8 +278,8 @@ export class AdminStoreQueryDto {
   store_type?: StoreType;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 
   @IsOptional()

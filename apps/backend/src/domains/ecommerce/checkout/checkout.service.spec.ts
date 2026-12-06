@@ -269,7 +269,11 @@ describe('CheckoutService - promotions and coupons', () => {
           return Promise.resolve(out);
         }),
       },
-      orders: { count: jest.fn().mockResolvedValue(0) },
+      // `findFirst`: amounts read by createInvoiceIfConfigured (QUI-1160).
+      orders: {
+        count: jest.fn().mockResolvedValue(0),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       // A12 guard: no station with a mandatory deposit unless a test says so.
       service_stations: { findFirst: jest.fn().mockResolvedValue(null) },
       shipping_rates: { findFirst: jest.fn() },
@@ -947,6 +951,60 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(result.invoice_id).toBe(555);
     });
 
+    it('QUI-1160: a valueless order («Sin costo» service) gets no invoice even with auto_emit on', async () => {
+      mockOrderCreate(10000);
+      fiscalStatusService.getStoreInvoicingState.mockResolvedValue('ACTIVE');
+      invoicingService.getEcommerceInvoicingSettings.mockResolvedValue({
+        auto_emit: true,
+      });
+      storePrisma.orders.findFirst.mockResolvedValue({
+        grand_total: '0.00',
+        subtotal_amount: '0.00',
+        discount_amount: '0.00',
+      });
+
+      const result: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+      } as any);
+
+      expect(storePrisma.orders.findFirst).toHaveBeenCalledWith({
+        where: { id: 1 },
+        select: {
+          grand_total: true,
+          subtotal_amount: true,
+          discount_amount: true,
+        },
+      });
+      expect(invoicingService.createFromOrder).not.toHaveBeenCalled();
+      expect(result.invoice_id).toBeNull();
+      expect(result.order_id).toBe(1);
+    });
+
+    it('QUI-1160: a 100 % coupon order ($0 total with subtotal and discount) keeps its invoice', async () => {
+      mockOrderCreate(10000);
+      fiscalStatusService.getStoreInvoicingState.mockResolvedValue('ACTIVE');
+      invoicingService.getEcommerceInvoicingSettings.mockResolvedValue({
+        auto_emit: true,
+      });
+      storePrisma.orders.findFirst.mockResolvedValue({
+        grand_total: '0.00',
+        subtotal_amount: '10000.00',
+        discount_amount: '10000.00',
+      });
+      storePrisma.invoice_resolutions.findFirst.mockResolvedValue({ id: 1 });
+      storePrisma.dian_configurations.findFirst.mockResolvedValue({ id: 1 });
+      invoicingService.createFromOrder.mockResolvedValue({ id: 556 });
+
+      const result: any = await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+      } as any);
+
+      expect(invoicingService.createFromOrder).toHaveBeenCalledWith(1);
+      expect(result.invoice_id).toBe(556);
+    });
+
     it('returns the existing invoice id (not null) on idempotent replay even when auto_emit is off', async () => {
       mockOrderCreate(10000);
       fiscalStatusService.getStoreInvoicingState.mockResolvedValue('ACTIVE');
@@ -962,6 +1020,105 @@ describe('CheckoutService - promotions and coupons', () => {
 
       expect(invoicingService.createFromOrder).not.toHaveBeenCalled();
       expect(result.invoice_id).toBe(777);
+    });
+
+    // F2-R10 (DT-34, DT-44): la orden se crea siempre. Los candados fiscales
+    // van al log como error con su código; solo un fallo real con el área
+    // activa marca la orden «Factura sin emitir».
+    describe('F2 · candados fiscales en la emisión automática', () => {
+      const arrange = (error: unknown) => {
+        mockOrderCreate(10000);
+        fiscalStatusService.getStoreInvoicingState.mockResolvedValue('ACTIVE');
+        invoicingService.getEcommerceInvoicingSettings.mockResolvedValue({ auto_emit: true });
+        storePrisma.invoice_resolutions.findFirst.mockResolvedValue({ id: 1 });
+        storePrisma.dian_configurations.findFirst.mockResolvedValue({ id: 1 });
+        storePrisma.orders.update = jest.fn().mockResolvedValue({});
+        invoicingService.createFromOrder.mockRejectedValue(error);
+        return {
+          errorLog: jest.spyOn((service as any).logger, 'error'),
+          warnLog: jest.spyOn((service as any).logger, 'warn'),
+        };
+      };
+      const vendixError = (code: string) =>
+        new VendixHttpException({ code, httpStatus: 403, devMessage: code } as never, `bloqueado ${code}`);
+      const checkoutOnce = () =>
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        } as any) as Promise<any>;
+
+      it('plan sin emisión ⇒ orden creada, sin marca, logger.error con el código', async () => {
+        const { errorLog } = arrange(vendixError('PLAN_MODULE_NOT_INCLUDED'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(result.invoice_id).toBeNull();
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+        expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[PLAN_MODULE_NOT_INCLUDED]'));
+      });
+
+      it('área activa con fallo real (habilitación) ⇒ orden creada y marcada «Factura sin emitir»', async () => {
+        const { errorLog } = arrange(vendixError('INVOICING_ENABLEMENT_001'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(storePrisma.orders.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+        });
+        expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[INVOICING_ENABLEMENT_001]'));
+      });
+
+      // F5-R8 (Q6 = A) · fix P2-5: emisión retenida por pendientes.
+      it('emisión retenida por pendientes (INVOICING_PENDING_001) ⇒ orden creada y marcada «Factura sin emitir»', async () => {
+        const { errorLog } = arrange(vendixError('INVOICING_PENDING_001'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(result.invoice_id).toBeNull();
+        expect(storePrisma.orders.update).toHaveBeenCalledTimes(1);
+        expect(storePrisma.orders.update).toHaveBeenCalledWith({
+          where: { id: 1 },
+          data: { fiscal_alert_code: 'INVOICE_AUTO_SEND_FAILED' },
+        });
+        expect(errorLog).toHaveBeenCalledWith(expect.stringContaining('[INVOICING_PENDING_001]'));
+      });
+
+      it('área sin activar (INVOICING_AREA_001) ⇒ orden creada, sin marca', async () => {
+        arrange(vendixError('INVOICING_AREA_001'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+      });
+
+      // QUI-1161: todas las líneas en $0 sin impuesto. No hay nada que
+      // facturar: no es un fallo y la orden no se marca.
+      it('orden sin valor a facturar (INVOICING_CREATE_004) ⇒ orden creada, sin marca ni error', async () => {
+        const { errorLog } = arrange(vendixError('INVOICING_CREATE_004'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(result.invoice_id).toBeNull();
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+        expect(errorLog).not.toHaveBeenCalledWith(expect.stringContaining('[INVOICING_CREATE_004]'));
+      });
+
+      it('error genérico ⇒ igual que hoy: warn, sin marca, orden creada', async () => {
+        const { warnLog, errorLog } = arrange(new Error('boom'));
+
+        const result = await checkoutOnce();
+
+        expect(result.order_id).toBe(1);
+        expect(storePrisma.orders.update).not.toHaveBeenCalled();
+        expect(warnLog).toHaveBeenCalledWith(expect.stringContaining('Invoice creation skipped for ecommerce order 1: boom'));
+        expect(errorLog).not.toHaveBeenCalledWith(expect.stringContaining('Invoice creation blocked'));
+      });
     });
   });
 
@@ -2397,6 +2554,37 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(createInvoiceSpy).not.toHaveBeenCalled();
       expect(result.channel).toBe('whatsapp');
       expect(result.payment_id).toBeNull();
+    });
+
+    it('notas siempre visibles (e-commerce): la nota de la orden y la nota de cada producto se guardan para cocina', async () => {
+      mockWhatsappCheckoutEnabled();
+      let capturedOrderData: any;
+      prisma.orders.create.mockImplementation(({ data }: any) => {
+        capturedOrderData = data;
+        return Promise.resolve({
+          id: 3,
+          store_id: STORE_ID,
+          order_number: data.order_number,
+          grand_total: 10000,
+          currency: data.currency,
+          state: data.state,
+          order_items: [],
+        });
+      });
+
+      await service.checkout(
+        baseDto({
+          notes: '  Alergia al maní  ',
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1, notes: '  Sin queso  ' }],
+        }) as any,
+      );
+
+      // `orders.notes` es la que lee el KDS y el detalle de Producción/Planta.
+      expect(capturedOrderData.notes).toBe('Alergia al maní');
+      // `order_items.notes` es la que el disparo a cocina copia al ticket.
+      const items = capturedOrderData.order_items.create;
+      expect(items).toHaveLength(1);
+      expect(items[0].notes).toBe('Sin queso');
     });
 
     it('con envío pendiente y observación: notes lleva solo la observación e internal_notes solo el aviso (sin duplicado)', async () => {

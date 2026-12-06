@@ -1,4 +1,4 @@
-import { Component, OnInit, model, input, output } from '@angular/core';
+import { Component, OnInit, computed, model, input, output, signal } from '@angular/core';
 
 import { FormsModule } from '@angular/forms';
 import { ModalComponent } from '../modal/modal.component';
@@ -23,18 +23,36 @@ export class PromptModalComponent implements OnInit {
   readonly showCloseButton = input(true);
   readonly customClasses = input('');
   readonly inputType = input<'text' | 'number'>('text');
+  readonly label = input('');
+  readonly helperText = input('');
+  /** Optional live helper computed from the typed value; wins over `helperText`. */
+  readonly helperFor = input<((value: string) => string) | null>(null);
+  readonly maxLength = input<number | null>(null);
+  readonly confirmVariant = input<'primary' | 'danger'>('primary');
   readonly isOpen = model(true);
 
   readonly confirm = output<string>();
   readonly cancel = output<void>();
 
   inputValue = '';
+  /** Typed value as a signal, so the live helper follows it (zoneless). */
+  private readonly typedValue = signal('');
+  readonly shownHelperText = computed(() => {
+    const helperFor = this.helperFor();
+    return helperFor ? helperFor(this.typedValue()) : this.helperText();
+  });
 
   ngOnInit(): void {
     // Prefill con defaultValue (lo setea DialogService.prompt vía setInput antes
     // del primer change detection). El template usa [(ngModel)]="inputValue", que
     // antes ignoraba defaultValue y dejaba el campo siempre vacío.
     this.inputValue = this.defaultValue();
+    this.typedValue.set(this.inputValue);
+  }
+
+  onValueChange(value: string): void {
+    this.inputValue = value;
+    this.typedValue.set(String(value ?? ''));
   }
 
   onConfirm(): void {

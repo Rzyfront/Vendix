@@ -71,4 +71,12 @@ export interface PosFiscalStatus {
    * formulario público. El POS lo usa para imprimir/compartir el enlace.
    */
   invoice_data_token: string | null;
+  /**
+   * Motivo tipado de un `not_applicable` que el POS SÍ debe mostrarle al
+   * cajero. `nothing_to_invoice`: todas las líneas de la venta valen $0 sin
+   * impuesto, así que no hay factura electrónica que emitir ni consecutivo
+   * que gastar (QUI-1161). Ausente en cualquier otro caso: un campo opcional
+   * para que un cliente anterior (web o móvil) siga leyendo el estado igual.
+   */
+  reason?: 'nothing_to_invoice';
 }

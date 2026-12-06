@@ -7,6 +7,7 @@ import { provideHttpClient } from '@angular/common/http';
 
 import { PaymentCollectorComponent } from './payment-collector.component';
 import { PaymentModalComponent } from './payment-modal.component';
+import { PaymentCreditFieldsComponent } from './payment-credit-fields.component';
 import { CurrencyFormatService } from '../../pipes/currency';
 import { PaymentMethodsCatalogService } from '../../services/payment-methods-catalog.service';
 import { PaymentMethodType, type PaymentMethod } from '../../models/payment-method.model';
@@ -874,4 +875,310 @@ describe('PaymentCollectorComponent — collapsed optional tip section', () => {
       expect(fixture.nativeElement.textContent).toContain('El porcentaje de propina debe estar entre 0 y 100.');
     });
   }
+});
+
+// QUI-1159 — el abono de una venta a crédito por transferencia pide la cuenta
+// de destino; sin cuentas avisa y no deja confirmar. Efectivo y tarjeta igual.
+describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let component: PaymentCollectorComponent;
+
+  const twoAccountTransfer: PaymentMethod = {
+    ...multiTransferMethod,
+    original: {
+      custom_config: {
+        accounts: [
+          { bank_account_id: 7, bank_name: 'Bancolombia', account_number: '123456' },
+          { bank_account_id: 8, bank_name: 'Davivienda', account_number: '987654' },
+          // Entrada legado sin FK (la que dejó la migración de QUI-728).
+          { bank_name: 'Legado', account_number: '000', legacy: true },
+        ],
+      },
+    },
+  };
+  const legacyOnlyTransfer: PaymentMethod = {
+    ...multiTransferMethod,
+    id: '6',
+    original: {
+      custom_config: {
+        accounts: [{ bank_name: 'Banco Legado', account_number: '555', legacy: true }],
+      },
+    },
+  };
+  const noAccountTransfer: PaymentMethod = {
+    ...multiTransferMethod,
+    id: '5',
+    original: { custom_config: { accounts: [] } },
+  };
+
+  const credit = () =>
+    fixture.debugElement.query(By.directive(PaymentCreditFieldsComponent))
+      .componentInstance as PaymentCreditFieldsComponent;
+
+  const openFreeCredit = (methods: PaymentMethod[]) => {
+    fixture.componentRef.setInput('paymentMethods', methods);
+    fixture.componentRef.setInput('context', 'pos');
+    fixture.componentRef.setInput('allowCredit', true);
+    fixture.componentRef.setInput('customer', { id: 7, name: 'Ana' });
+    fixture.detectChanges();
+    expect(component.switchToFreeCredit()).toBeTrue();
+    fixture.detectChanges();
+  };
+
+  const abono = (amount: number, method: PaymentMethod) => {
+    credit().initialPaymentControl.setValue(amount);
+    fixture.detectChanges();
+    credit().selectInitialMethod(method);
+    fixture.detectChanges();
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCollectorComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+        { provide: PaymentMethodsCatalogService, useValue: multiCatalogMock },
+      ],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('amount', 100000);
+  });
+
+  it('ofrece medios directos para el abono (sin Wallet) y las mismas cuentas que el cobro normal', () => {
+    openFreeCredit([multiCashMethod, multiCardMethod, twoAccountTransfer, multiWalletMethod]);
+
+    expect(credit().paymentMethods().map((m) => m.id)).toEqual(['1', '2', '3']);
+    expect(component.creditBankAccountsByMethod()['3'].map((a) => a.key))
+      .toEqual(['id:7', 'id:8', 'legacy:2']);
+    expect(component.creditBankAccountsByMethod()['3'].map((a) => a.id)).toEqual([7, 8, null]);
+  });
+
+  it('transferencia con varias cuentas: pide la cuenta y no deja confirmar hasta elegirla', () => {
+    openFreeCredit([multiCashMethod, twoAccountTransfer]);
+
+    abono(40000, twoAccountTransfer);
+
+    const host = fixture.nativeElement as HTMLElement;
+    const select = host.querySelector<HTMLSelectElement>('#credit-initial-bank-account');
+    expect(select).toBeTruthy();
+    expect(host.textContent).toContain('La cuenta a la que el cliente transfirió el abono');
+    expect(component.creditTerms()).toBeNull();
+    expect(component.canSubmit()).toBeFalse();
+
+    select!.value = 'id:8';
+    select!.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free',
+      initialPayment: 40000,
+      initialPaymentMethodId: 3,
+      initialPaymentBankAccountId: 8,
+    }));
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('transferencia con una sola cuenta: queda preseleccionada', () => {
+    openFreeCredit([multiCashMethod, multiTransferMethod]);
+
+    abono(40000, multiTransferMethod);
+
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBe(7);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  // Revisión P1-2: la tienda migrada solo con cuentas legado no queda bloqueada.
+  it('transferencia con cuenta legado: la deja elegir, avisa que queda sin asignar y confirma sin id', () => {
+    openFreeCredit([multiCashMethod, legacyOnlyTransfer]);
+
+    abono(40000, legacyOnlyTransfer);
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('#credit-initial-bank-account')).toBeTruthy();
+    expect(host.textContent).not.toContain('No hay cuentas bancarias configuradas');
+    expect(host.textContent).toContain('Esta cuenta no está vinculada a una cuenta bancaria.');
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free', initialPayment: 40000, initialPaymentMethodId: 6,
+    }));
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBeUndefined();
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('transferencia con cuentas vinculadas y legado: elegir la legado viaja sin id', () => {
+    openFreeCredit([multiCashMethod, twoAccountTransfer]);
+
+    abono(40000, twoAccountTransfer);
+    const select = (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLSelectElement>('#credit-initial-bank-account')!;
+    select.value = 'legacy:2';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    expect(component.creditTerms()).not.toBeNull();
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBeUndefined();
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  // Revisión P3: la pantalla exige el medio del abono antes de confirmar.
+  it('abono sin medio de pago: lo pide y no deja confirmar', () => {
+    openFreeCredit([multiCashMethod, multiCardMethod]);
+
+    credit().initialPaymentControl.setValue(40000);
+    fixture.detectChanges();
+
+    expect(component.creditTerms()).toBeNull();
+    expect(component.canSubmit()).toBeFalse();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'Elige el medio de pago del abono.',
+    );
+
+    credit().selectInitialMethod(multiCardMethod);
+    fixture.detectChanges();
+
+    expect(component.creditTerms()?.initialPaymentMethodId).toBe(2);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('sin abono no pide medio de pago (sin regresión)', () => {
+    openFreeCredit([multiCashMethod]);
+
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free', initialPayment: 0,
+    }));
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('transferencia sin cuentas: aviso con enlace a configurarlas y no deja confirmar', () => {
+    openFreeCredit([multiCashMethod, noAccountTransfer]);
+
+    abono(40000, noAccountTransfer);
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('#credit-initial-bank-account')).toBeNull();
+    expect(host.textContent).toContain(
+      'No hay cuentas bancarias configuradas para recibir transferencias.',
+    );
+    const link = host.querySelector<HTMLAnchorElement>('.credit-account-link');
+    expect(link?.getAttribute('href')).toBe('/admin/settings/payments');
+    expect(component.creditTerms()).toBeNull();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('efectivo como abono: no pide cuenta y el plan queda listo (sin regresión)', () => {
+    openFreeCredit([multiCashMethod, twoAccountTransfer]);
+
+    abono(40000, multiCashMethod);
+
+    expect((fixture.nativeElement as HTMLElement)
+      .querySelector('#credit-initial-bank-account')).toBeNull();
+    expect(component.creditTerms()).toEqual(jasmine.objectContaining({
+      type: 'free', initialPayment: 40000, initialPaymentMethodId: 1,
+    }));
+    expect(component.creditTerms()?.initialPaymentBankAccountId).toBeUndefined();
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('un abono igual al total cierra el plan y lo explica', () => {
+    openFreeCredit([multiCashMethod]);
+
+    abono(100000, multiCashMethod);
+
+    expect(component.creditTerms()).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'El pago inicial debe ser menor que el total de la venta.',
+    );
+  });
+});
+
+describe('PaymentCollectorComponent — QUI-1160 venta sin nada que cobrar', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let component: PaymentCollectorComponent;
+
+  const emitted = (): PaymentSubmit | undefined => {
+    let payload: PaymentSubmit | undefined;
+    const sub = component.submit.subscribe((p) => (payload = p));
+    component.triggerSubmit();
+    sub.unsubscribe();
+    return payload;
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCollectorComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+        { provide: PaymentMethodsCatalogService, useValue: multiCatalogMock },
+      ],
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('context', 'pos');
+    fixture.componentRef.setInput('layout', 'stepped');
+    fixture.componentRef.setInput('allowCredit', true);
+    fixture.componentRef.setInput('requireCustomer', false);
+    fixture.componentRef.setInput('paymentMethods', [multiCashMethod, multiCardMethod]);
+    fixture.componentRef.setInput('amount', 0);
+  });
+
+  it('total $0 permitido: un solo paso «Sin costo» y finaliza sin método de pago', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.detectChanges();
+
+    expect(component.noChargeActive()).toBeTrue();
+    expect(component.subSteps()).toEqual([{ label: 'Sin costo' }]);
+    expect(component.montoIndex()).toBe(0);
+    expect(component.canConfirmAmount()).toBeTrue();
+    expect(component.canSubmit()).toBeTrue();
+    expect(fixture.nativeElement.textContent).toContain('No hay nada que cobrar');
+    expect(emitted()).toEqual(
+      jasmine.objectContaining({
+        noCharge: true,
+        storePaymentMethodId: null,
+        amount: 0,
+        mode: 'contado',
+      }),
+    );
+  });
+
+  it('el cliente obligatorio se sigue exigiendo al finalizar, no al confirmar', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.componentRef.setInput('requireCustomer', true);
+    fixture.detectChanges();
+
+    expect(component.canConfirmAmount()).toBeTrue();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('un reinicio a crédito vuelve a contado en el paso «Sin costo»', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.componentRef.setInput('initialMode', 'credito');
+    fixture.detectChanges();
+
+    expect(component.mode()).toBe('contado');
+    expect(component.subStep()).toBe(0);
+  });
+
+  it('sin permiso del padre, el total $0 sigue pidiendo método (sin regresión)', () => {
+    fixture.detectChanges();
+
+    expect(component.noChargeActive()).toBeFalse();
+    expect(component.subSteps().map((s) => s.label)).toEqual(['Forma de pago', 'Método', 'Monto']);
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('con valor a cobrar no hay paso «Sin costo» aunque el padre lo permita', () => {
+    fixture.componentRef.setInput('allowNoCharge', true);
+    fixture.componentRef.setInput('amount', 1000);
+    fixture.detectChanges();
+
+    expect(component.noChargeActive()).toBeFalse();
+    expect(component.canSubmit()).toBeFalse();
+  });
 });

@@ -53,8 +53,9 @@ export interface CreditTerms {
    *    frequency, first date, interest). The parent creates the plan via
    *    `processCreditSaleWithTerms(...)`.
    *  - `free`: fiado libre — an open debt with NO cuota schedule. The parent
-   *    creates it via `processCreditSale(...)` (no credit config); the
-   *    installment-specific fields below are ignored.
+   *    also sends it through `processCreditSaleWithTerms(..., 'free')` so the
+   *    initial payment travels (QUI-1159); the installment-specific fields
+   *    below are ignored by the backend.
    */
   type: 'installments' | 'free';
   numInstallments: number;
@@ -64,6 +65,12 @@ export interface CreditTerms {
   interestType: 'simple' | 'compound';
   initialPayment: number;
   initialPaymentMethodId?: number;
+  /**
+   * QUI-1159 — `bank_accounts.id` the customer transferred the initial payment
+   * to. Present only when the initial payment method is `bank_transfer`; the
+   * terms stay `null` until the cashier picks it.
+   */
+  initialPaymentBankAccountId?: number;
 }
 
 /** Wompi slice produced by `app-payment-wompi-fields`. `payload` is the raw
@@ -205,6 +212,11 @@ export interface PaymentSubmit {
   method: PaymentMethod;
   /** Multi-tender legs (present only on split contado payments). */
   legs?: PaymentLeg[];
+  /**
+   * QUI-1160: the sale has nothing to charge ($0). No payment method travels
+   * and no payment row is created; `storePaymentMethodId` is `null`.
+   */
+  noCharge?: boolean;
 }
 
 /** Lightweight, catalog-free method option (AR/AP and other manual flows). */

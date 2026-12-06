@@ -116,6 +116,16 @@
                     ${{ service.base_price | number: "1.0-0" }}
                   </span>
                 }
+                @if (isConfiguredService(service)) {
+                  <span class="detail-badge duration-badge" data-test="package-badge">
+                    @if (checkingPlanId() === service.id) {
+                      <app-spinner size="sm" color="primary"></app-spinner>
+                    } @else {
+                      <app-icon name="users" [size]="12"></app-icon>
+                    }
+                    Paquete
+                  </span>
+                }
               </div>
             </button>
           }
@@ -139,6 +149,17 @@
   <!-- Step 2: Customer + Notes -->
   @if (currentStep() === 1) {
     <div class="step-content fade-in">
+      <!-- QUI-1157: nobody is free at the tapped time; said before the form. -->
+      @if (nobodyFree()) {
+        <div
+          class="p-3 rounded-xl border border-[var(--color-warning)] bg-[var(--color-warning-light)] text-sm text-[var(--color-text-primary)] flex items-center gap-2"
+          role="alert"
+          data-test="nobody-free"
+        >
+          <app-icon name="alert-triangle" [size]="16" class="shrink-0"></app-icon>
+          Nadie está libre a esta hora. Elige otra hora.
+        </div>
+      }
       <!-- Customer Search Section -->
       <div class="form-section">
         <div class="section-header">
@@ -282,7 +303,7 @@
           <app-spinner size="sm" color="primary"></app-spinner>
           Cargando proveedores...
         </div>
-      } @else if (providers().length > 0) {
+      } @else if (visibleProviders().length > 0) {
         <div class="form-section">
           <div class="section-header">
             <div
@@ -305,7 +326,7 @@
             >
               <app-icon name="users" [size]="14"></app-icon> Cualquiera
             </button>
-            @for (p of providers(); track p.id) {
+            @for (p of visibleProviders(); track p.id) {
               <button
                 type="button"
                 class="provider-chip"
@@ -314,6 +335,9 @@
               >
                 <app-icon name="user" [size]="14"></app-icon>
                 {{ p | providerName }}
+                @if (isBusyProvider(p)) {
+                  <span class="text-[var(--color-warning)] font-semibold" data-test="busy-provider">· Ocupado</span>
+                }
               </button>
             }
           </div>
@@ -328,7 +352,7 @@
           type="checkbox"
           id="qb-skip"
           [checked]="skipAvailability()"
-          (change)="skipAvailability.set(!skipAvailability())"
+          (change)="toggleSkipAvailability()"
           class="w-4 h-4 rounded"
         />
         <label
@@ -378,12 +402,22 @@
                 {{ selectedService()?.service_duration_minutes }} min
               </span>
             }
-            @if (selectedService()?.base_price) {
+            @if (selectedService()?.base_price && !canEditPrice()) {
               <span class="summary-chip">
                 ${{ selectedService()?.base_price | number: "1.0-0" }}
               </span>
             }
           </div>
+          <!-- QUI-1165: price edit with the POS rule (permission + service allows it). -->
+          @if (canEditPrice()) {
+            <div class="mt-2">
+              <app-booking-price-edit
+                [price]="catalogPrice()"
+                [edit]="priceEdit()"
+                (editChange)="onPriceEdit($event)"
+              />
+            </div>
+          }
         </div>
 
         <!-- Date & Time -->
@@ -475,7 +509,7 @@
       <app-button
         variant="primary"
         size="sm"
-        [disabled]="!selectedCustomer()"
+        [disabled]="!selectedCustomer() || nobodyFree()"
         (click)="goToConfirmation()"
       >
         <app-icon slot="icon" name="arrow-right" [size]="16"></app-icon>
@@ -496,3 +530,16 @@
     }
   </div>
 </app-modal>
+
+<!-- QUI-1165: a group package is configured with the same POS configurator
+     (people by type, event, price, professional, notes), prefilled with the tapped slot. -->
+@if (configuratorService(); as service) {
+  <app-booking-scheduler-modal
+    [product]="service"
+    [existingBooking]="configuratorPrefill()"
+    [confirmBusy]="submitting()"
+    [priceEditable]="canEditPrice()"
+    (scheduled)="onConfiguratorScheduled($event)"
+    (cancelled)="onConfiguratorCancelled()"
+  />
+}

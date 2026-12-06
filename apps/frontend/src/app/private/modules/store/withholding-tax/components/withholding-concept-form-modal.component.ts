@@ -273,10 +273,9 @@ export class WithholdingConceptFormModalComponent {
     this.saving.set(true);
     const raw = this.form.getRawValue();
 
-    // Build DTO. `is_active` is NOT part of the backend create/update contract
-    // (whitelist + forbidNonWhitelisted) — activation is toggled via deactivate
-    // on the list. Rate is sent as a fraction (2.5% → 0.025).
-    const dto: CreateConceptDto = {
+    // Build DTO. `is_active` is sent on edit so the "Activo" switch saves.
+    // Rate is sent as a fraction (2.5% → 0.025).
+    const dto: CreateConceptDto & { is_active?: boolean } = {
       code: raw.code.trim(),
       name: raw.name.trim(),
       rate: Number(((raw.rate ?? 0) / 100).toFixed(6)),
@@ -285,6 +284,9 @@ export class WithholdingConceptFormModalComponent {
       supplier_type_filter: raw.supplier_type_filter,
       withholding_type: raw.withholding_type,
     };
+    if (this.concept()) {
+      dto.is_active = raw.is_active;
+    }
     const accountCode = raw.account_code?.trim();
     if (accountCode) {
       dto.account_code = accountCode;

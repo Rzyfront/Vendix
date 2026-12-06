@@ -34,6 +34,10 @@ import {
   MovementSummaryItem,
   MovementTrend,
   IngredientConsumptionAnalyticsRow,
+  ProductionByPlantRow,
+  ProductionByPlantTotals,
+  ConsumptionByPlantRow,
+  ConsumptionByPlantTotals,
 } from '../interfaces/inventory-analytics.interface';
 import { LowStockBySupplierAnalyticsEnvelope } from '../interfaces/low-stock-by-supplier-analytics.interface';
 import {
@@ -1017,6 +1021,39 @@ export class AnalyticsService {
       params: this.buildParams(query),
       responseType: 'blob',
     });
+  }
+
+  // ==================== MANUFACTURING (por planta) ====================
+
+  getProductionByPlant(
+    query: InventoryAnalyticsQueryDto = {},
+  ): Observable<ApiResponse<ProductionByPlantRow[]> & { meta?: { totals?: ProductionByPlantTotals } }> {
+    const cacheKey = `production-by-plant-${this.storeScopeKey()}-${JSON.stringify(query)}`;
+    return this.withCache(cacheKey, () =>
+      this.http.get<ApiResponse<ProductionByPlantRow[]> & { meta?: { totals?: ProductionByPlantTotals } }>(
+        `${environment.apiUrl}/store/manufacturing/reports/production-by-plant`,
+        { params: this.buildParams(query) },
+      ),
+    );
+  }
+
+  exportProductionByPlant(query: InventoryAnalyticsQueryDto = {}): Observable<Blob> {
+    return this.http.get(`${environment.apiUrl}/store/manufacturing/reports/production-by-plant/export`, {
+      params: this.buildParams(query),
+      responseType: 'blob',
+    });
+  }
+
+  getConsumptionByPlant(
+    query: InventoryAnalyticsQueryDto = {},
+  ): Observable<ApiResponse<ConsumptionByPlantRow[]> & { meta?: { totals?: ConsumptionByPlantTotals } }> {
+    const cacheKey = `consumption-by-plant-${this.storeScopeKey()}-${JSON.stringify(query)}`;
+    return this.withCache(cacheKey, () =>
+      this.http.get<ApiResponse<ConsumptionByPlantRow[]> & { meta?: { totals?: ConsumptionByPlantTotals } }>(
+        `${environment.apiUrl}/store/manufacturing/reports/consumption-by-plant`,
+        { params: this.buildParams(query) },
+      ),
+    );
   }
 
   // ==================== CUSTOMERS ANALYTICS ====================

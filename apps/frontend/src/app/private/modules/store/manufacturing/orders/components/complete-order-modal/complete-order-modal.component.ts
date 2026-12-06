@@ -14,11 +14,13 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 
 import {
+  BadgeComponent,
   ButtonComponent,
   IconComponent,
   InputComponent,
   ModalComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../../shared/components/index';
 
 import {
@@ -41,6 +43,8 @@ import { formatProductionQty } from '../../../../restaurant-ops/production/compo
     InputComponent,
     ButtonComponent,
     IconComponent,
+    BadgeComponent,
+    TooltipComponent,
   ],
   template: `
     <app-modal
@@ -57,21 +61,34 @@ import { formatProductionQty } from '../../../../restaurant-ops/production/compo
           step="1"
           [min]="1"
           [required]="true"
-          [helperText]="
-            'Pendiente: ' + remaining() + '. Si produces menos, la orden queda parcialmente completada y podrás completar el resto después.'
-          "
+          [helperText]="'Pendiente: ' + remaining()"
+          tooltipText="Si produces menos, la orden queda parcialmente completada y podrás completar el resto después."
         />
 
         <div class="rounded-lg border border-[var(--color-border)] p-3 space-y-3">
-          <div>
+          <div class="flex flex-wrap items-center gap-2">
             <p class="text-sm font-semibold text-text-primary">Lote del producto terminado</p>
-            <p class="text-xs text-text-secondary">
-              @if (lotRequired()) {
-                La planta exige lote: indica los datos del lote que ingresa.
-              } @else {
-                Opcional: déjalo vacío si no manejas lotes.
-              }
-            </p>
+            @if (lotRequired()) {
+              <app-tooltip
+                content="La planta exige lote: indica los datos del lote que ingresa"
+                color="default"
+                size="sm"
+              >
+                <span tabindex="0" data-testid="lot-requirement-pill">
+                  <app-badge variant="warning" size="sm">Obligatorio</app-badge>
+                </span>
+              </app-tooltip>
+            } @else {
+              <app-tooltip
+                content="Déjalo vacío si no manejas lotes"
+                color="default"
+                size="sm"
+              >
+                <span tabindex="0" data-testid="lot-requirement-pill">
+                  <app-badge variant="neutral" size="sm" badgeStyle="outline">Opcional</app-badge>
+                </span>
+              </app-tooltip>
+            }
           </div>
           <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
             <app-input

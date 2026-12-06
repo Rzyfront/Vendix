@@ -1,4 +1,6 @@
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsDateString,
   IsIn,
@@ -213,4 +215,17 @@ export class CreateResolutionDto {
     },
   })
   technical_key?: string | null;
+
+  /**
+   * F8 · Tiendas (establecimientos) que emiten con esta resolución en modo
+   * fiscal ORGANIZATION. Solo factura, documento soporte y POS. En modo STORE
+   * solo se admite la tienda dueña de la entidad (o nada). Sin inicializador:
+   * ver la nota de `PartialType` en el DTO de edición de organización.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  establishment_store_ids?: number[];
 }

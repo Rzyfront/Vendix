@@ -17,6 +17,7 @@ import {
   handleManufacturingError,
 } from './manufacturing-api.util';
 import { ProductionSessionService } from '../../restaurant-ops/production/services/production-session.service';
+import type { ProductionOrder } from '../../restaurant-ops/production/interfaces/production-order.interface';
 
 /** Órdenes de producción de manufactura (`/store/manufacturing/orders`). */
 @Injectable({ providedIn: 'root' })
@@ -119,7 +120,22 @@ export class ManufacturingOrdersService {
       )
       .pipe(
         map((res) => res.data),
-        this.session.guard(),
+        this.session.guard('plant'),
+        catchError((e) => handleManufacturingError(e)),
+      );
+  }
+
+  /**
+   * The sale a Planta order serves: sale note and sale lines (notes, add-ons).
+   * Works in a manufacturing-only store (no restaurant endpoint needed).
+   */
+  getSaleDetail(id: number): Observable<Pick<ProductionOrder, 'sale_order' | 'order_lines'>> {
+    return this.http
+      .get<ApiResponse<Pick<ProductionOrder, 'sale_order' | 'order_lines'>>>(
+        `${this.apiUrl}${this.basePath}/${id}/sale-detail`,
+      )
+      .pipe(
+        map((res) => res.data),
         catchError((e) => handleManufacturingError(e)),
       );
   }
@@ -147,7 +163,7 @@ export class ManufacturingOrdersService {
       .pipe(
         map((res) => res.data),
         // Only `start` meets the session rule; release/cancel never answer it.
-        this.session.guard(),
+        this.session.guard('plant'),
         catchError((e) => handleManufacturingError(e)),
       );
   }

@@ -62,7 +62,7 @@ export class LegalAcceptancesController {
     @Headers('user-agent') userAgent: string,
   ) {
     if (!dto.accepted) {
-      return this.responseService.error('Acceptance is required');
+      return this.responseService.error('Debes aceptar el documento para continuar');
     }
 
     const result = await this.legalAcceptancesService.acceptDocument(
@@ -77,7 +77,7 @@ export class LegalAcceptancesController {
 
     return this.responseService.success(
       result,
-      'Document accepted successfully',
+      'Documento aceptado',
     );
   }
 }

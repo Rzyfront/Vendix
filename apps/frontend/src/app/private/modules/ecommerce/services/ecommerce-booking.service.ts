@@ -9,6 +9,8 @@ export interface AvailabilitySlot {
   date: string;
   start_time: string;
   end_time: string;
+  /** Day the slot ends when it is not its start day (a service that crosses midnight). */
+  end_date?: string;
   available: number;
   station_id?: number;
   station_name?: string;
@@ -23,6 +25,11 @@ export interface RentalQuote {
   blocks: number;
   block_minutes: number | null;
   pricing_mode: 'fixed_price' | 'station_rate';
+  /**
+   * QUI-1166: what reserving asks. `rental` = pay from `min_amount` (deposit) up to `max_amount` (whole rental);
+   * `consumable` = $0 rental, the deposit is deducted from what is consumed.
+   */
+  charge?: { mode: 'none' | 'rental' | 'consumable'; min_amount: number; max_amount: number | null };
 }
 
 /** Contact data of a visitor booking without a session (`allow_guest_booking`). */
@@ -230,6 +237,8 @@ export class EcommerceBookingService {
     date: string,
     startTime: string,
     productVariantId?: number,
+    /** QUI-1166: group and event of a plan, so its amount to reserve is the package price. */
+    plan?: { pax_adults: number; pax_children: number; departure_id?: number },
   ): Observable<RentalQuote> {
     let params = new HttpParams()
       .set('station_id', String(stationId))
@@ -237,6 +246,14 @@ export class EcommerceBookingService {
       .set('start_time', startTime);
     if (productVariantId) {
       params = params.set('product_variant_id', String(productVariantId));
+    }
+    if (plan) {
+      params = params
+        .set('pax_adults', String(plan.pax_adults))
+        .set('pax_children', String(plan.pax_children));
+      if (plan.departure_id) {
+        params = params.set('departure_id', String(plan.departure_id));
+      }
     }
     return this.http
       .get<{ success: boolean; data: RentalQuote }>(
@@ -323,6 +340,8 @@ export class EcommerceBookingService {
     pax_children?: number;
     departure_id?: number;
     guest?: GuestBookingContact;
+    /** QUI-1166: amount chosen to pay now, between the station's minimum and the whole rental. */
+    prepay_amount?: number;
   }): Observable<{ success: boolean; data: HoldResult }> {
     return this.http.post<{ success: boolean; data: HoldResult }>(
       `${this.api_url}/hold`,

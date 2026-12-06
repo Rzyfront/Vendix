@@ -65,15 +65,26 @@ export class AgendaQueueBoardComponent implements OnInit, OnDestroy {
   readonly waiting = computed(() => this.board()?.waiting ?? []);
   readonly upcoming = computed(() => this.board()?.upcoming ?? []);
 
+  /**
+   * QUI-1151: filas que se pueden atender. Una reserva cuya orden se canceló
+   * sigue listada (tachada) pero nunca es la siguiente ni sale en el monitor.
+   */
+  private readonly callableWaiting = computed(() =>
+    this.waiting().filter((row) => !row.order_cancelled),
+  );
+  private readonly callableUpcoming = computed(() =>
+    this.upcoming().filter((row) => !row.order_cancelled),
+  );
+
   /** Quien la recepción llama a continuación: primero el que ya está en sala. */
   readonly next = computed<QueueBoardRow | null>(
-    () => this.waiting()[0] ?? this.upcoming()[0] ?? null,
+    () => this.callableWaiting()[0] ?? this.callableUpcoming()[0] ?? null,
   );
 
   /** Nombres que siguen después del "siguiente", para el monitor. */
   readonly following = computed<QueueBoardRow[]>(() => {
-    const waiting = this.waiting();
-    const upcoming = this.upcoming();
+    const waiting = this.callableWaiting();
+    const upcoming = this.callableUpcoming();
     // Si el siguiente sale de la sala, la programación entra completa detrás;
     // si sale de la programación, no se repite en la lista.
     const rest = waiting.length > 0 ? [...waiting.slice(1), ...upcoming] : upcoming.slice(1);
@@ -88,8 +99,12 @@ export class AgendaQueueBoardComponent implements OnInit, OnDestroy {
     return this.formatDay(new Date(y, m - 1, d));
   });
 
+  // QUI-1151: las reservas de órdenes canceladas no cuentan «por atender».
   readonly pendingCount = computed(
-    () => this.inService().length + this.waiting().length + this.upcoming().length,
+    () =>
+      this.inService().filter((row) => !row.order_cancelled).length +
+      this.callableWaiting().length +
+      this.callableUpcoming().length,
   );
 
   readonly updatedAt = computed(() => {
@@ -196,6 +211,7 @@ export class AgendaQueueBoardComponent implements OnInit, OnDestroy {
   }
 
   statusLabel(row: QueueBoardRow): string {
+    if (row.order_cancelled) return 'Orden cancelada';
     if (row.status === 'attending') return 'En atención';
     if (row.status === 'arriving') return 'En sala';
     return 'Confirmada';

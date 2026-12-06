@@ -33,6 +33,7 @@ import { AppConfigStepComponent } from './steps/app-config-step.component';
 import { CompletionStepComponent } from './steps/completion-step.component';
 import { TermsStepComponent } from './steps/terms-step.component';
 import { PlanStepComponent } from './steps/plan-step.component';
+import { PartnerCompanyStepComponent } from './steps/partner-company-step.component';
 import {
   OnboardingWizardService,
   OnboardingFiscalData,
@@ -41,6 +42,9 @@ import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { ToastService } from '../toast/toast.service';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { PlanIntentRedirectService } from '../../../core/services/plan-intent-redirect.service';
+import { PlanIntentService } from '../../../core/services/plan-intent.service';
+import { isApiPlan, resolveIntendedPlan } from '../../../core/services/plan-intent.util';
+import { PublicPlan, PublicPlansService } from '../../../public/pricing/services/public-plans.service';
 import { parseApiError } from '../../../core/utils/parse-api-error';
 import { OnboardingFiscalValue } from './components/onboarding-fiscal-section/onboarding-fiscal-section.component';
 
@@ -69,6 +73,7 @@ interface WizardStep {
     CompletionStepComponent,
     TermsStepComponent,
     PlanStepComponent,
+    PartnerCompanyStepComponent,
 ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -82,11 +87,11 @@ interface WizardStep {
       (closed)="onClosed()"
       >
       <!-- Progress Bar -->
-      @if (businessType()) {
+      @if (businessType() || isPartnerMode()) {
         <div class="mb-6">
           <div class="flex justify-between items-center mb-2">
             <span class="text-sm text-[var(--color-text-secondary)]"
-              >Paso {{ currentStep() }} de {{ steps().length }}</span
+              >Paso {{ stepPosition() }} de {{ steps().length }}</span
               >
               <span class="text-sm text-[var(--color-text-secondary)]"
                 >{{ Math.round(progress()) }}%</span
@@ -104,7 +109,7 @@ interface WizardStep {
           <!-- Step Content -->
           <div class="min-h-[300px] sm:min-h-[400px]">
             <!-- Step 1: Welcome & App Type Selection (Obligatorio) -->
-            @if (currentStep() === 1) {
+            @if (currentStep() === 1 && !isPartnerMode() && !detectingPartner()) {
               <app-welcome-step
                 [userFirstName]="userName()"
                 (businessTypeSelected)="onBusinessTypeSelected($event)"
@@ -113,7 +118,7 @@ interface WizardStep {
             }
     
             <!-- Step 2: Email Verification (Obligatorio) -->
-            @if (currentStep() === 2 && businessType()) {
+            @if (currentStep() === 2 && (businessType() || isPartnerMode())) {
               <app-email-verification-step
                 (nextStep)="nextStep()"
                 (previousStep)="previousStep()"
@@ -121,13 +126,31 @@ interface WizardStep {
             }
     
             <!-- Step 3: User Setup with Address (Obligatorio) -->
-            @if (currentStep() === 3 && businessType()) {
+            @if (currentStep() === 3 && (businessType() || isPartnerMode())) {
               <app-user-setup-step
                 [formGroup]="userForm"
                 (previousStep)="previousStep()"
               ></app-user-setup-step>
             }
     
+            <!-- Modo aliado (plan Vendix Factura API): sin tienda ni prueba -->
+            @if (isPartnerMode() && currentStep() === 4) {
+              <app-partner-company-step
+                [formGroup]="partnerForm"
+                [planName]="apiPartnerPlan()?.name ?? null"
+                [termsText]="partnerTermsText()"
+              ></app-partner-company-step>
+            }
+            @if (isPartnerMode() && currentStep() === 5) {
+              <app-terms-step
+                (completed)="onTermsAccepted()"
+                (back)="previousStep()"
+              ></app-terms-step>
+            }
+            @if (isPartnerMode() && currentStep() === 6) {
+              <app-plan-step (continued)="nextStepFromPlan()"></app-plan-step>
+            }
+
             <!-- Store Flow (Steps 4-6) -->
             @if (businessType() === 'STORE' && currentStep() > 3) {
               <!-- Step 4: Store Setup -->
@@ -362,6 +385,8 @@ export class OnboardingModalComponent {
   private readonly toastService = inject(ToastService);
   private readonly envSwitchService = inject(EnvironmentSwitchService);
   private readonly planIntentRedirect = inject(PlanIntentRedirectService);
+  private readonly planIntent = inject(PlanIntentService);
+  private readonly publicPlans = inject(PublicPlansService);
 
 
   // --- State signals ---
@@ -372,6 +397,15 @@ export class OnboardingModalComponent {
   readonly wizardStatus = signal<any>(null);
   readonly businessType = signal<'STORE' | 'ORGANIZATION' | null>(null);
   readonly userName = signal('');
+
+  // --- Modo aliado (plan Vendix Factura API: S3, K8, D16, D17) ---
+  /** Hay un plan recordado y aún se resuelve si es el de API (evita el parpadeo de «Tienda/Organización»). */
+  readonly detectingPartner = signal(!!this.planIntent.read()?.plan);
+  readonly isPartnerMode = signal(false);
+  readonly apiPartnerPlan = signal<PublicPlan | null>(null);
+  private readonly partnerTerms = signal<{ terms_text: string | null; terms_version: number } | null>(null);
+  readonly partnerTermsText = computed(() => this.partnerTerms()?.terms_text ?? null);
+  partnerForm: FormGroup = new FormGroup({});
 
   // --- Fiscal section state (optional, captured from the reusable component) ---
   readonly orgFiscalValue = signal<Partial<OnboardingFiscalValue> | null>(null);
@@ -499,6 +533,15 @@ export class OnboardingModalComponent {
       description: 'Tu organización está configurada',
       icon: 'check-circle',
     },
+  ];
+
+  /** Pasos del aliado (P9 = A): correo → tus datos → tu empresa → términos de plataforma → tu plan. */
+  partnerSteps: WizardStep[] = [
+    { id: 2, title: 'Verifica tu email', description: 'Confirma tu identidad para continuar', icon: 'mail' },
+    { id: 3, title: 'Tu información', description: 'Completa tu perfil y dirección', icon: 'user' },
+    { id: 4, title: 'Tu empresa', description: 'NIT y razón social de tu empresa aliada', icon: 'building' },
+    { id: 5, title: 'Términos y Condiciones', description: 'Revisa y acepta los documentos legales', icon: 'file-text' },
+    { id: 6, title: 'Tu plan', description: 'Agrega y paga tus comercios desde tu panel', icon: 'credit-card' },
   ];
 
   // Forms
@@ -711,6 +754,13 @@ export class OnboardingModalComponent {
       subdomain: [''],
     });
 
+    // Aliado: razón social, NIT y casilla de los términos del plan
+    this.partnerForm = this.fb.group({
+      legal_name: ['', [Validators.required, Validators.minLength(2)]],
+      tax_id: ['', [Validators.required, Validators.minLength(5)]],
+      terms_accepted: [false],
+    });
+
     // Setup data preloading
     this.setupDataPreloading();
   }
@@ -869,11 +919,48 @@ export class OnboardingModalComponent {
             this.wizardService.goToStep(response.data.current_step);
           }
         }
+        void this.detectPartnerMode();
       },
       error: (error) => {
         console.error('Error loading wizard status:', error);
+        void this.detectPartnerMode();
       },
     });
+  }
+
+  /**
+   * Si el plan recordado resuelve a un plan de API (`isApiPlan`), el modal entra
+   * en modo aliado: sin «Tienda/Organización» ni pasos de tienda o de
+   * configuración de app. Un registro normal no cambia.
+   */
+  private async detectPartnerMode(): Promise<void> {
+    try {
+      const intent = await this.planIntent.hydrateFromServer();
+      if (!intent?.plan) return;
+      const res = await firstValueFrom(this.publicPlans.list$);
+      const rows = res?.success && Array.isArray(res.data) ? res.data : [];
+      const row = resolveIntendedPlan(rows, intent);
+      if (!row || !isApiPlan(row)) return;
+
+      try {
+        const terms = await firstValueFrom(this.publicPlans.terms$(row.id));
+        if (terms?.success) this.partnerTerms.set(terms.data);
+      } catch {
+        // Sin texto de términos disponible: el backend vuelve a validar.
+      }
+
+      this.apiPartnerPlan.set(row);
+      this.businessType.set(null);
+      this.steps.set(this.partnerSteps);
+      this.isPartnerMode.set(true);
+      const step = this.wizardService.currentStep();
+      if (step < 2) this.wizardService.goToStep(2);
+      else if (step > 6) this.wizardService.goToStep(6);
+    } catch {
+      // Sin plan resoluble: sigue el registro normal.
+    } finally {
+      this.detectingPartner.set(false);
+    }
   }
 
   readonly currentStepInfo = computed<WizardStep | undefined>(() =>
@@ -886,7 +973,15 @@ export class OnboardingModalComponent {
     return (this.currentStep() / this.steps().length) * 100;
   });
 
-  readonly canGoBack = computed<boolean>(() => this.currentStep() > 1);
+  /** Posición dentro de los pasos de este flujo (en el aliado los ids empiezan en 2). */
+  readonly stepPosition = computed<number>(() => {
+    const index = this.steps().findIndex((s) => s.id === this.currentStep());
+    return index >= 0 ? index + 1 : this.currentStep();
+  });
+
+  readonly canGoBack = computed<boolean>(() =>
+    this.isPartnerMode() ? this.currentStep() > 2 : this.currentStep() > 1,
+  );
 
   readonly canGoNext = computed<boolean>(
     () => this.currentStep() < this.steps().length,
@@ -911,6 +1006,7 @@ export class OnboardingModalComponent {
 
   readonly isTermsStep = computed<boolean>(
     () =>
+      (this.isPartnerMode() && this.currentStep() === 5) ||
       (this.businessType() === 'STORE' && this.currentStep() === 6) ||
       (this.businessType() === 'ORGANIZATION' && this.currentStep() === 7),
   );
@@ -924,6 +1020,7 @@ export class OnboardingModalComponent {
   /** «Elige tu plan»: frontend-only step with its own CTAs (no footer «Siguiente»). */
   readonly isPlanStep = computed<boolean>(
     () =>
+      (this.isPartnerMode() && this.currentStep() === 6) ||
       (this.businessType() === 'STORE' && this.currentStep() === 7) ||
       (this.businessType() === 'ORGANIZATION' && this.currentStep() === 8),
   );
@@ -944,6 +1041,10 @@ export class OnboardingModalComponent {
   });
 
   nextStep(): void {
+    if (this.isPartnerMode()) {
+      this.partnerNextStep();
+      return;
+    }
     if (!this.canGoNext() || this.isProcessing()) return;
 
     // Save current step draft before moving
@@ -1006,6 +1107,82 @@ export class OnboardingModalComponent {
     }
   }
 
+  /** Navegación del modo aliado: correo → tus datos → tu empresa (términos y plan tienen sus propios botones). */
+  private partnerNextStep(): void {
+    if (this.isProcessing()) return;
+    switch (this.currentStep()) {
+      case 2:
+        this.wizardService.nextStep();
+        break;
+      case 3:
+        this.isProcessing.set(true);
+        this.submitUserSetup();
+        break;
+      case 4: {
+        const form = this.partnerForm;
+        if (form.invalid) {
+          Object.keys(form.controls).forEach((key) => form.get(key)?.markAsTouched());
+          this.toastService.warning('Ingresa la razón social y el NIT de tu empresa');
+          return;
+        }
+        if (this.partnerTermsText() && form.value.terms_accepted !== true) {
+          this.toastService.warning('Debes aceptar los términos y condiciones del plan');
+          return;
+        }
+        this.wizardService.nextStep();
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  /**
+   * Fin del modo aliado: crea la cuenta de aliado (sin tienda ni prueba) y abre
+   * el panel de aliado, o avisa que está por llegar si aún no hay panel.
+   */
+  private async completePartnerOnboarding(): Promise<void> {
+    const plan = this.apiPartnerPlan();
+    if (!plan || this.isProcessing()) return;
+    this.isProcessing.set(true);
+    this.isSubmitting.set(true);
+    const value = this.partnerForm.value;
+    const terms = this.partnerTerms();
+    try {
+      const response = await firstValueFrom(
+        this.wizardService.setupApiPartner({
+          legal_name: String(value.legal_name ?? '').trim(),
+          tax_id: String(value.tax_id ?? '').trim(),
+          plan_id: Number(plan.id),
+          ...(terms?.terms_text
+            ? {
+                terms_accepted: value.terms_accepted === true,
+                terms_version: terms.terms_version,
+              }
+            : {}),
+        }),
+      );
+      if (!response?.success) {
+        this.toastService.error(
+          response?.message || 'No se pudo completar la configuración',
+          'Error',
+        );
+        return;
+      }
+      await this.refreshUserBeforeReload();
+      this.toastService.success('¡Configuración completada! Bienvenido a Vendix', 'Éxito');
+      void this.planIntentRedirect.openAfterOnboarding();
+      this.completed.emit();
+      this.isProcessing.set(false);
+      this.close();
+    } catch (error: any) {
+      this.handleOnboardingError(error, 'Error al completar la configuración');
+    } finally {
+      this.isSubmitting.set(false);
+      this.isProcessing.set(false);
+    }
+  }
+
   /**
    * Save current step draft to backend
    */
@@ -1062,6 +1239,10 @@ export class OnboardingModalComponent {
 
   /** The plan step recorded its choice: move on to the completion step. */
   nextStepFromPlan(): void {
+    if (this.isPartnerMode()) {
+      void this.completePartnerOnboarding();
+      return;
+    }
     this.wizardService.nextStep();
   }
 

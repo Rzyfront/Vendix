@@ -44,6 +44,7 @@ describe('ReservationsController — appointment redesign endpoints (smoke)', ()
 
     const availabilityService = {
       getAvailableSlots: jest.fn(),
+      getProviderDatesWithBookings: jest.fn().mockResolvedValue([]),
     } as any;
 
     const bookingConfirmationService = {
@@ -88,7 +89,7 @@ describe('ReservationsController — appointment redesign endpoints (smoke)', ()
       rentalPrepay,
     );
 
-    return { controller, rentalPrepay, reservationDeposits, reservationsService, bookingConfirmationService, appointmentQueueService, responseService };
+    return { controller, availabilityService, rentalPrepay, reservationDeposits, reservationsService, bookingConfirmationService, appointmentQueueService, responseService };
   }
 
   it('markArriving delegates to the service and wraps the response', async () => {
@@ -258,6 +259,19 @@ describe('ReservationsController — appointment redesign endpoints (smoke)', ()
     expect(Reflect.getMetadata(PERMISSIONS_KEY, ReservationsController.prototype.prepayPayment)).toEqual([
       'store:reservations:update',
     ]);
+  });
+
+  it('QUI-1100: provider-dates reenvía exclude_booking_id como número; sin él (o inválido) llama igual que antes', async () => {
+    const { controller, availabilityService } = buildController();
+
+    await controller.getProviderDates(5, '2026-08-17', '2026-09-16', '10', '77');
+    await controller.getProviderDates(5, '2026-08-17', '2026-09-16', '10');
+    await controller.getProviderDates(5, '2026-08-17', '2026-09-16', '10', 'abc');
+
+    const calls = availabilityService.getProviderDatesWithBookings.mock.calls;
+    expect(calls[0]).toEqual([5, '2026-08-17', '2026-09-16', 10, 77]);
+    expect(calls[1]).toEqual([5, '2026-08-17', '2026-09-16', 10, undefined]);
+    expect(calls[2]).toEqual([5, '2026-08-17', '2026-09-16', 10, undefined]);
   });
 });
 

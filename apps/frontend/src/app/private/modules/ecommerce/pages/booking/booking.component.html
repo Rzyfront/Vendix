@@ -263,6 +263,13 @@
                 <app-icon name="clock" [size]="16" />
                 Horarios disponibles
               </h3>
+              @if (freeBookingSlotsLoading()) {
+                <p class="selected-date-label" data-testid="booking-free-slots-loading">Cargando horarios...</p>
+              } @else if (visibleFreeBookingSlots().length === 0) {
+                <p class="selected-date-label" data-testid="booking-free-slots-empty">
+                  No hay horarios disponibles para esta fecha.
+                </p>
+              }
               <div class="slot-list">
                 @for (slot of visibleFreeBookingSlots(); track slot.time) {
                   <button
@@ -274,6 +281,9 @@
                     <span class="slot-availability">{{
                       formatTime(slot.endTime)
                     }}</span>
+                    @if (endsOnLabel(slot.time, slot.endTime); as endsOn) {
+                      <span class="slot-availability" data-testid="booking-slot-ends-on">{{ endsOn }}</span>
+                    }
                   </button>
                 }
               </div>
@@ -289,6 +299,7 @@
             <app-slot-grid
               [productId]="productId()"
               [providerId]="providerId()"
+              [productVariantId]="selectedVariantId()"
               [freeBooking]="isFreeBooking()"
               [date]="selectedDate()!"
               (slotSelected)="onSlotSelected($event)"
@@ -456,7 +467,15 @@
                       ? freeBookingEndTime()!
                       : selectedSlot()!.end_time
                   )
-                }}</span
+                }}
+                @if (
+                  usesSyntheticSlots()
+                    ? endsOnLabel(freeBookingTime(), freeBookingEndTime())
+                    : endsOnLabel(selectedSlot()!.start_time, selectedSlot()!.end_time, selectedSlot()!.end_date);
+                  as endsOn
+                ) {
+                  <span data-testid="booking-summary-ends-on">({{ endsOn }})</span>
+                }</span
               >
             </div>
             }
@@ -601,6 +620,25 @@
                 Esta estación cobra para reservar: te llevamos a la página de pago y el horario
                 queda apartado mientras pagas.
               </p>
+              @if (onlineCharge(); as charge) {
+                @if (canPayFullRental()) {
+                  <div class="flex flex-col gap-2 text-sm" role="radiogroup" aria-label="Valor a pagar para reservar" data-testid="booking-prepay-choice">
+                    <label class="flex items-center gap-2">
+                      <input type="radio" name="booking-prepay-amount" [checked]="!payFullRental()" (change)="payFullRental.set(false)" />
+                      Anticipo: {{ charge.min_amount | currency }}
+                    </label>
+                    <label class="flex items-center gap-2">
+                      <input type="radio" name="booking-prepay-amount" [checked]="payFullRental()" (change)="payFullRental.set(true)" />
+                      Total del alquiler: {{ charge.max_amount | currency }}
+                    </label>
+                  </div>
+                  <p class="text-sm text-text-secondary">Lo que no pagues ahora queda pendiente y lo pagas en el lugar.</p>
+                } @else {
+                  <p class="text-sm text-text-primary" data-testid="booking-prepay-amount">
+                    Pagas {{ charge.min_amount | currency }} para reservar{{ charge.mode === 'consumable' ? '; se descuenta de lo que consumas' : '' }}.
+                  </p>
+                }
+              }
             }
 
             @if (errorMessage()) {

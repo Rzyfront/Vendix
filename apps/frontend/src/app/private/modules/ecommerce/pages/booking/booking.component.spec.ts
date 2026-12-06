@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { BookingComponent } from './booking.component';
 import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
 import { CatalogService } from '../../services/catalog.service';
@@ -206,6 +206,84 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(dto.end_time).toBe('10:00');
   });
 
+  it('QUI-1166: una franja que cobra para reservar muestra el anticipo y deja elegir pagar el total', () => {
+    const c = create({
+      id: 30,
+      name: 'Cancha sintética',
+      booking_mode: 'free_booking',
+      requires_station: true,
+      service_duration_minutes: 60,
+      service_duration_unit: 'hour',
+      final_price: 400000,
+    });
+    bookingService.getRentalQuote.and.returnValue(
+      of({
+        amount: 400000,
+        cents: 40000000,
+        blocks: 1,
+        block_minutes: null,
+        pricing_mode: 'fixed_price',
+        charge: { mode: 'rental', min_amount: 200000, max_amount: 400000 },
+      }),
+    );
+    c.selectedDate.set('2030-01-15');
+    c.selectedSlot.set({ date: '2030-01-15', start_time: '19:00', end_time: '20:00', station_id: 3, charges_online: true } as any);
+    TestBed.tick();
+
+    // Not a plan: no plan selection travels with the quote (unchanged amount to reserve).
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(30, 3, '2030-01-15', '19:00', undefined, undefined);
+    expect(c.onlineCharge()).toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 });
+    expect(c.canPayFullRental()).toBeTrue();
+
+    (c as any).holdAndPay('2030-01-15', '19:00', '20:00');
+    expect(bookingService.holdBooking.calls.mostRecent().args[0].prepay_amount).toBeUndefined();
+
+    c.payFullRental.set(true);
+    (c as any).holdAndPay('2030-01-15', '19:00', '20:00');
+    expect(bookingService.holdBooking.calls.mostRecent().args[0].prepay_amount).toBe(400000);
+  });
+
+  it('QUI-1166: alquiler $0 con anticipo consumible muestra el monto sin opción de total', () => {
+    const c = create({
+      id: 31,
+      name: 'Mesa VIP',
+      booking_mode: 'free_booking',
+      requires_station: true,
+      service_duration_minutes: 60,
+      service_duration_unit: 'hour',
+      final_price: 0,
+    });
+    bookingService.getRentalQuote.and.returnValue(
+      of({ amount: 0, cents: 0, blocks: 1, block_minutes: null, pricing_mode: 'fixed_price', charge: { mode: 'consumable', min_amount: 300000, max_amount: null } }),
+    );
+    c.selectedDate.set('2030-01-15');
+    c.selectedSlot.set({ date: '2030-01-15', start_time: '21:00', end_time: '22:00', station_id: 4, charges_online: true } as any);
+    TestBed.tick();
+
+    expect(c.onlineCharge()).toEqual({ mode: 'consumable', min_amount: 300000, max_amount: null });
+    expect(c.canPayFullRental()).toBeFalse();
+  });
+
+  it('QUI-1166 (no regresión): una franja que no cobra para reservar no se cotiza ni manda prepay_amount', () => {
+    const c = create({
+      id: 32,
+      name: 'Cancha libre',
+      booking_mode: 'free_booking',
+      requires_station: true,
+      service_duration_minutes: 60,
+      service_duration_unit: 'hour',
+      final_price: 80000,
+    });
+    c.selectedDate.set('2030-01-15');
+    c.selectedSlot.set({ date: '2030-01-15', start_time: '19:00', end_time: '20:00', station_id: 3 } as any);
+    TestBed.tick();
+
+    expect(bookingService.getRentalQuote).not.toHaveBeenCalled();
+    expect(c.onlineCharge()).toBeNull();
+    (c as any).holdAndPay('2030-01-15', '19:00', '20:00');
+    expect('prepay_amount' in bookingService.holdBooking.calls.mostRecent().args[0]).toBeFalse();
+  });
+
   it('QUI-1090 P1-1: servicio de 2 días CON profesional conserva profesional y horario, y manda la franja', () => {
     const c = create({
       id: 21,
@@ -245,6 +323,102 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     expect(c.steps().map((s) => s.label)).toEqual(['Fecha', 'Horario', 'Confirmar']);
     c.onDateSelected('2030-01-15');
     expect(c.currentStep()).toBe(1);
+  });
+
+  it('QUI-1155 P2-1: reserva libre de 12 h sin estación ofrece entradas cada 30 min (08:00 … 17:30)', () => {
+    const c = create({ id: 12602, name: 'Tour 12 h', booking_mode: 'free_booking', service_duration_minutes: 720 });
+    const slots = c.freeBookingSlots();
+    expect(slots).toHaveSize(20);
+    expect(slots[0]).toEqual({ time: '08:00', endTime: '20:00' });
+    // Entering at 3:00 p. m. ends at 3:00 a. m. of the next day.
+    expect(slots.find((s) => s.time === '15:00')).toEqual({ time: '15:00', endTime: '03:00' });
+    expect(slots[slots.length - 1].time).toBe('17:30');
+  });
+
+  it('QUI-1123 r2: tour de 10 h sin profesional entra cada 30 min (08:00 … 17:30) y termina al día siguiente', () => {
+    const c = create({ id: 12604, name: 'Tour 10 h', booking_mode: 'free_booking', service_duration_minutes: 600 });
+    const slots = c.freeBookingSlots();
+    expect(slots).toHaveSize(20);
+    expect(slots[0]).toEqual({ time: '08:00', endTime: '18:00' });
+    expect(slots[19]).toEqual({ time: '17:30', endTime: '03:30' });
+  });
+
+  // QUI-1123 r3 (Rafael): every service enters every 30 min, 60 min included.
+  it('QUI-1123 r3: un servicio de 1 h entra cada 30 min y sigue terminando a las 18:00', () => {
+    const c = create({ id: 12603, name: 'Corte', booking_mode: 'free_booking', service_duration_minutes: 60 });
+    const slots = c.freeBookingSlots();
+    expect(slots).toHaveSize(19);
+    expect(slots[0]).toEqual({ time: '08:00', endTime: '09:00' });
+    expect(slots[1]).toEqual({ time: '08:30', endTime: '09:30' });
+    expect(slots[18]).toEqual({ time: '17:00', endTime: '18:00' });
+  });
+
+  // QUI-1123 r4 (additive): the previous grid (step = duration) is kept and the 30 min
+  // entries are added.
+  it('QUI-1123 r4: un servicio de 20 min conserva su rejilla (08:20, 08:40 …) y suma las medias horas', () => {
+    const c = create({ id: 12605, name: 'Cejas', booking_mode: 'free_booking', service_duration_minutes: 20 });
+    const times = c.freeBookingSlots().map((s) => s.time);
+    expect(times.slice(0, 5)).toEqual(['08:00', '08:20', '08:30', '08:40', '09:00']);
+    for (let m = 480; m + 20 <= 1080; m += 20) {
+      expect(times).toContain(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+    }
+    expect(c.freeBookingSlots()[c.freeBookingSlots().length - 1]).toEqual({ time: '17:40', endTime: '18:00' });
+  });
+
+  // QUI-1155 pulido (punto 1): the free booking entries follow the store hours from the server.
+  it('QUI-1155 pulido: reserva libre toma las entradas del servidor (horario real de la tienda), con la variante', () => {
+    const c = create({
+      id: 12606,
+      name: 'Tour 12 h',
+      booking_mode: 'free_booking',
+      service_duration_minutes: 720,
+      variants: [{ id: 41, service_duration_minutes: 720 }],
+    });
+    bookingService.getAvailability.and.returnValue(
+      of({
+        success: true,
+        data: [
+          { date: '2030-01-19', start_time: '07:00', end_time: '19:00', available: 1 },
+          { date: '2030-01-19', start_time: '07:30', end_time: '19:30', available: 1 },
+          { date: '2030-01-19', start_time: '15:00', end_time: '03:00', end_date: '2030-01-20', available: 1 },
+        ],
+      }) as any,
+    );
+
+    c.onDateSelected('2030-01-19');
+    TestBed.flushEffects();
+
+    expect(bookingService.getAvailability).toHaveBeenCalledWith(12606, '2030-01-19', '2030-01-19', 41);
+    expect(c.freeBookingSlots()).toEqual([
+      { time: '07:00', endTime: '19:00' },
+      { time: '07:30', endTime: '19:30' },
+      { time: '15:00', endTime: '03:00' },
+    ]);
+    // Punto 3: the end day is said, in a. m./p. m.
+    expect(c.endsOnLabel('15:00', '03:00')).toBe('termina el dom 3:00 a. m.');
+    expect(c.endsOnLabel('07:00', '19:00')).toBeNull();
+    expect(c.formatTime('15:00')).toBe('3:00 p. m.');
+  });
+
+  it('QUI-1155 pulido: un día cerrado no ofrece entradas; si el servidor falla queda la rejilla de antes', () => {
+    const c = create({ id: 12607, name: 'Tour 12 h', booking_mode: 'free_booking', service_duration_minutes: 720 });
+    bookingService.getAvailability.and.returnValue(of({ success: true, data: [] }) as any);
+    c.onDateSelected('2030-01-20');
+    TestBed.flushEffects();
+    expect(c.freeBookingSlots()).toEqual([]);
+
+    bookingService.getAvailability.and.returnValue(throwError(() => new Error('offline')));
+    c.onDateSelected('2030-01-21');
+    TestBed.flushEffects();
+    expect(c.freeBookingSlots()).toHaveSize(20);
+    expect(c.freeBookingSlots()[0]).toEqual({ time: '08:00', endTime: '20:00' });
+  });
+
+  it('no regresión: con profesional la página no pide entradas de reserva libre', () => {
+    const c = create({ id: 7, name: 'Corte', booking_mode: 'provider_required', service_duration_minutes: 60 });
+    c.onDateSelected('2030-01-19');
+    TestBed.flushEffects();
+    expect(bookingService.getAvailability).not.toHaveBeenCalled();
   });
 });
 
@@ -371,6 +545,54 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
 
     c.onSlotSelected({ start_time: '06:30', end_time: '10:30' } as any);
     expect(c.selectedSlot()?.start_time).toBe('06:30');
+  });
+
+  it('QUI-1166 P2-9: un plan con estación que cobra para reservar cotiza el anticipo con sus personas y evento', () => {
+    const hourly = {
+      ...plan,
+      requires_station: true,
+      service_duration_minutes: 240,
+      service_duration_unit: 'hour',
+    };
+    const sheet = {
+      ...planSheet,
+      is_multi_day: false,
+      duration_days: 1,
+      duration_nights: null,
+      duration_minutes: 240,
+      duration_unit: 'hour',
+      departures: [{ id: 9, departure_date: '2030-01-20', departure_time: null, seats_available: 4, price: null }],
+    };
+    const c = create(hourly, sheet);
+    c.onPaxAdultsChange(3);
+    c.onPaxChildrenChange(1);
+    c.selectedDate.set('2030-01-15');
+    c.selectedSlot.set({ date: '2030-01-15', start_time: '10:00', end_time: '14:00', station_id: 3, charges_online: true } as any);
+    TestBed.tick();
+
+    expect(c.isPlan()).toBeTrue();
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(55, 3, '2030-01-15', '10:00', undefined, {
+      pax_adults: 3,
+      pax_children: 1,
+    });
+
+    // Another group size changes the package price, so the amount to reserve is quoted again.
+    c.onPaxAdultsChange(4);
+    TestBed.tick();
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(55, 3, '2030-01-15', '10:00', undefined, {
+      pax_adults: 4,
+      pax_children: 1,
+    });
+
+    // The chosen event travels too (the server prices its override).
+    c.onDepartureSelected(sheet.departures[0]);
+    c.selectedSlot.set({ date: '2030-01-20', start_time: '10:00', end_time: '14:00', station_id: 3, charges_online: true } as any);
+    TestBed.tick();
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(55, 3, '2030-01-20', '10:00', undefined, {
+      pax_adults: 4,
+      pax_children: 1,
+      departure_id: 9,
+    });
   });
 
   it('arranca con los adultos en el mínimo del plan y valida el máximo', () => {

@@ -6,13 +6,18 @@ import { PayrollRules } from './interfaces/payroll-rules.interface';
 import { PayrollRulesService } from './payroll-rules.service';
 import { AdvancesService } from '../advances/advances.service';
 import { NoveltiesService } from '../novelties/novelties.service';
-import { valuateNovelty, ValuatedNovelty } from './novelty-valuation';
+import {
+  PayrollNoveltyRecord,
+  valuateNovelty,
+  ValuatedNovelty,
+} from './novelty-valuation';
 import {
   EXONERATION_MAX_SMMLV,
   FSP_SOLIDARITY_RATE,
   IBC_MAX_SMMLV,
   IBC_MIN_SMMLV,
   INTEGRAL_IBC_FACTOR,
+  commercialDaysInclusive,
   getFspRate,
 } from './colombian-rules';
 import {
@@ -177,6 +182,25 @@ export interface PayrollItemCalculation {
   net_pay: number;
 }
 
+/** FV3 · TV3: read-only projection of a new run (see `previewForPeriod`). */
+export interface PayrollPeriodPreview {
+  worked_days: number;
+  employees: Array<{
+    id: number;
+    employee_code: string | null;
+    first_name: string | null;
+    last_name: string | null;
+    document_number: string | null;
+  }>;
+  calculations: PayrollItemCalculation[];
+  totals: {
+    total_earnings: number;
+    total_deductions: number;
+    total_employer_costs: number;
+    total_net_pay: number;
+  };
+}
+
 @Injectable()
 export class PayrollCalculationService {
   private readonly logger = new Logger(PayrollCalculationService.name);
@@ -198,24 +222,9 @@ export class PayrollCalculationService {
     store_id: number | null,
     rules: PayrollRules,
   ): Promise<PayrollItemCalculation[]> {
-    const where: Prisma.employeesWhereInput = {
-      status: 'active',
-      hire_date: { lte: period_end },
-      ...(store_id && {
-        employee_stores: {
-          some: { store_id, status: 'active' },
-        },
-      }),
-    };
-
-    const employees = await this.prisma.employees.findMany({ where });
-
-    if (employees.length === 0) {
-      throw new VendixHttpException(ErrorCodes.PAYROLL_CALC_001);
-    }
+    const employees = await this.loadRunEmployees(period_end, store_id);
 
     const worked_days = this.calculateWorkedDays(period_start, period_end);
-    const calculations: PayrollItemCalculation[] = [];
     const payroll_run = await this.prisma.payroll_runs.findFirst({
       where: { id: payroll_run_id },
       select: { id: true, accounting_entity_id: true },
@@ -233,15 +242,13 @@ export class PayrollCalculationService {
       payroll_run.accounting_entity_id ?? null,
     );
 
+    // A recalculation must not deduct the same installments twice: give back
+    // whatever this run already applied BEFORE computing the new deductions
+    // (the items that carried them are replaced by the transaction below).
+    await this.advances_service.revertDeductionsForRun(payroll_run_id);
+
     // Pre-fetch advance deductions for all employees
-    const advance_deductions_map = new Map<number, number>();
-    for (const employee of employees) {
-      const deduction =
-        await this.advances_service.calculateDeductionForPayroll(employee.id);
-      if (deduction > 0) {
-        advance_deductions_map.set(employee.id, deduction);
-      }
-    }
+    const advance_deductions_map = await this.loadAdvanceDeductions(employees);
 
     // Load payroll novelties for the period:
     // - pending novelties overlapping the period (first calculation), plus
@@ -268,75 +275,15 @@ export class PayrollCalculationService {
       ),
     ];
 
-    const novelties_by_employee = new Map<number, ValuatedNovelty[]>();
-    for (const employee of employees) {
-      const employee_novelties = run_novelties.filter(
-        (novelty) => novelty.employee_id === employee.id,
-      );
-      if (employee_novelties.length === 0) continue;
-      novelties_by_employee.set(
-        employee.id,
-        employee_novelties.map((novelty) =>
-          valuateNovelty(novelty, Number(employee.base_salary), rules),
-        ),
-      );
-    }
-
-    // Resolve art. 387 ET fiscal profiles for all employees in one query
-    // (so a N+1 doesn't sneak into the calculation loop). Missing profiles
-    // are silently treated as "no deductions" — historical behavior.
-    const fiscal_profiles_map = new Map<
-      number,
-      {
-        dependents_count: number;
-        housing_interest_monthly: number;
-        prepaid_medicine_monthly: number;
-        voluntary_pension_monthly: number;
-        afc_monthly: number;
-        retention_procedure: RetentionProcedure;
-        fixed_retention_rate: number | null;
-      }
-    >();
-    if (employee_ids.length > 0) {
-      const unscoped = this.prisma.withoutScope() as any;
-      const profiles = await unscoped.employee_fiscal_profiles.findMany({
-        where: { employee_id: { in: employee_ids } },
-      });
-      for (const row of profiles) {
-        fiscal_profiles_map.set(row.employee_id, {
-          dependents_count: row.dependents_count,
-          housing_interest_monthly: Number(row.housing_interest_monthly),
-          prepaid_medicine_monthly: Number(row.prepaid_medicine_monthly),
-          voluntary_pension_monthly: Number(row.voluntary_pension_monthly),
-          afc_monthly: Number(row.afc_monthly),
-          retention_procedure: row.retention_procedure as RetentionProcedure,
-          fixed_retention_rate:
-            row.fixed_retention_rate != null
-              ? Number(row.fixed_retention_rate)
-              : null,
-        });
-      }
-    }
-
-    for (const employee of employees) {
-      const advance_deduction = advance_deductions_map.get(employee.id) || 0;
-      const calc = this.calculateEmployeePayroll(
-        {
-          id: employee.id,
-          base_salary: employee.base_salary,
-          arl_risk_level: employee.arl_risk_level,
-          salary_type: employee.salary_type,
-          fiscal_profile: fiscal_profiles_map.get(employee.id),
-        },
-        worked_days,
-        rules,
-        advance_deduction,
-        uvt_value,
-        fiscal_year,
-        novelties_by_employee.get(employee.id) || [],
-      );
-      calculations.push(calc);
-    }
+    const calculations = await this.calculateEmployees({
+      employees,
+      worked_days,
+      rules,
+      uvt_value,
+      fiscal_year,
+      run_novelties,
+      advance_deductions_map,
+    });
 
     // Persist payroll items in a transaction
     await this.prisma.$transaction(async (tx: any) => {
@@ -429,6 +376,205 @@ export class PayrollCalculationService {
     );
 
     return calculations;
+  }
+
+  /**
+   * FV3 · TV3: what a NEW run of this period would liquidate, without
+   * writing anything — the preview Vex shows before creating a run. Same
+   * employees, rules, novelties (pending ones: a new run has none applied),
+   * advance installments, art. 387 profiles and UVT as `calculateForRun`, so
+   * the totals match what «Calcular» produces right after creating the run.
+   */
+  async previewForPeriod(input: {
+    period_start: Date;
+    period_end: Date;
+    store_id: number | null;
+    accounting_entity_id: number | null;
+    rules: PayrollRules;
+  }): Promise<PayrollPeriodPreview> {
+    const { period_start, period_end, store_id, rules } = input;
+    const employees = await this.loadRunEmployees(period_end, store_id);
+    const worked_days = this.calculateWorkedDays(period_start, period_end);
+    const fiscal_year = period_start.getFullYear();
+    const uvt_value = await this.payroll_rules_service.getUvtValueForYear(
+      fiscal_year,
+      input.accounting_entity_id ?? null,
+    );
+    const advance_deductions_map = await this.loadAdvanceDeductions(employees);
+    const run_novelties = await this.novelties_service.findPendingForPeriod(
+      employees.map((employee) => employee.id),
+      period_start,
+      period_end,
+    );
+    const calculations = await this.calculateEmployees({
+      employees,
+      worked_days,
+      rules,
+      uvt_value,
+      fiscal_year,
+      run_novelties,
+      advance_deductions_map,
+    });
+    const sum = (pick: (c: PayrollItemCalculation) => number) =>
+      this.round(calculations.reduce((total, c) => total + pick(c), 0));
+    return {
+      worked_days,
+      employees: employees.map((employee) => ({
+        id: employee.id,
+        employee_code: employee.employee_code,
+        first_name: employee.first_name,
+        last_name: employee.last_name,
+        document_number: employee.document_number,
+      })),
+      calculations,
+      totals: {
+        total_earnings: sum((c) => c.total_earnings),
+        total_deductions: sum((c) => c.total_deductions),
+        total_employer_costs: sum((c) => c.total_employer_costs),
+        total_net_pay: sum((c) => c.net_pay),
+      },
+    };
+  }
+
+  /** Active employees hired by the end of the period (in the store, if any). */
+  private async loadRunEmployees(period_end: Date, store_id: number | null) {
+    const where: Prisma.employeesWhereInput = {
+      status: 'active',
+      hire_date: { lte: period_end },
+      ...(store_id && {
+        employee_stores: {
+          some: { store_id, status: 'active' },
+        },
+      }),
+    };
+
+    const employees = await this.prisma.employees.findMany({ where });
+
+    if (employees.length === 0) {
+      throw new VendixHttpException(ErrorCodes.PAYROLL_CALC_001);
+    }
+    return employees;
+  }
+
+  private async loadAdvanceDeductions(
+    employees: Array<{ id: number }>,
+  ): Promise<Map<number, number>> {
+    const advance_deductions_map = new Map<number, number>();
+    for (const employee of employees) {
+      const deduction =
+        await this.advances_service.calculateDeductionForPayroll(employee.id);
+      if (deduction > 0) {
+        advance_deductions_map.set(employee.id, deduction);
+      }
+    }
+    return advance_deductions_map;
+  }
+
+  /** Values novelties, reads art. 387 profiles and runs the pure engine. */
+  private async calculateEmployees(input: {
+    employees: Array<
+      Pick<
+        EmployeeCalculationInput,
+        'id' | 'base_salary' | 'arl_risk_level' | 'salary_type'
+      >
+    >;
+    worked_days: number;
+    rules: PayrollRules;
+    uvt_value: number | null;
+    fiscal_year: number;
+    run_novelties: Array<PayrollNoveltyRecord & { employee_id: number }>;
+    advance_deductions_map: Map<number, number>;
+  }): Promise<PayrollItemCalculation[]> {
+    const {
+      employees,
+      worked_days,
+      rules,
+      uvt_value,
+      fiscal_year,
+      run_novelties,
+      advance_deductions_map,
+    } = input;
+    const employee_ids = employees.map((employee) => employee.id);
+    const calculations: PayrollItemCalculation[] = [];
+    const novelties_by_employee = new Map<number, ValuatedNovelty[]>();
+    for (const employee of employees) {
+      const employee_novelties = run_novelties.filter(
+        (novelty) => novelty.employee_id === employee.id,
+      );
+      if (employee_novelties.length === 0) continue;
+      novelties_by_employee.set(
+        employee.id,
+        employee_novelties.map((novelty) =>
+          valuateNovelty(novelty, Number(employee.base_salary), rules),
+        ),
+      );
+    }
+
+    // Resolve art. 387 ET fiscal profiles for all employees in one query
+    // (so a N+1 doesn't sneak into the calculation loop). Missing profiles
+    // are silently treated as "no deductions" — historical behavior.
+    const fiscal_profiles_map = new Map<
+      number,
+      {
+        dependents_count: number;
+        housing_interest_monthly: number;
+        prepaid_medicine_monthly: number;
+        voluntary_pension_monthly: number;
+        afc_monthly: number;
+        retention_procedure: RetentionProcedure;
+        fixed_retention_rate: number | null;
+      }
+    >();
+    if (employee_ids.length > 0) {
+      const unscoped = this.prisma.withoutScope() as any;
+      const profiles = await unscoped.employee_fiscal_profiles.findMany({
+        where: { employee_id: { in: employee_ids } },
+      });
+      for (const row of profiles) {
+        fiscal_profiles_map.set(row.employee_id, {
+          dependents_count: row.dependents_count,
+          housing_interest_monthly: Number(row.housing_interest_monthly),
+          prepaid_medicine_monthly: Number(row.prepaid_medicine_monthly),
+          voluntary_pension_monthly: Number(row.voluntary_pension_monthly),
+          afc_monthly: Number(row.afc_monthly),
+          retention_procedure: row.retention_procedure as RetentionProcedure,
+          fixed_retention_rate:
+            row.fixed_retention_rate != null
+              ? Number(row.fixed_retention_rate)
+              : null,
+        });
+      }
+    }
+
+    for (const employee of employees) {
+      const advance_deduction = advance_deductions_map.get(employee.id) || 0;
+      const calc = this.calculateEmployeePayroll(
+        {
+          id: employee.id,
+          base_salary: employee.base_salary,
+          arl_risk_level: employee.arl_risk_level,
+          salary_type: employee.salary_type,
+          fiscal_profile: fiscal_profiles_map.get(employee.id),
+        },
+        worked_days,
+        rules,
+        advance_deduction,
+        uvt_value,
+        fiscal_year,
+        novelties_by_employee.get(employee.id) || [],
+      );
+      calculations.push(calc);
+    }
+
+    return calculations;
+  }
+
+  /**
+   * Give back the advance deductions a run applied (used when the run is
+   * cancelled; recalculation does it internally in `calculateForRun`).
+   */
+  async revertAdvanceDeductions(payroll_run_id: number): Promise<void> {
+    await this.advances_service.revertDeductionsForRun(payroll_run_id);
   }
 
   /**
@@ -597,7 +743,7 @@ export class PayrollCalculationService {
           break;
         case 'other_deduction':
           other_deduction_entries.push({
-            description: `Novedad #${novelty.novelty_id}`,
+            description: 'Otra deducción',
             amount: novelty.amount,
           });
           break;
@@ -871,22 +1017,10 @@ export class PayrollCalculationService {
    * Calculate worked days between two dates using Colombian 30-day month standard.
    */
   private calculateWorkedDays(period_start: Date, period_end: Date): number {
-    const start = new Date(period_start);
-    const end = new Date(period_end);
-
-    const start_year = start.getFullYear();
-    const start_month = start.getMonth();
-    const start_day = Math.min(start.getDate(), 30);
-
-    const end_year = end.getFullYear();
-    const end_month = end.getMonth();
-    const end_day = Math.min(end.getDate(), 30);
-
-    const days =
-      (end_year - start_year) * 360 +
-      (end_month - start_month) * 30 +
-      (end_day - start_day) +
-      1; // inclusive
+    const days = commercialDaysInclusive(
+      new Date(period_start),
+      new Date(period_end),
+    );
 
     return Math.min(Math.max(days, 1), 30);
   }

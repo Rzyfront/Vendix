@@ -359,6 +359,22 @@ export const updateStoreLogo = createAction(
   props<{ logo_url: string | null }>(),
 );
 
+/**
+ * QUI-1003 — el sidebar pinta el slug desde `user.store.slug` del snapshot de
+ * auth, que sólo se hidrataba en login, y el cambio de entorno busca la tienda
+ * por slug. Tras editar el slug (Configuración → General o Tiendas de la
+ * organización) se parcha aquí, igual que el logo: `user.store` si es la tienda
+ * de la sesión y la entrada con ese id en `user.stores`. El layout de
+ * organización escucha esta misma acción para su submenú «Tiendas».
+ *
+ * `store_id` opcional: sin él, la tienda es la de la sesión (la organización
+ * puede editar cualquiera de sus tiendas y lo envía siempre).
+ */
+export const updateStoreSlug = createAction(
+  '[Auth] Update Store Slug',
+  props<{ slug: string; store_id?: number }>(),
+);
+
 // Update Store Settings Actions
 export const updateStoreSettings = createAction(
   '[Auth] Update Store Settings',

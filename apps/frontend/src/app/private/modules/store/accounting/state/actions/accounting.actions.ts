@@ -1,3 +1,4 @@
+import type { JournalEntryAdvancedFilters } from '../../components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.model';
 import { createAction, props } from '@ngrx/store';
 import {
   ChartAccount,
@@ -262,6 +263,16 @@ export const setStatusFilter = createAction(
   '[Accounting] Set Status Filter',
   props<{ status_filter: string }>(),
 );
+/** FT1 · RT1.4: «Sin documento origen» / «Manual». */
+export const setSourceStatusFilter = createAction(
+  '[Accounting] Set Source Status Filter',
+  props<{ source_status_filter: '' | 'without_source' | 'manual' }>(),
+);
+/** FT1 · RT1.4: asientos cuyo documento origen es de un tipo (Factura, Gasto…). */
+export const setSourceDocumentTypeFilter = createAction(
+  '[Accounting] Set Source Document Type Filter',
+  props<{ source_document_type_filter: string }>(),
+);
 export const setPeriodFilter = createAction(
   '[Accounting] Set Period Filter',
   props<{ period_filter: number | null }>(),
@@ -269,6 +280,16 @@ export const setPeriodFilter = createAction(
 export const setDateRange = createAction(
   '[Accounting] Set Date Range',
   props<{ date_from: string; date_to: string }>(),
+);
+/** FT2 · RT2.1: tipo de asiento. */
+export const setEntryTypeFilter = createAction(
+  '[Accounting] Set Entry Type Filter',
+  props<{ entry_type_filter: string }>(),
+);
+/** FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos. */
+export const setAdvancedFilters = createAction(
+  '[Accounting] Set Advanced Filters',
+  props<{ filters: JournalEntryAdvancedFilters }>(),
 );
 export const clearFilters = createAction('[Accounting] Clear Filters');
 

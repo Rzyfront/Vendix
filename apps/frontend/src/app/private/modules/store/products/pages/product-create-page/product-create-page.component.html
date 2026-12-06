@@ -1846,6 +1846,8 @@
               }
             </app-service-config-block>
 
+            <!-- QUI-1162: sin reserva previa no hay agenda; la duración queda si es la base del cobro por hora o si el servicio usa estación. -->
+            @if (serviceAgenda().duration) {
             <app-service-config-block step="2" title="Duración" [summary]="serviceDurationSummary()">
               <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2 items-end">
                 <app-input
@@ -1865,7 +1867,7 @@
                   customWrapperClass="!mt-0 w-28 sm:w-32"
                 ></app-selector>
               </div>
-              @if (isDayLongServiceForm()) {
+              @if (serviceAgenda().arrivalTime && isDayLongServiceForm()) {
                 <app-input
                   label="Hora de llegada (opcional)"
                   type="time"
@@ -1876,8 +1878,9 @@
                 ></app-input>
               }
             </app-service-config-block>
+            }
 
-            <app-service-config-block step="3" title="Cobro" [summary]="servicePricingSummary()">
+            <app-service-config-block [step]="serviceAgenda().duration ? 3 : 2" title="Cobro" [summary]="servicePricingSummary()">
               <app-selector
                 label="Tipo de cobro"
                 [options]="servicePricingTypeOptions"
@@ -1910,7 +1913,7 @@
               }
             </app-service-config-block>
 
-            @if (isPackageService()) {
+            @if (isPackageService() && serviceAgenda().packagePlan) {
               <app-service-plan-section
                 [form]="productForm"
                 [productId]="productId"
@@ -1935,6 +1938,7 @@
                  y el operador debe poder setear el flag aunque aún no
                  haya elegido modalidad. Para servicios virtuales el
                  flag es inocuo (no se consulta en el booking flow). -->
+            @if (serviceAgenda().homeService) {
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <app-setting-toggle
                 formControlName="is_eligible_for_home_service"
@@ -1943,6 +1947,7 @@
               >
               </app-setting-toggle>
             </div>
+            }
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               @if (isServiceIndustry()) {
@@ -2628,19 +2633,20 @@
                     <div class="flex items-center gap-2">
                       <span
                         class="text-xl font-bold"
-                        [class.text-amber-600]="totalStockReserved > 0"
-                        [class.text-text-muted]="totalStockReserved === 0"
+                        [class.text-amber-600]="reservedIndicatorTotal > 0"
+                        [class.text-text-muted]="reservedIndicatorTotal === 0"
                       >
-                        {{ totalStockReserved }}
+                        {{ reservedIndicatorTotal }}
                       </span>
-                      @if (totalStockReserved > 0) {
+                      @if (reservedIndicatorTotal > 0) {
                         <button
                           type="button"
                           (click)="releaseReservations()"
-                          [disabled]="isReleasingReservations"
+                          [disabled]="!canReleaseReservations()"
+                          [title]="releaseReservationsTitle()"
                           class="text-[10px] font-bold text-white bg-destructive hover:bg-destructive/90 px-2.5 py-1 rounded-lg shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          @if (isReleasingReservations) {
+                          @if (isReleasingReservations()) {
                             <app-icon
                               name="loader-2"
                               size="10"
@@ -2672,6 +2678,12 @@
                     >
                   </div>
                 </div>
+                <!-- QUI-575: reservas activas por orden (mini sección + modal) -->
+                <app-product-reservations
+                  [productId]="product?.id ?? null"
+                  (changed)="onReservationsChanged()"
+                  (totalChange)="reservationsReadTotal.set($event)"
+                />
                 @if (!isService) {
                 <div class="mt-2 p-2.5 bg-surface rounded-lg border border-border flex items-center justify-between text-xs">
                   <div class="flex items-center gap-1.5 text-text-muted">
@@ -3573,7 +3585,7 @@
                             </div>
                           </div>
                         }
-                        @if (isService) {
+                        @if (isService && serviceAgenda().duration) {
                           <div class="col-span-2 grid grid-cols-[1fr_auto] gap-2 items-end">
                             <app-input
                               label="Duración"
@@ -3694,7 +3706,7 @@
                         Stock
                       </th>
                     }
-                    @if (isService) {
+                    @if (isService && serviceAgenda().duration) {
                       <th
                         class="px-3 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
                       >
@@ -3914,7 +3926,7 @@
                         </td>
                       }
                       <!-- Duration (service variants) -->
-                      @if (isService) {
+                      @if (isService && serviceAgenda().duration) {
                         <td class="px-3 py-2">
                           <div class="flex items-center gap-1 min-w-[11rem]">
                             <app-input
@@ -4135,16 +4147,17 @@
         </p>
         <div class="flex items-center justify-between">
           <p class="text-2xl font-bold text-text-primary">
-            {{ totalStockReserved }}
+            {{ reservedIndicatorTotal }}
           </p>
-          @if (totalStockReserved > 0) {
+          @if (reservedIndicatorTotal > 0) {
             <button
               type="button"
               (click)="releaseReservations()"
-              [disabled]="isReleasingReservations"
+              [disabled]="!canReleaseReservations()"
+              [title]="releaseReservationsTitle()"
               class="text-[10px] font-bold text-destructive hover:text-destructive/80 bg-destructive/10 hover:bg-destructive/20 px-2 py-1 rounded-lg transition-colors disabled:opacity-50"
             >
-              @if (isReleasingReservations) {
+              @if (isReleasingReservations()) {
                 <app-icon
                   name="loader-2"
                   size="12"

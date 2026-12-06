@@ -179,13 +179,26 @@ export class PosFiscalStatusComponent {
   );
 
   /**
-   * `not_applicable` NO se pinta. Una tienda que no factura electrónicamente no
-   * tiene por qué ver un cartel gris en cada venta explicándole algo que no le
-   * incumbe; el indicador simplemente no existe para ella.
+   * QUI-1161: venta con todas sus líneas en $0. La tienda SÍ factura
+   * electrónicamente, así que el cajero espera ver el documento: se le dice por
+   * qué no hay, en tono informativo y sin botón (no hay nada que reintentar).
+   */
+  readonly nothingToInvoice = computed(
+    () =>
+      this.state() === 'not_applicable' &&
+      this.status()?.reason === 'nothing_to_invoice',
+  );
+
+  /**
+   * `not_applicable` NO se pinta, salvo `nothingToInvoice`. Una tienda que no
+   * factura electrónicamente no tiene por qué ver un cartel gris en cada venta
+   * explicándole algo que no le incumbe; el indicador simplemente no existe
+   * para ella.
    */
   readonly visible = computed(() => {
     const state = this.state();
-    return state !== null && state !== 'not_applicable';
+    if (state === null) return false;
+    return state !== 'not_applicable' || this.nothingToInvoice();
   });
 
   readonly message = computed(() => this.status()?.message ?? '');
@@ -214,7 +227,7 @@ export class PosFiscalStatusComponent {
       case 'failed':
         return 'Documento no emitido';
       default:
-        return '';
+        return this.nothingToInvoice() ? 'Sin factura electrónica' : '';
     }
   });
 
@@ -229,7 +242,7 @@ export class PosFiscalStatusComponent {
       case 'failed':
         return 'alert-triangle';
       default:
-        return 'file-text';
+        return this.nothingToInvoice() ? 'info' : 'file-text';
     }
   });
 

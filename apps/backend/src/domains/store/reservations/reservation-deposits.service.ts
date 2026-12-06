@@ -28,6 +28,12 @@ import {
 } from '../service-sessions/utils/session-order-lines.util';
 import type { BookingDepositDto, DepositDecisionDto } from './dto';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
+import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import {
+  formatMoneyEs,
+  stationBookingCharge,
+  type StationBookingCharge,
+} from '../service-stations/station-booking-charge.util';
 
 type Tx = Prisma.TransactionClient;
 
@@ -132,6 +138,10 @@ export class ReservationDepositsService {
             cancel_refund_hours: true,
             leftover_policy: true,
             reservation_fee_tax_category_id: true,
+            // QUI-1166: the charge rule reads the "cobro para reservar" too.
+            booking_prepay_mode: true,
+            booking_prepay_percent: true,
+            booking_prepay_amount: true,
           },
         },
       },
@@ -170,6 +180,11 @@ export class ReservationDepositsService {
     const policy = allocation?.station.deposit_policy ?? 'none';
     const pendingRow = rows.find((row) => row.payment_request_id != null) ?? null;
     if (policy === 'none' && balance.received === 0 && !pendingRow) return null;
+    // QUI-1166: with a rental price the deposit is the minimum payment of the rental (the `prepay` block);
+    // there is no consumable deposit to show unless one was already taken (bookings made before the rule).
+    if (balance.received === 0 && !pendingRow && (await this.chargeOf(store_id, bookingId, allocation?.station ?? null)).mode === 'rental') {
+      return null;
+    }
     const request = pendingRow?.payment_request_id
       ? await this.prisma.payment_requests.findFirst({
           where: { id: pendingRow.payment_request_id },
@@ -196,6 +211,126 @@ export class ReservationDepositsService {
     };
   }
 
+  // ------------------------------------------------ charge to reserve
+
+  /** QUI-1166: the station rule applied to the booking's frozen quote. */
+  private async chargeOf(
+    storeId: number,
+    bookingId: number,
+    station: Parameters<typeof stationBookingCharge>[0],
+  ): Promise<StationBookingCharge> {
+    if (!station) return stationBookingCharge(null, null);
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id: bookingId, store_id: storeId },
+      select: { quoted_amount: true },
+    });
+    return stationBookingCharge(station, booking?.quoted_amount ?? null);
+  }
+
+  /**
+   * QUI-1166: what the station asks this booking to have paid to be reserved and how much is in. `rental`
+   * counts the payments of the booking's order; `consumable` the deposit received. A consumable deposit taken
+   * before the rule (a rental station) still counts, so those bookings keep working.
+   */
+  async chargeStatus(bookingId: number): Promise<StationBookingCharge & { paid_cents: number; met: boolean }> {
+    const storeId = this.requireStoreId();
+    const allocation = await this.stationRulesOfBooking(this.prisma, storeId, bookingId);
+    const charge = await this.chargeOf(storeId, bookingId, allocation?.station ?? null);
+    if (charge.mode === 'none') return { ...charge, paid_cents: 0, met: true };
+    const deposit = await this.deposits.balanceOf({ bookingId });
+    let paidCents = toCents(deposit.received);
+    if (charge.mode === 'rental') {
+      const booking = await this.prisma.bookings.findFirst({ where: { id: bookingId, store_id: storeId }, select: { order_id: true } });
+      const order = booking?.order_id != null
+        ? await this.prisma.orders.findFirst({
+            where: { id: booking.order_id, store_id: storeId },
+            select: { state: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          })
+        : null;
+      if (order && order.state !== 'cancelled') paidCents += toCents(getSettledOrderAmount(order));
+    }
+    return { ...charge, paid_cents: paidCents, met: paidCents >= charge.min_cents };
+  }
+
+  /** QUI-1166: «Confirmar» and «Iniciar» never reserve a station booking without its deposit. */
+  async assertChargeMet(bookingId: number, action: 'confirmar' | 'iniciar'): Promise<void> {
+    const status = await this.chargeStatus(bookingId);
+    if (status.met) return;
+    const missing = formatMoneyEs(status.min_cents - status.paid_cents);
+    throw new VendixHttpException(
+      ErrorCodes.STATION_BOOKING_021,
+      status.mode === 'rental'
+        ? `Esta estación exige un anticipo de ${formatMoneyEs(status.min_cents)} del alquiler. Falta ${missing}: regístralo con «Registrar pago» antes de ${action}.`
+        : `Esta estación exige un anticipo de ${formatMoneyEs(status.min_cents)}. Falta ${missing}: regístralo con «Registrar anticipo» antes de ${action}.`,
+    );
+  }
+
+  /**
+   * QUI-1166 «Registrar anticipo»: the consumable deposit of a booking ($0 rental) received at the desk after it
+   * was created (the customer did not pay the link, or pays on arrival). Same ledger as the desk deposit of
+   * the booking form: wallet credit + 2805. Cancels the open link, and once the minimum is in the pending
+   * booking and its held slot are confirmed.
+   */
+  async receiveInPerson(
+    bookingId: number,
+    dto: { amount: number; method?: string; store_payment_method_id?: number; request_id: string },
+  ): Promise<BookingDepositBlock | null> {
+    const storeId = this.requireStoreId();
+    const userId = RequestContextService.getUserId() ?? null;
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id: bookingId, store_id: storeId },
+      select: { id: true, status: true, customer_id: true },
+    });
+    if (!booking) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_005);
+    if (!['pending', 'confirmed', 'arriving', 'attending'].includes(booking.status)) {
+      throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
+    }
+    if (!booking.customer_id) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_008);
+    const status = await this.chargeStatus(bookingId);
+    if (status.mode !== 'consumable') {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_002,
+        status.mode === 'rental'
+          ? 'En esta estación el anticipo es el pago mínimo del alquiler: regístralo con «Registrar pago».'
+          : 'Esta estación no exige anticipo.',
+      );
+    }
+    const missingCents = Math.max(0, status.min_cents - status.paid_cents);
+    if (toCents(dto.amount) < missingCents) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_003,
+        `El anticipo mínimo que falta es ${formatMoneyEs(missingCents)}.`,
+      );
+    }
+    await this.assertCashGate();
+    const received = await this.prisma.$transaction(async (tx) => {
+      await this.cancelPendingInTx(tx, storeId, bookingId);
+      const done = await this.deposits.receiveInTx(tx, {
+        store_id: storeId,
+        customer_id: booking.customer_id,
+        booking_id: bookingId,
+        amount: dto.amount,
+        method: dto.method ?? 'cash',
+        store_payment_method_id: dto.store_payment_method_id ?? null,
+        request_id: dto.request_id,
+        user_id: userId,
+      });
+      // The minimum is in: the pending booking and the slot held for its payment are reserved.
+      await tx.service_allocations.updateMany({
+        where: { store_id: storeId, booking_id: bookingId, state: { in: ['held', 'payment_pending'] } },
+        data: { state: 'confirmed', expires_at: null, updated_at: new Date() },
+      });
+      await tx.bookings.updateMany({
+        where: { id: bookingId, store_id: storeId, status: 'pending' },
+        data: { status: booking_status_enum.confirmed, expires_at: null, updated_at: new Date() },
+      });
+      return done;
+    });
+    this.announceDeposit(received.event ? { event: received.event } : null);
+    const detail = await this.prisma.bookings.findFirst({ where: { id: bookingId }, select: { deposit_decision_due_at: true } });
+    return this.summary(bookingId, detail?.deposit_decision_due_at ?? null);
+  }
+
   // ------------------------------------------------- take it with a booking
 
   /**
@@ -220,10 +355,31 @@ export class ReservationDepositsService {
   } | null> {
     const station = await tx.service_stations.findFirst({
       where: { id: args.stationId, store_id: args.storeId },
-      select: { deposit_policy: true, deposit_amount: true, hold_minutes: true, name: true },
+      select: {
+        deposit_policy: true,
+        deposit_amount: true,
+        hold_minutes: true,
+        name: true,
+        booking_prepay_mode: true,
+        booking_prepay_percent: true,
+        booking_prepay_amount: true,
+      },
     });
     const policy = station?.deposit_policy ?? 'none';
     const deposit = args.deposit;
+    // QUI-1166: with a rental price the deposit is the minimum payment of the rental, collected on the booking's
+    // order ("Cobrar ahora" / "Enviar enlace" of the charge to reserve). Without it the booking stays pending:
+    // it cannot be confirmed nor started (STATION_BOOKING_021).
+    const quoted = await tx.bookings.findFirst({ where: { id: args.bookingId }, select: { quoted_amount: true } });
+    if (stationBookingCharge(station, quoted?.quoted_amount ?? null).mode === 'rental') {
+      if (deposit) {
+        throw new VendixHttpException(
+          ErrorCodes.STATION_BOOKING_022,
+          'En esta estación el anticipo es el pago mínimo del alquiler: regístralo con «Cobrar ahora» o «Enviar enlace».',
+        );
+      }
+      return null;
+    }
     if (!deposit) {
       if (policy === 'required') throw new VendixHttpException(ErrorCodes.STATION_BOOKING_001);
       return null;

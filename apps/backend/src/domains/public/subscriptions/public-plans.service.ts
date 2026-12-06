@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   AiPoolLimits,
   aiPoolLimitsFromPlan,
@@ -47,6 +47,12 @@ export interface PublicPlanFeatureDto {
   unit?: string | null;
 }
 
+/** Términos del plan para mostrarlos antes de aceptarlos (onboarding del aliado). */
+export interface PublicPlanTermsDto {
+  terms_text: string | null;
+  terms_version: number;
+}
+
 export interface PublicPlanDto {
   id: number;
   code: string;
@@ -58,6 +64,8 @@ export interface PublicPlanDto {
   currency: string;
   is_popular: boolean;
   is_ai_plan: boolean;
+  /** Vendix Factura API: plan del aliado, se paga por comercio y no tiene prueba. */
+  is_api_plan: boolean;
   is_promotional: boolean;
   sort_order: number;
   features: PublicPlanFeatureDto[];
@@ -189,6 +197,7 @@ export class PublicPlansService {
         currency: true,
         is_popular: true,
         is_ai_plan: true,
+        is_api_plan: true,
         is_promotional: true,
         sort_order: true,
         ai_feature_flags: true,
@@ -212,6 +221,7 @@ export class PublicPlansService {
       currency: plan.currency,
       is_popular: plan.is_popular,
       is_ai_plan: plan.is_ai_plan,
+      is_api_plan: plan.is_api_plan === true,
       is_promotional: plan.is_promotional,
       sort_order: plan.sort_order,
       features: parseFeatureMatrix(plan.feature_matrix),
@@ -222,5 +232,29 @@ export class PublicPlansService {
       plan_group_code: plan.plan_group_code,
       ai_pool: aiPoolLimitsFromPlan(plan),
     }));
+  }
+
+  /**
+   * Términos y versión de UN plan activo y público (mismos filtros que
+   * `findAll`). Solo lectura; un plan inexistente o no público es 404.
+   */
+  async findTerms(planId: number): Promise<PublicPlanTermsDto> {
+    const plan = await this.globalPrisma.subscription_plans.findFirst({
+      where: {
+        id: planId,
+        state: 'active',
+        archived_at: null,
+        resellable: true,
+        is_promotional: false,
+      },
+      select: { terms_text: true, terms_version: true },
+    });
+    if (!plan) {
+      throw new NotFoundException('Plan no encontrado');
+    }
+    return {
+      terms_text: plan.terms_text?.trim() ? plan.terms_text : null,
+      terms_version: plan.terms_version ?? 0,
+    };
   }
 }

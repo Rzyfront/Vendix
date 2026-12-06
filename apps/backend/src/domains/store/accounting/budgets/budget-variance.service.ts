@@ -34,6 +34,19 @@ export class BudgetVarianceService {
   }
 
   /**
+   * F1-R6 / R7 (P2-1): lo real de un presupuesto de la organización
+   * (`store_id null`) visto desde una tienda suma solo esa tienda; el
+   * consolidado de todas las tiendas queda para la organización.
+   */
+  private actualsStoreId(
+    budget_store_id: number | null,
+    context: { app_type?: string; store_id?: number | null },
+  ): number | null {
+    if (budget_store_id != null) return budget_store_id;
+    return context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null);
+  }
+
+  /**
    * Get variance report: budget vs actual
    * If month is given, compare that specific month; otherwise compare YTD totals
    */
@@ -47,7 +60,7 @@ export class BudgetVarianceService {
     // Get actual data from accounting entries using raw query
     const actuals = await this.getActualsByMonth(
       budget.fiscal_period_id,
-      budget.store_id,
+      this.actualsStoreId(budget.store_id, context),
       context.organization_id!,
     );
 
@@ -125,7 +138,7 @@ export class BudgetVarianceService {
 
     const actuals = await this.getActualsByMonth(
       budget.fiscal_period_id,
-      budget.store_id,
+      this.actualsStoreId(budget.store_id, context),
       context.organization_id!,
     );
 

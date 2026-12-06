@@ -33,7 +33,7 @@ export interface Booking {
   order?: BookingOrderSummary;
   provider_id?: number;
   station_id?: number;
-  provider?: { id: number; display_name?: string; avatar_url?: string; user?: { first_name: string | null; last_name: string | null } | null; employee?: { first_name: string; last_name: string } | null };
+  provider?: { id: number; display_name?: string; avatar_url?: string; is_active?: boolean; user?: { first_name: string | null; last_name: string | null } | null; employee?: { first_name: string; last_name: string } | null };
   checked_in_at?: string;
   confirmation_requested_at?: string;
   confirmation_deadline?: string;
@@ -91,6 +91,10 @@ export interface BookingPrepay {
   paid_amount: number;
   order_total: number;
   remaining: number;
+  /** QUI-1166: least the booking must have paid (the station's deposit or "cobro para reservar"). */
+  min_amount?: number;
+  /** QUI-1166: most that can be paid now (what the order still owes of the rental); 0 when nothing is payable. */
+  payable_max?: number;
   pending_request: {
     payment_request_id: number;
     amount: number;
@@ -107,6 +111,16 @@ export interface RegisterPrepayPaymentInput {
   reference?: string;
   /** One per dialog open: a double submit registers a single payment. */
   request_id?: string;
+}
+
+/** Body of `POST :id/deposit-payment` (QUI-1166 «Registrar anticipo»): the consumable deposit received in person. */
+export interface RegisterBookingDepositInput {
+  amount: number;
+  /** Canonical method type of the chosen store payment method (cash, card, bank_transfer...). */
+  method?: string;
+  store_payment_method_id?: number;
+  /** One per dialog open: a double submit registers a single deposit. */
+  request_id: string;
 }
 
 export type CancelLeftoverAction = 'refund' | 'credit' | 'retain';
@@ -167,6 +181,12 @@ export interface QueueBoardRow {
   /** Minutos hasta el inicio; negativo si la hora ya pasó. */
   minutes_to_start: number;
   priority: number;
+  /**
+   * QUI-1151: la orden de la reserva está cancelada. Se lista tachada con
+   * «Orden cancelada» y nunca es la siguiente en atención. Opcional para
+   * tolerar un backend anterior.
+   */
+  order_cancelled?: boolean;
 }
 
 /** Tablero del día de la pestaña Cola (solo lectura). */
@@ -228,6 +248,8 @@ export interface ProviderDateInfo {
   date: string;
   day_of_week: number;
   has_schedule: boolean;
+  /** QUI-972: free slots for the service on that day (present when product_id is sent). */
+  available_slot_count?: number;
   booking_count: number;
   bookings: Array<{
     id: number;
@@ -267,6 +289,8 @@ export interface CreateBookingDto {
   notes?: string;
   provider_id?: number;
   station_id?: number;
+  /** QUI-1165: where the service happens, as the POS configurator chose it. */
+  service_location_type?: 'home' | 'shop';
   /** QUI-1060 plan booking: chosen departure and group size. */
   departure_id?: number;
   pax_adults?: number;
@@ -274,6 +298,13 @@ export interface CreateBookingDto {
   skip_availability_check?: boolean;
   skip_order_creation?: boolean;
   deposit?: BookingDepositInput;
+  /**
+   * QUI-1158/QUI-1165: authorized edited final price of the booking's order (taxes
+   * included). Same rule as the POS line: `allow_pos_price_override` +
+   * `store:pos:price_override`; the server checks it again.
+   */
+  final_unit_price?: number;
+  price_override_reason?: string;
 }
 
 export interface RescheduleBookingDto {
@@ -467,4 +498,33 @@ export interface AvailableProvider {
   id: number;
   display_name: string;
   avatar_url?: string;
+}
+
+/**
+ * QUI-1157 — professionals free at the exact time of a booking about to be made
+ * (`GET availability/:productId/free-providers`). `checked: false` = saving does
+ * not check the agenda for this service (free booking, group package, no active
+ * professional): any professional of the service can be chosen.
+ */
+export interface FreeProvidersAtTime {
+  checked: boolean;
+  providers: AvailableProvider[];
+}
+
+/**
+ * QUI-1123 pulido — appointments of the chosen professional that a booking saved
+ * without checking the agenda overlaps (`GET availability/:productId/provider-conflicts`).
+ */
+export interface ProviderConflictsAtTime {
+  provider_name: string | null;
+  conflicts: Array<{
+    id: number;
+    booking_number: string;
+    date: string;
+    end_date: string | null;
+    start_time: string;
+    end_time: string;
+    customer_name: string;
+    service_name: string;
+  }>;
 }

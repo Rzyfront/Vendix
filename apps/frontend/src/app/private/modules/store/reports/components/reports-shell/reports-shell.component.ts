@@ -81,6 +81,7 @@ export class ReportsShellComponent {
     'balance-sheet': '/admin/accounting/reports/balance-sheet',
     'income-statement': '/admin/accounting/reports/income-statement',
     'general-ledger': '/admin/accounting/reports/general-ledger',
+    'subsidiary-ledger': '/admin/accounting/reports/subsidiary-ledger',
     'chart-of-accounts': '/admin/accounting/chart-of-accounts',
     'journal-entries': '/admin/accounting/journal-entries',
     'fixed-assets': '/admin/accounting/fixed-assets',
@@ -135,6 +136,15 @@ export class ReportsShellComponent {
       moduleKey: 'expenses',
       route: '/admin/expenses',
     },
+    // Resumen de nómina: lleva directo a las corridas (el resto de reportes de
+    // nómina usa el default de la categoría: /admin/payroll).
+    'payroll-summary': {
+      id: 'view-module',
+      label: 'Ver nómina',
+      icon: 'banknote',
+      moduleKey: 'payroll',
+      route: '/admin/payroll/runs',
+    },
     'cash-sessions': {
       id: 'view-module',
       label: 'Ver Cajas',
@@ -147,7 +157,7 @@ export class ReportsShellComponent {
   /** Category-level default actions. */
   private readonly CATEGORY_ACTION_DEFAULTS: Record<string, { id: string; label: string; icon: string; moduleKey?: string; route?: string }> = {
     accounting: { id: 'view-module', label: 'Ver Contabilidad', icon: 'scale', moduleKey: 'accounting', route: '/admin/accounting' },
-    payroll: { id: 'view-module', label: 'Ver Nomina', icon: 'banknote', moduleKey: 'payroll', route: '/admin/payroll' },
+    payroll: { id: 'view-module', label: 'Ver nómina', icon: 'banknote', moduleKey: 'payroll', route: '/admin/payroll' },
     hospitality: { id: 'view-module', label: 'Ver Recepción', icon: 'concierge-bell', moduleKey: 'hospitality_reservations', route: '/admin/hospitality/front-desk' },
   };
 
@@ -233,6 +243,8 @@ export class ReportsShellComponent {
     'inventory-movements': '/admin/analytics/inventory/movements',
     'inventory-movement-analysis': '/admin/analytics/inventory/movement-analysis',
     'inventory-ingredient-consumption': '/admin/analytics/inventory/ingredient-consumption',
+    'inventory-production-by-plant': '/admin/analytics/inventory/production-by-plant',
+    'inventory-consumption-by-plant': '/admin/analytics/inventory/production-by-plant',
     // Products
     'product-performance': '/admin/analytics/products/performance',
     'product-top-sellers': '/admin/analytics/products/top-sellers',

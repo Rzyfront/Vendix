@@ -245,6 +245,17 @@ export const VEX_COPY = {
     only_attached: (room: number) => `Solo se adjuntaron ${room} archivo(s).`,
     attach_failed: 'No se pudo adjuntar',
   },
+  /**
+   * FV0 · TV0.2 (RV0.2, P3 = A): responsibility notice on every confirmation
+   * of a fiscal or accounting change; never on queries or exports (R8).
+   */
+  responsibility: {
+    label: 'Aviso de responsabilidad',
+    standard:
+      'Este cambio en tus datos contables queda bajo tu responsabilidad. Revisa con cuidado antes de confirmar.',
+    strict:
+      'Este cambio en tus datos fiscales queda totalmente bajo tu responsabilidad y puede tener efectos ante la DIAN. Revisa con cuidado antes de confirmar.',
+  },
   plan: {
     brand: 'Vex',
     action_label: 'Acción propuesta por Vex',

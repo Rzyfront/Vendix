@@ -17,7 +17,7 @@ import { RegisterPrepayDialogComponent } from './register-prepay-dialog/register
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { finalize } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
-import { bookingPaymentUrl, bookingSeriesLabel } from '../../utils/booking-display.util';
+import { bookingMultiDaySpan, bookingPaymentUrl, bookingSeriesLabel } from '../../utils/booking-display.util';
 import { ProductsService } from '../../../products/services/products.service';
 import { Product } from '../../../products/interfaces/product.interface';
 import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
@@ -42,6 +42,9 @@ const ORDER_STATE_LABELS: Record<string, string> = {
   refunded: 'Reembolsada',
   finished: 'Finalizada',
 };
+
+/** QUI-972: why the targeted professional cannot take the rescheduled booking. */
+export type RescheduleProviderIssue = 'inactive' | 'no_schedule' | 'no_slots';
 
 @Component({
   selector: 'app-booking-detail-modal',
@@ -107,8 +110,59 @@ export class BookingDetailModalComponent {
   rescheduleProviderId = signal<number | null>(null);
   serviceProviders = signal<ServiceProvider[]>([]);
   providersLoading = signal(false);
-  // null = unknown (not loaded yet / free-booking skips provider dates).
-  providerHasSchedule = signal<boolean | null>(null);
+  // Why the targeted professional cannot take the booking; null = they can
+  // (or it is unknown yet / free-booking skips the provider path).
+  providerIssue = signal<RescheduleProviderIssue | null>(null);
+
+  /** QUI-972: other active professionals of the service the booking can move to. */
+  alternativeProviders = computed(() => {
+    const currentId = this.booking()?.provider_id ?? null;
+    return this.serviceProviders().filter((p) => p.id !== currentId);
+  });
+
+  /** The booking moves to another professional than the one it has now. */
+  switchedProvider = computed(() => {
+    const target = this.rescheduleProviderId();
+    return target != null && target !== (this.booking()?.provider_id ?? null);
+  });
+
+  /**
+   * QUI-972: show the professional picker when the current one cannot take
+   * the booking or the user already switched (so they can switch again or
+   * go back), and there is someone else to pick.
+   */
+  showProviderPicker = computed(
+    () =>
+      !this.isFreeBooking() &&
+      (this.providerIssue() !== null || this.switchedProvider()) &&
+      this.alternativeProviders().length > 0,
+  );
+
+  providerIssueMessage = computed(() => {
+    const issue = this.providerIssue();
+    const name = this.rescheduleProviderName() || 'Este profesional';
+    switch (issue) {
+      case 'inactive':
+        return `${name} está inactivo`;
+      case 'no_schedule':
+        return `${name} no tiene horario configurado`;
+      case 'no_slots':
+        return `${name} no tiene horarios disponibles para este servicio en los próximos 30 días`;
+      default:
+        return '';
+    }
+  });
+
+  /** What to do when no other professional can take the booking. */
+  providerIssueHint = computed(() => {
+    const issue = this.providerIssue();
+    if (!issue) return '';
+    if (this.showProviderPicker()) return 'Elige otro profesional para reagendar.';
+    if (issue === 'inactive') {
+      return 'Actívalo en Reservas → Profesionales o asigna otro profesional activo a este servicio.';
+    }
+    return 'Configura su horario en Reservas → Configuración de horarios o asigna otro profesional a este servicio.';
+  });
 
   isFreeBooking = computed(
     () => this.booking()?.product?.booking_mode === 'free_booking',
@@ -258,6 +312,8 @@ export class BookingDetailModalComponent {
   /** `prepay` block of the detail endpoint: what was paid and what is left to collect. */
   prepay = signal<BookingPrepay | null>(null);
   registerPaymentOpen = signal(false);
+  /** QUI-1166: which in-person charge the dialog registers: the rental prepay or the consumable deposit. */
+  registerKind = signal<'prepay' | 'deposit'>('prepay');
 
   /** The charge has money on it: show "Pagado" and ask what happens with it when cancelling. */
   hasPrepayPaid = computed(() => (this.prepay()?.paid_amount ?? 0) > 0);
@@ -279,6 +335,30 @@ export class BookingDetailModalComponent {
     if (!this.prepayHasRemaining()) return false;
     return !this.pendingDepositRequest();
   });
+
+  /**
+   * QUI-1166 «Registrar pago»: a pending, confirmed or «En sala» (arriving) booking whose order still owes part
+   * of the rental. The minimum is required (also to «Iniciar»); once met, the rest can still be paid here (up to `payable_max`).
+   */
+  canRegisterPrepay = computed(() => {
+    const b = this.booking();
+    const block = this.prepay();
+    if (!b || !block || !['pending', 'confirmed', 'arriving'].includes(b.status)) return false;
+    return Math.max(block.payable_max ?? 0, block.remaining) > 0;
+  });
+
+  /** QUI-1166 «Registrar anticipo»: the consumable deposit ($0 rental) the station asks and is not fully received. */
+  canRegisterDeposit = computed(() => {
+    const b = this.booking();
+    const dep = this.deposit();
+    if (!b || !dep || dep.required == null || dep.received >= dep.required) return false;
+    return ['pending', 'confirmed', 'arriving', 'attending'].includes(b.status);
+  });
+
+  openRegisterCharge(kind: 'prepay' | 'deposit'): void {
+    this.registerKind.set(kind);
+    this.registerPaymentOpen.set(true);
+  }
 
   /** Money is on the booking: cancelling it or a no-show needs an explicit decision. */
   hasDepositBalance = computed(() => (this.deposit()?.balance ?? 0) > 0);
@@ -364,6 +444,8 @@ export class BookingDetailModalComponent {
     if (children) parts.push(`${children} ${children === 1 ? 'niño' : 'niños'}`);
     return parts.join(' y ');
   });
+  /** QUI-1123 pulido: a booking of 24 h or more reads with its return day and days, not minutes. */
+  readonly multiDaySpan = computed(() => bookingMultiDaySpan(this.booking()));
   /** Return date of a multi-day plan booking (itinerary first, else the booking end date). */
   readonly planReturnDate = computed(() => {
     const b = this.booking();
@@ -478,7 +560,7 @@ export class BookingDetailModalComponent {
     const b = this.booking();
     this.rescheduling.set(true);
     this.rescheduleProviderId.set(b?.provider_id ?? null);
-    this.providerHasSchedule.set(null);
+    this.providerIssue.set(null);
     this.serviceProviders.set([]);
     this.loadServiceProviders();
     if (this.isFreeBooking()) {
@@ -497,7 +579,7 @@ export class BookingDetailModalComponent {
     this.selectedSlot.set(null);
     this.slots.set([]);
     this.rescheduleProviderId.set(null);
-    this.providerHasSchedule.set(null);
+    this.providerIssue.set(null);
   }
 
   private loadServiceProviders(): void {
@@ -517,6 +599,7 @@ export class BookingDetailModalComponent {
   selectRescheduleProvider(providerId: number): void {
     if (this.rescheduleProviderId() === providerId) return;
     this.rescheduleProviderId.set(providerId);
+    this.providerIssue.set(null);
     this.selectedDate.set('');
     this.selectedSlot.set(null);
     this.slots.set([]);
@@ -532,6 +615,15 @@ export class BookingDetailModalComponent {
       return;
     }
 
+    // QUI-972: an inactive professional cannot take the booking (the
+    // reschedule endpoint rejects them); say so instead of empty dates.
+    if (providerId === b?.provider_id && b?.provider?.is_active === false) {
+      this.providerIssue.set('inactive');
+      this.dates.set([]);
+      this.slots.set([]);
+      return;
+    }
+
     this.loadingDates.set(true);
     const today = new Date();
     const endDate = new Date(today);
@@ -539,18 +631,35 @@ export class BookingDetailModalComponent {
     const dateFrom = this.formatDateISO(today);
     const dateTo = this.formatDateISO(endDate);
 
+    // QUI-1100: `b.id` keeps the booking from filling its own day (a 12 h
+    // tour with a single guide), so that day stays selectable.
     this.reservationsService
-      .getProviderDates(providerId, dateFrom, dateTo, b?.product_id)
+      .getProviderDates(providerId, dateFrom, dateTo, b?.product_id, b?.id)
       .pipe(finalize(() => this.loadingDates.set(false)))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (providerDates) => {
           const list = providerDates ?? [];
-          this.providerHasSchedule.set(list.some((d) => d.has_schedule));
-          const availableDates = list.filter((d) => d.has_schedule);
+          // `available_slot_count` (sent with product_id) counts real slots
+          // for the service duration; older APIs only report has_schedule.
+          const knowsSlots = list.some((d) => d.available_slot_count !== undefined);
+          const availableDates = this.withOwnBookingDate(
+            list.filter(
+              (d) => d.has_schedule && (!knowsSlots || (d.available_slot_count ?? 0) > 0),
+            ),
+            dateTo,
+          );
+          if (!list.some((d) => d.has_schedule)) {
+            this.providerIssue.set('no_schedule');
+          } else if (availableDates.length === 0) {
+            this.providerIssue.set('no_slots');
+          } else {
+            this.providerIssue.set(null);
+          }
           this.dates.set(availableDates);
+          this.slots.set([]);
           if (availableDates.length > 0) {
-            this.selectDate(availableDates[0].date);
+            this.selectDate(this.initialRescheduleDate(availableDates));
           }
         },
         error: () => this.generateFallbackDates(),
@@ -571,10 +680,57 @@ export class BookingDetailModalComponent {
         bookings: [],
       });
     }
-    this.dates.set(dates);
-    if (dates.length > 0) {
-      this.selectDate(dates[0].date);
+    const withOwn = this.withOwnBookingDate(dates, dates[dates.length - 1].date);
+    this.dates.set(withOwn);
+    if (withOwn.length > 0) {
+      this.selectDate(this.initialRescheduleDate(withOwn));
     }
+  }
+
+  /** QUI-1100: the booking's own day (`YYYY-MM-DD`). */
+  private ownBookingDate(): string {
+    return String(this.booking()?.date ?? '').slice(0, 10);
+  }
+
+  /** QUI-1100: the reschedule keeps the booking's own professional (or has none). */
+  private keepsOwnProvider(): boolean {
+    const b = this.booking();
+    if (!b) return false;
+    return this.isFreeBooking() || this.rescheduleProviderId() === (b.provider_id ?? null);
+  }
+
+  /**
+   * QUI-1100: the booking's own day is always offered with its own
+   * professional, even when it falls after the loaded window (`rangeEnd`).
+   * Days inside the window keep the server's answer.
+   */
+  private withOwnBookingDate(dates: ProviderDateInfo[], rangeEnd: string): ProviderDateInfo[] {
+    const own = this.ownBookingDate();
+    if (!own || own <= rangeEnd || !this.keepsOwnProvider()) return dates;
+    if (dates.some((d) => d.date === own)) return dates;
+    const [y, m, d] = own.split('-').map(Number);
+    return [
+      ...dates,
+      { date: own, day_of_week: new Date(y, m - 1, d).getDay(), has_schedule: true, booking_count: 0, bookings: [] },
+    ];
+  }
+
+  /** QUI-1100: open on the booking's own day when it is offered, so its time shows as «Actual». */
+  private initialRescheduleDate(dates: ProviderDateInfo[]): string {
+    const own = this.ownBookingDate();
+    const offered = this.keepsOwnProvider() && dates.some((d) => d.date === own);
+    return offered ? own : dates[0].date;
+  }
+
+  /** QUI-1100: the slot is the booking's current time with its own professional. */
+  isCurrentSlot(slot: AvailabilitySlot): boolean {
+    const b = this.booking();
+    if (!b || !this.keepsOwnProvider()) return false;
+    return (
+      slot.date === this.ownBookingDate() &&
+      slot.start_time === b.start_time &&
+      slot.end_time === b.end_time
+    );
   }
 
   selectDate(date: string): void {
@@ -593,7 +749,8 @@ export class BookingDetailModalComponent {
     const providerId = this.isFreeBooking()
       ? undefined
       : (this.rescheduleProviderId() ?? undefined);
-    this.reservationsService.getAvailability(b.product_id, date, date, providerId)
+    // QUI-1100: the booking being rescheduled keeps its own time selectable.
+    this.reservationsService.getAvailability(b.product_id, date, date, providerId, undefined, undefined, b.id)
       .pipe(finalize(() => this.loadingSlots.set(false)))
       .pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (slots) => this.slots.set(slots.filter(s => s.total_available > 0)),
@@ -623,6 +780,14 @@ export class BookingDetailModalComponent {
     const b = this.booking();
     if (!slot || !b) return;
 
+    // QUI-1100: the same time with the same professional is not a reschedule;
+    // calling the server would notify the customer of a change that never happened.
+    if (this.isCurrentSlot(slot)) {
+      this.toastService.info('La reserva ya está en ese horario. No se hicieron cambios.');
+      this.cancelReschedule();
+      return;
+    }
+
     this.submittingReschedule.set(true);
     const targetProviderId = this.isFreeBooking() ? undefined : (this.rescheduleProviderId() ?? undefined);
     this.reservationsService.rescheduleReservation(b.id, {
@@ -641,8 +806,11 @@ export class BookingDetailModalComponent {
           this.rescheduling.set(false);
           this.rescheduled.emit();
         },
-        error: () => {
-          this.toastService.error('Error al reagendar. El horario no está disponible.');
+        error: (err) => {
+          // QUI-1100: say why the server refused (busy professional, inactive, …).
+          this.toastService.error(
+            extractApiErrorMessage(err) || 'Error al reagendar. El horario no está disponible.',
+          );
         },
       });
   }
@@ -727,7 +895,10 @@ export class BookingDetailModalComponent {
             }
             this.started.emit(b);
           },
-          error: (error) => this.toastService.error(error?.error?.message || 'No se pudo iniciar la atención. Verifica que la reserva tenga estación asignada.'),
+          error: (error) => {
+            this.toastService.error(error?.error?.message || 'No se pudo iniciar la atención. Verifica que la reserva tenga estación asignada.');
+            this.offerMissingCharge(error?.error?.error_code);
+          },
         });
       return;
     }
@@ -743,6 +914,16 @@ export class BookingDetailModalComponent {
           this.toastService.error('Error al iniciar el servicio');
         },
       });
+  }
+
+  /**
+   * QUI-1166: «Iniciar» refused because the station's deposit is missing; open the in-person charge so the
+   * cashier registers it right there (rental minimum → «Registrar pago», $0 rental → «Registrar anticipo»).
+   */
+  private offerMissingCharge(code: string | undefined): void {
+    if (code !== 'STATION_BOOKING_021' && code !== 'SERVICE_DEPOSIT_008') return;
+    if (this.canRegisterPrepay() && (this.prepay()?.remaining ?? 0) > 0) this.openRegisterCharge('prepay');
+    else if (this.canRegisterDeposit()) this.openRegisterCharge('deposit');
   }
 
   /** Complete the booking service from the detail modal. */

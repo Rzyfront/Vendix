@@ -1,5 +1,9 @@
 import { Workbook } from 'exceljs';
-import { ReportBuilder, formatCellDate } from './report-builder';
+import {
+  ReportBuilder,
+  formatCellDate,
+  toCellDateTime,
+} from './report-builder';
 import { ReportColumn } from './report-column.types';
 
 describe('ReportBuilder', () => {
@@ -77,6 +81,43 @@ describe('ReportBuilder', () => {
     const totalsCell = ws!.getRow(3).getCell(1);
     expect(totalsCell.value).toBe('TOTAL');
     expect(totalsCell.font?.bold).toBe(true);
+  });
+
+  describe('datetime column (QUI-618: date AND time in the store timezone)', () => {
+    it('writes the store-local wall clock of the instant, not the UTC clock', async () => {
+      const buffer = await new ReportBuilder().build({
+        sheets: [
+          {
+            name: 'Movimientos',
+            columns: [{ key: 'at', header: 'Fecha', type: 'datetime' }],
+            // 01:00Z on Feb 1 = 20:00 on Jan 31 in America/Bogota (UTC-5).
+            rows: [{ at: new Date('2026-02-01T01:00:00Z') }, { at: null }],
+            tz: 'America/Bogota',
+          },
+        ],
+      });
+      const workbook = new Workbook();
+      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+      const ws = workbook.getWorksheet('Movimientos')!;
+
+      const cell = ws.getRow(2).getCell(1);
+      expect(cell.value instanceof Date).toBe(true);
+      expect((cell.value as Date).toISOString()).toBe('2026-01-31T20:00:00.000Z');
+      expect(cell.numFmt).toBe('dd/mm/yyyy hh:mm');
+
+      // A missing instant stays an empty cell.
+      expect(ws.getRow(3).getCell(1).value).toBeNull();
+    });
+
+    it('toCellDateTime keeps hour and minute across the local midnight', () => {
+      // 05:30Z = 00:30 same day in Bogotá; 04:00Z = 23:00 previous day.
+      expect(
+        toCellDateTime('2026-03-01T05:30:00Z', 'America/Bogota').toISOString(),
+      ).toBe('2026-03-01T00:30:00.000Z');
+      expect(
+        toCellDateTime('2026-03-01T04:00:00Z', 'America/Bogota').toISOString(),
+      ).toBe('2026-02-28T23:00:00.000Z');
+    });
   });
 
   describe('formatCellDate (root date fix)', () => {

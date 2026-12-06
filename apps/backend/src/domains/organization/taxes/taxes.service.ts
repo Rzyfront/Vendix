@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import {
   CreateTaxCategoryDto,
@@ -6,6 +6,13 @@ import {
   TaxCategoryQueryDto,
   TaxFiscalType,
 } from '../../store/taxes/dto';
+import {
+  buildCategoryUpdateData,
+  buildRateUpdateData,
+  computeTaxStats,
+  archiveFilter,
+} from '../../store/taxes/utils/tax-category-persistence.util';
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
@@ -36,7 +43,10 @@ export class OrgTaxesService {
   private requireOrganizationId(): number {
     const context = RequestContextService.getContext();
     if (!context || typeof context.organization_id !== 'number') {
-      throw new BadRequestException('Organization context is required');
+      throw new VendixHttpException(
+        ErrorCodes.ORG_CONTEXT_001,
+        'Falta el contexto de la organización. Vuelve a iniciar sesión e inténtalo de nuevo.',
+      );
     }
     return context.organization_id;
   }
@@ -60,9 +70,7 @@ export class OrgTaxesService {
         select: { id: true },
       });
       if (!store) {
-        throw new BadRequestException(
-          'Store does not belong to the current organization',
-        );
+        throw new VendixHttpException(ErrorCodes.TAX_STORE_NOT_IN_ORGANIZATION_001);
       }
       return { organization_id, fiscal_scope, store_id: store.id };
     }
@@ -76,19 +84,19 @@ export class OrgTaxesService {
       return { organization_id, fiscal_scope, store_id: stores[0].id };
     }
 
-    throw new BadRequestException(
-      'store_id is required when fiscal_scope is STORE',
-    );
+    throw new VendixHttpException(ErrorCodes.TAX_STORE_REQUIRED_001);
   }
 
   async create(dto: CreateTaxCategoryDto, _user: any) {
     const target = await this.resolveTaxTarget(dto.store_id);
+    const is_inclusive = dto.is_inclusive ?? false;
 
     return this.prisma.withoutScope().tax_categories.create({
       data: {
         name: dto.name,
         description: dto.description,
         tax_type: dto.tax_type ?? TaxFiscalType.IVA,
+        is_inclusive,
         organization_id: target.store_id ? null : target.organization_id,
         store_id: target.store_id,
         tax_rates: {
@@ -98,6 +106,7 @@ export class OrgTaxesService {
             store_id: target.store_id,
             is_compound: dto.is_compound || false,
             priority: dto.sort_order || 0,
+            is_inclusive,
           },
         },
       },
@@ -107,11 +116,15 @@ export class OrgTaxesService {
 
   async findAll(query: TaxCategoryQueryDto) {
     const target = await this.resolveTaxTarget(query.store_id);
-    const { page = 1, limit = 10, search } = query;
+    const { page = 1, limit = 10, search, status } = query;
     const skip = (page - 1) * limit;
     const where: any = target.store_id
-      ? { store_id: target.store_id }
-      : { organization_id: target.organization_id, store_id: null };
+      ? { store_id: target.store_id, ...archiveFilter(status) }
+      : {
+          organization_id: target.organization_id,
+          store_id: null,
+          ...archiveFilter(status),
+        };
 
     if (search) {
       where.name = { contains: search, mode: 'insensitive' };
@@ -131,6 +144,18 @@ export class OrgTaxesService {
       data: taxCategories,
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
+  }
+
+  /** KPI counts over every category of the target scope, not one page. */
+  async getStats(store_id?: number) {
+    const target = await this.resolveTaxTarget(store_id);
+    const where = target.store_id
+      ? { store_id: target.store_id }
+      : { organization_id: target.organization_id, store_id: null };
+    const categories = await this.prisma
+      .withoutScope()
+      .tax_categories.findMany({ where, include: { tax_rates: true } });
+    return computeTaxStats(categories);
   }
 
   async findOne(id: number, _user: any) {
@@ -157,21 +182,15 @@ export class OrgTaxesService {
   async update(id: number, dto: UpdateTaxCategoryDto, user: any) {
     await this.findOne(id, user);
 
-    const data: any = {};
-    if (dto.name !== undefined) data.name = dto.name;
-    if (dto.description !== undefined) data.description = dto.description;
-
+    // Same mapping as the store service: tax_type and is_inclusive on the
+    // category, percentage / is_inclusive on the rate (kept in sync).
     const updated = await this.prisma.withoutScope().tax_categories.update({
       where: { id },
-      data,
+      data: buildCategoryUpdateData(dto) as Prisma.tax_categoriesUpdateInput,
       include: { tax_rates: true },
     });
 
-    const rateData: any = {};
-    if (dto.name !== undefined) rateData.name = dto.name;
-    if (dto.rate !== undefined) rateData.rate = Number(dto.rate) / 100;
-    if (dto.is_compound !== undefined) rateData.is_compound = dto.is_compound;
-    if (dto.sort_order !== undefined) rateData.priority = dto.sort_order;
+    const rateData = buildRateUpdateData(dto);
 
     if (Object.keys(rateData).length > 0) {
       await this.prisma.withoutScope().tax_rates.updateMany({
@@ -184,8 +203,23 @@ export class OrgTaxesService {
     return updated;
   }
 
+  /** FQ5 (RQ5.8 · I-08): «Archivar» no borra; se puede restaurar. */
   async remove(id: number, user: any) {
     await this.findOne(id, user);
-    return this.prisma.withoutScope().tax_categories.delete({ where: { id } });
+    return this.prisma.withoutScope().tax_categories.update({
+      where: { id },
+      data: { archived_at: new Date() },
+      include: { tax_rates: true },
+    });
+  }
+
+  /** FQ5 (RQ5.8): devuelve una categoría archivada al catálogo activo. */
+  async restore(id: number, user: any) {
+    await this.findOne(id, user);
+    return this.prisma.withoutScope().tax_categories.update({
+      where: { id },
+      data: { archived_at: null },
+      include: { tax_rates: true },
+    });
   }
 }

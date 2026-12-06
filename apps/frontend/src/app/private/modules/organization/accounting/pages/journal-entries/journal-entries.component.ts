@@ -1,11 +1,13 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
-import { switchMap } from 'rxjs/operators';
+import { EMPTY, Subject, merge } from 'rxjs';
+import { catchError, map, switchMap } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
-  AlertBannerComponent,
+  ButtonComponent,
   CardComponent,
+  EmptyStateComponent,
   FilterConfig,
   FilterValues,
   InputsearchComponent,
@@ -17,13 +19,39 @@ import {
   TableAction,
   TableColumn,
 } from '../../../../../../shared/components/index';
-import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { toApiErrorView } from '../../../../../../core/utils/api-error-view';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
+  JournalEntryLineRow,
   JournalEntryRow,
   OrgAccountingService,
 } from '../../services/org-accounting.service';
+import { OrgJournalEntryCreateModalComponent } from './org-journal-entry-create-modal.component';
+import { OrgEstablishmentSelection } from '../../../shared/components/org-fiscal-scope-selector.component';
+import {
+  EMPTY_ADVANCED_FILTERS,
+  JournalEntryAdvancedFilters,
+  JournalEntryAdvancedFiltersComponent,
+  advancedFiltersToQuery,
+} from '../../../../store/accounting/components/journal-entries/journal-entry-advanced-filters/journal-entry-advanced-filters.component';
+import {
+  ACCOUNTING_FILTER_LABELS,
+  ENTRY_TYPE_OPTIONS,
+} from '../../../../store/accounting/components/shared/accounting-filter.labels';
+
+/** FT2 · RT2.1: claves del panel «Más filtros» en la URL. */
+const ADVANCED_KEYS = Object.keys(EMPTY_ADVANCED_FILTERS) as Array<keyof JournalEntryAdvancedFilters>;
+
+/** F9-R13: the establishment of an entry, by name. */
+export const NO_ESTABLISHMENT_LABEL = 'Sin establecimiento (organización)';
+export function entryEstablishmentLabel(row: JournalEntryRow | null | undefined): string {
+  if (row?.store?.name) return row.store.name;
+  // F9-R7: a transfer between stores is internal, never income.
+  if (row?.source_type === 'stock_transfer') return 'Traslados internos';
+  return NO_ESTABLISHMENT_LABEL;
+}
 
 interface PageMeta {
   total: number;
@@ -36,9 +64,12 @@ interface PageMeta {
   selector: 'vendix-org-journal-entries',
   standalone: true,
   imports: [
-    AlertBannerComponent,
+    ButtonComponent,
     CardComponent,
+    EmptyStateComponent,
+    OrgJournalEntryCreateModalComponent,
     InputsearchComponent,
+    JournalEntryAdvancedFiltersComponent,
     OptionsDropdownComponent,
     PaginationComponent,
     ResponsiveDataViewComponent,
@@ -85,12 +116,6 @@ interface PageMeta {
         />
       </div>
 
-      @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudieron cargar los asientos">
-          {{ msg }}
-        </app-alert-banner>
-      }
-
       <app-card [responsive]="true" [padding]="false">
         <div
           class="sticky top-[99px] z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
@@ -100,8 +125,8 @@ interface PageMeta {
               <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
                 Asientos contables ({{ meta().total }})
               </h2>
-              <p class="hidden text-sm text-text-secondary md:block">
-                Movimiento fiscal real del alcance seleccionado.
+              <p class="text-xs text-text-secondary md:text-sm" data-testid="journal-scope">
+                {{ scopeLabel() }}
               </p>
             </div>
 
@@ -116,7 +141,7 @@ interface PageMeta {
 
               <app-options-dropdown
                 class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
-                [filters]="filterConfigs"
+                [filters]="filterConfigs()"
                 [filterValues]="filterValues()"
                 [isLoading]="loading()"
                 triggerLabel="Filtros"
@@ -124,11 +149,42 @@ interface PageMeta {
                 (filterChange)="onFilterChange($event)"
                 (clearAllFilters)="clearFilters()"
               />
+
+              @if (canCreate()) {
+                <app-button
+                  variant="primary"
+                  size="sm"
+                  data-testid="journal-new-entry"
+                  (clicked)="createOpen.set(true)"
+                >
+                  Nuevo asiento
+                </app-button>
+              }
             </div>
+          </div>
+          <!-- FT2 · RT2.1: tercero, cuenta, número de documento, fechas y montos -->
+          <div class="mt-2">
+            <vendix-journal-entry-advanced-filters
+              scope="organization"
+              [storeId]="establishmentStoreId()"
+              [filters]="advancedFilters()"
+              (filtersChange)="onAdvancedFiltersChange($event)"
+            ></vendix-journal-entry-advanced-filters>
           </div>
         </div>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
+          @if (errorMessage()) {
+            <!-- FQ2 (RQ2.8): la carga falló; nunca «Sin asientos». -->
+            <app-empty-state
+              mode="error"
+              title="No pudimos cargar los asientos"
+              [description]="errorMessage()"
+              [requestId]="errorRequestId()"
+              [errorStatus]="errorStatus()"
+              (retry)="reload()"
+            />
+          } @else {
           <app-responsive-data-view
             [data]="rows()"
             [columns]="tableColumns"
@@ -145,8 +201,9 @@ interface PageMeta {
             (rowClick)="selectEntry($event)"
             (emptyClearFiltersClick)="clearFilters()"
           />
+          }
 
-          @if (meta().totalPages > 1) {
+          @if (meta().totalPages > 1 && !errorMessage()) {
             <div class="mt-4 flex justify-center border-t border-border pt-3">
               <app-pagination
                 [currentPage]="meta().page"
@@ -161,15 +218,30 @@ interface PageMeta {
         </div>
       </app-card>
 
+      @if (createOpen()) {
+        <vendix-org-journal-entry-create-modal
+          [isOpen]="createOpen()"
+          [initialEstablishment]="establishment()"
+          (isOpenChange)="createOpen.set($event)"
+          (created)="reload()"
+        />
+      }
+
       @if (selectedEntry(); as entry) {
         <app-card customClasses="mt-3">
           <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
             <div>
               <h3 class="text-base font-semibold text-text-primary">
-                {{ entry.entry_number || ('Asiento #' + entry.id) }}
+                {{ entry.entry_number || 'Asiento sin número' }}
               </h3>
               <p class="text-sm text-text-secondary">
                 {{ entry.description || 'Sin descripción' }}
+              </p>
+              <p class="text-sm text-text-secondary" data-testid="entry-source">
+                Documento origen: {{ entry.source?.display || 'Sin documento origen' }}
+                @if (entry.source?.reversal_of_entry_number) {
+                  · Reversión de {{ entry.source?.reversal_of_entry_number }}
+                }
               </p>
             </div>
             <div class="grid grid-cols-2 gap-4 text-sm md:text-right">
@@ -183,6 +255,36 @@ interface PageMeta {
               </div>
             </div>
           </div>
+          <div class="mt-4 overflow-x-auto" data-testid="entry-lines">
+            @if (entry.accounting_entry_lines?.length) {
+              <table class="w-full text-sm">
+                <thead>
+                  <tr class="text-left text-text-secondary">
+                    <th class="py-1 pr-2 font-medium">Cuenta</th>
+                    <th class="py-1 pr-2 font-medium">Tercero</th>
+                    <th class="py-1 pr-2 font-medium">Tienda</th>
+                    <th class="py-1 pr-2 font-medium">Descripción</th>
+                    <th class="py-1 pr-2 text-right font-medium">Débito</th>
+                    <th class="py-1 text-right font-medium">Crédito</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (line of entry.accounting_entry_lines; track line.id) {
+                    <tr class="border-t border-border">
+                      <td class="py-1 pr-2">{{ lineAccount(line) }}</td>
+                      <td class="py-1 pr-2">{{ line.third_party_display || '—' }}</td>
+                      <td class="py-1 pr-2">{{ line.store_name || entry.store?.name || 'Organización' }}</td>
+                      <td class="py-1 pr-2">{{ line.description || '—' }}</td>
+                      <td class="py-1 pr-2 text-right">{{ formatMoney(line.debit_amount) }}</td>
+                      <td class="py-1 text-right">{{ formatMoney(line.credit_amount) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            } @else {
+              <p class="text-sm text-text-secondary">Este asiento no tiene líneas registradas.</p>
+            }
+          </div>
         </app-card>
       }
     </div>
@@ -190,19 +292,40 @@ interface PageMeta {
 })
 export class OrgJournalEntriesComponent {
   private readonly service = inject(OrgAccountingService);
-  private readonly errors = inject(ApiErrorService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly auth = inject(AuthFacade);
 
   readonly loading = signal(true);
   readonly rows = signal<JournalEntryRow[]>([]);
   readonly selectedEntry = signal<JournalEntryRow | null>(null);
   readonly errorMessage = signal<string | null>(null);
+  /** Estado HTTP y número de soporte del último fallo de carga (5xx). */
+  readonly errorStatus = signal<number | null>(null);
+  readonly errorRequestId = signal<string | null>(null);
+  private readonly retry$ = new Subject<void>();
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
+  /** FT2 · RT2.1: filtros del panel «Más filtros», leídos de la URL. */
+  readonly advancedFilters = signal<JournalEntryAdvancedFilters>({ ...EMPTY_ADVANCED_FILTERS });
+  /** FT2 · RT2.1: tipos de documento origen (del backend, sin duplicar etiquetas). */
+  private readonly sourceDocumentTypeOptions = signal<Array<{ value: string; label: string }>>([]);
   readonly meta = signal<PageMeta>({ total: 0, page: 1, limit: 25, totalPages: 1 });
+  readonly createOpen = signal(false);
+  /** P3-4: «Nuevo asiento» only for who may create (the API answers 403). */
+  readonly canCreate = computed(() =>
+    this.auth.hasPermission('organization:accounting:journal_entries:create'),
+  );
+  /** F9-R2: establishment of the panel selector, and its label from the API. */
+  readonly establishment = signal<OrgEstablishmentSelection>(null);
+  readonly scopeLabel = signal('Todos (consolidado)');
+  /** Tienda elegida en el selector (para acotar el buscador de terceros). */
+  readonly establishmentStoreId = computed(() => {
+    const value = this.establishment();
+    return typeof value === 'number' ? value : null;
+  });
 
   readonly totalDebit = computed(() =>
     this.rows().reduce((sum, row) => sum + this.asNumber(row.total_debit), 0),
@@ -211,7 +334,7 @@ export class OrgJournalEntriesComponent {
     this.rows().reduce((sum, row) => sum + this.asNumber(row.total_credit), 0),
   );
 
-  readonly filterConfigs: FilterConfig[] = [
+  readonly filterConfigs = computed<FilterConfig[]>(() => [
     {
       key: 'status',
       label: 'Estado',
@@ -224,18 +347,30 @@ export class OrgJournalEntriesComponent {
       ],
     },
     {
-      key: 'entry_type',
-      label: 'Tipo',
+      key: 'source_status',
+      label: 'Origen',
       type: 'select',
       options: [
-        { value: '', label: 'Todos' },
+        { value: '', label: 'Todos los orígenes' },
+        { value: 'without_source', label: 'Sin documento origen' },
         { value: 'manual', label: 'Manual' },
-        { value: 'automatic', label: 'Automático' },
-        { value: 'adjustment', label: 'Ajuste' },
-        { value: 'closing', label: 'Cierre' },
       ],
     },
-  ];
+    {
+      key: 'source_document_type',
+      label: 'Tipo de documento',
+      type: 'select',
+      options: [{ value: '', label: 'Todos los documentos' }, ...this.sourceDocumentTypeOptions()],
+    },
+    {
+      // FT2 · RT2.1: los tipos reales del asiento (antes «Automático» y
+      // «Cierre», que el backend no tiene).
+      key: 'entry_type',
+      label: ACCOUNTING_FILTER_LABELS.entry_type,
+      type: 'select',
+      options: [{ value: '', label: ACCOUNTING_FILTER_LABELS.entry_type_all }, ...ENTRY_TYPE_OPTIONS],
+    },
+  ]);
 
   readonly tableActions: TableAction[] = [
     {
@@ -255,7 +390,24 @@ export class OrgJournalEntriesComponent {
       priority: 1,
       transform: (value) => this.formatDate(value),
     },
-    { key: 'store.name', label: 'Tienda', priority: 3, defaultValue: 'Organización' },
+    {
+      key: 'store.name',
+      label: 'Establecimiento',
+      priority: 3,
+      transform: (_value, row) => entryEstablishmentLabel(row),
+    },
+    {
+      key: 'entry_type_label',
+      label: 'Tipo',
+      priority: 3,
+      defaultValue: '—',
+    },
+    {
+      key: 'source',
+      label: 'Origen',
+      priority: 2,
+      transform: (value) => value?.display || 'Sin documento origen',
+    },
     { key: 'description', label: 'Descripción', priority: 2, defaultValue: '—' },
     {
       key: 'total_debit',
@@ -286,7 +438,7 @@ export class OrgJournalEntriesComponent {
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'entry_number',
-    titleTransform: (item) => item?.entry_number || `Asiento #${item?.id}`,
+    titleTransform: (item) => item?.entry_number || 'Asiento sin número',
     subtitleTransform: (item) => item?.description || 'Sin descripción',
     avatarFallbackIcon: 'file-text',
     avatarShape: 'square',
@@ -301,55 +453,100 @@ export class OrgJournalEntriesComponent {
     footerTransform: (value) => this.formatMoney(value),
     detailKeys: [
       { key: 'entry_date', label: 'Fecha', icon: 'calendar', transform: (value) => this.formatDate(value) },
-      { key: 'store.name', label: 'Tienda', icon: 'store', transform: (value) => value || 'Organización' },
+      {
+        key: 'store.name',
+        label: 'Establecimiento',
+        icon: 'store',
+        transform: (_value, row) => entryEstablishmentLabel(row),
+      },
       { key: 'total_credit', label: 'Crédito', icon: 'arrow-down-circle', transform: (value) => this.formatMoney(value) },
     ],
   };
 
   constructor() {
     this.currency.loadCurrency();
-    this.route.queryParamMap
+    this.service
+      .getSourceDocumentTypes()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => this.sourceDocumentTypeOptions.set(response.data ?? []),
+        error: () => this.sourceDocumentTypeOptions.set([]),
+      });
+    // Las recargas («Reintentar») releen los parámetros actuales de la ruta.
+    merge(
+      this.route.queryParamMap,
+      this.retry$.pipe(map(() => this.route.snapshot.queryParamMap)),
+    )
       .pipe(
         switchMap((params) => {
           this.loading.set(true);
           this.errorMessage.set(null);
+          this.errorStatus.set(null);
+          this.errorRequestId.set(null);
           const page = Number(params.get('page') || 1);
           const storeId = params.get('store_id');
+          this.establishment.set(
+            storeId === 'none' ? 'none' : storeId && Number(storeId) > 0 ? Number(storeId) : null,
+          );
           const search = params.get('search') || '';
           const status = params.get('status') || '';
           const entryType = params.get('entry_type') || '';
+          const sourceStatus = params.get('source_status') || '';
+          const sourceDocumentType = params.get('source_document_type') || '';
+          const advanced = { ...EMPTY_ADVANCED_FILTERS };
+          for (const key of ADVANCED_KEYS) advanced[key] = params.get(key) || '';
+          this.advancedFilters.set(advanced);
 
           this.searchTerm.set(search);
           this.filterValues.set({
             ...(status ? { status } : {}),
             ...(entryType ? { entry_type: entryType } : {}),
+            ...(sourceStatus ? { source_status: sourceStatus } : {}),
+            ...(sourceDocumentType ? { source_document_type: sourceDocumentType } : {}),
           });
 
-          return this.service.getJournalEntries({
-            page: Number.isFinite(page) && page > 0 ? page : 1,
-            limit: 25,
-            ...(storeId ? { store_id: storeId } : {}),
-            ...(search ? { search } : {}),
-            ...(status ? { status } : {}),
-            ...(entryType ? { entry_type: entryType } : {}),
-          });
+          return this.service
+            .getJournalEntries({
+              page: Number.isFinite(page) && page > 0 ? page : 1,
+              limit: 25,
+              ...(storeId ? { store_id: storeId } : {}),
+              ...(search ? { search } : {}),
+              ...(status ? { status } : {}),
+              ...(entryType ? { entry_type: entryType } : {}),
+              ...(sourceStatus ? { source_status: sourceStatus } : {}),
+              ...(sourceDocumentType ? { source_document_type: sourceDocumentType } : {}),
+              ...advancedFiltersToQuery(advanced),
+            })
+            .pipe(
+              // El error se atiende aquí dentro para que la suscripción siga viva y
+              // «Reintentar» (o un cambio de filtro) pueda volver a cargar.
+              catchError((err) => {
+                const view = toApiErrorView(err, 'No se pudieron cargar los asientos.');
+                this.errorMessage.set(view.message);
+                this.errorStatus.set(view.status);
+                this.errorRequestId.set(view.requestId);
+                this.rows.set([]);
+                this.loading.set(false);
+                return EMPTY;
+              }),
+            );
         }),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe({
-        next: (res) => {
-          this.rows.set(res?.data ?? []);
-          this.meta.set(this.normalizeMeta(res?.meta));
-          this.loading.set(false);
-        },
-        error: (err) => {
-          this.errorMessage.set(
-            this.errors.humanize(err, 'No se pudieron cargar los asientos.'),
-          );
-          this.rows.set([]);
-          this.loading.set(false);
-        },
+      .subscribe((res) => {
+        this.rows.set(res?.data ?? []);
+        this.meta.set(this.normalizeMeta(res?.meta));
+        this.scopeLabel.set(
+          (res?.meta as { scope_label?: string } | undefined)?.scope_label ||
+            'Todos (consolidado)',
+        );
+        this.loading.set(false);
       });
+  }
+
+  /** «Reintentar» tras un fallo de carga. */
+  reload(): void {
+    this.retry$.next();
   }
 
   onSearch(search: string): void {
@@ -360,14 +557,34 @@ export class OrgJournalEntriesComponent {
     this.updateQuery({
       status: (values['status'] as string) || null,
       entry_type: (values['entry_type'] as string) || null,
+      source_status: (values['source_status'] as string) || null,
+      source_document_type: (values['source_document_type'] as string) || null,
       page: 1,
     });
+  }
+
+  /** FT2 · RT2.1: filtros del panel «Más filtros» (a la URL). */
+  onAdvancedFiltersChange(filters: JournalEntryAdvancedFilters): void {
+    const query: Record<string, string | null> = {};
+    for (const key of ADVANCED_KEYS) query[key] = filters[key]?.trim() || null;
+    this.updateQuery({ ...query, page: 1 });
   }
 
   clearFilters(): void {
     this.searchTerm.set('');
     this.filterValues.set({});
-    this.updateQuery({ search: null, status: null, entry_type: null, page: 1 });
+    this.advancedFilters.set({ ...EMPTY_ADVANCED_FILTERS });
+    const advanced: Record<string, null> = {};
+    for (const key of ADVANCED_KEYS) advanced[key] = null;
+    this.updateQuery({
+      search: null,
+      status: null,
+      entry_type: null,
+      source_status: null,
+      source_document_type: null,
+      ...advanced,
+      page: 1,
+    });
   }
 
   changePage(page: number): void {
@@ -382,7 +599,10 @@ export class OrgJournalEntriesComponent {
     return !!(
       this.searchTerm() ||
       this.filterValues()['status'] ||
-      this.filterValues()['entry_type']
+      this.filterValues()['entry_type'] ||
+      this.filterValues()['source_status'] ||
+      this.filterValues()['source_document_type'] ||
+      ADVANCED_KEYS.some((key) => !!this.advancedFilters()[key])
     );
   }
 
@@ -397,6 +617,12 @@ export class OrgJournalEntriesComponent {
   asNumber(value: string | number | undefined | null): number {
     if (value === null || value === undefined) return 0;
     return typeof value === 'number' ? value : Number(value) || 0;
+  }
+
+  lineAccount(line: JournalEntryLineRow): string {
+    const code = line.account?.code;
+    const name = line.account?.name;
+    return [code, name].filter(Boolean).join(' · ') || '—';
   }
 
   statusLabel(status: string): string {

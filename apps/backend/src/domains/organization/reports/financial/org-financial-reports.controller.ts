@@ -8,10 +8,11 @@ import { OrgFinancialReportsService } from './org-financial-reports.service';
 import { OrgFinancialReportQueryDto } from '../dto/org-financial-report-query.dto';
 
 /**
- * Reportes financieros consolidados para ORG_ADMIN: Trial Balance, Balance
- * Sheet, Income Statement, General Ledger. Naturalmente org-wide cuando
- * `operating_scope=ORGANIZATION`; con `?store_id=X` se hace breakdown por
- * tienda.
+ * Reportes financieros de la organización (F9): balance de prueba, Balance
+ * General, estado de resultados y libro mayor, por establecimiento
+ * (`?store_id=X`, o `?store_id=none` para «Sin establecimiento
+ * (organización)») y consolidados (sin `store_id`). Ramifican por
+ * `fiscal_scope`; la respuesta trae `meta` con el alcance y su rótulo.
  */
 @Controller('organization/reports/financial')
 @UseGuards(PermissionsGuard)

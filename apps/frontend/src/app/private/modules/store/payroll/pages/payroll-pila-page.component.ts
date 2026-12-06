@@ -183,8 +183,36 @@ const FLAG_VARIANTS: Record<string, BadgeVariant> = {
               <app-icon slot="icon" name="download" [size]="14" class="mr-1"></app-icon>
               Exportar CSV
             </app-button>
+            <app-button
+              variant="primary"
+              size="sm"
+              (clicked)="onDownloadFlatFile()"
+              [loading]="downloadingFlatFile()"
+              [disabled]="loading() || tableData().length === 0"
+            >
+              <app-icon slot="icon" name="download" [size]="14" class="mr-1"></app-icon>
+              Descargar archivo plano PILA (.txt)
+            </app-button>
           </div>
         </div>
+
+        <!-- FQ3 r1 · P2-3: datos que el operador rechazaría, antes de descargar -->
+        @if (dataWarnings().length > 0) {
+          <div
+            class="mx-2 mt-3 md:mx-4 rounded-lg border border-[var(--color-warning)] bg-[var(--color-warning-light)] px-3 py-2 text-xs text-[var(--color-text-primary)]"
+            role="alert"
+            data-testid="pila-data-warnings"
+          >
+            <p class="font-semibold mb-1">
+              Completa estos datos antes de pagar la planilla: el operador la rechaza con campos vacíos o códigos inválidos.
+            </p>
+            <ul class="list-disc pl-4 space-y-0.5">
+              @for (warning of dataWarnings(); track warning) {
+                <li>{{ warning }}</li>
+              }
+            </ul>
+          </div>
+        }
 
         <!-- Tabla empleados + fila de totales -->
         <div class="px-2 pb-2 pt-3 md:p-4">
@@ -285,6 +313,7 @@ export class PayrollPilaPageComponent {
 
   readonly loading = signal(false);
   readonly exporting = signal(false);
+  readonly downloadingFlatFile = signal(false);
   readonly generating = signal(false);
   readonly report = signal<PilaReport | null>(null);
 
@@ -306,6 +335,7 @@ export class PayrollPilaPageComponent {
   });
 
   readonly totals = computed<PilaTotals>(() => this.report()?.totals || {});
+  readonly dataWarnings = computed<string[]>(() => this.report()?.warnings ?? []);
   readonly socialSecurityTotal = computed(() => {
     const t = this.totals();
     return (
@@ -476,6 +506,35 @@ export class PayrollPilaPageComponent {
           this.toastService.show({
             variant: 'error',
             description: 'Error al exportar el CSV de PILA',
+          });
+        },
+      });
+  }
+
+  onDownloadFlatFile(): void {
+    const year = this.yearControl.value;
+    const month = this.monthControl.value;
+    this.downloadingFlatFile.set(true);
+    this.payrollService
+      .downloadPilaFlatFile(year, month)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (blob) => {
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `pila_${year}_${String(month).padStart(2, '0')}.txt`;
+          a.click();
+          window.URL.revokeObjectURL(url);
+          this.downloadingFlatFile.set(false);
+          this.loadSubmissions();
+        },
+        error: () => {
+          this.downloadingFlatFile.set(false);
+          this.toastService.show({
+            variant: 'error',
+            description:
+              'No se pudo descargar el archivo plano PILA. Revisa el período e inténtalo de nuevo.',
           });
         },
       });

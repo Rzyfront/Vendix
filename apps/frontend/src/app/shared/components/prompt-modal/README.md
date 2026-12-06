@@ -22,6 +22,7 @@ Modal que solicita un valor de texto al usuario antes de confirmar. Encapsula `M
 | size            | 'sm' \| 'md' \| 'lg' | 'sm'             | Tamano del modal                   |
 | showCloseButton | boolean              | true             | Mostrar boton X                    |
 | customClasses   | string               | ''               | Clases CSS adicionales             |
+| helperFor       | (value) => string    | null             | Ayuda en vivo según lo escrito; gana sobre `helperText` |
 
 ## Outputs
 

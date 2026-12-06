@@ -266,9 +266,11 @@ describe('OrdersController', () => {
       const result = await controller.create(createOrderDto, { user } as any);
 
       expect(result).toMatchObject(createdResponse);
+      // QUI-1158 r2: `POST /store/orders` checks a declared edited price.
       expect(mockOrdersService.create).toHaveBeenCalledWith(
         createOrderDto,
         user,
+        { enforcePriceOverridePermission: true },
       );
       expect(mockResponseService.created).toHaveBeenCalledWith(
         createdOrder,
@@ -302,9 +304,11 @@ describe('OrdersController', () => {
       const result = await controller.create(createOrderDto, { user } as any);
 
       expect(result).toEqual(errorResponse);
+      // QUI-1158 r2: `POST /store/orders` checks a declared edited price.
       expect(mockOrdersService.create).toHaveBeenCalledWith(
         createOrderDto,
         user,
+        { enforcePriceOverridePermission: true },
       );
       expect(mockResponseService.error).toHaveBeenCalledWith(
         'Customer not found',

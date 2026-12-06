@@ -46,6 +46,7 @@ interface DunningJobPayload {
  *   - trial.ending.email                     (G2 trial notifier — buckets 3d/1d/today)
  *   - plan.intent.reminder.email             (plan chosen on the landing, not purchased)
  *   - subscription.archived-plan-ending.email (archived-plan notifier — buckets 3d/1d/today)
+ *   - subscription.api-plan-expiry.email     (A7 API plan expiry notifier — 7d/3d/1d/cutoff, to the partner)
  *   - subscription.payment-method-expiring.email (G11 expiry notifier, 14d window)
  *   - subscription.payment-method-expired.email  (S2.2 post-expiry pass)
  *   - subscription.payment-method-invalidated-failures.email (S3.5 consecutive failures)
@@ -116,6 +117,8 @@ export class EmailNotificationsProcessor extends WorkerHost {
           return await this.handlePlanIntentReminder(job);
         case 'subscription.archived-plan-ending.email':
           return await this.handleArchivedPlanEnding(job);
+        case 'subscription.api-plan-expiry.email':
+          return await this.handleApiPlanExpiry(job);
         case 'subscription.payment-method-expiring.email':
           return await this.handlePaymentMethodExpiring(job);
         case 'subscription.payment-method-expired.email':
@@ -391,6 +394,54 @@ export class EmailNotificationsProcessor extends WorkerHost {
         : ctx.currentPeriodEnd,
       // TODO(G10-email-adapter): real domain-aware URL helper.
       choosePlanUrl: undefined,
+    });
+    return this.dispatch(ctx.recipient, tpl, job);
+  }
+
+  /**
+   * `subscription.api-plan-expiry.email` handler (S21, K5, K6).
+   *
+   * Triggered by `ApiPlanExpiryNotifierJob`. Goes to the partner (the
+   * organization email), never to the merchant (D11, D12). Idempotency is
+   * enforced at the cron level (one `subscription_events` row per
+   * subscription + kind + period).
+   */
+  private async handleApiPlanExpiry(
+    job: Job<{
+      subscriptionId: number;
+      storeId: number;
+      kind: '7d' | '3d' | '1d' | 'cutoff';
+      periodEndsAt?: string;
+    }>,
+  ): Promise<{ success: boolean; sentTo?: string }> {
+    const { subscriptionId, storeId, kind, periodEndsAt } = job.data;
+
+    if (!['7d', '3d', '1d', 'cutoff'].includes(kind) || !periodEndsAt) {
+      this.logger.warn(
+        `EMAIL_SKIP name=subscription.api-plan-expiry.email jobId=${job.id} reason=invalid_payload kind=${kind}`,
+      );
+      return { success: false };
+    }
+
+    const ctx = await this.loadStoreContext(storeId, subscriptionId);
+    if (!ctx) return { success: false };
+
+    const cutoffAt = new Date(periodEndsAt).toLocaleString('es-CO', {
+      timeZone: 'America/Bogota',
+      dateStyle: 'full',
+      timeStyle: 'short',
+    });
+
+    const tpl = SubscriptionEmailTemplates.apiPlanExpiry({
+      kind: kind as 'cutoff' | '7d' | '3d' | '1d',
+      storeName: ctx.storeName,
+      storeTaxId: ctx.storeTaxId,
+      organizationName: ctx.organizationName,
+      cutoffAt,
+      // TODO(F-C): apuntar a la renovación del comercio en el panel del
+      // aliado cuando exista; mientras tanto, la suscripción de la tienda en
+      // el panel de organización.
+      renewUrl: `${process.env.FRONTEND_URL || 'http://localhost:4200'}/admin/subscriptions/stores/${storeId}`,
     });
     return this.dispatch(ctx.recipient, tpl, job);
   }
@@ -811,6 +862,7 @@ export class EmailNotificationsProcessor extends WorkerHost {
   ): Promise<{
     recipient: string;
     storeName: string;
+    storeTaxId?: string;
     organizationName?: string;
     planName: string;
     currentPeriodEnd?: string;
@@ -860,6 +912,11 @@ export class EmailNotificationsProcessor extends WorkerHost {
     return {
       recipient,
       storeName: store.name,
+      storeTaxId: store.tax_id
+        ? store.tax_id_dv
+          ? `${store.tax_id}-${store.tax_id_dv}`
+          : store.tax_id
+        : undefined,
       organizationName: store.organizations?.name,
       planName: sub.plan?.name || 'Suscripción Vendix',
       currentPeriodEnd: sub.current_period_end

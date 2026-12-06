@@ -205,6 +205,7 @@ model users {
   layaway_payments_received layaway_payments[] @relation("layaway_payment_received_by")
   // QUI-1013: plants this user is the manager of (optional).
   manufacturing_plants_managed manufacturing_plants[] @relation("manufacturing_plants_manager")
+  manufacturing_plant_access   manufacturing_plant_users[] @relation("manufacturing_plant_users_user")
 
   // Bank Reconciliation & Advanced Accounting
   bank_reconciliations_created      bank_reconciliations[]        @relation("bank_reconciliations_created_by")
@@ -680,12 +681,14 @@ model order_events {
 }
 
 model organizations {
+  cost_centers         cost_centers[]
   platform_crm_links   platform_crm_links[]
   workflow_definitions workflow_definitions[]
   workflow_instance_comments workflow_instance_comments[]
   workflow_public_links workflow_public_links[]
   store_api_keys        store_api_keys[]
   workflow_webhook_endpoints workflow_webhook_endpoints[]
+  api_webhook_subscriptions  api_webhook_subscriptions[]
   work_groups          work_groups[]
   workflow_instances   workflow_instances[]
   workflow_tasks       workflow_tasks[]
@@ -816,7 +819,9 @@ model organizations {
   uvt_values               uvt_values[]
   withholding_concepts     withholding_concepts[]
   withholding_calculations withholding_calculations[]
+  late_withholdings late_withholdings[]
   exogenous_reports        exogenous_reports[]
+  exogenous_configs        exogenous_configs[]
 
   // Invoice Retry Queue
   invoice_retry_queue invoice_retry_queue[]
@@ -991,6 +996,8 @@ model organization_payment_policies {
 }
 
 model stores {
+  cost_centers               cost_centers[]
+  accounting_entry_lines     accounting_entry_lines[]              @relation("accounting_entry_lines_store")
   platform_crm_links         platform_crm_links[]                  @relation("platform_crm_links_store")
   platform_crm_links_linked_store platform_crm_links[]             @relation("platform_crm_links_linked_store")
   workflow_definitions       workflow_definitions[]
@@ -1006,8 +1013,13 @@ model stores {
   workflow_instance_comments workflow_instance_comments[]
   workflow_public_links      workflow_public_links[]
   store_api_keys             store_api_keys[]
+  api_partner_offboarding    api_partner_store_offboardings?
+  api_v1_idempotency_keys    api_v1_idempotency_keys[]
+  api_v1_payroll_documents   api_v1_payroll_documents[]
   workflow_webhook_endpoints workflow_webhook_endpoints[]
   workflow_webhook_deliveries workflow_webhook_deliveries[]
+  api_webhook_subscriptions  api_webhook_subscriptions[]
+  api_webhook_deliveries     api_webhook_deliveries[]
   workflow_inbound_hooks     workflow_inbound_hooks[]
   workflow_inbound_requests  workflow_inbound_requests[]
   workflow_secrets           workflow_secrets[]
@@ -1098,6 +1110,7 @@ model stores {
   support_tickets             support_tickets[]
   invoices                    invoices[]
   invoice_resolutions         invoice_resolutions[]
+  invoice_resolution_establishments invoice_resolution_establishments[]
   invoice_profiles            invoice_profiles[]
   accounting_entries          accounting_entries[]
   purchase_vat_contributions purchase_vat_contributions[]
@@ -1143,6 +1156,9 @@ model stores {
   cash_register_sessions  cash_register_sessions[]  @relation("cash_register_sessions_store")
   kds                     kds[]
   kds_sessions            kds_sessions[]            @relation("kds_sessions_store")
+  manufacturing_plant_users manufacturing_plant_users[] @relation("manufacturing_plant_users_store")
+  production_order_outputs  production_order_outputs[] @relation("production_order_outputs_store")
+  production_order_output_lines production_order_output_lines[] @relation("production_order_output_lines_store")
   production_sessions     production_sessions[]     @relation("production_sessions_store")
   cash_register_movements cash_register_movements[]
 
@@ -2584,6 +2600,7 @@ model products {
   recipe_items_as_component recipe_items[]         @relation("recipe_items_component_product")
   production_orders         production_orders[]
   production_order_lines    production_order_lines[] @relation("production_order_lines_component_product")
+  production_order_output_lines production_order_output_lines[] @relation("production_order_output_lines_component_product")
   menu_section_items        menu_section_items[]
   kitchen_ticket_items      kitchen_ticket_items[]
 
@@ -3863,6 +3880,8 @@ model tax_categories {
   // backward compatibility with all historical invoices. Per-line override
   // lives on `invoice_taxes.is_inclusive` and `invoice_items.is_inclusive`.
   is_inclusive            Boolean?                  @default(false)
+  // FQ5 (RQ5.8): «Archivar» marca la fecha en vez de borrar; NULL = activa.
+  archived_at             DateTime?                 @db.Timestamp(6)
   product_tax_assignments product_tax_assignments[]
   stores                  stores?                   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   organizations           organizations?            @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -3875,6 +3894,7 @@ model tax_categories {
   service_stations_reservation_fee service_stations[] @relation("service_stations_reservation_fee_tax_category")
 
   @@index([organization_id])
+  @@index([store_id, archived_at])
 }
 
 model tax_rates {
@@ -4141,6 +4161,7 @@ model suppliers {
   service_plan_activities             service_plan_activities[]
   invoices                            invoices[]
   withholding_calculations            withholding_calculations[]
+  late_withholdings                   late_withholdings[]
   accounts_payable                    accounts_payable[]         @relation("supplier_accounts_payable")
   // Plan Despacho Economía — FASE 2 paso 8. Contraparte de
   // shipping_methods.default_carrier_supplier_id → suppliers.id.
@@ -4372,6 +4393,9 @@ model purchase_orders {
   attachments             purchase_order_attachments[]
   payments                purchase_order_payments[]
   payment_schedules       purchase_order_payment_schedules[]
+  /// R9 · DT-76 — retención que no se pudo practicar al causar la compra.
+  late_withholding        late_withholdings?
+  withholding_calculations withholding_calculations[]
   receptions              purchase_order_receptions[]
   purchase_vat_contributions purchase_vat_contributions[]
   dispatch_notes          dispatch_notes[]                   @relation("dispatch_notes_purchase_order")
@@ -4531,6 +4555,10 @@ model purchase_order_payments {
   created_by         users?                       @relation("po_payment_creator", fields: [created_by_user_id], references: [id])
   ap_payment         ap_payments?                 @relation("po_payment_ap_payment", fields: [ap_payment_id], references: [id])
   ap_payment_mirrors ap_payments[]                @relation("ap_payment_po_payment")
+  /// R9 · DT-76 — retención descontada de este pago (el pago cancela `amount`
+  /// de la deuda; sale de caja `amount - withholding_amount`).
+  withholding_amount Decimal  @default(0) @db.Decimal(12, 2)
+  late_withholdings_applied late_withholdings[] @relation("late_withholding_payment")
   attachments        purchase_order_attachments[] @relation("po_payment_attachments")
   /// QUI-714 — a qué cuotas del plan se aplicó este pago y cuánto a cada una.
   schedule_allocations purchase_order_payment_allocations[]
@@ -5911,6 +5939,7 @@ enum organization_state_enum {
 enum organization_account_type_enum {
   SINGLE_STORE
   MULTI_STORE_ORG
+  API_PARTNER // Aliado de Vendix Factura API: organización con comercios (tiendas) que emiten por API
 }
 
 enum organization_operating_scope_enum {
@@ -5960,6 +5989,9 @@ enum fiscal_obligation_type_enum {
   inventory_valuation
   monthly_close
   annual_close
+  income_tax_return
+  simple_advance_payment
+  simple_annual_return
 }
 
 enum fiscal_obligation_status_enum {
@@ -6275,6 +6307,7 @@ enum app_type_enum {
   STORE_PRODUCT_PAGE // Apps: página de producto
   STORE_SERVICE_PAGE // Apps: página de servicios
   STORE_BOOKING // Apps: reservas / check-in hotel
+  API_PARTNER_ADMIN // App del aliado de Vendix Factura API (panel de aliado)
 }
 
 // Apps — tipo de aplicación web publicable por tienda.
@@ -8693,6 +8726,7 @@ model invoice_resolutions {
   accounting_entity accounting_entities @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict)
   archived_by       users?              @relation("invoice_resolutions_archived_by", fields: [archived_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "invoice_resolutions_archived_by_user_id_fkey")
   invoices          invoices[]
+  establishments    invoice_resolution_establishments[]
 
   @@index([store_id, is_active])
   @@index([accounting_entity_id, document_type, is_active])
@@ -8702,6 +8736,29 @@ model invoice_resolutions {
   // Prisma lo llamaría `invoice_resolutions_technical_key_fingerprint_idx` y
   // cada `migrate dev` posterior detectaría drift contra un índice que ya existe.
   @@index([technical_key_fingerprint], map: "idx_invoice_resolutions_technical_key_fingerprint")
+}
+
+/// F8 · Establecimientos (tiendas) que emiten con una resolución en modo
+/// fiscal ORGANIZATION. Sin fila para la tienda del contexto, la tienda no
+/// emite factura, documento soporte ni documento equivalente POS: no hay
+/// respaldo a una numeración compartida. Una resolución puede quedar asignada a
+/// varias tiendas (la migración de F8 asigna cada resolución a todas las tiendas
+/// que ya facturaban con ella). En modo STORE no se usa.
+/// FKs `ON DELETE RESTRICT`: ni la resolución ni la tienda se borran con una
+/// asignación viva (borrar la tienda responde `STORE_HAS_ASSIGNED_RESOLUTION`).
+model invoice_resolution_establishments {
+  id                    Int       @id @default(autoincrement())
+  invoice_resolution_id Int
+  store_id              Int
+  /// `manual` (asignada desde la organización) o `migration_f8` (backfill M1b).
+  source                String    @default("manual") @db.VarChar(20)
+  created_at            DateTime  @default(now()) @db.Timestamp(6)
+
+  invoice_resolution invoice_resolutions @relation(fields: [invoice_resolution_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_resolution_establishments_resolution_fkey")
+  store              stores              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_resolution_establishments_store_fkey")
+
+  @@unique([invoice_resolution_id, store_id], map: "invoice_resolution_establishments_resolution_store_key")
+  @@index([store_id], map: "idx_invoice_resolution_establishments_store")
 }
 
 /// Perfil de facturación: la cabeza MUTABLE de una configuración fiscal.
@@ -8899,6 +8956,8 @@ model accounting_entities {
   fiscal_tax_credits             fiscal_tax_credits[]
   fiscal_tax_payments            fiscal_tax_payments[]
   received_buyer_event_enablements received_buyer_event_enablements[]
+  exogenous_configs             exogenous_configs[]
+  exogenous_reports             exogenous_reports[]
 
   @@unique([organization_id, store_id, scope, fiscal_scope], map: "accounting_entities_org_store_scope_fiscal_scope_key")
   @@index([organization_id, scope], map: "accounting_entities_organization_scope_idx")
@@ -9009,6 +9068,14 @@ model accounting_entries {
   created_at                 DateTime?                    @default(now()) @db.Timestamp(6)
   updated_at                 DateTime?                    @default(now()) @db.Timestamp(6)
   is_historical_consolidated Boolean                      @default(false)
+  /// FT1 · M4: documento de negocio que originó el asiento (catálogo
+  /// SourceDocumentRegistry). source_type/source_id no se tocan (DT-30).
+  source_document_type       String?                      @db.VarChar(40)
+  source_document_id         Int?
+  /// Número legible del documento al contabilizar (p. ej. FE-1045).
+  source_reference           String?                      @db.VarChar(80)
+  /// Asiento original cuando este es su reversión.
+  reversal_of_entry_id       Int?
 
   organization                organizations                 @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   store                       stores?                       @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -9030,14 +9097,19 @@ model accounting_entries {
   received_document_links     received_document_links[]      @relation("received_document_link_accounting_entry")
   fiscal_tax_credits          fiscal_tax_credits[]           @relation("fiscal_tax_credits_accounting_entry")
   fiscal_tax_payments         fiscal_tax_payments[]          @relation("fiscal_tax_payments_accounting_entry")
+  reversal_of_entry           accounting_entries?            @relation("accounting_entry_reversal", fields: [reversal_of_entry_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  reversal_entries            accounting_entries[]           @relation("accounting_entry_reversal")
 
   @@index([organization_id, entry_date])
   @@index([organization_id, fiscal_period_id])
   @@index([accounting_entity_id, entry_number])
   @@index([accounting_entity_id])
+  @@index([accounting_entity_id, store_id, entry_date])
   @@index([source_type, source_id])
   @@index([organization_id, source_type, source_id, accounting_entity_id])
   @@index([organization_id, is_historical_consolidated])
+  @@index([organization_id, source_document_type, source_document_id], map: "accounting_entries_source_document_idx")
+  @@index([reversal_of_entry_id])
 }
 
 /// Cola de observabilidad de asientos automáticos fallidos. Cuando
@@ -9075,15 +9147,26 @@ model accounting_entry_lines {
   third_party_type   String?   @db.VarChar(40)
   third_party_name   String?   @db.VarChar(255)
   third_party_tax_id String?   @db.VarChar(50)
+  /// FT1 · M5: dígito de verificación y tipo de documento del tercero.
+  third_party_dv            String? @db.VarChar(1)
+  third_party_document_type String? @db.VarChar(10)
+  /// F9 · M5a: store of the line; null on old lines (read via COALESCE with the header).
+  store_id           Int?
+  /// FV6 fix1 (P-FV6.2 = A): centro de costo opcional de la línea.
+  cost_center_id     Int?
   created_at         DateTime? @default(now()) @db.Timestamp(6)
 
-  entry   accounting_entries @relation(fields: [entry_id], references: [id], onDelete: Cascade)
-  account chart_of_accounts  @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  entry       accounting_entries @relation(fields: [entry_id], references: [id], onDelete: Cascade)
+  account     chart_of_accounts  @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store       stores?            @relation("accounting_entry_lines_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  cost_center cost_centers?      @relation(fields: [cost_center_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([entry_id])
   @@index([account_id])
   @@index([third_party_tax_id], map: "accounting_entry_lines_third_party_tax_id_idx")
   @@index([third_party_type, third_party_id], map: "accounting_entry_lines_third_party_lookup_idx")
+  @@index([store_id])
+  @@index([cost_center_id])
 }
 
 // ===== PAYROLL DOMAIN =====
@@ -9109,6 +9192,9 @@ model employees {
   position            String?                  @db.VarChar(100)
   department          String?                  @db.VarChar(100)
   cost_center         cost_center_enum         @default(administrative)
+  /// FV6 fix1 (P-FV6.1 = A): centro de costo de la tienda. `cost_center`
+  /// queda como el grupo de gasto (51/52/72) del centro y se mantiene igual.
+  cost_center_id      Int?
   base_salary         Decimal                  @db.Decimal(12, 2)
   payment_frequency   payroll_frequency_enum   @default(monthly)
   bank_name           String?                  @db.VarChar(100)
@@ -9135,10 +9221,35 @@ model employees {
   payroll_novelties       payroll_novelties[]
   service_providers       service_providers[]
   employee_fiscal_profile employee_fiscal_profiles?
+  cost_center_ref         cost_centers?             @relation(fields: [cost_center_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([organization_id, employee_code])
   @@unique([organization_id, document_type, document_number])
   @@index([organization_id, status])
+  @@index([cost_center_id])
+}
+
+/// FV6 fix1 (P-FV6.1 = A): centros de costo de cada tienda. Se siembran
+/// Administrativo, Ventas y Operativo; `kind` es el grupo de gasto de la
+/// nómina (51/52/72) que usa la causación. No se borran: se desactivan.
+model cost_centers {
+  id              Int              @id @default(autoincrement())
+  organization_id Int
+  store_id        Int
+  code            String           @db.VarChar(20)
+  name            String           @db.VarChar(100)
+  kind            cost_center_enum @default(administrative)
+  is_active       Boolean          @default(true)
+  created_at      DateTime         @default(now()) @db.Timestamp(6)
+  updated_at      DateTime         @default(now()) @updatedAt @db.Timestamp(6)
+
+  organization           organizations            @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store                  stores                   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  employees              employees[]
+  accounting_entry_lines accounting_entry_lines[]
+
+  @@unique([store_id, code])
+  @@index([organization_id])
 }
 
 model employee_stores {
@@ -10834,6 +10945,42 @@ enum withholding_role_enum {
   self
 }
 
+// FF1 (RF1.1): tipo de movimiento que toma una regla de la exógena.
+enum exogenous_movement_type_enum {
+  DEBIT
+  CREDIT
+  BALANCE_AT_CUTOFF
+  NET_DEBIT_CREDIT
+  NET_CREDIT_DEBIT
+}
+
+// FF1 (RF1.1): cómo se compara el código de cuenta de la regla.
+enum exogenous_account_match_enum {
+  EXACT
+  PREFIX
+}
+
+// FF1 (RF1.2 · DT-51): de dónde sale el dato de un concepto.
+enum exogenous_data_source_enum {
+  ACCOUNTING
+  PAYROLL
+}
+
+// FF1 (RF4.1): acciones del historial de la configuración.
+enum exogenous_config_action_enum {
+  CREATE_FROM_TEMPLATE
+  COPY_FROM_YEAR
+  UPDATE_CONCEPT
+  RESTORE_CONCEPT
+  RESTORE_FORMAT
+  UPDATE_MINOR_AMOUNT_BASIS
+}
+
+enum exogenous_minor_amount_basis_enum {
+  total_tercero
+  por_columna
+}
+
 enum exogenous_report_status_enum {
   draft
   generating
@@ -11418,7 +11565,7 @@ model withholding_concepts {
   accounting_entity_id Int?
   code                 String                         @db.VarChar(30)
   name                 String                         @db.VarChar(150)
-  rate                 Decimal                        @db.Decimal(7, 4)
+  rate                 Decimal                        @db.Decimal(9, 6)
   min_uvt_threshold    Decimal                        @default(0) @db.Decimal(10, 2)
   applies_to           withholding_applies_to_enum
   supplier_type_filter withholding_supplier_type_enum @default(any)
@@ -11446,12 +11593,15 @@ model withholding_calculations {
   order_id             Int?
   supplier_id          Int?
   customer_id          Int?
+  /// R9 · DT-76 — retención tardía practicada sobre una compra. Única por
+  /// compra + concepto (idempotencia del cobro automático).
+  purchase_order_id    Int?
   concept_id           Int
   role                 withholding_role_enum  @default(practiced)
   counterparty_type    String?                @db.VarChar(20)
   withholding_type     withholding_type_enum?
   base_amount          Decimal                @db.Decimal(12, 2)
-  withholding_rate     Decimal                @db.Decimal(7, 4)
+  withholding_rate     Decimal                @db.Decimal(9, 6)
   withholding_amount   Decimal                @db.Decimal(12, 2)
   uvt_value_used       Decimal                @db.Decimal(12, 2)
   year                 Int
@@ -11465,13 +11615,65 @@ model withholding_calculations {
   supplier          suppliers?           @relation(fields: [supplier_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   customer          users?               @relation("customer_withholdings", fields: [customer_id], references: [id], onDelete: SetNull)
   concept           withholding_concepts @relation(fields: [concept_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  purchase_order    purchase_orders?     @relation(fields: [purchase_order_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  @@unique([purchase_order_id, concept_id])
   @@index([organization_id, invoice_id])
   @@index([organization_id, supplier_id, year])
   @@index([organization_id, customer_id, year])
   @@index([accounting_entity_id])
   @@index([store_id])
   @@index([order_id])
+}
+
+/// R9 · DT-76 — estado de una retención tardía.
+enum late_withholding_status_enum {
+  /// Espera el próximo pago de la compra (se aplica sola si queda saldo).
+  pending
+  /// Descontada de un pago (`applied_payment_id`).
+  applied
+  /// Decisión del contador: descontarla del próximo pago al proveedor.
+  deferred
+  /// Decisión del contador: la empresa la asume como gasto.
+  absorbed
+  /// Decisión del contador: no aplica. No se reintenta.
+  not_applicable
+}
+
+/// R9 · DT-76 — retención practicada que no se pudo calcular al causar la
+/// compra (p. ej. faltaba la UVT del año). Una por compra. Con saldo por
+/// pagar se aplica sola en el siguiente pago; ya pagada, decide el contador.
+model late_withholdings {
+  id                   Int                          @id @default(autoincrement())
+  organization_id      Int
+  store_id             Int?
+  accounting_entity_id Int?
+  purchase_order_id    Int
+  supplier_id          Int
+  /// Documento soporte que causó la compra, si lo hay (sin FK: traza).
+  invoice_id           Int?
+  year                 Int
+  base_amount          Decimal                      @db.Decimal(12, 2)
+  iva_amount           Decimal                      @default(0) @db.Decimal(12, 2)
+  /// `uvt_missing`
+  reason               String                       @db.VarChar(40)
+  status               late_withholding_status_enum @default(pending)
+  withholding_amount   Decimal?                     @db.Decimal(12, 2)
+  applied_payment_id   Int?
+  resolution_note      String?                      @db.Text
+  resolved_by_user_id  Int?
+  resolved_at          DateTime?                    @db.Timestamp(6)
+  created_at           DateTime                     @default(now()) @db.Timestamp(6)
+  updated_at           DateTime                     @default(now()) @updatedAt @db.Timestamp(6)
+
+  organization    organizations            @relation(fields: [organization_id], references: [id], onDelete: Restrict)
+  purchase_order  purchase_orders          @relation(fields: [purchase_order_id], references: [id], onDelete: Restrict)
+  supplier        suppliers                @relation(fields: [supplier_id], references: [id], onDelete: Restrict)
+  applied_payment purchase_order_payments? @relation("late_withholding_payment", fields: [applied_payment_id], references: [id], onDelete: SetNull)
+
+  @@unique([purchase_order_id])
+  @@index([organization_id, status])
+  @@index([organization_id, supplier_id, status])
 }
 
 // ── Información Exógena DIAN ──────────────────────────────
@@ -11493,12 +11695,26 @@ model exogenous_reports {
   created_by_user_id  Int?
   created_at          DateTime?                    @default(now()) @db.Timestamp(6)
   updated_at          DateTime?                    @default(now()) @db.Timestamp(6)
+  // FF1 · M8 (RF4.2 · DT-50): cada generación es un registro nuevo. NULL en
+  // lo generado con el motor viejo (se rotula aparte).
+  config_id            Int?
+  accounting_entity_id Int?
+  generation_number    Int?
+  format_version       String?                      @db.VarChar(10)
+  config_version       Int?
 
   organization           organizations            @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   store                  stores?                  @relation(fields: [store_id], references: [id], onDelete: Cascade)
+  config                 exogenous_configs?       @relation(fields: [config_id], references: [id], onDelete: Restrict)
+  accounting_entity      accounting_entities?     @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict)
   exogenous_report_lines exogenous_report_lines[]
 
-  @@unique([organization_id, fiscal_year, format_code])
+  // Llave vieja acotada a lo generado con el motor anterior (M9): índice único
+  // parcial exogenous_reports_legacy_org_year_format_key sobre
+  // (organization_id, fiscal_year, format_code) WHERE generation_number IS NULL.
+  // Prisma no expresa índices parciales; vive solo en la migración.
+  @@unique([accounting_entity_id, fiscal_year, format_code, generation_number], map: "exogenous_reports_entity_year_format_generation_key")
+  @@index([config_id])
   @@index([organization_id, fiscal_year])
   @@index([store_id])
 }
@@ -11514,11 +11730,131 @@ model exogenous_report_lines {
   tax_amount         Decimal @default(0) @db.Decimal(15, 2)
   withholding_amount Decimal @default(0) @db.Decimal(15, 2)
   line_data          Json?
+  // FF1 · M8: valores por columna del formato (código de columna → valor).
+  columns            Json?
 
   report exogenous_reports @relation(fields: [report_id], references: [id], onDelete: Cascade)
 
   @@index([report_id])
   @@index([report_id, third_party_nit])
+}
+
+// ── Configuración de formatos de exógena por año (FF1 · M7) ──────────
+// Plantilla oficial publicada por Vendix por año gravable (RF2.1 · DT-49).
+// Nunca se edita: un cambio de norma publica una versión nueva.
+model exogenous_format_templates {
+  id                     Int       @id @default(autoincrement())
+  fiscal_year            Int
+  format_code            String    @db.VarChar(10)
+  version                Int       @default(1)
+  format_version         String    @db.VarChar(10)
+  name                   String    @db.VarChar(255)
+  description            String?   @db.Text
+  dian_resolution        String    @db.VarChar(255)
+  // [{ code, name, counts_for_minor_amount? }] columnas del formato en el orden
+  // de la DIAN; counts_for_minor_amount marca los pagos o abonos (EXO-T0).
+  columns                Json
+  minor_amount_threshold Decimal?  @db.Decimal(15, 2)
+  generic_nit            String?   @db.VarChar(20)
+  is_system              Boolean   @default(true)
+  published_at           DateTime  @default(now()) @db.Timestamp(6)
+  created_at             DateTime  @default(now()) @db.Timestamp(6)
+
+  concepts exogenous_concept_templates[]
+  configs  exogenous_configs[]
+
+  @@unique([fiscal_year, format_code, version], map: "exogenous_format_templates_year_format_version_key")
+  @@index([fiscal_year])
+}
+
+// Concepto DIAN de una plantilla con su fuente por defecto y su alternativa
+// (RF1.2 · DT-51) y las reglas sugeridas por Vendix.
+model exogenous_concept_templates {
+  id                 Int                         @id @default(autoincrement())
+  format_template_id Int
+  concept_code       String                      @db.VarChar(10)
+  name               String                      @db.VarChar(255)
+  default_source     exogenous_data_source_enum  @default(ACCOUNTING)
+  alternative_source exogenous_data_source_enum?
+  // [{ column_code, account_pattern, match_type, exclude, movement }]
+  default_rules      Json                        @default("[]")
+  sort_order         Int                         @default(0)
+  created_at         DateTime                    @default(now()) @db.Timestamp(6)
+
+  format_template exogenous_format_templates @relation(fields: [format_template_id], references: [id], onDelete: Restrict)
+
+  @@unique([format_template_id, concept_code], map: "exogenous_concept_templates_template_concept_key")
+}
+
+// Copia de la empresa por entidad fiscal (NIT), año y formato (RF4.1 · A1).
+// `version` sube con cada cambio; el historial guarda cada versión.
+model exogenous_configs {
+  id                   Int       @id @default(autoincrement())
+  organization_id      Int
+  accounting_entity_id Int
+  fiscal_year          Int
+  format_code          String    @db.VarChar(10)
+  template_id          Int
+  version              Int       @default(1)
+  // Cómo se mide el tope de cuantías menores: sobre el total del tercero en el
+  // formato (por defecto) o celda por celda.
+  minor_amount_basis   exogenous_minor_amount_basis_enum @default(total_tercero)
+  created_by_user_id   Int?
+  updated_by_user_id   Int?
+  created_at           DateTime  @default(now()) @db.Timestamp(6)
+  updated_at           DateTime  @default(now()) @db.Timestamp(6)
+
+  organization      organizations              @relation(fields: [organization_id], references: [id], onDelete: Restrict)
+  accounting_entity accounting_entities        @relation(fields: [accounting_entity_id], references: [id], onDelete: Restrict)
+  template          exogenous_format_templates @relation(fields: [template_id], references: [id], onDelete: Restrict)
+  rules             exogenous_config_rules[]
+  audit             exogenous_config_audit[]
+  reports           exogenous_reports[]
+
+  @@unique([accounting_entity_id, fiscal_year, format_code], map: "exogenous_configs_entity_year_format_key")
+  @@index([organization_id, fiscal_year])
+}
+
+// Regla de la copia: concepto + columna ← cuenta (exacta o prefijo, con
+// exclusiones) y tipo de movimiento, o una fuente alternativa (RF1.1, RF1.2).
+model exogenous_config_rules {
+  id              Int                           @id @default(autoincrement())
+  config_id       Int
+  concept_code    String                        @db.VarChar(10)
+  column_code     String                        @db.VarChar(40)
+  source          exogenous_data_source_enum    @default(ACCOUNTING)
+  account_pattern String?                       @db.VarChar(20)
+  match_type      exogenous_account_match_enum  @default(PREFIX)
+  exclude         Boolean                       @default(false)
+  movement        exogenous_movement_type_enum?
+  // Campo de la fuente alternativa (p. ej. nómina) cuando source ≠ ACCOUNTING.
+  source_field    String?                       @db.VarChar(60)
+  sort_order      Int                           @default(0)
+  created_at      DateTime                      @default(now()) @db.Timestamp(6)
+
+  config exogenous_configs @relation(fields: [config_id], references: [id], onDelete: Restrict)
+
+  @@index([config_id, concept_code])
+}
+
+// Historial inmutable de la copia: quién, cuándo y qué cambió (RF4.1 · DT-49).
+model exogenous_config_audit {
+  id                   Int                          @id @default(autoincrement())
+  config_id            Int
+  organization_id      Int
+  accounting_entity_id Int
+  config_version       Int
+  action               exogenous_config_action_enum
+  concept_code         String?                      @db.VarChar(10)
+  before               Json?
+  after                Json?
+  user_id              Int?
+  created_at           DateTime                     @default(now()) @db.Timestamp(6)
+
+  config exogenous_configs @relation(fields: [config_id], references: [id], onDelete: Restrict)
+
+  @@index([config_id, created_at])
+  @@index([organization_id, accounting_entity_id])
 }
 
 // ── ICA por Municipio ─────────────────────────────────────
@@ -13923,6 +14259,7 @@ model production_orders {
   plant      manufacturing_plants? @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   production_session production_sessions? @relation(fields: [production_session_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   lines      production_order_lines[]
+  outputs    production_order_outputs[]
 
   @@unique([store_id, order_number])
   /// OJO: la unicidad REAL la impone un indice PARCIAL (`WHERE order_id IS NOT NULL`)
@@ -14014,9 +14351,81 @@ model manufacturing_plants {
   products_produced products[]           @relation("products_production_plant")
   production_sessions production_sessions[]
   pending_production_consumption inventory_transactions[] @relation("inventory_transactions_production_plant")
+  assigned_users     manufacturing_plant_users[]
+  production_outputs production_order_outputs[]
 
   @@unique([store_id, name])
   @@index([store_id, is_active])
+}
+
+/// QUI-1013 fase 2 — personas con acceso a una planta. Un usuario con al menos
+/// una fila solo ve y trabaja las órdenes y sesiones de SUS plantas; sin filas
+/// ve todas (comportamiento anterior). Dueño/administrador ve todas siempre.
+/// Se reemplaza el conjunto completo al guardar la planta; nunca se edita fila a fila.
+model manufacturing_plant_users {
+  id         Int       @id @default(autoincrement())
+  store_id   Int
+  plant_id   Int
+  user_id    Int
+  created_by Int?
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  store stores               @relation("manufacturing_plant_users_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  plant manufacturing_plants @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user  users                @relation("manufacturing_plant_users_user", fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([plant_id, user_id])
+  @@index([store_id, user_id])
+}
+
+/// QUI-1013 fase 2 — una fila por ENTREGA de una orden de producción (cada
+/// llamada a `complete()`, parcial o total), con su fecha real. Los reportes por
+/// planta suman estas filas por `produced_at`: una orden producida en noviembre
+/// y terminada en diciembre reparte su cantidad, costo y consumo en cada mes.
+/// Solo se insertan; nunca se editan. Órdenes producidas antes de que existiera
+/// la tabla no tienen filas: los reportes las imputan a su `produced_at`.
+model production_order_outputs {
+  id                  Int       @id @default(autoincrement())
+  store_id            Int
+  production_order_id Int
+  /// Planta de la orden al producir (NULL = orden sin planta).
+  plant_id            Int?
+  produced_qty        Decimal   @db.Decimal(12, 4)
+  /// Costo planificado de lo producido en esta entrega (planned_cost × qty / planned_qty).
+  standard_cost       Decimal?  @db.Decimal(14, 4)
+  /// Costo real consumido en esta entrega.
+  actual_cost         Decimal   @default(0) @db.Decimal(14, 4)
+  produced_at         DateTime  @db.Timestamp(6)
+  created_at          DateTime? @default(now()) @db.Timestamp(6)
+
+  store stores                @relation("production_order_outputs_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  order production_orders     @relation(fields: [production_order_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  plant manufacturing_plants? @relation(fields: [plant_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  lines production_order_output_lines[]
+
+  @@index([store_id, produced_at])
+  @@index([production_order_id])
+}
+
+/// QUI-1013 fase 2 — insumo consumido en una entrega (`production_order_outputs`).
+/// Repite planta y fecha de la entrega para agrupar por planta e insumo en SQL.
+model production_order_output_lines {
+  id                   Int       @id @default(autoincrement())
+  store_id             Int
+  output_id            Int
+  plant_id             Int?
+  component_product_id Int
+  consumed_qty         Decimal   @db.Decimal(12, 4)
+  total_cost           Decimal   @default(0) @db.Decimal(14, 4)
+  produced_at          DateTime  @db.Timestamp(6)
+  created_at           DateTime? @default(now()) @db.Timestamp(6)
+
+  store             stores                   @relation("production_order_output_lines_store", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  output            production_order_outputs @relation(fields: [output_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  component_product products                 @relation("production_order_output_lines_component_product", fields: [component_product_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, produced_at])
+  @@index([output_id])
 }
 
 enum production_session_status_enum {
@@ -17182,6 +17591,18 @@ model workflow_public_links {
   @@index([store_id, definition_id, is_active])
 }
 
+/// Factura API C6 (S19): the API partner offboarded this comercio. One row per
+/// store; while it exists no new API key can be created for the store.
+model api_partner_store_offboardings {
+  id                    Int      @id @default(autoincrement())
+  store_id              Int      @unique
+  organization_id       Int
+  offboarded_by_user_id Int?
+  offboarded_at         DateTime @default(now()) @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+}
+
 /// API key de tienda para `/api/v1/*`. Solo se guarda el sha256 de la clave; el
 /// secreto completo se muestra una vez al crearla. Actúa como `acting_user_id`
 /// con los permisos de ese usuario intersectados con `scopes`.
@@ -17200,6 +17621,8 @@ model store_api_keys {
   expires_at         DateTime? @db.Timestamp(6)
   revoked_at         DateTime? @db.Timestamp(6)
   created_at         DateTime  @default(now()) @db.Timestamp(6)
+  /// live = production key (`vdx_live_`); test = simulated documents only, never DIAN (`vdx_test_`, P26).
+  environment        api_key_environment_enum @default(live)
 
   organization organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   store        stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -17207,6 +17630,82 @@ model store_api_keys {
   acting_user  users         @relation("store_api_keys_acting_user", fields: [acting_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([store_id])
+  @@index([store_id, environment])
+}
+
+/// Ambiente de una llave de API de tienda (I12).
+enum api_key_environment_enum {
+  test
+  live
+}
+
+/// Idempotencia de `/api/v1` (factura y notas): la misma `Idempotency-Key` con
+/// el mismo cuerpo devuelve el mismo documento; con otro cuerpo, 409 (guarda el
+/// hash del cuerpo). La consume B2; se crea en B1 porque solo B1 migra (F-B).
+model api_v1_idempotency_keys {
+  id              Int                      @id @default(autoincrement())
+  store_id        Int
+  environment     api_key_environment_enum
+  /// invoices | credit-notes | debit-notes | payroll-documents
+  resource        String                   @db.VarChar(32)
+  idempotency_key String                   @db.VarChar(80)
+  /// sha256 hex of the canonical request body.
+  request_hash    String                   @db.Char(64)
+  /// pending (first request in flight) | completed
+  status          String                   @default("pending") @db.VarChar(16)
+  document_id     Int?
+  api_key_id      Int?
+  created_at      DateTime                 @default(now()) @db.Timestamp(6)
+  updated_at      DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, environment, resource, idempotency_key], map: "api_v1_idempotency_keys_scope_key")
+}
+
+/// Nómina electrónica individual (DSPNE) emitida por `/api/v1/payroll-documents`.
+/// Llega liquidada desde el software del aliado: Vendix no calcula, solo valida
+/// que cuadre, numera (`NEA` + id), firma y envía con el motor del ERP. No crea
+/// empleados ni corridas de nómina. Solo llaves de producción: las de prueba
+/// se simulan y no se guardan.
+model api_v1_payroll_documents {
+  id                       Int                      @id @default(autoincrement())
+  store_id                 Int
+  organization_id          Int
+  environment              api_key_environment_enum
+  /// Idempotency-Key de la petición que lo creó (segunda barrera).
+  idempotency_key          String                   @db.VarChar(80)
+  api_key_id               Int?
+  prefix                   String                   @db.VarChar(10)
+  /// prefix + consecutive; null hasta numerarlo (mismo request).
+  number                   String?                  @db.VarChar(40)
+  /// pending | accepted | rejected | error
+  status                   String                   @default("pending") @db.VarChar(16)
+  /// accepted | rejected (null mientras no responde la DIAN)
+  dian_status              String?                  @db.VarChar(16)
+  cune                     String?                  @db.VarChar(96)
+  period_start             DateTime                 @db.Date
+  period_end               DateTime                 @db.Date
+  payment_date             DateTime                 @db.Date
+  employee_document_type   String                   @db.VarChar(16)
+  employee_document_number String                   @db.VarChar(30)
+  employee_name            String                   @db.VarChar(255)
+  total_earnings           Decimal                  @db.Decimal(14, 2)
+  total_deductions         Decimal                  @db.Decimal(14, 2)
+  net_amount               Decimal                  @db.Decimal(14, 2)
+  /// Cuerpo recibido (ya validado).
+  payload                  Json
+  xml_document             String?                  @db.Text
+  dian_message             String?                  @db.Text
+  emission_error_code      String?                  @db.VarChar(64)
+  sent_at                  DateTime?                @db.Timestamp(6)
+  created_at               DateTime                 @default(now()) @db.Timestamp(6)
+  updated_at               DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, environment, idempotency_key], map: "api_v1_payroll_documents_request_key")
+  @@index([store_id, environment, created_at], map: "api_v1_payroll_documents_store_created_idx")
 }
 
 /// Webhooks salientes de Flujos (bloque 13). El secreto de firma se guarda
@@ -17256,6 +17755,65 @@ model workflow_webhook_deliveries {
   @@unique([endpoint_id, event_id])
   @@index([store_id, created_at])
   @@index([status, next_retry_at])
+}
+
+/// Vendix Factura API (post-piloto F4): webhook subscription of a store for the
+/// partner. `environment` is the environment of the key that created it: a test
+/// subscription only receives simulated (`test: true`) events. The signing
+/// secret is stored encrypted (EncryptionService) and only shown at creation.
+model api_webhook_subscriptions {
+  id                    Int                      @id @default(autoincrement())
+  organization_id       Int
+  store_id              Int
+  environment           api_key_environment_enum @default(live)
+  url                   String                   @db.VarChar(500)
+  secret_enc            String
+  /// Last 4 characters of the secret, to tell secrets apart without showing them.
+  secret_hint           String                   @db.VarChar(8)
+  event_types           String[]                 @default([])
+  is_active             Boolean                  @default(true)
+  description           String?                  @db.VarChar(200)
+  created_by_api_key_id Int?
+  created_at            DateTime                 @default(now()) @db.Timestamp(6)
+  updated_at            DateTime                 @default(now()) @updatedAt @db.Timestamp(6)
+  /// Soft delete: deleted subscriptions keep their delivery history.
+  deleted_at            DateTime?                @db.Timestamp(6)
+
+  organization organizations            @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store        stores                   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  deliveries   api_webhook_deliveries[]
+
+  @@index([store_id, environment, is_active])
+}
+
+/// One event for one subscription. Unique (subscription_id, event_id): the
+/// same event is never delivered twice to a subscription. `attempt_log` keeps
+/// the last attempts (newest first).
+model api_webhook_deliveries {
+  id              BigInt    @id @default(autoincrement())
+  store_id        Int
+  subscription_id Int
+  event_id        String    @db.VarChar(64)
+  event_type      String    @db.VarChar(60)
+  payload         Json
+  /// pending | processing | delivered | failed | dead
+  status          String    @default("pending") @db.VarChar(20)
+  attempts        Int       @default(0)
+  status_code     Int?
+  last_error      String?
+  next_attempt_at DateTime? @default(now()) @db.Timestamp(6)
+  locked_until    DateTime? @db.Timestamp(6)
+  last_attempt_at DateTime? @db.Timestamp(6)
+  delivered_at    DateTime? @db.Timestamp(6)
+  attempt_log     Json      @default("[]")
+  created_at      DateTime  @default(now()) @db.Timestamp(6)
+
+  store        stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  subscription api_webhook_subscriptions @relation(fields: [subscription_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([subscription_id, event_id])
+  @@index([store_id, created_at])
+  @@index([status, next_attempt_at])
 }
 
 enum station_deposit_policy_enum {

@@ -39,4 +39,9 @@ export class CreateWithholdingConceptDto {
   @IsOptional()
   @IsString()
   account_code?: string;
+
+  /** "Activo" switch of the form; omitted means active on create. */
+  @IsOptional()
+  @IsBoolean()
+  is_active?: boolean;
 }

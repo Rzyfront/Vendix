@@ -27,6 +27,7 @@ import {
   SelectorOption,
   ToastService,
 } from '../../../../../shared/components';
+import { formatRatePercent } from '../utils/withholding-rate.util';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 
 /** Tipo de certificado renderizable en este viewer. */
@@ -623,6 +624,6 @@ export class WithholdingCertificateViewerComponent {
   }
 
   formatRate(rate: number): string {
-    return `${((Number(rate) || 0) * 100).toFixed(2)}%`;
+    return formatRatePercent(rate);
   }
 }

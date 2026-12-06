@@ -15,6 +15,7 @@ import { OrgChartOfAccountsController } from './chart-of-accounts/chart-of-accou
 import { OrgChartOfAccountsService } from './chart-of-accounts/chart-of-accounts.service';
 
 import { OrgJournalEntriesController } from './journal-entries/journal-entries.controller';
+import { OrgThirdPartiesController } from './journal-entries/third-parties.controller';
 import { OrgJournalEntriesService } from './journal-entries/journal-entries.service';
 
 import { OrgAccountMappingsController } from './account-mappings/account-mappings.controller';
@@ -22,6 +23,16 @@ import { OrgAccountMappingsService } from './account-mappings/account-mappings.s
 
 import { OrgFiscalPeriodsController } from './fiscal-periods/fiscal-periods.controller';
 import { OrgFiscalPeriodsService } from './fiscal-periods/fiscal-periods.service';
+
+// F1 r4 P1-1: presupuestos y activos fijos de la organización (store_id null).
+import { OrgFixedAssetsController } from './legacy-records/org-fixed-assets.controller';
+import { OrgBudgetsController } from './legacy-records/org-budgets.controller';
+import { OrgLegacyRecordsService } from './legacy-records/org-legacy-records.service';
+
+// F9-R6: consolidation from the organization (reads the org financial reports).
+import { OrgReportsModule } from '../reports/reports.module';
+import { OrgConsolidationController } from './consolidation/org-consolidation.controller';
+import { OrgConsolidationService } from './consolidation/org-consolidation.service';
 
 // DefaultChartOfAccountsSeederService is provided & exported by StoreAccountingModule
 // (imported above) — no additional registration needed for the org gemelo endpoint.
@@ -37,12 +48,16 @@ import { OrgFiscalPeriodsService } from './fiscal-periods/fiscal-periods.service
  * accounting business rules without duplicating them.
  */
 @Module({
-  imports: [PrismaModule, ResponseModule, StoreAccountingModule],
+  imports: [PrismaModule, ResponseModule, StoreAccountingModule, OrgReportsModule],
   controllers: [
     OrgChartOfAccountsController,
     OrgJournalEntriesController,
+    OrgThirdPartiesController,
     OrgAccountMappingsController,
     OrgFiscalPeriodsController,
+    OrgFixedAssetsController,
+    OrgBudgetsController,
+    OrgConsolidationController,
   ],
   providers: [
     ModuleFlowGuard,
@@ -51,6 +66,8 @@ import { OrgFiscalPeriodsService } from './fiscal-periods/fiscal-periods.service
     OrgJournalEntriesService,
     OrgAccountMappingsService,
     OrgFiscalPeriodsService,
+    OrgLegacyRecordsService,
+    OrgConsolidationService,
   ],
   exports: [
     OrgAccountingScopeService,

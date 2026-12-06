@@ -85,8 +85,13 @@
             <span class="info-value">{{ formatDate(b.date) }}</span>
             <span class="info-time">
               <app-icon name="clock" [size]="13"></app-icon>
-              {{ formatTime(b.start_time) }} — {{ formatTime(b.end_time) }}
-              <span class="duration-badge">{{ getDurationMinutes() }} min</span>
+              @if (multiDaySpan(); as span) {
+                <span data-test="booking-span">{{ span.range }}</span>
+                <span class="duration-badge">{{ span.duration }}</span>
+              } @else {
+                {{ formatTime(b.start_time) }} — {{ formatTime(b.end_time) }}
+                <span class="duration-badge">{{ getDurationMinutes() }} min</span>
+              }
             </span>
           </div>
         </div>
@@ -309,6 +314,12 @@
             @if (dep.decision_due_at && hasDepositBalance()) {
               <p class="deposit-hint warn">El cliente no llegó: decide qué pasa con el anticipo.</p>
             }
+            @if (canRegisterDeposit()) {
+              <button class="btn-ghost-sm" (click)="openRegisterCharge('deposit')">
+                <app-icon name="banknote" [size]="14"></app-icon>
+                Registrar anticipo
+              </button>
+            }
             @if (canDecideDeposit()) {
               <button class="btn-ghost-sm" (click)="depositDialog.set('decide')">
                 <app-icon name="wallet" [size]="14"></app-icon>
@@ -386,7 +397,7 @@
         }
 
         <!-- Prepay ("cobro para reservar"): paid amount, link and in-person payment -->
-        @if (canRequestPrepay() || hasPrepayPaid()) {
+        @if (canRequestPrepay() || hasPrepayPaid() || canRegisterPrepay()) {
           <div class="deposit-block">
             <div class="deposit-head">
               <span class="info-label">
@@ -398,11 +409,18 @@
               }
             </div>
             @if (prepay(); as block) {
-              @if (block.paid_amount > 0) {
+              @if (block.paid_amount > 0 || (block.min_amount ?? 0) > 0) {
                 <div class="deposit-figures">
-                  <span>Pagado <strong>{{ block.paid_amount | currency }}</strong></span>
+                  @if ((block.min_amount ?? 0) > 0) {
+                    <span>Anticipo mínimo <strong>{{ block.min_amount | currency }}</strong></span>
+                  }
+                  @if (block.paid_amount > 0) {
+                    <span>Pagado <strong>{{ block.paid_amount | currency }}</strong></span>
+                  }
                   @if (block.remaining > 0) {
                     <span>Por cobrar <strong>{{ block.remaining | currency }}</strong></span>
+                  } @else if ((block.payable_max ?? 0) > 0) {
+                    <span>Saldo del alquiler <strong>{{ block.payable_max | currency }}</strong></span>
                   }
                 </div>
               }
@@ -422,12 +440,12 @@
                 <app-icon name="link" [size]="14"></app-icon>
                 {{ prepayLinkUrl() ? 'Generar nuevo enlace' : 'Cobrar para reservar' }}
               </button>
-              @if (prepay() && prepayHasRemaining()) {
-                <button class="btn-ghost-sm" (click)="registerPaymentOpen.set(true)">
-                  <app-icon name="banknote" [size]="14"></app-icon>
-                  Registrar pago
-                </button>
-              }
+            }
+            @if (canRegisterPrepay()) {
+              <button class="btn-ghost-sm" (click)="openRegisterCharge('prepay')">
+                <app-icon name="banknote" [size]="14"></app-icon>
+                Registrar pago
+              </button>
             }
           </div>
         }
@@ -516,23 +534,45 @@
 
         <div class="current-schedule">
           <span class="current-label">Horario actual</span>
-          <span class="current-value">{{ formatDate(b.date) }} · {{ formatTime(b.start_time) }} - {{ formatTime(b.end_time) }}</span>
+          @if (multiDaySpan(); as span) {
+            <span class="current-value">{{ span.range }} · {{ span.duration }}</span>
+          } @else {
+            <span class="current-value">{{ formatDate(b.date) }} · {{ formatTime(b.start_time) }} - {{ formatTime(b.end_time) }}</span>
+          }
         </div>
 
-        <!-- QUI-972: professional without schedule → say so and offer a switch -->
-        @if (!isFreeBooking() && providerHasSchedule() === false && !loadingDates()) {
-          <p class="empty-slots">
-            {{ rescheduleProviderName() || 'Este profesional' }} no tiene horario configurado
-          </p>
+        <!-- QUI-972: the professional cannot take the booking → say so and offer a switch -->
+        @if (!isFreeBooking() && providerIssue() && !loadingDates()) {
+          <div class="provider-notice" role="alert" data-testid="reschedule-provider-notice">
+            <app-icon name="alert-triangle" [size]="16" class="provider-notice__icon"></app-icon>
+            <div>
+              <p class="provider-notice__title">{{ providerIssueMessage() }}</p>
+              @if (!providersLoading()) {
+                <p class="provider-notice__hint">{{ providerIssueHint() }}</p>
+              }
+            </div>
+          </div>
+        }
+
+        @if (!isFreeBooking() && (providerIssue() || switchedProvider())) {
           @if (providersLoading()) {
             <div class="loading-center">
               <app-spinner size="sm" color="primary"></app-spinner>
             </div>
-          } @else if (serviceProviders().length > 1) {
-            <label class="section-label">Elegir otro profesional</label>
-            <div class="date-selector">
+          } @else if (showProviderPicker()) {
+            <label class="section-label">
+              {{ switchedProvider() ? 'Profesional' : 'Elegir otro profesional' }}
+            </label>
+            @if (switchedProvider()) {
+              <p class="provider-target" data-testid="reschedule-provider-target">
+                <app-icon name="user-round" [size]="14"></app-icon>
+                Se reagenda con {{ rescheduleProviderName() }}
+              </p>
+            }
+            <div class="date-selector" data-testid="reschedule-provider-picker">
               @for (p of serviceProviders(); track p.id) {
                 <button
+                  type="button"
                   class="date-chip"
                   [class.selected]="rescheduleProviderId() === p.id"
                   (click)="selectRescheduleProvider(p.id)">
@@ -543,6 +583,7 @@
           }
         }
 
+        @if (isFreeBooking() || !providerIssue()) {
         <!-- Date selector -->
         <label class="section-label">Nueva fecha</label>
         @if (loadingDates()) {
@@ -580,9 +621,13 @@
                 [class.selected]="selectedSlot() === slot"
                 (click)="selectSlot(slot)">
                 {{ formatTime(slot.start_time) }}
+                @if (isCurrentSlot(slot)) {
+                  <span class="slot-chip__current" data-testid="reschedule-current-slot">Actual</span>
+                }
               </button>
             }
           </div>
+        }
         }
       </div>
     }
@@ -726,6 +771,8 @@
     [bookingId]="booking()?.id ?? null"
     [bookingNumber]="booking()?.booking_number ?? ''"
     [prepay]="prepay()"
+    [kind]="registerKind()"
+    [deposit]="deposit()"
     (closed)="registerPaymentOpen.set(false)"
     (done)="onPrepayPaymentRegistered()"
   ></app-register-prepay-dialog>

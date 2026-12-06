@@ -9,6 +9,7 @@ import {
   inject,
   DestroyRef,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { ManufacturingPlantsService } from '../../../manufacturing/services/manufacturing-plants.service';
 import {
@@ -86,6 +87,10 @@ import { ProductImageAiEnhanceModalComponent } from '../../components/product-im
 import { AdjustmentCreateModalComponent } from '../../../inventory/operations/components/adjustment-create-modal.component';
 import { InventoryService } from '../../../inventory/services/inventory.service';
 import {
+  ProductReservationsComponent,
+  resolveReservedIndicator,
+} from '../../components/product-reservations/product-reservations.component';
+import {
   BatchCreateAdjustmentsRequest,
   PreselectedProduct,
 } from '../../../inventory/interfaces';
@@ -151,6 +156,7 @@ import { ServiceConfigBlockComponent } from '../../components/service-config-blo
 import { packageDurationUnit, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import {
   convertDurationAmount,
+  initialPlanPriceMode,
   isDayLongService,
   isPackageUnsaved,
   packageDurationInDays,
@@ -160,6 +166,7 @@ import {
   serviceDurationMinutes,
   serviceHours,
 } from '../../utils/service-config.util';
+import { serviceAgendaVisibility } from '../../utils/service-agenda-visibility.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import {
   PriceTiersService,
@@ -182,6 +189,12 @@ import { ProductSerialsManagerModalComponent } from '../../../serial-numbers/com
 import { SaveRequirementsModalComponent } from '../../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../../shared/components/save-requirements-modal/save-requirements.interface';
 import { mapBackendErrorToRequirements } from '../../utils/product-save-requirements';
+import {
+  buildStockReservedRequirement,
+  findReservedInventoryChanges,
+  InventoryFieldsSnapshot,
+  ReservedInventoryField,
+} from '../../utils/reserved-inventory-change.util';
 import {
   effectiveUsageNature,
   ProductUsageNature,
@@ -277,7 +290,7 @@ interface PriceTierOverrideRow {
 @Component({
   selector: 'app-product-create-page',
   standalone: true,
-  imports: [ProviderNamePipe, 
+  imports: [ProviderNamePipe, ProductReservationsComponent, 
     RouterModule,
     AlertBannerComponent,
     ReactiveFormsModule,
@@ -1402,6 +1415,7 @@ export class ProductCreatePageComponent {
       pricingType: (v.service_pricing_type as string | null) ?? null,
       modality: (v.service_modality as string | null) ?? null,
       requiresBooking: !!v.requires_booking,
+      requiresStation: !!v.requires_station,
       bookingMode: (v.booking_mode as string | null) ?? null,
       basePrice: v.base_price as unknown,
       planDays: v.plan_duration_days as unknown,
@@ -1449,6 +1463,14 @@ export class ProductCreatePageComponent {
     () => this.isEditMode() && isPackageUnsaved(this.serviceCfg().pricingType, this.savedServicePricingType()),
   );
   readonly serviceHasUnsavedChanges = computed(() => this.serviceCfg().dirty);
+  /** QUI-1162: a service that is not bookable hides every agenda option (values are kept). */
+  readonly serviceAgenda = computed(() =>
+    serviceAgendaVisibility({
+      requiresBooking: this.serviceCfg().requiresBooking,
+      pricingType: this.serviceCfg().pricingType,
+      requiresStation: this.serviceCfg().requiresStation,
+    }),
+  );
   readonly pricingEffectText = computed(() => pricingTypeEffect(this.serviceCfg().pricingType));
   readonly basePriceNumber = computed(() => this.numOrNull(this.serviceCfg().basePrice));
 
@@ -1699,7 +1721,43 @@ export class ProductCreatePageComponent {
   readonly imageListVersion = signal(0);
   readonly imagesTouched = signal(false);
   isStockDetailsOpen = false;
-  isReleasingReservations = false;
+  private readonly reservationsPanel = viewChild(ProductReservationsComponent);
+  /** QUI-575 (12C) — the panel's «Liberar todas» is running. */
+  readonly isReleasingReservations = computed(
+    () => this.reservationsPanel()?.releasingAll() ?? false,
+  );
+  /** QUI-575 (12C) — sale reservations left to release from the product. */
+  readonly releasableSaleReservations = computed(
+    () => this.reservationsPanel()?.releasable().count ?? 0,
+  );
+  /** QUI-575 — the reservations detail failed to load (its real error). */
+  readonly reservationsLoadError = computed(
+    () => this.reservationsPanel()?.loadError() ?? null,
+  );
+  /**
+   * «Liberar»/«Limpiar» stay enabled when the detail failed to load: the
+   * click retries the load instead of claiming there is nothing to release.
+   */
+  readonly canReleaseReservations = computed(
+    () =>
+      !this.isReleasingReservations() &&
+      (this.reservationsLoadError() !== null ||
+        this.releasableSaleReservations() > 0),
+  );
+  readonly releaseReservationsTitle = computed(() => {
+    const loadError = this.reservationsLoadError();
+    if (loadError !== null) {
+      return `No se pudo cargar el detalle de reservas: ${loadError}. Toca para reintentar.`;
+    }
+    if (!(this.reservationsPanel()?.loaded() ?? false)) {
+      return 'Cargando el detalle de reservas…';
+    }
+    return this.releasableSaleReservations() === 0
+      ? 'No hay reservas de ventas para liberar: las de separados, transferencias y remisiones no se liberan desde el producto'
+      : 'Libera solo las reservas de ventas';
+  });
+  /** QUI-575 — read-model reserved total (null until loaded or on error). */
+  readonly reservationsReadTotal = signal<number | null>(null);
   categoryOptions: MultiSelectorOption[] = [];
   brandOptions: SelectorOption[] = [];
   // F4 — Gate "no responsable de IVA". Fuente cruda de categorías (para
@@ -1952,7 +2010,7 @@ export class ProductCreatePageComponent {
         service_pricing_type: null,
         plan_duration_days: null,
         plan_duration_nights: null,
-        plan_price_mode: 'per_group',
+        plan_price_mode: initialPlanPriceMode(),
         plan_departure_mode: null,
         plan_min_pax: null,
         plan_max_pax: null,
@@ -3087,7 +3145,7 @@ export class ProductCreatePageComponent {
         service_pricing_type: [null],
         plan_duration_days: [null, [Validators.min(1)]],
         plan_duration_nights: [null, [Validators.min(0)]],
-        plan_price_mode: ['per_group'],
+        plan_price_mode: [initialPlanPriceMode()],
         plan_departure_mode: [null],
         plan_min_pax: [null, [Validators.min(1)]],
         plan_max_pax: [null, [Validators.min(1)]],
@@ -3471,7 +3529,7 @@ export class ProductCreatePageComponent {
       service_arrival_time: product.service_arrival_time ?? null,
       plan_duration_days: product.plan_duration_days ?? null,
       plan_duration_nights: product.plan_duration_nights ?? null,
-      plan_price_mode: product.plan_price_mode ?? 'per_group',
+      plan_price_mode: initialPlanPriceMode(product),
       plan_departure_mode: product.plan_departure_mode ?? null,
       plan_min_pax: product.plan_min_pax ?? null,
       plan_max_pax: product.plan_max_pax ?? null,
@@ -4463,6 +4521,18 @@ export class ProductCreatePageComponent {
     );
   }
 
+  /**
+   * QUI-575 — número del indicador «Reservado»: el mismo total del read model
+   * que muestran la mini sección y el modal de reservas; mientras carga o si
+   * falla, cae al total de stock_levels.
+   */
+  get reservedIndicatorTotal(): number {
+    return resolveReservedIndicator(
+      this.reservationsReadTotal(),
+      this.totalStockReserved,
+    );
+  }
+
   /** Ubicaciones con stock activo (al menos 1 unidad) */
   get activeLocationCount(): number {
     return (this.product?.stock_levels || []).filter(
@@ -4586,36 +4656,20 @@ export class ProductCreatePageComponent {
     return expiryDate < today;
   }
 
-  async releaseReservations(): Promise<void> {
-    if (!this.product?.id || this.totalStockReserved === 0) return;
+  /** QUI-575 — a release from the reservations modal refreshes the stock numbers. */
+  onReservationsChanged(): void {
+    if (this.productId) this.loadProduct(this.productId);
+  }
 
-    const confirmed = await this.dialogService.confirm({
-      title: 'Liberar Reservas',
-      message: `Se liberarán ${this.totalStockReserved} unidades reservadas de este producto. Las reservas activas serán canceladas y el stock quedará disponible nuevamente.`,
-      confirmText: 'Liberar Reservas',
-      cancelText: 'Cancelar',
-      confirmVariant: 'danger',
-    });
-
-    if (!confirmed) return;
-
-    this.isReleasingReservations = true;
-    this.inventoryService
-      .releaseReservationsByProduct(this.product.id)
-      .subscribe({
-        next: (response) => {
-          const data = response.data;
-          this.toastService.success(
-            `${data.released_count} reserva(s) liberadas (${data.total_quantity} unidades)`,
-          );
-          this.loadProduct(this.productId!);
-          this.isReleasingReservations = false;
-        },
-        error: (error) => {
-          this.toastService.error('Error al liberar reservas: ' + error);
-          this.isReleasingReservations = false;
-        },
-      });
+  /**
+   * QUI-575 (decisión 12C) — «Liberar»/«Limpiar» del indicador y el CTA de
+   * requisitos usan el mismo «Liberar todas» del panel de reservas: solo
+   * libera las reservas de ventas, con su confirmación y su explicación.
+   * Si el detalle no cargó, el panel muestra el error real y reintenta la
+   * carga (QUI-575 ronda 2, P2).
+   */
+  releaseReservations(): void {
+    void this.reservationsPanel()?.releaseAll();
   }
 
   private refreshImageList(): void {
@@ -5179,7 +5233,8 @@ export class ProductCreatePageComponent {
     });
 
     // (a.1) Plan / paquete: coherencia entre días, noches y personas ------------
-    if (this.isPackageService()) {
+    // QUI-1162: sin reserva previa la sección no se muestra; no se exige lo que no se ve.
+    if (this.isPackageService() && this.serviceAgenda().packagePlan) {
       const planDays = this.packageDays();
       const planNights = this.numOrNull(form.get('plan_duration_nights')?.value);
       const planMin = this.numOrNull(form.get('plan_min_pax')?.value);
@@ -5357,17 +5412,114 @@ export class ProductCreatePageComponent {
     }
 
     // (c) Stock reservado (producto simple) -------------------------------
-    if (!this.hasVariants && this.totalStockReserved > 0) {
-      requirements.push({
-        id: 'stock-reserved',
-        label: 'Stock reservado',
-        reason: `Este producto tiene ${this.totalStockReserved} unidad(es) reservada(s). Libera las reservas antes de guardar cambios.`,
-        severity: 'blocker',
-        action: { label: 'Liberar reservas', kind: 'release-reservations' },
-      });
+    // QUI-575 (decisión 24A): con un separado, un traslado o una remisión
+    // activa el producto se guarda si el cambio no toca su inventario; solo se
+    // bloquea el cambio de stock o de configuración de inventario (mismo
+    // predicado que `update()` en el backend).
+    const reservedChanges = this.reservedInventoryChanges(form.getRawValue());
+    if (reservedChanges.length > 0) {
+      requirements.push(this.stockReservedRequirement(reservedChanges));
     }
 
     return requirements;
+  }
+
+  /**
+   * Inventory fields exactly as `onSubmit()` sends them, to tell a real
+   * inventory change from the echo of the loaded product.
+   */
+  private inventoryFieldsToSend(formValue: any): InventoryFieldsSnapshot {
+    const usageNature: ProductUsageNature = formValue.usage_nature ?? 'sale';
+    const isPureIngredient =
+      (!!formValue.is_ingredient && !formValue.is_sellable) ||
+      usageNature !== 'sale';
+    const usesSaleUnit = !isPureIngredient && !this.isService;
+    return {
+      stock_quantity: formValue.track_inventory
+        ? Number(formValue.stock_quantity)
+        : undefined,
+      track_inventory: !!formValue.track_inventory,
+      stock_uom_id: usesSaleUnit
+        ? saleUnitToPayload(
+            this.saleUnitState(),
+            this.uomOptions(),
+            this.saleUnitTouched(),
+            this.saleUnitOriginal,
+          ).stock_uom_id
+        : (formValue.stock_uom_id ?? null),
+      product_type: formValue.is_ingredient
+        ? 'physical'
+        : formValue.product_type || 'physical',
+      requires_serial_numbers: !!formValue.requires_serial_numbers,
+      has_variants: this.hasVariants,
+      state: formValue.state || ProductState.ACTIVE,
+    };
+  }
+
+  /**
+   * QUI-575 (24A) — inventory fields the form changed on a simple product
+   * with active reservations. Empty when nothing blocks the save.
+   */
+  private reservedInventoryChanges(formValue: any): ReservedInventoryField[] {
+    const product = this.product;
+    if (
+      !this.isEditMode() ||
+      !product ||
+      this.originalHadVariants() ||
+      this.reservedIndicatorTotal <= 0
+    ) {
+      return [];
+    }
+    return findReservedInventoryChanges(this.inventoryFieldsToSend(formValue), {
+      stock_quantity: this.originalBaseStock(),
+      track_inventory: product.track_inventory !== false,
+      stock_uom_id: (product as any).stock_uom_id ?? null,
+      product_type: product.product_type || 'physical',
+      requires_serial_numbers: !!product.requires_serial_numbers,
+      has_variants: this.originalHadVariants(),
+      state: product.state || ProductState.ACTIVE,
+    });
+  }
+
+  /**
+   * QUI-575 (24A) — «Liberar reservas» only when there are sale reservations to
+   * release; when the detail failed to load the row offers to retry instead.
+   */
+  private withReleaseCtaForKnownReservations(
+    rows: SaveRequirement[],
+  ): SaveRequirement[] {
+    const state = this.reservationsPanel()?.panelState();
+    if (!state) return rows;
+    return rows.map((row): SaveRequirement => {
+      if (row.action?.kind !== 'release-reservations') return row;
+      if (state.error !== null) {
+        return {
+          ...row,
+          action: { label: 'Reintentar', kind: 'retry-reservations' },
+        };
+      }
+      if (state.loaded && state.saleCount === 0) {
+        const withoutRelease: SaveRequirement = { ...row };
+        delete withoutRelease.action;
+        return withoutRelease;
+      }
+      return row;
+    });
+  }
+
+  private stockReservedRequirement(
+    changedFields: ReservedInventoryField[],
+  ): SaveRequirement {
+    return buildStockReservedRequirement({
+      reservedUnits: this.reservedIndicatorTotal,
+      changedFields,
+      reservations: this.reservationsPanel()?.panelState() ?? {
+        error: null,
+        loaded: false,
+        saleCount: 0,
+        keptTypes: [],
+      },
+    });
   }
 
   /**
@@ -5378,6 +5530,11 @@ export class ProductCreatePageComponent {
     if (req.action?.kind === 'release-reservations') {
       this.isRequirementsModalOpen.set(false);
       this.releaseReservations();
+      return;
+    }
+    if (req.action?.kind === 'retry-reservations') {
+      this.isRequirementsModalOpen.set(false);
+      this.reservationsPanel()?.retryLoad();
       return;
     }
     if (
@@ -5932,7 +6089,21 @@ export class ProductCreatePageComponent {
         }
         // Todo error de guardado se explica en el modal (bloqueo explicado), con
         // mensaje curado en español + CTA cuando aplica. Nunca un toast genérico.
-        this.saveRequirements.set(mapBackendErrorToRequirements(err));
+        // QUI-575 (24A): el 409 por reservas de un producto simple se explica
+        // igual que la guarda local (qué reservas hay y qué hacer con ellas).
+        this.saveRequirements.set(
+          parsed.errorCode === 'PROD_HAS_RESERVATIONS_001' &&
+            !this.originalHadVariants() &&
+            this.reservedIndicatorTotal > 0
+            ? [
+                this.stockReservedRequirement(
+                  this.reservedInventoryChanges(formValue),
+                ),
+              ]
+            : this.withReleaseCtaForKnownReservations(
+                mapBackendErrorToRequirements(err),
+              ),
+        );
         this.isRequirementsModalOpen.set(true);
         this.isSubmitting.set(false);
       },

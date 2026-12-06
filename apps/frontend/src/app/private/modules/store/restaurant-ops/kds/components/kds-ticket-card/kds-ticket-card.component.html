@@ -24,6 +24,8 @@
           <app-icon name="square" [size]="12" /> {{ tableLabel() }}
         </span>
       }
+      <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
+      <app-table-note-pill [note]="ticket().order?.table_note" />
       @if (customerName()) {
         <span class="kds-card__client" [attr.title]="customerName()"><app-icon name="user" [size]="12" />{{ customerName() }}</span>
       }
@@ -37,7 +39,7 @@
        dentro de un plato) con borde izquierdo distinto al amber de notas por
        ítem, para que no se confundan. Solo renderiza con nota no vacía. -->
   @if (orderNote()) {
-    <div class="kds-card__order-note" role="note" [attr.title]="'Nota de la orden: ' + orderNote()">
+    <div class="kds-card__order-note" role="note">
       <app-icon name="sticky-note" [size]="14" />
       <div>
         <span class="kds-card__order-note-label">Nota de la orden</span>

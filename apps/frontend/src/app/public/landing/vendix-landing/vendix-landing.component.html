@@ -48,7 +48,7 @@
           Iniciar Sesión
         </a>
         <a
-          [routerLink]="['/auth/register']"
+          [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }"
           class="inline-flex items-center justify-center text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-800 transition-all duration-200 px-5 py-2.5 rounded-xl shadow-[0_4px_14px_0_rgba(16,185,129,0.3)] hover:shadow-none hover:-translate-y-0.5">
           Prueba Gratis 14 Días
         </a>
@@ -95,7 +95,7 @@
           <a [routerLink]="['/auth/login']" class="w-full py-2.5 text-center font-bold text-slate-700 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors">
             Iniciar Sesión
           </a>
-          <a [routerLink]="['/auth/register']" class="w-full py-2.5 text-center font-bold text-white bg-emerald-700 rounded-xl hover:bg-emerald-800 shadow-md transition-all">
+          <a [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }" class="w-full py-2.5 text-center font-bold text-white bg-emerald-700 rounded-xl hover:bg-emerald-800 shadow-md transition-all">
             Comenzar 14 Días Gratis
           </a>
         </div>
@@ -127,7 +127,7 @@
         <!-- CTA Row -->
         <div class="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto mb-8">
           <a
-            [routerLink]="['/auth/register']"
+            [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }"
             class="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-white bg-emerald-700 hover:bg-emerald-800 transition-all duration-200 px-6 py-3.5 rounded-xl shadow-lg shadow-emerald-600/25 hover:shadow-none hover:-translate-y-0.5">
             <app-icon name="zap" [size]="18"></app-icon>
             Comenzar Prueba Gratis 14 Días (Sin tarjeta)
@@ -1279,8 +1279,10 @@
                   $ {{ savings | number: '1.0-0' : 'es-CO' }} COP
                 } @else if (annualSavings() === 0) {
                   $ 0 COP
-                } @else {
+                } @else if (roiCardState() === 'loading') {
                   <span class="text-base text-slate-500 font-semibold">Cargando planes…</span>
+                } @else {
+                  <span class="block text-base text-slate-500 font-semibold" data-testid="roi-unavailable">No pudimos calcular el ahorro en este momento. Consulta los precios más abajo.</span>
                 }
               </div>
               <p class="text-xs sm:text-sm text-slate-600 mt-3 leading-relaxed">
@@ -1555,7 +1557,7 @@
           </p>
 
           <a
-            [routerLink]="['/auth/register']"
+            [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }"
             class="inline-flex items-center justify-center gap-2 text-sm sm:text-base font-extrabold text-slate-950 bg-emerald-400 hover:bg-emerald-300 transition-all duration-200 px-8 py-4 rounded-xl shadow-xl shadow-emerald-500/30 hover:scale-105">
             <app-icon name="store" [size]="20"></app-icon>
             Crear Cuenta y Probar Gratis Ahora
@@ -1650,6 +1652,9 @@
             }
             @if (sectorPagesEnabled) {
               <li><a routerLink="/migracion" class="hover:text-emerald-300 transition-colors">Migrar tus datos</a></li>
+            }
+            @if (comparisonPageEnabled) {
+              <li><a [routerLink]="comparisonPagePath" class="hover:text-emerald-300 transition-colors">Comparar software POS</a></li>
             }
             <!-- SEO-OPS-36: guías piloto publicadas (PUBLISHED_SECTOR_GUIDES). -->
             @for (guide of publishedGuideLinks; track guide.key) {
@@ -1833,7 +1838,7 @@
               Demo personalizada
             </button>
             <a
-              [routerLink]="['/auth/register']"
+              [routerLink]="['/auth/register']" [queryParams]="{ intent: 'trial' }"
               (click)="closeDemo()"
               class="inline-flex items-center justify-center gap-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 px-4 py-2.5 rounded-xl shadow-lg shadow-emerald-600/30 transition-colors">
               <app-icon name="zap" [size]="16"></app-icon>

@@ -46,7 +46,12 @@ import { PosOrderCreateResult } from '../../models/order.model';
 // (`orders.service.ts` `updateOrderFromEditor`) trata `tax_amount_item` como
 // POR-UNIDAD para líneas sin `product_id`. Mismo `resolveLineUnits` +
 // división que `pos-payment.service.ts`/`pos-order.service.ts` ya usan.
-import { resolveLineUnits } from '../../utils/line-units.util';
+import {
+  countSummaryQuantity,
+  formatSaleQuantity,
+  isSaleUnitLine as isLineCapturedInSaleUnit,
+  resolveLineUnits,
+} from '../../utils/line-units.util';
 import {
   applyPosWithholding,
   resolvePosSaleWithholding,
@@ -89,6 +94,7 @@ export type { EntregaChoice };
  */
 import { PosScheduledOrderPickerComponent } from '../pos-scheduled-order-picker/pos-scheduled-order-picker.component';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { FiscalModuleNoticeComponent } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
 
 @Component({
   selector: 'app-pos-checkout-shell',
@@ -108,6 +114,7 @@ import { PosScheduledOrderService } from '../../services/pos-scheduled-order.ser
     PosHolderWarningComponent,
     PosWithholdingCertificateNoticeComponent,
     PosScheduledOrderPickerComponent,
+    FiscalModuleNoticeComponent,
   ],
   templateUrl: './pos-checkout-shell.component.html',
   styleUrl: './pos-checkout-shell.component.scss',
@@ -785,6 +792,26 @@ export class PosCheckoutShellComponent {
     this.summaryExpanded.update((v) => !v);
   }
 
+  /** QUI-1080 — misma rama que el carrito: la línea se ve en su unidad ("300 g"). */
+  isSaleUnitLine(item: CartItem): boolean {
+    return isLineCapturedInSaleUnit(item);
+  }
+
+  /** "300 g" / "3 m": la cantidad tal como la capturó el cajero. */
+  saleQuantityLabel(item: CartItem): string {
+    return formatSaleQuantity(item);
+  }
+
+  /**
+   * QUI-1080 — fila «Cantidad» del resumen. Solo presentación: una línea
+   * medible (peso, longitud, volumen) cuenta 1 y las demás suman sus
+   * unidades (300 g + 2 piezas = 3, no "302").
+   * `summary.totalItems` no cambia.
+   */
+  readonly summaryQuantity = computed<number>(() =>
+    countSummaryQuantity(this.cartState()?.items),
+  );
+
   // ── Footer projections (read from the Cobro + Envío steps) ───────────────
   readonly footerProcessing = computed<boolean>(
     () =>
@@ -850,6 +877,8 @@ export class PosCheckoutShellComponent {
     if (this.effectiveIntent() === 'delivery') return 'Finalizar venta';
     const step = this.paymentStep();
     if (!step) return 'Confirmar Pago';
+    // QUI-1160: a $0 sale has nothing to charge.
+    if (step.noCharge()) return 'Finalizar venta';
     if (step.mode() === 'credito') return 'Crear Venta a Crédito';
     if (step.isWompiSelected()) return 'Pagar con Wompi';
     const type = step.selectedMethodType();

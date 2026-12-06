@@ -119,7 +119,7 @@
       electrónica DIAN desde el mismo POS.
     </p>
     <div class="calculator-ctas">
-      <a class="calculator-cta calculator-cta--primary" routerLink="/auth/register">Probar 14 días gratis</a>
+      <a class="calculator-cta calculator-cta--primary" routerLink="/auth/register" [queryParams]="{ intent: 'trial' }">Probar 14 días gratis</a>
       <a class="calculator-cta" routerLink="/pricing">Ver planes</a>
     </div>
   </section>

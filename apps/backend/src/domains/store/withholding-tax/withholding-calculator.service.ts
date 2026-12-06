@@ -27,7 +27,18 @@ export class WithholdingCalculatorService {
     });
 
     if (!uvt) {
-      throw new VendixHttpException(ErrorCodes.WHT_UVT_NOT_FOUND);
+      // Never compute a withholding with UVT 0: fail with a clear message and a
+      // button to the screen where the UVT of the year is registered.
+      throw new VendixHttpException(
+        ErrorCodes.WHT_UVT_NOT_FOUND,
+        `Aún no está disponible el valor de la UVT ${year} en Vendix. Tus retenciones de este periodo quedan pendientes y se calculan solas cuando se publique.`,
+        {
+          suggested_action: {
+            label: 'Registrar UVT',
+            route: '/admin/accounting/taxes/withholding',
+          },
+        },
+      );
     }
 
     return Number(uvt.value_cop);

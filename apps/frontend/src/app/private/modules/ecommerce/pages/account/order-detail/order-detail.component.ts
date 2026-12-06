@@ -553,9 +553,11 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
     //    the option to manage the reservation. The modal will detect
     //    `id === 0` and refuse to PATCH /reschedule, surfacing a clear
     //    message so the customer knows to create the booking first.
+    //    QUI-1162: only a bookable service («Requiere reserva previa») can
+    //    be rescheduled; a service bought like a product never offers it.
     if (!this.hasServiceItems()) return null;
     const firstServiceItem = o.items.find(
-      (i: any) => i.product_type === 'service',
+      (i) => i.product_type === 'service' && i.requires_booking === true,
     );
     if (!firstServiceItem) return null;
 

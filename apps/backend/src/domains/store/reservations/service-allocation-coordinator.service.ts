@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import {
+  ALLOCATION_OF_NON_OCCUPYING_BOOKING,
+  ALLOCATION_OF_OCCUPYING_BOOKING,
+  BOOKING_ORDER_NOT_CANCELLED,
+  allocationNotOfBooking,
+} from './booking-occupancy.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { resolveStoreTimezone, zonedWallClockToUtc } from '../../../common/utils/store-timezone.util';
 import {
@@ -11,7 +17,7 @@ import {
   bookingsOverlappingRangeWhere,
   coverageForDate,
   coversSpan,
-  isMultiDaySpan,
+  isLongServiceSpan,
   spansOverlap,
   startsWithin,
 } from '../../../common/utils/schedule-window.util';
@@ -170,15 +176,15 @@ export class ServiceAllocationCoordinator {
     const stationExceptions = await tx.service_station_exceptions.findMany({ where: { store_id: input.storeId, station_id: stationId, start_at: { lt: endAt }, end_at: { gt: startAt } }, select: { id: true } });
     const serviceSpan = bookingMinuteSpan({ date: input.date, end_date: endDateOut, start_time: input.startTime, end_time: endTimeOut }, input.date);
     const bufferedEndMin = serviceSpan.endMin + buffer;
-    // QUI-1060 — a service of a full day or more never fits one working day:
-    // availability offers it as ONE departure at the opening of the window and
-    // it runs through the following days. Same criterion here: its START must
-    // fall inside each calendar; the whole interval still has to be free
-    // (exceptions, allocations and legacy bookings below are checked on it).
-    const multiDay = !isOpenEnded && isMultiDaySpan(serviceSpan.endMin - serviceSpan.startMin);
+    // QUI-1155 / QUI-1060 — a long service (12 h or more, multi-day included) is
+    // offered by availability with its START inside the window and runs its whole
+    // duration from there. Same criterion here: its START must fall inside each
+    // calendar; the whole interval still has to be free (exceptions, allocations
+    // and legacy bookings below are checked on it).
+    const longService = !isOpenEnded && isLongServiceSpan(serviceSpan.endMin - serviceSpan.startMin);
     const fits = (windows: Map<number, ClockWindow[]>) =>
       coversSpan(windows, weekday, serviceSpan.startMin, bufferedEndMin) ||
-      (multiDay && startsWithin(windows, weekday, serviceSpan.startMin));
+      (longService && startsWithin(windows, weekday, serviceSpan.startMin));
     if (!fits(stationWindows) || stationExceptions.length > 0) {
       throw new VendixHttpException(ErrorCodes.STATION_016);
     }
@@ -196,7 +202,7 @@ export class ServiceAllocationCoordinator {
         ? rawWorkingDays as number[]
         : [1, 2, 3, 4, 5];
       const fallbackWindow = workingDays.includes(weekday) && serviceSpan.startMin >= 8 * 60 &&
-        (bufferedEndMin <= 18 * 60 || (multiDay && serviceSpan.startMin < 18 * 60));
+        (bufferedEndMin <= 18 * 60 || (longService && serviceSpan.startMin < 18 * 60));
       if (!fallbackWindow) throw new VendixHttpException(ErrorCodes.STATION_016);
     }
 
@@ -227,16 +233,21 @@ export class ServiceAllocationCoordinator {
       where: { store_id: input.storeId, state: { in: ACTIVE_STATES }, expires_at: { lte: now } },
       data: { state: 'expired', updated_at: now },
     });
+    // QUI-1151: free the rows that no longer occupy before the overlap check and the insert.
+    await this.releaseNonOccupyingAllocations(tx, { storeId: input.storeId, stationId, providerId: input.providerId, startAt, endAt });
 
     const overlaps = await tx.service_allocations.findMany({
       where: {
         store_id: input.storeId,
         state: { in: ACTIVE_STATES },
-        ...(input.excludeBookingId ? { booking_id: { not: input.excludeBookingId } } : {}),
         AND: [
           { start_at: { lt: endAt } },
           { end_at: { gt: startAt } },
           { OR: [{ station_id: stationId }, ...(input.providerId ? [{ provider_id: input.providerId }] : [])] },
+          // QUI-1151: an allocation left active by a cancelled booking or a cancelled order is free.
+          ALLOCATION_OF_OCCUPYING_BOOKING,
+          // A plain `booking_id <> X` would also drop the session-owned rows (NULL owner) in SQL.
+          ...(input.excludeBookingId ? [allocationNotOfBooking(input.excludeBookingId)] : []),
         ],
       },
       select: { station_id: true, provider_id: true },
@@ -263,6 +274,8 @@ export class ServiceAllocationCoordinator {
             // on any day this booking runs through.
             bookingsOverlappingRangeWhere(dayBefore, addDaysToDateString(input.date, Math.max(1, Math.ceil(bufferedEndMin / 1440)))),
             { OR: [{ expires_at: null }, { expires_at: { gt: now } }] },
+            // QUI-1151: a legacy booking of a cancelled order does not occupy the provider.
+            BOOKING_ORDER_NOT_CANCELLED,
           ],
         },
         select: { date: true, end_date: true, start_time: true, end_time: true },
@@ -341,6 +354,8 @@ export class ServiceAllocationCoordinator {
             start_at: { lt: input.endAt },
             end_at: { gt: input.startAt },
             OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }],
+            // QUI-1151: same "occupied" rule as the overlap check of `allocateBooking`.
+            AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
           },
         },
       },
@@ -377,6 +392,8 @@ export class ServiceAllocationCoordinator {
             start_at: { lt: input.endAt },
             end_at: { gt: input.startAt },
             OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+            // QUI-1151: an allocation of a cancelled booking or order leaves the station eligible.
+            AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
           },
         },
       },
@@ -416,6 +433,8 @@ export class ServiceAllocationCoordinator {
       where: { store_id: input.storeId, state: { in: ['held', 'payment_pending', 'confirmed'] }, expires_at: { lte: now } },
       data: { state: 'expired', updated_at: now },
     });
+    // QUI-1151: a walk-in may take the time of a cancelled booking or of a cancelled order.
+    await this.releaseNonOccupyingAllocations(tx, input);
     const overlap = await tx.service_allocations.findFirst({
       where: {
         store_id: input.storeId,
@@ -423,6 +442,7 @@ export class ServiceAllocationCoordinator {
         start_at: { lt: input.endAt },
         end_at: { gt: input.startAt },
         OR: [{ station_id: input.stationId }, ...(input.providerId ? [{ provider_id: input.providerId }] : [])],
+        AND: [ALLOCATION_OF_OCCUPYING_BOOKING],
       },
       select: { station_id: true, provider_id: true },
     });
@@ -437,6 +457,35 @@ export class ServiceAllocationCoordinator {
       if (this.isForeignKeyConflict(error)) throw new VendixHttpException(ErrorCodes.STATION_004);
       throw error;
     }
+  }
+
+  /**
+   * QUI-1151 — releases the active allocations overlapping [startAt, endAt) on the station
+   * or the provider whose booking is cancelled or belongs to a cancelled order. Reads
+   * already treat them as free (`ALLOCATION_OF_OCCUPYING_BOOKING`), but the exclusion
+   * constraints only look at the allocation state: without this, inserting or extending
+   * an allocation over them fails with 23P01 (STATION_008). Session-owned rows and rows
+   * of live bookings are never touched. Call it inside the writing transaction.
+   */
+  async releaseNonOccupyingAllocations(
+    tx: Prisma.TransactionClient,
+    input: { storeId: number; stationId: number; providerId?: number | null; startAt: Date; endAt: Date; excludeAllocationId?: number },
+  ): Promise<number> {
+    const released = await tx.service_allocations.updateMany({
+      where: {
+        store_id: input.storeId,
+        state: { in: ACTIVE_STATES },
+        start_at: { lt: input.endAt },
+        end_at: { gt: input.startAt },
+        ...(input.excludeAllocationId ? { id: { not: input.excludeAllocationId } } : {}),
+        AND: [
+          { OR: [{ station_id: input.stationId }, ...(input.providerId ? [{ provider_id: input.providerId }] : [])] },
+          ALLOCATION_OF_NON_OCCUPYING_BOOKING,
+        ],
+      },
+      data: { state: 'cancelled', expires_at: null, updated_at: new Date() },
+    });
+    return released.count;
   }
 
   async releaseBooking(tx: Prisma.TransactionClient, storeId: number, bookingId: number, state: 'released' | 'expired' | 'cancelled' = 'released') {

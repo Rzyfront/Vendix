@@ -55,6 +55,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([k, v]) => {
     if (v === undefined) return true;
+    // `{ in: [...] }` (plants of the user, QUI-1013 fase 2).
+    if (isPlainObject(v) && Array.isArray(v.in)) return (v.in as unknown[]).includes(row[k]);
     // Relation filter (e.g. `products: { store_id }`): match the nested row.
     if (isPlainObject(v)) return isPlainObject(row[k]) && matches(row[k] as Record<string, unknown>, v);
     return same(row[k], v);
@@ -66,6 +68,7 @@ describe('ProductionSessionsService', () => {
   let txns: FakeTxn[];
   let ordersBySession: Record<number, number>;
   let plants: FakePlant[];
+  let assignments: Array<{ store_id: number; user_id: number; plant_id: number }>;
   let service: ProductionSessionsService;
   let roles: string[];
   let nextId: number;
@@ -92,6 +95,7 @@ describe('ProductionSessionsService', () => {
     txns = [];
     ordersBySession = {};
     plants = [];
+    assignments = [];
     roles = [];
     nextId = 1;
 
@@ -150,6 +154,11 @@ describe('ProductionSessionsService', () => {
         }),
         findMany: jest.fn(async ({ where }: any) =>
           plants.filter((p) => matches(p as any, where)).sort((a, b) => a.id - b.id),
+        ),
+      },
+      manufacturing_plant_users: {
+        findMany: jest.fn(async ({ where }: any) =>
+          assignments.filter((a) => matches(a as any, where)).map((a) => ({ plant_id: a.plant_id })),
         ),
       },
       production_orders: {
@@ -344,21 +353,80 @@ describe('ProductionSessionsService', () => {
     });
     const flour = { name: 'Harina', sku: 'HAR', stock_unit: 'g', store_id: STORE_ID };
 
-    it('sin elegir planta, la sesión queda en la planta por defecto (la marcada, no la de menor id) y la vista la muestra', async () => {
+    it('QUI-1013 fase 2: en Planta, con varias plantas activas, iniciar sin elegir responde MFG_PLANT_REQUIRED y no abre nada; eligiendo, abre en esa', async () => {
       plants.push(plant({ id: 1, name: 'Cocina' }), plant({ id: 2, name: 'Panadería', is_default: true }));
 
-      const view = await service.start();
-
-      expect(sessions[0].plant_id).toBe(2);
-      expect(view).toMatchObject({ plant_id: 2 });
+      await expect(service.start({ site: 'plant' })).rejects.toMatchObject({ errorCode: 'MFG_PLANT_REQUIRED' });
+      expect(sessions).toHaveLength(0);
       const current = await service.getCurrent();
       expect(current).toMatchObject({
         default_plant_id: 2,
+        requires_plant_choice: true,
         plants: [
           { id: 1, name: 'Cocina', is_default: false },
           { id: 2, name: 'Panadería', is_default: true },
         ],
       });
+
+      const view = await service.start({ plant_id: 1, site: 'plant' });
+      expect(sessions[0].plant_id).toBe(1);
+      expect(view).toMatchObject({ plant_id: 1 });
+    });
+
+    it('QUI-1013 r1: la sesión de cocina (sin site o site kitchen) con varias plantas NO exige planta: abre en la por defecto, como antes', async () => {
+      plants.push(plant({ id: 1, name: 'Cocina' }), plant({ id: 2, name: 'Panadería', is_default: true }));
+
+      const view = await service.start();
+      expect(sessions[0].plant_id).toBe(2);
+      expect(view).toMatchObject({ plant_id: 2 });
+
+      sessions.length = 0;
+      await service.start({ site: 'kitchen' });
+      expect(sessions[0].plant_id).toBe(2);
+    });
+
+    it('QUI-1013 r1: la cocina con una sola planta inicia en esa; en Planta también, sin pasos extra', async () => {
+      plants.push(plant({ id: 3 }));
+      await service.start();
+      expect(sessions[0].plant_id).toBe(3);
+      sessions.length = 0;
+      await service.start({ site: 'plant' });
+      expect(sessions[0].plant_id).toBe(3);
+    });
+
+    it('QUI-1013 fase 2: sin plantas la sesión inicia sin planta (cocina) y no pide elegir', async () => {
+      await service.start();
+      expect(sessions[0].plant_id).toBeNull();
+      expect(await service.getCurrent()).toMatchObject({ requires_plant_choice: false, plants: [] });
+    });
+
+    it('QUI-1013 fase 2: un operario asignado a una sola de varias plantas inicia sin elegir en la suya y no puede pedir otra', async () => {
+      plants.push(plant({ id: 1 }), plant({ id: 2, is_default: true }));
+      assignments.push({ store_id: STORE_ID, user_id: USER_ID, plant_id: 1 });
+
+      expect(await service.getCurrent()).toMatchObject({
+        requires_plant_choice: false,
+        plants: [{ id: 1 }],
+      });
+      await expect(service.start({ plant_id: 2 })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_ACCESS_DENIED',
+      });
+      await service.start({ site: 'plant' });
+      expect(sessions[0].plant_id).toBe(1);
+    });
+
+    it('QUI-1013 fase 2: el dueño ve todas las plantas aunque esté asignado; la sesión de otro en una planta ajena da 403 al operario', async () => {
+      plants.push(plant({ id: 1 }), plant({ id: 2 }));
+      assignments.push({ store_id: STORE_ID, user_id: USER_ID, plant_id: 1 });
+      const other = session({ user_id: OTHER_USER_ID, plant_id: 2 });
+      sessions.push(other);
+
+      await expect(service.findOne(other.id)).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_ACCESS_DENIED',
+      });
+      roles = ['owner'];
+      expect(await service.getCurrent()).toMatchObject({ requires_plant_choice: true });
+      await expect(service.findOne(other.id)).resolves.toMatchObject({ id: other.id });
     });
 
     it('con una sola planta activa, esa es la por defecto aunque no esté marcada; elegir una planta inactiva responde MFG_PLANT_INACTIVE', async () => {

@@ -7,6 +7,8 @@ import {
   CreateAccountDto,
   UpdateAccountDto,
   JournalEntry,
+  EntriesBySource,
+  SourceDocumentOption,
   CreateJournalEntryDto,
   UpdateJournalEntryDto,
   QueryJournalEntryDto,
@@ -17,6 +19,8 @@ import {
   BalanceSheetReport,
   IncomeStatementReport,
   GeneralLedgerReport,
+  ClosePreflightResult,
+  UnpostedDocumentsList,
   AccountMapping,
   AccountingListResponse,
   ApiResponse,
@@ -127,6 +131,37 @@ export class AccountingService {
     );
   }
 
+  /** FT1 · RT1.3: asientos de un documento (panel «Asientos contables»). */
+  getEntriesBySource(document_type: string, document_id: number): Observable<ApiResponse<EntriesBySource>> {
+    return this.http.get<ApiResponse<EntriesBySource>>(
+      this.getApiUrl('journal-entries/by-source'),
+      { params: { document_type, document_id: String(document_id) } },
+    );
+  }
+
+  /** FT1 · RT1.5: documentos existentes para el origen del asiento manual. */
+  searchSourceDocuments(query: { document_type: string; search?: string }): Observable<ApiResponse<SourceDocumentOption[]>> {
+    const params: Record<string, string> = { document_type: query.document_type };
+    if (query.search) params['search'] = query.search;
+    return this.http.get<ApiResponse<SourceDocumentOption[]>>(
+      this.getApiUrl('journal-entries/source-documents'),
+      { params },
+    );
+  }
+
+  getSourceDocumentTypes(): Observable<ApiResponse<Array<{ value: string; label: string }>>> {
+    return this.http.get<ApiResponse<Array<{ value: string; label: string }>>>(
+      this.getApiUrl('journal-entries/source-document-types'),
+    );
+  }
+
+  /** FT1 · RT1.4: conteo de asientos «Sin documento origen». */
+  getEntrySourceSummary(): Observable<ApiResponse<{ total: number; without_source: number; manual: number }>> {
+    return this.http.get<ApiResponse<{ total: number; without_source: number; manual: number }>>(
+      this.getApiUrl('journal-entries/source-summary'),
+    );
+  }
+
   postJournalEntry(id: number): Observable<ApiResponse<JournalEntry>> {
     return this.http.patch<ApiResponse<JournalEntry>>(
       this.getApiUrl(`journal-entries/${id}/post`),
@@ -165,7 +200,29 @@ export class AccountingService {
     );
   }
 
+  getClosePreflight(id: number): Observable<ApiResponse<ClosePreflightResult>> {
+    return this.http.get<ApiResponse<ClosePreflightResult>>(
+      this.getApiUrl(`fiscal-periods/${id}/close-preflight`),
+    );
+  }
+
   // ── Reports ──────────────────────────────────────────────────────
+  getUnpostedDocuments(query: {
+    fiscal_period_id: number;
+    type?: 'sales' | 'purchases' | 'payments';
+    page?: number;
+    limit?: number;
+  }): Observable<ApiResponse<UnpostedDocumentsList>> {
+    const params: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== null) params[key] = value;
+    }
+    return this.http.get<ApiResponse<UnpostedDocumentsList>>(
+      this.getApiUrl('reports/unposted-documents'),
+      { params },
+    );
+  }
+
   getTrialBalance(query: ReportQueryDto): Observable<ApiResponse<TrialBalanceReport>> {
     const params: Record<string, any> = {};
     for (const [key, value] of Object.entries(query)) {

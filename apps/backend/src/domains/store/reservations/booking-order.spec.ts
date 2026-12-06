@@ -87,7 +87,19 @@ describe('Service booking order (QUI-1063)', () => {
 
       await service.cancel(12);
 
-      expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+      expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled', reason: 'Reserva cancelada' });
+    });
+
+    it('QUI-1151: an order cancelled from Reservas keeps the booking reason, not the orders-list one', async () => {
+      const { service, ordersService } = build();
+
+      await service.cancel(12);
+
+      expect(ordersService.update).toHaveBeenCalledWith(300, expect.objectContaining({ reason: 'Reserva cancelada' }));
+      expect(ordersService.update).not.toHaveBeenCalledWith(
+        300,
+        expect.objectContaining({ reason: 'Cancelada desde el listado de órdenes' }),
+      );
     });
 
     it('a no-show (desk or job) never cancels its order, whatever the payment method: only the appointment is marked', async () => {
@@ -135,7 +147,7 @@ describe('Service booking order (QUI-1063)', () => {
 
       await service.cancel(12);
 
-      expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+      expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled', reason: 'Reserva cancelada' });
     });
 
     it('an offline pending payment never keeps the order, an online or gateway one always does (cancelOrder cancels the pending rows)', async () => {
@@ -152,7 +164,7 @@ describe('Service booking order (QUI-1063)', () => {
           ],
         });
         await service.cancel(12);
-        expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled' });
+        expect(ordersService.update).toHaveBeenCalledWith(300, { state: 'cancelled', reason: 'Reserva cancelada' });
         // The payment rows are left to cancelOrder (its own transaction).
         expect(prisma.payments.updateMany).not.toHaveBeenCalled();
       }

@@ -40,6 +40,111 @@ export const VEX_FAB_BUBBLE_MS = 7_000;
 /** Route of the dedicated Vex view the button and the bubble open. */
 export const VEX_FAB_ROUTE = '/admin/vex';
 
+// ── Size ───────────────────────────────────────────────────────────────────
+// Phones and tablets keep the `3.5rem` box of #1524/#1525; on desktop the whole
+// button (box and figure) is 10 % bigger. The cut is Tailwind's `lg`, the same
+// one the Vexi dock uses (`vexi-dock-position.service.ts`, TABLET_MAX_WIDTH
+// 1023), so both floating buttons change size on the same boundary.
+//
+// These numbers are the single source of the button's geometry: the position
+// service clamps and snaps with `vexFabSizeFor()`, and the component paints
+// the box and the figure from that same service (`--vex-fab-size`,
+// `--vex-fab-figure-*`). The styles carry no media query of their own, so the
+// painted box and the box the magnet reserves cannot drift apart.
+
+/**
+ * Side of the button's box on phones and tablets, in CSS pixels: the `3.5rem`
+ * tap target at the app's 16px root.
+ */
+export const VEX_FAB_SIZE_PX = 56;
+
+/** Figure inside that box on phones and tablets (the frames' own crop). */
+export const VEX_FAB_FIGURE_WIDTH_PX = 36;
+export const VEX_FAB_FIGURE_HEIGHT_PX = 52;
+
+/** First viewport width that counts as desktop (Tailwind's `lg`). */
+export const VEX_FAB_DESKTOP_MIN_WIDTH_PX = 1024;
+
+/** How much bigger the whole button is on desktop. */
+export const VEX_FAB_DESKTOP_SCALE = 1.1;
+
+export interface VexFabFigureSize {
+  width: number;
+  height: number;
+}
+
+/** Scale of the button for a viewport width: 1 below desktop. */
+function vexFabScaleFor(viewportWidth: number): number {
+  return viewportWidth >= VEX_FAB_DESKTOP_MIN_WIDTH_PX
+    ? VEX_FAB_DESKTOP_SCALE
+    : 1;
+}
+
+/**
+ * Side of the button's box for a viewport width, in CSS pixels: 56 on phones
+ * and tablets, 62 on desktop. Every bound of the position is computed from it.
+ */
+export function vexFabSizeFor(viewportWidth: number): number {
+  return Math.round(VEX_FAB_SIZE_PX * vexFabScaleFor(viewportWidth));
+}
+
+/**
+ * Figure inside the box for a viewport width: 36×52 on phones and tablets,
+ * 40×57 on desktop. Same factor and same rounding as `vexFabSizeFor()`, so the
+ * figure grows exactly as much as its box.
+ */
+export function vexFabFigureFor(viewportWidth: number): VexFabFigureSize {
+  const scale = vexFabScaleFor(viewportWidth);
+  return {
+    width: Math.round(VEX_FAB_FIGURE_WIDTH_PX * scale),
+    height: Math.round(VEX_FAB_FIGURE_HEIGHT_PX * scale),
+  };
+}
+
+// ── Dragging ───────────────────────────────────────────────────────────────
+// The button moves exactly like the old Vexi dock (`vexi-dock.component.ts` +
+// `vexi-dock-position.service.ts`): every number below is that dock's; the
+// size per breakpoint lives in the section above.
+
+/** Clearance from every viewport edge (same as the Vexi dock's `EDGE_MARGIN`). */
+export const VEX_FAB_EDGE_MARGIN_PX = 12;
+
+/**
+ * Distance from the right and bottom edges before the first drag: the `1rem`
+ * offset the button had while it was fixed, so its resting spot does not move.
+ */
+export const VEX_FAB_DEFAULT_OFFSET_PX = 16;
+
+/**
+ * Travel past this many pixels turns a press into a drag (Vexi's
+ * `DRAG_THRESHOLD_PX`). Below it the press is still a tap and opens Vex.
+ */
+export const VEX_FAB_DRAG_THRESHOLD_PX = 8;
+
+/**
+ * Glide back to the nearest side after a drag. Must match the transition on
+ * `.vex-fab__anchor--settling` (Vexi's `SETTLE_MS`).
+ */
+export const VEX_FAB_SETTLE_MS = 300;
+
+/** Landing shake. Matches the `vex-fab-wobble` keyframes (Vexi's `WOBBLE_MS`). */
+export const VEX_FAB_WOBBLE_MS = 200;
+
+/**
+ * The landing shake starts this long before the glide ends, so it reads as
+ * caused by the landing instead of appended to it (Vexi's `WOBBLE_LEAD_MS`).
+ */
+export const VEX_FAB_WOBBLE_LEAD_MS = 50;
+
+/**
+ * Own storage key for the remembered position,
+ * `{"x":number,"y":number,"side":"left"|"right"}` in CSS pixels. `side` decides
+ * the edge on every later placement; a value saved without it (before it was
+ * stored) is read too, deducing the side from `x`. Never the old dock's
+ * `vendix_vexi_dock_position`.
+ */
+export const VEX_FAB_POSITION_STORAGE_KEY = 'vendix_vex_fab_position';
+
 /**
  * Static catalogue of short help lines Vex offers when it waves — deliberately
  * not model-generated, same reasoning as the old Vexi greetings: a decorative

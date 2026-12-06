@@ -137,8 +137,22 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const refresh = jasmine.createSpy('refresh'); component.refresh.subscribe(refresh);
     await component.cancelAction.action(order());
     expect(dialog.confirm).toHaveBeenCalledTimes(1);
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled');
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes');
     expect(component.loadOrders).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(1);
+  });
+  it('QUI-1151: a cancellation from the list shows each backend notice, and none when there is nothing to warn', async () => {
+    const notice = 'La reserva BKG-7 tiene un anticipo: cancélala desde Reservas.';
+    service.updateOrderStatus.and.returnValue(of({ success: true, data: { id: 12, state: 'cancelled', warnings: [notice] } }));
+    await component.cancelAction.action(order());
+    expect(toast.success).toHaveBeenCalledOnceWith('Orden cancelada exitosamente');
+    expect(toast.warning).toHaveBeenCalledOnceWith(notice, undefined, 10000);
+    expect(component.loadOrders).toHaveBeenCalledTimes(1);
+
+    toast.warning.calls.reset(); toast.success.calls.reset();
+    service.updateOrderStatus.and.returnValue(of({ success: true, data: { id: 12, state: 'cancelled' } }));
+    await component.cancelAction.action(order());
+    expect(toast.success).toHaveBeenCalledOnceWith('Orden cancelada exitosamente');
+    expect(toast.warning).not.toHaveBeenCalled();
   });
   it('dismissed confirmation never issues a status update', async () => {
     dialog.confirm.and.resolveTo(false); await component.cancelAction.action(order());
@@ -157,6 +171,6 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
     const button = cards.queryAll(By.css('.footer-action-btn'))[2];
     button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
-    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled'); expect(viewed).not.toHaveBeenCalled();
+    expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Cancelada desde el listado de órdenes'); expect(viewed).not.toHaveBeenCalled();
   });
 });

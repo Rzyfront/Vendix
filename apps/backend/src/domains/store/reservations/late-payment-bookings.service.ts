@@ -7,6 +7,7 @@ import { localDateString, resolveStoreTimezone } from '@common/utils/store-timez
 import { AvailabilityService } from './availability.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { ServicePlansService } from './service-plans/service-plans.service';
+import { occupyingBookingWhere } from './booking-occupancy.util';
 import type { OrderEventType } from '../orders/order-history/order-history.types';
 import {
   LATE_PAYMENT_BOOKINGS_EVENT,
@@ -272,7 +273,8 @@ export class LatePaymentBookingsService {
               date: booking.date,
               start_time: booking.start_time,
               end_time: booking.end_time,
-              status: { notIn: [booking_status_enum.cancelled] },
+              // QUI-1151: same occupancy rule as availability and booking creation.
+              ...occupyingBookingWhere(),
             },
           });
           if (providerBooked > 0) throw new Error('slot taken');

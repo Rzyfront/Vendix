@@ -23,6 +23,7 @@ import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-mo
 import { MovementsService } from '../../cash-registers/movements/movements.service';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { toCents } from '../../service-deposits/utils/service-deposit-math';
+import { formatMoneyEs, stationBookingCharge, stationPrepayCents } from '../../service-stations/station-booking-charge.util';
 import {
   isPlanSale,
   planLineName,
@@ -63,28 +64,19 @@ export interface PrepayStationRules {
  * the station does not charge, or the partial rule is incomplete.
  */
 export function rentalPrepayCents(station: PrepayStationRules, quotedAmount: unknown): number {
-  const quotedCents = toCents(quotedAmount as number | string | null | undefined);
-  if (quotedCents <= 0) return 0;
-  if (station.booking_prepay_mode === 'full') return quotedCents;
-  if (station.booking_prepay_mode !== 'partial') return 0;
-  if (station.booking_prepay_percent != null) {
-    return new Prisma.Decimal(station.booking_prepay_percent.toString())
-      .mul(quotedCents)
-      .div(100)
-      .toDecimalPlaces(0, Prisma.Decimal.ROUND_HALF_UP)
-      .toNumber();
-  }
-  if (station.booking_prepay_amount != null) {
-    return Math.min(toCents(station.booking_prepay_amount as number | string), quotedCents);
-  }
-  return 0;
+  return stationPrepayCents(station, quotedAmount as Prisma.Decimal | number | string | null | undefined);
 }
 
 /** `prepay` block of the booking detail. */
 export interface BookingPrepayBlock {
   paid_amount: number;
   order_total: number;
+  /** What is still missing to reach the minimum the station asks to reserve (0 once reached). */
   remaining: number;
+  /** QUI-1166: least amount the booking must have paid to be reserved (the deposit / prepay). */
+  min_amount: number;
+  /** QUI-1166: most that can still be paid now: what the order owes (0 when the station asks nothing). */
+  payable_max: number;
   pending_request: {
     payment_request_id: number;
     amount: number;
@@ -131,7 +123,9 @@ interface RegisterPrepayArgs {
   inTx?: (tx: Tx, ctx: { orderId: number; paymentId: number }) => Promise<void>;
 }
 
-const PAYABLE_STATUSES: string[] = ['pending', 'confirmed'];
+// QUI-1166: «En sala» (arriving) too: «Iniciar» asks for the minimum on the order, so a booking confirmed
+// without it (legacy, e-mail confirmation) and checked in must still be payable here and then started.
+const PAYABLE_STATUSES: string[] = ['pending', 'confirmed', 'arriving'];
 
 /** What the administrator chose for the money of a cancelled booking (S3). */
 export type PrepayCancelAction = 'refund' | 'credit' | 'retain';
@@ -193,6 +187,9 @@ const STATION_SELECT = {
   booking_prepay_mode: true,
   booking_prepay_percent: true,
   booking_prepay_amount: true,
+  // QUI-1166: with a rental price, the station's deposit is the minimum payment of the rental.
+  deposit_policy: true,
+  deposit_amount: true,
 } as const;
 
 /**
@@ -264,10 +261,12 @@ export class RentalPrepayService {
         select: { id: true, state: true, station: { select: STATION_SELECT } },
       });
       const station = allocation?.station;
-      if (!station || station.booking_prepay_mode === 'none') {
+      const charge = stationBookingCharge(station, booking.quoted_amount as Prisma.Decimal | null);
+      // A prepay rule without a quoted rental still answers RENTAL_PREPAY_002 below.
+      if (!station || (charge.mode !== 'rental' && (station.booking_prepay_mode ?? 'none') === 'none')) {
         throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_001);
       }
-      let cents = rentalPrepayCents(station, booking.quoted_amount);
+      let cents = charge.min_cents;
       if (cents <= 0) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_002);
       // M-3: a booking that already has an order may have paid part (or all) of it: a link never
       // collects more than what the order still owes, so settlement can never overpay it.
@@ -425,17 +424,22 @@ export class RentalPrepayService {
       }),
     ]);
     const station = allocation?.station ?? null;
-    const charges = !!station && station.booking_prepay_mode !== 'none';
+    const charge = stationBookingCharge(station, booking.quoted_amount as Prisma.Decimal | null);
+    const charges = charge.mode === 'rental';
     const paidCents = order && order.state !== 'cancelled' ? toCents(getSettledOrderAmount(order)) : 0;
     if (!charges && paidCents === 0 && !open) return null;
-    const targetCents = charges ? rentalPrepayCents(station, booking.quoted_amount) : 0;
+    const targetCents = charges ? charge.min_cents : 0;
     const totalCents = order ? toCents(order.grand_total) : toCents(booking.quoted_amount);
     const payable = PAYABLE_STATUSES.includes(booking.status) && order?.state !== 'cancelled';
     const remainingCents = payable ? Math.max(0, Math.min(targetCents - paidCents, totalCents - paidCents)) : 0;
+    // QUI-1166: the minimum is required; the customer may pay up to the whole rental (what the order still owes).
+    const payableMaxCents = payable && charges ? Math.max(0, totalCents - paidCents) : 0;
     return {
       paid_amount: paidCents / 100,
       order_total: totalCents / 100,
       remaining: remainingCents / 100,
+      min_amount: targetCents / 100,
+      payable_max: payableMaxCents / 100,
       pending_request: open
         ? { payment_request_id: open.id, amount: Number(open.amount), status: open.status, expires_at: open.expires_at ?? null }
         : null,
@@ -465,9 +469,16 @@ export class RentalPrepayService {
     if (!PAYABLE_STATUSES.includes(booking.status)) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
     const remainingCents = block ? toCents(block.remaining) : 0;
     const paidCents = block ? toCents(block.paid_amount) : 0;
-    if (remainingCents <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_015);
-    const amountCents = dto.amount != null ? toCents(dto.amount) : remainingCents;
-    if (amountCents <= 0 || amountCents > remainingCents) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_016);
+    // QUI-1166: from the minimum still missing up to what the order owes (the whole rental).
+    const payableMaxCents = block ? toCents(block.payable_max) : 0;
+    if (payableMaxCents <= 0) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_015);
+    const amountCents = dto.amount != null ? toCents(dto.amount) : remainingCents > 0 ? remainingCents : payableMaxCents;
+    if (amountCents <= 0 || amountCents > payableMaxCents || amountCents < remainingCents) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_022,
+        `El pago debe estar entre ${formatMoneyEs(Math.max(remainingCents, 1))} y ${formatMoneyEs(payableMaxCents)}.`,
+      );
+    }
     if (booking.status === 'pending') {
       const allocation = await this.prisma.service_allocations.findFirst({
         where: { store_id: storeId, booking_id: bookingId },
@@ -528,8 +539,14 @@ export class RentalPrepayService {
       bankAccountId,
       gateway: { in_person: true, method: methodType, ...(dto.reference?.trim() ? { reference: dto.reference.trim() } : {}) },
       rejectIfExceedsRemaining: true,
-      maxSettledCents: paidCents + remainingCents,
+      maxSettledCents: paidCents + payableMaxCents,
       inTx: async (tx, ctx) => {
+        // QUI-1166 «Registrar anticipo y confirmar»: the minimum is in, so a pending booking whose slot is
+        // already confirmed (agenda) is reserved too. A held slot is confirmed by `registerPrepayPayment`.
+        await tx.bookings.updateMany({
+          where: { id: bookingId, store_id: storeId, status: 'pending' },
+          data: { status: booking_status_enum.confirmed, expires_at: null, updated_at: new Date() },
+        });
         if (cashSessionId != null && movements) {
           await movements.recordSaleMovement(
             cashSessionId,
@@ -683,18 +700,33 @@ export class RentalPrepayService {
    */
   async startHoldInTx(
     tx: Tx,
-    args: { storeId: number; bookingId: number; stationId: number; userId: number | null },
+    args: {
+      storeId: number;
+      bookingId: number;
+      stationId: number;
+      userId: number | null;
+      /** QUI-1166: what the customer chose to pay, between the minimum and the whole rental (default: the minimum). */
+      amount?: number | null;
+    },
   ): Promise<{ publicToken: string; expiresAt: Date; amount: number } | null> {
     const station = await tx.service_stations.findFirst({
       where: { id: args.stationId, store_id: args.storeId },
       select: STATION_SELECT,
     });
-    if (!station || station.booking_prepay_mode === 'none') return null;
     const booking = await tx.bookings.findFirst({
       where: { id: args.bookingId, store_id: args.storeId },
       select: { quoted_amount: true },
     });
-    const cents = rentalPrepayCents(station, booking?.quoted_amount);
+    const charge = stationBookingCharge(station, booking?.quoted_amount ?? null);
+    if (!station || charge.mode !== 'rental') return null;
+    let cents = charge.min_cents;
+    if (args.amount != null) {
+      const chosen = toCents(args.amount);
+      if (chosen < charge.min_cents || chosen > (charge.max_cents ?? charge.min_cents)) {
+        throw new VendixHttpException(ErrorCodes.STATION_BOOKING_022);
+      }
+      cents = chosen;
+    }
     if (cents <= 0) return null;
     const opened = await this.openRequestInTx(tx, {
       storeId: args.storeId,
@@ -1014,6 +1046,10 @@ export class RentalPrepayService {
    */
   private async invoiceRentalOrder(orderId: number): Promise<void> {
     try {
+      // QUI-1166: a booking order a station session took as its open account (`draft`) is invoiced when the
+      // session is settled, with its consumption: never half-way through the session.
+      const order = await this.prisma.orders.findFirst({ where: { id: orderId }, select: { state: true, service_session_id: true } });
+      if (order?.service_session_id != null && order.state === 'draft') return;
       await this.moduleRef?.get(OrderFlowService, { strict: false })?.invoicePaidBookingRentalOrder(orderId);
     } catch (error) {
       this.logger.error(`[rental prepay invoice] order=${orderId}: ${(error as Error).message}`);

@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsBoolean, IsInt, Min } from 'class-validator';
+import { IsOptional, IsString, IsInt, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class UsersDashboardDto {
@@ -26,9 +26,4 @@ export class UsersDashboardDto {
   @IsInt()
   @Min(1)
   limit?: number = 10;
-
-  @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
-  @IsBoolean()
-  include_inactive?: boolean = false;
 }

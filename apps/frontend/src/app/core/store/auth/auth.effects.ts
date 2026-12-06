@@ -27,6 +27,27 @@ import {
 import { TenantFacade } from '../tenant';
 import * as AuthActions from './auth.actions';
 import * as ConfigActions from '../config/config.actions';
+import { isPresentableApiMessage } from '../../utils/parse-api-error';
+
+/** QUI-1044: shown when a password reset fails without a presentable backend message. */
+export const RESET_PASSWORD_LINK_INVALID_MESSAGE =
+  'El enlace no es válido o caducó. Pide uno nuevo.';
+
+/**
+ * QUI-1044: a reset answered 200 with `success: false` (legacy
+ * `ResponseService.error`) is a failure: it must never show "Contraseña
+ * restablecida con éxito." nor redirect, because the password did not change.
+ */
+function throwIfResetFailed(response: unknown): void {
+  const body = response as { success?: unknown; message?: unknown } | null;
+  if (body?.success === false) {
+    throw new Error(
+      isPresentableApiMessage(body.message)
+        ? body.message
+        : RESET_PASSWORD_LINK_INVALID_MESSAGE,
+    );
+  }
+}
 
 @Injectable()
 export class AuthEffects {
@@ -455,7 +476,10 @@ export class AuthEffects {
       ofType(AuthActions.resetOwnerPassword),
       mergeMap(({ token, new_password }) =>
         this.authService.resetOwnerPassword(token, new_password).pipe(
-          map(() => AuthActions.resetOwnerPasswordSuccess()),
+          map((response) => {
+            throwIfResetFailed(response);
+            return AuthActions.resetOwnerPasswordSuccess();
+          }),
           catchError((error) =>
             of(
               AuthActions.resetOwnerPasswordFailure({
@@ -495,17 +519,11 @@ export class AuthEffects {
         this.authService
           .resetCustomerPassword(token, new_password, store_id)
           .pipe(
-          map((response: any) => {
-            // Backend returns HTTP 200 with { success: false, message, ... }
-            // on business errors (invalid/expired token) because the handler
-            // uses @HttpCode(OK) + ResponseService.error. Treat that as a
-            // failure so the page shows the error and does NOT navigate away
-            // (mirrors registerCustomer$ above).
-            if (response?.success === false) {
-              throw new Error(
-                response?.message ?? 'No se pudo restablecer la contraseña',
-              );
-            }
+          map((response) => {
+            // The backend now answers 4xx (QUI-1044); a 200 with
+            // `success: false` is still treated as a failure so the page shows
+            // the error and does NOT navigate away.
+            throwIfResetFailed(response);
             return AuthActions.resetCustomerPasswordSuccess();
           }),
           catchError((error) =>

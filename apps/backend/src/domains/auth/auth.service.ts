@@ -6,6 +6,7 @@ import {
   BadRequestException,
   NotFoundException,
   HttpException,
+  ForbiddenException,
 } from '@nestjs/common';
 import {
   buildIntendedPlan,
@@ -60,6 +61,12 @@ import { Prisma, organizations } from '@prisma/client';
 import { recordTriggerEvent } from '../store/workflows/engine/workflow-trigger.outbox';
 import { mergeStoreSettingsWithDefaults } from '../store/settings/defaults/default-store-settings';
 import { signUserAvatar } from './helpers/sign-user-avatar.helper';
+import {
+  API_PARTNER_APP_ONLY_MESSAGE,
+  API_PARTNER_APP_TYPE,
+  API_PARTNER_STORE_BLOCKED_MESSAGE,
+  isApiPartnerOrg,
+} from './helpers/api-partner-scope.helper';
 import {
   ConcurrentSessionsService,
   SESSION_CLOSED_BY_OWNER_REASON,
@@ -606,6 +613,7 @@ export class AuthService {
       'ORG_ADMIN',
       'STORE_ECOMMERCE',
       'STORE_DELIVERY',
+      'API_PARTNER_ADMIN',
       'VENDIX_LANDING',
       'VENDIX_ADMIN',
     ];
@@ -1835,7 +1843,13 @@ export class AuthService {
     }
 
     // Validar consistencia entre slugs y user_settings.app_type
-    const user_app_type = userSettings?.app_type;
+    // S14 (K1, K2): una cuenta de organización `API_PARTNER` entra solo a la
+    // app del aliado; nunca resuelve tienda ni recibe app de tienda/org. El
+    // valor guardado se corrige y se rechaza tras validar la contraseña.
+    const is_api_partner = isApiPartnerOrg(user.organizations);
+    const user_app_type: string | undefined = is_api_partner
+      ? API_PARTNER_APP_TYPE
+      : userSettings?.app_type;
     // Use the resolved organization slug from the user's org (important for name-based lookups)
     let effective_organization_slug = organization_slug
       ? user.organizations.slug
@@ -2019,7 +2033,12 @@ export class AuthService {
     }
 
     // 2. Lógica para ORG_ADMIN intentando login con Store Slug
-    if (store_slug && userSettings && userSettings.app_type === 'ORG_ADMIN') {
+    if (
+      !is_api_partner &&
+      store_slug &&
+      userSettings &&
+      userSettings.app_type === 'ORG_ADMIN'
+    ) {
       // Actualizar app_type en base de datos
       userSettings = await this.prismaService.user_settings.update({
         where: { id: userSettings.id },
@@ -2181,6 +2200,28 @@ export class AuthService {
       await this.handleFailedLogin(user.id, client_info);
       await this.logLoginAttempt(user.id, false);
       throw new VendixHttpException(ErrorCodes.AUTH_CREDENTIALS_001);
+    }
+
+    // S14: con la contraseña validada se aplica la regla del aliado. Aliado: ni
+    // slug de tienda ni app guardada distinta a la suya (se corrige). Cuenta no
+    // aliada con la app del aliado guardada: no entra a ella.
+    if (is_api_partner) {
+      if (store_slug) {
+        throw new ForbiddenException(API_PARTNER_STORE_BLOCKED_MESSAGE);
+      }
+      if (userSettings?.app_type !== API_PARTNER_APP_TYPE) {
+        userSettings = await this.prismaService.user_settings.upsert({
+          where: { user_id: user.id },
+          update: { app_type: API_PARTNER_APP_TYPE as any },
+          create: {
+            user_id: user.id,
+            app_type: API_PARTNER_APP_TYPE as any,
+            config: {},
+          },
+        });
+      }
+    } else if (userSettings?.app_type === (API_PARTNER_APP_TYPE as any)) {
+      throw new ForbiddenException(API_PARTNER_APP_ONLY_MESSAGE);
     }
 
     // Reset intentos fallidos en login exitoso
@@ -3327,15 +3368,15 @@ export class AuthService {
       });
 
     if (!resetToken) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     if (resetToken.used) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     if (new Date() > resetToken.expires_at) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     // Verificar que el usuario aún existe y puede recuperar su clave.
@@ -3425,7 +3466,7 @@ export class AuthService {
       });
 
     if (!resetToken || resetToken.used || new Date() > resetToken.expires_at) {
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     if (!resetToken.users) {
@@ -3489,7 +3530,7 @@ export class AuthService {
       this.logger.warn(
         `resetCustomerPassword: user ${resetToken.users.id} is ${resetToken.users.state} — reset rejected`,
       );
-      throw new VendixHttpException(ErrorCodes.AUTH_TOKEN_001);
+      throw new VendixHttpException(ErrorCodes.AUTH_RESET_TOKEN_001);
     }
 
     // Activate the account if it was left in pending_verification. The
@@ -3780,7 +3821,8 @@ export class AuthService {
         | 'STORE_LANDING'
         | 'STORE_ADMIN'
         | 'STORE_ECOMMERCE'
-        | 'STORE_DELIVERY';
+        | 'STORE_DELIVERY'
+        | 'API_PARTNER_ADMIN';
       /** QUI-1093: device session key, carried as `sid`. */
       session_key?: string | null;
     },

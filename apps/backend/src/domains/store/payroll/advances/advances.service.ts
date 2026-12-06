@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { storeVisibilityWhere } from '../../../../common/helpers/store-visibility.helper';
 import {
   CreateAdvanceDto,
   ApproveAdvanceDto,
@@ -43,6 +44,20 @@ export class AdvancesService {
       throw new Error('No request context found');
     }
     return context;
+  }
+
+  /**
+   * F1-R6: `employee_advances` no pasa por el filtro global de
+   * `StorePrismaService`; en peticiones de tienda solo se ven los adelantos de
+   * empleados asignados a la tienda. Organización: sin filtro.
+   */
+  private visibilityWhere(): Record<string, unknown> {
+    const context = this.getContext();
+    return storeVisibilityWhere('employee_advances', {
+      fiscal_scope: null,
+      store_id:
+        context.app_type === 'ORG_ADMIN' ? null : (context.store_id ?? null),
+    });
   }
 
   private round(value: number): number {
@@ -184,6 +199,7 @@ export class AdvancesService {
     const skip = (page - 1) * limit;
 
     const where: Prisma.employee_advancesWhereInput = {
+      ...this.visibilityWhere(),
       ...(search && {
         OR: [
           {
@@ -204,7 +220,9 @@ export class AdvancesService {
       ...(status && { status: status as any }),
       ...(employee_id && { employee_id }),
       ...(date_from && { created_at: { gte: new Date(date_from) } }),
-      ...(date_to && { created_at: { lte: new Date(date_to + 'T23:59:59.999Z') } }),
+      ...(date_to && {
+        created_at: { lte: new Date(date_to + 'T23:59:59.999Z') },
+      }),
     };
 
     const [data, total] = await Promise.all([
@@ -233,7 +251,7 @@ export class AdvancesService {
     await this.markOverdueInstallments();
 
     const advance = await this.prisma.employee_advances.findFirst({
-      where: { id },
+      where: { id, ...this.visibilityWhere() },
       include: ADVANCE_INCLUDE,
     });
 
@@ -457,6 +475,72 @@ export class AdvancesService {
   }
 
   /**
+   * Give back every advance deduction that a payroll run applied (N-08).
+   * Used when a run is cancelled or recalculated: the paid amounts return to
+   * the advance balance, its installments go back to pending and the
+   * deduction payments are removed (they point at items that are replaced).
+   * Idempotent: a run without deductions is a no-op.
+   */
+  async revertDeductionsForRun(payroll_run_id: number): Promise<void> {
+    const payments = await this.prisma.employee_advance_payments.findMany({
+      where: {
+        payment_type: 'payroll_deduction',
+        payroll_item: { payroll_run_id },
+      },
+      orderBy: { id: 'desc' },
+    });
+
+    if (payments.length === 0) return;
+
+    await this.prisma.$transaction(async (tx: any) => {
+      for (const payment of payments) {
+        const advance = await tx.employee_advances.findFirst({
+          where: { id: payment.advance_id },
+        });
+        if (!advance) continue;
+
+        const amount = Number(payment.amount);
+        const new_amount_paid = Math.max(
+          this.round(Number(advance.amount_paid) - amount),
+          0,
+        );
+        const new_amount_pending = this.round(
+          Number(advance.amount_pending) + amount,
+        );
+
+        await tx.employee_advance_installments.updateMany({
+          where: { payment_id: payment.id },
+          data: {
+            status: 'pending',
+            paid_at: null,
+            payment_id: null,
+            payroll_item_id: null,
+            updated_at: new Date(),
+          },
+        });
+
+        await tx.employee_advances.update({
+          where: { id: advance.id },
+          data: {
+            amount_paid: new Prisma.Decimal(new_amount_paid),
+            amount_pending: new Prisma.Decimal(new_amount_pending),
+            status: new_amount_paid > 0 ? 'repaying' : 'approved',
+            completed_at: null,
+          },
+        });
+
+        await tx.employee_advance_payments.delete({
+          where: { id: payment.id },
+        });
+      }
+    });
+
+    this.logger.log(
+      `Reverted ${payments.length} advance deduction(s) of payroll run #${payroll_run_id}`,
+    );
+  }
+
+  /**
    * Apply a payroll deduction to an employee's active advances (FIFO order).
    * Called after payroll items are created.
    */
@@ -635,13 +719,19 @@ export class AdvancesService {
       month_payments,
     ] = await Promise.all([
       this.prisma.employee_advances.count({
-        where: { status: { in: ['approved', 'repaying'] } },
+        where: {
+          ...this.visibilityWhere(),
+          status: { in: ['approved', 'repaying'] },
+        },
       }),
       this.prisma.employee_advances.count({
-        where: { status: 'pending' },
+        where: { ...this.visibilityWhere(), status: 'pending' },
       }),
       this.prisma.employee_advances.findMany({
-        where: { status: { in: ['approved', 'repaying'] } },
+        where: {
+          ...this.visibilityWhere(),
+          status: { in: ['approved', 'repaying'] },
+        },
         select: { amount_pending: true },
       }),
       this.prisma.employee_advance_payments.findMany({
@@ -674,6 +764,7 @@ export class AdvancesService {
   async getEmployeeAdvanceSummary(employee_id: number) {
     const advances = await this.prisma.employee_advances.findMany({
       where: {
+        ...this.visibilityWhere(),
         employee_id,
         status: { in: ['approved', 'repaying'] },
       },

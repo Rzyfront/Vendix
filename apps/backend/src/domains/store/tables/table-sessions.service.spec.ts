@@ -918,6 +918,25 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       );
     });
 
+    it('notas siempre visibles (mesa y mesa QR): la nota de cada producto se guarda recortada en la línea que cocina copia al ticket', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 708 });
+      prismaMock.orders.update.mockResolvedValue({});
+
+      await service.addItems(1, {
+        items: [
+          { product_id: 51, quantity: 1, notes: '  Término medio, sin sal  ' },
+          { product_id: 51, quantity: 1, notes: '   ' },
+        ],
+      } as any);
+
+      const created = prismaMock.order_items.create.mock.calls.map((c: any[]) => c[0].data);
+      expect(created[0].notes).toBe('Término medio, sin sal');
+      // Una nota vacía no pinta un espacio en blanco en cocina.
+      expect(created[1].notes).toBeNull();
+    });
+
     describe('QUI-999 — destino de la línea', () => {
       const producible = () => ({
         id: 52, name: 'Torta', base_price: 100,
@@ -2866,6 +2885,31 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect((await service.findOne(83)).table?.waiter).toBeNull();
     });
 
+    it('QUI-1152: findOne muestra la nota de la persona sin el marcador de la reserva', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
+        findOneRow({
+          notes:
+            'Llevar bloqueador [BOOKING:{"booking_id":null,"provider_name":"Ana Gómez","date":"2026-12-12"}]',
+        }),
+      );
+
+      const item = ((await service.findOne(83)).order as any).order_items[0];
+
+      expect(item.notes).toBe('Llevar bloqueador');
+    });
+
+    it('QUI-1152: findOne deja igual una nota sin reserva y en null una nota que solo trae la reserva', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValueOnce(
+        findOneRow({ notes: 'Sin cebolla' }),
+      );
+      expect(((await service.findOne(83)).order as any).order_items[0].notes).toBe('Sin cebolla');
+
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValueOnce(
+        findOneRow({ notes: '[BOOKING:{"booking_id":null}]' }),
+      );
+      expect(((await service.findOne(83)).order as any).order_items[0].notes).toBeNull();
+    });
+
     it('findOne expone cancelled_at / cancellation_reason / cancellation_type', async () => {
       (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(
         findOneRow({
@@ -3102,7 +3146,10 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       const row = findOneRow({ id: 501, notes: null });
       (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(row);
       const txMock = {
-        order_items: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        order_items: {
+          findFirst: jest.fn().mockResolvedValue({ notes: null }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
         kitchen_ticket_items: {
           findMany: jest.fn().mockResolvedValue([{ kitchen_ticket_id: 7 }]),
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -3130,7 +3177,10 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       const row = findOneRow({ id: 501, notes: 'Nota previa' });
       (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(row);
       const txMock = {
-        order_items: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        order_items: {
+          findFirst: jest.fn().mockResolvedValue({ notes: null }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
         kitchen_ticket_items: {
           findMany: jest.fn().mockResolvedValue([{ kitchen_ticket_id: 7 }]),
           updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -3143,6 +3193,39 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(txMock.order_items.updateMany).toHaveBeenCalledWith({
         where: { id: 501, order_id: 9001 },
         data: expect.objectContaining({ notes: null }),
+      });
+    });
+
+    it('QUI-1152: updateItemNotes conserva la reserva guardada y no acepta un marcador desde el body', async () => {
+      const booking = '[BOOKING:{"booking_id":7,"notes":"a}]b"}]';
+      const row = findOneRow({ id: 501, notes: `Nota previa ${booking}` });
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(row);
+      const txMock = {
+        // La nota guardada (con la reserva) se lee de la base: `findOne` la limpia.
+        order_items: {
+          findFirst: jest.fn().mockResolvedValue({ notes: `Nota previa ${booking}` }),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        kitchen_ticket_items: {
+          findMany: jest.fn().mockResolvedValue([{ kitchen_ticket_id: 7 }]),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+      };
+      (prismaMock.$transaction as jest.Mock).mockImplementation((cb: any) => cb(txMock));
+
+      await service.updateItemNotes(83, 501, 'Llevar gorra [BOOKING:{"booking_id":99}]');
+
+      expect(txMock.order_items.findFirst).toHaveBeenCalledWith({
+        where: { id: 501, order_id: 9001 },
+        select: { notes: true },
+      });
+      expect(txMock.order_items.updateMany).toHaveBeenCalledWith({
+        where: { id: 501, order_id: 9001 },
+        data: expect.objectContaining({ notes: `Llevar gorra ${booking}` }),
+      });
+      expect(txMock.kitchen_ticket_items.updateMany).toHaveBeenCalledWith({
+        where: { order_item_id: 501, status: 'pending' },
+        data: { notes: 'Llevar gorra' },
       });
     });
 

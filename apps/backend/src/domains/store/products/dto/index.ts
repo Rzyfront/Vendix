@@ -27,6 +27,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 // Los 6 enums espejo del catálogo se declaran en `./product-enums` (módulo hoja).
 // Se importan aquí para que las clases de este archivo los usen en `@IsEnum(...)`,
@@ -725,7 +726,7 @@ export class CreateProductDto {
   @IsIn(['fixed', 'on_demand', 'both'], { message: 'El modo de eventos del plan debe ser fijos, a fecha libre o ambos' })
   plan_departure_mode?: 'fixed' | 'on_demand' | 'both' | null;
 
-  @ApiPropertyOptional({ enum: ['per_group', 'per_person'], description: 'Cómo se cobra el plan: precio único del paquete o por persona.' })
+  @ApiPropertyOptional({ enum: ['per_group', 'per_person'], description: 'Cómo se cobra el plan: precio único del paquete o por persona. Sin valor, un paquete nuevo se cobra por persona (QUI-1163).' })
   @IsOptional()
   @IsIn(['per_group', 'per_person'], { message: 'El modo de cobro del plan debe ser por paquete o por persona' })
   plan_price_mode?: 'per_group' | 'per_person';
@@ -1560,17 +1561,11 @@ export class UpdateProductDto {
 }
 
 /**
- * Transform estricto para booleanos de query: lee el valor crudo (`obj[key]`)
- * porque con `enableImplicitConversion`, `Boolean('false')` sería `true`.
+ * Query de `GET /store/products` y `GET /store/products/ids`. Todo booleano de
+ * este DTO usa `@QueryBoolean()`, nunca `@Type(() => Boolean)`: con la
+ * conversión implícita del pipe global, `?campo=false` llegaba como `true`
+ * (QUI-742).
  */
-const strictBooleanQuery = ({ obj, key }: { obj: any; key: string }) => {
-  const raw = obj?.[key];
-  if (raw === undefined || raw === null || raw === '') return undefined;
-  if (raw === true || raw === 'true') return true;
-  if (raw === false || raw === 'false') return false;
-  return raw;
-};
-
 export class ProductQueryDto {
   // B.1 (F-039, ADR-09): `@Min(1)` paridad catálogo — `?page=0` era skip
   // negativo (5xx). Sin `@Max`: bulk pagina con limit grande vía `/ids`.
@@ -1662,42 +1657,29 @@ export class ProductQueryDto {
   /**
    * Filtra a productos sin ninguna categoría asignada (`product_categories`
    * vacío). Solo `true` activa el filtro; `'false'`/ausente no lo aplican.
-   * El `@Transform` lee `obj[key]` (cadena cruda): con
-   * `enableImplicitConversion`, `Boolean('false')` sería `true`.
    */
   @IsOptional()
-  @Transform(strictBooleanQuery)
+  @QueryBoolean()
   @IsBoolean()
   without_category?: boolean;
 
   /** Filtra a productos sin marca (`brand_id` nulo). Mismo contrato que `without_category`. */
   @IsOptional()
-  @Transform(strictBooleanQuery)
+  @QueryBoolean()
   @IsBoolean()
   without_brand?: boolean;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   include_inactive?: boolean = false;
 
-  // B.1 (F-040, ADR-09): migrado al patrón `@Transform` raw `obj[key]` de
-  // `is_ingredient` (mismo archivo). `@Type(() => Boolean)` + implicit
-  // conversion hacía `Boolean('false')===true`: `?pos_optimized=false`
-  // activaba la rama POS y forzaba `state=active` — lo opuesto a lo pedido.
+  // B.1 (F-040, ADR-09): `?pos_optimized=false` activaba la rama POS y
+  // forzaba `state=active` — lo opuesto a lo pedido.
   // Ausente → default `false` intacto; `''` → undefined (falsy ≡ false en
   // todos los usos: `pos_optimized ?` en findAll/buildProductWhere).
   @IsOptional()
-  @Transform(({ obj, key }) => {
-    const raw = obj?.[key];
-    if (raw === undefined || raw === null || raw === '') {
-      return undefined;
-    }
-    if (raw === true || raw === 'true') return true;
-    if (raw === false || raw === 'false') return false;
-    // Cualquier otra cosa se entrega intacta para que `@IsBoolean` la rechace.
-    return raw;
-  })
+  @QueryBoolean()
   @IsBoolean()
   pos_optimized?: boolean = false;
 
@@ -1711,18 +1693,18 @@ export class ProductQueryDto {
   scale_code?: number;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   include_stock?: boolean = true;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   include_variants?: boolean = false;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   track_inventory?: boolean;
 
   @IsOptional()
@@ -1730,8 +1712,8 @@ export class ProductQueryDto {
   product_type?: ProductType;
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   requires_booking?: boolean;
 
   /**
@@ -1742,23 +1724,16 @@ export class ProductQueryDto {
    * (existing products all have `is_sellable=true` by default anyway).
    */
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_sellable?: boolean;
 
   /**
    * POS order editor: `true` hides service plans, which cannot be added to an
-   * existing order (SERVICE_PLAN_030). Absent or `false` → no filter. Same raw
-   * `@Transform` as `pos_optimized` so `?exclude_plans=false` is really false.
+   * existing order (SERVICE_PLAN_030). Absent or `false` → no filter.
    */
   @IsOptional()
-  @Transform(({ obj, key }) => {
-    const raw = obj?.[key];
-    if (raw === undefined || raw === null || raw === '') return undefined;
-    if (raw === true || raw === 'true') return true;
-    if (raw === false || raw === 'false') return false;
-    return raw;
-  })
+  @QueryBoolean()
   @IsBoolean()
   exclude_plans?: boolean;
 
@@ -1768,8 +1743,8 @@ export class ProductQueryDto {
    * Por defecto undefined para no alterar las lecturas del catálogo.
    */
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_batch_produced?: boolean;
 
   /**
@@ -1788,27 +1763,14 @@ export class ProductQueryDto {
    *   - `is_ingredient=true`  → solo insumos
    *   - ausente               → productos E insumos (tercer estado "Todos")
    *
-   * ADR-6 — el `@Transform` lee `obj[key]`, NO `value`. El ValidationPipe
-   * global usa `enableImplicitConversion: true` (`main.ts`), así que un
-   * `@Transform(({ value }) => value === 'true')` recibe el booleano YA
-   * coaccionado — `Boolean('false') === true` — y `?is_ingredient=false`
-   * devolvería insumos: es exactamente el bug que este step cierra.
-   * `obj[key]` conserva la cadena cruda del query param.
+   * ADR-6 — `@QueryBoolean()` lee `obj[key]`, NO `value`: con la conversión
+   * implícita del pipe global, `?is_ingredient=false` devolvería insumos.
    *
    * No admite default server-side: lo que "todos" significa se decide en el
    * cliente (omitir el parámetro), no al silenciar un valor por defecto.
    */
   @IsOptional()
-  @Transform(({ obj, key }) => {
-    const raw = obj?.[key];
-    if (raw === undefined || raw === null || raw === '') {
-      return undefined;
-    }
-    if (raw === true || raw === 'true') return true;
-    if (raw === false || raw === 'false') return false;
-    // Cualquier otra cosa se entrega intacta para que `@IsBoolean` la rechace.
-    return raw;
-  })
+  @QueryBoolean()
   @IsBoolean()
   is_ingredient?: boolean;
 
@@ -1821,7 +1783,7 @@ export class ProductQueryDto {
    *     nunca lista noches (se cobran desde la cuenta del huésped).
    */
   @IsOptional()
-  @Transform(strictBooleanQuery)
+  @QueryBoolean()
   @IsBoolean()
   is_lodging?: boolean;
 
@@ -1829,23 +1791,9 @@ export class ProductQueryDto {
    * Antepone los productos con `is_featured=true` en el orden del listado
    * (desempatando por `created_at desc`). Ausente → el orden actual del
    * catálogo se mantiene intacto (`created_at desc`).
-   *
-   * Mismo patrón `@Transform` que `is_ingredient`: el ValidationPipe global
-   * usa `enableImplicitConversion: true`, así que un `@Type(() => Boolean)`
-   * convertiría `'false'` en `true`. Este `@Transform` lee `obj[key]` crudo
-   * en vez de `value` para evitar esa coacción.
    */
   @IsOptional()
-  @Transform(({ obj, key }) => {
-    const raw = obj?.[key];
-    if (raw === undefined || raw === null || raw === '') {
-      return undefined;
-    }
-    if (raw === true || raw === 'true') return true;
-    if (raw === false || raw === 'false') return false;
-    // Cualquier otra cosa se entrega intacta para que `@IsBoolean` la rechace.
-    return raw;
-  })
+  @QueryBoolean()
   @IsBoolean()
   featured_first?: boolean;
 
@@ -1860,23 +1808,9 @@ export class ProductQueryDto {
    *
    * Ausente → el orden no cambia. Combinado con `featured_first=true` produce
    * la prioridad que pide el POS: destacados → más vendidos → resto (newest).
-   *
-   * Mismo patrón `@Transform` que `featured_first`: el ValidationPipe global
-   * usa `enableImplicitConversion: true`, así que un `@Type(() => Boolean)`
-   * convertiría `'false'` en `true`. Este `@Transform` lee `obj[key]` crudo
-   * en vez de `value` para evitar esa coacción.
    */
   @IsOptional()
-  @Transform(({ obj, key }) => {
-    const raw = obj?.[key];
-    if (raw === undefined || raw === null || raw === '') {
-      return undefined;
-    }
-    if (raw === true || raw === 'true') return true;
-    if (raw === false || raw === 'false') return false;
-    // Cualquier otra cosa se entrega intacta para que `@IsBoolean` la rechace.
-    return raw;
-  })
+  @QueryBoolean()
   @IsBoolean()
   best_selling_first?: boolean;
 

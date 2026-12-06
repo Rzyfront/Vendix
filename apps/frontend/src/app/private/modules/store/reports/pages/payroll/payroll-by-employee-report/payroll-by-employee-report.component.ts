@@ -2,7 +2,7 @@ import { Component, inject } from '@angular/core';
 import { Store } from '@ngrx/store';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ReportsActions } from '../../../state/reports.actions';
-import { selectLoading, selectIsForbidden, selectReportData, selectSummaryData, selectSelectedReport, selectCurrentPage, selectTotalPages, selectTotalItems, selectItemsPerPage, selectDateRange } from '../../../state/reports.selectors';
+import { selectLoading, selectIsForbidden, selectError, selectExporting, selectReportData, selectSummaryData, selectSelectedReport, selectCurrentPage, selectTotalPages, selectTotalItems, selectItemsPerPage, selectDateRange } from '../../../state/reports.selectors';
 import { ReportViewerComponent } from '../../../components/report-viewer/report-viewer.component';
 
 @Component({
@@ -15,6 +15,8 @@ import { ReportViewerComponent } from '../../../components/report-viewer/report-
       [data]="data() ?? null"
       [summaryData]="summaryData() ?? null"
       [loading]="loading()" [isForbidden]="isForbidden()"
+      [error]="error() ?? null"
+      [exportLoading]="exporting()"
       [currentPage]="currentPage()"
       [totalPages]="totalPages()"
       [totalItems]="totalItems()"
@@ -23,6 +25,8 @@ import { ReportViewerComponent } from '../../../components/report-viewer/report-
       (dateRangeChange)="onDateRangeChange($event)"
       (pageChange)="onPageChange($event)"
       (exportClick)="onExport()"
+      (exportPdfClick)="onExportPdf()"
+      (retryClick)="onRetry()"
     />
   `,
 })
@@ -31,6 +35,8 @@ export class PayrollByEmployeeReportComponent {
   readonly report = toSignal(this.store.select(selectSelectedReport));
   readonly loading = toSignal(this.store.select(selectLoading), { initialValue: false });
   readonly isForbidden = toSignal(this.store.select(selectIsForbidden), { initialValue: false });
+  readonly error = toSignal(this.store.select(selectError), { initialValue: null });
+  readonly exporting = toSignal(this.store.select(selectExporting), { initialValue: false });
   readonly data = toSignal(this.store.select(selectReportData));
   readonly summaryData = toSignal(this.store.select(selectSummaryData));
   readonly currentPage = toSignal(this.store.select(selectCurrentPage), { initialValue: 1 });
@@ -52,5 +58,11 @@ export class PayrollByEmployeeReportComponent {
   }
   onExport(): void {
     this.store.dispatch(ReportsActions.exportReport());
+  }
+  onExportPdf(): void {
+    this.store.dispatch(ReportsActions.exportReportPdf());
+  }
+  onRetry(): void {
+    this.store.dispatch(ReportsActions.retryLoadReportData());
   }
 }

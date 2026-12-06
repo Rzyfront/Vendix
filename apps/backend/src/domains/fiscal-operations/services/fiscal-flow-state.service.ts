@@ -4,6 +4,10 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
 import { FiscalArea } from '@common/interfaces/fiscal-status.interface';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
+import {
+  mergeVisibility,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
 import { FiscalCloseService } from './fiscal-close.service';
 import {
   buildDateRangeFilter,
@@ -105,6 +109,10 @@ export class FiscalFlowStateService {
       period.period_end,
     );
     const scope = this.scopeWhereForContexts(contexts);
+    // F1-R4: cada modelo suma el filtro por tienda de la tabla A (vacío en
+    // STORE y en peticiones de organización).
+    const scopeFor = (model: Parameters<typeof visibilityFragment>[0]) =>
+      mergeVisibility(scope, visibilityFragment(model, contexts));
     const applicable = await this.resolveApplicableAreas(contexts);
 
     const [
@@ -124,7 +132,7 @@ export class FiscalFlowStateService {
       this.prisma.fiscal_transmissions.groupBy({
         by: ['dian_status'],
         where: {
-          ...scope,
+          ...scopeFor('fiscal_transmissions'),
           document_type: { in: SALES_DOCUMENT_TYPES },
           created_at: periodRange,
         } as Prisma.fiscal_transmissionsWhereInput,
@@ -133,7 +141,7 @@ export class FiscalFlowStateService {
       this.prisma.fiscal_transmissions.groupBy({
         by: ['accounting_status'],
         where: {
-          ...scope,
+          ...scopeFor('fiscal_transmissions'),
           document_type: { in: SALES_DOCUMENT_TYPES },
           created_at: periodRange,
         } as Prisma.fiscal_transmissionsWhereInput,
@@ -142,7 +150,7 @@ export class FiscalFlowStateService {
       this.prisma.fiscal_transmissions.groupBy({
         by: ['dian_status'],
         where: {
-          ...scope,
+          ...scopeFor('fiscal_transmissions'),
           document_type: { in: SUPPORT_DOCUMENT_TYPES },
           created_at: periodRange,
         } as Prisma.fiscal_transmissionsWhereInput,
@@ -159,7 +167,7 @@ export class FiscalFlowStateService {
       this.prisma.withholding_calculations.groupBy({
         by: ['withholding_type'],
         where: {
-          ...scope,
+          ...scopeFor('withholding_calculations'),
           role: 'practiced',
           created_at: periodRange,
         } as Prisma.withholding_calculationsWhereInput,
@@ -167,29 +175,29 @@ export class FiscalFlowStateService {
       }),
       this.prisma.payroll_runs.groupBy({
         by: ['status'],
-        where: this.payrollOverlapWhere(scope, period),
+        where: this.payrollOverlapWhere(scopeFor('payroll_runs'), period),
         _count: { _all: true },
       }),
       this.prisma.payroll_runs.groupBy({
         by: ['dian_status'],
-        where: this.payrollOverlapWhere(scope, period),
+        where: this.payrollOverlapWhere(scopeFor('payroll_runs'), period),
         _count: { _all: true },
       }),
       this.prisma.payroll_runs.groupBy({
         by: ['accounting_status'],
-        where: this.payrollOverlapWhere(scope, period),
+        where: this.payrollOverlapWhere(scopeFor('payroll_runs'), period),
         _count: { _all: true },
       }),
       this.prisma.accounting_entries.count({
         where: {
-          ...scope,
+          ...scopeFor('accounting_entries'),
           entry_date: periodRange,
           status: 'draft',
         } as Prisma.accounting_entriesWhereInput,
       }),
       this.prisma.accounting_entries.count({
         where: {
-          ...scope,
+          ...scopeFor('accounting_entries'),
           entry_date: periodRange,
           status: 'posted',
         } as Prisma.accounting_entriesWhereInput,
@@ -197,7 +205,7 @@ export class FiscalFlowStateService {
       this.prisma.tax_declaration_drafts.groupBy({
         by: ['status'],
         where: {
-          ...scope,
+          ...scopeFor('tax_declaration_drafts'),
           period_year: query.year,
           period_month: query.month,
         } as Prisma.tax_declaration_draftsWhereInput,
@@ -206,7 +214,7 @@ export class FiscalFlowStateService {
       this.prisma.fiscal_obligations.groupBy({
         by: ['status'],
         where: {
-          ...scope,
+          ...scopeFor('fiscal_obligations'),
           period_year: query.year,
           period_month: query.month,
         } as Prisma.fiscal_obligationsWhereInput,
@@ -260,7 +268,10 @@ export class FiscalFlowStateService {
               supportDian,
               applicable.invoicing,
             ),
-            this.buildWithholdingsStage(withholdingGroups, applicable.accounting),
+            this.buildWithholdingsStage(
+              withholdingGroups,
+              applicable.accounting,
+            ),
           ],
         },
         payroll: {
@@ -471,7 +482,13 @@ export class FiscalFlowStateService {
       detail = 'Sin nóminas en el período';
     }
 
-    return { key: 'settlement', label: 'Liquidación de nómina', status, counts, detail };
+    return {
+      key: 'settlement',
+      label: 'Liquidación de nómina',
+      status,
+      counts,
+      detail,
+    };
   }
 
   private buildPayrollDianStage(
@@ -554,7 +571,10 @@ export class FiscalFlowStateService {
     applicable: boolean,
   ): FlowStage {
     if (!applicable) {
-      return this.notApplicableStage('declarations', 'Declaraciones del período');
+      return this.notApplicableStage(
+        'declarations',
+        'Declaraciones del período',
+      );
     }
 
     const rejected = statusCounts.rejected ?? 0;

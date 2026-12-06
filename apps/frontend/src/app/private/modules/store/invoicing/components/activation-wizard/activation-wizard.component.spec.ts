@@ -158,11 +158,11 @@ describe('ActivationWizardComponent', () => {
   });
 
   describe('navigation', () => {
-    it('next() advances only when the current step is complete', async () => {
+    it('F5-R14: next() avanza siempre, también con el paso incompleto', async () => {
       const cmp = await create(NOTHING);
-      expect(cmp.canGoNext()).toBeFalse();
+      expect(cmp.canGoNext()).toBeTrue();
       cmp.next();
-      expect(cmp.currentStep()).toBe('company');
+      expect(cmp.currentStep()).toBe('software');
 
       const done = await create(COMPANY_SOFTWARE);
       done.goToStep('software');
@@ -189,18 +189,21 @@ describe('ActivationWizardComponent', () => {
       expect(cmp.currentStep()).toBe('software');
     });
 
-    it('goToStep() ignores a blocked (future) step', async () => {
+    it('F5-R14: goToStep() deja ir a un paso futuro', async () => {
       const cmp = await create(COMPANY_SOFTWARE);
       cmp.goToStep('promote');
-      expect(cmp.currentStep()).toBe('testing');
+      expect(cmp.currentStep()).toBe('promote');
       cmp.goToStep('production_ranges');
-      expect(cmp.currentStep()).toBe('testing');
+      expect(cmp.currentStep()).toBe('production_ranges');
     });
 
-    it('onStepClicked() respects canEnterStep', async () => {
+    it('F5-R14: onStepClicked() salta a cualquier paso y «Siguiente» sigue habilitado', async () => {
       const cmp = await create(NOTHING);
       cmp.onStepClicked(3);
-      expect(cmp.currentStep()).toBe('company');
+      expect(cmp.currentStep()).toBe('testing');
+      expect(cmp.canGoNext()).toBeTrue();
+      cmp.onStepClicked(5);
+      expect(cmp.canGoNext()).toBeFalse(); // último paso
     });
   });
 

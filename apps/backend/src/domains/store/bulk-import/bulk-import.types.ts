@@ -19,6 +19,8 @@ export const BULK_IMPORT_ENTITIES = [
   'services',
   'employees',
   'memberships',
+  // FV8 · TV8: asientos contables y saldos iniciales (importación fiscal de Vex).
+  'journal_entries',
 ] as const;
 
 export type BulkImportEntity = (typeof BULK_IMPORT_ENTITIES)[number];
@@ -39,6 +41,10 @@ export const BULK_IMPORT_APPLY_PERMISSIONS: Readonly<Record<string, string>> = {
   'store/bulk-import/service-stations/apply': 'store:reservations:update',
   'store/bulk-import/employees/apply': 'store:payroll:employees:bulk:upload',
   'store/bulk-import/memberships/apply': 'store:memberships:bulk_import',
+  // FV8 · TV8: no HTTP route; only Vex's `apply_fiscal_import` applies it,
+  // in process, after the preview and the explicit confirmation.
+  'store/bulk-import/journal-entries/apply':
+    'store:accounting:journal_entries:create',
 };
 
 export const BULK_IMPORT_MODES = ['create', 'update', 'upsert'] as const;
@@ -256,6 +262,11 @@ export interface BulkImportDryRunInput {
   default_section_name?: string;
   create_missing_dishes?: boolean;
   initial_load_ack?: boolean;
+  /**
+   * FV8 · TV8: journal entries only. When set, every row is a line of ONE
+   * opening-balance entry dated on this cut-off day (AAAA-MM-DD).
+   */
+  opening_balance_date?: string;
 }
 
 export interface BulkImportDryRunContext {

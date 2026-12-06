@@ -93,8 +93,12 @@ import {
                         <app-icon name="check" [size]="12"></app-icon>
                       }
                     </span>
+                    <!-- Recuadro neutro como la grilla de productos del POS:
+                         bg-muted es el mismo color que text-text-secondary
+                         y dejaba el ícono de respaldo invisible (QUI-994). -->
                     <span
-                      class="w-10 h-10 shrink-0 rounded-lg overflow-hidden bg-muted flex items-center justify-center"
+                      data-testid="option-thumb"
+                      class="w-10 h-10 shrink-0 rounded-lg overflow-hidden bg-surface-secondary border border-border flex items-center justify-center"
                     >
                       @if (imageOf(option); as src) {
                         <img

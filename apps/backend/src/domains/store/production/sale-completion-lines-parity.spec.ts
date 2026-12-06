@@ -1,3 +1,4 @@
+import { outputLogTx } from '../../../testing/production-output-log.mock';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ProductionOrdersService } from './production-orders.service';
@@ -55,6 +56,7 @@ function world(opts: { addonsConsumedAt?: Date | null; addonClaimCount?: number;
   const events: any[] = [];
   const emitter = { emit: jest.fn((name: string, payload: any) => { events.push({ name, payload }); return true; }) };
   const tx: any = {
+    ...outputLogTx(),
     production_order_lines: lines,
     production_orders: {
       count: jest.fn(async () => 0),
@@ -69,6 +71,7 @@ function world(opts: { addonsConsumedAt?: Date | null; addonClaimCount?: number;
     $queryRaw: jest.fn(async () => [{ id: 77, state: 'processing' }]),
   };
   const prisma: any = {
+    ...outputLogTx(),
     production_order_lines: lines,
     production_orders: { findFirst: jest.fn(async () => order), findMany: jest.fn(async () => []), count: jest.fn(async () => 0), aggregate: jest.fn() },
     orders: { findFirst: jest.fn() },

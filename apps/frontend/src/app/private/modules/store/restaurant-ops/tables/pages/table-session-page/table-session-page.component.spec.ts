@@ -341,6 +341,34 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(toast.success).toHaveBeenCalled();
     });
 
+    // QUI-1033 — vaciar una nota con contenido pide confirmación.
+    it('asks for confirmation before clearing a note that had content', async () => {
+      component.session.set({ ...session([]), informal_notes: 'vaso extra' });
+      dialog.confirm.and.resolveTo(false);
+      component.informalNotesDraft.set('   ');
+      component.saveInformalNotes();
+      await Promise.resolve();
+      expect(dialog.confirm).toHaveBeenCalled();
+      expect(api.updateInformalNotes).not.toHaveBeenCalled();
+    });
+
+    it('clears the note when the confirmation is accepted', async () => {
+      component.session.set({ ...session([]), informal_notes: 'vaso extra' });
+      api.updateInformalNotes.and.returnValue(of({ ...session([]), informal_notes: null }));
+      dialog.confirm.and.resolveTo(true);
+      component.informalNotesDraft.set('');
+      component.saveInformalNotes();
+      await Promise.resolve();
+      expect(api.updateInformalNotes).toHaveBeenCalledWith(7, null, 0);
+    });
+
+    it('does not ask when there was no previous note', () => {
+      component.session.set(session([]));
+      component.informalNotesDraft.set('');
+      component.saveInformalNotes();
+      expect(dialog.confirm).not.toHaveBeenCalled();
+    });
+
     it('does not call the service when nothing changed', () => {
       component.session.set({ ...session([]), informal_notes: 'igual' });
       component.saveInformalNotes();

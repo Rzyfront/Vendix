@@ -1536,6 +1536,12 @@ export class InvoiceScannerModalComponent {
     invoiceNumber?: string;
     invoiceDate?: string;
     supplierId?: number | null;
+    /**
+     * QUI-845: datos mínimos del proveedor elegido (`supplierId`) para que el
+     * POP pueda mostrar su nombre sin recargar cuando aún no lo conoce (p. ej.
+     * recién creado desde el quick-create del escáner). null si no hay.
+     */
+    supplier?: { id: number; name: string; code?: string } | null;
     /** QUI-855: la factura subida por el scan (null si no se pudo subir). */
     scanAttachment?: ScanAttachmentInfo | null;
   }>();
@@ -3140,6 +3146,16 @@ export class InvoiceScannerModalComponent {
     this.supplierDropdownOpen.set(false);
   }
 
+  /** QUI-845: `{id, name, code}` del proveedor elegido, para el POP. */
+  private selectedSupplierSummary(): { id: number; name: string; code?: string } | null {
+    const id = this.selectedSupplierId();
+    if (id == null) return null;
+    const known = this.suppliers().find((s) => s.id === id);
+    const name = known?.name ?? this.selectedSupplierName();
+    if (!name) return null;
+    return { id, name, code: known?.code };
+  }
+
   openSupplierCreate(): void {
     this.showSupplierCreate.set(true);
   }
@@ -3316,6 +3332,7 @@ export class InvoiceScannerModalComponent {
       invoiceDate: this.editInvoiceDate || undefined,
       // Punto 2: proveedor elegido por el usuario (null = no cambiar).
       supplierId: this.selectedSupplierId(),
+      supplier: this.selectedSupplierSummary(),
       scanAttachment: scan.scan_attachment ?? null,
     });
 

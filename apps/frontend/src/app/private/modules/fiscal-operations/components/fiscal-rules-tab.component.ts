@@ -135,13 +135,13 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
   template: `
     <div class="space-y-4">
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="Reglas fiscales">
+        <app-alert-banner variant="danger" heading="Reglas fiscales">
           {{ msg }}
         </app-alert-banner>
       }
 
       @if (!canManage()) {
-        <app-alert-banner variant="info" title="Reglas fiscales">
+        <app-alert-banner variant="info" heading="Reglas fiscales">
           Las reglas se administran a nivel de organización. Aquí puedes
           consultar las que aplican a tu tienda.
         </app-alert-banner>
@@ -416,7 +416,7 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
     >
       <form [formGroup]="form" class="space-y-4" (ngSubmit)="save()">
         @if (formError(); as msg) {
-          <app-alert-banner variant="danger" title="Revisa el formulario">
+          <app-alert-banner variant="danger" heading="Revisa el formulario">
             {{ msg }}
           </app-alert-banner>
         }
@@ -485,15 +485,6 @@ type RuleEditorMode = 'income_tax' | 'vat' | 'calendar' | 'json';
           }
           @case ('calendar') {
             <div class="grid gap-4 md:grid-cols-2">
-              <app-input
-                label="Día de vencimiento mensual"
-                type="number"
-                [formControl]="monthlyDueDayControl"
-                [required]="true"
-                min="1"
-                max="31"
-                helperText="Día del mes en que vencen las obligaciones periódicas (IVA, retenciones, ICA)."
-              />
               <app-input
                 label="Mes límite de exógena"
                 type="number"
@@ -836,7 +827,11 @@ export class FiscalRulesTabComponent {
     this.loading.set(true);
     this.errorMessage.set(null);
     this.service
-      .listRulesByYear(this.scope(), { year: this.filterYear() })
+      .listRulesByYear(this.scope(), {
+        year: this.filterYear(),
+        // Archived rules are only returned when explicitly asked for.
+        ...(this.filterStatus() === 'archived' ? { status: 'archived' } : {}),
+      })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
@@ -860,7 +855,11 @@ export class FiscalRulesTabComponent {
   }
 
   onStatusChange(value: string | number | null): void {
-    this.filterStatus.set(String(value ?? 'all'));
+    const previous = this.filterStatus();
+    const next = String(value ?? 'all');
+    this.filterStatus.set(next);
+    // The server hides archived rules unless asked: reload when crossing it.
+    if ((previous === 'archived') !== (next === 'archived')) this.loadRules();
   }
 
   // --- Apertura de modales ------------------------------------------------------
@@ -1116,14 +1115,9 @@ export class FiscalRulesTabComponent {
     }
 
     if (mode === 'calendar') {
-      const dueDay = Number(raw.monthly_due_day);
-      if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 31) {
-        this.formError.set(
-          'El día de vencimiento mensual debe estar entre 1 y 31.',
-        );
-        return null;
-      }
-      base['monthly_due_day'] = dueDay;
+      // `monthly_due_day` is not editable: the due dates come from the tax
+      // calendar by NIT digit, so offering a day here would be a no-op. Any
+      // stored value is preserved untouched through `baseRules`.
       const optionals: Array<{
         key: string;
         value: number | null;
@@ -1295,10 +1289,7 @@ export class FiscalRulesTabComponent {
           : 'Tarifas municipales';
       }
       case 'obligation_calendar': {
-        const day = rules['monthly_due_day'];
-        return day
-          ? `Vencimiento mensual: día ${day}`
-          : 'Calendario de vencimientos';
+        return 'Calendario de vencimientos';
       }
       default: {
         const count = Object.keys(rules).length;

@@ -1,5 +1,5 @@
 import { DianTestService } from './dian-test.service';
-import { VendixHttpException } from 'src/common/errors';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 
 /**
@@ -15,14 +15,17 @@ describe('DianTestService — guarda de NIT del emisor', () => {
       id: 27,
       name: 'Licores',
       nit: config_nit,
-      test_set_id: 'set-1',
+      // F5-R7: complete enablement data, so the requirements guard passes and
+      // the issuer NIT guard is what this spec measures.
+      test_set_id: '1b4e28ba-2fa1-41d2-883f-0016d3cca427',
+      software_id: '0f8fad5b-d9cb-469f-a165-70867728950e',
       enablement_status: 'testing',
       last_test_result: null,
       environment: 'test',
       operation_mode: 'own_software',
       software_pin_encrypted: 'pin',
-      certificate_password_encrypted: null,
-      certificate_s3_key: null,
+      certificate_password_encrypted: 'enc',
+      certificate_s3_key: 'certs/27.p12',
       accounting_entity_id: 5,
     };
     const resolution = {
@@ -88,7 +91,14 @@ describe('DianTestService — guarda de NIT del emisor', () => {
       sendBillSync: jest.fn(),
       getStatusZip: jest.fn(),
     };
-    const s3_service: any = { downloadImage: jest.fn() };
+    // F5-R7: with complete enablement data the flow now reaches the
+    // certificate download (after reserving numbering); failing it there is
+    // how these specs keep measuring "the flow continued".
+    const s3_service: any = {
+      downloadImage: jest
+        .fn()
+        .mockRejectedValue(new VendixHttpException(ErrorCodes.DIAN_CERT_001)),
+    };
     const service = new DianTestService(
       prisma,
       { decrypt: jest.fn().mockReturnValue('x') } as any,

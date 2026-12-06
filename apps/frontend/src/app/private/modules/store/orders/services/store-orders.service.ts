@@ -420,10 +420,15 @@ export class StoreOrdersService {
     );
   }
 
-  updateOrderStatus(orderId: string, status: OrderState): Observable<Order> {
+  updateOrderStatus(
+    orderId: string,
+    status: OrderState,
+    reason?: string,
+  ): Observable<Order> {
     const url = `${this.apiUrl}/store/orders/${orderId}`;
+    const body = reason ? { state: status, reason } : { state: status };
 
-    return this.http.patch<Order>(url, { state: status }).pipe(
+    return this.http.patch<Order>(url, body).pipe(
       catchError((error) => {
         console.error('Error updating order status:', error);
         return throwError(() => this.buildApiError(error));

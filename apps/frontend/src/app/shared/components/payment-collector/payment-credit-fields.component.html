@@ -60,7 +60,75 @@
         }
       </div>
     }
+    @if (initialExceedsTotal()) {
+      <p class="credit-field-error" role="alert">
+        <app-icon name="alert-triangle" [size]="14" />
+        <span>El pago inicial debe ser menor que el total de la venta.</span>
+      </p>
+    } @else if (initialMethodMissing()) {
+      <p class="credit-field-error" role="alert">
+        <app-icon name="alert-triangle" [size]="14" />
+        <span>Elige el medio de pago del abono.</span>
+      </p>
+    }
   </div>
+
+  <!-- QUI-1159: destination account of a transferred initial payment -->
+  @if (initialIsTransfer()) {
+    <div class="credit-field">
+      @if (initialBankAccounts().length > 0) {
+        <label for="credit-initial-bank-account">Cuenta de destino</label>
+        <select
+          id="credit-initial-bank-account"
+          class="credit-input"
+          (change)="onInitialBankAccount($any($event.target).value)"
+        >
+          <option value="" disabled [selected]="effectiveInitialBankAccount() == null">
+            Selecciona la cuenta
+          </option>
+          @for (account of initialBankAccounts(); track account.key) {
+            <option
+              [value]="account.key"
+              [selected]="account.key === effectiveInitialBankAccount()?.key"
+            >
+              {{ bankAccountLabel(account) }}
+            </option>
+          }
+        </select>
+        @if (initialBankAccountIsLegacy()) {
+          <span class="credit-field-hint">
+            Esta cuenta no está vinculada a una cuenta bancaria. El abono queda en
+            «Pagos sin asignar» hasta que lo asignes; vincúlala en Configuración →
+            Pagos.
+          </span>
+        } @else {
+          <span class="credit-field-hint">
+            La cuenta a la que el cliente transfirió el abono. Así el pago queda
+            conciliado y contabilizado en ese banco.
+          </span>
+        }
+      } @else {
+        <div class="credit-account-missing" role="alert">
+          <app-icon name="alert-triangle" [size]="18" />
+          <div>
+            <span>
+              No hay cuentas bancarias configuradas para recibir transferencias.
+              Configura una para registrar este abono, o elige otro medio de pago.
+            </span>
+            <a
+              class="credit-account-link"
+              href="/admin/settings/payments"
+              target="_blank"
+              rel="noopener"
+            >
+              <app-icon name="external-link" [size]="14" />
+              Configurar cuentas
+            </a>
+          </div>
+        </div>
+      }
+    </div>
+  }
 
   <!-- Installment-only configuration (hidden for fiado libre) -->
   @if (creditType() === 'installments') {

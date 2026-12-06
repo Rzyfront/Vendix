@@ -9,12 +9,13 @@ import {
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
+import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import {
   OrderLineBookingsService,
   matchLineBookingsToOrderItems,
 } from '../reservations/order-line-bookings.service';
-import { isPlanSale, planLineName } from '../reservations/service-plans/service-plan-pricing.util';
+import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
 import {
   OptionPricingService,
@@ -119,6 +120,7 @@ import {
   bankAccountAvailableInStoreWhere,
   collectBankTransferAccountIds,
   filterBankTransferConfigAccounts,
+  hasLegacyBankTransferAccount,
 } from '../../../common/helpers/bank-account-availability.helper';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import {
@@ -130,6 +132,7 @@ import {
   resolveTip,
   resolveTipPolicy,
 } from '../../../common/utils/tip.util';
+import { stripBookingMarker } from '../../../common/utils/booking-note-marker.util';
 import { SerialNumberEnforcementService } from '../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../inventory/serial-numbers/inventory-serial-numbers.service';
 import {
@@ -220,6 +223,21 @@ type DeclaredGrossTaxInfo = CalculatedTaxInfo & {
 
 /** Métodos cuyo reembolso viaja por el proveedor y no por la caja. */
 const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'wallet', 'stripe', 'paypal'];
+
+/** QUI-1159 — medio de pago del abono inicial, resuelto en la tienda. */
+type CreditInitialPaymentMethod = Prisma.store_payment_methodsGetPayload<{
+  include: {
+    system_payment_method: { select: { type: true; processing_mode: true } };
+  };
+}>;
+
+/** QUI-1159 — abono inicial registrado al crear una venta a crédito. */
+interface CreditInitialPaymentRecord {
+  payment_id: number;
+  amount: number;
+  store_payment_method_id: number | null;
+  bank_account_id: number | null;
+}
 
 @Injectable()
 export class PaymentsService {
@@ -1309,6 +1327,8 @@ export class PaymentsService {
       let emitCreditSaleAfterCommit: (() => void) | undefined;
       // QUI-1089: reservas de la venta, anunciadas («Nueva Reserva») tras el commit.
       let createdLineBookingIds: number[] = [];
+      // QUI-1160: the sale committed with nothing to charge (see `noChargeSale`).
+      let committedNoChargeSale = false;
       const result = await this.prisma.$transaction(async (tx) => {
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
@@ -1372,22 +1392,39 @@ export class PaymentsService {
         // QUI-576: con `collect_net_of_withholding` los tramos de un
         // multimétodo (siempre métodos directos) suman el NETO a cobrar =
         // total − retención sufrida. Sin la bandera, el bruto (histórico).
-        const paymentRoute = await this.resolvePosPaymentRoute(
-          tx,
-          createPosPaymentDto,
-          this.resolveDirectPayable(
-            this.roundMoney(
-              Number(
-                order?.grand_total ??
-                  order?.total_amount ??
-                  createPosPaymentDto.total_amount ??
-                  0,
-              ),
-            ),
-            wh.lines,
-            createPosPaymentDto.collect_net_of_withholding === true,
-          ).payable,
-        );
+        // QUI-1160 (PR #1683 P1-2): a sale with nothing of value («Sin costo»
+        // services at $0, no discount) has nothing to charge. It finishes
+        // without a payment method and leaves no $0 `payments` row. A 100 %
+        // coupon is not valueless: it keeps its $0 payment, which carries the
+        // discount entry. A table bill keeps the method (its session closes
+        // through the payment projection).
+        const noChargeSale =
+          !!createPosPaymentDto.requires_payment &&
+          !createPosPaymentDto.is_draft &&
+          createPosPaymentDto.store_payment_method_id == null &&
+          !(Array.isArray(createPosPaymentDto.payments) &&
+            createPosPaymentDto.payments.length > 0) &&
+          orderCreation.tableSessionOrderId == null &&
+          isValuelessOrder(order);
+        committedNoChargeSale = noChargeSale;
+        const paymentRoute = noChargeSale
+          ? { isDigitalPayment: false, isOnDelivery: false }
+          : await this.resolvePosPaymentRoute(
+              tx,
+              createPosPaymentDto,
+              this.resolveDirectPayable(
+                this.roundMoney(
+                  Number(
+                    order?.grand_total ??
+                      order?.total_amount ??
+                      createPosPaymentDto.total_amount ??
+                      0,
+                  ),
+                ),
+                wh.lines,
+                createPosPaymentDto.collect_net_of_withholding === true,
+              ).payable,
+            );
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
             throw new VendixHttpException(
@@ -1986,7 +2023,22 @@ export class PaymentsService {
         let paidSessionId: number | null = null;
         const { isDigitalPayment, isOnDelivery } = paymentRoute;
 
-        if (createPosPaymentDto.requires_payment && !isDigitalPayment) {
+        if (noChargeSale) {
+          // QUI-1160: nothing to charge, so no payment row; the order is paid
+          // in full and follows the same state path as a cash sale.
+          await this.updateOrderPaymentStatus(
+            tx,
+            order.id,
+            'succeeded',
+            deferToFulfillment,
+            hasKitchenItems,
+            {
+              fromState: order.state,
+              storeId: order.store_id,
+              organizationId: order.stores?.organization_id,
+            },
+          );
+        } else if (createPosPaymentDto.requires_payment && !isDigitalPayment) {
           // Direct methods (cash, card, bank_transfer) — process inside transaction
           payment = await this.processPosPaymentTransaction(
             tx,
@@ -2407,6 +2459,17 @@ export class PaymentsService {
                 });
               }
             }
+          } else if (noChargeSale && isImmediateHandover && inventoryCost > 0) {
+            // QUI-1160: a $0 sale with no payment still recognizes the cost of
+            // what left the shelf (5b), without any income entry.
+            this.eventEmitter.emit('order.completed', {
+              order_id: order.id,
+              order_number: order.order_number,
+              organization_id: order.stores?.organization_id,
+              store_id: createPosPaymentDto.store_id,
+              total_cost: inventoryCost,
+              user_id: user.id,
+            });
           }
 
           // 5c. Difere `credit_sale.created` hasta después del commit
@@ -2417,7 +2480,7 @@ export class PaymentsService {
             // B09: cuotas, saldo y pago inicial (con su `sale`) en la tx de la
             // venta, con `await`: un rollback de la venta se lleva el pago y
             // el movimiento, y el listener de CxC ya ve las cuotas.
-            await this.createOrderInstallments(
+            const creditInitialPayment = await this.createOrderInstallments(
               createPosPaymentDto,
               { id: order.id, total_amount: order.grand_total },
               {
@@ -2444,7 +2507,7 @@ export class PaymentsService {
                     createPosPaymentDto.installment_terms.first_installment_date,
                   )
                 : undefined;
-            emitCreditSaleAfterCommit = () =>
+            emitCreditSaleAfterCommit = () => {
               this.eventEmitter.emit('credit_sale.created', {
                 order_id: creditSaleOrderId,
                 organization_id: order.stores?.organization_id,
@@ -2472,6 +2535,27 @@ export class PaymentsService {
                 due_date: creditSaleDueDate,
                 user_id: user.id,
               });
+              // QUI-1159 — el abono inicial baja la CxC que acaba de nacer
+              // (DR caja/banco / CR CxC). Se emite DESPUÉS del débito de la
+              // venta, con la cuenta bancaria validada de la transferencia.
+              if (creditInitialPayment) {
+                this.eventEmitter.emit('credit_sale.initial_payment_received', {
+                  payment_id: creditInitialPayment.payment_id,
+                  order_id: creditSaleOrderId,
+                  order_number: creditSaleOrderNumber,
+                  store_id: createPosPaymentDto.store_id,
+                  organization_id: order.stores?.organization_id,
+                  amount: creditInitialPayment.amount,
+                  store_payment_method_id:
+                    creditInitialPayment.store_payment_method_id,
+                  bank_account_id: creditInitialPayment.bank_account_id,
+                  customer_id: order.customer_id
+                    ? Number(order.customer_id)
+                    : null,
+                  user_id: user.id,
+                });
+              }
+            };
 
             // Persist suffered withholding once for the credit-sale branch
             // (mutually exclusive with payment.received). Safe to call
@@ -2770,8 +2854,8 @@ export class PaymentsService {
             status: order.state,
             payment_status: payment
               ? payment.state
-              : isDigitalPayment
-                ? 'pending'
+              : noChargeSale
+                ? 'succeeded'
                 : 'pending',
             total_amount: order.grand_total,
             ...settlementSnapshot,
@@ -3143,8 +3227,14 @@ export class PaymentsService {
       }
 
       if (result.success) {
-        // Create invoice data request for anonymous/CF sales
-        if (!createPosPaymentDto.customer_id && result.order?.id) {
+        // Create invoice data request for anonymous/CF sales.
+        // QUI-1160: a sale with nothing to charge produces no electronic
+        // invoice, so it offers no invoice-data link either.
+        if (
+          !createPosPaymentDto.customer_id &&
+          result.order?.id &&
+          !committedNoChargeSale
+        ) {
           try {
             const invoiceDataRequest =
               await this.invoiceDataRequestsService.createRequest(
@@ -3221,6 +3311,12 @@ export class PaymentsService {
    * Create order installments for credit sales. Runs inside the sale
    * transaction (`ctx.db`); without `ctx` it falls back to `this.prisma` and
    * records no cash movement (legacy/spec call shape).
+   *
+   * QUI-1159 — el abono inicial se registra como pago de la orden en crédito
+   * LIBRE y en CUOTAS (antes el libre lo descartaba en silencio). Todo se
+   * valida antes de escribir: un abono inválido, una transferencia sin cuenta
+   * o una cuenta ajena rechazan y la venta entera hace rollback. Devuelve el
+   * abono registrado (para su asiento post-commit) o `null` si no hubo.
    */
   private async createOrderInstallments(
     dto: CreatePosPaymentDto,
@@ -3231,7 +3327,7 @@ export class PaymentsService {
       store_id: number;
       cash_register_enabled: boolean;
     },
-  ) {
+  ): Promise<CreditInitialPaymentRecord | null> {
     const db: Prisma.TransactionClient | StorePrismaService =
       ctx?.db ?? this.prisma;
     const creditType = dto.credit_type || 'installments';
@@ -3247,6 +3343,7 @@ export class PaymentsService {
       remaining_balance: persistedTotal,
       total_paid: 0,
     };
+    let initialRecord: CreditInitialPaymentRecord | null = null;
 
     if (dto.installment_terms) {
       const terms = dto.installment_terms;
@@ -3260,24 +3357,23 @@ export class PaymentsService {
         updateData.interest_type = interestType;
       }
 
-      if (creditType === 'installments') {
-        const initialPayment = terms.initial_payment || 0;
-        // BL-2: con caja habilitada la cuota inicial deja un `sale`; sin medio
-        // de pago no se puede clasificar. Se rechaza antes de crear nada.
-        if (
-          initialPayment > 0 &&
-          ctx?.cash_register_enabled &&
-          !terms.initial_payment_method_id
-        ) {
-          throw new VendixHttpException(
-            ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
-            'Elige el medio de pago de la cuota inicial',
-          );
-        }
-        // Subtract initial payment from total BEFORE calculating installments
-        const amountToFinance =
-          Math.round((orderTotal - initialPayment) * 100) / 100;
+      const initialPayment = terms.initial_payment || 0;
+      // Validación completa del abono ANTES de crear cuotas, pagos o saldo.
+      const initial =
+        initialPayment > 0
+          ? await this.resolveCreditInitialPayment(
+              dto,
+              initialPayment,
+              orderTotal,
+              db,
+              ctx,
+            )
+          : null;
+      // Subtract initial payment from total BEFORE financing the balance
+      const amountToFinance =
+        Math.round((orderTotal - initialPayment) * 100) / 100;
 
+      if (creditType === 'installments') {
         const schedule = calculateSchedule({
           total_amount: amountToFinance,
           num_installments: terms.num_installments,
@@ -3313,50 +3409,58 @@ export class PaymentsService {
             },
           });
         }
+      } else if (interestRate > 0) {
+        // Free credit with interest: el interés corre sobre lo financiado
+        // (total − abono), igual que en cuotas.
+        const financedWithInterest =
+          Math.round(amountToFinance * (1 + interestRate) * 100) / 100;
+        updateData.total_with_interest =
+          Math.round((initialPayment + financedWithInterest) * 100) / 100;
+        updateData.remaining_balance = financedWithInterest;
+      } else if (initialPayment > 0) {
+        updateData.remaining_balance = persistedTotal.minus(initialPayment);
+      }
 
-        // Register initial payment record if provided
-        if (initialPayment > 0) {
-          const transactionId = `pos_credit_init_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-          const initialPaymentRow = await db.payments.create({
-            data: {
-              order_id: orderId,
-              amount: initialPayment,
-              currency: 'COP',
-              state: 'succeeded',
-              transaction_id: transactionId,
-              paid_at: new Date(),
-              store_payment_method_id: terms.initial_payment_method_id || null,
-              gateway_response: {
-                payment_type: 'direct',
-                metadata: { is_initial_credit_payment: true },
-              },
+      // Register initial payment record if provided
+      if (initial) {
+        const transactionId = `pos_credit_init_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+        const initialPaymentRow = await db.payments.create({
+          data: {
+            order_id: orderId,
+            amount: initialPayment,
+            currency: 'COP',
+            state: 'succeeded',
+            transaction_id: transactionId,
+            paid_at: new Date(),
+            store_payment_method_id: terms.initial_payment_method_id || null,
+            // QUI-1159 — cuenta de destino validada de la transferencia.
+            bank_account_id: initial.bank_account_id,
+            gateway_response: {
+              payment_type: 'direct',
+              metadata: { is_initial_credit_payment: true },
             },
-          });
+          },
+        });
 
-          // B09: el pago inicial en mostrador deja su `sale` en la caja de
-          // quien vende, con la misma política que el POS y `flow/pay`.
-          if (ctx?.cash_register_enabled) {
-            await this.recordInitialPaymentSale(
-              ctx,
-              orderId,
-              initialPaymentRow.id,
-              initialPayment,
-              terms.initial_payment_method_id,
-            );
-          }
+        // B09: el pago inicial en mostrador deja su `sale` en la caja de
+        // quien vende, con la misma política que el POS y `flow/pay`.
+        if (ctx?.cash_register_enabled) {
+          await this.recordInitialPaymentSale(
+            ctx,
+            orderId,
+            initialPaymentRow.id,
+            initialPayment,
+            initial.method,
+          );
+        }
 
-          updateData.total_paid = initialPayment;
-          // remaining_balance already set to totalInstallments (excludes initial payment)
-        }
-      } else {
-        // Free credit - just set interest fields if applicable
-        if (interestRate > 0) {
-          const totalInterest = orderTotal * interestRate;
-          updateData.total_with_interest =
-            Math.round((orderTotal + totalInterest) * 100) /
-            100;
-          updateData.remaining_balance = updateData.total_with_interest;
-        }
+        updateData.total_paid = initialPayment;
+        initialRecord = {
+          payment_id: initialPaymentRow.id,
+          amount: initialPayment,
+          store_payment_method_id: terms.initial_payment_method_id ?? null,
+          bank_account_id: initial.bank_account_id,
+        };
       }
     }
 
@@ -3365,6 +3469,100 @@ export class PaymentsService {
       where: { id: orderId },
       data: updateData,
     });
+
+    return initialRecord;
+  }
+
+  /**
+   * QUI-1159 — valida el abono inicial de una venta a crédito sin escribir
+   * nada: menor que el total, medio de pago de ESTA tienda (obligatorio con
+   * caja habilitada, BL-2) y, si es transferencia, cuenta bancaria de destino
+   * obligatoria y validada contra la tienda (QUI-728).
+   *
+   * Excepción legado: si el método solo puede recibir en cuentas legado (las
+   * que dejó la migración de QUI-728 sin `bank_accounts.id`), la transferencia
+   * sin cuenta se acepta como en el cobro normal: el pago queda sin
+   * `bank_account_id` («Pagos sin asignar») y el asiento cae a la cuenta del
+   * medio de pago. Sin ninguna cuenta configurada se sigue rechazando.
+   */
+  private async resolveCreditInitialPayment(
+    dto: CreatePosPaymentDto,
+    initialPayment: number,
+    orderTotal: number,
+    db: Prisma.TransactionClient | StorePrismaService,
+    ctx?: { store_id: number; cash_register_enabled: boolean },
+  ): Promise<{
+    method: CreditInitialPaymentMethod | null;
+    bank_account_id: number | null;
+  }> {
+    const terms = dto.installment_terms!;
+    if (Math.round(initialPayment * 100) >= Math.round(orderTotal * 100)) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001,
+        'El abono inicial debe ser menor que el total de la venta a crédito',
+      );
+    }
+    // BL-2: con caja habilitada el abono deja un `sale`; sin medio de pago no
+    // se puede clasificar.
+    if (ctx?.cash_register_enabled && !terms.initial_payment_method_id) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
+        'Elige el medio de pago de la cuota inicial',
+      );
+    }
+    if (!terms.initial_payment_method_id) {
+      return { method: null, bank_account_id: null };
+    }
+
+    const store_id = ctx?.store_id ?? dto.store_id;
+    if (!store_id) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
+        'No se pudo validar el medio de pago del abono sin la tienda',
+      );
+    }
+    const method: CreditInitialPaymentMethod | null =
+      await db.store_payment_methods.findFirst({
+        where: { id: terms.initial_payment_method_id, store_id },
+        include: {
+          system_payment_method: {
+            select: { type: true, processing_mode: true },
+          },
+        },
+      });
+    if (!method) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_METHOD_REQUIRED_001,
+        'El medio de pago del abono no está disponible en esta tienda',
+      );
+    }
+
+    if (method.system_payment_method?.type !== 'bank_transfer') {
+      return { method, bank_account_id: null };
+    }
+    if (!terms.initial_payment_bank_account_id) {
+      if (hasLegacyBankTransferAccount(method.custom_config)) {
+        return { method, bank_account_id: null };
+      }
+      throw new VendixHttpException(
+        ErrorCodes.PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001,
+        'Elige la cuenta bancaria a la que el cliente transfirió el abono',
+      );
+    }
+    try {
+      const account = await this.paymentGateway.resolveAndValidateBankAccount(
+        terms.initial_payment_bank_account_id,
+        store_id,
+        db,
+      );
+      return { method, bank_account_id: account.id };
+    } catch (error) {
+      if (error instanceof PaymentError) {
+        const mapped = LEGACY_TO_NEW[error.code];
+        throw new VendixHttpException(mapped, error.message, error.details);
+      }
+      throw error;
+    }
   }
 
   private async recordInitialPaymentSale(
@@ -3376,18 +3574,8 @@ export class PaymentsService {
     orderId: number,
     paymentId: number,
     amount: number,
-    storePaymentMethodId?: number | null,
+    method: CreditInitialPaymentMethod | null,
   ) {
-    const method = storePaymentMethodId
-      ? await ctx.db.store_payment_methods.findFirst({
-          where: { id: storePaymentMethodId, store_id: ctx.store_id },
-          include: {
-            system_payment_method: {
-              select: { type: true, processing_mode: true },
-            },
-          },
-        })
-      : null;
     const methodType = method?.system_payment_method?.type;
     if (
       !shouldRecordCashMovement(
@@ -4502,7 +4690,8 @@ export class PaymentsService {
         item,
         productName,
         sku: item.product_sku,
-        description: item.description || item.notes,
+        // QUI-1152 — sin el `[BOOKING:{...}]`: la descripción se muestra tal cual.
+        description: item.description || stripBookingMarker(item.notes),
         itemType: 'custom',
         quantity: item.quantity,
         lineUnits,
@@ -4597,7 +4786,8 @@ export class PaymentsService {
     // POS"). Reusa el resolver canónico para mantener una sola fuente de verdad
     // con el cálculo del frontend y de orders/quotations.
     // QUI-1060 modo Plan: a group package scheduled in the cart is priced by the server (group size,
-    // departure, price mode); the client price never counts. Same resolution the booking will use.
+    // departure, price mode); the client unit price never counts. Same resolution the booking will
+    // use. It is the catalog price of the line: a cashier edit is checked against it (QUI-1153).
     const planQuote =
       item.booking && isPlanSale(product, variant) && this.orderLineBookings
         ? await this.orderLineBookings.quotePlanLine(tx, {
@@ -4754,7 +4944,11 @@ export class PaymentsService {
     const optionUnitDelta = Number(lineOptions.unit_price_delta);
     const catalogFinalWithOptions = this.roundMoney(catalogFinalPrice + optionUnitDelta);
 
-    const declaredGross = planQuote ? null : this.resolveDeclaredGrossUnitPrice(item);
+    // QUI-1153: a plan line follows the same override guard as any other line. The
+    // server quote is the shelf price; a price the cashier edited (`final_unit_price`,
+    // sent only on a real edit) is charged when the product allows editing in POS and
+    // the cashier holds `store:pos:price_override`. It is never ignored in silence.
+    const declaredGross = this.resolveDeclaredGrossUnitPrice(item);
     const finalUnitPrice = declaredGross ?? catalogFinalWithOptions;
     // F-222: en centavos enteros — `Math.abs` en floats decide el mismo centavo
     // según la magnitud (13603.13/13603.12 no disparaba, 2425.00/2424.99 sí).
@@ -4800,10 +4994,17 @@ export class PaymentsService {
     const snapshot = await this.buildOrderItemSnapshot({
       item,
       productName: planQuote
-        ? planLineName(product.name, planQuote)
+        ? planLineName(
+            product.name,
+            isPriceOverridden
+              ? planResolutionAtEditedPrice(planQuote, finalUnitPrice, catalogFinalWithOptions)
+              : planQuote,
+          )
         : item.product_name || product.name,
       sku: item.product_sku || variant?.sku || product.sku,
-      description: item.description || item.notes,
+      // QUI-1152 — la nota de un servicio agendado lleva `[BOOKING:{...}]`; a la
+      // descripción solo pasa el texto de la persona (el carrito la muestra).
+      description: item.description || stripBookingMarker(item.notes),
       itemType: product.product_type === 'service' ? 'service' : 'physical',
       quantity: item.quantity,
       lineUnits: priceUnits,
@@ -5344,6 +5545,32 @@ export class PaymentsService {
       isDigitalPayment: !isOnDelivery && ['wompi', 'wallet'].includes(type),
       isOnDelivery,
     };
+  }
+
+  /**
+   * QUI-1166 — what a POS sale settles in the act, for the station deposit rule of its cart lines: the
+   * whole sale for a direct method (cash, card, transfer, multi-tender legs), the initial payment of a
+   * credit sale, and nothing for a draft. A gateway (Wompi, wallet) or a cash-on-delivery charge is born
+   * `pending`: no money is settled yet, so it never counts as the deposit. Same method rule as
+   * `resolvePosPaymentRoute`, without its validations (they run later, unchanged).
+   */
+  private async posSalePaidNow(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
+    if (dto.is_draft) return 0;
+    if (dto.requires_payment === false) {
+      return Math.round(Number(dto.installment_terms?.initial_payment ?? 0) * 100);
+    }
+    if (Array.isArray(dto.payments) && dto.payments.length > 0) return 'full';
+    // No usable method: `resolvePosPaymentRoute` rejects the sale right after, in this same
+    // transaction (bookings included), with its own message; do not pre-empt it with a deposit error.
+    if (dto.store_payment_method_id == null) return 'full';
+    const method = await tx.store_payment_methods.findFirst({
+      where: { id: dto.store_payment_method_id, store_id: dto.store_id },
+      include: { system_payment_method: true },
+    });
+    if (!method) return 'full';
+    const isOnDelivery = this.isOnDeliveryMethod(dto.store_payment_method_id, method);
+    const isDigital = ['wompi', 'wallet'].includes(method.system_payment_method?.type || '');
+    return isOnDelivery || isDigital ? 0 : 'full';
   }
 
   /**
@@ -7161,6 +7388,8 @@ export class PaymentsService {
               storeId: dtoStoreId,
               orderId: order.id,
               customerId: order.customer_id,
+              // QUI-1166: what this sale settles now, against the station deposit rule.
+              paidNow: await this.posSalePaidNow(tx, dto),
               lines: matchLineBookingsToOrderItems(
                 // Lines whose booking is skipped (P2-1) still occupy their row.
                 items.map((item) => (lineBookingItems.includes(item) ? item : { ...item, booking: undefined })),

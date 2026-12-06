@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, isDevMode, signal } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { Observable, combineLatest } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -48,7 +48,10 @@ import {
   isFiscalStageReadFallbackUrl,
   isFiscalStageReady,
   isFiscalStageSetupUrl,
+  canManageFiscal,
+  resolveFiscalScope,
   type FiscalArea,
+  type FiscalSetupRequirement,
   type FiscalStageRouteGate,
 } from '../models/fiscal-status.model';
 
@@ -261,6 +264,9 @@ export class MenuFilterService {
 
   /** Caché del árbol reconstruido del catálogo. */
   private catalogTreeCache: MenuItem[] | null = null;
+
+  /** QUI-773: divergencias ya advertidas (`sidebar→catálogo`), para no repetir. */
+  private readonly warnedMenuOrderDivergences = new Set<string>();
 
   /** Caché del índice ruta → keys panel_ui. */
   private routeKeysIndexCache: Record<string, string[]> | null = null;
@@ -640,11 +646,8 @@ export class MenuFilterService {
             (organization?.operating_scope as
               | OrganizationOperatingScope
               | undefined) ?? 'STORE';
-          // fiscal_scope defaults to operating_scope when not set (mirrors AuthFacade.fiscalScope).
-          const fiscalScope: OrganizationFiscalScope =
-            (organization?.fiscal_scope as
-              | OrganizationFiscalScope
-              | undefined) ?? operatingScope;
+          // DT-17: same default as AuthFacade.fiscalScope and the selectors.
+          const fiscalScope: OrganizationFiscalScope = resolveFiscalScope(organization);
           return this.filterItemsRecursive(
             menuItems,
             effectiveModules,
@@ -740,17 +743,112 @@ export class MenuFilterService {
   private matchesFiscalArea(
     item: MenuItem,
     activeFiscalAreas: FiscalArea[],
+    fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
   ): boolean {
-    if (
-      item.hiddenWhenFiscalAreaActive &&
-      activeFiscalAreas.includes(item.hiddenWhenFiscalAreaActive)
-    ) {
-      return false;
-    }
+    if (this.isStoreFiscalOpen(item, fiscalScope)) return true;
+    if (this.isFiscalSetupDone(item, activeFiscalAreas)) return false;
     if (!this.matchesFiscalStage(item, activeFiscalAreas)) return false;
     if (!item.requiresFiscalArea) return true;
     if (item.requiresFiscalArea === 'any') return activeFiscalAreas.length > 0;
     return activeFiscalAreas.includes(item.requiresFiscalArea);
+  }
+
+  /**
+   * F3 (R1, R3 · DT-32): in the store panel of a store that owns its fiscal
+   * scope, the fiscal state neither hides nor gates a Finanzas entry: every
+   * module shows in any plan and any wizard state, and only the role's and the
+   * store's panel_ui (plus industry and store type) decide. The store under an
+   * ORGANIZATION fiscal scope and the organization panel keep the area and
+   * stage gates until F3b.
+   */
+  private isStoreFiscalOpen(
+    item: MenuItem,
+    fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
+  ): boolean {
+    return (
+      fiscalScope === 'STORE' &&
+      item.requiredFiscalScope !== 'ORGANIZATION' &&
+      this.authFacade.selectedAppType?.() !== 'ORG_ADMIN'
+    );
+  }
+
+  /**
+   * F6 (DT-1, DT-33): `permissionAnyOf` items show to the owner, to a user
+   * with at least one of the listed permissions, or when the user's own
+   * panel_ui of the current app explicitly shows the module (DT-33: the
+   * permission never hides what the panel shows, e.g. `fiscal_supervisor`'s
+   * Contabilidad). Items without `permissionAnyOf` are untouched.
+   */
+  private holdsAnyPermission(item: MenuItem, hasPermission: (permission: string) => boolean): boolean {
+    const permissions = item.permissionAnyOf;
+    if (!permissions?.length) return true;
+    if (this.authFacade.isOwner()) return true;
+    if (item.panelUiKey && this.authFacade.currentAppPanelUi?.()?.[item.panelUiKey] === true) {
+      return true;
+    }
+    return permissions.some((permission) => hasPermission(permission));
+  }
+
+  /** True when the setup entry's area (or, for 'any', some area) is active. */
+  private isFiscalSetupDone(item: MenuItem, activeFiscalAreas: FiscalArea[]): boolean {
+    const area = item.hiddenWhenFiscalAreaActive;
+    if (!area) return false;
+    return area === 'any' ? activeFiscalAreas.length > 0 : activeFiscalAreas.includes(area);
+  }
+
+  /**
+   * Fiscal setup entries (`fiscalSetupPermissions`): only the owner or a user
+   * meeting EVERY requirement may see them. The fiscal management requirement
+   * resolves to the permission of the current app (store or organization,
+   * never interchangeable) or a trusted role of `fiscalManagementGuard`, the
+   * guard of the wizard route.
+   */
+  private canSeeFiscalSetup(item: MenuItem, hasPermission: (permission: string) => boolean): boolean {
+    const requirements = item.fiscalSetupPermissions;
+    if (!requirements) return true;
+    return this.meetsFiscalSetupRequirements(requirements, hasPermission);
+  }
+
+  private meetsFiscalSetupRequirements(
+    requirements: readonly FiscalSetupRequirement[],
+    hasPermission: (permission: string) => boolean,
+  ): boolean {
+    if (this.authFacade.isOwner()) return true;
+    return requirements.every((requirement) => {
+      if (typeof requirement === 'string') return hasPermission(requirement);
+      // Same rule as `fiscalManagementGuard`, the guard of the wizard route.
+      return canManageFiscal({
+        hasAnyRole: (roles) => this.authFacade.hasAnyRole(roles),
+        hasPermission,
+        selectedAppType: () => this.authFacade.selectedAppType(),
+      });
+    });
+  }
+
+  /**
+   * Keys read from the raw per-app panel_ui for a fiscal setup screen. The
+   * inactive-area filter drops the fiscal keys precisely while their setup
+   * screens must open, so a menu setup entry (`fiscalSetupPermissions`) and
+   * any item whose route is a setup screen of `FISCAL_STAGE_ROUTE_GATES` (the
+   * catalog item `panelUiGuard` diagnoses for `/admin/invoicing/activation`)
+   * also accept the raw keys, plus the key of the module they set up: the
+   * same key the sidebar entry uses, so the menu and the URL guard agree.
+   * A setup URL applies the gate's `setupPermissions`, the same list as its
+   * sidebar entry, so a user who does not see the entry cannot type its URL.
+   */
+  private fiscalSetupRawKeys(item: MenuItem, moduleKeys: string[]): string[] {
+    if (item.fiscalSetupPermissions) return moduleKeys;
+    const gate = item.route ? fiscalStageGateForUrl(item.route) : null;
+    if (!gate || !isFiscalStageSetupUrl(gate, item.route!)) return [];
+    if (
+      gate.setupPermissions &&
+      !this.meetsFiscalSetupRequirements(gate.setupPermissions, (permission) =>
+        this.authFacade.hasPermission(permission),
+      )
+    ) {
+      return [];
+    }
+    return [...moduleKeys, ...this.resolveKeysForRoute(gate.route)];
   }
 
   /**
@@ -761,6 +859,9 @@ export class MenuFilterService {
    */
   private storeFiscalStageGate(item: MenuItem): FiscalStageRouteGate | null {
     if (item.requiredFiscalScope === 'ORGANIZATION') return null;
+    // F6 (R2, R3 · DT-37): the stage gates are a store-panel rule; the
+    // organization panel shows its fiscal modules in any wizard state.
+    if (this.authFacade.selectedAppType?.() === 'ORG_ADMIN') return null;
     return fiscalStageGateForRoute(item.route);
   }
 
@@ -784,6 +885,9 @@ export class MenuFilterService {
    * owner too: an unconfigured stage has no operable screen for anyone.
    */
   fiscalStageBlockForUrl(url: string): ModuleVisibilityDiagnosis | null {
+    // F3-R2: a store that owns its fiscal scope opens every Finanzas URL in
+    // any state. The ORGANIZATION fiscal scope keeps today's gate until F3b.
+    if (this.authFacade.fiscalScope() === 'STORE') return null;
     const gate = fiscalStageGateForUrl(url);
     if (!gate || isFiscalStageSetupUrl(gate, url)) return null;
     const activeAreas = this.authFacade.activeFiscalAreas() ?? [];
@@ -843,9 +947,13 @@ export class MenuFilterService {
     if (!keys.length || !keys.some((key) => fallbackModuleKeys.has(key))) return null;
     // Only replace the item when the full module is blocked. The normal route
     // and all its emission tabs remain untouched whenever both fiscal gates pass.
-    if (this.matchesFiscalScope(item, fiscalScope) && this.matchesFiscalArea(item, activeFiscalAreas)) return item;
+    if (this.matchesFiscalScope(item, fiscalScope) && this.matchesFiscalArea(item, activeFiscalAreas, fiscalScope)) return item;
     return {
       ...item,
+      // The read-only inbox is not the emission module: name it for what it is.
+      label: 'Documentos recibidos',
+      // The label no longer resolves through `moduleKeyMap`, so pin its key.
+      panelUiKey: item.panelUiKey ?? keys[0],
       route: fallback.route,
       requiredFiscalScope: undefined,
       requiresFiscalArea: undefined,
@@ -924,7 +1032,13 @@ export class MenuFilterService {
       if (!this.passesAuthorizationGates(item)) {
         return filtered;
       }
-      const fiscalBlocked = !this.matchesFiscalScope(item, fiscalScope) || !this.matchesFiscalArea(item, activeFiscalAreas);
+      if (!this.canSeeFiscalSetup(item, (permission) => userPermissions.includes(permission))) {
+        return filtered;
+      }
+      if (!this.holdsAnyPermission(item, (permission) => userPermissions.includes(permission))) {
+        return filtered;
+      }
+      const fiscalBlocked = !this.matchesFiscalScope(item, fiscalScope) || !this.matchesFiscalArea(item, activeFiscalAreas, fiscalScope);
       const menuItem = fiscalBlocked
         ? this.createFiscalReadFallback(item, fiscalScope, activeFiscalAreas, fallbackModuleKeys, userPermissions)
         : item;
@@ -1014,9 +1128,13 @@ export class MenuFilterService {
       if (moduleKey) {
         // Only include if this specific module (or any key in array) is visible
         const itemKeys = Array.isArray(moduleKey) ? moduleKey : [moduleKey];
+        // Fiscal setup entries must show precisely while their area is
+        // inactive, when the selector has already dropped the fiscal keys:
+        // they also accept the raw per-app key (same ceilings as the fallback).
         const legacyVisible = item._fiscalReadFallbackActive
           ? itemKeys.some((key) => fallbackModuleKeys.has(key))
-          : this.isModuleKeyVisible(moduleKey, visibleModules);
+          : this.isModuleKeyVisible(moduleKey, visibleModules) ||
+            (!!item.fiscalSetupPermissions && itemKeys.some((key) => fallbackModuleKeys.has(key)));
         // apps-f4 S4: same gate as the URL guard, the Apps card and Vexi.
         // Audit mode never hides beyond `legacyVisible`; it only records.
         const isVisible = this.applyAccessGate(
@@ -1167,7 +1285,7 @@ export class MenuFilterService {
     const fiscalScope = this.authFacade.fiscalScope();
     const activeFiscalAreas = this.authFacade.activeFiscalAreas();
 
-    if ((!this.matchesFiscalScope(menuItem, fiscalScope) || !this.matchesFiscalArea(menuItem, activeFiscalAreas)) && menuItem.fiscalReadFallback) {
+    if ((!this.matchesFiscalScope(menuItem, fiscalScope) || !this.matchesFiscalArea(menuItem, activeFiscalAreas, fiscalScope)) && menuItem.fiscalReadFallback) {
       if (!this.authFacade.hasPermission(menuItem.fiscalReadFallback.permission)) {
         return {
           visible: false,
@@ -1202,6 +1320,24 @@ export class MenuFilterService {
       };
     }
 
+    if (!this.holdsAnyPermission(menuItem, (permission) => this.authFacade.hasPermission(permission))) {
+      return {
+        visible: false,
+        blockedBy: 'permission',
+        detail: 'Tu rol no tiene permisos para este módulo. Pídele a tu administrador que te los asigne.',
+        fixPath: null,
+      };
+    }
+
+    if (!this.canSeeFiscalSetup(menuItem, (permission) => this.authFacade.hasPermission(permission))) {
+      return {
+        visible: false,
+        blockedBy: 'permission',
+        detail: 'Solo el propietario o quien tenga permiso de configurar el manejo fiscal puede activarlo.',
+        fixPath: null,
+      };
+    }
+
     // ─── 1. Fiscal scope ─────────────────────────────────────────────
     // Binary ownership: the app that does not own the fiscal_scope hides
     // fiscal items outright, with no locked state.
@@ -1219,6 +1355,15 @@ export class MenuFilterService {
 
     // ─── 2. Fiscal area activation ───────────────────────────────────
     if (!this.matchesFiscalArea(menuItem, this.authFacade.activeFiscalAreas())) {
+      if (menuItem.hiddenWhenFiscalAreaActive === 'any') {
+        return {
+          visible: false,
+          blockedBy: 'fiscal_area',
+          detail:
+            'El manejo fiscal ya está activo, así que el asistente se abre desde Operación fiscal.',
+          fixPath: '/admin/fiscal',
+        };
+      }
       if (menuItem.hiddenWhenFiscalAreaActive) {
         return {
           visible: false,
@@ -1327,7 +1472,15 @@ export class MenuFilterService {
       // la restricción UX para que el owner nunca aterrice en "sin módulos"
       // ni tenga que mantener su propio `panel_ui`. Coherente con
       // `mergePanelUiSoft` que ya rellena defaults para roles privilegiados.
-      if (!this.authFacade.isOwner() && !moduleKeys.some((key) => this.isUserModuleVisible(key))) {
+      const rawSetupKeys = this.fiscalSetupRawKeys(menuItem, moduleKeys);
+      const rawUserPanel = rawSetupKeys.length
+        ? (this.authFacade.currentAppPanelUi() as Record<string, boolean> | null | undefined)
+        : null;
+      if (
+        !this.authFacade.isOwner() &&
+        !moduleKeys.some((key) => this.isUserModuleVisible(key)) &&
+        !rawSetupKeys.some((key) => rawUserPanel?.[key] === true)
+      ) {
         return {
           visible: false,
           blockedBy: 'user_panel_ui',
@@ -1525,7 +1678,9 @@ export class MenuFilterService {
   /** Depth-first lookup of the menu item whose label maps to `moduleKey`. */
   findItemByModuleKey(items: MenuItem[], moduleKey: string): MenuItem | null {
     for (const item of items) {
-      if (this.moduleKeysFor(item).includes(moduleKey)) return item;
+      // Fiscal setup entries borrow the key of the module they set up
+      // (`invoicing`, `settings`); they are never that module's canonical item.
+      if (!item.fiscalSetupPermissions && this.moduleKeysFor(item).includes(moduleKey)) return item;
       if (item.children?.length) {
         const found = this.findItemByModuleKey(item.children, moduleKey);
         if (found) return found;
@@ -1539,14 +1694,54 @@ export class MenuFilterService {
    * catálogo). Usado por `panelUiGuard`, `storeDashboardGuard` y el redirect
    * de B.1, que corren antes de que el layout se monte — por eso el default
    * es el catálogo y no un array vacío.
+   *
+   * QUI-773: el orden vive en dos fuentes que se sincronizan a mano:
+   * el catálogo (`APP_MODULES.STORE_ADMIN` → `STORE_MODULE_CATALOG`), que usa
+   * una carga en frío antes de montar el layout, y el sidebar
+   * (`STORE_ADMIN_MENU_ITEMS`), que gana una vez registrado. Hoy su orden de
+   * primer nivel ya difiere; `registerMenuTree` advierte en desarrollo cuando
+   * eso cambia el primer módulo visible.
    */
   currentMenuTree(): MenuItem[] {
     return this.menuTree ?? this.catalogMenuTree();
   }
 
-  /** El layout registra su árbol real (con ítems audit-only, badges, etc.). */
+  /**
+   * El layout registra su árbol real (con ítems audit-only, badges, etc.).
+   * En desarrollo advierte si su primer módulo visible difiere del catálogo
+   * (QUI-773, diagnóstico: no cambia ningún orden ni redirect).
+   */
   registerMenuTree(items: MenuItem[]): void {
     this.menuTree = items;
+    if (isDevMode()) this.warnIfMenuOrderDiverges(items);
+  }
+
+  /**
+   * QUI-773: primer destino visible del árbol registrado frente al del
+   * catálogo, con la misma noción de visible que `firstActiveModuleRoute`.
+   * Devuelve `null` si coinciden.
+   */
+  menuOrderDivergence(
+    items: MenuItem[],
+  ): { sidebar: string; catalog: string } | null {
+    const sidebar = this.firstActiveModuleRoute(items);
+    const catalog = this.firstActiveModuleRoute(this.catalogMenuTree());
+    return sidebar === catalog ? null : { sidebar, catalog };
+  }
+
+  private warnIfMenuOrderDiverges(items: MenuItem[]): void {
+    const divergence = this.menuOrderDivergence(items);
+    if (!divergence) return;
+    const key = `${divergence.sidebar}→${divergence.catalog}`;
+    if (this.warnedMenuOrderDivergences.has(key)) return;
+    this.warnedMenuOrderDivergences.add(key);
+    console.warn(
+      `[MenuFilterService] QUI-773: el primer módulo visible del sidebar ` +
+        `(${divergence.sidebar}) difiere del del catálogo (${divergence.catalog}). ` +
+        `Una carga en frío de /admin redirige con el orden del catálogo ` +
+        `(APP_MODULES.STORE_ADMIN) antes de montar el layout, y después manda ` +
+        `el orden del sidebar (STORE_ADMIN_MENU_ITEMS).`,
+    );
   }
 
   /**

@@ -8,6 +8,7 @@ import {
   CreateWithholdingConceptDto,
   UpdateWithholdingConceptDto,
   CalculateWithholdingDto,
+  CalculationsQueryDto,
 } from '../../store/withholding-tax/dto';
 
 import { OrgAccountingScopeService } from '../accounting/org-accounting-scope.service';
@@ -134,6 +135,37 @@ export class OrgWithholdingTaxService {
           dto.concept_code,
           dto.supplier_type,
         ),
+    );
+  }
+
+  // ===== Calculations audit + art. 381 certificate (practiced only) =====
+
+  async findAllCalculations(
+    query: CalculationsQueryDto,
+    store_id_filter?: number,
+  ) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeWithholdingTax.findAllCalculations(query),
+    );
+  }
+
+  async generateCertificate(
+    supplier_id: number,
+    year: number,
+    store_id_filter?: number,
+  ) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeWithholdingTax.generateCertificate(supplier_id, year),
     );
   }
 

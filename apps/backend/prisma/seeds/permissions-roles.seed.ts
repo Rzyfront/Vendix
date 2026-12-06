@@ -3698,6 +3698,26 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/exogenous/reports/generate',
       method: 'POST',
     },
+    // FF1 (R2 · DT-49, A3 · DT-85): permiso propio de la configuración de
+    // formatos por año; la vista previa llega con FF2.
+    {
+      name: 'store:exogenous:config:read',
+      description: 'Consultar la configuración de formatos de exógena por año',
+      path: '/api/store/exogenous/config/:year',
+      method: 'GET',
+    },
+    {
+      name: 'store:exogenous:config:write',
+      description: 'Editar la configuración de formatos de exógena por año',
+      path: '/api/store/exogenous/config/:year/:format_code',
+      method: 'POST',
+    },
+    {
+      name: 'store:exogenous:preview',
+      description: 'Ver la vista previa y las validaciones de la exógena',
+      path: '/api/store/exogenous/preview/:year/:format_code',
+      method: 'POST',
+    },
 
     // ──── Paystubs (Nómina) ────
     {
@@ -4408,6 +4428,26 @@ export async function seedPermissionsAndRoles(
       path: '/api/organization/exogenous/reports/:id/submit',
       method: 'POST',
     },
+    // FF1 (R2 · DT-49, A3 · DT-85): permiso propio de la configuración de
+    // formatos por año; la vista previa llega con FF2.
+    {
+      name: 'organization:exogenous:config:read',
+      description: 'Consultar la configuración de formatos de exógena por año',
+      path: '/api/organization/exogenous/config/:year',
+      method: 'GET',
+    },
+    {
+      name: 'organization:exogenous:config:write',
+      description: 'Editar la configuración de formatos de exógena por año',
+      path: '/api/organization/exogenous/config/:year/:format_code',
+      method: 'POST',
+    },
+    {
+      name: 'organization:exogenous:preview',
+      description: 'Ver la vista previa y las validaciones de la exógena',
+      path: '/api/organization/exogenous/preview/:year/:format_code',
+      method: 'POST',
+    },
 
     // ──── Organization ICA municipal — CRUD parity twin ────
     {
@@ -4473,6 +4513,86 @@ export async function seedPermissionsAndRoles(
       description: 'Leer nómina a nivel organización',
       path: '/api/organization/payroll',
       method: 'GET',
+    },
+
+    // F7b · T7.1b: nómina operada desde la organización (imita store:payroll:*).
+    {
+      name: 'organization:payroll:employees:read',
+      description: 'Leer empleados de la organización',
+      path: '/api/organization/payroll/employees',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:employees:create',
+      description: 'Crear empleados desde la organización',
+      path: '/api/organization/payroll/employees',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:employees:update',
+      description: 'Actualizar empleados desde la organización',
+      path: '/api/organization/payroll/employees',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:payroll:runs:read',
+      description: 'Leer nóminas de la organización',
+      path: '/api/organization/payroll/runs',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:runs:create',
+      description: 'Crear nóminas desde la organización',
+      path: '/api/organization/payroll/runs',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:runs:manage',
+      description: 'Gestionar nóminas de la organización (calcular, aprobar, transmitir, pagar, cancelar)',
+      path: '/api/organization/payroll/runs',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:payroll:novelties:read',
+      description: 'Leer novedades de nómina de la organización',
+      path: '/api/organization/payroll/novelties',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:novelties:create',
+      description: 'Crear novedades de nómina desde la organización',
+      path: '/api/organization/payroll/novelties',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:novelties:update',
+      description: 'Actualizar novedades de nómina desde la organización',
+      path: '/api/organization/payroll/novelties/:id',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:payroll:novelties:delete',
+      description: 'Eliminar novedades de nómina desde la organización',
+      path: '/api/organization/payroll/novelties/:id',
+      method: 'DELETE',
+    },
+    {
+      name: 'organization:payroll:settlements:read',
+      description: 'Leer liquidaciones de contrato de la organización',
+      path: '/api/organization/payroll/settlements',
+      method: 'GET',
+    },
+    {
+      name: 'organization:payroll:settlements:create',
+      description: 'Crear liquidaciones de contrato desde la organización',
+      path: '/api/organization/payroll/settlements',
+      method: 'POST',
+    },
+    {
+      name: 'organization:payroll:settlements:manage',
+      description: 'Gestionar liquidaciones de contrato de la organización',
+      path: '/api/organization/payroll/settlements',
+      method: 'PATCH',
     },
 
     // ──── Organization Invoicing (DIAN) — fiscal wizard twin ────
@@ -4625,6 +4745,41 @@ export async function seedPermissionsAndRoles(
       name: 'organization:accounting:journal_entries:delete',
       description: 'Eliminar asientos contables a nivel organización',
       path: '/api/organization/accounting/journal-entries/:id',
+      method: 'DELETE',
+    },
+
+    // ──── Organization Accounting: presupuestos y activos fijos de la
+    // organización (store_id null) — F1 r4 P1-1 ────
+    {
+      name: 'organization:accounting:fixed_assets:read',
+      description: 'Leer activos fijos a nivel organización',
+      path: '/api/organization/accounting/fixed-assets',
+      method: 'GET',
+    },
+    {
+      name: 'organization:accounting:fixed_assets:write',
+      description:
+        'Editar, dar de baja y enajenar activos fijos de la organización',
+      path: '/api/organization/accounting/fixed-assets/:id',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:accounting:budgets:read',
+      description: 'Leer presupuestos a nivel organización',
+      path: '/api/organization/accounting/budgets',
+      method: 'GET',
+    },
+    {
+      name: 'organization:accounting:budgets:update',
+      description:
+        'Editar, aprobar, activar y cerrar presupuestos de la organización',
+      path: '/api/organization/accounting/budgets/:id',
+      method: 'PATCH',
+    },
+    {
+      name: 'organization:accounting:budgets:delete',
+      description: 'Eliminar presupuestos de la organización',
+      path: '/api/organization/accounting/budgets/:id',
       method: 'DELETE',
     },
 

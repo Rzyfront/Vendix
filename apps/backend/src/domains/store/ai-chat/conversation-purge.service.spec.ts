@@ -301,6 +301,13 @@ describe('ConversationPurgeService.purge', () => {
     await expect(run(() => service.purge(CONV))).resolves.toBeDefined();
   });
 
+  it('FV0 · TV0.3: purgar la conversación no borra la auditoría de Vex (audit_logs ni siquiera está en la tx)', async () => {
+    const { service, tx, prisma } = build();
+    expect('audit_logs' in tx).toBe(false);
+    expect('audit_logs' in prisma).toBe(false);
+    await expect(run(() => service.purge(CONV))).resolves.toBeDefined();
+  });
+
   it('writes the purge row without title or content, with pending S3 keys', async () => {
     const { service, tx } = build({
       attachments: [

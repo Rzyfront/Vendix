@@ -62,12 +62,13 @@ interface DefaultTaxesControls {
   taxes: FormArray<FormGroup<TaxRowControls>>;
 }
 
+// Catalogue offered by the form; the backend seeder filters it by the RUT
+// responsibilities (IVA/INC) and the store's own municipality (ICA).
 const DEFAULT_TAXES: TaxRow[] = [
   { name: 'IVA 19%', percentage: 19, type: 'VAT' },
   { name: 'IVA 5%', percentage: 5, type: 'VAT' },
   { name: 'IVA Exento', percentage: 0, type: 'VAT' },
   { name: 'Impoconsumo 8%', percentage: 8, type: 'INC' },
-  { name: 'ICA Bogotá', percentage: 0.966, type: 'ICA' },
   { name: 'Retención en la Fuente 2.5%', percentage: 2.5, type: 'WITHHOLDING' },
 ];
 
@@ -102,7 +103,7 @@ const DEFAULT_TAXES: TaxRow[] = [
               Defaults colombianos
             </div>
             <div class="text-xs text-text-secondary mt-0.5">
-              IVA 19%, IVA 5%, IVA Exento, ICA Bogotá, Retención en la Fuente.
+              Se crean según tu RUT: IVA si eres responsable de IVA, Impoconsumo si eres responsable de INC e ICA de tu municipio; además, Retención en la Fuente.
             </div>
           </div>
         </label>

@@ -8,6 +8,7 @@ import { WithholdingTaxService } from './withholding-tax.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingFlowService } from './withholding-flow.service';
+import { LateWithholdingService } from './late-withholding.service';
 import { ExogenousModule } from '../exogenous/exogenous.module';
 import { ExogenousService } from '../exogenous/exogenous.service';
 import { TaxesModule } from '../taxes/taxes.module';
@@ -23,12 +24,14 @@ import { TaxesService } from '../taxes/taxes.service';
     WithholdingCalculatorService,
     WithholdingResolverService,
     WithholdingFlowService,
+    LateWithholdingService,
   ],
   exports: [
     WithholdingTaxService,
     WithholdingCalculatorService,
     WithholdingResolverService,
     WithholdingFlowService,
+    LateWithholdingService,
   ],
 })
 export class WithholdingTaxModule implements OnModuleInit {

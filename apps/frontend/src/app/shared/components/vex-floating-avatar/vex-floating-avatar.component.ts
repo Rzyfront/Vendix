@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   PLATFORM_ID,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -18,13 +19,21 @@ import { filter, map } from 'rxjs';
 import { IconComponent } from '../icon/icon.component';
 import { VexPanelPresenceService } from './vex-panel-presence.service';
 import {
+  VexFabPosition,
+  VexFabPositionService,
+} from './vex-fab-position.service';
+import {
   VEX_FAB_BUBBLE_MS,
   VEX_FAB_CROSSFADE_MS,
+  VEX_FAB_DRAG_THRESHOLD_PX,
   VEX_FAB_FRAMES,
   VEX_FAB_FRAME_MS,
   VEX_FAB_GREETINGS,
   VEX_FAB_GREETING_FRAME,
   VEX_FAB_ROUTE,
+  VEX_FAB_SETTLE_MS,
+  VEX_FAB_WOBBLE_LEAD_MS,
+  VEX_FAB_WOBBLE_MS,
   nextVexFabCycleDelay,
   pickVexFabGreeting,
 } from './vex-floating-avatar.constants';
@@ -38,6 +47,13 @@ export function isVexRoute(url: string): boolean {
     url.startsWith(`${VEX_FAB_ROUTE}#`)
   );
 }
+
+/**
+ * Gesture the pointer has committed to (the Vexi dock's machine without its
+ * long-press voice mode). `pending` is the window right after pointerdown, when
+ * it is not yet known whether the user is tapping or dragging.
+ */
+type VexFabGesture = 'idle' | 'pending' | 'drag';
 
 /**
  * Floating Vex button for the store admin (agentes-admin S3).
@@ -54,6 +70,13 @@ export function isVexRoute(url: string): boolean {
  * frame 1. While Vex is open (its view or an embedded Vex panel) the button
  * fades out and no cycle runs; with the tab hidden the wait is paused.
  *
+ * It can be dragged anywhere with the mouse or a finger, exactly like the old
+ * Vexi dock: past 8px of travel a press becomes a drag (and no longer opens
+ * Vex), on release it glides to the nearest side and the spot is remembered.
+ * It never floats mid-screen: after a resize, a rotation or the next visit it
+ * is put back against the side it parked on (`VexFabPositionService`). No
+ * greeting or bounce runs while it is being moved.
+ *
  * The header avatar (`assets/vex/vexicon*`) is a different asset on purpose.
  */
 @Component({
@@ -62,7 +85,12 @@ export function isVexRoute(url: string): boolean {
   imports: [RouterLink, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
+    '(window:resize)': 'onViewportChange()',
+    '(window:orientationchange)': 'onViewportChange()',
     '[style.--vex-fab-crossfade]': "crossfadeMs + 'ms'",
+    '[style.--vex-fab-size]': 'sizeVar()',
+    '[style.--vex-fab-figure-width]': 'figureWidthVar()',
+    '[style.--vex-fab-figure-height]': 'figureHeightVar()',
     '[class.vex-fab--hidden]': 'vexOpen()',
     '[attr.aria-hidden]': "vexOpen() ? 'true' : null",
     '[attr.inert]': "vexOpen() ? '' : null",
@@ -78,82 +106,117 @@ export function isVexRoute(url: string): boolean {
       >{{ greeting() ?? '' }}</span
     >
 
-    <div class="vex-fab__live">
-      @if (greeting(); as text) {
-        <div
-          #bubble
-          class="vex-fab__bubble"
-          data-testid="vex-fab-bubble"
-          (keydown.escape)="closeBubble()"
-          (mouseenter)="onBubbleHover(true)"
-          (mouseleave)="onBubbleHover(false)"
-          (focusin)="onBubbleFocusIn()"
-          (focusout)="onBubbleFocusOut($event)"
-        >
-          <button
-            type="button"
-            class="vex-fab__bubble-text"
-            data-testid="vex-fab-bubble-open"
-            (click)="openVexFromBubble()"
-          >
-            {{ text }}
-          </button>
-          <button
-            type="button"
-            class="vex-fab__bubble-close"
-            aria-label="Cerrar mensaje de Vex"
-            title="Cerrar"
-            data-testid="vex-fab-bubble-close"
-            (click)="closeBubble()"
-          >
-            <app-icon name="x" [size]="14" />
-          </button>
-        </div>
-      }
-    </div>
-
-    <!-- Three layers so the motions never fight: float (always), wave
-         (greeting bounce) and the link itself (hover lift). -->
-    <div class="vex-fab__float">
+    <!-- The anchor carries the position (drag + settle glide), like the Vexi
+         dock's anchor: the bubble travels with the button and opens toward
+         the inside of the screen from whichever side it parked on. -->
+    <div
+      #anchor
+      class="vex-fab__anchor"
+      [class.vex-fab__anchor--settling]="settling()"
+      [style.transform]="transform()"
+      data-testid="vex-fab-anchor"
+    >
       <div
-        class="vex-fab__wave"
-        [class.vex-fab__wave--greeting]="greeting() !== null"
-        data-testid="vex-fab-wave"
+        class="vex-fab__live"
+        [class.vex-fab__live--left]="anchoredLeft()"
+        [class.vex-fab__live--below]="anchoredTop()"
+        data-testid="vex-fab-live"
       >
-        <a
-          #link
-          [routerLink]="vexRoute"
-          class="vex-floating-avatar"
-          aria-label="Abrir Vex"
-          title="Abrir Vex"
-          data-testid="vex-floating-avatar"
-        >
-          <span class="vex-floating-avatar__figure">
-            @for (src of frames; track src; let i = $index) {
-              <img
-                class="vex-floating-avatar__frame"
-                [class.vex-floating-avatar__frame--active]="i === frame()"
-                [class.vex-floating-avatar__frame--prev]="i === prevFrame()"
-                [src]="src"
-                alt=""
-                width="36"
-                height="52"
-                decoding="async"
-                [attr.fetchpriority]="i === 0 ? null : 'low'"
-                [attr.data-frame]="i"
-              />
-            }
-          </span>
-        </a>
+        @if (greeting(); as text) {
+          <div
+            #bubble
+            class="vex-fab__bubble"
+            data-testid="vex-fab-bubble"
+            (keydown.escape)="closeBubble()"
+            (mouseenter)="onBubbleHover(true)"
+            (mouseleave)="onBubbleHover(false)"
+            (focusin)="onBubbleFocusIn()"
+            (focusout)="onBubbleFocusOut($event)"
+          >
+            <button
+              type="button"
+              class="vex-fab__bubble-text"
+              data-testid="vex-fab-bubble-open"
+              (click)="openVexFromBubble()"
+            >
+              {{ text }}
+            </button>
+            <button
+              type="button"
+              class="vex-fab__bubble-close"
+              aria-label="Cerrar mensaje de Vex"
+              title="Cerrar"
+              data-testid="vex-fab-bubble-close"
+              (click)="closeBubble()"
+            >
+              <app-icon name="x" [size]="14" />
+            </button>
+          </div>
+        }
+      </div>
+
+      <!-- Four layers so the motions never fight: landing shake (after a
+           drag), float (always), wave (greeting bounce) and the link itself
+           (hover lift). The position lives on the anchor above, never here. -->
+      <div class="vex-fab__shake" [class.vex-fab__shake--wobble]="wobbling()">
+        <div class="vex-fab__float">
+          <div
+            class="vex-fab__wave"
+            [class.vex-fab__wave--greeting]="greeting() !== null"
+            data-testid="vex-fab-wave"
+          >
+            <a
+              #link
+              [routerLink]="vexRoute"
+              class="vex-floating-avatar"
+              [class.vex-floating-avatar--dragging]="gesture() === 'drag'"
+              aria-label="Abrir Vex"
+              title="Abrir Vex"
+              draggable="false"
+              data-testid="vex-floating-avatar"
+              (pointerdown)="onPointerDown($event)"
+              (pointermove)="onPointerMove($event)"
+              (pointerup)="onPointerUp($event)"
+              (pointercancel)="onPointerCancel($event)"
+              (lostpointercapture)="abortGesture()"
+              (contextmenu)="onContextMenu($event)"
+              (dragstart)="$event.preventDefault()"
+              (keydown)="onLinkKeydown()"
+            >
+              <span class="vex-floating-avatar__figure">
+                @for (src of frames; track src; let i = $index) {
+                  <img
+                    class="vex-floating-avatar__frame"
+                    [class.vex-floating-avatar__frame--active]="i === frame()"
+                    [class.vex-floating-avatar__frame--prev]="i === prevFrame()"
+                    [src]="src"
+                    alt=""
+                    width="36"
+                    height="52"
+                    draggable="false"
+                    decoding="async"
+                    [attr.fetchpriority]="i === 0 ? null : 'low'"
+                    [attr.data-frame]="i"
+                  />
+                }
+              </span>
+            </a>
+          </div>
+        </div>
       </div>
     </div>
   `,
   styles: [
     `
+      /* The host is a 0x0 fixed anchor at the top-left corner (same as the
+         Vexi dock); the child carries the size and the transform, so the
+         button never participates in page layout. */
       :host {
         position: fixed;
-        right: max(1rem, env(safe-area-inset-right));
-        bottom: max(1rem, env(safe-area-inset-bottom));
+        top: 0;
+        left: 0;
+        width: 0;
+        height: 0;
         z-index: 40;
         opacity: 1;
         visibility: visible;
@@ -188,6 +251,55 @@ export function isVexRoute(url: string): boolean {
         clip: rect(0, 0, 0, 0);
         white-space: nowrap;
         border: 0;
+      }
+
+      /* Carries the position: translate3d(x, y) from VexFabPositionService.
+         Sized like the button so the bubble keeps resolving against the same
+         box. Every size below reads the custom properties the host publishes
+         from VexFabPositionService (vexFabSizeFor / vexFabFigureFor): no media
+         query here, so the painted box can never differ from the one the
+         position is clamped and snapped with. The fallbacks are the phone and
+         tablet size, only for the frame before the viewport is measured. */
+      .vex-fab__anchor {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: var(--vex-fab-size, 3.5rem);
+        height: var(--vex-fab-size, 3.5rem);
+        will-change: transform;
+      }
+      /* Only while gliding back to a side after a drag. Never permanent: the
+         drag writes this same transform on every pointermove and a standing
+         transition would make the button trail the finger. Keep in sync with
+         VEX_FAB_SETTLE_MS. Pinned like every other Vex motion. */
+      .vex-fab__anchor--settling {
+        transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition-duration: 300ms !important;
+      }
+
+      /* Landing shake, on its own layer so it never replaces the float or
+         the greeting bounce. Horizontal and smaller than the edge margin, so
+         it never crosses the edge the button is landing against. Keep in sync
+         with VEX_FAB_WOBBLE_MS. */
+      .vex-fab__shake--wobble {
+        animation: vex-fab-wobble 200ms ease-in-out;
+        animation-duration: 200ms !important;
+        animation-iteration-count: 1 !important;
+      }
+      @keyframes vex-fab-wobble {
+        0%,
+        100% {
+          transform: translateX(0);
+        }
+        25% {
+          transform: translateX(-5px);
+        }
+        55% {
+          transform: translateX(4px);
+        }
+        80% {
+          transform: translateX(-2px);
+        }
       }
 
       .vex-fab__float {
@@ -236,7 +348,7 @@ export function isVexRoute(url: string): boolean {
       }
 
       /* No disc behind Vex: the button is transparent and only the figure
-         shows (the WebP frames carry their own alpha). The 3.5rem box stays
+         shows (the WebP frames carry their own alpha). The box stays
          as the tap target and as the shape of the keyboard focus ring; a
          soft drop-shadow that follows the figure's outline (never a box)
          keeps it readable on light and dark backgrounds. */
@@ -244,8 +356,8 @@ export function isVexRoute(url: string): boolean {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 3.5rem;
-        height: 3.5rem;
+        width: var(--vex-fab-size, 3.5rem);
+        height: var(--vex-fab-size, 3.5rem);
         border-radius: 0.75rem;
         background: transparent;
         border: 0;
@@ -255,6 +367,18 @@ export function isVexRoute(url: string): boolean {
           transform 0.15s ease,
           filter 0.15s ease;
         transition-duration: 0.15s, 0.15s !important;
+        cursor: grab;
+        /* Required for dragging with a finger: without it the browser claims
+           the pointer stream to scroll the page and pointermove stops. */
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        /* iOS would open the link callout on a long press mid-drag. */
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .vex-floating-avatar--dragging {
+        cursor: grabbing;
       }
       .vex-floating-avatar:hover {
         transform: translateY(-2px);
@@ -272,8 +396,8 @@ export function isVexRoute(url: string): boolean {
       .vex-floating-avatar__figure {
         position: relative;
         display: block;
-        width: 2.25rem;
-        height: 3.25rem;
+        width: var(--vex-fab-figure-width, 2.25rem);
+        height: var(--vex-fab-figure-height, 3.25rem);
       }
       .vex-floating-avatar__frame {
         position: absolute;
@@ -295,14 +419,24 @@ export function isVexRoute(url: string): boolean {
         opacity: 1;
       }
 
-      /* Bubble: outside the floating layer so it stays still. It grows
-         leftward and upward from the button's right edge, which already sits
-         inside the safe area, so it never leaves the viewport; the width cap
-         (same as the old Vexi hint) keeps it on narrow phones. */
+      /* Bubble: outside the floating layer so it stays still, but inside the
+         anchor so it travels with the button. Same placement rules as the old
+         Vexi hint: it grows inward from the side the button parked on (left
+         from the right side, right from the left side) and downward when the
+         button sits on the upper half, so it never leaves the viewport; the
+         width cap keeps it on narrow phones. */
       .vex-fab__live {
         position: absolute;
         right: 0;
         bottom: calc(100% + 10px);
+      }
+      .vex-fab__live--left {
+        right: auto;
+        left: 0;
+      }
+      .vex-fab__live--below {
+        bottom: auto;
+        top: calc(100% + 10px);
       }
       .vex-fab__bubble {
         position: relative;
@@ -320,13 +454,30 @@ export function isVexRoute(url: string): boolean {
         animation-duration: 220ms !important;
         animation-iteration-count: 1 !important;
       }
+      /* The tail sits 1.45rem in on the 3.5rem box; on a bigger box it moves
+         in by half the difference so it keeps pointing at the same spot of
+         the figure. */
       .vex-fab__bubble::after {
         content: '';
         position: absolute;
-        right: 1.45rem;
+        right: calc(1.45rem + (var(--vex-fab-size, 3.5rem) - 3.5rem) / 2);
         top: 100%;
         border: 6px solid transparent;
         border-top-color: rgb(0 0 0 / 0.82);
+      }
+      /* The tail keeps pointing at Vex from whichever side the bubble opens. */
+      .vex-fab__live--left .vex-fab__bubble::after {
+        right: auto;
+        left: calc(1.45rem + (var(--vex-fab-size, 3.5rem) - 3.5rem) / 2);
+      }
+      .vex-fab__live--below .vex-fab__bubble::after {
+        top: auto;
+        bottom: 100%;
+        border-top-color: transparent;
+        border-bottom-color: rgb(0 0 0 / 0.82);
+      }
+      .vex-fab__live--below .vex-fab__bubble {
+        animation-name: vex-fab-bubble-in-below;
       }
       .vex-fab__bubble-text {
         flex: 1;
@@ -375,6 +526,16 @@ export function isVexRoute(url: string): boolean {
           transform: none;
         }
       }
+      @keyframes vex-fab-bubble-in-below {
+        from {
+          opacity: 0;
+          transform: translateY(-4px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
     `,
   ],
 })
@@ -383,11 +544,28 @@ export class VexFloatingAvatarComponent {
   private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
   private readonly panelPresence = inject(VexPanelPresenceService);
+  private readonly positionService = inject(VexFabPositionService);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   readonly vexRoute = VEX_FAB_ROUTE;
   readonly crossfadeMs = VEX_FAB_CROSSFADE_MS;
   readonly frames = VEX_FAB_FRAMES;
+
+  /**
+   * Painted size of the box and of the figure, published as custom properties
+   * on the host. They come from the same signals the position is clamped and
+   * snapped with, so the styles carry no breakpoint of their own and the box
+   * on screen is always the box the magnet reserves (56px on phones and
+   * tablets, 62px on desktop).
+   */
+  readonly sizeVar = computed(() => `${this.positionService.size()}px`);
+  readonly figureWidthVar = computed(
+    () => `${this.positionService.figure().width}px`,
+  );
+  readonly figureHeightVar = computed(
+    () => `${this.positionService.figure().height}px`,
+  );
 
   /** Index of the visible frame in `VEX_FAB_FRAMES`; 0 is the resting pose. */
   readonly frame = signal(0);
@@ -400,6 +578,7 @@ export class VexFloatingAvatarComponent {
 
   private readonly bubbleRef = viewChild<ElementRef<HTMLElement>>('bubble');
   private readonly linkRef = viewChild<ElementRef<HTMLElement>>('link');
+  private readonly anchorRef = viewChild<ElementRef<HTMLElement>>('anchor');
 
   private readonly greetingIndex = signal<number | null>(null);
 
@@ -421,6 +600,82 @@ export class VexFloatingAvatarComponent {
   readonly vexOpen = computed(
     () => isVexRoute(this.url()) || this.panelPresence.anyOpen(),
   );
+
+  // ── Dragging (same machine and rules as the old Vexi dock) ──────────────
+
+  /** What the pointer on the button is doing right now. */
+  readonly gesture = signal<VexFabGesture>('idle');
+
+  /** True while the button glides back to its side after a drag. */
+  readonly settling = signal(false);
+
+  /** True while the landing shake plays. */
+  readonly wobbling = signal(false);
+
+  private readonly position = this.positionService.position;
+
+  readonly transform = computed(() => {
+    const { x, y } = this.position();
+    return `translate3d(${x}px, ${y}px, 0)`;
+  });
+
+  /**
+   * Side the bubble opens to, frozen while a drag lasts (Vexi's
+   * `anchorFrozen`). Both predicates below derive from `position()`, which is
+   * rewritten on every pointermove; frozen, the bubble side flips once when
+   * the glide lands instead of each time the button crosses the middle.
+   */
+  private readonly anchorFrozen = signal<{
+    left: boolean;
+    top: boolean;
+  } | null>(null);
+
+  /**
+   * The button sits on the left half of the viewport, so the bubble opens
+   * rightward instead of off-screen.
+   */
+  readonly anchoredLeft = computed(() => {
+    const frozen = this.anchorFrozen();
+    if (frozen) return frozen.left;
+    if (!this.isBrowser) return false;
+    return (
+      this.position().x + this.positionService.size() / 2 <
+      window.innerWidth / 2
+    );
+  });
+
+  /** Vertical counterpart: on the upper half the bubble grows downward. */
+  readonly anchoredTop = computed(() => {
+    const frozen = this.anchorFrozen();
+    if (frozen) return frozen.top;
+    if (!this.isBrowser) return false;
+    return (
+      this.position().y + this.positionService.size() / 2 <
+      window.innerHeight / 2
+    );
+  });
+
+  private origin = { x: 0, y: 0 };
+  private grabOffset = { x: 0, y: 0 };
+  private activePointerId: number | null = null;
+  /** Kind of the last pointer pressed on the button (`contextmenu` policy). */
+  private lastPointerType: string | null = null;
+  /**
+   * Set when a press caught the button mid-glide: the glide was cut where the
+   * button was painted, so whatever the press turns out to be (a tap, a
+   * cancel) has to finish the trip to the side. A drag settles on its own.
+   */
+  private resumeSettle = false;
+  /**
+   * Set when a drag ends on the button: the click the browser fires right
+   * after that pointerup must not open Vex. Cleared by that click, by the next
+   * pointerdown or by a key press, so it can never eat a later real tap.
+   */
+  private suppressClick = false;
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private settleShakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private wobbleTimer: ReturnType<typeof setTimeout> | null = null;
+  private wobbleFrame: number | null = null;
 
   private cycleTimer: ReturnType<typeof setTimeout> | null = null;
   private frameTimer: ReturnType<typeof setTimeout> | null = null;
@@ -445,12 +700,26 @@ export class VexFloatingAvatarComponent {
     const onVisibilityChange = (): void => this.handleVisibilityChange();
     this.document.addEventListener('visibilitychange', onVisibilityChange);
 
+    // Capture phase on the host: runs before the link's own RouterLink click
+    // handler, so stopping it here keeps a drag from navigating.
+    const host = this.hostRef.nativeElement;
+    const onClickCapture = (event: MouseEvent): void =>
+      this.swallowClickAfterDrag(event);
+    host.addEventListener('click', onClickCapture, true);
+
+    // Position depends on the window size, so it is resolved once rendered in
+    // a browser (same as the Vexi dock).
+    afterNextRender(() => this.positionService.restore());
+
     // Opening Vex stops any cycle and the wait; closing it starts a fresh
     // random wait. The first run (Vex closed) arms the first greeting.
     effect(() => {
       const open = this.vexOpen();
       untracked(() => {
         if (open) {
+          // A hidden, inert button cannot receive the pointerup: never leave
+          // a gesture hanging that would block the next drag.
+          this.abortGesture();
           this.stopPlayback();
           this.clearCycleTimer();
         } else {
@@ -464,10 +733,256 @@ export class VexFloatingAvatarComponent {
         'visibilitychange',
         onVisibilityChange,
       );
+      host.removeEventListener('click', onClickCapture, true);
       this.clearCycleTimer();
       this.clearPlaybackTimers();
       this.clearPrevFrameTimer();
+      this.clearSettleTimers();
+      this.clearWobble();
     });
+  }
+
+  // ── Gesture machine ─────────────────────────────────────────────────────
+  //
+  // The old Vexi dock's machine, minus its long-press voice mode. Tap and drag
+  // begin with the same pointerdown and are told apart by 8px of travel: below
+  // it the press is a tap and the link's own click opens Vex; past it the
+  // button follows the pointer and the click that follows is swallowed.
+
+  onPointerDown(event: PointerEvent): void {
+    this.suppressClick = false;
+    this.lastPointerType = event.pointerType;
+    if (!this.isBrowser || this.gesture() !== 'idle') return;
+    // Only the main mouse button drags. The right one opens the browser's
+    // menu for the link (open in a new tab) and the middle one keeps the
+    // browser's own middle-click.
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+
+    this.activePointerId = event.pointerId;
+    this.origin = { x: event.clientX, y: event.clientY };
+
+    // Mid-glide `position()` is already the glide's destination: grabbed
+    // against it, the button would jump from where it is painted to the side
+    // plus the pointer's travel. Caught where it is seen instead.
+    if (this.settling()) this.interruptSettle();
+
+    const { x, y } = this.position();
+    this.grabOffset = { x: event.clientX - x, y: event.clientY - y };
+
+    // Keeps pointermove/up flowing to the button even when the pointer leaves
+    // its box mid-drag. A pointer the browser no longer tracks throws; the
+    // drag still works while the pointer stays over the button.
+    try {
+      (event.currentTarget as Element | null)?.setPointerCapture?.(
+        event.pointerId,
+      );
+    } catch {
+      // No active pointer with that id: nothing to capture.
+    }
+
+    this.gesture.set('pending');
+  }
+
+  onPointerMove(event: PointerEvent): void {
+    if (event.pointerId !== this.activePointerId) return;
+
+    const gesture = this.gesture();
+    if (gesture === 'idle') return;
+
+    if (gesture === 'pending') {
+      const dx = event.clientX - this.origin.x;
+      const dy = event.clientY - this.origin.y;
+      if (Math.hypot(dx, dy) <= VEX_FAB_DRAG_THRESHOLD_PX) return;
+      this.beginDrag();
+    }
+
+    this.positionService.moveTo(
+      event.clientX - this.grabOffset.x,
+      event.clientY - this.grabOffset.y,
+    );
+  }
+
+  onPointerUp(event: PointerEvent): void {
+    if (event.pointerId !== this.activePointerId) return;
+
+    const gesture = this.gesture();
+    this.activePointerId = null;
+
+    // `pending` is a tap: the link's click opens Vex (the same path as Enter
+    // and as middle/ctrl-click to a new tab). A tap that caught the glide only
+    // finishes the trip to the side.
+    if (gesture === 'drag') {
+      this.suppressClick = true;
+      this.settleToEdge();
+    } else if (this.resumeSettle) {
+      this.settleToEdge();
+    }
+
+    if (gesture !== 'idle') this.gesture.set('idle');
+  }
+
+  /**
+   * The OS took the pointer away (call, notification, gesture navigation).
+   * An abort, never a tap: an interrupted drag still lands on its side.
+   */
+  onPointerCancel(event: PointerEvent): void {
+    if (event.pointerId !== this.activePointerId) return;
+    this.abortGesture();
+  }
+
+  /** A key on the button is never the tail of a drag. */
+  onLinkKeydown(): void {
+    this.suppressClick = false;
+  }
+
+  /**
+   * A long press with a finger or a pen would open the system callout in the
+   * middle of a drag, so it is cancelled for them. With the mouse (and from
+   * the keyboard) the browser's menu stays: it offers to open Vex in a new
+   * tab.
+   */
+  onContextMenu(event: Event): void {
+    if (this.lastPointerType === 'touch' || this.lastPointerType === 'pen') {
+      event.preventDefault();
+    }
+  }
+
+  onViewportChange(): void {
+    this.positionService.reclamp();
+  }
+
+  /**
+   * Enters `drag`. Whatever greeting is running gives way to it (the Vexi
+   * dock hid its bubble as soon as it was dragged), an unfinished glide stops
+   * so it cannot trail the finger, and the bubble side is frozen.
+   */
+  private beginDrag(): void {
+    this.clearSettleTimers();
+    this.settling.set(false);
+    this.anchorFrozen.set(null);
+    this.freezeAnchor();
+    this.gesture.set('drag');
+    if (this.playing) this.dismissGreeting();
+  }
+
+  /**
+   * Ends whatever gesture is open without it counting as a tap. Also bound to
+   * `lostpointercapture`, which follows every pointerup/cancel: idle by then,
+   * so it does nothing; it only acts when the capture was lost while the
+   * gesture was still open and its up/cancel will never reach the button.
+   */
+  abortGesture(): void {
+    const gesture = this.gesture();
+    this.activePointerId = null;
+    if (gesture === 'drag' || this.resumeSettle) this.settleToEdge();
+    if (gesture !== 'idle') this.gesture.set('idle');
+  }
+
+  /**
+   * Stops the glide where the button is painted right now. The glide is a CSS
+   * transition, so that point only exists in the computed transform. The
+   * bubble side frozen by the previous drag is released too (the glide never
+   * crosses the middle, so the painted point is already on its final half); a
+   * drag freezes it again and a tap re-lands with its own release.
+   */
+  private interruptSettle(): void {
+    const painted = this.paintedPosition();
+    this.clearSettleTimers();
+    this.settling.set(false);
+    this.anchorFrozen.set(null);
+    if (painted) this.positionService.moveTo(painted.x, painted.y);
+    this.resumeSettle = true;
+  }
+
+  /** Top-left corner as painted (mid-transition included), if readable. */
+  private paintedPosition(): VexFabPosition | null {
+    const anchor = this.anchorRef()?.nativeElement;
+    if (!anchor) return null;
+    const transform = getComputedStyle(anchor).transform;
+    if (!transform || transform === 'none') return null;
+    try {
+      const matrix = new DOMMatrixReadOnly(transform);
+      if (!Number.isFinite(matrix.m41) || !Number.isFinite(matrix.m42)) {
+        return null;
+      }
+      return { x: matrix.m41, y: matrix.m42 };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Fixes the bubble side for the rest of the gesture. */
+  private freezeAnchor(): void {
+    if (!this.isBrowser) return;
+    this.anchorFrozen.set({
+      left: this.anchoredLeft(),
+      top: this.anchoredTop(),
+    });
+  }
+
+  /**
+   * Snaps to the nearest side as a glide, then shakes on landing. Two timers:
+   * the shake starts before the glide ends, which a single timer cannot place.
+   */
+  private settleToEdge(): void {
+    this.resumeSettle = false;
+    this.positionService.snapToEdge();
+
+    if (!this.isBrowser) return;
+    this.clearSettleTimers();
+    this.settling.set(true);
+
+    this.settleShakeTimer = setTimeout(() => {
+      this.settleShakeTimer = null;
+      this.wobble();
+    }, VEX_FAB_SETTLE_MS - VEX_FAB_WOBBLE_LEAD_MS);
+
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null;
+      this.settling.set(false);
+      // Released on landing, not on pointerup: the bubble side changes once,
+      // hidden by the arrival.
+      this.anchorFrozen.set(null);
+    }, VEX_FAB_SETTLE_MS);
+  }
+
+  /**
+   * Plays the landing shake once. The class comes off and back on in the next
+   * frame because CSS will not restart an animation that is already applied.
+   */
+  private wobble(): void {
+    if (!this.isBrowser) return;
+    this.clearWobble();
+
+    this.wobbleFrame = requestAnimationFrame(() => {
+      this.wobbleFrame = null;
+      this.wobbling.set(true);
+      this.wobbleTimer = setTimeout(() => {
+        this.wobbleTimer = null;
+        this.wobbling.set(false);
+      }, VEX_FAB_WOBBLE_MS);
+    });
+  }
+
+  /** The click that ends a drag lands on the link: it must not open Vex. */
+  private swallowClickAfterDrag(event: MouseEvent): void {
+    if (!this.suppressClick) return;
+    const link = this.linkRef()?.nativeElement;
+    if (
+      !link ||
+      !(event.target instanceof Node) ||
+      !link.contains(event.target)
+    ) {
+      return;
+    }
+    this.suppressClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  /** Moving (dragged or still gliding to its side): no greeting may start. */
+  private isMoving(): boolean {
+    return this.gesture() === 'drag' || this.settling();
   }
 
   /**
@@ -541,7 +1056,9 @@ export class VexFloatingAvatarComponent {
 
   private startCycle(): void {
     if (this.vexOpen()) return;
-    if (this.document.hidden) {
+    // A hidden tab cannot see the greeting and a button on the move must not
+    // wave: wait a fresh while instead.
+    if (this.document.hidden || this.isMoving()) {
       this.armCycle(nextVexFabCycleDelay());
       return;
     }
@@ -655,5 +1172,28 @@ export class VexFloatingAvatarComponent {
     if (this.prevFrameTimer === null) return;
     clearTimeout(this.prevFrameTimer);
     this.prevFrameTimer = null;
+  }
+
+  private clearSettleTimers(): void {
+    if (this.settleTimer !== null) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+    if (this.settleShakeTimer !== null) {
+      clearTimeout(this.settleShakeTimer);
+      this.settleShakeTimer = null;
+    }
+  }
+
+  private clearWobble(): void {
+    if (this.wobbleFrame !== null) {
+      cancelAnimationFrame(this.wobbleFrame);
+      this.wobbleFrame = null;
+    }
+    if (this.wobbleTimer !== null) {
+      clearTimeout(this.wobbleTimer);
+      this.wobbleTimer = null;
+    }
+    this.wobbling.set(false);
   }
 }

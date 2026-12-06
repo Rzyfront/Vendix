@@ -2179,6 +2179,49 @@ describe('PaymentsService', () => {
       expect(client.orders.create.mock.calls[0][0].data).not.toHaveProperty('origin_cash_session_id');
     });
 
+    it('notas siempre visibles (POS): la nota de la orden y la de cada producto llegan a la orden que lee cocina', async () => {
+      const client: any = tx(null);
+      client.orders.create.mockResolvedValue({
+        ...order, id: 43, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+      });
+      jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-43');
+      jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+      // Ítem real: `buildOrderItemSnapshot` es quien copia `item.notes`.
+      jest.spyOn(service as any, 'buildPosOrderItem').mockImplementation(async (...args: any[]) =>
+        (service as any).buildOrderItemSnapshot({
+          item: args[1],
+          productName: 'Hamburguesa',
+          itemType: 'physical',
+          quantity: 1,
+          lineUnits: 1,
+          unitBasePrice: 1000,
+          finalUnitPrice: 1000,
+          taxInfo: { total_rate: 0, total_tax_amount: 0, taxes: [] },
+          costPrice: null,
+        }),
+      );
+      jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+        total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+      });
+      jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+        coupon_id: null, coupon_code: null, discount_amount: 0,
+      });
+
+      await (service as any).createOrUpdateOrderFromPos(
+        client,
+        dto({
+          order_id: undefined, is_draft: true, requires_payment: false,
+          notes: 'Para llevar, sin cubiertos',
+          items: [{ product_id: 5, quantity: 1, unit_price: 1000, total_price: 1000, notes: 'Sin cebolla' }],
+        }),
+        user,
+      );
+
+      const data = client.orders.create.mock.calls[0][0].data;
+      expect(data.notes).toBe('Para llevar, sin cubiertos');
+      expect(data.order_items.create[0].notes).toBe('Sin cebolla');
+    });
+
     it('F.2 reuses the adopted alias draft orphan row instead of leaking a second address', async () => {
       const client: any = tx({ ...order, shipping_address_id: 901 });
       client.orders.count = jest.fn().mockResolvedValue(0);
@@ -2397,6 +2440,240 @@ describe('PaymentsService', () => {
         await run(buildDb('wompi'), true, 3);
         await run(buildDb('cash'), false, 3);
         expect(movementsService.recordSaleMovement).not.toHaveBeenCalled();
+      });
+    });
+
+    // QUI-1159 — el abono de una venta a crédito LIBRE se descartaba y el de
+    // una transferencia nunca guardaba la cuenta de destino.
+    describe('QUI-1159: abono inicial (libre y cuotas) y cuenta de destino de la transferencia', () => {
+      const TOTAL = 1500000;
+      const ABONO = 500000;
+      const dtoFor = (
+        creditType: 'free' | 'installments',
+        overrides: Record<string, unknown> = {},
+      ) => ({
+        store_id: 1,
+        credit_type: creditType,
+        installment_terms: {
+          num_installments: 2, frequency: 'monthly',
+          first_installment_date: '2026-12-05', interest_rate: 0,
+          initial_payment: ABONO, initial_payment_method_id: 3,
+          ...overrides,
+        },
+      });
+      const buildDb = (type: string, custom_config: unknown = null) => ({
+        orders: { update: jest.fn().mockResolvedValue({}) },
+        order_installments: { create: jest.fn().mockResolvedValue({}) },
+        payments: { create: jest.fn().mockResolvedValue({ id: 901 }) },
+        store_payment_methods: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 3, custom_config,
+            system_payment_method: { type, processing_mode: 'DIRECT' },
+          }),
+        },
+      });
+      const run = (dto: any, db: any) =>
+        (service as any).createOrderInstallments(
+          dto,
+          { id: 42, total_amount: new Prisma.Decimal(TOTAL) },
+          { db, user_id: 77, store_id: 1, cash_register_enabled: true },
+        );
+      let resolveBank: jest.Mock;
+
+      beforeEach(() => {
+        resolveBank = jest.fn().mockResolvedValue({ id: 12 });
+        (paymentGateway as any).resolveAndValidateBankAccount = resolveBank;
+        (sessionsService.getActiveSession as jest.Mock).mockResolvedValue({ id: 5 });
+      });
+
+      it('libre + transferencia con cuenta: registra el pago con la cuenta validada, baja el saldo y lo devuelve para el asiento', async () => {
+        const db = buildDb('bank_transfer');
+
+        const initial = await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12 }),
+          db,
+        );
+
+        expect(resolveBank).toHaveBeenCalledWith(12, 1, db);
+        expect(db.store_payment_methods.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 3, store_id: 1 } }),
+        );
+        expect(db.payments.create).toHaveBeenCalledTimes(1);
+        const row = db.payments.create.mock.calls[0][0].data;
+        expect(row).toMatchObject({
+          order_id: 42, amount: ABONO, state: 'succeeded',
+          store_payment_method_id: 3, bank_account_id: 12,
+        });
+        expect(row.gateway_response.metadata.is_initial_credit_payment).toBe(true);
+        expect(db.order_installments.create).not.toHaveBeenCalled();
+        const write = db.orders.update.mock.calls[0][0].data;
+        expect(write.credit_type).toBe('free');
+        expect(write.total_paid).toBe(ABONO);
+        expect(Number(write.remaining_balance)).toBe(TOTAL - ABONO);
+        // Misma política de caja que cualquier cobro POS: fila no efectivo
+        // etiquetada como transferencia (no suma al efectivo esperado).
+        expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
+          5,
+          expect.objectContaining({ payment_method: 'bank_transfer', payment_id: 901 }),
+          db,
+        );
+        expect(initial).toEqual({
+          payment_id: 901, amount: ABONO,
+          store_payment_method_id: 3, bank_account_id: 12,
+        });
+      });
+
+      it('transferencia sin cuenta: rechaza antes de crear nada (la venta entera hace rollback)', async () => {
+        const db = buildDb('bank_transfer');
+
+        await expect(run(dtoFor('free'), db)).rejects.toMatchObject({
+          errorCode: 'PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001',
+        });
+        expect(resolveBank).not.toHaveBeenCalled();
+        expect(db.payments.create).not.toHaveBeenCalled();
+        expect(db.orders.update).not.toHaveBeenCalled();
+      });
+
+      it('transferencia sin cuenta con solo cuentas vinculadas: rechaza (hay que elegir una)', async () => {
+        const db = buildDb('bank_transfer', {
+          accounts: [{ bank_account_id: 12, bank_name: 'Bancolombia' }],
+        });
+
+        await expect(run(dtoFor('installments'), db)).rejects.toMatchObject({
+          errorCode: 'PAY_CREDIT_INITIAL_BANK_ACCOUNT_REQUIRED_001',
+        });
+        expect(db.payments.create).not.toHaveBeenCalled();
+        expect(db.orders.update).not.toHaveBeenCalled();
+      });
+
+      // Revisión P1-2: la tienda migrada solo con cuentas legado (sin
+      // `bank_accounts.id`) sigue registrando el abono por transferencia, como
+      // en el cobro normal: el pago queda sin cuenta («Pagos sin asignar»).
+      it.each(['installments', 'free'] as const)(
+        '%s + transferencia a cuenta legado: registra el abono sin cuenta y baja el saldo',
+        async (creditType) => {
+          const db = buildDb('bank_transfer', {
+            accounts: [{ bank_name: 'Nequi', account_number: '300', legacy: true }],
+          });
+
+          const initial = await run(dtoFor(creditType), db);
+
+          expect(resolveBank).not.toHaveBeenCalled();
+          expect(db.payments.create.mock.calls[0][0].data).toMatchObject({
+            amount: ABONO, store_payment_method_id: 3, bank_account_id: null,
+          });
+          const write = db.orders.update.mock.calls[0][0].data;
+          expect(write.total_paid).toBe(ABONO);
+          expect(Number(write.remaining_balance)).toBe(TOTAL - ABONO);
+          expect(initial).toEqual({
+            payment_id: 901, amount: ABONO,
+            store_payment_method_id: 3, bank_account_id: null,
+          });
+        },
+      );
+
+      it('cuenta inválida o ajena: el rechazo del gateway sale tipado, sin crear el pago', async () => {
+        const db = buildDb('bank_transfer');
+        resolveBank.mockRejectedValue(
+          new PaymentError(
+            PaymentErrorCodes.VALIDATION_FAILED,
+            'La cuenta bancaria no pertenece a esta tienda',
+          ),
+        );
+
+        await expect(
+          run(dtoFor('installments', { initial_payment_bank_account_id: 99 }), db),
+        ).rejects.toMatchObject({
+          errorCode: 'PAY_VALIDATE_001',
+          message: 'La cuenta bancaria no pertenece a esta tienda',
+        });
+        expect(db.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('libre + efectivo: crea el pago y su sale en caja, sin pedir cuenta', async () => {
+        const db = buildDb('cash');
+
+        const initial = await run(dtoFor('free'), db);
+
+        expect(resolveBank).not.toHaveBeenCalled();
+        expect(db.payments.create.mock.calls[0][0].data).toMatchObject({
+          amount: ABONO, bank_account_id: null, store_payment_method_id: 3,
+        });
+        expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
+          5,
+          expect.objectContaining({
+            amount: ABONO, payment_method: 'cash', order_id: 42, payment_id: 901,
+          }),
+          db,
+        );
+        const write = db.orders.update.mock.calls[0][0].data;
+        expect(write.total_paid).toBe(ABONO);
+        expect(Number(write.remaining_balance)).toBe(TOTAL - ABONO);
+        expect(initial).toEqual(expect.objectContaining({ payment_id: 901, bank_account_id: null }));
+      });
+
+      it('cuotas + tarjeta: ignora una cuenta que llegue con otro medio y financia el resto', async () => {
+        const db = buildDb('card');
+
+        await run(dtoFor('installments', { initial_payment_bank_account_id: 12 }), db);
+
+        expect(resolveBank).not.toHaveBeenCalled();
+        expect(db.payments.create.mock.calls[0][0].data.bank_account_id).toBeNull();
+        expect(db.order_installments.create).toHaveBeenCalledTimes(2);
+        expect(db.order_installments.create.mock.calls[0][0].data.amount).toBe(500000);
+        expect(movementsService.recordSaleMovement).toHaveBeenCalledWith(
+          5,
+          expect.objectContaining({ payment_method: 'card', amount: ABONO }),
+          db,
+        );
+      });
+
+      it('cuotas + transferencia con cuenta: el pago inicial guarda la cuenta', async () => {
+        const db = buildDb('bank_transfer');
+
+        await run(dtoFor('installments', { initial_payment_bank_account_id: 12 }), db);
+
+        expect(db.payments.create.mock.calls[0][0].data.bank_account_id).toBe(12);
+        expect(db.orders.update.mock.calls[0][0].data).toMatchObject({
+          credit_type: 'installments', total_paid: ABONO, remaining_balance: 1000000,
+        });
+      });
+
+      it.each(['free', 'installments'] as const)(
+        '%s: un abono igual o mayor al total se rechaza sin crear nada',
+        async (creditType) => {
+          const db = buildDb('cash');
+
+          await expect(
+            run(dtoFor(creditType, { initial_payment: TOTAL }), db),
+          ).rejects.toMatchObject({
+            errorCode: 'PAY_CREDIT_INITIAL_EXCEEDS_TOTAL_001',
+          });
+          expect(db.payments.create).not.toHaveBeenCalled();
+          expect(db.orders.update).not.toHaveBeenCalled();
+        },
+      );
+
+      it('medio de pago de otra tienda: rechaza en vez de asentar un pago huérfano', async () => {
+        const db = buildDb('cash');
+        db.store_payment_methods.findFirst.mockResolvedValue(null);
+
+        await expect(run(dtoFor('free'), db)).rejects.toMatchObject({
+          errorCode: 'PAY_CREDIT_INITIAL_METHOD_REQUIRED_001',
+        });
+        expect(db.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('sin abono: no crea pago ni devuelve abono (libre sin cambios)', async () => {
+        const db = buildDb('cash');
+
+        const initial = await run(dtoFor('free', { initial_payment: 0 }), db);
+
+        expect(initial).toBeNull();
+        expect(db.payments.create).not.toHaveBeenCalled();
+        expect(db.orders.update.mock.calls[0][0].data).toMatchObject({
+          credit_type: 'free', total_paid: 0,
+        });
       });
     });
 
@@ -3151,7 +3428,7 @@ describe('PaymentsService', () => {
       jest.restoreAllMocks();
     });
 
-    it('modo Plan: el servidor fija precio y nombre de la línea con la cotización del plan e ignora el precio del cliente', async () => {
+    it('modo Plan: sin edición de precio, el servidor fija precio y nombre de la línea con la cotización del plan e ignora unit_price del cliente', async () => {
       const planProduct = { ...product, id: 77, name: 'Expedición Cabo de la Vela', product_type: 'service', service_pricing_type: 'package', requires_booking: true, base_price: 850000, allow_pos_price_override: false };
       const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
       const quotePlanLine = jest.fn().mockResolvedValue({
@@ -3162,9 +3439,11 @@ describe('PaymentsService', () => {
         total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
         unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
       }));
+      // Sin edición del cajero el carrito no manda `final_unit_price`: el
+      // `unit_price` del cliente nunca cuenta para un plan.
       const item = {
         product_id: 77, quantity: 1, product_name: 'Nombre del cliente',
-        unit_price: 1, final_unit_price: 1, total_price: 1,
+        unit_price: 1, total_price: 1,
         booking: { date: '2030-01-10', pax_adults: 4 },
       };
 
@@ -3180,6 +3459,364 @@ describe('PaymentsService', () => {
       expect(result.total_price).toBe(3400000);
       expect(result.is_price_overridden).toBeFalsy();
       delete (service as any).orderLineBookings;
+    });
+
+    describe('QUI-1153 — reserva para varias personas con el valor editado por el cajero', () => {
+      const planProduct = { ...product, id: 77, name: 'Tour Cabo de la Vela', product_type: 'service', service_pricing_type: 'package', requires_booking: true, base_price: 850000 };
+      const quote = { price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: planProduct.name };
+      const noTaxAt = async (_id: number, price: number) => ({
+        total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+        unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+      });
+      const editedItem = {
+        product_id: 77, quantity: 1, unit_price: 3000000, final_unit_price: 3000000, total_price: 3000000,
+        price_override_reason: 'Precio acordado con el grupo',
+        booking: { date: '2030-01-10', pax_adults: 4 },
+      };
+
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+      });
+
+      it('4 personas con el valor editado: la línea queda con el valor editado, marcada como precio editado y el nombre con el valor por persona que corresponde', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: true }) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn().mockResolvedValue(quote) };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+
+        const result = await (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, posUser, undefined);
+
+        expect(result.unit_price).toBe(3000000);
+        expect(result.final_unit_price).toBe(3000000);
+        expect(result.total_price).toBe(3000000);
+        expect(result.quantity).toBe(1);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.price_override_reason).toBe('Precio acordado con el grupo');
+        expect(result.product_name).toBe('Tour Cabo de la Vela (4 personas × $750.000)');
+      });
+
+      it('un plan cuyo producto no permite editar el precio en POS rechaza el valor editado (no lo ignora en silencio)', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: false }) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn().mockResolvedValue(quote) };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+
+        await expect(
+          (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, posUser, undefined),
+        ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+      });
+
+      it('un cajero sin el permiso de editar precio no puede cobrar el plan con el valor editado', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: true }) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn().mockResolvedValue(quote) };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+        const cashier = { ...posUser, roles: ['cashier'], permissions: [] };
+
+        await expect(
+          (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, cashier, undefined),
+        ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      });
+
+      it('paquete por grupo con el valor editado: total editado y el nombre del paquete sin precio', async () => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue({ ...planProduct, allow_pos_price_override: true }) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({ ...quote, priceMode: 'per_group', unitPrice: 3400000, groupSized: true }),
+        };
+        calculateProductTaxesMock.mockImplementation(noTaxAt);
+
+        const result = await (service as any).buildPosOrderItem(tx, editedItem, dtoStoreId, posUser, undefined);
+
+        expect(result.total_price).toBe(3000000);
+        expect(result.product_name).toBe('Tour Cabo de la Vela (paquete para 4 personas)');
+      });
+    });
+
+    describe('QUI-1158: precio editado autorizado en servicios (paquete, por persona y simple)', () => {
+      const taxesAt = (price: number, opts?: { rate?: number; inclusive?: boolean }) => {
+        const rate = opts?.rate ?? 0;
+        if (rate <= 0) {
+          return {
+            total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+            unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+          };
+        }
+        const inclusive = opts?.inclusive === true;
+        const base = inclusive ? Math.round((price / (1 + rate)) * 100) / 100 : price;
+        const tax = inclusive ? Math.round((price - base) * 100) / 100 : Math.round(price * rate * 100) / 100;
+        return {
+          total_rate: rate,
+          total_tax_amount: tax,
+          base,
+          total: inclusive ? price : Math.round((base + tax) * 100) / 100,
+          taxes: [
+            {
+              tax_rate_id: 501,
+              name: `IVA ${Math.round(rate * 100)}%`,
+              rate,
+              tax_type: TaxFiscalType.IVA,
+              is_inclusive: inclusive,
+              amount: tax,
+              base,
+            },
+          ],
+          unclosed_residual_cents: 0,
+          invalid_inputs: [],
+          resolved_from: 'catalog',
+        };
+      };
+
+      const cashierWithOverride: any = {
+        id: 21,
+        email: 'cajero@example.com',
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: [{ name: 'store:pos:price_override', status: 'active' }],
+      };
+
+      const cashierWithoutOverride: any = {
+        id: 22,
+        email: 'sinpermiso@example.com',
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: [],
+      };
+
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+      });
+
+      it('paquete per_group (plan varios días) con precio editado autorizado conserva el precio editado en orden/ticket/factura', async () => {
+        const planProduct = {
+          ...product,
+          id: 78,
+          name: 'Tour Amazonas 3D/2N',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          plan_duration_days: 3,
+          base_price: 1800000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1800000, unitPrice: 1800000, priceMode: 'per_group', totalPax: 3, productName: planProduct.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 78,
+            quantity: 1,
+            unit_price: 1500000,
+            final_unit_price: 1500000,
+            price_override_reason: 'Descuento cliente frecuente',
+            booking: { date: '2030-02-10', pax_adults: 2, pax_children: 1 },
+          },
+          dtoStoreId,
+          cashierWithOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(1500000);
+        expect(result.unit_price).toBe(1500000);
+        expect(result.total_price).toBe(1500000);
+        expect(result.catalog_final_price).toBe(1800000);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.price_override_reason).toBe('Descuento cliente frecuente');
+        expect(result.price_overridden_by_user_id).toBe(21);
+        expect(result.product_name).toBe('Tour Amazonas 3D/2N (paquete para 3 personas)');
+      });
+
+      it('paquete per_person con precio editado autorizado e IVA 19% despeja impuestos y actualiza etiqueta por persona', async () => {
+        const planProduct = {
+          ...product,
+          id: 79,
+          name: 'Expedición Cabo de la Vela',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 850000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(planProduct) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: planProduct.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) =>
+          taxesAt(price, { rate: 0.19, inclusive: true }),
+        );
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 79,
+            quantity: 1,
+            unit_price: 2352941.18,
+            final_unit_price: 2800000,
+            price_override_reason: 'Tarifa convenio',
+            booking: { date: '2030-03-10', pax_adults: 4 },
+          },
+          dtoStoreId,
+          cashierWithOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(2800000);
+        expect(result.unit_price).toBeCloseTo(2352941.18, 2);
+        expect(result.total_price).toBeCloseTo(2352941.18, 2);
+        expect(result.tax_amount_item).toBeCloseTo(447058.82, 2);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
+      });
+
+      it('servicio simple (per_session) con precio editado autorizado conserva el precio editado', async () => {
+        const simpleService = {
+          ...product,
+          id: 80,
+          name: 'Masaje Relajante',
+          product_type: 'service',
+          service_pricing_type: 'per_session',
+          requires_booking: true,
+          base_price: 120000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(simpleService) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn() };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 80,
+            quantity: 1,
+            unit_price: 95000,
+            final_unit_price: 95000,
+            price_override_reason: 'Cortesía parcial',
+            booking: { date: '2030-03-10', start_time: '10:00', end_time: '11:00' },
+          },
+          dtoStoreId,
+          cashierWithOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(95000);
+        expect(result.unit_price).toBe(95000);
+        expect(result.is_price_overridden).toBe(true);
+        expect(result.price_override_reason).toBe('Cortesía parcial');
+      });
+
+      it('paquete con allow_pos_price_override=false rechaza precio editado con POS_PRICE_OVERRIDE_NOT_ALLOWED_001', async () => {
+        const lockedPlan = {
+          ...product,
+          id: 81,
+          name: 'Tour Cerrado',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 500000,
+          allow_pos_price_override: false,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(lockedPlan) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1000000, unitPrice: 500000, priceMode: 'per_person', totalPax: 2, productName: lockedPlan.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        await expect(
+          (service as any).buildPosOrderItem(
+            tx,
+            {
+              product_id: 81,
+              quantity: 1,
+              unit_price: 800000,
+              final_unit_price: 800000,
+              booking: { date: '2030-03-10', pax_adults: 2 },
+            },
+            dtoStoreId,
+            cashierWithOverride,
+            undefined,
+          ),
+        ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+      });
+
+      it('paquete con allow_pos_price_override=true pero usuario sin permiso rechaza con AUTH_PERM_001', async () => {
+        const editablePlan = {
+          ...product,
+          id: 82,
+          name: 'Tour Editable',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 500000,
+          allow_pos_price_override: true,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(editablePlan) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1000000, unitPrice: 500000, priceMode: 'per_person', totalPax: 2, productName: editablePlan.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        await expect(
+          (service as any).buildPosOrderItem(
+            tx,
+            {
+              product_id: 82,
+              quantity: 1,
+              unit_price: 800000,
+              final_unit_price: 800000,
+              booking: { date: '2030-03-10', pax_adults: 2 },
+            },
+            dtoStoreId,
+            cashierWithoutOverride,
+            undefined,
+          ),
+        ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      });
+
+      it('paquete con final_unit_price igual al precio del catálogo no activa la compuerta de edición ni requiere permiso', async () => {
+        const lockedPlan = {
+          ...product,
+          id: 83,
+          name: 'Tour Sin Edición Real',
+          product_type: 'service',
+          service_pricing_type: 'package',
+          requires_booking: true,
+          base_price: 500000,
+          allow_pos_price_override: false,
+        };
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(lockedPlan) } };
+        (service as any).orderLineBookings = {
+          quotePlanLine: jest.fn().mockResolvedValue({
+            price: 1000000, unitPrice: 500000, priceMode: 'per_person', totalPax: 2, productName: lockedPlan.name,
+          }),
+        };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => taxesAt(price));
+
+        const result = await (service as any).buildPosOrderItem(
+          tx,
+          {
+            product_id: 83,
+            quantity: 1,
+            unit_price: 1000000,
+            final_unit_price: 1000000,
+            booking: { date: '2030-03-10', pax_adults: 2 },
+          },
+          dtoStoreId,
+          cashierWithoutOverride,
+          undefined,
+        );
+
+        expect(result.final_unit_price).toBe(1000000);
+        expect(result.is_price_overridden).toBe(false);
+        expect(result.product_name).toBe('Tour Sin Edición Real (2 personas × $500.000)');
+      });
     });
 
     describe('modo Plan con variante y sin reserva previa', () => {
@@ -3232,6 +3869,50 @@ describe('PaymentsService', () => {
         expect(quotePlanLine).not.toHaveBeenCalled();
         expect(result.unit_price).toBe(850000);
         delete (service as any).orderLineBookings;
+      });
+    });
+
+    // QUI-1152 — la nota de un servicio agendado lleva `[BOOKING:{...}]`. Al cobrar,
+    // un producto sin descripción tomaba la nota completa como descripción y el
+    // carrito del POS mostraba el JSON al recargar la orden.
+    describe('QUI-1152 — la descripción de la línea nunca lleva el marcador de la reserva', () => {
+      const serviceProduct = { ...product, id: 88, name: 'Tour Playa Blanca', product_type: 'service', service_pricing_type: 'fixed', base_price: 30000 };
+      const marker = '[BOOKING:{"date":"2026-12-12","start_time":"09:00","end_time":"10:00","provider_name":"Ana Gómez","notes":""}]';
+      const sell = async (over: Record<string, unknown>) => {
+        const tx = { products: { findFirst: jest.fn().mockResolvedValue(serviceProduct) } };
+        (service as any).orderLineBookings = { quotePlanLine: jest.fn() };
+        calculateProductTaxesMock.mockImplementation(async (_id: number, price: number) => ({
+          total_rate: 0, total_tax_amount: 0, base: price, total: price, taxes: [],
+          unclosed_residual_cents: 0, invalid_inputs: [], resolved_from: 'catalog',
+        }));
+        try {
+          return await (service as any).buildPosOrderItem(
+            tx, { product_id: 88, quantity: 1, unit_price: 30000, ...over }, dtoStoreId, posUser, undefined,
+          );
+        } finally {
+          delete (service as any).orderLineBookings;
+        }
+      };
+
+      it('copia solo el texto de la persona y la nota conserva la reserva', async () => {
+        const result = await sell({ notes: `Traer bloqueador ${marker}` });
+
+        expect(result.description).toBe('Traer bloqueador');
+        expect(result.notes).toBe(`Traer bloqueador ${marker}`);
+      });
+
+      it('una nota que solo trae la reserva no deja descripción', async () => {
+        const result = await sell({ notes: marker });
+
+        expect(result.description).toBeFalsy();
+        expect(result.notes).toBe(marker);
+      });
+
+      it('sin reserva todo sigue igual: la nota pasa a la descripción y una descripción propia gana', async () => {
+        expect((await sell({ notes: 'Sin cebolla' })).description).toBe('Sin cebolla');
+        expect((await sell({ notes: `Otra ${marker}`, description: 'Descripción del producto' })).description).toBe(
+          'Descripción del producto',
+        );
       });
     });
 
@@ -7489,6 +8170,15 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
 
   afterEach(() => jest.restoreAllMocks());
 
+  it.each([
+    ['venta a crédito: el abono inicial en centavos', { requires_payment: false, installment_terms: { initial_payment: 200000 } }, 20_000_000],
+    ['orden guardada sin cobrar: nada', { is_draft: true }, 0],
+  ])('QUI-1166 %s es lo que la venta paga contra el anticipo de la estación', async (_label, overrides, paidNow) => {
+    const { client } = inMemoryTx();
+    await service.createOrUpdateOrderFromPos(client, dto(overrides), user).catch(() => undefined);
+    expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ paidNow }));
+  });
+
   it('crea la reserva con estación en la misma transacción, pasa la puerta de estación y la liga a la orden', async () => {
     const { client, createdOrders, linkedBookings } = inMemoryTx();
 
@@ -7500,6 +8190,8 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
       storeId: STORE_ID,
       orderId: 900,
       customerId: 9,
+      // QUI-1166: a cash sale settles the whole order now (station deposit rule of the cart).
+      paidNow: 'full',
       lines: [{ orderItemId: 61, productId: 10, productVariantId: null, booking: stationBooking }],
     });
     expect(lineBookings.createForOrder.mock.invocationCallOrder[0]).toBeGreaterThan(

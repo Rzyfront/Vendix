@@ -109,9 +109,11 @@ export class PlanIntentService {
   }
 
   /**
-   * Captures from `?plan=&cycle=`. `always` (register page) stores a `trial`
-   * intent when there is no plan; without it (login page) a URL without a plan
-   * leaves any existing intent untouched.
+   * Captures from `?plan=&cycle=&intent=`. `always` (register page) stores an
+   * intent even without a plan: `trial` when the URL carries `intent=trial`
+   * (the landing's free-trial buttons, J13), `direct` otherwise (J12). Without
+   * `always` (login page) a URL without a plan leaves any existing intent
+   * untouched.
    */
   captureFromQuery(
     params: { get(name: string): string | null },
@@ -119,7 +121,12 @@ export class PlanIntentService {
   ): PlanIntent | null {
     const plan = params.get('plan');
     if (!plan && !opts.always) return this.read();
-    return this.capture({ plan, cycle: params.get('cycle') });
+    if (plan) return this.capture({ plan, cycle: params.get('cycle') });
+    return this.capture({
+      plan: null,
+      cycle: params.get('cycle'),
+      source: params.get('intent') === 'trial' ? 'trial' : 'direct',
+    });
   }
 
   /** Reads the intent; an expired or malformed one is cleared and yields null. */

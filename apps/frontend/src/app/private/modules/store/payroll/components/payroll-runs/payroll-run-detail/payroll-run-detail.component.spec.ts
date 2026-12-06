@@ -1,0 +1,279 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideMockStore, MockStore } from '@ngrx/store/testing';
+import { provideMockActions } from '@ngrx/effects/testing';
+import { NEVER, of } from 'rxjs';
+import {
+  PayrollRunDetailComponent,
+  PAYROLL_PLAN_NOTICE,
+} from './payroll-run-detail.component';
+import { PayrollService } from '../../../services/payroll.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
+import { PayrollRun } from '../../../interfaces/payroll.interface';
+import * as selectors from '../../../state/selectors/payroll.selectors';
+import {
+  payPayrollRun,
+  regularizePayrollRunWithholdings,
+  revertPayrollRunApproval,
+  sendPayrollRun,
+} from '../../../state/actions/payroll.actions';
+
+const LITERAL =
+  'Si estás obligado a facturar electrónicamente, necesitas emitirlo con un plan que lo incluya o con tu proveedor actual';
+
+const run = (status: PayrollRun['status']): PayrollRun =>
+  ({
+    id: 77,
+    organization_id: 1,
+    payroll_number: 'NOM-2026-0001',
+    status,
+    frequency: 'monthly',
+    period_start: '2026-04-01T00:00:00.000Z',
+    period_end: '2026-04-30T00:00:00.000Z',
+    total_earnings: 1000,
+    total_deductions: 100,
+    total_employer_costs: 200,
+    total_net_pay: 900,
+    items: [],
+    created_at: '',
+    updated_at: '',
+  }) as PayrollRun;
+
+describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () => {
+  let fixture: ComponentFixture<PayrollRunDetailComponent>;
+  let store: MockStore;
+  const emission = signal<boolean | null>(null);
+
+  const setup = async (
+    status: PayrollRun['status'],
+    canEmit: boolean | null,
+    canTransmit?: boolean,
+  ) => {
+    emission.set(canEmit);
+    fixture = TestBed.createComponent(PayrollRunDetailComponent);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput(
+      'payrollRun',
+      canTransmit === undefined ? run(status) : { ...run(status), can_transmit: canTransmit },
+    );
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+  const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [PayrollRunDetailComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideMockStore({
+          selectors: [
+            { selector: selectors.selectDianStatusByRun, value: {} },
+            { selector: selectors.selectDianLoading, value: false },
+            { selector: selectors.selectAvailableBanks, value: [] },
+            { selector: selectors.selectAvailableBanksLoading, value: false },
+            { selector: selectors.selectBankValidationResult, value: null },
+            { selector: selectors.selectBankValidationLoading, value: false },
+            { selector: selectors.selectBankExportResult, value: null },
+            { selector: selectors.selectBankExportLoading, value: false },
+          ],
+        }),
+        provideMockActions(() => NEVER),
+        {
+          provide: PayrollService,
+          useValue: { getNovelties: () => of({ data: [] }) },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: { format: (v: number) => `$${v}`, loadCurrency: () => undefined },
+        },
+        {
+          provide: AccessGateService,
+          useValue: {
+            planSwitch: (key: string) =>
+              key === 'electronic_emission_enabled' ? emission() : null,
+          },
+        },
+      ],
+    });
+    store = TestBed.inject(MockStore);
+    spyOn(store, 'dispatch');
+  });
+
+  it('exports the literal R10 line', () => {
+    expect(PAYROLL_PLAN_NOTICE).toBe(LITERAL);
+  });
+
+  it('approved + plan without electronic payroll: «Marcar Pagada» is offered with the neutral line', async () => {
+    await setup('approved', false);
+    expect(text()).toContain('Marcar Pagada');
+    expect(text()).toContain(LITERAL);
+    expect(text()).not.toContain('Enviada');
+  });
+
+  it('approved + plan without electronic payroll: the main button pays, it does not send', async () => {
+    await setup('approved', false);
+    fixture.componentInstance.onNextStep();
+    expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
+    expect(store.dispatch).not.toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
+  });
+
+  it('approved + transmitting plan: unchanged, the main button sends and no plan line shows', async () => {
+    await setup('approved', true);
+    expect(text()).not.toContain(LITERAL);
+    expect(text()).toContain('Enviada');
+    fixture.componentInstance.onNextStep();
+    expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
+  });
+
+  it('plan not defined (null) never restricts', async () => {
+    await setup('approved', null);
+    expect(text()).not.toContain(LITERAL);
+  });
+
+  it('«Cancelar esta nomina» only appears in states that can be cancelled', async () => {
+    await setup('sent', true);
+    expect(text()).not.toContain('Cancelar esta nomina');
+    await setup('approved', true);
+    expect(text()).toContain('Cancelar esta nomina');
+  });
+
+  describe('FQ3 r1 · P1-2: «no transmite» = plan bloqueado || habilitación inactiva (criterio del backend)', () => {
+    it('plan completo SIN habilitación (can_transmit=false): «Marcar Pagada», paga y explica la habilitación', async () => {
+      await setup('approved', true, false);
+      expect(text()).toContain('Marcar Pagada');
+      expect(text()).not.toContain('Enviada');
+      expect(text()).toContain('no tiene activa la habilitación de nómina electrónica');
+      expect(text()).not.toContain('Tu plan no incluye la nómina electrónica');
+      fixture.componentInstance.onNextStep();
+      expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
+      expect(store.dispatch).not.toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
+    });
+
+    it('plan bloqueado (can_transmit=false): «Marcar Pagada» y el aviso del plan', async () => {
+      await setup('approved', false, false);
+      expect(text()).toContain('Marcar Pagada');
+      expect(text()).toContain('Tu plan no incluye la nómina electrónica');
+      fixture.componentInstance.onNextStep();
+      expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
+    });
+
+    it('plan completo y habilitación activa (can_transmit=true): envía a la DIAN', async () => {
+      await setup('approved', true, true);
+      expect(text()).not.toContain(LITERAL);
+      fixture.componentInstance.onNextStep();
+      expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
+    });
+
+    it('P3-1: la línea neutra junto a «Marcar Pagada» también se ve en móvil', async () => {
+      await setup('approved', true, false);
+      const notice = (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="payroll-pay-notice"]',
+      );
+      expect(notice).not.toBeNull();
+      expect(notice!.classList.contains('hidden')).toBeFalse();
+    });
+  });
+
+  it('never prints the internal run id', async () => {
+    await setup('approved', false);
+    expect(text()).not.toMatch(/\b77\b/);
+  });
+
+  describe('FQ3 r2 · P2-2: «Revertir aprobación»', () => {
+    const el = () => fixture.nativeElement as HTMLElement;
+    const setRun = async (value: PayrollRun) => {
+      fixture.componentRef.setInput('payrollRun', value);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('an approved run (unpaid, not transmitted) offers it; confirming sends the reason', async () => {
+      await setup('approved', false, false);
+      expect(text()).toContain('Revertir aprobación');
+
+      (el().querySelector('[data-testid="revert-approval-open"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(text()).toContain('La nómina vuelve a «Calculada»');
+      const input = el().querySelector('[data-testid="revert-approval-reason"]') as HTMLInputElement;
+      input.value = 'Periodo equivocado';
+      input.dispatchEvent(new Event('input'));
+      fixture.componentInstance.onRevertApproval();
+
+      expect(store.dispatch).toHaveBeenCalledWith(
+        revertPayrollRunApproval({ id: 77, reason: 'Periodo equivocado' }),
+      );
+    });
+
+    it('is not offered once paid, sent, or for a run transmitted to DIAN', async () => {
+      await setup('paid', false, false);
+      expect(text()).not.toContain('Revertir aprobación');
+      await setup('sent', true, true);
+      expect(text()).not.toContain('Revertir aprobación');
+      await setup('approved', true, true);
+      await setRun({ ...run('approved'), can_transmit: true, cune: 'cune-1', dian_status: 'accepted' });
+      expect(text()).not.toContain('Revertir aprobación');
+    });
+  });
+
+  describe('QUI-1125 · DT-88: «Regularizar retención»', () => {
+    const el = () => fixture.nativeElement as HTMLElement;
+    const setRun = async (value: PayrollRun) => {
+      fixture.componentRef.setInput('payrollRun', value);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('a run that needs it explains why and confirming sends the note', async () => {
+      await setup('approved', false, false);
+      await setRun({ ...run('approved'), can_transmit: false, withholdings_regularization_required: true });
+      expect(text()).toContain('Esta nómina necesita regularizar su retención antes de pagarse');
+
+      expect(el().querySelector('[data-testid="regularize-withholdings-open"]')).not.toBeNull();
+      fixture.componentInstance.regularizeConfirm.set(true);
+      fixture.detectChanges();
+      const input = el().querySelector('[data-testid="regularize-withholdings-note"]') as HTMLInputElement;
+      input.value = 'Revisado con el contador';
+      input.dispatchEvent(new Event('input'));
+      fixture.componentInstance.onRegularizeWithholdings();
+
+      expect(store.dispatch).toHaveBeenCalledWith(
+        regularizePayrollRunWithholdings({ id: 77, note: 'Revisado con el contador' }),
+      );
+    });
+
+    it('a paid run without its withholding gets a truthful notice and the retroactive regularization', async () => {
+      await setup('paid', false, false);
+      await setRun({ ...run('paid'), can_transmit: false, withholdings_regularization_required: true });
+
+      expect(text()).toContain('La retención de esta nómina pagada no está registrada');
+      expect(text()).toContain('no cambia el pago ni los asientos contables');
+      expect(text()).not.toContain('ya está registrada');
+      expect(el().querySelector('[data-testid="regularize-withholdings-open"]')).not.toBeNull();
+    });
+
+    it('an unverifiable cutoff tells the user to contact support', async () => {
+      await setup('approved', false, false);
+      await setRun({ ...run('approved'), can_transmit: false, withholdings_cutoff_unverifiable: true });
+
+      expect(el().querySelector('[data-testid="withholdings-cutoff-unverifiable"]')).not.toBeNull();
+      expect(text()).toContain('No se puede verificar el corte de retención');
+      expect(text()).toContain('Contacta a soporte');
+    });
+
+    it('is not shown for a run that does not need it', async () => {
+      await setup('approved', false, false);
+      expect(text()).not.toContain('Regularizar retención');
+      await setRun({ ...run('approved'), can_transmit: false, withholdings_regularization_required: false });
+      expect(text()).not.toContain('Regularizar retención');
+    });
+  });
+});

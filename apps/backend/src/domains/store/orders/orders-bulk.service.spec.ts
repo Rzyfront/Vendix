@@ -138,6 +138,52 @@ describe('OrdersBulkService', () => {
         expect.objectContaining({ reason: expect.stringContaining('QUI-599') }),
       );
     });
+
+    it('QUI-1151: la cancelación masiva deja un motivo de negocio y entrega los avisos de cada orden', async () => {
+      orderFlowService.forceOrderState
+        .mockResolvedValueOnce({
+          id: 1,
+          state: 'cancelled',
+          warnings: ['La reserva BKG-7 tiene anticipo; cancélala desde Reservas.'],
+        })
+        .mockResolvedValueOnce({ id: 2, state: 'cancelled' });
+
+      const result = await service.bulkTransition({
+        ids: [1, 2],
+        targetState: 'cancelled',
+      } as any);
+
+      expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(1, 'cancelled', {
+        reason: 'Cancelación masiva desde Órdenes',
+      });
+      expect(result.successful).toBe(2);
+      expect(result.results[0]).toEqual({
+        id: 1,
+        status: 'ok',
+        message: expect.stringContaining('cancelled'),
+        warnings: ['La reserva BKG-7 tiene anticipo; cancélala desde Reservas.'],
+      });
+      // Sin avisos, la fila queda exactamente como antes.
+      expect(result.results[1]).toEqual({
+        id: 2,
+        status: 'ok',
+        message: expect.stringContaining('cancelled'),
+      });
+    });
+
+    it('QUI-1151: el motivo del operador sigue mandando en la cancelación masiva', async () => {
+      orderFlowService.forceOrderState.mockResolvedValue(undefined);
+
+      await service.bulkTransition({
+        ids: [3],
+        targetState: 'cancelled',
+        reason: '  Cliente desistió  ',
+      } as any);
+
+      expect(orderFlowService.forceOrderState).toHaveBeenCalledWith(3, 'cancelled', {
+        reason: 'Cliente desistió',
+      });
+    });
   });
 
   describe('previewCashSessionFinish', () => {

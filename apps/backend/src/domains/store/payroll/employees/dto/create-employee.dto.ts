@@ -89,6 +89,12 @@ export class CreateEmployeeDto {
   @IsIn(['operational', 'administrative', 'sales'])
   cost_center?: 'operational' | 'administrative' | 'sales';
 
+  /** FV6 fix1: centro de costo de la tienda; manda sobre `cost_center`. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  cost_center_id?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(100)

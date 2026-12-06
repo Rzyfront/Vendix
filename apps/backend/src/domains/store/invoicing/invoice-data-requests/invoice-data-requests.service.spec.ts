@@ -467,6 +467,61 @@ describe('InvoiceDataRequestsService#getOrderSummaryByToken (reservas en la conf
       },
     ]);
   });
+
+  it('QUI-1152: el enlace público nunca entrega el marcador de la reserva en la nota del ítem', async () => {
+    const line = (id: number, notes: string | null) => ({
+      id,
+      product_name: 'Tour',
+      quantity: 1,
+      unit_price: 100,
+      total_price: 100,
+      tax_amount_item: 0,
+      notes,
+      kitchen_ticket_items: [],
+      products: { product_type: 'service', product_images: [] },
+    });
+    const prisma = {
+      invoice_data_requests: {
+        findUnique: jest.fn().mockResolvedValue({
+          token: 'tok-2',
+          status: 'pending',
+          expires_at: null,
+          store: { id: 2, name: 'Tienda', logo_url: null },
+          order: {
+            id: 31,
+            order_number: 'VNT-2',
+            order_items: [
+              line(1, 'Llevar bloqueador [BOOKING:{"booking_id":7,"notes":"a}]b"}]'),
+              line(2, '[BOOKING:{"booking_id":8}]'),
+              line(3, null),
+            ],
+            payments: [],
+            invoices: [],
+            order_promotions: [],
+            coupon_uses: [],
+            bookings: [],
+          },
+        }),
+      },
+    };
+    const service = new InvoiceDataRequestsService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const summary: any = await service.getOrderSummaryByToken('tok-2');
+
+    expect(summary.order.items.map((it: { notes: string | null }) => it.notes)).toEqual([
+      'Llevar bloqueador',
+      null,
+      null,
+    ]);
+  });
 });
 
 describe('InvoiceDataRequestsService#deriveLineGross (ADR-10, impuesto por unidad)', () => {

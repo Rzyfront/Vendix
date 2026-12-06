@@ -138,10 +138,6 @@ export class PartnerQueryDto {
   search?: string;
 
   @IsOptional()
-  @IsBoolean()
-  is_partner?: boolean;
-
-  @IsOptional()
   @IsString()
   sort_by?: string = 'created_at';
 

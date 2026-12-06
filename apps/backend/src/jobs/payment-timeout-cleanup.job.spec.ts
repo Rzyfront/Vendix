@@ -1,8 +1,32 @@
 import { PaymentTimeoutCleanupJob } from './payment-timeout-cleanup.job';
+import { OrderLineBookingsService } from '../domains/store/reservations/order-line-bookings.service';
+import { ServiceAllocationCoordinator } from '../domains/store/reservations/service-allocation-coordinator.service';
 
 describe('PaymentTimeoutCleanupJob', () => {
-  function buildJob() {
+  function buildJob(opts: { bookings?: any[]; deposits?: any[] } = {}) {
+    // QUI-1151: in-memory bookings of the order, mutated by the REAL cascade.
+    const bookingRows = (opts.bookings ?? []).map((row) => ({ ...row }));
     const tx = {
+      bookings: {
+        findMany: jest.fn(async ({ where }: any) =>
+          bookingRows.filter((b) => b.store_id === where.store_id && b.order_id === where.order_id && where.status.in.includes(b.status)),
+        ),
+        findFirst: jest.fn(async ({ where }: any) => bookingRows.find((b) => b.id === where.id) ?? null),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const hit = bookingRows.filter((b) => b.id === where.id && b.store_id === where.store_id && where.status.in.includes(b.status));
+          hit.forEach((b) => Object.assign(b, data));
+          return { count: hit.length };
+        }),
+      },
+      service_deposits: {
+        findMany: jest.fn(async ({ where }: any) =>
+          (opts.deposits ?? []).filter((d) => d.store_id === where.store_id && where.booking_id.in.includes(d.booking_id)),
+        ),
+      },
+      service_allocations: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       stock_reservations: {
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
@@ -37,9 +61,55 @@ describe('PaymentTimeoutCleanupJob', () => {
     // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
     const orderHistory = { record: jest.fn().mockResolvedValue(null) } as any;
 
-    const job = new PaymentTimeoutCleanupJob(prisma, eventEmitter, orderHistory);
-    return { job, prisma, tx, eventEmitter, orderHistory };
+    // The REAL cascade (and allocation release) over the mocked transaction.
+    const orderLineBookings = new OrderLineBookingsService(
+      new ServiceAllocationCoordinator({} as any, {} as any),
+      {} as any,
+      eventEmitter,
+    );
+
+    const job = new PaymentTimeoutCleanupJob(prisma, eventEmitter, orderHistory, orderLineBookings);
+    return { job, prisma, tx, eventEmitter, orderHistory, bookingRows };
   }
+
+  describe('handlePendingPaymentTimeout — selección de pedidos vencidos', () => {
+    it('QUI-1160: un pedido de $0 solo de servicios nunca se toma como pago abandonado (no se cancela ni libera su reserva)', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toEqual([
+        {
+          NOT: {
+            grand_total: { lte: 0 },
+            order_items: {
+              some: { cancelled_at: null },
+              every: {
+                OR: [{ cancelled_at: { not: null } }, { products: { product_type: 'service' } }],
+              },
+            },
+          },
+        },
+      ]);
+      // Lo que ya filtraba sigue igual.
+      expect(where.state).toBe('pending_payment');
+      expect(where.channel).toEqual({ not: 'pos' });
+      expect(where.payments).toEqual({ none: { state: 'succeeded' } });
+      expect(where.NOT).toEqual({ delivery_type: 'other', shipping_method_id: null });
+    });
+
+    it('PR #1683 P2-4: un pedido de $0 con productos (cupón del 100 %) se sigue tomando como antes', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      // Sin filtro global por total: solo se excluye el $0 cuyas líneas vivas son todas servicios.
+      expect(where.grand_total).toBeUndefined();
+      expect(where.AND[0].NOT.order_items.every.OR).toContainEqual({ products: { product_type: 'service' } });
+    });
+  });
 
   describe('cancelStaleOrder', () => {
     it('registra state_changed con source job dentro de la misma tx que cancela la orden', async () => {
@@ -88,7 +158,7 @@ describe('PaymentTimeoutCleanupJob', () => {
         order_id: 42,
         store_id: 7,
         disposition: 'release',
-        reason: 'Pago no completado - cancelación automática por timeout (2h)',
+        reason: 'Pago en línea no completado en 2 horas: cancelación automática',
       });
       expect(eventEmitter.emitAsync.mock.invocationCallOrder[0]).toBeGreaterThan(
         prisma.$transaction.mock.invocationCallOrder[0],
@@ -127,6 +197,74 @@ describe('PaymentTimeoutCleanupJob', () => {
           source: 'job',
         }),
       );
+    });
+  });
+
+  describe('QUI-1151 — la orden vencida cancela sus reservas', () => {
+    const order = { id: 42, order_number: 'ORD-42', store_id: 7, stores: { organization_id: 3 } };
+    const reason = 'Pago en línea no completado en 2 horas: cancelación automática';
+
+    it('cancela la reserva con el motivo, libera su estación/profesional y devuelve los cupos del plan', async () => {
+      const { job, tx, orderHistory, bookingRows } = buildJob({
+        bookings: [
+          { id: 1, store_id: 7, order_id: 42, status: 'pending', booking_number: 'BKG-1', product_id: 5, product_variant_id: null, internal_notes: null, product: { requires_station: true }, departure_id: 900, pax_adults: 2, pax_children: 1 },
+          { id: 2, store_id: 7, order_id: 42, status: 'completed', booking_number: 'BKG-2', product_id: 5, product_variant_id: null, product: { requires_station: false } },
+        ],
+      });
+
+      await (job as any).cancelStaleOrder(order);
+
+      expect(bookingRows[0]).toMatchObject({ status: 'cancelled', internal_notes: `Cancelada con la orden ORD-42. Motivo: ${reason}` });
+      expect(bookingRows[1].status).toBe('completed');
+      expect(tx.service_allocations.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ store_id: 7, booking_id: 1 }),
+          data: expect.objectContaining({ state: 'cancelled' }),
+        }),
+      );
+      // Plan seats go back to the departure (3 pax).
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(tx.$executeRaw.mock.calls[0].slice(1)).toEqual(expect.arrayContaining([3, 900]));
+      expect(orderHistory.record).toHaveBeenCalledWith(tx, {
+        orderId: 42,
+        storeId: 7,
+        organizationId: 3,
+        type: 'bookings_auto_released',
+        source: 'job',
+        payload: { booking_ids: [1], reason: 'pending_payment_timeout' },
+      });
+      // Inside the same transaction that cancels the order, after it.
+      expect(tx.bookings.updateMany.mock.invocationCallOrder[0]).toBeGreaterThan(tx.orders.update.mock.invocationCallOrder[0]);
+    });
+
+    it('una reserva con anticipo se conserva, pero libera su asignación', async () => {
+      const { job, tx, orderHistory, bookingRows } = buildJob({
+        bookings: [
+          { id: 3, store_id: 7, order_id: 42, status: 'confirmed', booking_number: 'BKG-3', product_id: 5, product_variant_id: null, product: { requires_station: true } },
+        ],
+        deposits: [{ store_id: 7, booking_id: 3 }],
+      });
+
+      await (job as any).cancelStaleOrder(order);
+
+      expect(bookingRows[0].status).toBe('confirmed');
+      expect(tx.service_allocations.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ store_id: 7, booking_id: 3 }),
+          data: expect.objectContaining({ state: 'released' }),
+        }),
+      );
+      expect(orderHistory.record).not.toHaveBeenCalledWith(tx, expect.objectContaining({ type: 'bookings_auto_released' }));
+    });
+
+    it('una orden sin reservas no escribe historial de reservas', async () => {
+      const { job, tx, orderHistory } = buildJob();
+
+      await (job as any).cancelStaleOrder(order);
+
+      expect(tx.bookings.updateMany).not.toHaveBeenCalled();
+      expect(orderHistory.record).toHaveBeenCalledTimes(1);
+      expect(orderHistory.record).toHaveBeenCalledWith(tx, expect.objectContaining({ type: 'state_changed' }));
     });
   });
 });

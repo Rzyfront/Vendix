@@ -1,7 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { InvoiceProviderResolver } from '../providers/invoice-provider-resolver.service';
+import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
 import { DianDirectProvider } from '../providers/dian-direct/dian-direct.provider';
 import {
   DIAN_ENDORSEMENT_EVENT_CODES,
@@ -126,6 +128,13 @@ export class DianEventsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly resolver: InvoiceProviderResolver,
+    // Q46 = B · DT-72: un evento RADIAN toca la DIAN y pide el plan. Opcional
+    // por los specs que construyen con `new`; en la app siempre está.
+    @Optional()
+    private readonly planEmissionGate?: PlanEmissionGateService,
+    // Señal para los webhooks de /v1 (post-piloto F4). Opcional por los specs.
+    @Optional()
+    private readonly events?: EventEmitter2,
   ) {}
 
   /** Events already registered for an invoice, newest first. */
@@ -137,16 +146,39 @@ export class DianEventsService {
     });
   }
 
-  async register(invoice_id: number, input: RegisterDianEventInput) {
+  /**
+   * Every input rule of `register` that needs no data (code, operation type,
+   * negotiation values, endorsement), with the same errors. Pure: it reads and
+   * writes nothing, so `/api/v1` test keys validate an event exactly like a
+   * real one without touching the DIAN (post-pilot F3).
+   */
+  validateInput(input: RegisterDianEventInput): {
+    event_code: DianEventCode;
+    operation_code: string;
+    details: DianEventDetails | undefined;
+  } {
     const event_code = this.assertSupportedCode(input.event_code);
-    // Both validations run BEFORE any row is written and before the consecutive is
-    // spent: a rejected input must leave no trace.
     const operation_code = this.assertOperationCode(
       event_code,
       input.operation_code,
     );
     const details = this.buildEventDetails(event_code, input);
+    return { event_code, operation_code, details };
+  }
+
+  async register(invoice_id: number, input: RegisterDianEventInput) {
+    // The input validations run BEFORE any row is written and before the
+    // consecutive is spent: a rejected input must leave no trace.
+    const { event_code, operation_code, details } = this.validateInput(input);
     const invoice = await this.loadInvoiceOrThrow(invoice_id);
+
+    // F2 (DT-4, DT-72): the plan of the store that issued the document goes
+    // first. Before any row, consecutive or provider call.
+    await this.planEmissionGate?.assertIncludes(
+      'invoicing',
+      { organization_id: invoice.organization_id, store_id: invoice.store_id },
+      { document: 'document_event', document_number: invoice.invoice_number },
+    );
 
     // An event references the document by CUFE inside the DIAN catalogue. Without
     // an accepted document that key does not exist there, so the event would be
@@ -268,6 +300,16 @@ export class DianEventsService {
     this.logger.log(
       `RADIAN event ${event_code} for invoice #${invoice_id} (${invoice.invoice_number}): ${status} (CUDE ${result.cude})`,
     );
+
+    this.events?.emit('invoice.radian_event', {
+      invoice_id,
+      store_id: invoice.store_id,
+      event_row_id: persisted.id,
+      event_code,
+      cude: persisted.cude ?? null,
+      status,
+      issued_at: persisted.issued_at ?? null,
+    });
 
     return persisted;
   }

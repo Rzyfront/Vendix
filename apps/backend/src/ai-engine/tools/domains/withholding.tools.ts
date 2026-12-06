@@ -1136,6 +1136,7 @@ export function createWithholdingTools(
       },
       requiredPermissions: ['exogenous:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         if (!VEXI_EXOGENOUS_FORMATS.includes(args.format_code)) {
           return {
@@ -1273,6 +1274,7 @@ export function createWithholdingTools(
       },
       requiredPermissions: ['exogenous:write'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
       preview: async (args, _context): Promise<ToolPreview> => {
         const reportId = toPositiveInt(args.report_id);
@@ -1509,6 +1511,7 @@ export function createWithholdingTools(
       },
       requiredPermissions: ['store:taxes:create'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         // Anti-`?? 'iva'`: el default vive en el servicio por compatibilidad
         // con llamadas viejas; la vía agéntica lo exige explícito y falla
@@ -1680,6 +1683,7 @@ export function createWithholdingTools(
       },
       requiredPermissions: ['store:taxes:update'],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, _context): Promise<ToolPreview> => {
         const categoryId = toPositiveInt(args.category_id);
         if (!categoryId) {

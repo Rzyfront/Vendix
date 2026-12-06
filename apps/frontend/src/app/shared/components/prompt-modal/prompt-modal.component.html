@@ -11,8 +11,12 @@
       <p class="mb-4 text-text-secondary">{{ message() }}</p>
     }
     <app-input
+      [label]="label()"
+      [helperText]="shownHelperText()"
+      [maxlength]="maxLength()"
       [placeholder]="placeholder()"
-      [(ngModel)]="inputValue"
+      [ngModel]="inputValue"
+      (ngModelChange)="onValueChange($event)"
       (keyup.enter)="onConfirm()"
       [type]="inputType()"
       [step]="inputType() === 'number' ? '0.01' : undefined"
@@ -23,7 +27,7 @@
     <app-button variant="outline" (clicked)="onCancel()">{{
       cancelText()
     }}</app-button>
-    <app-button variant="primary" (clicked)="onConfirm()">{{
+    <app-button [variant]="confirmVariant()" (clicked)="onConfirm()">{{
       confirmText()
     }}</app-button>
   </div>

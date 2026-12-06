@@ -10,6 +10,7 @@ import {
   AddBookingChargeDto,
   CancelBookingInput,
   RegisterPrepayPaymentInput,
+  RegisterBookingDepositInput,
   DepositDecisionAction,
   DepositDecisionInput,
   RescheduleBookingDto,
@@ -26,7 +27,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
-import { AvailableProviderUser, RescheduleRequest } from '../interfaces/reservation.interface';
+import { AvailableProviderUser, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
 // can import the type from the service module. The interface lives in
@@ -342,6 +343,13 @@ export class ReservationsService {
       .pipe(map((response) => response.data || response));
   }
 
+  /** QUI-1166 «Registrar anticipo»: the consumable deposit ($0 rental) received in person; answers the `deposit` block. */
+  registerBookingDeposit(id: number, body: RegisterBookingDepositInput): Observable<unknown> {
+    return this.http
+      .post<any>(`${this.apiUrl}/${id}/deposit-payment`, body)
+      .pipe(map((response) => response.data || response));
+  }
+
   /** What happens with the deposit of a booking that did not show up (S17). */
   decideDeposit(id: number, body: DepositDecisionInput): Observable<{ action: DepositDecisionAction }> {
     return this.http
@@ -467,6 +475,8 @@ export class ReservationsService {
     providerId?: number,
     productVariantId?: number,
     includeBooked?: boolean,
+    /** QUI-1100: the booking being rescheduled; its own time is offered as free. */
+    excludeBookingId?: number,
   ): Observable<AvailabilitySlot[]> {
     let params = new HttpParams()
       .set('date_from', dateFrom)
@@ -486,10 +496,58 @@ export class ReservationsService {
     } else if (includeBooked === false) {
       params = params.set('include_booked', 'false');
     }
+    if (excludeBookingId) {
+      params = params.set('exclude_booking_id', excludeBookingId.toString());
+    }
 
     return this.http.get<any>(`${this.apiUrl}/availability/${productId}`, { params }).pipe(
       map((response) => response.data || response),
     );
+  }
+
+  /**
+   * QUI-1157 — professionals free at this exact time (the calendar's quick
+   * booking), read with the same rule the booking is saved with.
+   */
+  getFreeProvidersAt(
+    productId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+    productVariantId?: number | null,
+  ): Observable<FreeProvidersAtTime> {
+    let params = new HttpParams()
+      .set('date', date)
+      .set('start_time', startTime)
+      .set('end_time', endTime);
+    // QUI-1123 pulido: the variant's duration decides the end of a service of N days.
+    if (productVariantId) params = params.set('product_variant_id', String(productVariantId));
+    return this.http
+      .get<any>(`${this.apiUrl}/availability/${productId}/free-providers`, { params })
+      .pipe(map((response) => response.data || response));
+  }
+
+  /**
+   * QUI-1123 pulido — appointments of the professional that this booking would
+   * overlap, read before saving without checking the agenda (to warn, not block).
+   */
+  getProviderConflictsAt(
+    productId: number,
+    providerId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+    productVariantId?: number | null,
+  ): Observable<ProviderConflictsAtTime> {
+    let params = new HttpParams()
+      .set('provider_id', String(providerId))
+      .set('date', date)
+      .set('start_time', startTime)
+      .set('end_time', endTime);
+    if (productVariantId) params = params.set('product_variant_id', String(productVariantId));
+    return this.http
+      .get<any>(`${this.apiUrl}/availability/${productId}/provider-conflicts`, { params })
+      .pipe(map((response) => response.data || response));
   }
 
   /**
@@ -501,6 +559,8 @@ export class ReservationsService {
     dateFrom: string,
     dateTo: string,
     productId?: number,
+    /** QUI-1100: the booking being rescheduled; its own day is not counted as full. */
+    excludeBookingId?: number,
   ): Observable<ProviderDateInfo[]> {
     let params = new HttpParams()
       .set('date_from', dateFrom)
@@ -508,6 +568,9 @@ export class ReservationsService {
 
     if (productId) {
       params = params.set('product_id', productId.toString());
+    }
+    if (excludeBookingId) {
+      params = params.set('exclude_booking_id', excludeBookingId.toString());
     }
 
     return this.http.get<any>(`${this.apiUrl}/provider-dates/${providerId}`, { params }).pipe(

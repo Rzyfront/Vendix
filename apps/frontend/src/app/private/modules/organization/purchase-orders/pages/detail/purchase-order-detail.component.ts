@@ -87,7 +87,7 @@ const STATUS_BADGE_COLORS: Record<string, StickyHeaderBadgeColor> = {
 
       <div class="px-2 md:px-4 pb-4">
         @if (errorMessage(); as msg) {
-          <app-alert-banner variant="danger" title="Error" customClasses="mb-3">
+          <app-alert-banner variant="danger" heading="Error" customClasses="mb-3">
             {{ msg }}
           </app-alert-banner>
         }

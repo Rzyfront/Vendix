@@ -533,6 +533,30 @@ export class PosPaymentStepComponent implements OnInit {
       this.withholdingToCollect(),
     ),
   );
+  /**
+   * QUI-1160 (PR #1683 P1-2): a new counter sale with nothing of value ($0
+   * total, $0 subtotal, no discount) finishes without a payment method. Only a
+   * new sale charged here: not an edited or adopted order, a table bill or a
+   * delivery. The backend applies the same rule; a 100 % coupon keeps its method.
+   */
+  readonly allowNoCharge = computed<boolean>(() => {
+    const cart = this.cartState();
+    const summary = cart?.summary;
+    if (!cart || !summary || cart.items.length === 0) return false;
+    return (
+      this.autoExecute() &&
+      this.checkoutIntent() !== 'delivery' &&
+      this.editingOrderId() == null &&
+      cart.linkedOrderId == null &&
+      this.tableId() == null &&
+      this.sessionId() == null &&
+      Number(summary.total) === 0 &&
+      Number(summary.subtotal) === 0 &&
+      Number(summary.discountAmount ?? 0) === 0
+    );
+  });
+  /** True while the collector is on the «Sin costo» step (nothing to charge). */
+  readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
   /** Backend `resolveTip` uses gross products, never discounted total or shipping. */
   readonly tipBase = computed<number>(() => {
     const summary = this.cartState()?.summary;
@@ -1014,6 +1038,8 @@ export class PosPaymentStepComponent implements OnInit {
       // viaja con el pago para que el POS persista payments.bank_account_id en
       // processPosPaymentTransaction (CreatePosPaymentDto).
       bank_account_id: submit.bankAccountId,
+      // QUI-1160: nothing to charge; the service sends no payment method.
+      ...(submit.noCharge === true ? { noCharge: true } : {}),
       ...(submit.tip != null && submit.tip > 0
         ? {
             tip_amount: submit.tip,
@@ -1270,23 +1296,25 @@ export class PosPaymentStepComponent implements OnInit {
 
     this.processing.set(true);
 
-    const request$ =
-      terms.type === 'free'
-        ? this.paymentService.processCreditSale(this.cartState()!, 'current_user')
-        : this.paymentService.processCreditSaleWithTerms(
-            this.cartState()!,
-            {
-              num_installments: terms.numInstallments,
-              frequency: terms.frequency,
-              first_installment_date: terms.firstInstallmentDate,
-              interest_rate: terms.interestRate,
-              interest_type: terms.interestType,
-              initial_payment: terms.initialPayment,
-              initial_payment_method_id: terms.initialPaymentMethodId,
-            },
-            'current_user',
-            'installments',
-          );
+    // QUI-1159 — libre y cuotas viajan por el mismo endpoint con su
+    // `credit_type`: el abono inicial (y la cuenta de destino si fue
+    // transferencia) se registra en ambos. Antes «Libre» iba sin términos y
+    // el abono se perdía.
+    const request$ = this.paymentService.processCreditSaleWithTerms(
+      this.cartState()!,
+      {
+        num_installments: terms.numInstallments,
+        frequency: terms.frequency,
+        first_installment_date: terms.firstInstallmentDate,
+        interest_rate: terms.interestRate,
+        interest_type: terms.interestType,
+        initial_payment: terms.initialPayment,
+        initial_payment_method_id: terms.initialPaymentMethodId,
+        initial_payment_bank_account_id: terms.initialPaymentBankAccountId,
+      },
+      'current_user',
+      terms.type,
+    );
 
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (response) => {

@@ -14,6 +14,8 @@ export const payrollRoutes: Routes = [
             moduleTitle: 'Nómina',
             moduleIcon: 'banknote',
             moduleBackRoute: '/admin/fiscal',
+            // F4-R1, F4-R7: plan notice and setup band of Nómina.
+            moduleFiscalNotice: { family: 'payroll', area: 'payroll' },
             moduleTabs: [
                 {
                     id: 'employees',

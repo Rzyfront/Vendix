@@ -9,3 +9,4 @@ export {
   UVT_MAX_YEAR,
   UVT_MAX_VALUE_COP,
 } from './create-uvt-value.dto';
+export * from './late-withholding.dto';

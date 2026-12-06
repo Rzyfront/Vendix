@@ -1,3 +1,4 @@
+import { outputLogTx } from '../../../../testing/production-output-log.mock';
 import { Prisma } from '@prisma/client';
 import { ProductionOrdersService } from '../../production/production-orders.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -58,6 +59,7 @@ describe('ProductionOrdersService.complete — allowPartialBatch', () => {
             })),
           },
           // `complete()` persists planned vs consumed per supply for every order.
+          ...outputLogTx(),
           production_order_lines: {
             findMany: jest.fn().mockResolvedValue([]),
             createMany: jest.fn().mockResolvedValue({ count: 1 }),

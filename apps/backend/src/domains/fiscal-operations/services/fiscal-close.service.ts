@@ -9,6 +9,12 @@ import { GlobalPrismaService } from '../../../prisma/services/global-prisma.serv
 import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import {
+  isStoreViewOfEntity,
+  mergeVisibility,
+  projectCloseSessionForStore,
+  visibilityFragment,
+} from './fiscal-store-visibility.util';
+import {
   buildDateRangeFilter,
   resolveFiscalPeriodRange,
   type FiscalCloseType,
@@ -21,6 +27,12 @@ import {
   ReopenFiscalCloseDto,
 } from '../dto/fiscal-operations.dto';
 import { FiscalAuditService } from './fiscal-audit.service';
+import {
+  REPORT_ENTRY_STATUSES,
+  accountSection,
+  isProfitAndLoss,
+  signedBySection,
+} from '../../store/accounting/reports/accounting-reports.service';
 
 export interface FiscalClosePreviewCheck {
   check_key: string;
@@ -36,6 +48,72 @@ export interface FiscalClosePreview {
   checks: FiscalClosePreviewCheck[];
 }
 
+export type AnnualCloseSection =
+  | 'revenue'
+  | 'cost_of_sales'
+  | 'production_cost'
+  | 'operating_expense';
+
+export interface AnnualCloseAccountRow {
+  account_code: string;
+  account_name: string;
+  section: AnnualCloseSection;
+  /** Signed like the income statement (revenue on the credit side). */
+  balance: number;
+}
+
+export interface AnnualCloseResults extends Record<AnnualCloseSection, number> {
+  net_income: number;
+  accounts: AnnualCloseAccountRow[];
+}
+
+export interface AnnualCloseSimulation {
+  period_year: number;
+  period_start: Date;
+  period_end: Date;
+  session: {
+    status: string;
+    closed_at: Date | null;
+    reopened_at: Date | null;
+    reopen_reason: string | null;
+  } | null;
+  fiscal_period: { name: string; status: string } | null;
+  checks: FiscalClosePreviewCheck[];
+  already_closed: boolean;
+  store_view_of_entity: boolean;
+  can_close: boolean;
+  /** `null` when a store reads the organization's NIT (no amounts). */
+  results: AnnualCloseResults | null;
+  /** The module's close records no closing entry today. */
+  closing_entries: never[];
+}
+
+type EvaluatedFiscalCloseCheckStatus = 'failed' | 'warning' | 'passed';
+
+interface EvaluatedFiscalCloseCheck {
+  check_key: string;
+  title: string;
+  description: string;
+  blocking: boolean;
+  status: EvaluatedFiscalCloseCheckStatus;
+  result_summary: string;
+  metadata: Prisma.InputJsonObject;
+}
+
+/** A check result after keeping its audited manual override. */
+interface FiscalCloseCheckWithOverride {
+  check_key: string;
+  title: string;
+  description: string;
+  blocking: boolean;
+  status: EvaluatedFiscalCloseCheckStatus | 'manually_overridden';
+  result_summary: string;
+  metadata: Prisma.InputJsonObject;
+  preserveOverride: boolean;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 @Injectable()
 export class FiscalCloseService {
   constructor(
@@ -45,7 +123,7 @@ export class FiscalCloseService {
   ) {}
 
   async list(contexts: FiscalOperationsContext[], query: FiscalCloseQueryDto) {
-    return this.prisma.fiscal_close_sessions.findMany({
+    const sessions = await this.prisma.fiscal_close_sessions.findMany({
       where: {
         ...this.whereForContexts(contexts),
         ...(query.status ? { status: query.status } : {}),
@@ -59,9 +137,20 @@ export class FiscalCloseService {
         checks: { orderBy: { id: 'asc' } },
       },
     });
+    return sessions.map((session) =>
+      projectCloseSessionForStore(session, contexts),
+    );
   }
 
   async findOne(contexts: FiscalOperationsContext[], id: number) {
+    return projectCloseSessionForStore(
+      await this.loadOne(contexts, id),
+      contexts,
+    );
+  }
+
+  /** Lectura sin proyección: la usan las acciones que necesitan la fila entera. */
+  private async loadOne(contexts: FiscalOperationsContext[], id: number) {
     const session = await this.prisma.fiscal_close_sessions.findFirst({
       where: { ...this.whereForContexts(contexts), id },
       include: {
@@ -146,8 +235,11 @@ export class FiscalCloseService {
   }
 
   async runChecks(contexts: FiscalOperationsContext[], sessionId: number) {
-    const session = await this.findOne(contexts, sessionId);
-    if (session.status === 'closed' || session.status === 'cancelled') throw new BadRequestException('Closed or cancelled fiscal close sessions cannot be rechecked');
+    const session = await this.loadOne(contexts, sessionId);
+    if (session.status === 'closed' || session.status === 'cancelled')
+      throw new BadRequestException(
+        'Closed or cancelled fiscal close sessions cannot be rechecked',
+      );
     const results = await this.evaluateChecks(session);
     const existingChecks = await this.prisma.fiscal_close_checks.findMany({
       where: { close_session_id: session.id },
@@ -157,35 +249,10 @@ export class FiscalCloseService {
         metadata: true,
       },
     });
-    const existingByKey = new Map(
-      existingChecks.map((check) => [check.check_key, check]),
+    const persistedResults = this.withPersistedOverrides(
+      results,
+      existingChecks,
     );
-    const persistedResults = results.map((result) => {
-      const existing = existingByKey.get(result.check_key);
-      const preserveOverride =
-        existing?.status === 'manually_overridden' &&
-        result.blocking &&
-        result.status === 'failed';
-
-      if (!preserveOverride) {
-        return { ...result, preserveOverride: false };
-      }
-
-      return {
-        ...result,
-        status: 'manually_overridden' as const,
-        preserveOverride: true,
-        metadata: {
-          ...((existing.metadata as Record<string, unknown> | null) ?? {}),
-          latest_check_result: {
-            status: result.status,
-            result_summary: result.result_summary,
-            metadata: result.metadata,
-            checked_at: new Date().toISOString(),
-          },
-        },
-      };
-    });
     const hasBlockingFailure = persistedResults.some(
       (result) => result.blocking && result.status === 'failed',
     );
@@ -249,7 +316,7 @@ export class FiscalCloseService {
       });
     });
 
-    const updated = await this.findOne(contexts, session.id);
+    const updated = await this.loadOne(contexts, session.id);
     await this.audit.logForResource(updated, {
       event_type: 'fiscal.close.checks_run',
       resource_type: 'fiscal_close_session',
@@ -340,7 +407,7 @@ export class FiscalCloseService {
     checkId: number,
     dto: OverrideFiscalCloseCheckDto,
   ) {
-    const session = await this.findOne(contexts, sessionId);
+    const session = await this.loadOne(contexts, sessionId);
     const check = await this.prisma.fiscal_close_checks.findFirst({
       where: { id: checkId, close_session_id: sessionId },
     });
@@ -376,8 +443,11 @@ export class FiscalCloseService {
   }
 
   async approveClose(contexts: FiscalOperationsContext[], sessionId: number) {
-    const session = await this.findOne(contexts, sessionId);
-    if (session.status === 'closed' || session.status === 'cancelled') throw new BadRequestException('Closed or cancelled fiscal close sessions cannot be approved');
+    const session = await this.loadOne(contexts, sessionId);
+    if (session.status === 'closed' || session.status === 'cancelled')
+      throw new BadRequestException(
+        'Closed or cancelled fiscal close sessions cannot be approved',
+      );
     const blockingFailures = session.checks.filter(
       (check) => check.blocking && check.status === 'failed',
     );
@@ -406,7 +476,7 @@ export class FiscalCloseService {
   }
 
   async close(contexts: FiscalOperationsContext[], sessionId: number) {
-    const session = await this.findOne(contexts, sessionId);
+    const session = await this.loadOne(contexts, sessionId);
     if (session.status !== 'approved' && session.status !== 'ready') {
       throw new BadRequestException('Fiscal close must be approved or ready');
     }
@@ -476,7 +546,7 @@ export class FiscalCloseService {
     sessionId: number,
     dto: ReopenFiscalCloseDto,
   ) {
-    const session = await this.findOne(contexts, sessionId);
+    const session = await this.loadOne(contexts, sessionId);
     if (session.status !== 'closed') {
       throw new BadRequestException('Only closed sessions can be reopened');
     }
@@ -512,7 +582,237 @@ export class FiscalCloseService {
     return reopened;
   }
 
-  private async evaluateChecks(session: any) {
+  /**
+   * A blocking check that still fails keeps its audited manual override
+   * (same rule for the persisted re-check and for the annual simulation).
+   */
+  private withPersistedOverrides(
+    results: EvaluatedFiscalCloseCheck[],
+    existingChecks: Array<{
+      check_key: string;
+      status: string;
+      metadata: unknown;
+    }>,
+  ): FiscalCloseCheckWithOverride[] {
+    const existingByKey = new Map(
+      existingChecks.map((check) => [check.check_key, check]),
+    );
+    return results.map((result): FiscalCloseCheckWithOverride => {
+      const existing = existingByKey.get(result.check_key);
+      const preserveOverride =
+        existing?.status === 'manually_overridden' &&
+        result.blocking &&
+        result.status === 'failed';
+
+      if (!preserveOverride) {
+        return {
+          ...result,
+          preserveOverride: false,
+        };
+      }
+
+      return {
+        ...result,
+        status: 'manually_overridden',
+        preserveOverride: true,
+        metadata: {
+          ...((existing.metadata as Record<string, unknown> | null) ?? {}),
+          latest_check_result: {
+            status: result.status,
+            result_summary: result.result_summary,
+            metadata: result.metadata,
+            checked_at: new Date().toISOString(),
+          },
+        } as Prisma.InputJsonObject,
+      };
+    });
+  }
+
+  /**
+   * FV7 · TV7 — read-only simulation of the year-end close («cierre anual»).
+   *
+   * Never writes: no session, no checks, no audit. It answers what the annual
+   * close of the module does today, with real data only:
+   *  - the annual session of the year (if any) and its status;
+   *  - the accounting period that covers the whole year (if any), the one the
+   *    close marks as closed;
+   *  - the close checks evaluated in memory, keeping audited overrides;
+   *  - the year's profit-and-loss balances (PUC classes 4-7) from posted and
+   *    voided entries, as the reports read them.
+   *
+   * The close records no closing entry: `closing_entries` is always empty
+   * because the module does not generate one (nothing is invented here).
+   * Under a store view of the organization's NIT the amounts are not shown.
+   */
+  async simulateAnnualClose(
+    context: FiscalOperationsContext,
+    period_year: number,
+  ): Promise<AnnualCloseSimulation> {
+    const period = resolveFiscalPeriodRange({
+      period_year,
+      close_type: 'annual',
+    });
+    const storeView = isStoreViewOfEntity([context]);
+
+    const [existing, fiscalPeriod] = await Promise.all([
+      this.prisma.fiscal_close_sessions.findFirst({
+        where: {
+          organization_id: context.organization_id,
+          accounting_entity_id: context.accounting_entity_id,
+          close_type: 'annual',
+          period_year,
+          period_month: null,
+        },
+        orderBy: { id: 'desc' },
+        include: {
+          checks: { orderBy: { id: 'asc' } },
+          fiscal_period: { select: { name: true, status: true } },
+        },
+      }),
+      // Only used when there is no session yet: `createCloseSession` binds
+      // the period with this same lookup, and `close()` then closes the
+      // period bound to the session (never a later lookup).
+      this.prisma.fiscal_periods.findFirst({
+        where: {
+          organization_id: context.organization_id,
+          accounting_entity_id: context.accounting_entity_id,
+          start_date: period.period_start,
+          end_date: period.period_end,
+        },
+        select: { name: true, status: true },
+      }),
+    ]);
+
+    const evaluated = await this.evaluateChecks({
+      organization_id: context.organization_id,
+      store_id: context.store_id,
+      accounting_entity_id: context.accounting_entity_id,
+      period_year,
+      period_month: null,
+      period_start: period.period_start,
+      period_end: period.period_end,
+    });
+    const checks = this.withPersistedOverrides(
+      evaluated,
+      (existing?.checks ?? []).map((check) => ({
+        check_key: check.check_key,
+        status: String(check.status),
+        metadata: check.metadata,
+      })),
+    ).map((check) => ({
+      check_key: check.check_key,
+      title: check.title,
+      blocking: check.blocking,
+      status: String(check.status),
+      result_summary: storeView ? null : (check.result_summary ?? null),
+    }));
+
+    const closedPeriod = existing ? existing.fiscal_period : fiscalPeriod;
+    const already_closed = existing?.status === 'closed';
+    const cancelled = existing?.status === 'cancelled';
+    const blocking_failed = checks.some(
+      (check) => check.blocking && check.status === 'failed',
+    );
+
+    return {
+      period_year,
+      period_start: period.period_start,
+      period_end: period.period_end,
+      session: existing
+        ? {
+            status: String(existing.status),
+            closed_at: existing.closed_at ?? null,
+            reopened_at: existing.reopened_at ?? null,
+            reopen_reason: existing.reopen_reason ?? null,
+          }
+        : null,
+      fiscal_period: closedPeriod
+        ? { name: closedPeriod.name, status: String(closedPeriod.status) }
+        : null,
+      checks,
+      already_closed,
+      store_view_of_entity: storeView,
+      can_close: !storeView && !already_closed && !cancelled && !blocking_failed,
+      results: storeView
+        ? null
+        : await this.profitAndLossForRange(
+            context.accounting_entity_id,
+            period.period_start,
+            period.period_end,
+          ),
+      closing_entries: [],
+    };
+  }
+
+  /** P&L balances of a range, signed like the income statement. */
+  private async profitAndLossForRange(
+    accounting_entity_id: number,
+    from: Date,
+    to: Date,
+  ): Promise<AnnualCloseResults> {
+    const grouped = await this.prisma.accounting_entry_lines.groupBy({
+      by: ['account_id'],
+      where: {
+        entry: {
+          accounting_entity_id,
+          entry_date: buildDateRangeFilter(from, to),
+          status: { in: REPORT_ENTRY_STATUSES },
+        },
+      },
+      _sum: { debit_amount: true, credit_amount: true },
+    });
+    const accounts = grouped.length
+      ? await this.prisma.chart_of_accounts.findMany({
+          where: { id: { in: grouped.map((row) => row.account_id) } },
+          select: { id: true, code: true, name: true, account_type: true },
+        })
+      : [];
+    const byId = new Map(accounts.map((account) => [account.id, account]));
+
+    const totals: Record<AnnualCloseSection, number> = {
+      revenue: 0,
+      cost_of_sales: 0,
+      production_cost: 0,
+      operating_expense: 0,
+    };
+    const rows: AnnualCloseAccountRow[] = [];
+    for (const line of grouped) {
+      const account = byId.get(line.account_id);
+      if (!account) continue;
+      const section = accountSection(account.code, account.account_type);
+      if (!isProfitAndLoss(section)) continue;
+      const balance = signedBySection(
+        section,
+        Number(line._sum.debit_amount ?? 0),
+        Number(line._sum.credit_amount ?? 0),
+      );
+      if (balance === 0) continue;
+      const key = section as AnnualCloseSection;
+      totals[key] = round2(totals[key] + balance);
+      rows.push({
+        account_code: account.code,
+        account_name: account.name,
+        section: key,
+        balance,
+      });
+    }
+    rows.sort((a, b) => a.account_code.localeCompare(b.account_code));
+
+    return {
+      ...totals,
+      net_income: round2(
+        totals.revenue -
+          totals.cost_of_sales -
+          totals.production_cost -
+          totals.operating_expense,
+      ),
+      accounts: rows,
+    };
+  }
+
+  private async evaluateChecks(
+    session: any,
+  ): Promise<EvaluatedFiscalCloseCheck[]> {
     const periodRange = buildDateRangeFilter(
       session.period_start,
       session.period_end,
@@ -529,6 +829,7 @@ export class FiscalCloseService {
       postedLines,
       overdueAr,
       overdueAp,
+      inventoryTrackedProducts,
     ] = await Promise.all([
       this.prisma.fiscal_transmissions.count({
         where: {
@@ -640,6 +941,19 @@ export class FiscalCloseService {
           due_date: { lt: session.period_end },
         },
       }),
+      // Service-only businesses (no inventory-tracked products) have nothing
+      // to value, so the valuation check must not block their close.
+      this.prisma.products.count({
+        where: {
+          track_inventory: true,
+          product_type: { not: 'service' },
+          state: { not: 'archived' },
+          stores: {
+            organization_id: session.organization_id,
+            ...(session.store_id ? { id: session.store_id } : {}),
+          },
+        },
+      }),
     ]);
 
     const debit = postedLines.reduce(
@@ -652,7 +966,7 @@ export class FiscalCloseService {
     );
     const byKey: Record<
       string,
-      { count?: number; passed: boolean; metadata?: Record<string, unknown> }
+      { count?: number; passed: boolean; metadata?: Prisma.InputJsonObject }
     > = {
       dian_invoices_all_accepted: {
         count: pendingInvoices,
@@ -676,7 +990,7 @@ export class FiscalCloseService {
       },
       inventory_valuation_complete: {
         count: inventorySnapshots,
-        passed: inventorySnapshots > 0,
+        passed: inventoryTrackedProducts === 0 || inventorySnapshots > 0,
       },
       tax_declarations_ready: {
         count: openDeclarationObligations,
@@ -714,25 +1028,32 @@ export class FiscalCloseService {
           ? `Revisión pendiente: ${result.count ?? 'diferencia detectada'}`
           : 'Sin hallazgos bloqueantes',
         metadata: result.metadata ?? { count: result.count ?? 0 },
-      } as const;
+      };
     });
   }
 
   private whereForContexts(
     contexts: FiscalOperationsContext[],
   ): Prisma.fiscal_close_sessionsWhereInput {
+    const fragment = visibilityFragment('fiscal_close_sessions', contexts);
     if (contexts.length === 1) {
-      return {
-        organization_id: contexts[0].organization_id,
-        accounting_entity_id: contexts[0].accounting_entity_id,
-      };
+      return mergeVisibility(
+        {
+          organization_id: contexts[0].organization_id,
+          accounting_entity_id: contexts[0].accounting_entity_id,
+        },
+        fragment,
+      );
     }
 
-    return {
-      organization_id: contexts[0].organization_id,
-      accounting_entity_id: {
-        in: contexts.map((context) => context.accounting_entity_id),
+    return mergeVisibility(
+      {
+        organization_id: contexts[0].organization_id,
+        accounting_entity_id: {
+          in: contexts.map((context) => context.accounting_entity_id),
+        },
       },
-    };
+      fragment,
+    );
   }
 }

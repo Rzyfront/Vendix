@@ -10,10 +10,16 @@ import {
   FiscalStatusBlock,
   FiscalStatusReadResult,
   FiscalWizardStepId,
+  FiscalStatusScope,
   fiscalAreaHasPendingSignal,
+  fiscalStatusScopeFor,
 } from '../models/fiscal-status.model';
+import { FiscalPendingService } from './fiscal-pending.service';
+import { PendingItem } from '../models/fiscal-pending.model';
 import { WizardPrefill } from '../models/wizard-prefill.model';
-import { parseApiError } from '../utils/parse-api-error';
+import { DEFAULT_ERROR_MESSAGE } from '../utils/error-messages';
+import { NETWORK_ERROR_MESSAGE } from '../utils/api-error-handler';
+import { parseApiError, type ApiMissingItem } from '../utils/parse-api-error';
 
 /**
  * Server-side confirmation, per area, of which wizard steps the backend
@@ -30,12 +36,17 @@ const FISCAL_WIZARD_DRAFT_PREFIX = 'vendix:fiscal-wizard-draft:v2:';
 /** Pre-v2 keys carried no tenant identity; they are purged, never read. */
 const LEGACY_FISCAL_WIZARD_DRAFT_PREFIX = 'vendix:fiscal-wizard-draft:';
 
+/** W-05 · DT-83: terminar el asistente sin elegir ninguna área. */
+export const FISCAL_AREAS_REQUIRED_MESSAGE =
+  'Elige al menos un área fiscal (por ejemplo facturación electrónica) para continuar.';
+
 @Injectable({
   providedIn: 'root',
 })
 export class FiscalActivationWizardService {
   private readonly http = inject(HttpClient);
   private readonly authFacade = inject(AuthFacade);
+  private readonly pendingService = inject(FiscalPendingService);
 
   readonly selectedAreas = signal<FiscalArea[]>([]);
   readonly currentStepIndex = signal(0);
@@ -44,6 +55,14 @@ export class FiscalActivationWizardService {
   readonly loading = signal(false);
   readonly submitting = signal(false);
   readonly error = signal<string | null>(null);
+  private readonly missingOfError = signal<ApiMissingItem[]>([]);
+  /**
+   * «Qué falta y cómo completarlo» del último error (`FISCAL_PROCESS_NOT_READY`).
+   * Vacío cuando no hay error o el error no trae lista.
+   */
+  readonly errorMissing = computed(() =>
+    this.error() ? this.missingOfError() : [],
+  );
   /**
    * Aggregated read-only snapshot of every existing tenant source the wizard
    * would otherwise ask the user to re-enter. Populated by {@link loadPrefill}
@@ -67,6 +86,16 @@ export class FiscalActivationWizardService {
   readonly finalizeMissingSteps = signal<FinalizeMissingSteps>({});
 
   /**
+   * F5-R12: avisos («Así no va a funcionar la emisión») que cada paso dejó al
+   * guardarse con datos incompletos o inválidos. El stepper marca el paso
+   * «Con pendientes» mientras haya avisos; nunca «Hecho».
+   */
+  readonly stepWarnings = signal<Partial<Record<FiscalWizardStepId, string[]>>>({});
+
+  /** Pendientes que respondió el último `finalize` (F5-R3, R13). */
+  readonly finalizePending = signal<PendingItem[]>([]);
+
+  /**
    * Scope of the **logged-in user**, used to decide which API surface to hit
    * (`/store/*` vs `/organization/*`). This is intentionally distinct from
    * `lastStatus()?.fiscal_scope`, which describes where the *organization*
@@ -76,8 +105,8 @@ export class FiscalActivationWizardService {
    *
    * Lowercase to plug directly into URL segments.
    */
-  readonly userScope = computed<'store' | 'organization'>(() =>
-    this.authFacade.selectedAppType() === 'ORG_ADMIN' ? 'organization' : 'store',
+  readonly userScope = computed<FiscalStatusScope>(() =>
+    fiscalStatusScopeFor(this.authFacade.selectedAppType()),
   );
 
   readonly stepSequence = computed(() =>
@@ -203,6 +232,23 @@ export class FiscalActivationWizardService {
       'payroll_config',
     ]);
 
+  /** Registra (o limpia, con `[]`) los avisos con que quedó un paso. */
+  setStepWarnings(step: FiscalWizardStepId, warnings: readonly string[]): void {
+    this.stepWarnings.update((current) => {
+      const next = { ...current };
+      if (warnings.length) next[step] = [...warnings];
+      else delete next[step];
+      return next;
+    });
+  }
+
+  /** Avanza un paso sin guardar (el paso quedó incompleto: sigue «Con pendientes»). */
+  skipStep(): void {
+    this.currentStepIndex.update((index) =>
+      Math.min(index + 1, this.stepSequence().length - 1),
+    );
+  }
+
   /** True when the step is backed by a concrete datum (see {@link dataSteps}). */
   isDataStep(step: FiscalWizardStepId): boolean {
     return this.dataSteps.has(step);
@@ -234,7 +280,7 @@ export class FiscalActivationWizardService {
       this.authFacade.patchFiscalStatus(data.fiscal_status);
       return data;
     } catch (error: any) {
-      this.error.set(this.messageFromError(error));
+      this.setError(error);
       throw error;
     } finally {
       this.loading.set(false);
@@ -264,7 +310,7 @@ export class FiscalActivationWizardService {
       this.prefill.set(data);
       return data;
     } catch (error: any) {
-      this.error.set(this.messageFromError(error));
+      this.setError(error);
       // Surface the error but keep the wizard usable (empty prefill is
       // non-fatal — steps just fall back to their default empty forms).
       throw error;
@@ -357,6 +403,10 @@ export class FiscalActivationWizardService {
 
   async startWizard(areas: FiscalArea[]): Promise<FiscalStatusReadResult> {
     const selected = Array.from(new Set(areas));
+    if (selected.length === 0) {
+      this.error.set(FISCAL_AREAS_REQUIRED_MESSAGE);
+      throw new Error(FISCAL_AREAS_REQUIRED_MESSAGE);
+    }
     this.selectedAreas.set(selected);
     this.currentStepIndex.set(1);
     this.submitting.set(true);
@@ -374,7 +424,7 @@ export class FiscalActivationWizardService {
       this.authFacade.patchFiscalStatus(data.fiscal_status);
       return data;
     } catch (error: any) {
-      this.error.set(this.messageFromError(error));
+      this.setError(error);
       throw error;
     } finally {
       this.submitting.set(false);
@@ -403,7 +453,7 @@ export class FiscalActivationWizardService {
         Math.min(index + 1, this.stepSequence().length - 1),
       );
     } catch (error: any) {
-      this.error.set(this.messageFromError(error));
+      this.setError(error);
       throw error;
     } finally {
       this.submitting.set(false);
@@ -443,6 +493,10 @@ export class FiscalActivationWizardService {
       const data = this.unwrap<FiscalStatusReadResult>(result);
       this.lastStatus.set(data);
       this.authFacade.patchFiscalStatus(data.fiscal_status);
+      // F5: terminar ya no falla por pasos faltantes; la respuesta trae lo
+      // que queda pendiente y es la misma lista que verá Operación fiscal.
+      this.finalizePending.set(data.pending ?? []);
+      this.pendingService.setFromFinalize(data.pending);
       // Activation succeeded: the legal-data draft is now committed server-side,
       // so the local UX draft is stale and must be dropped for this context.
       this.clearWizardDraft();
@@ -470,7 +524,7 @@ export class FiscalActivationWizardService {
         // for this turn.
         void this.loadPrefill(true).catch(() => undefined);
       } else {
-        this.error.set(this.messageFromError(error));
+        this.setError(error);
       }
       throw error;
     } finally {
@@ -505,11 +559,7 @@ export class FiscalActivationWizardService {
   }
 
   private baseUrl(): string {
-    const scope =
-      this.authFacade.selectedAppType() === 'ORG_ADMIN'
-        ? 'organization'
-        : 'store';
-    return `${environment.apiUrl}/${scope}/settings/fiscal-status`;
+    return `${environment.apiUrl}/${this.userScope()}/settings/fiscal-status`;
   }
 
   /**
@@ -621,25 +671,28 @@ export class FiscalActivationWizardService {
     return (payload?.data ?? payload) as T;
   }
 
+  /**
+   * Guarda el error del asistente: el mensaje en español del código (FQ2 ·
+   * W-05) y, si trae, la lista de pendientes. Nunca el texto crudo de Nest en
+   * inglés ni `Http failure response…`.
+   */
+  private setError(error: any): void {
+    this.missingOfError.set(parseApiError(error).missing ?? []);
+    this.error.set(this.messageFromError(error));
+  }
+
   private messageFromError(error: any): string {
-    const fallback = 'No fue posible actualizar el manejo fiscal.';
-    const candidates = [
-      error?.error?.error?.message,
-      error?.error?.message,
-      error?.message,
-    ];
-    for (const candidate of candidates) {
-      if (typeof candidate === 'string' && candidate.trim().length > 0) {
-        return candidate;
-      }
-      if (
-        candidate &&
-        typeof candidate === 'object' &&
-        typeof (candidate as any).message === 'string'
-      ) {
-        return (candidate as any).message;
-      }
+    if (error?.status === 0) return NETWORK_ERROR_MESSAGE;
+    const parsed = parseApiError(error);
+    if (
+      parsed.errorCode === 'FISCAL_STATUS_WIZARD_STEP_INVALID' &&
+      /fiscal area/i.test(parsed.devMessage ?? '')
+    ) {
+      return FISCAL_AREAS_REQUIRED_MESSAGE;
     }
-    return fallback;
+    if (parsed.userMessage !== DEFAULT_ERROR_MESSAGE) {
+      return parsed.userMessage;
+    }
+    return 'No fue posible actualizar el manejo fiscal.';
   }
 }

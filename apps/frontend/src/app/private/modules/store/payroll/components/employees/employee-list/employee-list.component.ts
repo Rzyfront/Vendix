@@ -141,7 +141,8 @@ export class EmployeeListComponent {
           Ventas: 'success',
         },
       },
-      transform: (val: any) => this.getCostCenterLabel(val),
+      // FV6 fix1: el nombre del centro de la tienda; sin centro, el del grupo.
+      transform: (val: any, row?: any) => row?.cost_center_ref?.name ?? this.getCostCenterLabel(val),
     },
     {
       key: 'base_salary',

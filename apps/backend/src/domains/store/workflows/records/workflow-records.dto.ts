@@ -16,12 +16,11 @@ import {
 } from 'class-validator';
 import { WORKFLOW_KEY_PATTERN } from '@common/workflows/contract';
 import { REFERENCE_PREFIX_PATTERN } from './workflow-record-fields';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /** The value exactly as the client sent it (no implicit conversion). */
 const rawValue = ({ obj, key }: { obj: Record<string, unknown>; key: string }) => obj[key];
 
-const toBool = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value === 'true' : value;
 
 export class CreateWorkflowCollectionDto {
   @IsString() @IsNotEmpty() @MaxLength(120) name!: string;
@@ -50,7 +49,7 @@ export class UpdateWorkflowCollectionDto {
 }
 
 export class WorkflowCollectionsQueryDto {
-  @IsOptional() @Transform(toBool) @IsBoolean() include_archived?: boolean;
+  @IsOptional() @QueryBoolean() @IsBoolean() include_archived?: boolean;
 }
 
 export class CreateWorkflowRecordDto {
@@ -70,12 +69,12 @@ export class WorkflowRecordsQueryDto {
   @IsOptional() @IsString() @MaxLength(100) search?: string;
   @IsOptional() @IsIn(['created_at', 'updated_at', 'title', 'reference']) sort_by?: string;
   @IsOptional() @IsIn(['asc', 'desc']) sort_order?: 'asc' | 'desc';
-  @IsOptional() @Transform(toBool) @IsBoolean() include_archived?: boolean;
+  @IsOptional() @QueryBoolean() @IsBoolean() include_archived?: boolean;
 }
 
 /** `GET records/:id`: an archived record is only returned when asked for. */
 export class WorkflowRecordGetQueryDto {
-  @IsOptional() @Transform(toBool) @IsBoolean() include_archived?: boolean;
+  @IsOptional() @QueryBoolean() @IsBoolean() include_archived?: boolean;
 }
 
 export class StartWorkflowOnRecordDto {

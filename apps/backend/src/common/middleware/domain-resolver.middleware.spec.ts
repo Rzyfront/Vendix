@@ -193,6 +193,82 @@ describe('DomainResolverMiddleware tenant validation (D.3 / F-042)', () => {
     expect(cache.set).not.toHaveBeenCalled();
   });
 
+  describe('precedencia de hostname (QUI-569)', () => {
+    it('Host del viewer gana sobre x-forwarded-host: resuelve y cachea tenant-A', async () => {
+      const req = makeReq({
+        headers: {
+          host: 'tienda-a.com',
+          'x-forwarded-host': 'tienda-b.com',
+        },
+      });
+
+      await middleware.use(req, makeRes(), next as unknown as NextFunction);
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(publicDomains.resolveDomain).toHaveBeenCalledWith('tienda-a.com');
+      expect(publicDomains.resolveDomain).not.toHaveBeenCalledWith(
+        'tienda-b.com',
+      );
+      expect(cache.get).toHaveBeenCalledWith('domain:tienda-a.com');
+      expect(cache.set).toHaveBeenCalledWith(
+        'domain:tienda-a.com',
+        { store_id: 9, organization_id: 1 },
+        300_000,
+      );
+      expect((req as any).domain_context).toEqual({
+        store_id: 9,
+        organization_id: 1,
+      });
+    });
+
+    it('Host de la propia API cae a x-forwarded-host (tenant-B)', async () => {
+      const req = makeReq({
+        headers: {
+          host: 'api.vendix.online',
+          'x-forwarded-host': 'tienda-b.com',
+        },
+      });
+
+      await middleware.use(req, makeRes(), next as unknown as NextFunction);
+
+      expect(publicDomains.resolveDomain).toHaveBeenCalledWith('tienda-b.com');
+      expect(cache.set).toHaveBeenCalledWith(
+        'domain:tienda-b.com',
+        { store_id: 9, organization_id: 1 },
+        300_000,
+      );
+    });
+
+    it('normaliza mayúsculas y puerto del Host', async () => {
+      const req = makeReq({ headers: { host: 'Tienda-A.COM:4200' } });
+
+      await middleware.use(req, makeRes(), next as unknown as NextFunction);
+
+      expect(publicDomains.resolveDomain).toHaveBeenCalledWith('tienda-a.com');
+      expect(cache.get).toHaveBeenCalledWith('domain:tienda-a.com');
+    });
+
+    it('x-store-id sigue teniendo prioridad sobre Host y x-forwarded-host', async () => {
+      const req = makeReq({
+        headers: {
+          'x-store-id': '10',
+          host: 'tienda-a.com',
+          'x-forwarded-host': 'tienda-b.com',
+        },
+      });
+
+      await middleware.use(req, makeRes(), next as unknown as NextFunction);
+
+      expect(publicDomains.resolveByStoreId).toHaveBeenCalledWith(10);
+      expect(publicDomains.resolveDomain).not.toHaveBeenCalled();
+      expect(cache.set).toHaveBeenCalledWith(
+        'domain:store:10',
+        { store_id: 10, organization_id: 1 },
+        300_000,
+      );
+    });
+  });
+
   it('isValidTenantId: solo dígitos, > 0, entero seguro', () => {
     for (const good of ['1', '10', '007'])
       expect(isValidTenantId(good)).toBe(true);

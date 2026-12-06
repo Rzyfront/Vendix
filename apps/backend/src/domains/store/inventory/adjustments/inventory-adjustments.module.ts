@@ -14,6 +14,7 @@ import { ResponseModule } from '@common/responses/response.module';
 import { S3Module } from '@common/services/s3.module';
 import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
 import { StoreSkuGeneratorService } from './store-sku-generator.service';
+import { ProductReservationsService } from './product-reservations.service';
 import { SettingsModule } from '../../settings/settings.module';
 
 @Module({
@@ -25,6 +26,7 @@ import { SettingsModule } from '../../settings/settings.module';
     InventoryCountScannerService,
     StockLevelManager,
     StoreSkuGeneratorService,
+    ProductReservationsService,
   ],
   imports: [
     InventoryTransactionsModule,

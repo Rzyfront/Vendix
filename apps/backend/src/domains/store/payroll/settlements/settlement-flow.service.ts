@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
@@ -71,7 +73,11 @@ export class SettlementFlowService {
 
   private async getSettlement(id: number) {
     const settlement = await this.prisma.payroll_settlements.findFirst({
-      where: { id },
+      where: withStoreVisibility(
+        { id },
+        'payroll_settlements',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       include: SETTLEMENT_DETAIL_INCLUDE,
     });
 

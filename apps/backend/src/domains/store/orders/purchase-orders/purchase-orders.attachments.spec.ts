@@ -5,6 +5,7 @@ import { AiExtractionService } from '@common/ai-ingest/extraction/ai-extraction.
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
@@ -37,6 +38,18 @@ jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({ recordTrigg
 const purchaseVatContributionProvider = () => ({
   provide: PurchaseVatContributionService,
   useValue: { reserve: jest.fn().mockResolvedValue({ id: 1 }) },
+});
+
+/** R9 · DT-76 — sin retención tardía: el pago no descuenta nada. */
+const lateWithholdingProvider = () => ({
+  provide: LateWithholdingService,
+  useValue: {
+    applyOnPaymentInTx: jest.fn().mockResolvedValue({
+      withholding_amount: 0,
+      lines: [],
+      late_withholding_ids: [],
+    }),
+  },
 });
 
 describe('PurchaseOrders — documento escaneado y adjuntos (QUI-855)', () => {
@@ -94,6 +107,7 @@ describe('PurchaseOrders — documento escaneado y adjuntos (QUI-855)', () => {
       providers: [
         PurchaseOrdersService,
         purchaseVatContributionProvider(),
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: stockLevelManager },
         { provide: CostingService, useValue: costingService },

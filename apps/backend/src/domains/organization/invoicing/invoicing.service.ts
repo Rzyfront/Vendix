@@ -1,11 +1,22 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { invoice_status_enum, Prisma } from '@prisma/client';
 
 import { OrganizationPrismaService } from '../../../prisma/services/organization-prisma.service';
 import { FiscalScopeService, OrganizationFiscalScope } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { QueryOrgInvoiceDto } from './dto/query-org-invoice.dto';
+import { S3Service } from '../../../common/services/s3.service';
+
+/**
+ * Statuses of a document that was actually issued to the DIAN (F-08).
+ * `validated` is excluded on purpose: it precedes transmission and can still
+ * be cancelled (`VALID_TRANSITIONS.validated = ['sent', 'cancelled']`), so a
+ * plan without emission would otherwise inflate «Facturado» (P2-5).
+ */
+const ISSUED_INVOICE_STATUSES: invoice_status_enum[] = ['sent', 'accepted'];
+/** Issued document types that add to «Facturado»; credit notes subtract. */
+const BILLED_POSITIVE_TYPES = ['sales_invoice', 'export_invoice', 'debit_note'];
 
 const ORG_INVOICE_INCLUDE = {
   store: { select: { id: true, name: true, slug: true } },
@@ -33,6 +44,7 @@ export class OrgInvoicingService {
   constructor(
     private readonly orgPrisma: OrganizationPrismaService,
     private readonly fiscalScope: FiscalScopeService,
+    private readonly s3Service: S3Service,
   ) {}
 
   async findAll(query: QueryOrgInvoiceDto) {
@@ -88,13 +100,7 @@ export class OrgInvoicingService {
   async findOne(id: number, store_id?: number) {
     const scope = await this.resolveFiscalReadScope(store_id);
     const invoice = await this.orgPrisma.invoices.findFirst({
-      where: {
-        id,
-        ...(scope.store_id != null ? { store_id: scope.store_id } : {}),
-        ...(scope.store_id == null && scope.accounting_entity_id != null
-          ? { accounting_entity_id: scope.accounting_entity_id }
-          : {}),
-      },
+      where: this.buildInvoiceIdWhere(id, scope),
       include: {
         ...ORG_INVOICE_INCLUDE,
         invoice_items: true,
@@ -107,6 +113,41 @@ export class OrgInvoicingService {
     }
 
     return invoice;
+  }
+
+  /**
+   * P1-1: `invoices.pdf_url` stores the S3 key, not a URL. The organization
+   * gets a short-lived signed URL for an invoice inside its fiscal read scope.
+   * Read-only: it never generates a missing PDF (that stays in the store flow).
+   */
+  async getInvoicePdfUrl(id: number, store_id?: number): Promise<{ url: string }> {
+    const scope = await this.resolveFiscalReadScope(store_id);
+    const invoice = await this.orgPrisma.invoices.findFirst({
+      where: this.buildInvoiceIdWhere(id, scope),
+      select: { id: true, pdf_url: true },
+    });
+
+    if (!invoice) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_FIND_001);
+    }
+    if (!invoice.pdf_url) {
+      throw new VendixHttpException(ErrorCodes.INVOICING_PDF_001);
+    }
+
+    return { url: await this.s3Service.getPresignedUrl(invoice.pdf_url) };
+  }
+
+  private buildInvoiceIdWhere(
+    id: number,
+    scope: { store_id: number | null; accounting_entity_id: number | null },
+  ): Prisma.invoicesWhereInput {
+    return {
+      id,
+      ...(scope.store_id != null ? { store_id: scope.store_id } : {}),
+      ...(scope.store_id == null && scope.accounting_entity_id != null
+        ? { accounting_entity_id: scope.accounting_entity_id }
+        : {}),
+    };
   }
 
   async getSummary(query: QueryOrgInvoiceDto) {
@@ -122,16 +163,19 @@ export class OrgInvoicingService {
       customer_id: query.customer_id,
     });
 
-    const [totals, byStatus, byStore] = await Promise.all([
+    // F-08: «Facturado» (subtotal/tax/withholding/total) counts only issued
+    // documents (sent, accepted) and nets credit notes out. Drafts, validated
+    // (not transmitted yet), rejected, cancelled and voided documents, purchases and support
+    // documents never inflate it. `invoice_count`, `by_status` and `by_store`
+    // keep describing every document in scope.
+    const issuedWhere: Prisma.invoicesWhereInput = {
+      AND: [where, { status: { in: ISSUED_INVOICE_STATUSES } }],
+    };
+
+    const [totals, byStatus, byStore, issuedByType] = await Promise.all([
       this.orgPrisma.invoices.aggregate({
         where,
         _count: { id: true },
-        _sum: {
-          subtotal_amount: true,
-          tax_amount: true,
-          withholding_amount: true,
-          total_amount: true,
-        },
       }),
       this.orgPrisma.invoices.groupBy({
         by: ['status'],
@@ -145,7 +189,37 @@ export class OrgInvoicingService {
         _count: { id: true },
         _sum: { total_amount: true },
       }),
+      this.orgPrisma.invoices.groupBy({
+        by: ['invoice_type'],
+        where: issuedWhere,
+        _sum: {
+          subtotal_amount: true,
+          tax_amount: true,
+          withholding_amount: true,
+          total_amount: true,
+        },
+      }),
     ]);
+
+    const billed = {
+      subtotal_amount: 0,
+      tax_amount: 0,
+      withholding_amount: 0,
+      total_amount: 0,
+    };
+    for (const row of issuedByType) {
+      const type = String(row.invoice_type);
+      const sign = BILLED_POSITIVE_TYPES.includes(type)
+        ? 1
+        : type === 'credit_note'
+          ? -1
+          : 0;
+      if (sign === 0) continue;
+      billed.subtotal_amount += sign * Number(row._sum?.subtotal_amount || 0);
+      billed.tax_amount += sign * Number(row._sum?.tax_amount || 0);
+      billed.withholding_amount += sign * Number(row._sum?.withholding_amount || 0);
+      billed.total_amount += sign * Number(row._sum?.total_amount || 0);
+    }
 
     const storeIds = byStore.map((row) => row.store_id).filter(Boolean) as number[];
     const stores = storeIds.length
@@ -161,10 +235,10 @@ export class OrgInvoicingService {
       store_id: scope.store_id,
       accounting_entity_id: scope.accounting_entity_id,
       invoice_count: totals._count.id,
-      subtotal_amount: Number(totals._sum.subtotal_amount || 0),
-      tax_amount: Number(totals._sum.tax_amount || 0),
-      withholding_amount: Number(totals._sum.withholding_amount || 0),
-      total_amount: Number(totals._sum.total_amount || 0),
+      subtotal_amount: billed.subtotal_amount,
+      tax_amount: billed.tax_amount,
+      withholding_amount: billed.withholding_amount,
+      total_amount: billed.total_amount,
       by_status: byStatus.map((row) => ({
         status: row.status,
         count: row._count.id,

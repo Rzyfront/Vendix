@@ -72,18 +72,44 @@ export function sessionGatePrompt(
 }
 
 /**
- * Plant to start the session in: the operator's pick while it is still an
- * active plant, otherwise the store's default plant. `null` without plants.
+ * Screen that starts the session: `kitchen` = Producción (restaurant),
+ * `plant` = Planta (manufacturing). Only Planta makes the operator choose.
+ */
+export type ProductionSessionSite = 'kitchen' | 'plant';
+
+/**
+ * Plant to start the session in: the operator's pick while it is still one of
+ * their active plants; with a single plant, that one (no extra step). With
+ * several and no pick:
+ * - Planta (QUI-1013 fase 2): `null` — the operator must choose, the session
+ *   never starts silently in the default plant;
+ * - Producción de cocina: the store's default plant, as before.
+ * `null` without plants.
  */
 export function sessionStartPlantId(
   plants: ProductionSessionPlant[],
-  defaultPlantId: number | null,
   picked: number | null,
+  site: ProductionSessionSite = 'plant',
+  defaultPlantId: number | null = null,
 ): number | null {
   if (picked != null && plants.some((p) => p.id === picked)) return picked;
+  if (plants.length === 1) return plants[0].id;
+  if (site === 'plant') return null;
   if (defaultPlantId != null && plants.some((p) => p.id === defaultPlantId)) return defaultPlantId;
   return plants[0]?.id ?? null;
 }
+
+/** Planta with 2+ plants: the operator must pick one before starting. */
+export function sessionNeedsPlantPick(
+  plants: ProductionSessionPlant[],
+  startPlantId: number | null,
+  site: ProductionSessionSite = 'plant',
+): boolean {
+  return site === 'plant' && plants.length > 1 && startPlantId == null;
+}
+
+/** Message shown when starting without choosing the plant. */
+export const SESSION_PLANT_REQUIRED_MESSAGE = 'Elige la planta en la que vas a producir';
 
 /** «Planta Cocina · » prefix of the active bar line; empty without plant. */
 export function sessionPlantPrefix(session: ProductionSession | null | undefined): string {

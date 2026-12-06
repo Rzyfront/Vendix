@@ -4,6 +4,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { CreatePayrollRunDto } from './dto/create-payroll-run.dto';
 import { UpdatePayrollRunDto } from './dto/update-payroll-run.dto';
 import { QueryPayrollRunDto } from './dto/query-payroll-run.dto';
@@ -47,6 +49,17 @@ export class PayrollRunsService {
     private readonly fiscalScope: FiscalScopeService,
   ) {}
 
+  /** F1 · T1.3 (R7): bajo ORGANIZATION la tienda solo ve sus corridas. */
+  private async visible(
+    where: Prisma.payroll_runsWhereInput,
+  ): Promise<Prisma.payroll_runsWhereInput> {
+    return withStoreVisibility(
+      where,
+      'payroll_runs',
+      await resolveStoreVisibilityContext(this.fiscalScope),
+    );
+  }
+
   private getContext() {
     const context = RequestContextService.getContext();
     if (!context) {
@@ -56,33 +69,32 @@ export class PayrollRunsService {
   }
 
   /**
-   * Generate a unique payroll number for the organization.
+   * Generate the next payroll number, consecutive per ORGANIZATION.
+   * The DB constraint is `@@unique([organization_id, payroll_number])`, while
+   * the scoped client only sees the current accounting entity: with a STORE
+   * fiscal scope each store has its own entity, so the lookup must be
+   * unscoped and filtered by organization or a second store would restart at
+   * 0001 and collide (N-07).
    */
-  private async generatePayrollNumber(
-    accounting_entity_id: number,
-  ): Promise<string> {
+  private async generatePayrollNumber(organization_id: number): Promise<string> {
     const year = new Date().getFullYear();
     const prefix = `NOM-${year}`;
 
-    const latest = await this.prisma.payroll_runs.findFirst({
-      where: {
-        accounting_entity_id,
-        payroll_number: { startsWith: prefix },
+    const rows = await (this.prisma.withoutScope() as any).payroll_runs.findMany(
+      {
+        where: { organization_id, payroll_number: { startsWith: prefix } },
+        select: { payroll_number: true },
       },
-      orderBy: { payroll_number: 'desc' },
-      select: { payroll_number: true },
-    });
+    );
 
-    let sequence = 1;
-    if (latest?.payroll_number) {
-      const parts = latest.payroll_number.split('-');
-      const last_seq = parseInt(parts[parts.length - 1], 10);
-      if (!isNaN(last_seq)) {
-        sequence = last_seq + 1;
-      }
+    // Compare numerically: lexical order breaks past 9999 runs per year.
+    let sequence = 0;
+    for (const row of rows as Array<{ payroll_number: string }>) {
+      const last_seq = parseInt(row.payroll_number.split('-').pop() ?? '', 10);
+      if (!isNaN(last_seq) && last_seq > sequence) sequence = last_seq;
     }
 
-    return `${prefix}-${String(sequence).padStart(4, '0')}`;
+    return `${prefix}-${String(sequence + 1).padStart(4, '0')}`;
   }
 
   async findAll(query: QueryPayrollRunDto) {
@@ -100,7 +112,7 @@ export class PayrollRunsService {
 
     const skip = (page - 1) * limit;
 
-    const where: Prisma.payroll_runsWhereInput = {
+    const where = await this.visible({
       ...(search && {
         payroll_number: { contains: search, mode: 'insensitive' as const },
       }),
@@ -112,7 +124,7 @@ export class PayrollRunsService {
           ...(date_to && { lte: new Date(date_to) }),
         },
       }),
-    };
+    });
 
     const [data, total] = await Promise.all([
       this.prisma.payroll_runs.findMany({
@@ -138,7 +150,7 @@ export class PayrollRunsService {
 
   async findOne(id: number) {
     const run = await this.prisma.payroll_runs.findFirst({
-      where: { id },
+      where: await this.visible({ id }),
       include: PAYROLL_RUN_DETAIL_INCLUDE,
     });
 
@@ -151,7 +163,12 @@ export class PayrollRunsService {
 
   async create(dto: CreatePayrollRunDto) {
     const context = this.getContext();
-    const store_id = dto.store_id || context.store_id || null;
+    // F1 r1 P2-6: desde una tienda, la tienda es siempre la del contexto; solo
+    // la organización (ORG_ADMIN) elige la tienda con `store_id`.
+    const store_id =
+      context.app_type !== 'ORG_ADMIN' && context.store_id
+        ? context.store_id
+        : dto.store_id || context.store_id || null;
 
     if (store_id) {
       const store = await this.prisma.stores.findFirst({
@@ -179,11 +196,14 @@ export class PayrollRunsService {
 
     const payroll_number =
       dto.payroll_number ||
-      (await this.generatePayrollNumber(accounting_entity.id));
+      (await this.generatePayrollNumber(context.organization_id!));
 
-    // Check for duplicate payroll number
-    const existing = await this.prisma.payroll_runs.findFirst({
-      where: { accounting_entity_id: accounting_entity.id, payroll_number },
+    // Check for duplicate payroll number (unique per organization in the DB)
+    const existing = await (
+      this.prisma.withoutScope() as any
+    ).payroll_runs.findFirst({
+      where: { organization_id: context.organization_id!, payroll_number },
+      select: { id: true },
     });
 
     if (existing) {
@@ -270,9 +290,13 @@ export class PayrollRunsService {
   }
 
   async getStats() {
+    const visible_runs = await this.visible({});
     const [totals, by_status_raw, employee_count] = await Promise.all([
       this.prisma.payroll_runs.aggregate({
-        where: { status: { in: ['approved', 'paid', 'sent', 'accepted'] } },
+        where: {
+          ...visible_runs,
+          status: { in: ['approved', 'paid', 'sent', 'accepted'] },
+        },
         _sum: {
           total_earnings: true,
           total_deductions: true,
@@ -283,6 +307,7 @@ export class PayrollRunsService {
       }),
       this.prisma.payroll_runs.groupBy({
         by: ['status'],
+        where: visible_runs,
         _count: { id: true },
         _sum: { total_net_pay: true },
       }),

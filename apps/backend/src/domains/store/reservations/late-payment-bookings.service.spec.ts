@@ -401,6 +401,8 @@ describe('LatePaymentBookingsService («el pago gana siempre»)', () => {
           start_time: '08:00',
           end_time: '17:00',
           status: { notIn: ['cancelled'] },
+          // QUI-1151: a booking of a cancelled order does not hold the slot.
+          AND: [{ OR: [{ order_id: null }, { order: { is: { state: { not: 'cancelled' } } } }] }],
         },
       });
       expect(ctx.status()).toBe('cancelled');

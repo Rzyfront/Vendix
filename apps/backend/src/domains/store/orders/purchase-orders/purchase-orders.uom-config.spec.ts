@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
+import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
@@ -31,6 +32,19 @@ jest.mock('../../workflows/engine/workflow-trigger.outbox', () => ({ recordTrigg
  * S13d (product-sale-unit-consolidation) — las órdenes de compra del POP
  * configuran las unidades del producto con las MISMAS reglas del editor.
  */
+
+/** R9 · DT-76 — sin retención tardía: el pago no descuenta nada. */
+const lateWithholdingProvider = () => ({
+  provide: LateWithholdingService,
+  useValue: {
+    applyOnPaymentInTx: jest.fn().mockResolvedValue({
+      withholding_amount: 0,
+      lines: [],
+      late_withholding_ids: [],
+    }),
+  },
+});
+
 describe('PurchaseOrdersService — configuración de unidades desde el POP (S13d)', () => {
   const STORE_ID = 10;
   const LOCATION_ID = 999;
@@ -56,6 +70,7 @@ describe('PurchaseOrdersService — configuración de unidades desde el POP (S13
       providers: [
         PurchaseOrdersService,
         { provide: PurchaseVatContributionService, useValue: { reserve: jest.fn() } },
+        lateWithholdingProvider(),
         { provide: StorePrismaService, useValue: prismaService },
         { provide: StockLevelManager, useValue: stockLevelManager },
         { provide: CostingService, useValue: {} },

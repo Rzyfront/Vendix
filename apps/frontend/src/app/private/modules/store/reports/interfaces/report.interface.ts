@@ -54,7 +54,26 @@ export interface ReportDefinition {
   columns: ReportColumn[];
   exportFilename: string;
   dataEndpoint: string;
+  /**
+   * FT2: la ruta carga una pantalla propia que pide sus propios filtros (p. ej.
+   * el libro auxiliar exige cuenta o tercero). El flujo genérico nunca pide
+   * `dataEndpoint` para este reporte.
+   */
+  ownScreen?: boolean;
   exportEndpoint?: string;
+  /** Endpoint del PDF del reporte (mismas filas y totales que la pantalla y el XLSX). */
+  pdfEndpoint?: string;
+  /**
+   * Acción por fila que lleva a otra pantalla (p. ej. «Ver nómina»). El id
+   * viaja en la URL, nunca se muestra al usuario.
+   */
+  rowAction?: ReportRowAction;
+  /**
+   * Meses hacia atrás desde el inicio del mes actual para el rango por
+   * defecto. Con el rango sin tocar («Este mes»), evita «Sin datos» a
+   * inicio de mes cuando lo útil ocurrió el mes anterior.
+   */
+  defaultRangeMonthsBack?: number;
   fullViewRoute?: string;
   route: string;
   type?: ReportType;
@@ -66,6 +85,25 @@ export interface ReportDefinition {
   stats?: ReportStatField[];
   serverPagination?: boolean;
   dataFilters?: ReportDataFilter[];
+  /**
+   * Subconjunto (y orden) de `columns` para la tabla en pantalla. El XLSX lo
+   * genera el backend con TODAS sus columnas; esto solo reduce el preview.
+   * Si no se declara, la pantalla muestra todas las columnas.
+   */
+  previewColumns?: string[];
+  /**
+   * TTL de la caché de datos del reporte en ms. Para consultas pesadas
+   * (p. ej. arqueo de caja). Si no se declara, aplica el TTL global (30 s).
+   */
+  cacheTtlMs?: number;
+}
+
+/** Total del footer del preview: una columna con `footer` y su valor del rango. */
+export interface ReportFooterTotal {
+  key: string;
+  header: string;
+  type: ReportColumn['type'];
+  value: number;
 }
 
 export interface ReportAdaptedData {
@@ -79,13 +117,25 @@ export interface ReportAdaptedData {
  * Filtro extra declarado por un reporte y resuelto en cliente/servidor según
  * el caso. `key: 'order'` usa el preset alfabético compartido
  * (`buildAlphabeticalOrderFilter`); cualquier otra key con
- * `optionsSource: 'categories'` se pinta como select de categorías.
+ * `optionsSource: 'categories'` se pinta como select de categorías y
+ * `optionsSource: 'plants'` como select de plantas de manufactura.
  */
 export interface ReportDataFilter {
   key: string;
   label: string;
   placeholder?: string;
-  optionsSource?: 'categories';
+  optionsSource?: 'categories' | 'plants';
+}
+
+export interface ReportRowAction {
+  label: string;
+  icon?: string;
+  /** Ruta destino (sin id). */
+  route: string;
+  /** Clave de la fila con el id interno que se envía como query param. */
+  idKey: string;
+  /** Nombre del query param. */
+  queryParam: string;
 }
 
 export interface ReportColumn {

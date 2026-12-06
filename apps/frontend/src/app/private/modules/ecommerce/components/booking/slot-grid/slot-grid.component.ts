@@ -12,11 +12,14 @@ import { map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { IconComponent, SpinnerComponent } from '../../../../../../shared/components';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
+import { bookingEndDateFor, endsOnLaterDayLabel } from '../../../../../../shared/utils/schedule-window.util';
 
 export interface BookingSlot {
   date: string;
   start_time: string;
   end_time: string;
+  /** Day the slot ends when it is not its start day (a service that crosses midnight). */
+  end_date?: string;
   available_providers: Array<{ id: number; display_name: string; avatar_url?: string | null }>;
   total_available: number;
   total_capacity?: number;
@@ -48,6 +51,8 @@ export class SlotGridComponent {
 
   readonly productId = input.required<number>();
   readonly providerId = input<number | null>(null);
+  /** QUI-1155 pulido: the chosen variant, so its own duration rules the slots (as the POS). */
+  readonly productVariantId = input<number | null>(null);
   readonly date = input.required<string>();   // YYYY-MM-DD
   /** Free booking (QUI-1090 C): no seat counts are shown, only whether the slot can be taken. */
   readonly freeBooking = input(false);
@@ -132,9 +137,17 @@ export class SlotGridComponent {
     const [hStr, mStr] = time.split(':');
     const h = parseInt(hStr, 10);
     const m = mStr || '00';
-    const period = h >= 12 ? 'PM' : 'AM';
+    const period = h >= 12 ? 'p. m.' : 'a. m.';
     const h12 = h % 12 || 12;
     return `${h12}:${m} ${period}`;
+  }
+
+  /** QUI-1155 pulido: «termina mañana 3:00 a. m.» when the slot ends on a later day. */
+  endsOnLabel(slot: BookingSlot): string | null {
+    const date = String(slot.date ?? '').slice(0, 10);
+    if (!date) return null;
+    const endDate = slot.end_date ?? bookingEndDateFor(date, slot.start_time, slot.end_time);
+    return endsOnLaterDayLabel(date, endDate, slot.end_time);
   }
 
   cuposLabel(slot: BookingSlot): string {
@@ -155,6 +168,8 @@ export class SlotGridComponent {
     let params = new HttpParams().set('date_from', date).set('date_to', date);
     const pid = this.providerId();
     if (pid) params = params.set('provider_id', pid.toString());
+    const variantId = this.productVariantId();
+    if (variantId) params = params.set('product_variant_id', variantId.toString());
 
     this.http
       .get<any>(

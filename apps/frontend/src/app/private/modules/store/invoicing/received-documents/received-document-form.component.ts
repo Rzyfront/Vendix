@@ -8,6 +8,7 @@ import { ModalComponent } from '../../../../../shared/components/modal/modal.com
 import { describeApiFailure } from '../utils/invoicing-errors.util';
 import type { ManualReceivedDocumentInput, ManualReceivedDocumentItemInput, ManualReceivedDocumentTaxInput, ReceivedDocument, ReceivedDocumentPaymentCondition, ReceivedDocumentReviewInput, ReceivedDocumentsScope } from './received-documents.interface';
 import { ReceivedDocumentsService } from './received-documents.service';
+import { isUnclassifiedDataError } from '../../../../../core/utils/parse-api-error';
 
 type TaxForm = FormGroup<{
   tax_type: FormControl<string>; scheme_code: FormControl<string>; tax_basis_type: FormControl<string>;
@@ -122,7 +123,7 @@ export class ReceivedDocumentFormComponent {
       },
       error: (err: unknown) => {
         const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status?: unknown }).status) : 0;
-        if (status === 409) { this.conflict.set(true); this.error.set('El documento cambió desde que lo abriste. Recarga el detalle antes de volver a guardar; no se aplicaron cambios.'); return; }
+        if (status === 409 && !isUnclassifiedDataError(err)) { this.conflict.set(true); this.error.set('El documento cambió desde que lo abriste. Recarga el detalle antes de volver a guardar; no se aplicaron cambios.'); return; }
         this.error.set(describeApiFailure(err).message || 'No se pudo guardar la revisión.');
       },
     });

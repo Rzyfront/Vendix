@@ -106,6 +106,34 @@ describe('PlanStepComponent', () => {
     expect(el.querySelector('[data-plan-id="5"]')).toBeNull();
   });
 
+  it('P15: the API plan is not in the plan list of a normal registration', async () => {
+    intents.capture({ plan: 'emp-a', cycle: 'annual' });
+    const el = await create();
+    expect(el.querySelector('[data-plan-id="3"]')).toBeTruthy();
+    expect(el.querySelector('[data-plan-id="4"]')).toBeNull();
+    expect(text(el)).not.toContain('Pagas cada comercio al agregarlo');
+  });
+
+  it('variant (b), direct registration: plans with none marked and a small «Quiero la prueba gratis»', async () => {
+    intents.capture({ source: 'direct' });
+    const el = await create();
+    expect(el.querySelectorAll('[data-plan-id]').length).toBeGreaterThan(0);
+    expect(el.querySelector('[data-plan-id][aria-pressed="true"]')).toBeNull();
+    expect(button(el, 'Continuar con la prueba gratuita')).toBeUndefined();
+    expect(button(el, 'Pagar')).toBeUndefined();
+    expect(button(el, 'Quiero la prueba gratis')).toBeTruthy();
+    // choosing a plan offers to pay it
+    (el.querySelector('[data-plan-id="3"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(button(el, 'Pagar Emprendedor')).toBeTruthy();
+  });
+
+  it('no remembered intent at all behaves as direct registration (b)', async () => {
+    const el = await create();
+    expect(button(el, 'Continuar con la prueba gratuita')).toBeUndefined();
+    expect(button(el, 'Quiero la prueba gratis')).toBeTruthy();
+  });
+
   it('«Pagar» captures the choice with checkout_on_enter and continues', async () => {
     intents.capture({ plan: 'emp-a', cycle: 'annual' });
     const el = await create();
@@ -118,13 +146,15 @@ describe('PlanStepComponent', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('«Quiero la prueba gratis» clears the intent and continues', async () => {
+  it('«Quiero la prueba gratis» continues WITHOUT forgetting the remembered plan (S1: the reminder e-mail needs it)', async () => {
     intents.capture({ plan: 'emp-a', cycle: 'annual' });
     const el = await create();
     const next = jasmine.createSpy('next');
     fixture.componentInstance.continued.subscribe(next);
     button(el, 'Quiero la prueba gratis')!.click();
-    expect(intents.read()).toBeNull();
+    expect(intents.read()).toEqual(
+      jasmine.objectContaining({ plan: 'emp-a', cycle: 'annual' }),
+    );
     expect(next).toHaveBeenCalledTimes(1);
   });
 
@@ -153,10 +183,40 @@ describe('PlanStepComponent', () => {
     intents.capture({ plan: 'vendix-api', cycle: 'annual' });
     const el = await create();
     expect(text(el)).toContain(
-      'El plan API se paga por cada comercio que conectes. No tiene prueba gratis.',
+      'Pagas cada comercio al agregarlo para empezar a emitir. No hay prueba gratis.',
     );
+    expect(text(el)).not.toContain('El plan API se paga por cada comercio que conectes');
+    expect(button(el, 'Entrar al panel de aliado')).toBeTruthy();
     expect(button(el, 'Quiero la prueba gratis')).toBeUndefined();
+    expect(button(el, 'Continuar con la prueba gratuita')).toBeUndefined();
     expect(button(el, 'Pagar API')).toBeUndefined();
+  });
+
+  it('API plan flagged by the endpoint (is_api_plan, any code): same partner mode, plan shown alone', async () => {
+    TestBed.resetTestingModule();
+    const flagged = [
+      ...PLANS.filter((p) => p.id !== 4),
+      { id: 8, code: 'aliados', name: 'Factura API', billing_cycle: 'annual', plan_group_code: 'fa', base_price: 100000, currency: 'COP', is_api_plan: true, features: [] },
+    ];
+    TestBed.configureTestingModule({
+      imports: [PlanStepComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: Router, useValue: router },
+        { provide: PlanIntentRedirectService, useValue: redirect },
+        { provide: PublicPlansService, useValue: { list$: of({ success: true, data: flagged }) } },
+        { provide: AuthFacade, useValue: { isAuthenticated: () => false, getCurrentUser: () => ({ id: 7 }) } },
+      ],
+    });
+    TestBed.inject(PlanIntentService).capture({ plan: 'aliados', cycle: 'annual' });
+    const el = await create();
+    expect(text(el)).toContain(
+      'Pagas cada comercio al agregarlo para empezar a emitir. No hay prueba gratis.',
+    );
+    expect(el.querySelector('[data-testid="api-plan-card"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="plan-list"]')).toBeNull();
+    expect(button(el, 'Quiero la prueba gratis')).toBeUndefined();
   });
 
   it('«Entrar al panel de aliado» completes the wizard first: emits continued and defers the panel (P2.3)', async () => {

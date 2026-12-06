@@ -31,6 +31,9 @@ export interface PublicPlan extends PricingCardPlan {
   /** Código del grupo de planes: los ciclos (mensual/anual…) del mismo plan
    *  comparten grupo y, por tanto, la misma lista de ítems incluidos. */
   plan_group_code?: string | null;
+  /** Vendix Factura API (P16 = B): el plan del aliado se muestra aparte, con
+   *  su propio botón al onboarding de aliado. */
+  is_api_plan?: boolean;
 }
 
 export interface AIFeatureValue {
@@ -50,10 +53,22 @@ export interface PublicPlansResponse {
   message?: string;
 }
 
+/** Términos del plan (GET /public/plans/:id/terms), para el onboarding del aliado. */
+export interface PublicPlanTerms {
+  terms_text: string | null;
+  terms_version: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class PublicPlansService {
   private http = inject(HttpClient);
   private apiUrl = `${environment.apiUrl}/public/plans`;
 
   list$ = this.http.get<PublicPlansResponse>(this.apiUrl);
+
+  terms$(planId: number | string) {
+    return this.http.get<{ success: boolean; data: PublicPlanTerms }>(
+      `${this.apiUrl}/${planId}/terms`,
+    );
+  }
 }

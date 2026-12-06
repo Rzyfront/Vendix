@@ -66,6 +66,12 @@ export interface StandardPrintItem {
   total_price: number;
   total_price_formatted?: string;
   notes?: string;
+  /**
+   * QUI-1152 — cita vigente de un servicio agendado («Reserva 12/12/2026 09:00 ·
+   * Ana Gómez»). Va en su propia sublínea, sin el rótulo «Nota:», y respeta
+   * `show_notes` igual que la nota. Solo el recibo POS la llena.
+   */
+  booking_summary?: string;
   modifiers?: string[];
   /**
    * QUI-994 — adiciones de la línea del recibo de venta. La nota de cada
@@ -162,6 +168,12 @@ export interface StandardPrintDataModel {
      * render específico sin alterar los otros formatos.
      */
     is_kitchen_ticket?: boolean;
+    /**
+     * Nota informal de la mesa (`table_sessions.informal_notes`, QUI-898).
+     * Solo la comanda de cocina la imprime, en el mismo bloque de notas que
+     * `notes`; nunca va a documentos del cliente.
+     */
+    table_note?: string;
     order_number?: string;
     daily_number?: number;
     customer_name?: string;
@@ -291,4 +303,10 @@ export interface StandardPrintDataModel {
 export interface DispatchTicketCustomVariables {
   ordered_qty_by_sku?: Record<string, number>;
   courier_name?: string;
+  /** QUI-1022 — conductor de la ruta activa (interno o externo). */
+  driver_name?: string;
+  /** QUI-1022 — número de la ruta activa. */
+  route_number?: string;
+  /** QUI-1022 — placa del vehículo de la ruta activa. */
+  vehicle_plate?: string;
 }

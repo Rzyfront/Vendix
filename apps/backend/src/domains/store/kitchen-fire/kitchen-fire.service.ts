@@ -30,9 +30,15 @@ import { OrderHistoryService } from '../orders/order-history/order-history.servi
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
 import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { resolveKitchenMode } from './kitchen-mode.util';
 import { resolveKitchenBusinessDate } from './kitchen-business-date.util';
 import { closeSupersededKitchenRows } from './kitchen-superseded-rows.util';
+import {
+  LATEST_TABLE_SESSION_NOTE_SELECT,
+  projectTicketTableNotes,
+} from './kitchen-table-note.util';
+import { stripTicketItemBookingMarkers } from './kitchen-ticket-item-notes.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
 import {
   ConsumptionLine,
@@ -148,6 +154,9 @@ const KITCHEN_TICKET_INCLUDE = {
       // preparación). Viaja en el snapshot y en todos los SSE porque cada
       // lectura de ticket usa este include.
       notes: true,
+      // Nota informal de la mesa (QUI-898): llega a cocina como las demás
+      // notas. `signTicketPayload` la aplana a `order.table_note`.
+      table_sessions: LATEST_TABLE_SESSION_NOTE_SELECT,
       users: { select: { first_name: true, last_name: true } },
     },
   },
@@ -1289,8 +1298,12 @@ export class KitchenFireService {
    * quantity, signed image (or null), note and the active recipe id of
    * preparation add-ons, so the ticket can open their recipe like Production.
    * Existing ticket fields (incl. the raw `order_item_options`) are left untouched; `addons` is additive.
+ * The informal table note is flattened to `order.table_note` (QUI-898).
    */
   private async signTicketPayload<T>(root: T): Promise<T> {
+    projectTicketTableNotes(root);
+    // QUI-1152 — comandas enviadas antes del arreglo: sin el JSON de la reserva.
+    stripTicketItemBookingMarkers(root);
     await this.decorateTicketAddons(root);
     return signProductImageUrls(this.s3Service, root);
   }
@@ -1877,10 +1890,23 @@ export class KitchenFireService {
     // Persistir notas actualizadas de ítems enviadas en la confirmación de cocina
     const itemNotesByOrderItem = preComputed.itemNotesByOrderItem;
     if (itemNotesByOrderItem && itemNotesByOrderItem.size > 0) {
+      // QUI-1152: el modal recibe la nota sin la reserva y la devuelve asi. Se
+      // conserva el `[BOOKING:{...}]` guardado y se descarta uno del body.
+      const stored = await tx.order_items.findMany({
+        where: { id: { in: [...itemNotesByOrderItem.keys()] } },
+        select: { id: true, notes: true },
+      });
+      const storedNotesById = new Map<number, string | null>(
+        stored.map((r) => [r.id, r.notes ?? null]),
+      );
       for (const [orderItemId, noteText] of itemNotesByOrderItem) {
+        const notes =
+          [stripBookingMarker(noteText), ...bookingMarkersOf(storedNotesById.get(orderItemId))]
+            .filter(Boolean)
+            .join(' ') || null;
         await tx.order_items.updateMany({
           where: { id: orderItemId },
-          data: { notes: noteText.trim() || null, updated_at: new Date() },
+          data: { notes, updated_at: new Date() },
         });
       }
     }
@@ -1892,15 +1918,19 @@ export class KitchenFireService {
         where: { id: { in: firedOrderItemIds }, notes: { not: null } },
         select: { id: true, notes: true },
       });
+      // QUI-1152: la comanda lleva el texto de la persona, nunca el
+      // `[BOOKING:{...}]` de un servicio agendado.
       for (const row of noted) {
-        if (row.notes) notesByOrderItem.set(row.id, row.notes);
+        const note = stripBookingMarker(row.notes);
+        if (note) notesByOrderItem.set(row.id, note);
       }
     }
     // Sobrescribir con las notas recién enviadas en el confirm para sincronía inmediata
     if (itemNotesByOrderItem) {
       for (const [itemId, noteText] of itemNotesByOrderItem) {
-        if (noteText.trim()) {
-          notesByOrderItem.set(itemId, noteText.trim());
+        const note = stripBookingMarker(noteText);
+        if (note) {
+          notesByOrderItem.set(itemId, note);
         } else {
           notesByOrderItem.delete(itemId);
         }
@@ -2559,7 +2589,8 @@ export class KitchenFireService {
         quantity: Number(item.quantity || 0),
         productVariantId: item.product_variant_id ?? null,
         variantLabel: this.variantLabelFor(item),
-        notes: item.notes ?? null,
+        // QUI-1152: sin el `[BOOKING:{...}]` de un servicio agendado.
+        notes: stripBookingMarker(item.notes) ?? null,
       };
       const bucket = snapshotsByKds.get(kdsId);
       if (bucket) bucket.push(snap);
@@ -2986,8 +3017,9 @@ export class KitchenFireService {
           })
         : [];
     // Tipo explicito: con el `?? null`, TS ensancha el valor del Map a `{}`.
+    // QUI-1152: el modal muestra el texto de la persona, nunca la reserva.
     const notesById = new Map<number, string | null>(
-      notesRows.map((r) => [r.id, r.notes ?? null]),
+      notesRows.map((r) => [r.id, stripBookingMarker(r.notes) ?? null]),
     );
 
     // QUI-1000 — adiciones vendidas de cada línea, para el modal de envío.
@@ -3194,7 +3226,8 @@ export class KitchenFireService {
         variant_attributes: item.variant_label ?? null,
         product_name: item.product?.name ?? `#${item.product_id}`,
         quantity: qty,
-        notes: notesById.get(item.order_item_id) ?? item.notes ?? null,
+        // QUI-1152: sin el `[BOOKING:{...}]` de un servicio agendado.
+        notes: stripBookingMarker(notesById.get(item.order_item_id) ?? item.notes) ?? null,
         addons: addonsByItem.get(item.order_item_id) ?? [],
         has_active_recipe: bom.length > 0,
         // Lo que ya venia excluido: el modal los arranca desmarcados y por lo tanto

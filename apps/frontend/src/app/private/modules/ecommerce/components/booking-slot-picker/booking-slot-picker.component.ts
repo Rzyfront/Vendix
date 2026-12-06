@@ -15,6 +15,7 @@ import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
+import { freeEntryClockSlots } from '../../../../../shared/utils/schedule-window.util';
 import { environment } from '../../../../../../environments/environment';
 
 export interface AvailabilitySlot {
@@ -243,19 +244,8 @@ export class BookingSlotPickerComponent {
     this.errorLoading.set(false);
 
     if (this.bookingMode() === 'free_booking') {
-      const duration = this.serviceDuration() || 60;
-      const slots: { time: string; endTime: string }[] = [];
-      for (let mins = 480; mins + duration <= 1080; mins += duration) {
-        const h = Math.floor(mins / 60);
-        const m = mins % 60;
-        const eh = Math.floor((mins + duration) / 60);
-        const em = (mins + duration) % 60;
-        slots.push({
-          time: `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`,
-          endTime: `${eh.toString().padStart(2, '0')}:${em.toString().padStart(2, '0')}`,
-        });
-      }
-      this.freeBookingSlots.set(slots);
+      // QUI-1123 r3: same free-entry grid as the booking page (an entry every 30 min).
+      this.freeBookingSlots.set(freeEntryClockSlots(this.serviceDuration() || 60));
       this.loading.set(false);
       const dates = this.availableDates();
       if (dates.length > 0) {

@@ -80,6 +80,8 @@ export class NotificationsEffects {
     return (
       appType !== 'STORE_DELIVERY' &&
       appType !== 'ORG_ADMIN' &&
+      // Partner app (Vendix Factura API): org-level token, no store either.
+      appType !== 'API_PARTNER_ADMIN' &&
       !PUBLIC_APP_TYPES.has(appType ?? '')
     );
   }

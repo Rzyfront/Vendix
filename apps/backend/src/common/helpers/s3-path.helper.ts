@@ -21,6 +21,25 @@ const NON_BRANDING_KEY_SEGMENTS = [
 ] as const;
 
 /**
+ * `organizations/{org_slug}-{org_id}/stores/{store_slug}-{store_id}/` — el
+ * `[^/]+` es codicioso, así que el id capturado es siempre el último `-N`.
+ */
+const STORE_FOLDER_PREFIX = /^organizations\/[^/]+-(\d+)\/stores\/[^/]+-(\d+)\//;
+
+/**
+ * Quita los slugs de la carpeta de la tienda y deja sólo los ids
+ * (`organizations/{org_id}/stores/{store_id}/...`).
+ *
+ * Las claves ya guardadas conservan el slug con el que se subieron; si la
+ * tienda (o la organización) cambia de slug (QUI-1003), un `startsWith` contra
+ * el prefijo reconstruido con el slug NUEVO las daría por ajenas. Comparar con
+ * esta forma mantiene la pertenencia anclada en los ids, que no cambian.
+ */
+export function withoutStoreFolderSlugs(key: string): string {
+  return key.replace(STORE_FOLDER_PREFIX, 'organizations/$1/stores/$2/');
+}
+
+/**
  * Interface for organization data needed to build S3 paths
  */
 export interface S3OrgContext {

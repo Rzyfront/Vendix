@@ -14,22 +14,35 @@ import {
   InputComponent,
   SelectorComponent,
 } from '../../../../../../shared/components';
-import { ToastService } from '../../../../../../shared/components';
+import { DialogService, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { isGroupPackage, isMultiDayPlan, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import { isBookedPlan } from '../../../../../../shared/utils/plan-quote.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { ReservationsService } from '../../services/reservations.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { BookingPriceEditComponent } from '../../../../../../shared/components/booking-scheduler-modal/booking-price-edit.component';
+import {
+  bookingPriceEditFields,
+  canOverrideBookingPrice,
+  type BookingPriceEdit,
+} from '../../../../../../shared/utils/booking-price-edit.util';
 import { SeriesBase, SeriesFormComponent, seriesSummary } from './series-form/series-form.component';
 import { BookingSeriesResult } from '../../services/reservations.service';
 import { AvailabilitySlot, Booking, BookingDepositInput, CreateBookingDto, RegisterPrepayPaymentInput } from '../../interfaces/reservation.interface';
-import { ServiceStationsService, ServiceStation } from '../service-stations/service-stations.service';
+import { ServiceStationsService, ServiceStation, StationBookingCharge, StationRentalQuote } from '../service-stations/service-stations.service';
 import { CalendarDayViewComponent, FreeSlot } from '../calendar/calendar-day-view/calendar-day-view.component';
+import { bookingDaySpan } from '../calendar/booking-day-span.util';
 import { environment } from '../../../../../../../environments/environment';
-import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, finalize, map, catchError, tap } from 'rxjs';
+import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, finalize, map, catchError, tap, Observable, firstValueFrom } from 'rxjs';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/plan-quote.util';
-import { bookingPaymentUrl } from '../../utils/booking-display.util';
+import { bookingPaymentUrl, providerConflictWarning } from '../../utils/booking-display.util';
+import {
+  AGENDA_ENTRY_STEP_MINUTES,
+  isLongServiceSpan,
+  windowSpan,
+} from '../../../../../../shared/utils/schedule-window.util';
 import { arrivalTimeLabel, isDateOnlyBookingService } from '../../utils/service-duration.util';
 import { ServicePlan, ServicePlansService } from '../../../products/services/service-plans.service';
 import {
@@ -46,6 +59,22 @@ import {
   storePaymentMethodRows,
   toDepositMethodChoices,
 } from '../service-stations/open-session-deposit/deposit-payment-methods.util';
+
+/**
+ * QUI-1123 — a service of a full day or more (mirror of the backend `MULTI_DAY_MIN_MINUTES`):
+ * the backend imposes its end, exactly N x 24 h after the entry.
+ */
+const MULTI_DAY_SERVICE_MINUTES = 1440;
+
+/** Professional of a calendar booking (the row id, or the included provider). */
+const bookingProviderId = (b: Booking): number | undefined => b.provider_id ?? b.provider?.id;
+
+/**
+ * QUI-1157 — mirror of the backend occupancy rule (`booking-occupancy.util.ts`):
+ * a cancelled booking, or one whose order was cancelled, does not occupy anyone.
+ */
+const occupiesAgenda = (b: Booking): boolean =>
+  b.status !== 'cancelled' && b.order?.state !== 'cancelled';
 
 @Component({
   selector: 'app-reservation-form-modal',
@@ -65,6 +94,7 @@ import {
     DecimalPipe,
     DatePipe,
     CurrencyPipe,
+    BookingPriceEditComponent,
   ],
   templateUrl: './reservation-form-modal.component.html',
   styleUrls: ['./reservation-form-modal.component.scss'],
@@ -74,6 +104,7 @@ export class ReservationFormModalComponent {
   private reservationsService = inject(ReservationsService);
   private serviceStationsService = inject(ServiceStationsService);
   private toastService = inject(ToastService);
+  private dialogService = inject(DialogService);
   private destroyRef = inject(DestroyRef);
   private paymentMethodsApi = inject(PaymentMethodsService);
   private plansService = inject(ServicePlansService);
@@ -106,8 +137,6 @@ export class ReservationFormModalComponent {
 
   // Date & Channel
   selectedDate = signal('');
-  /** Fecha fin de un servicio de varios días (unidad `day`); vacío = sin fecha fin. */
-  endDate = signal('');
   selectedChannel = signal('pos');
 
   // Providers
@@ -172,7 +201,7 @@ export class ReservationFormModalComponent {
 
   // "Cobro para reservar" of the chosen station: "Cobrar ahora" creates the booking, then registers the payment.
   readonly stationCharges = computed(
-    () => this.requiresStation() && (this.selectedStation()?.booking_prepay_mode ?? 'none') !== 'none',
+    () => this.requiresStation() && ((this.selectedStation()?.booking_prepay_mode ?? 'none') !== 'none' || !!this.rentalCharge()),
   );
   readonly chargeNow = signal(false);
   readonly prepayChoices = signal<DepositMethodChoice[]>([]);
@@ -192,8 +221,55 @@ export class ReservationFormModalComponent {
   readonly chargeNowInvalid = computed(
     () =>
       this.chargeNow() &&
-      (this.prepayMethodId() == null || (this.prepayAccountOptions().length > 0 && this.prepayAccountId() == null)),
+      (this.prepayMethodId() == null ||
+        (this.prepayAccountOptions().length > 0 && this.prepayAccountId() == null) ||
+        this.prepayAmountInvalid()),
   );
+
+  /**
+   * QUI-1166: rental of the chosen start and what reserving it asks. With a rental price (`rental`) the deposit is
+   * the minimum payment of that rental, charged on the booking's order: «Cobrar ahora» (from the minimum up to the
+   * whole rental) or a payment link, never as a consumable deposit. Other modes keep the deposit panel as before.
+   */
+  readonly stationQuote = signal<StationRentalQuote | null>(null);
+  readonly rentalCharge = computed<StationBookingCharge | null>(() => {
+    const charge = this.stationQuote()?.charge;
+    return this.requiresStation() && charge?.mode === 'rental' ? charge : null;
+  });
+  /** Amount of «Cobrar ahora» on a rental charge. */
+  readonly prepayAmount = signal<number | null>(null);
+  readonly prepayAmountInvalid = computed(() => {
+    const charge = this.rentalCharge();
+    if (!charge || !this.chargeNow()) return false;
+    const amount = Number(this.prepayAmount());
+    return !(amount > 0) || amount < charge.min_amount || (charge.max_amount != null && amount > charge.max_amount);
+  });
+  /** A required deposit that is the rental minimum and is not charged now: the booking hands over the payment link. */
+  readonly rentalSendsLink = computed(() => !!this.rentalCharge() && !this.chargeNow() && this.depositPolicy() === 'required');
+  /** Payment link of the rental charge handed over after creating (amount of the link). */
+  readonly linkedPrepayAmount = signal<number | null>(null);
+
+  /** Only stations that charge to reserve are quoted; a failed quote keeps the previous behaviour. */
+  private readonly stationQuoteLoader = effect((onCleanup) => {
+    const station = this.selectedStation();
+    const productId = Number(this.selectedService()?.id ?? 0);
+    const variantId = this.selectedVariant()?.id ?? null;
+    const date = this.selectedDate().slice(0, 10);
+    const start = this.startTime();
+    const charges = station?.deposit_policy === 'required' || (station?.booking_prepay_mode ?? 'none') !== 'none';
+    untracked(() => this.stationQuote.set(null));
+    if (!this.requiresStation() || !station?.id || !charges || !(productId > 0) || !date || !start) return;
+    const sub = this.serviceStationsService
+      .getRentalQuote(station.id, { product_id: productId, variant_id: variantId, date, start_time: start })
+      .subscribe({
+        next: (quote) => {
+          this.stationQuote.set(quote);
+          if (quote.charge.mode === 'rental') this.prepayAmount.set(quote.charge.min_amount);
+        },
+        error: () => this.stationQuote.set(null),
+      });
+    onCleanup(() => sub.unsubscribe());
+  });
 
   // ---- Plan / paquete (QUI-1060) ----
   readonly planDetail = signal<ServicePlan | null>(null);
@@ -341,6 +417,49 @@ export class ReservationFormModalComponent {
     const result = this.planPrice();
     return result.ok ? planPriceSummary(result, (value) => this.injector.get(CurrencyFormatService).format(value)) : '';
   });
+  /**
+   * QUI-1158 pulido: what the booking's order charges without an edit (taxes included):
+   * the server quote of a plan, or the catalog price of a simple service. Null while a plan
+   * has no quote yet, so nothing can be edited against an unknown price.
+   */
+  readonly chargedPrice = computed<number | null>(() => {
+    if (this.isPlan()) return this.planQuote() ? this.planPriceValue() : null;
+    const service = this.selectedService();
+    const price = Number(service?.final_price ?? service?.base_price ?? 0);
+    return Number.isFinite(price) ? price : 0;
+  });
+  /**
+   * QUI-1158 pulido: «Nueva reserva» edits the price with the calendar rule (QUI-1165): the
+   * service allows price editing and the user holds `store:pos:price_override`; the server
+   * checks it again. Not in the POS (its cart edits the line) nor for a station rental
+   * (the booking has no order to charge it on).
+   */
+  readonly canEditPrice = computed(() => {
+    const service = this.selectedService();
+    if (this.posMode() || this.requiresStation() || this.chargedPrice() === null) return false;
+    // Only a service that allows editing needs the session (resolved on demand).
+    if (service?.allow_pos_price_override !== true) return false;
+    const auth = this.injector.get(AuthFacade);
+    return canOverrideBookingPrice(service, auth.userPermissions(), auth.userRoles());
+  });
+  /** Edit and the service, group and price it was made for: changing any discards it. */
+  private readonly priceEditState = signal<{ key: string; edit: BookingPriceEdit } | null>(null);
+  private readonly priceEditKey = computed(() =>
+    JSON.stringify([
+      this.selectedService()?.id ?? null,
+      this.chargedPrice(),
+      this.isPlan() ? [this.paxAdults(), this.paxChildren(), this.planDepartureId()] : null,
+    ]),
+  );
+  readonly priceEdit = computed<BookingPriceEdit | null>(() => {
+    const state = this.priceEditState();
+    return state && state.key === this.priceEditKey() ? state.edit : null;
+  });
+
+  onPriceEdit(edit: BookingPriceEdit | null): void {
+    this.priceEditState.set(edit ? { key: this.priceEditKey(), edit } : null);
+  }
+
   /** Visible hint when the chosen date already passed (plans only). */
   readonly planPastDateMessage = computed(() =>
     this.isPlan() && this.selectedDate() && this.selectedDate() < this.todayString
@@ -362,9 +481,112 @@ export class ReservationFormModalComponent {
     // The server refused the quote (closed day, event no longer open, ...): same answer as the booking.
     return this.planQuoteError();
   });
-  /** Servicio normal de varios días: pide fecha fin. Los de horas no cambian. */
+  /** Servicio normal de varios días: la fecha fin se calcula sola (N x 24 h). Los de horas no cambian. */
   readonly isMultiDayService = computed(
     () => this.selectedService()?.service_duration_unit === 'day' && !this.isPlan() && !this.loadingPlan(),
+  );
+
+  /**
+   * Duration in minutes of what is booked (0 when unknown): the chosen variant first, then
+   * the service — same precedence as the backend availability (`variant ?? product`).
+   */
+  private readonly serviceDurationMinutes = computed(() => {
+    for (const source of [this.selectedVariant(), this.selectedService()]) {
+      const value = Number(source?.service_duration_minutes);
+      if (Number.isFinite(value) && value > 0) return value;
+    }
+    return 0;
+  });
+
+  /**
+   * QUI-1123 r3/r4 (Rafael): every service keeps its grid and also gets an entry every 30 min
+   * (30 and 60 min services included), so its spans may overlap (the backend returns both
+   * grids, merged). A package on a free agenda follows the same rule; a package booked by
+   * date or on a fixed departure time has no time step.
+   */
+  readonly usesEntryStep = computed(() => !this.planBooksByDate());
+
+  /**
+   * QUI-1155: services of 12 h or more only need their ENTRY inside the professional's
+   * hours (they run past the closing time by design); shorter ones fit whole.
+   */
+  readonly isLongService = computed(
+    () => isLongServiceSpan(this.serviceDurationMinutes()) && !this.planBooksByDate(),
+  );
+
+  /**
+   * Row height of the day grid: the 30 min entry step, or the duration of a shorter service
+   * (QUI-1123 r4: a 15 or 20 min service keeps its 15 or 20 min rows); the duration only for
+   * a package booked by date or on a fixed departure time.
+   */
+  readonly calendarSlotMinutes = computed(() => {
+    const duration = this.serviceDurationMinutes() || 30;
+    return this.usesEntryStep() ? Math.min(AGENDA_ENTRY_STEP_MINUTES, duration) : duration;
+  });
+
+  /**
+   * QUI-1123: end of the booking, exactly the service duration after the entry time
+   * (start time, else the arrival time, else 00:00): a service of N days ends N x 24 h
+   * later. Read-only; the backend derives the same end and ignores another one.
+   */
+  private readonly computedEnd = computed<{ date: string; time: string; daysLater: number } | null>(() => {
+    const date = (this.selectedDate() || '').split('T')[0];
+    const duration = this.serviceDurationMinutes();
+    if (!date || !duration || this.isPlan() || this.loadingPlan()) return null;
+    const startRef = this.startTime() || this.arrivalTime() || '00:00';
+    const [h = 0, m = 0] = startRef.split(':').map(Number);
+    const total = (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0) + duration;
+    const daysLater = Math.floor(total / 1440);
+    const base = new Date(`${date}T00:00:00Z`);
+    if (isNaN(base.getTime())) return null;
+    base.setUTCDate(base.getUTCDate() + daysLater);
+    const minutes = total % 1440;
+    return {
+      date: base.toISOString().slice(0, 10),
+      time: this.minutesToTime(minutes),
+      daysLater,
+    };
+  });
+
+  /**
+   * QUI-1123 r1 P1-1: a station rental priced by time (`station_rate`) chooses its own
+   * end, any multiple of its block (e.g. a one-day block rented for three days).
+   */
+  readonly isStationRate = computed(
+    () => this.requiresStation() && this.selectedService()?.rental_pricing_mode === 'station_rate',
+  );
+  /** End date picked by hand for a `station_rate` rental of several days; empty = derived by the backend. */
+  readonly stationEndDate = signal('');
+  /**
+   * QUI-1123: the end comes from the duration (N x 24 h) and the backend imposes it:
+   * services of a full day or more, except `station_rate` rentals.
+   */
+  readonly endFromDuration = computed(
+    () => this.serviceDurationMinutes() >= MULTI_DAY_SERVICE_MINUTES && !this.isStationRate() && !this.isPlan(),
+  );
+
+  /**
+   * End date (YYYY-MM-DD) sent as `end_date`: the one picked for a `station_rate` rental,
+   * else the one computed from the duration (QUI-1123); empty when unknown.
+   */
+  readonly endDate = computed(() =>
+    this.isStationRate() ? this.stationEndDate() : (this.computedEnd()?.date ?? ''),
+  );
+  /** End time (HH:mm): the chosen one for a `station_rate` rental, else computed from the duration. */
+  readonly computedEndTime = computed(() =>
+    this.isStationRate() ? this.endTime() || this.getEndTime() : (this.computedEnd()?.time ?? ''),
+  );
+  /** Whole days between the entry date and the end (picked or computed). */
+  private readonly endDaysLater = computed(() => {
+    const picked = this.isStationRate() ? this.stationEndDate() : '';
+    if (!picked) return this.computedEnd()?.daysLater ?? 0;
+    const start = Date.parse(`${(this.selectedDate() || '').split('T')[0]}T00:00:00Z`);
+    const end = Date.parse(`${picked}T00:00:00Z`);
+    return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, Math.round((end - start) / 86_400_000)) : 0;
+  });
+  /** End day shown in the hints: the picked one, else the computed one. */
+  private readonly shownEndDate = computed(
+    () => (this.isStationRate() && this.stationEndDate()) || this.computedEnd()?.date || '',
   );
 
   /**
@@ -396,6 +618,15 @@ export class ReservationFormModalComponent {
     const end = this.endTime();
     return !!start && !!end && end <= start;
   });
+  /**
+   * Hint for bookings that end on another day: the real end day when it is 2+ days later
+   * (services of several days, QUI-1123), «el día siguiente» for the overnight case.
+   */
+  readonly endDayHint = computed<string | null>(() => {
+    if (this.endDaysLater() >= 2) return `termina el ${this.formatDate(this.shownEndDate())}`;
+    if (this.endDaysLater() === 1 || this.endsNextDay()) return 'termina el día siguiente';
+    return null;
+  });
   /** Booking created with a payment link: the modal stays open to hand the link over. */
   readonly linkedBooking = signal<Booking | null>(null);
   readonly paymentUrl = signal<string | null>(null);
@@ -405,6 +636,8 @@ export class ReservationFormModalComponent {
   readonly holdExpiresAt = computed(() => this.linkedBooking()?.deposit?.pending_request?.expires_at ?? null);
 
   readonly depositInvalid = computed(() => {
+    // QUI-1166: with a rental price the deposit is the rental minimum («Cobro para reservar»), not this panel.
+    if (this.rentalCharge()) return false;
     if (!this.requiresStation() || this.depositMode() === 'none') return this.depositPolicy() === 'required';
     const amount = this.depositAmount();
     return !(amount > 0) || amount < this.depositMinimum();
@@ -588,7 +821,9 @@ export class ReservationFormModalComponent {
     const blocks = this.providerScheduleBlocks();
     if (!date) return [];
 
-    const slotMinutes = this.selectedService()?.service_duration_minutes || 30;
+    // QUI-1155: long services list an entry every 30 min, so the gaps are chunked at the
+    // entry step, not at the duration (same rows as the day grid).
+    const slotMinutes = this.calendarSlotMinutes();
     const dayOfWeek = new Date(date + 'T12:00:00').getDay();
 
     // Fallback "Cualquiera": sin proveedor seleccionado no hay
@@ -608,22 +843,15 @@ export class ReservationFormModalComponent {
 
     // Provider path (existing logic).
 
-    // Convert schedule blocks for this day-of-week into minute ranges,
-    // sort by start time, drop degenerate (end <= start) entries.
-    //
-    // Midnight edge case: HTML5 `<input type="time">` returns "00:00" for
-    // midnight — but that's ambiguous (start-of-day vs end-of-day). For an
-    // end_time that would otherwise be ≤ its start_time, the user almost
-    // certainly meant "closes at midnight" → treat as 24:00 (1440 min).
-    // Without this, a block like "2PM - 12AM" gets parsed as
-    // {start: 840, end: 0} → fails the `end > start` filter → block
-    // disappears from the schedule → the whole afternoon gets marked
-    // as unavailable.
-    const sortedBlocks = blocks
-      .filter(b => b.day_of_week === dayOfWeek)
-      .map(b => this.parseScheduleBlock(b))
-      .filter(b => b.end > b.start)
-      .sort((a, b) => a.start - b.start);
+    // Convert schedule blocks for this day-of-week into minute ranges sorted by start.
+    // An end at or before the start ends the next day, like the backend: "2PM - 12AM"
+    // closes at midnight (840–1440), and PR #1667 r3 P1-B «24 horas» (00:00–00:00 →
+    // 0–1440) and night shifts (18:00–06:00 → 1080–1800) read as real spans, plus the
+    // previous day's night shift that spills past midnight: it covers the morning until
+    // it ends, so the day's red edge starts there.
+    const daySpans = this.providerSpansForDay(blocks, dayOfWeek);
+    const sortedBlocks = daySpans.filter((span) => !span.spill);
+    const spillEnd = Math.max(0, ...daySpans.filter((span) => span.spill).map((span) => span.end));
 
     const DAY_START = 7 * 60;
     const DAY_END = 22 * 60;
@@ -664,8 +892,9 @@ export class ReservationFormModalComponent {
     //                 filtran los ya pasados para no ensuciar la vista.
     const edgeGaps: { start: number; end: number }[] = [];
     const midGaps: { start: number; end: number }[] = [];
-    if (sortedBlocks[0].start > DAY_START) {
-      edgeGaps.push({ start: DAY_START, end: sortedBlocks[0].start });
+    const openFrom = Math.max(DAY_START, spillEnd);
+    if (sortedBlocks[0].start > openFrom) {
+      edgeGaps.push({ start: openFrom, end: sortedBlocks[0].start });
     }
     for (let i = 0; i < sortedBlocks.length - 1; i++) {
       if (sortedBlocks[i + 1].start > sortedBlocks[i].end) {
@@ -797,7 +1026,7 @@ export class ReservationFormModalComponent {
         if (this.planBooksByDate()) return this.selectedDate() >= this.todayString;
       }
       if (this.requiresStation() && !this.selectedStation()) return false;
-      if (this.isMultiDayService() && this.endDate() && this.endDate() < this.selectedDate()) return false;
+      if (this.isStationRate() && this.stationEndDate() && this.stationEndDate() < this.selectedDate()) return false;
       return this.selectedDate() >= this.todayString;
     }
     // Provider step (only in provider mode)
@@ -836,6 +1065,7 @@ export class ReservationFormModalComponent {
 
   onOpen(): void {
     this.currentStep.set(0);
+    this.priceEditState.set(null);
     this.services.set([]);
     this.serviceSearch.set('');
     this.selectedService.set(null);
@@ -843,7 +1073,7 @@ export class ReservationFormModalComponent {
     this.selectedStation.set(null);
     this.loadingStations.set(false);
     this.selectedDate.set('');
-    this.endDate.set('');
+    this.stationEndDate.set('');
     this.planDetail.set(null);
     this.planUseDeparture.set(true);
     this.planDepartureId.set(null);
@@ -865,6 +1095,8 @@ export class ReservationFormModalComponent {
     this.submitting.set(false);
     this.linkedBooking.set(null);
     this.paymentUrl.set(null);
+    this.linkedPrepayAmount.set(null);
+    this.prepayAmount.set(null);
     this.depositMode.set('none');
     this.depositAmount.set(0);
     this.depositMethod.set('cash');
@@ -914,8 +1146,11 @@ export class ReservationFormModalComponent {
     const booking = this.linkedBooking();
     if (!booking || this.rotatingLink()) return;
     this.rotatingLink.set(true);
-    this.reservationsService
-      .rotateDepositLink(booking.id)
+    // QUI-1166: the link of a rental minimum is the "cobro para reservar" link, not a deposit request.
+    const link$ = this.linkedPrepayAmount() != null
+      ? this.reservationsService.openPrepayLink(booking.id)
+      : this.reservationsService.rotateDepositLink(booking.id);
+    link$
       .pipe(finalize(() => this.rotatingLink.set(false)), takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -1008,7 +1243,7 @@ export class ReservationFormModalComponent {
   }
 
   selectService(service: any): void {
-    this.endDate.set('');
+    this.stationEndDate.set('');
     this.selectedService.set(service);
     this.isFreeBooking.set(service.booking_mode === 'free_booking');
     this.selectedStation.set(null);
@@ -1352,7 +1587,7 @@ export class ReservationFormModalComponent {
       // correct free slots, so omit that overlay for station-bound services.
       calendar: this.requiresStation()
         ? of({} as Record<string, Booking[]>)
-        : this.reservationsService.getCalendar(date, date, productId),
+        : this.calendarForSlots(date, productId, providerId),
     })
       .pipe(
         takeUntilDestroyed(this.destroyRef),
@@ -1381,20 +1616,86 @@ export class ReservationFormModalComponent {
   }
 
   /**
+   * QUI-1157 — bookings drawn on the time step. Without a professional, this
+   * service's bookings, as before. With one chosen, their bookings in ANY other
+   * service are added too: they occupy that professional just the same, so the
+   * time is seen busy instead of failing only when confirming.
+   */
+  private calendarForSlots(
+    date: string,
+    productId: number,
+    providerId?: number,
+  ): Observable<Record<string, Booking[]>> {
+    if (!providerId) return this.reservationsService.getCalendar(date, date, productId);
+    return this.reservationsService.getCalendar(date, date).pipe(
+      map((byDate) => {
+        const kept: Record<string, Booking[]> = {};
+        for (const [day, list] of Object.entries(byDate ?? {})) {
+          kept[day] = (list ?? []).filter(
+            (b) =>
+              b.product_id === productId ||
+              (bookingProviderId(b) === providerId && occupiesAgenda(b)),
+          );
+        }
+        return kept;
+      }),
+    );
+  }
+
+  /**
+   * QUI-1157 — the chosen professional already has a booking (in any service)
+   * over this time: said when the time is tapped, not when confirming.
+   * «Agendar sin verificar disponibilidad» keeps its escape: a deliberate overbooking passes.
+   */
+  private chosenProviderBusyMessage(date: string, startTime: string, endTime: string): string | null {
+    if (this.skipAvailabilityCheck()) return null;
+    const provider = this.selectedProvider();
+    if (!provider?.id || this.isFreeBooking() || this.requiresStation()) return null;
+    const day = date.split('T')[0];
+    const start = this.timeToMinutes(startTime);
+    let end = this.timeToMinutes(endTime);
+    // S21: an end at or before the start is on the next day (23:00 → 01:00).
+    if (end <= start) end += 24 * 60;
+    const busy = (this.bookingsByDate()[day] ?? []).some((b) => {
+      if (bookingProviderId(b) !== provider.id || !occupiesAgenda(b)) return false;
+      const span = bookingDaySpan(b, day);
+      return this.timeToMinutes(span.start) < end && start < this.timeToMinutes(span.end);
+    });
+    if (!busy) return null;
+    const name = providerDisplayName(provider) || 'El profesional';
+    return `Ocupado: ${name} ya tiene una cita a esa hora. Elige otra hora.`;
+  }
+
+  /**
    * Build a `Record<YYYY-MM-DD, FreeSlot[]>` map from the flat availability
    * list. Each `AvailabilitySlot` already encodes the booking duration, so we
-   * just trim to `HH:mm` strings and group.
+   * just trim to `HH:mm` strings and group. Only FREE slots are kept: the
+   * endpoint also returns the booked ones (`is_booked`, no capacity), and a
+   * long service entry booked by a later day (QUI-1155) has no booking on this
+   * day's calendar to cover it, so it must not be painted «Disponible».
    */
   private groupAvailabilityByDate(
     slots: AvailabilitySlot[],
   ): Record<string, FreeSlot[]> {
     const out: Record<string, FreeSlot[]> = {};
+    // QUI-1123 r4: every entry start of the day (free or booked), to clip each entry window
+    // at the next entry (the grid of the service and the 30 min step interleave).
+    const startsByDate: Record<string, number[]> = {};
+    for (const slot of slots ?? []) {
+      if (!slot?.date || !slot?.start_time) continue;
+      (startsByDate[slot.date] ??= []).push(this.timeToMinutes(String(slot.start_time).substring(0, 5)));
+    }
     for (const slot of slots ?? []) {
       if (!slot?.date || !slot?.start_time || !slot?.end_time) continue;
-      (out[slot.date] ??= []).push({
-        start: String(slot.start_time).substring(0, 5),
-        end: String(slot.end_time).substring(0, 5),
-      });
+      if (this.isBookedSlot(slot)) continue;
+      const start = String(slot.start_time).substring(0, 5);
+      // QUI-1155 / QUI-1123 r3/r4: an entry on the step is only its START hour (the spans
+      // overlap and may end on a later day), so the day grid paints the entry window: one
+      // row, up to the next entry.
+      const end = this.usesEntryStep()
+        ? this.minutesToTime(this.entryWindowEnd(this.timeToMinutes(start), startsByDate[slot.date] ?? []))
+        : String(slot.end_time).substring(0, 5);
+      (out[slot.date] ??= []).push({ start, end });
     }
     return out;
   }
@@ -1428,7 +1729,7 @@ export class ReservationFormModalComponent {
     }
 
     // Validate against provider schedule (lunch break, out of range)
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     const endMin = h * 60 + m + duration;
     const endH = Math.floor(endMin / 60) % 24;
@@ -1469,7 +1770,7 @@ export class ReservationFormModalComponent {
       return;
     }
     // Validate against provider schedule
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     const endMin = h * 60 + m + duration;
     const endTime = `${String(Math.floor(endMin / 60) % 24).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
@@ -1479,6 +1780,8 @@ export class ReservationFormModalComponent {
       return;
     }
     this.startTime.set(time);
+    // QUI-1123: "Hora fin" is read-only when the duration imposes it; keep it in step.
+    if (this.endFromDuration()) this.endTime.set(endTime);
   }
 
   /**
@@ -1505,17 +1808,12 @@ export class ReservationFormModalComponent {
    * del rango visual 7-22 del day-view aunque esté fuera del horario real.
    */
   validateTimeAgainstProviderSchedule(date: string, startTime: string, endTime: string): string | null {
+    const busyMessage = this.chosenProviderBusyMessage(date, startTime, endTime);
+    if (busyMessage) return busyMessage;
     const blocks = this.providerScheduleBlocks();
     if (!blocks.length) {
       // S19: an hour inside a slot the backend returned as booked is "reservado", not closed.
-      const bookedStartMin = this.timeToMinutes(startTime);
-      const coveringBooked = (this.rawSlotsByDate()[date.split('T')[0]] ?? []).some(
-        (s) =>
-          (s.is_booked === true || s.total_available <= 0) &&
-          bookedStartMin >= this.timeToMinutes(String(s.start_time).substring(0, 5)) &&
-          bookedStartMin < this.timeToMinutes(String(s.end_time).substring(0, 5)),
-      );
-      if (coveringBooked) return 'Ese horario ya está reservado';
+      if (this.isBookedAt(date, this.timeToMinutes(startTime))) return 'Ese horario ya está reservado';
       // Fallback al catálogo de slots reales que devolvió el backend.
       const freeSlots = this.dayFreeSlots();
       if (freeSlots.length === 0) {
@@ -1531,30 +1829,38 @@ export class ReservationFormModalComponent {
     }
 
     const dayOfWeek = new Date(date + 'T12:00:00').getDay();
-    const dayBlocks = blocks.filter(b => b.day_of_week === dayOfWeek);
-    if (!dayBlocks.length) return 'El proveedor no trabaja este día';
+    const spans = this.providerSpansForDay(blocks, dayOfWeek);
+    if (!spans.length) return 'El proveedor no trabaja este día';
 
     const startMin = this.timeToMinutes(startTime);
-    const endMin = this.timeToMinutes(endTime);
+    let endMin = this.timeToMinutes(endTime);
+    // S21: an end at or before the start is on the next day (23:00 → 01:00).
+    if (endMin <= startMin) endMin += 24 * 60;
+
+    // QUI-1155: a long service runs past the working window by design, so only its START
+    // has to fall inside a block (the backend checks the whole span is free); its end time
+    // wraps past midnight and says nothing about the block.
+    const long = this.isLongService();
 
     // Check if the slot falls within ANY block
-    for (const block of dayBlocks) {
-      const { start: blockStart, end: blockEnd } = this.parseScheduleBlock(block);
-      if (startMin >= blockStart && endMin <= blockEnd) {
+    for (const span of spans) {
+      if (startMin >= span.start && (long ? startMin < span.end : endMin <= span.end)) {
+        // A long entry booked by a later day (overnight span) has no booking on this
+        // day's calendar: the availability already marked it booked. A shorter service
+        // keeps develop's rule (QUI-1123 r5): its real clashes come from the chosen
+        // professional's agenda, which honours «Agendar sin verificar disponibilidad».
+        if (long && this.isBookedAt(date, startMin)) return 'Ese horario ya está reservado';
         return null; // Valid - slot is within a block
       }
     }
 
-    // Slot is not within any block - check if it's in a gap (lunch break)
-    const sortedBlocks = [...dayBlocks].sort((a, b) => {
-      const aStart = this.parseScheduleBlock(a).start;
-      const bStart = this.parseScheduleBlock(b).start;
-      return aStart - bStart;
-    });
-    for (let i = 0; i < sortedBlocks.length - 1; i++) {
-      const { end: gapEnd } = this.parseScheduleBlock(sortedBlocks[i]);
-      const { start: gapStart } = this.parseScheduleBlock(sortedBlocks[i + 1]);
-      if (startMin >= gapEnd && endMin <= gapStart) {
+    // Slot is not within any block - check if it's in a gap (lunch break) between two
+    // blocks of this same day (the previous night's spill is not part of the day's shift).
+    const own = spans.filter((span) => !span.spill);
+    for (let i = 0; i < own.length - 1; i++) {
+      const gapEnd = own[i].end;
+      const gapStart = own[i + 1].start;
+      if (startMin >= gapEnd && (long ? startMin < gapStart : endMin <= gapStart)) {
         return 'El proveedor está en hora de almuerzo/descanso en ese horario';
       }
     }
@@ -1563,26 +1869,95 @@ export class ReservationFormModalComponent {
   }
 
   /**
-   * Parses a schedule block's HH:mm start/end into minute-of-day values,
-   * handling the HTML5-time-picker midnight ambiguity: an end_time of
-   * "00:00" combined with a non-zero start_time almost always means
-   * "closes at midnight" (24:00), so we coerce it to 1440 minutes.
-   *
-   * Without this, a block like `2PM - 12AM` would parse as
-   * `{ start: 840, end: 0 }` → validation rejects any time after 14:00,
-   * and the unavailable-slots computation marks the entire afternoon
-   * as "fuera de horario" even though the provider actually works.
+   * Working spans of the provider on `dayOfWeek`, in minutes from 00:00 of that day and
+   * sorted by start — the same reading as the backend (`windowSpan`, `windowsForDate`,
+   * `continuousSpan`). PR #1667 r3 P1-B:
+   *  - an end at or before the start ends the next day: `00:00–00:00` is the «24 horas»
+   *    block (0–1440), `14:00–00:00` closes at midnight and `18:00–06:00` runs until 06:00
+   *    of the next day (1080–1800);
+   *  - a block that ends where the next day's block starts (24 h + 24 h, 17:00–04:00 +
+   *    04:00–…) continues into it, so a slot may cross midnight;
+   *  - the previous day's night shift adds its part after midnight (00:00–06:00), marked
+   *    `spill`.
    */
-  private parseScheduleBlock(block: { start_time: string; end_time: string }): { start: number; end: number } {
-    const start = this.timeToMinutes(block.start_time);
-    const endRaw = this.timeToMinutes(block.end_time);
-    const end = endRaw === 0 && start > 0 ? 24 * 60 : endRaw;
-    return { start, end };
+  private providerSpansForDay(
+    blocks: Array<{ day_of_week: number; start_time: string; end_time: string }>,
+    dayOfWeek: number,
+  ): Array<{ start: number; end: number; spill: boolean }> {
+    const DAY = 24 * 60;
+    const prevDay = (dayOfWeek + 6) % 7;
+    const nextDay = (dayOfWeek + 1) % 7;
+    const nextStarts = blocks.filter((b) => b.day_of_week === nextDay).map((b) => windowSpan(b));
+    const spans: Array<{ start: number; end: number; spill: boolean }> = [];
+    for (const b of blocks) {
+      const span = windowSpan(b);
+      if (b.day_of_week === dayOfWeek) {
+        let end = span.endMin;
+        if (end >= DAY) {
+          for (const next of nextStarts) {
+            if (next.startMin === end - DAY) end = Math.max(end, DAY + next.endMin);
+          }
+        }
+        spans.push({ start: span.startMin, end: Math.min(end, 2 * DAY), spill: false });
+      } else if (b.day_of_week === prevDay && span.endMin > DAY) {
+        spans.push({ start: 0, end: span.endMin - DAY, spill: true });
+      }
+    }
+    return spans.sort((a, b) => a.start - b.start || a.end - b.end);
   }
 
   private timeToMinutes(time: string): number {
     const [h, m] = time.split(':').map(Number);
     return h * 60 + m;
+  }
+
+  /** A slot the availability returned without room (booked, or no capacity left). */
+  private isBookedSlot(slot: AvailabilitySlot): boolean {
+    return slot.is_booked === true || slot.total_available <= 0;
+  }
+
+  /**
+   * Minutes of the day (from the slot's own day) whose pick belongs to `slot`: only its entry
+   * window on the 30 min step (QUI-1155, QUI-1123 r3), whose span overlaps the next entries;
+   * its whole span for a package booked by date or on a fixed departure time (an overnight
+   * end counts on the next day).
+   */
+  private slotPickWindow(slot: AvailabilitySlot): { start: number; end: number } {
+    const start = this.timeToMinutes(String(slot.start_time).substring(0, 5));
+    if (this.usesEntryStep()) {
+      const starts = (this.rawSlotsByDate()[slot.date] ?? []).map((s) =>
+        this.timeToMinutes(String(s.start_time).substring(0, 5)),
+      );
+      return { start, end: this.entryWindowEnd(start, starts) };
+    }
+    const end = this.timeToMinutes(String(slot.end_time).substring(0, 5));
+    return { start, end: end <= start ? end + 1440 : end };
+  }
+
+  /**
+   * QUI-1123 r4 — end (minutes) of the entry window that starts at `start`: one row of the
+   * day grid (`calendarSlotMinutes`), clipped at the next entry of `starts` and at midnight.
+   */
+  private entryWindowEnd(start: number, starts: number[]): number {
+    const next = starts.filter((m) => m > start).reduce((min, m) => Math.min(min, m), Infinity);
+    return Math.min(start + this.calendarSlotMinutes(), next, 1440);
+  }
+
+  /**
+   * S19 / QUI-1155: the hour falls in a slot the availability returned as booked and no
+   * free slot starts right there (in «Cualquiera» another professional may be free).
+   */
+  private isBookedAt(date: string, minute: number): boolean {
+    const slots = this.rawSlotsByDate()[date.split('T')[0]] ?? [];
+    const coveredByBooked = slots.some((s) => {
+      if (!this.isBookedSlot(s)) return false;
+      const { start, end } = this.slotPickWindow(s);
+      return minute >= start && minute < end;
+    });
+    if (!coveredByBooked) return false;
+    return !slots.some(
+      (s) => !this.isBookedSlot(s) && this.timeToMinutes(String(s.start_time).substring(0, 5)) === minute,
+    );
   }
 
   onCustomerSearch(query: string): void {
@@ -1664,6 +2039,7 @@ export class ReservationFormModalComponent {
       provider_id: this.selectedProvider()?.id || undefined,
       station_id: this.requiresStation() ? this.selectedStation()?.id : undefined,
       skip_availability_check: this.skipAvailabilityCheck() || undefined,
+      ...bookingPriceEditFields(this.canEditPrice() ? this.priceEdit() : null),
     };
 
     if (this.isPlan()) {
@@ -1685,7 +2061,7 @@ export class ReservationFormModalComponent {
       dto.end_date = this.endDate();
     }
 
-    if (this.requiresStation() && this.depositMode() !== 'none') {
+    if (this.requiresStation() && this.depositMode() !== 'none' && !this.rentalCharge()) {
       const deposit: BookingDepositInput = {
         amount: this.depositAmount(),
         mode: this.depositMode() as 'desk' | 'link',
@@ -1708,10 +2084,51 @@ export class ReservationFormModalComponent {
       ? {
           store_payment_method_id: this.prepayMethodId() as number,
           ...(this.prepayAccountId() != null ? { bank_account_id: this.prepayAccountId() as number } : {}),
+          ...(this.rentalCharge() ? { amount: Number(this.prepayAmount()) } : {}),
           request_id: crypto.randomUUID(),
         }
       : null;
+    const sendPrepayLink = !payment && this.rentalSendsLink();
 
+    // QUI-1123 pulido: saving without checking the agenda keeps its permission to
+    // overlap, but first says who the booking collides with (no collision, no warning).
+    if (!this.skipAvailabilityCheck() || !dto.provider_id || this.isPlan()) {
+      this.saveReservation(dto, payment, sendPrepayLink);
+      return;
+    }
+    this.confirmProviderConflicts(dto, dto.provider_id).then((save) => {
+      if (save) this.saveReservation(dto, payment, sendPrepayLink);
+      else this.submitting.set(false);
+    });
+  }
+
+  /**
+   * QUI-1123 pulido — with «Agendar sin verificar disponibilidad» / «Reservar ahora» and a
+   * professional, reads the professional's appointments the booking overlaps and asks to
+   * confirm with «Juan ya tiene una cita de 10:00 a. m. a 11:00 a. m.; se guardará igual.».
+   * Resolves true to save (no collision, or the read failed: as before).
+   */
+  private confirmProviderConflicts(dto: CreateBookingDto, providerId: number): Promise<boolean> {
+    // A service booked by date sends no time: the backend starts it at the arrival time (or 00:00).
+    const start = dto.start_time ?? arrivalTimeLabel(this.selectedService()) ?? '00:00';
+    const end = dto.end_time ?? start;
+    return firstValueFrom(
+      this.reservationsService
+        .getProviderConflictsAt(dto.product_id, providerId, dto.date, start, end, dto.product_variant_id)
+        .pipe(catchError(() => of(null))),
+    ).then((result) => {
+      const warning = providerConflictWarning(result, dto.date);
+      if (!warning) return true;
+      return this.dialogService.confirm({
+        title: 'El profesional ya tiene una cita',
+        message: warning,
+        confirmText: 'Guardar igual',
+        cancelText: 'Volver',
+      });
+    });
+  }
+
+  private saveReservation(dto: CreateBookingDto, payment: RegisterPrepayPaymentInput | null, sendPrepayLink: boolean): void {
     this.reservationsService.createReservation(dto).subscribe({
       next: (booking) => {
         // A payment link has to be handed to the customer before the modal closes (S15).
@@ -1740,6 +2157,10 @@ export class ReservationFormModalComponent {
             });
           return;
         }
+        if (sendPrepayLink && booking?.id) {
+          this.handOverPrepayLink(booking);
+          return;
+        }
         this.submitting.set(false);
         this.toastService.success('Reserva creada exitosamente');
         this.emitCreated(booking);
@@ -1749,6 +2170,27 @@ export class ReservationFormModalComponent {
         this.submitting.set(false);
       },
     });
+  }
+
+  /** QUI-1166: the booking waits for its rental minimum; the modal stays open to hand the payment link over. */
+  private handOverPrepayLink(booking: Booking): void {
+    this.reservationsService
+      .openPrepayLink(booking.id)
+      .pipe(finalize(() => this.submitting.set(false)), takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.linkedPrepayAmount.set(result.amount ?? null);
+          this.linkedBooking.set(booking);
+          this.paymentUrl.set(bookingPaymentUrl(result));
+        },
+        // The booking exists: say so, and leave the link for its detail.
+        error: (err) => {
+          this.toastService.warning(
+            `Reserva creada, pero no se generó el enlace de pago: ${extractApiErrorMessage(err)}. Genéralo desde el detalle de la reserva.`,
+          );
+          this.emitCreated(booking);
+        },
+      });
   }
 
   private emitCreated(booking: Booking): void {
@@ -1815,7 +2257,7 @@ export class ReservationFormModalComponent {
   getEndTime(): string {
     const time = this.startTime();
     if (!time || !time.includes(':')) return '';
-    const duration = this.selectedService()?.service_duration_minutes || 60;
+    const duration = this.serviceDurationMinutes() || 60;
     const [h, m] = time.split(':').map(Number);
     if (isNaN(h) || isNaN(m)) return '';
     const totalMin = h * 60 + m + duration;

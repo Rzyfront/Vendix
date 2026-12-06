@@ -424,6 +424,28 @@ describe('PrintLayoutComposerService — adiciones por línea (QUI-994)', () => 
     expect(html).not.toContain('item-note');
   });
 
+  // QUI-1152 — la cita del servicio va en su propia sublínea, sin «Nota:».
+  it('la cita del servicio sale sin el rótulo «Nota:» y la nota de la persona sigue con él', () => {
+    const html = render({
+      document: {},
+      items: [line({ booking_summary: 'Reserva 12/12/2026 09:00 · Ana Gómez', notes: 'Traer bloqueador' })],
+    });
+    expect(html).toContain('<small class="item-sub item-booking">Reserva 12/12/2026 09:00 · Ana Gómez</small>');
+    expect(html).toContain('<small class="item-note">Nota: Traer bloqueador</small>');
+    expect(html).not.toContain('Nota: Reserva');
+  });
+
+  it('con show_notes apagado la cita no se imprime, igual que la nota', () => {
+    const html = (service as any).renderItemsTableSection(
+      { id: 'sec_items', show_notes: false },
+      definition,
+      { document: {}, items: [line({ booking_summary: 'Reserva 12/12/2026 09:00', notes: 'Traer bloqueador' })] },
+      'dummy',
+    );
+    expect(html).not.toContain('item-booking');
+    expect(html).not.toContain('Reserva 12/12/2026');
+  });
+
   it('fuera de la comanda de cocina, modifiers no se pinta (como antes)', () => {
     const html = render({ document: {}, items: [line({ modifiers: ['Sin cebolla'] })] });
     expect(html).not.toContain('Sin cebolla');

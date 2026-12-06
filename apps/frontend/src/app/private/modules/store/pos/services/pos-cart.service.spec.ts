@@ -2,6 +2,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { Subject, of, throwError } from 'rxjs';
+import { switchMap } from 'rxjs/operators';
 
 import {
   OPTIONS_ON_SAVED_ORDER_MESSAGE,
@@ -11,6 +12,14 @@ import {
 import { PosProductService } from './pos-product.service';
 import { PosApiService } from './pos-api.service';
 import { PosSaleUnitService } from './pos-sale-unit.service';
+import {
+  countSaleUnitsToStock,
+  formatSaleQuantity,
+  isCountSaleUnitLine,
+  isMeasurableLine,
+  resolveSaleQuantity,
+  resolveSaleUnitSnapshot,
+} from '../utils/line-units.util';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
@@ -18,6 +27,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { PosStationBookingService } from './pos-station-booking.service';
+import { PLAN_PAX_LOCKED_MESSAGE, PLAN_PAX_MIN_MESSAGE, planLinePax } from '../utils/plan-pax.util';
 
 /**
  * PosCartService injects PosStationBookingService (HttpClient-backed). These
@@ -25,6 +35,7 @@ import { PosStationBookingService } from './pos-station-booking.service';
  */
 const stationBookingsStub = () => ({
   rescheduleBooking: jasmine.createSpy('rescheduleBooking').and.returnValue(of({ id: 41 })),
+  quotePlan: jasmine.createSpy('quotePlan'),
 });
 
 /**
@@ -145,6 +156,19 @@ describe('PosCartService — loadFromOrder (editor hydration)', () => {
     expect((service as any).validateAddToCartRequest({ product, variant: trackedVariant, quantity: 1 }).length).toBe(1);
     inventorySettings.set({ inventory: { allow_negative_stock: true } });
     expect((service as any).validateAddToCartRequest({ product, variant: trackedVariant, quantity: 1 })).toEqual([]);
+  });
+
+  it('QUI-1160: un servicio «Sin costo» ($0) entra al carrito; un producto de $0 sigue bloqueado', () => {
+    const freeTour = { id: '14', name: 'Tour gratuito', sku: 'TOUR', price: 0, product_type: 'service', track_inventory: false } as any;
+    expect((service as any).validateAddToCartRequest({ product: freeTour, quantity: 1 })).toEqual([]);
+
+    const physical = { id: '15', name: 'Llavero', sku: 'LLA', price: 0, product_type: 'physical', track_inventory: false } as any;
+    expect((service as any).validateAddToCartRequest({ product: physical, quantity: 1 })).toEqual([
+      { field: 'price', message: 'El producto debe tener un precio mayor a 0' },
+    ]);
+
+    const negativeService = { ...freeTour, id: '16', price: -1 } as any;
+    expect((service as any).validateAddToCartRequest({ product: negativeService, quantity: 1 }).length).toBe(1);
   });
 
   it('usa los productos embebidos y no dispara ningún GET por línea', (done) => {
@@ -736,6 +760,98 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           });
       });
 
+      it('QUI-1153: tour por persona para 4, el cajero edita el valor: la línea queda con el valor editado y el precio por persona del nombre lo sigue', (done) => {
+        freeCart([]);
+        // The per-person name prints a price: the currency double needs `format`.
+        (TestBed.inject(CurrencyFormatService) as { format?: (value: number) => string }).format =
+          (value: number) => `$${value}`;
+        const tourBlock = {
+          ...plainBlock,
+          pax_adults: 4,
+          pax_children: 0,
+          plan_price_mode: 'per_person',
+          quoted_price: 3400000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        };
+        service
+          .scheduleServiceLine({ block: tourBlock, line: lineRequest(972, false) })
+          .pipe(
+            switchMap(({ state }) =>
+              service.updateCartItemPrice({
+                itemId: state.items[0].id,
+                finalPrice: 3000000,
+                reason: 'Precio acordado con el grupo',
+              }),
+            ),
+          )
+          .subscribe((state) => {
+            const line = state.items[0];
+            expect(line.quantity).toBe(1);
+            expect(line.finalPrice).toBe(3000000);
+            expect(line.totalPrice).toBe(3000000);
+            expect(line.isPriceOverridden).toBeTrue();
+            expect(line.product.name).toContain('4 personas ×');
+            expect(line.product.name).toContain('750');
+            expect(line.product.name).not.toContain('850');
+            expect(state.summary.total).toBe(3000000);
+            done();
+          });
+      });
+
+      it('QUI-1158 pulido: el diálogo de precio de un paquete por persona pide el total del grupo y anticipa el precio por persona que queda en el nombre', (done) => {
+        freeCart([]);
+        (TestBed.inject(CurrencyFormatService) as { format?: (value: number) => string }).format =
+          (value: number) => `$${value}`;
+        const tourBlock = {
+          ...plainBlock,
+          pax_adults: 4,
+          pax_children: 0,
+          plan_price_mode: 'per_person',
+          quoted_price: 3400000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        };
+        service
+          .scheduleServiceLine({ block: tourBlock, line: lineRequest(972, false) })
+          .pipe(
+            switchMap(({ state }) => {
+              const hints = service.planPriceEditHints(state.items[0]);
+              expect(hints?.label).toBe('Precio total del grupo (4 personas)');
+              expect(hints?.helperFor('3000000')).toBe('Quedan 4 personas × $750000 por persona.');
+              expect(hints?.helperFor('')).toBe('Escribe el total del grupo de 4 personas.');
+              return service.updateCartItemPrice({ itemId: state.items[0].id, finalPrice: 3000000 });
+            }),
+          )
+          .subscribe((state) => {
+            // What the dialog previewed is what the line name shows.
+            expect(state.items[0].product.name).toContain('4 personas × $750000');
+            done();
+          });
+      });
+
+      it('QUI-1158 pulido: paquete por grupo y servicio simple conservan el diálogo de siempre (sin pistas)', (done) => {
+        freeCart([]);
+        const planBlock = {
+          ...plainBlock,
+          pax_adults: 3,
+          pax_children: 1,
+          plan_price_mode: 'per_group',
+          quoted_price: 850000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        };
+        service
+          .scheduleServiceLine({ block: planBlock, line: lineRequest(970, false) })
+          .subscribe(({ state }) => {
+            expect(service.planPriceEditHints(state.items[0])).toBeNull();
+            expect(
+              service.planPriceEditHints({ ...state.items[0], booking: undefined }),
+            ).toBeNull();
+            done();
+          });
+      });
+
       it('PR #1510 r5 P3-1: paquete por horas común (sin mín/máx ni eventos) conserva su nombre', (done) => {
         freeCart([]);
         const planBlock = {
@@ -969,6 +1085,215 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
             expect(posApi.getOrderById).not.toHaveBeenCalled();
             done();
           });
+      });
+    });
+
+    // QUI-1164 — the cart shows the people of a per-person package as the line
+    // quantity; + / − add or remove one adult and the server quote re-prices it.
+    describe('personas del paquete por persona (QUI-1164)', () => {
+      const tourBlock = {
+        ...plainBlock,
+        product_id: 972,
+        pax_adults: 3,
+        pax_children: 1,
+        plan_price_mode: 'per_person',
+        quoted_price: 3400000,
+        quoted_unit_price: 850000,
+        quoted_total_pax: 4,
+      };
+      const tourQuote = (adults: number, children: number) => ({
+        price: 850000 * (adults + children),
+        final_price: 850000 * (adults + children),
+        unit_price: 850000,
+        price_mode: 'per_person',
+        total_pax: adults + children,
+        group_sized: true,
+        return_date: null,
+        label: 'Tour',
+      });
+      const scheduleTour = (blockData: Record<string, any> = tourBlock) =>
+        service.scheduleServiceLine({ block: blockData, line: lineRequest(972, false) });
+
+      beforeEach(() => {
+        (TestBed.inject(CurrencyFormatService) as { format?: (value: number) => string }).format =
+          (value: number) => `$${value}`;
+        stationBookings.quotePlan.and.callFake((_id: number, body: any) =>
+          of(tourQuote(body.pax_adults, body.pax_children)),
+        );
+      });
+
+      it('+ suma un adulto: cotiza 4 adultos + 1 niño, la línea cuesta 5 personas y sigue siendo 1 unidad', (done) => {
+        freeCart([]);
+        scheduleTour()
+          .pipe(switchMap(({ state }) => service.updatePlanLinePax(state.items[0].id, 5)))
+          .subscribe((state) => {
+            expect(stationBookings.quotePlan).toHaveBeenCalledOnceWith(972, {
+              date: '2026-12-03',
+              pax_adults: 4,
+              pax_children: 1,
+            });
+            const line = state.items[0];
+            expect(line.quantity).toBe(1);
+            expect(planLinePax(line)).toBe(5);
+            expect(line.booking?.pax_adults).toBe(4);
+            expect(line.booking?.pax_children).toBe(1);
+            expect(line.booking?.quoted_price).toBe(4250000);
+            expect(line.booking?.quoted_total_pax).toBe(5);
+            expect(line.finalPrice).toBe(4250000);
+            expect(line.totalPrice).toBe(4250000);
+            expect(line.product.name).toContain('5 personas ×');
+            expect(state.summary.total).toBe(4250000);
+            expect(service.cartState()).toBe(state);
+            expect(service.planPaxPending().size).toBe(0);
+            done();
+          });
+      });
+
+      it('− resta un adulto: 2 adultos + 1 niño = 3 personas', (done) => {
+        freeCart([]);
+        scheduleTour()
+          .pipe(switchMap(({ state }) => service.updatePlanLinePax(state.items[0].id, 3)))
+          .subscribe((state) => {
+            const line = state.items[0];
+            expect(line.booking?.pax_adults).toBe(2);
+            expect(line.booking?.pax_children).toBe(1);
+            expect(line.finalPrice).toBe(2550000);
+            expect(line.product.name).toContain('3 personas ×');
+            done();
+          });
+      });
+
+      it('− no deja el grupo sin adultos: 1 adulto + 2 niños no baja de 3 y no llama al servidor', (done) => {
+        freeCart([]);
+        scheduleTour({ ...tourBlock, pax_adults: 1, pax_children: 2, quoted_total_pax: 3, quoted_price: 2550000 })
+          .pipe(switchMap(({ state }) => service.updatePlanLinePax(state.items[0].id, 2)))
+          .subscribe({
+            next: () => fail('debía rechazar'),
+            error: (err: Error) => {
+              expect(err.message).toBe(PLAN_PAX_MIN_MESSAGE);
+              expect(stationBookings.quotePlan).not.toHaveBeenCalled();
+              expect(service.cartState().items[0].booking?.pax_adults).toBe(1);
+              done();
+            },
+          });
+      });
+
+      it('el servidor rechaza (sin cupos): la línea queda igual y se libera el + / −', (done) => {
+        freeCart([]);
+        const full = { status: 400, error: { message: 'No quedan cupos suficientes en este evento: queda 1 cupo.' } };
+        stationBookings.quotePlan.and.returnValue(throwError(() => full));
+        scheduleTour({ ...tourBlock, departure_id: 9 }).subscribe(({ state }) => {
+          const before = state.items[0];
+          service.updatePlanLinePax(before.id, 5).subscribe({
+            next: () => fail('debía fallar'),
+            error: (err) => {
+              expect(err).toBe(full);
+              expect(stationBookings.quotePlan.calls.mostRecent().args[1]).toEqual({
+                date: '2026-12-03',
+                departure_id: 9,
+                pax_adults: 4,
+                pax_children: 1,
+              });
+              expect(service.cartState().items[0]).toEqual(before);
+              expect(service.planPaxPending().size).toBe(0);
+              done();
+            },
+          });
+        });
+      });
+
+      it('mientras cotiza, la línea marca las personas pedidas como pendientes', (done) => {
+        freeCart([]);
+        const answer = new Subject<any>();
+        stationBookings.quotePlan.and.returnValue(answer);
+        scheduleTour().subscribe(({ state }) => {
+          const id = state.items[0].id;
+          service.updatePlanLinePax(id, 5).subscribe(() => {
+            expect(service.planPaxPending().has(id)).toBeFalse();
+            done();
+          });
+          expect(service.planPaxPending().get(id)).toBe(5);
+          answer.next(tourQuote(4, 1));
+          answer.complete();
+        });
+      });
+
+      it('precio editado (QUI-1153/QUI-1158): al sumar una persona se conserva el precio por persona acordado', (done) => {
+        freeCart([]);
+        scheduleTour({ ...tourBlock, pax_adults: 4, pax_children: 0 })
+          .pipe(
+            switchMap(({ state }) =>
+              service.updateCartItemPrice({
+                itemId: state.items[0].id,
+                finalPrice: 3000000,
+                reason: 'Precio acordado con el grupo',
+              }),
+            ),
+            switchMap((state) => service.updatePlanLinePax(state.items[0].id, 5)),
+          )
+          .subscribe((state) => {
+            const line = state.items[0];
+            expect(line.booking?.pax_adults).toBe(5);
+            expect(line.finalPrice).toBe(3750000);
+            expect(line.totalPrice).toBe(3750000);
+            expect(line.originalFinalPrice).toBe(4250000);
+            expect(line.isPriceOverridden).toBeTrue();
+            expect(line.priceOverrideReason).toBe('Precio acordado con el grupo');
+            expect(line.product.name).toContain('5 personas ×');
+            expect(line.product.name).toContain('750');
+            expect(state.summary.total).toBe(3750000);
+            done();
+          });
+      });
+
+      it('sin edición de precio la línea queda al precio cotizado, sin marca de precio editado', (done) => {
+        freeCart([]);
+        scheduleTour()
+          .pipe(switchMap(({ state }) => service.updatePlanLinePax(state.items[0].id, 5)))
+          .subscribe((state) => {
+            expect(state.items[0].isPriceOverridden).toBeFalsy();
+            expect(state.items[0].originalFinalPrice).toBe(4250000);
+            done();
+          });
+      });
+
+      it('paquete por grupo: las personas no cambian desde el carrito', (done) => {
+        freeCart([]);
+        scheduleTour({ ...tourBlock, plan_price_mode: 'per_group', quoted_unit_price: 3400000 })
+          .pipe(switchMap(({ state }) => service.updatePlanLinePax(state.items[0].id, 5)))
+          .subscribe({
+            next: () => fail('debía rechazar'),
+            error: (err: Error) => {
+              expect(err.message).toBe(PLAN_PAX_LOCKED_MESSAGE);
+              expect(stationBookings.quotePlan).not.toHaveBeenCalled();
+              done();
+            },
+          });
+      });
+
+      it('reserva ya guardada: conserva sus personas (se cambian cancelando y agendando de nuevo)', (done) => {
+        freeCart([serviceLine('svc', 972, false, { ...tourBlock, booking_id: 55 })]);
+        service.updatePlanLinePax('svc', 5).subscribe({
+          next: () => fail('debía rechazar'),
+          error: (err: Error) => {
+            expect(err.message).toBe(PLAN_PAX_LOCKED_MESSAGE);
+            expect(stationBookings.quotePlan).not.toHaveBeenCalled();
+            done();
+          },
+        });
+      });
+
+      it('orden en curso: las personas no cambian desde el carrito', (done) => {
+        adoptedCart([serviceLine('svc', 972, false, tourBlock)]);
+        service.updatePlanLinePax('svc', 5).subscribe({
+          next: () => fail('debía rechazar'),
+          error: (err: Error) => {
+            expect(err.message).toBe(PLAN_PAX_LOCKED_MESSAGE);
+            expectNoBackendCalls();
+            expect(stationBookings.quotePlan).not.toHaveBeenCalled();
+            done();
+          },
+        });
       });
     });
   });
@@ -1388,6 +1713,73 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
     });
   });
 
+  it('QUI-1162: un servicio no agendable se repite como ítem normal: suma cantidad en la misma línea', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe(() => {
+      service.addToCart({ product, quantity: 1 }).subscribe((merged) => {
+        expect(merged.items.length).toBe(1);
+        expect(merged.items[0].quantity).toBe(2);
+        expect(merged.items[0].booking).toBeFalsy();
+        done();
+      });
+    });
+  });
+
+  it('QUI-1162: repetir un servicio no agendable con precio editado abre otra línea y conserva lo editado', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItemPrice({ itemId: first.items[0].id, finalPrice: 80000 })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+            expect(state.items.length).toBe(2);
+            const edited = state.items.find((item) => item.isPriceOverridden);
+            expect(edited?.quantity).toBe(1);
+            expect(edited?.finalPrice).toBe(80000);
+            expect(edited?.totalPrice).toBe(80000);
+            const fresh = state.items.find((item) => !item.isPriceOverridden);
+            expect(fresh?.quantity).toBe(1);
+            expect(fresh?.finalPrice).toBe(18500);
+            done();
+          });
+        });
+    });
+  });
+
+  it('QUI-1162: repetir un servicio no agendable con nota abre otra línea y conserva la nota de cada trabajo', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: false };
+
+    service.addToCart({ product, quantity: 1 }).subscribe((first) => {
+      service
+        .updateCartItem({ itemId: first.items[0].id, quantity: 1, notes: 'Placa ABC123' })
+        .subscribe(() => {
+          service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+            expect(state.items.length).toBe(2);
+            const noted = state.items.find((item) => item.notes === 'Placa ABC123');
+            expect(noted?.quantity).toBe(1);
+            const fresh = state.items.find((item) => item.notes !== 'Placa ABC123');
+            expect(fresh?.quantity).toBe(1);
+            expect(fresh?.notes).toBeFalsy();
+            done();
+          });
+        });
+    });
+  });
+
+  it('QUI-1162: un servicio agendable sigue en líneas separadas, una por reserva', (done) => {
+    const product = { ...inclusiveProduct(), product_type: 'service', requires_booking: true };
+
+    service.addToCart({ product, quantity: 1 }).subscribe(() => {
+      service.addToCart({ product, quantity: 1 }).subscribe((state) => {
+        expect(state.items.length).toBe(2);
+        expect(state.items.map((item) => item.quantity)).toEqual([1, 1]);
+        done();
+      });
+    });
+  });
+
   it('la variante toma su propio final_price desde el primer agregado', (done) => {
     // La rama de alta CON variante usaba la misma función defectuosa, así que
     // un producto con variantes e impuesto incluido rompía sin repetir nada.
@@ -1478,6 +1870,113 @@ describe('PosCartService — precio con impuesto incluido al repetir producto', 
         expect(state.items[0].stock_units_per_sale_unit).toBeNull();
         expect(state.items[0].price_unit_code).toBeNull();
         done();
+      });
+  });
+
+  // QUI-1080 ronda 2 (15A) — la línea anota la DIMENSIÓN de su unidad: solo
+  // las medibles (peso, longitud, volumen) usan el botón de unidad.
+  const withStockDimension = (dimension: string) => {
+    (service as any).saleUnitService = {
+      configFor: () => ({
+        priceUnitQuantity: 1,
+        unitsPerCapture: 1,
+        captureUnit: null,
+        stockUnit: { id: 1, code: 'x', name: 'x', dimension, factorToBase: 1 },
+      }),
+    };
+  };
+
+  it('15A: 300 g pesados anotan dimensión mass y la línea es medible (botón)', (done) => {
+    withStockDimension('mass');
+    service
+      .addToCart({
+        product: inclusiveProduct(),
+        quantity: 300,
+        sale_unit_override: {
+          code: 'kg',
+          stock_units_per_sale_unit: 1000,
+          price_unit_code: 'kg',
+        },
+      })
+      .subscribe((state) => {
+        expect(state.items[0].sale_unit_dimension).toBe('mass');
+        expect(isMeasurableLine(state.items[0])).toBe(true);
+        done();
+      });
+  });
+
+  it('P2: reeditar a «und» un producto con unidad adicional conserva los +/-', (done) => {
+    withStockDimension('count');
+    service
+      .addToCart({
+        product: inclusiveProduct(),
+        quantity: 12,
+        sale_unit_override: {
+          code: 'caja',
+          stock_units_per_sale_unit: 12,
+          price_unit_code: 'und',
+        },
+      })
+      .subscribe((added) => {
+        const itemId = added.items[0].id;
+        expect(isMeasurableLine(added.items[0])).toBe(false);
+        service
+          .updateCartItem({
+            itemId,
+            quantity: 5,
+            sale_unit_code: 'und',
+            stock_units_per_sale_unit: 1,
+            price_unit_code: 'und',
+          })
+          .subscribe((state) => {
+            const line = state.items[0];
+            expect(line.sale_unit_code).toBe('und');
+            expect(line.sale_unit_dimension).toBe('count');
+            expect(isMeasurableLine(line)).toBe(false);
+            // Totales sin cambio: 5 unidades al precio de siempre.
+            expect(line.totalPrice).toBe(line.finalPrice * 5);
+            done();
+          });
+      });
+  });
+
+  // QUI-1080 ronda 3 (28A) — caja/docena se edita SIEMPRE en su unidad de
+  // venta: el +/- del carrito suma UNA docena (12 piezas), nunca una pieza.
+  it('28A: 2 docenas con +1 = 3 docenas (36 und), mismo total por pieza', (done) => {
+    withStockDimension('count');
+    service
+      .addToCart({
+        product: inclusiveProduct(),
+        quantity: 24,
+        sale_unit_override: {
+          code: 'docena',
+          stock_units_per_sale_unit: 12,
+          price_unit_code: 'und',
+        },
+      })
+      .subscribe((added) => {
+        const dozens = added.items[0];
+        expect(isCountSaleUnitLine(dozens)).toBe(true);
+        expect(formatSaleQuantity(dozens)).toBe('2 docena');
+        // Lo que hace el stepper del carrito al tocar "+".
+        const next = countSaleUnitsToStock(dozens, resolveSaleQuantity(dozens) + 1);
+        service
+          .updateCartItem({ itemId: dozens.id, quantity: next })
+          .subscribe((state) => {
+            const line = state.items[0];
+            // Al servidor sigue yendo la unidad mínima (und) y la docena anotada.
+            expect(line.quantity).toBe(36);
+            expect(line.sale_unit_code).toBe('docena');
+            expect(line.stock_units_per_sale_unit).toBe(12);
+            expect(formatSaleQuantity(line)).toBe('3 docena');
+            expect(resolveSaleUnitSnapshot(line)).toEqual({
+              sale_unit_code: 'docena',
+              sale_quantity: 3,
+            });
+            // Totales sin cambio de regla: 36 piezas al precio de siempre.
+            expect(line.totalPrice).toBe(line.finalPrice * 36);
+            done();
+          });
       });
   });
 });
@@ -2472,5 +2971,275 @@ describe('PosCartService — servicio por hora (QUI-1090 P1-4)', () => {
           done();
         });
     });
+  });
+});
+
+describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden adoptada', () => {
+  let service: PosCartService;
+  let updateOrderItemsSpy: jasmine.Spy;
+  let getOrderByIdSpy: jasmine.Spy;
+  let getProductByIdSpy: jasmine.Spy;
+
+  const formatMoney = (v: number) => `$${Math.round(v).toLocaleString('es-CO')}`;
+
+  const planProduct = () =>
+    ({
+      id: '79',
+      name: 'Expedición Cabo de la Vela',
+      sku: 'PLAN-79',
+      price: 850000,
+      final_price: 850000,
+      stock: 0,
+      track_inventory: false,
+      isActive: true,
+      has_variants: false,
+      product_variants: [],
+      tax_assignments: [],
+      product_type: 'service',
+      service_pricing_type: 'package',
+      requires_booking: true,
+      allow_pos_price_override: true,
+    }) as any;
+
+  beforeEach(() => {
+    updateOrderItemsSpy = jasmine.createSpy('updateOrderItems').and.returnValue(of({ data: { id: 901 } }));
+    getOrderByIdSpy = jasmine.createSpy('getOrderById').and.returnValue(
+      of({
+        data: {
+          id: 901,
+          order_number: 'ORD-901',
+          state: 'created',
+          subtotal_amount: 2800000,
+          tax_amount: 0,
+          discount_amount: 0,
+          grand_total: 2800000,
+          order_items: [
+            {
+              id: 501,
+              product_id: 79,
+              product_name: 'Expedición Cabo de la Vela (4 personas × $700.000)',
+              quantity: 1,
+              unit_price: 2800000,
+              final_unit_price: 2800000,
+              total_price: 2800000,
+              catalog_final_price: 3400000,
+              is_price_overridden: true,
+              price_override_reason: 'Convenio',
+            },
+          ],
+        },
+      }),
+    );
+
+    getProductByIdSpy = jasmine
+      .createSpy('getProductById')
+      .and.callFake(() => of(planProduct()));
+
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        PriceResolverService,
+        { provide: PosProductService, useValue: { getProductById: getProductByIdSpy } },
+        {
+          provide: PosApiService,
+          useValue: {
+            updateOrderItems: updateOrderItemsSpy,
+            getOrderById: getOrderByIdSpy,
+          },
+        },
+        {
+          provide: PosSaleUnitService,
+          useValue: {
+            configFor: () => ({ priceUnitQuantity: 1, unitsPerCapture: 1, captureUnit: null }),
+          },
+        },
+        { provide: PriceTierCacheService, useValue: {} },
+        {
+          provide: WithholdingTaxService,
+          useValue: { previewWithholding: () => of({ lines: [], total_withholding: 0 }) },
+        },
+        { provide: CurrencyFormatService, useValue: { format: formatMoney } },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  it('al editar el precio de un paquete per_person agendado actualiza el nombre con la tarifa por persona editada', (done) => {
+    service
+      .addToCart({
+        product: planProduct(),
+        quantity: 1,
+        booking: {
+          date: '2030-03-10',
+          pax_adults: 4,
+          pax_children: 0,
+          plan_price_mode: 'per_person',
+          quoted_price: 3400000,
+          quoted_unit_price: 850000,
+          quoted_total_pax: 4,
+        } as any,
+      })
+      .subscribe((added) => {
+        expect(added.items[0].finalPrice).toBe(3400000);
+        expect(added.items[0].product.name).toContain('4 personas ×');
+
+        service
+          .updateCartItemPrice({
+            itemId: added.items[0].id,
+            finalPrice: 2800000,
+            reason: 'Convenio',
+          })
+          .subscribe((edited) => {
+            expect(edited.items[0].finalPrice).toBe(2800000);
+            expect(edited.items[0].isPriceOverridden).toBe(true);
+            expect(edited.items[0].priceOverrideReason).toBe('Convenio');
+            expect(edited.items[0].product.name).toBe(
+              `Expedición Cabo de la Vela (4 personas × ${formatMoney(700000)})`,
+            );
+            done();
+          });
+      });
+  });
+
+  it('en orden adoptada (linkedOrderId != null), updateCartItemPrice persiste vía PUT /orders/:id/items con is_price_overridden', (done) => {
+    service
+      .loadFromOrder({
+        id: 901,
+        order_number: 'ORD-901',
+        state: 'created',
+        subtotal_amount: 3400000,
+        tax_amount: 0,
+        discount_amount: 0,
+        grand_total: 3400000,
+        order_items: [
+          {
+            id: 501,
+            product_id: 79,
+            product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+            quantity: 1,
+            unit_price: 3400000,
+            final_unit_price: 3400000,
+            total_price: 3400000,
+          },
+        ],
+      })
+      .subscribe((adopted) => {
+        service
+          .updateCartItemPrice({
+            itemId: adopted.items[0].id,
+            finalPrice: 2800000,
+            reason: 'Convenio',
+          })
+          .subscribe((updated) => {
+            expect(updateOrderItemsSpy).toHaveBeenCalledTimes(1);
+            const [orderId, payload] = updateOrderItemsSpy.calls.mostRecent().args;
+            expect(orderId).toBe(901);
+            expect(payload[0]).toEqual(
+              jasmine.objectContaining({
+                final_unit_price: 2800000,
+                is_price_overridden: true,
+                price_override_reason: 'Convenio',
+                catalog_final_price: 3400000,
+              }),
+            );
+            expect(updated.items[0].finalPrice).toBe(2800000);
+            done();
+          });
+      });
+  });
+
+  it('QUI-1158 P1-1: en orden adoptada (mesa), agregar otra unidad de una línea con precio editado limpia isPriceOverridden al volver al precio de catálogo', (done) => {
+    const dishProduct = {
+      id: '88',
+      name: 'Bandeja Paisa',
+      sku: 'DISH-88',
+      price: 25000,
+      final_price: 25000,
+      stock: 50,
+      track_inventory: false,
+      isActive: true,
+      has_variants: false,
+      product_variants: [],
+      tax_assignments: [],
+      product_type: 'physical',
+      requires_booking: false,
+      allow_pos_price_override: false,
+    } as any;
+
+    getProductByIdSpy.and.returnValue(of(dishProduct));
+
+    getOrderByIdSpy.and.returnValue(
+      of({
+        data: {
+          id: 902,
+          order_number: 'ORD-902',
+          state: 'draft',
+          subtotal_amount: 50000,
+          tax_amount: 0,
+          discount_amount: 0,
+          grand_total: 50000,
+          order_items: [
+            {
+              id: 502,
+              product_id: 88,
+              product_name: 'Bandeja Paisa',
+              quantity: 2,
+              unit_price: 25000,
+              final_unit_price: 25000,
+              total_price: 50000,
+              is_price_overridden: false,
+            },
+          ],
+        },
+      }),
+    );
+
+    service
+      .loadFromOrder({
+        id: 902,
+        order_number: 'ORD-902',
+        state: 'draft',
+        subtotal_amount: 15000,
+        tax_amount: 0,
+        discount_amount: 0,
+        grand_total: 15000,
+        order_items: [
+          {
+            id: 502,
+            product_id: 88,
+            product_name: 'Bandeja Paisa',
+            quantity: 1,
+            unit_price: 15000,
+            final_unit_price: 15000,
+            total_price: 15000,
+            catalog_final_price: 25000,
+            is_price_overridden: true,
+            price_override_reason: 'Cortesía supervisor',
+          },
+        ],
+      })
+      .subscribe((adopted) => {
+        expect(adopted.items[0].isPriceOverridden).toBe(true);
+
+        service
+          .addToCart({
+            product: dishProduct,
+            quantity: 1,
+          })
+          .subscribe(() => {
+            expect(updateOrderItemsSpy).toHaveBeenCalledTimes(1);
+            const [orderId, payload] = updateOrderItemsSpy.calls.mostRecent().args;
+            expect(orderId).toBe(902);
+            expect(payload.length).toBe(1);
+            expect(payload[0].quantity).toBe(2);
+            expect(payload[0].final_unit_price).toBe(25000);
+            expect(payload[0].is_price_overridden).toBeUndefined();
+            expect(payload[0].price_override_reason).toBeUndefined();
+            done();
+          });
+      });
   });
 });

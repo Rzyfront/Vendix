@@ -971,6 +971,82 @@ describe('ReservationDepositsService', () => {
     });
   });
 
+  describe('QUI-1166: anticipo de la estación (assertChargeMet, receiveInPerson, startInTx)', () => {
+    const rentalStation = station({ deposit_amount: 200000 });
+    const withQuote = (built: ReturnType<typeof build>, quoted: number, paidOnOrder: number) => {
+      built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'confirmed', start_at: new Date(), expires_at: null, station: rentalStation });
+      built.tx.bookings.findFirst.mockResolvedValue({ id: 77, status: 'pending', customer_id: 1, booking_number: 'BKG-1', quoted_amount: quoted, order_id: 900 });
+      built.tx.orders.findFirst.mockResolvedValue({ state: 'created', payments: paidOnOrder ? [{ amount: paidOnOrder, withheld_amount: 0, state: 'succeeded' }] : [] });
+      built.deposits.balanceOf.mockResolvedValue({ received: 0, balance: 0 });
+      return built;
+    };
+
+    it('alquiler $400.000 + anticipo $200.000 sin pagar: «Confirmar» rechaza con STATION_BOOKING_021 y nombra «Registrar pago»', async () => {
+      const { service } = withQuote(build(), 400000, 0);
+      const error: any = await service.assertChargeMet(77, 'confirmar').catch((e) => e);
+      expect(error).toMatchObject(code('STATION_BOOKING_021'));
+      expect(error.response.message).toContain('Registrar pago');
+      expect(error.response.message).toContain('$200.000');
+    });
+
+    it('alquiler con el mínimo pagado en la orden: confirma', async () => {
+      const { service } = withQuote(build(), 400000, 200000);
+      await expect(service.assertChargeMet(77, 'confirmar')).resolves.toBeUndefined();
+    });
+
+    it('alquiler $0 + anticipo consumible sin recibir: rechaza y nombra «Registrar anticipo»; recibido: confirma', async () => {
+      const built = build({ balance: 0 });
+      built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'confirmed', start_at: new Date(), expires_at: null, station: station({ deposit_amount: 300000 }) });
+      built.tx.bookings.findFirst.mockResolvedValue({ id: 77, status: 'pending', customer_id: 1, quoted_amount: 0, order_id: null });
+      const error: any = await built.service.assertChargeMet(77, 'iniciar').catch((e) => e);
+      expect(error).toMatchObject(code('STATION_BOOKING_021'));
+      expect(error.response.message).toContain('Registrar anticipo');
+      built.deposits.balanceOf.mockResolvedValue({ received: 300000, balance: 300000 });
+      await expect(built.service.assertChargeMet(77, 'iniciar')).resolves.toBeUndefined();
+    });
+
+    it('regresión: una estación sin anticipo ni cobro para reservar no exige nada', async () => {
+      const built = build({ balance: 0 });
+      built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'confirmed', start_at: new Date(), expires_at: null, station: station({ deposit_policy: 'none', deposit_amount: null }) });
+      await expect(built.service.assertChargeMet(77, 'confirmar')).resolves.toBeUndefined();
+      expect(built.deposits.balanceOf).not.toHaveBeenCalled();
+    });
+
+    it('«Registrar anticipo» (consumible) recibe en la billetera, confirma la reserva y su franja', async () => {
+      const built = build({ balance: 0 });
+      built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'payment_pending', start_at: new Date(), expires_at: null, station: station({ deposit_amount: 300000 }) });
+      built.tx.bookings.findFirst.mockResolvedValue({ id: 77, status: 'pending', customer_id: 1, quoted_amount: 0, order_id: null, deposit_decision_due_at: null });
+      await built.service.receiveInPerson(77, { amount: 300000, method: 'cash', request_id: 'dep-1' });
+      expect(built.deposits.receiveInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ booking_id: 77, customer_id: 1, amount: 300000, request_id: 'dep-1' }));
+      expect(built.tx.service_allocations.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: 'confirmed' }) }));
+      expect(built.tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ status: 'pending' }), data: expect.objectContaining({ status: 'confirmed' }) }));
+    });
+
+    it('«Registrar anticipo» por debajo del mínimo responde STATION_BOOKING_003 sin mover dinero', async () => {
+      const built = build({ balance: 0 });
+      built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'payment_pending', start_at: new Date(), expires_at: null, station: station({ deposit_amount: 300000 }) });
+      built.tx.bookings.findFirst.mockResolvedValue({ id: 77, status: 'pending', customer_id: 1, quoted_amount: 0, order_id: null });
+      await expect(built.service.receiveInPerson(77, { amount: 100000, request_id: 'dep-1' })).rejects.toMatchObject(code('STATION_BOOKING_003'));
+      expect(built.deposits.receiveInTx).not.toHaveBeenCalled();
+    });
+
+    it('«Registrar anticipo» en una estación con alquiler responde STATION_BOOKING_002 (va por «Registrar pago»)', async () => {
+      const { service, deposits } = withQuote(build(), 400000, 0);
+      await expect(service.receiveInPerson(77, { amount: 200000, request_id: 'dep-1' })).rejects.toMatchObject(code('STATION_BOOKING_002'));
+      expect(deposits.receiveInTx).not.toHaveBeenCalled();
+    });
+
+    it('startInTx con alquiler: no toma anticipo consumible (el mínimo se cobra en la orden)', async () => {
+      const built = build();
+      built.tx.service_stations.findFirst.mockResolvedValue(station({ deposit_amount: 200000 }));
+      built.tx.bookings.findFirst.mockResolvedValue({ id: 77, status: 'pending', customer_id: 1, quoted_amount: 400000 });
+      await expect(built.service.startInTx(built.tx, { ...startArgs })).resolves.toBeNull();
+      await expect(built.service.startInTx(built.tx, { ...startArgs, deposit: link })).rejects.toMatchObject(code('STATION_BOOKING_022'));
+      expect(built.deposits.createPendingInTx).not.toHaveBeenCalled();
+      expect(built.deposits.receiveInTx).not.toHaveBeenCalled();
+    });
+  });
+
   describe('summary (booking detail)', () => {
     it('shows required, received, balance, pending request and the decision deadline', async () => {
       const { service, tx, deposits } = build();

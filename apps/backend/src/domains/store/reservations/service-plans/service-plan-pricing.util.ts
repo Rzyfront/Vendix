@@ -128,7 +128,9 @@ export type PlanPriceResolution =
  * máximo; el precio unitario es el del evento (si lo tiene) o el base del plan, y
  * el total es unitario × personas (`per_person`) o el unitario tal cual
  * (`per_group`, mismo valor de N a M personas). Sin tramos. Un base de 0 o vacío
- * no vende el plan gratis: `no_price`.
+ * no vende el plan gratis: `no_price`. QUI-1160: un evento con precio especial
+ * $0 explícito sí es «Sin costo» y se reserva en $0 (solo un precio negativo
+ * queda sin precio).
  */
 export function resolvePlanPrice(args: {
   totalPax: number;
@@ -146,9 +148,11 @@ export function resolvePlanPrice(args: {
   let unitPrice: number;
   let source: 'departure_override' | 'base';
   if (departureOverride != null && Number.isFinite(Number(departureOverride))) {
-    // r5 P3-3: an event priced at 0 (or less) has no price, like a base price of 0; the
-    // panel mirror (`plan-pricing.util.ts`) already answers no_price.
-    if (Number(departureOverride) <= 0) return { ok: false, reason: 'no_price' };
+    // QUI-1160: an event explicitly priced at $0 is a «Sin costo» event, booked at $0.
+    // The override is only stored when someone typed it (empty saves null), so a $0
+    // override is never an accident. Only a negative override has no price.
+    // The panel mirror (`plan-pricing.util.ts`) answers the same.
+    if (Number(departureOverride) < 0) return { ok: false, reason: 'no_price' };
     unitPrice = Number(departureOverride);
     source = 'departure_override';
   } else if (basePrice != null && Number.isFinite(Number(basePrice)) && Number(basePrice) > 0) {
@@ -184,6 +188,28 @@ export function planLineName(
   // r5 P3-1: a common package by the hour (no group limits, no events) keeps its own name.
   if (resolution.groupSized === false) return productName;
   return `${productName} (paquete para ${people})`;
+}
+
+/**
+ * QUI-1153: the plan resolution of a line charged at an edited price. The cashier edits the
+ * line (the whole group, one unit), so the per-person price of the name follows the same
+ * ratio as the edit (taxes are proportional, so the ratio of the gross prices is the ratio of
+ * the plan prices). Without a quoted price to compare with, the edited price is split among
+ * the people. A whole-group package has no price in its name and is returned unchanged.
+ */
+export function planResolutionAtEditedPrice<T extends { priceMode: PlanPriceMode; totalPax: number; unitPrice: number }>(
+  resolution: T,
+  editedGross: number,
+  quotedGross: number,
+): T {
+  if (resolution.priceMode !== 'per_person') return resolution;
+  const unitPrice =
+    quotedGross > 0
+      ? (resolution.unitPrice * editedGross) / quotedGross
+      : resolution.totalPax > 0
+        ? editedGross / resolution.totalPax
+        : resolution.unitPrice;
+  return { ...resolution, unitPrice: Math.round(unitPrice * 100) / 100 };
 }
 
 /**

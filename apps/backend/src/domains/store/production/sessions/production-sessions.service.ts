@@ -11,7 +11,17 @@ import {
   CloseProductionSessionDto,
   StartProductionSessionDto,
 } from './production-session.dto';
+import {
+  assertPlantAccess,
+  canAccessPlant,
+  isPrivilegedCaller,
+  plantAccessWhere,
+  type PlantAccess,
+  type PlantAccessReader,
+  resolvePlantAccess,
+} from '../../manufacturing/plants/plant-access.util';
 import { findDefaultPlantId } from '../../manufacturing/plants/plant-resolution.util';
+import type { ProductionSite } from '../production-site.util';
 import {
   ProductionAttribution,
   claimPendingConsumption,
@@ -19,8 +29,6 @@ import {
   sessionAttribution,
 } from './production-attribution.util';
 
-/** Roles que pueden cerrar la sesión de otro usuario (espejo del KDS). */
-const PRIVILEGED_ROLES = ['owner', 'admin', 'super_admin'];
 
 /**
  * `active`  = abierta y del día de negocio de hoy: autoriza producir.
@@ -96,9 +104,9 @@ export class ProductionSessionsService {
     return { storeId: ctx.store_id, userId: ctx.user_id };
   }
 
+  /** Dueño/administrador: puede cerrar la sesión de otro usuario (espejo del KDS). */
   private isCallerPrivileged(): boolean {
-    const roles = RequestContextService.getContext()?.roles ?? [];
-    return roles.some((r) => PRIVILEGED_ROLES.includes(r));
+    return isPrivilegedCaller(RequestContextService.getContext());
   }
 
   /** Día de negocio de hoy en la zona horaria de la tienda (`YYYY-MM-DD`). */
@@ -115,32 +123,68 @@ export class ProductionSessionsService {
     });
   }
 
+  /** Cast: checking the scoped delegate against the minimal shape is very slow for tsc. */
+  private plantAccess(): Promise<PlantAccess> {
+    return resolvePlantAccess(this.prisma as unknown as PlantAccessReader);
+  }
+
   /**
-   * Plantas activas para elegir al iniciar la sesión, con la planta por
-   * defecto marcada (la `is_default`, o la activa de menor id).
+   * Plantas activas (de las que el usuario tiene acceso) para elegir al iniciar
+   * la sesión, con la planta por defecto marcada (la `is_default`, o la activa
+   * de menor id). QUI-1013 fase 2: con dos o más, `requires_plant_choice` —
+   * el operario elige; nunca se inicia en silencio en la por defecto.
    */
-  private async plantChoices(storeId: number) {
+  private async plantChoices(storeId: number, access?: PlantAccess) {
+    const plantAccess = access ?? (await this.plantAccess());
     const plants = await this.prisma.manufacturing_plants.findMany({
-      where: { store_id: storeId, is_active: true },
+      where: { store_id: storeId, is_active: true, ...plantAccessWhere(plantAccess, 'id') },
       orderBy: { id: 'asc' },
       select: { id: true, name: true, is_default: true },
     });
     const defaultId = plants.find((p) => p.is_default)?.id ?? plants[0]?.id ?? null;
     return {
       default_plant_id: defaultId,
+      requires_plant_choice: plants.length > 1,
       plants: plants.map((p) => ({ id: p.id, name: p.name, is_default: p.id === defaultId })),
     };
   }
 
-  /** Planta de la sesión: la pedida (activa, de la tienda) o la por defecto. */
-  private async resolveSessionPlant(storeId: number, plantId?: number): Promise<number | null> {
-    if (plantId == null) return findDefaultPlantId(this.prisma, storeId);
+  /**
+   * Planta de la sesión:
+   * - pedida → activa, de la tienda y de las plantas del usuario;
+   * - sin pedir, desde Producción de cocina (`site` ≠ `plant`, u omitido) → la
+   *   planta por defecto de la tienda, como antes de QUI-1013 fase 2;
+   * Solo en Planta (`site: 'plant'`):
+   * - sin pedir y una sola planta activa (accesible) → esa (sin pasos extra);
+   * - sin pedir y ninguna → `null` (cocina, como siempre); un usuario asignado
+   *   a plantas sin ninguna activa → `MFG_PLANT_ACCESS_DENIED`;
+   * - sin pedir y varias → `MFG_PLANT_REQUIRED`: hay que elegirla.
+   */
+  private async resolveSessionPlant(
+    storeId: number,
+    plantId?: number,
+    site?: ProductionSite,
+  ): Promise<number | null> {
+    if (plantId == null && site !== 'plant') {
+      // Producción de cocina: sin elegir, la planta por defecto (comportamiento
+      // anterior). La cocina no pide planta aunque la tienda tenga varias.
+      return findDefaultPlantId(this.prisma, storeId);
+    }
+    const access = await this.plantAccess();
+    if (plantId == null) {
+      const { plants } = await this.plantChoices(storeId, access);
+      if (plants.length === 1) return plants[0].id;
+      if (plants.length > 1) throw new VendixHttpException(ErrorCodes.MFG_PLANT_REQUIRED);
+      if (access.restricted) throw new VendixHttpException(ErrorCodes.MFG_PLANT_ACCESS_DENIED);
+      return null;
+    }
     const plant = await this.prisma.manufacturing_plants.findFirst({
       where: { id: plantId, store_id: storeId },
       select: { id: true, is_active: true },
     });
     if (!plant) throw new VendixHttpException(ErrorCodes.MFG_PLANT_NOT_FOUND);
     if (!plant.is_active) throw new VendixHttpException(ErrorCodes.MFG_PLANT_INACTIVE);
+    assertPlantAccess(access, plant.id);
     return plant.id;
   }
 
@@ -170,8 +214,9 @@ export class ProductionSessionsService {
    * día anterior) la cierra primero —marcada `closed_as_expired`— y abre la de
    * hoy: es el clic «Cerrar y empezar la de hoy».
    *
-   * La sesión queda ligada a una planta: la elegida o, sin elegir, la planta
-   * por defecto (NULL si la tienda no tiene plantas). Al abrirse reclama el
+   * La sesión queda ligada a una planta: la elegida; sin elegir, la única
+   * planta activa del usuario (NULL si no hay plantas). Con varias, elegirla es
+   * obligatorio (QUI-1013 fase 2, ver `resolveSessionPlant`). Al abrirse reclama el
    * consumo de pedidos programados que su planta registró hoy sin sesión.
    */
   async start(dto: StartProductionSessionDto = {}) {
@@ -179,7 +224,7 @@ export class ProductionSessionsService {
     const today = await this.today(storeId);
     const open = await this.findOpenForUser(storeId, userId);
     if (open && sessionState(open, today) === 'active') return this.toView(open, today);
-    const plantId = await this.resolveSessionPlant(storeId, dto.plant_id);
+    const plantId = await this.resolveSessionPlant(storeId, dto.plant_id, dto.site);
     if (open) await this.closeRow(open, userId, today, { closing_notes: null });
 
     const now = new Date();
@@ -239,6 +284,20 @@ export class ProductionSessionsService {
     return this.findOne(sessionId);
   }
 
+  /**
+   * QUI-1013 fase 2: la sesión de OTRO usuario en una planta que no es del
+   * usuario actual → 403. La propia siempre se ve; las de cocina (sin planta),
+   * como siempre.
+   */
+  private async assertSessionAccess(session: { user_id: number; plant_id: number | null }) {
+    const userId = RequestContextService.getContext()?.user_id;
+    if (session.plant_id == null || session.user_id === userId) return;
+    const access = await this.plantAccess();
+    if (!canAccessPlant(access, session.plant_id)) {
+      throw new VendixHttpException(ErrorCodes.MFG_PLANT_ACCESS_DENIED);
+    }
+  }
+
   /** Detalle de una sesión de la tienda con su consumo (vivo o congelado). */
   async findOne(sessionId: number) {
     const { storeId } = this.requireContext();
@@ -247,6 +306,7 @@ export class ProductionSessionsService {
       include: SESSION_INCLUDE,
     });
     if (!session) throw new VendixHttpException(ErrorCodes.PRODUCTION_SESSION_NOT_FOUND);
+    await this.assertSessionAccess(session);
     return this.toView(session, await this.today(storeId));
   }
 

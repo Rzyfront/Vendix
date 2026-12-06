@@ -129,7 +129,9 @@ export class OrdersController {
     @Req() req: AuthenticatedRequest,
   ) {
     try {
-      const result = await this.ordersService.create(createOrderDto, req.user);
+      const result = await this.ordersService.create(createOrderDto, req.user, {
+        enforcePriceOverridePermission: true,
+      });
       return this.responseService.created(result, 'Orden creada exitosamente');
     } catch (error) {
       // IVA cycle (F4): deja propagar las excepciones tipadas Vendix (p.ej.

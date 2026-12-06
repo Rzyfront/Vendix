@@ -884,6 +884,124 @@ describe('FiscalDocumentValidator', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // QUI-1161 — línea en $0 (FAW01)
+  // ---------------------------------------------------------------------------
+
+  describe('línea en cero (QUI-1161)', () => {
+    /** La cava de Kava 11: servicio de estación sin tarifa, $0 y sin impuesto. */
+    const zeroLine = {
+      line_number: 2,
+      description: 'Cava',
+      quantity: '1',
+      unit_price: '0.00',
+      discount_amount: '0.00',
+      tax_amount: '0.00',
+      unit_code: 'EA',
+    };
+
+    it('bloquea en la factura de venta una línea cuyo importe es $0, nombrándola', () => {
+      const report = validator.validate(
+        baseInput({ items: [baseInput().items![0], zeroLine] }),
+      );
+
+      expect(blockerCodesOf(report)).toEqual(['LINE_AMOUNT_ZERO']);
+      const finding = report.blockers[0];
+      expect(finding.category).toBe('content');
+      expect(finding.field).toBe('items[1].unit_price');
+      expect(finding.problem).toContain('Cava');
+      expect(finding.problem).toContain('FAW01');
+      expect(finding.details).toEqual({
+        line_number: 2,
+        line_extension_amount: '0.00',
+      });
+      expect(report.emittable).toBe(false);
+    });
+
+    it('bloquea también en el documento equivalente POS', () => {
+      const report = validator.validate(
+        baseInput({
+          document_type: 'pos_equivalent_document',
+          items: [baseInput().items![0], zeroLine],
+        }),
+      );
+
+      expect(codesOf(report)).toContain('LINE_AMOUNT_ZERO');
+    });
+
+    it('bloquea la línea que el descuento deja exactamente en $0', () => {
+      const report = validator.validate(
+        baseInput({
+          items: [
+            baseInput().items![0],
+            { ...zeroLine, unit_price: '5000.00', discount_amount: '5000.00' },
+          ],
+        }),
+      );
+
+      expect(blockerCodesOf(report)).toContain('LINE_AMOUNT_ZERO');
+      expect(blockerCodesOf(report)).not.toContain('LINE_AMOUNT_NEGATIVE');
+    });
+
+    it('no la confunde con la línea negativa: ésa sigue siendo LINE_AMOUNT_NEGATIVE', () => {
+      const report = validator.validate(
+        baseInput({
+          items: [{ ...baseInput().items![0], discount_amount: '5000.00' }],
+          taxes: [],
+          subtotal_amount: '-3000.00',
+          tax_amount: '0.00',
+          total_amount: '-3000.00',
+        }),
+      );
+
+      expect(codesOf(report)).toContain('LINE_AMOUNT_NEGATIVE');
+      expect(codesOf(report)).not.toContain('LINE_AMOUNT_ZERO');
+    });
+
+    it('no la juzga en una nota crédito', () => {
+      const report = validator.validate(
+        baseInput({
+          document_type: 'credit_note',
+          items: [baseInput().items![0], zeroLine],
+        }),
+      );
+
+      expect(codesOf(report)).not.toContain('LINE_AMOUNT_ZERO');
+    });
+
+    it('no la juzga en un componente AIU', () => {
+      const report = validator.validate(
+        baseInput({
+          items: [baseInput().items![0], { ...zeroLine, aiu_component: 'A' }],
+        }),
+      );
+
+      expect(codesOf(report)).not.toContain('LINE_AMOUNT_ZERO');
+    });
+
+    it('zeroValueLineFindings devuelve sólo esos hallazgos, sin número ni resolución', () => {
+      const findings = validator.zeroValueLineFindings({
+        document_type: 'sales_invoice',
+        items: [baseInput().items![0], zeroLine],
+      });
+
+      expect(findings.map((finding) => finding.code)).toEqual([
+        'LINE_AMOUNT_ZERO',
+      ]);
+      expect(findings[0].severity).toBe('blocker');
+      expect(findings[0]).toHaveProperty('dian_rule');
+    });
+
+    it('zeroValueLineFindings no encuentra nada en una factura sin líneas en cero', () => {
+      expect(
+        validator.zeroValueLineFindings({
+          document_type: 'sales_invoice',
+          items: baseInput().items,
+        }),
+      ).toEqual([]);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // Documentos sin líneas ni totales monetarios
   // ---------------------------------------------------------------------------
 

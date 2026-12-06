@@ -3,6 +3,13 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
+import { PosPlanPaxStepperComponent } from '../components/pos-plan-pax-stepper/pos-plan-pax-stepper.component';
+import {
+  isPerPersonPackageQuantityLine,
+  isPerPersonPlanLine,
+  paxLabel,
+  withLinePax,
+} from '../utils/plan-pax.util';
 import { Component, input, output, inject, DestroyRef, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Observable, of, timer } from 'rxjs';
@@ -57,8 +64,13 @@ import {
 } from '../../price-tiers';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
 import {
+  countSaleUnitsToStock,
   formatSaleQuantity,
-  isSaleUnitLine as isLineCapturedInSaleUnit,
+  isCountSaleUnitLine as isCountSaleUnitCartLine,
+  isWholeSaleUnitCount as isWholeSaleUnitCountLine,
+  isMeasurableLine as isMeasurableUnitLine,
+  resolveCountSaleUnitFactor,
+  resolveSaleQuantity,
   WeighedAs,
 } from '../utils/line-units.util';
 import { scheduledLineTimeLabel } from '../../reservations/utils/service-duration.util';
@@ -66,6 +78,7 @@ import {
   rescaleExceedsWeighMax,
   weighMaxFor,
 } from '../utils/manual-weigh.util';
+import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import {
   EMPTY_CART_MESSAGE,
   EMPTY_CART_INLINE_TITLE,
@@ -84,6 +97,7 @@ import {
     ButtonComponent,
     TooltipComponent,
     QuantityControlComponent,
+    PosPlanPaxStepperComponent,
     PriceTierSelectorComponent,
     PosCustomItemModalComponent,
     BookingSchedulerModalComponent,
@@ -394,7 +408,7 @@ import {
                             Personalizado
                           </span>
                         }
-                        @if (item.product.product_type === 'service') {
+                        @if (needsSchedule(item.product) || item.booking) {
                           <button
                             type="button"
                             class="shrink-0 w-5 h-5 rounded flex items-center justify-center text-violet-600 hover:bg-violet-50 border border-violet-200 transition-colors cursor-pointer"
@@ -620,7 +634,7 @@ import {
                       Re-agendar
                     </button>
                   </div>
-                } @else if (item.product.product_type === 'service' || item.product.requires_booking) {
+                } @else if (needsSchedule(item.product)) {
                   <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-amber-50 border border-amber-200 text-[10px] text-amber-900 mt-0.5">
                     <div class="flex items-center gap-1.5 min-w-0">
                       <app-icon name="alert-circle" [size]="12" class="text-amber-600 shrink-0"></app-icon>
@@ -662,7 +676,7 @@ import {
                           class="text-blue-400"
                         ></app-icon>
                       </button>
-                    } @else if (isSaleUnitLine(item)) {
+                    } @else if (isMeasurableLine(item)) {
                       <!-- QUI-648: la línea se muestra en la unidad que el
                            cajero capturó ("3 m"), nunca en milímetros. -->
                       <button
@@ -683,13 +697,72 @@ import {
                           saleQuantityLabel(item)
                         }}</span>
                       </button>
+                    } @else if (isCountSaleUnitLine(item)) {
+                      <!-- QUI-1080 r3 (28A): caja/docena SIEMPRE en su unidad de venta.
+                           El +/- suma o resta UNA (una docena = 12 piezas); la línea
+                           dice "2 docena" como el cobro, la pre-cuenta y el tiquete. -->
+                      <div class="flex flex-col gap-0.5">
+                        <!-- QUI-1080 r4 (29A): al lado del +/- vuelve el botón que reedita la
+                             línea (cantidad exacta o cambio de unidad, docena → und). -->
+                        <div class="flex items-center gap-1.5">
+                          <div class="cart-stepper-sm">
+                            @if (isWholeSaleUnitCount(item)) {
+                              <app-quantity-control
+                                [value]="saleUnitCount(item)"
+                                [min]="1"
+                                [max]="getSaleUnitMax(item)"
+                                [editable]="true"
+                                [size]="'sm'"
+                                (valueChange)="updateSaleUnitCount(item, $event)"
+                                (valueClamped)="onSaleUnitClamped(item, $event)"
+                              ></app-quantity-control>
+                            } @else {
+                              <!-- QUI-1080 r4 (P2.1): 30 piezas no son docenas enteras; el
+                                   stepper va en piezas, de a 1, sin decimales ni fracción
+                                   arrastrada. Al llegar a 36 vuelve a contar docenas. -->
+                              <app-quantity-control
+                                [value]="item.quantity"
+                                [min]="1"
+                                [max]="getQuantityMax(item)"
+                                [editable]="true"
+                                [size]="'sm'"
+                                (valueChange)="updateQuantity(item.id, $event)"
+                                (valueClamped)="onQuantityClamped(item, $event)"
+                              ></app-quantity-control>
+                            }
+                          </div>
+                          <button
+                            type="button"
+                            (click)="editSaleQuantity(item)"
+                            class="flex h-7 w-7 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 transition-colors hover:border-blue-300 hover:bg-blue-100 cursor-pointer"
+                            title="Cambiar cantidad o unidad"
+                            aria-label="Cambiar cantidad o unidad"
+                            data-testid="cart-sale-unit-edit"
+                          >
+                            <app-icon name="edit" [size]="14" class="text-blue-600"></app-icon>
+                          </button>
+                        </div>
+                        <span
+                          class="text-[10px] font-medium text-blue-700 leading-none"
+                          data-testid="cart-sale-unit-quantity"
+                          >{{ saleQuantityLabel(item) }}</span
+                        >
+                        @if (getOversellWarning(item); as warning) {
+                          <span class="text-[10px] font-medium text-amber-700" role="status">{{ warning }}</span>
+                        }
+                      </div>
                     } @else if (isBookedLine(item)) {
-                      <!-- A booked service is one reservation: fixed quantity, no +/- -->
-                      <span
-                        class="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100"
-                        data-testid="cart-booked-quantity"
-                        >Cant. {{ item.quantity }}</span
-                      >
+                      @if (isPerPersonPlan(item)) {
+                        <!-- QUI-1164: a per-person package shows its people; + / − change the adults -->
+                        <app-pos-plan-pax-stepper [item]="item"></app-pos-plan-pax-stepper>
+                      } @else {
+                        <!-- A booked service is one reservation: fixed quantity, no +/- -->
+                        <span
+                          class="text-xs font-bold text-slate-600 px-2 py-1 rounded-lg bg-slate-100"
+                          data-testid="cart-booked-quantity"
+                          >Cant. {{ item.quantity }}</span
+                        >
+                      }
                     } @else {
                       <div class="flex flex-col gap-0.5">
                         <!--
@@ -719,6 +792,15 @@ import {
                           <span class="text-[10px] font-medium text-blue-700 leading-none">
                             {{ item.quantity }} {{ item.quantity === 1 ? 'paquete' : 'paquetes' }}
                           </span>
+                        }
+                        @if (isPerPersonPackage(item)) {
+                          <!-- QUI-1164 r1: a per-person package without a schedule counts people -->
+                          <span
+                            class="text-[10px] font-medium text-blue-700 leading-none"
+                            title="Paquete con cobro por persona: el + / − suma o resta una persona."
+                            data-testid="cart-package-pax"
+                            >{{ paxText(item.quantity) }}</span
+                          >
                         }
                         @if (getOversellWarning(item); as warning) {
                           <span class="text-[10px] font-medium text-amber-700" role="status">{{ warning }}</span>
@@ -1616,6 +1698,8 @@ import {
     `,
   ] })
 export class PosCartComponent {
+  /** QUI-1156: only a bookable service (or a station rental) is scheduled from the cart. */
+  protected readonly needsSchedule = posProductNeedsSchedule;
   private destroyRef = inject(DestroyRef);
   private static readonly PROMOTIONS_REFRESH_MS = 15 * 60 * 1000;
 private cartService = inject(PosCartService);
@@ -1995,11 +2079,14 @@ private cartService = inject(PosCartService);
       return;
     }
 
+    // QUI-1158 pulido: a per-person package edits the group total and previews the per person price.
+    const planHints = this.cartService.planPriceEditHints(item);
     const value = await this.dialogService.prompt(
       {
         title: 'Editar precio de venta',
         message: item.product.name,
         placeholder: 'Precio final',
+        ...(planHints ? { label: planHints.label, helperFor: planHints.helperFor } : {}),
         defaultValue: item.finalPrice.toString(),
         confirmText: 'Actualizar',
         cancelText: 'Cancelar',
@@ -2036,7 +2123,9 @@ private cartService = inject(PosCartService);
       .subscribe({
         next: () => this.toastService.success('Precio actualizado'),
         error: (error) =>
-          this.toastService.error(error.message || 'Error al actualizar precio'),
+          this.toastService.error(
+            extractApiErrorMessage(error) || 'No se pudo actualizar el precio',
+          ),
       });
   }
 
@@ -2112,9 +2201,52 @@ private cartService = inject(PosCartService);
     return priced ? '/' + priced : '';
   }
 
-  /** `true` cuando la línea se capturó en una unidad de venta ≠ unidad mínima. */
-  isSaleUnitLine(item: CartItem): boolean {
-    return isLineCapturedInSaleUnit(item);
+  /**
+   * QUI-1080 ronda 2 (15A) — solo las líneas medibles (peso, longitud,
+   * volumen) muestran el botón con la unidad; las de unidad (caja, docena,
+   * und) conservan los botones +/-.
+   */
+  isMeasurableLine(item: CartItem): boolean {
+    return isMeasurableUnitLine(item);
+  }
+
+  /**
+   * QUI-1080 ronda 3 (28A) — caja/docena: el stepper cuenta unidades de
+   * venta (docenas), no piezas. `quantity` sigue en piezas.
+   */
+  isCountSaleUnitLine(item: CartItem): boolean {
+    return isCountSaleUnitCartLine(item);
+  }
+
+  /** QUI-1080 r4 (P2.1) — `false` con 30 piezas: el stepper va en piezas. */
+  isWholeSaleUnitCount(item: CartItem): boolean {
+    return isWholeSaleUnitCountLine(item);
+  }
+
+  /** Lo que marca el stepper de una caja/docena: 24 piezas = 2 docenas. */
+  saleUnitCount(item: CartItem): number {
+    return resolveSaleQuantity(item);
+  }
+
+  /** Tope del stepper en unidades de venta: el de piezas dividido por el factor. */
+  getSaleUnitMax(item: CartItem): number | null {
+    const max = this.getQuantityMax(item);
+    return max == null
+      ? null
+      : Math.floor(max / resolveCountSaleUnitFactor(item));
+  }
+
+  /** +/- o digitado en docenas → piezas, que es lo que guarda `quantity`. */
+  updateSaleUnitCount(item: CartItem, saleUnits: number): void {
+    this.updateQuantity(item.id, countSaleUnitsToStock(item, saleUnits));
+  }
+
+  /** El aviso de tope habla en piezas, como el inventario. */
+  onSaleUnitClamped(item: CartItem, event: QuantityClampEvent): void {
+    this.onQuantityClamped(item, {
+      ...event,
+      limit: event.limit * resolveCountSaleUnitFactor(item),
+    });
   }
 
   /** "3 m" / "2,35 kg": la cantidad tal como la capturó el cajero. */
@@ -2346,6 +2478,20 @@ private cartService = inject(PosCartService);
     return isBookedServiceLine(item);
   }
 
+  /** QUI-1164 — a per-person package line: its quantity is the group size. */
+  isPerPersonPlan(item: CartItem): boolean {
+    return isPerPersonPlanLine(item);
+  }
+
+  /** QUI-1164 r1 — a per-person package without a schedule: one unit is one person. */
+  isPerPersonPackage(item: CartItem): boolean {
+    return isPerPersonPackageQuantityLine(item);
+  }
+
+  paxText(pax: number): string {
+    return paxLabel(pax);
+  }
+
   /** True when this line is sold by package (tier pack size > 1). */
   isPackageLine(item: CartItem): boolean {
     return !!item.is_package_unit && Number(item.units_per_package ?? 0) > 1;
@@ -2459,7 +2605,9 @@ private cartService = inject(PosCartService);
 
   openScheduler(item: any): void {
     this.schedulerTarget.set(item);
-    const existing = this.cartBookingsByItemId().get(item.id) || item.booking;
+    // QUI-1164 r1 (P1-1): the people come from the line, which + / − keep current.
+    const existing =
+      withLinePax(this.cartBookingsByItemId().get(item.id), item) || item.booking;
     this.schedulerExisting.set(existing ?? null);
     this.schedulerOpen.set(true);
   }

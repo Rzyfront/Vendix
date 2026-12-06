@@ -11,6 +11,7 @@ import {
   Matches,
   Max,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -68,6 +69,17 @@ export class RentalQuoteQueryDto {
   @Min(1)
   variant_id?: number;
 
+  /** UTC instant of the start. Optional when `date` + `start_time` (store wall clock) are sent instead. */
+  @ValidateIf((o: RentalQuoteQueryDto) => !o.date)
   @IsDateString({}, { message: 'start_at debe ser una fecha y hora válida' })
-  start_at: string;
+  start_at?: string;
+
+  /** QUI-1166: start as the store wall clock (YYYY-MM-DD + HH:mm), like the agenda form picks it. */
+  @ValidateIf((o: RentalQuoteQueryDto) => !o.start_at)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'date debe tener el formato YYYY-MM-DD' })
+  date?: string;
+
+  @ValidateIf((o: RentalQuoteQueryDto) => !o.start_at)
+  @Matches(/^\d{2}:\d{2}/, { message: 'start_time debe tener el formato HH:mm' })
+  start_time?: string;
 }

@@ -1,6 +1,7 @@
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
 import { packagingStockUnits } from '../products/services/weight-stock-units.util';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
+import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
@@ -16,7 +17,12 @@ import type { EmitReadinessFinding } from './invoice-flow/emit-readiness.contrac
 import { exceptionToFinding } from './utils/exception-to-finding.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
-import { InvoiceEmissionGateService } from './services/invoice-emission-gate.service';
+import {
+  InvoiceEmissionGateService,
+  emissionDocumentFor,
+} from './services/invoice-emission-gate.service';
+import { PlanEmissionDocument } from '../subscriptions/services/plan-emission-gate.service';
+import { EmissionPendingItem } from '@common/services/fiscal-process-readiness.service';
 import {
   CreateInvoiceDto,
   CreateInvoiceItemDto,
@@ -31,7 +37,14 @@ import { QueryInvoiceDto } from './dto/query-invoice.dto';
 import {
   InvoiceNumberGenerator,
 } from './utils/invoice-number-generator';
-import { findActiveResolution } from './utils/resolution-selection.util';
+import {
+  buildEstablishmentResolutionMissing,
+  resolveEstablishmentFilter,
+} from './utils/establishment-resolution.util';
+import {
+  activeResolutionWhere,
+  findActiveResolution,
+} from './utils/resolution-selection.util';
 import { projectInternalSeries } from './utils/resolutions-in-use.util';
 import { RESOLUTION_PUBLIC_SELECT } from './utils/technical-key.util';
 import { InvoiceRetryQueueService } from './services/invoice-retry-queue.service';
@@ -129,7 +142,11 @@ import {
 // compartida con mesas, pagos y remisiones: ver `createFromOrder`.
 import { resolveOrderLineTaxTotal } from '../taxes/utils/final-price.util';
 import { resolveCategoryTaxType } from '../shipping/utils/shipping-tax.util';
-import { projectOrderInvoiceLines } from './utils/order-invoice-lines.util';
+import {
+  orderHasBillableInvoiceLines,
+  projectOrderInvoiceLines,
+  selectBillableOrderInvoiceLines,
+} from './utils/order-invoice-lines.util';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 // F-090 remediación (Agente E, 2026-09-27) — resuelve la tarifa real de una
 // línea huérfana (población 3 de `aggregateOrderTaxes`) contra el catálogo
@@ -1054,16 +1071,23 @@ export class InvoicingService {
    * Encima de eso aplica `assertElectronicEmissionLive`: el área activa no basta
    * cuando el tenant ya configuró FE y su habilitación sigue en trámite.
    */
-  private async assertInvoicingAreaActive(context: {
-    organization_id?: number;
-    store_id?: number;
-  }): Promise<void> {
+  private async assertInvoicingAreaActive(
+    context: {
+      organization_id?: number;
+      store_id?: number;
+    },
+    invoice_type?: string | null,
+  ): Promise<void> {
     // Delega en `InvoiceEmissionGateService`. Los dos criterios vivían aquí como
     // métodos privados, y por eso el carril de notas de crédito —que está en
     // otro servicio— no los cruzaba: medido el 2026-08-24, la misma tienda daba
     // 403 al crear factura y 201 al crear nota de crédito, gastando consecutivo.
     // El nombre del método se conserva para no tocar los tres sitios de llamada.
-    await this.emissionGate.assertAreaActive(context);
+    // F2 (DT-4): plan → área → habilitación, con el texto del documento.
+    await this.emissionGate.assertAreaActive(
+      context,
+      emissionDocumentFor(invoice_type),
+    );
   }
 
   /**
@@ -1120,22 +1144,83 @@ export class InvoicingService {
     };
   }
 
-  async getElectronicEmissionEligibility(): Promise<{
+  /**
+   * QUI-1161 — ¿la orden tiene algo que facturar?
+   *
+   * Lee las MISMAS líneas que `createFromOrder` (no canceladas, con sus filas
+   * de impuesto) y las juzga con el mismo criterio
+   * (`orderHasBillableInvoiceLines`): `false` sólo cuando todas valen $0 sin
+   * impuesto y no hay envío, el caso en que `createFromOrder` lanzaría
+   * `INVOICING_CREATE_004`. Es una lectura: no crea nada ni toca consecutivos.
+   *
+   * Una orden que no se encuentra devuelve `true`: decidir su 404 es de quien
+   * la vaya a facturar, no de esta pregunta.
+   */
+  async orderHasBillableLines(order_id: number): Promise<boolean> {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        discount_amount: true,
+        shipping_cost: true,
+        order_items: {
+          where: { cancelled_at: null },
+          select: {
+            quantity: true,
+            total_price: true,
+            discount_amount: true,
+            tax_amount_item: true,
+            weight: true,
+            price_unit_quantity: true,
+            order_item_taxes: true,
+          },
+        },
+      },
+    });
+    if (!order) return true;
+    return orderHasBillableInvoiceLines(order);
+  }
+
+  /**
+   * F2-R7 (DT-39, DT-44): el candado de emisión (`InvoiceEmissionGateService`,
+   * plan → área → habilitación) preguntado en vez de impuesto. `reason` es el
+   * mensaje del primer candado que falla; `code` su `error_code`; `pending` lo
+   * que falta cuando son datos; `alert` dice si la venta merece la marca
+   * «Factura sin emitir» (solo con el área activa). En F2 no cambia qué ventas
+   * se contabilizan sin factura: solo el orden y el código del motivo.
+   */
+  async getElectronicEmissionEligibility(
+    document: PlanEmissionDocument = 'invoice',
+  ): Promise<{
     eligible: boolean;
     reason: string | null;
+    code: string | null;
+    pending?: EmissionPendingItem[];
+    alert: boolean;
   }> {
+    let context: NonNullable<ReturnType<typeof RequestContextService.getContext>>;
     try {
-      await this.assertInvoicingAreaActive(this.getContext());
-      return { eligible: true, reason: null };
+      context = this.getContext();
     } catch (error) {
+      // Como antes: sin contexto no se emite, y preguntar nunca lanza.
       return {
         eligible: false,
         reason:
           error instanceof Error && error.message.trim()
             ? error.message
             : 'Esta tienda no puede emitir documentos electrónicos todavía.',
+        code:
+          error instanceof VendixHttpException ? error.errorCode : null,
+        alert: false,
       };
     }
+    const result = await this.emissionGate.evaluate('invoicing', document, context);
+    return {
+      eligible: result.ready,
+      reason: result.reason,
+      code: result.code,
+      ...(result.pending.length > 0 && { pending: result.pending }),
+      alert: result.alert,
+    };
   }
 
   /**
@@ -1980,7 +2065,7 @@ export class InvoicingService {
     const prisma = options.transaction ?? this.prisma;
     this.assertNoteUsesSpecificRoute(dto.invoice_type);
     const context = this.getContext();
-    await this.assertInvoicingAreaActive(context);
+    await this.assertInvoicingAreaActive(context, dto.invoice_type);
     const accounting_entity_id =
       await this.resolveAccountingEntityIdForContext(context);
     const issue_date = new Date(dto.issue_date);
@@ -2629,6 +2714,7 @@ export class InvoicingService {
         accounting_entity_id,
         document_type,
         dto.resolution_id,
+        context.store_id ?? null,
       );
 
     // La ficha VIVA del adquiriente, con el mismo `select` que `send()` lee.
@@ -2974,18 +3060,34 @@ export class InvoicingService {
     accounting_entity_id: number,
     document_type: string,
     requested_resolution_id?: number | null,
+    store_id: number | null = null,
   ): Promise<{
     resolution: Record<string, any> | null;
     projected_number: string;
     resolution_secret: StoredTechnicalKey | null;
   }> {
     const now = new Date();
-    const row = await findActiveResolution(this.prisma.withoutScope(), {
+    const client = this.prisma.withoutScope();
+    // F8 · misma selección que el generador: en modo ORGANIZATION solo la
+    // resolución asignada a la tienda, y el mismo rechazo si no la hay.
+    const establishment = await resolveEstablishmentFilter(client, {
+      accounting_entity_id,
+      document_type,
+      store_id,
+    });
+    const row = await findActiveResolution(client, {
       accounting_entity_id,
       document_type,
       now,
       resolution_id: requested_resolution_id,
+      establishment,
     });
+    if (!row && establishment.required) {
+      throw await buildEstablishmentResolutionMissing(client, {
+        store_id: establishment.store_id,
+        document_type,
+      });
+    }
 
     const effective = row ?? (await this.peekInternalSeries(
       accounting_entity_id,
@@ -3389,6 +3491,20 @@ export class InvoicingService {
     assertNoActiveFinancialSplit(order);
     await this.assertNotAlreadyInvoiced({ order_id: order.id });
 
+    // QUI-1160 — single control point for every manual path (invoice-data
+    // link, «Facturar» from the order detail): an order with no value at all
+    // («Sin costo» services, $0 total and subtotal, no discount) never becomes
+    // an electronic invoice. Same refusal as the all-$0-lines gate below
+    // (QUI-1161), only earlier. A 100 % coupon carries subtotal and discount,
+    // so it is not valueless and keeps invoicing as before.
+    if (isValuelessOrder(order)) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_CREATE_004,
+        `La orden #${order.id} no tiene valor a facturar: es «Sin costo» ($0, sin descuento). No se creó la factura electrónica ni se usó ningún número.`,
+        { order_id: order.id, reason: 'valueless_order' },
+      );
+    }
+
     // A.1 CP-facturacion-fixes: numberless draft. The consecutive is assigned at
     // validate() time (after the cheap gates), so abandoned/unpaid orders consume
     // zero DIAN numbers. `resolution_id` resolves together with the number there.
@@ -3425,12 +3541,38 @@ export class InvoicingService {
         { order_id: order.id, detail: `order_discount:${failure.code}` },
       );
     }
+    // QUI-1161 — LÍNEAS EN $0 FUERA DE LA FACTURA. Una línea que queda con
+    // base y cuota en cero (servicio de estación sin tarifa, cortesía, ítem
+    // descontado al 100 %) viajaba al XML con `LineExtensionAmount` 0 y sin
+    // precio de referencia: la DIAN la rechaza (FAW01) y la venta queda
+    // cobrada sin factura válida. Se excluye aquí, DESPUÉS del reparto del
+    // descuento (no recibe parte: su bruto es cero) y ANTES de armar líneas,
+    // cabecera y filas de impuesto, que leen todas este mismo conjunto. La
+    // línea sigue en la orden, el ticket y el detalle.
+    const billable = selectBillableOrderInvoiceLines(
+      order.order_items || [],
+      lineProjection.lines,
+    );
+    const orderItems = billable.items;
+    const projectedLines = billable.lines;
+    if (orderItems.length === 0 && Number(order.shipping_cost || 0) <= 0) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_CREATE_004,
+        `La orden #${order.id} no tiene valor a facturar: todas sus líneas están en $0 y sin impuesto. No se creó la factura electrónica ni se usó ningún número.`,
+        { order_id: order.id, excluded_lines: billable.excluded },
+      );
+    }
+    if (billable.excluded > 0) {
+      this.logger.log(
+        `Order #${order.id}: ${billable.excluded} línea(s) en $0 sin impuesto fuera de la factura electrónica (QUI-1161).`,
+      );
+    }
     // Filas de la orden con la base y las cuotas ya proyectadas: es lo que
     // agregan `aggregateOrderTaxes` y `computeOrderInvoiceSubtotal`, para que
     // cabecera, filas y líneas lean el MISMO número.
-    const projectedOrderItems = (order.order_items || []).map(
+    const projectedOrderItems = orderItems.map(
       (item: any, index: number) => {
-        const line = lineProjection.lines[index];
+        const line = projectedLines[index];
         if (line.reason === 'unchanged') return item;
         return {
           ...item,
@@ -3444,8 +3586,8 @@ export class InvoicingService {
         };
       },
     );
-    const productItems = (order.order_items || []).map((item: any, index: number) => {
-      const projectedLine = lineProjection.lines[index];
+    const productItems = orderItems.map((item: any, index: number) => {
+      const projectedLine = projectedLines[index];
       // Nombre-primero: la descripción del catálogo que trae la línea es
       // respaldo, nunca titular (ver `resolveOrderInvoiceLineDescription`).
       const description = resolveOrderInvoiceLineDescription(item);
@@ -3866,7 +4008,7 @@ export class InvoicingService {
     const split_order_line_taxes =
       needsOrderLineTaxSplit(taxGroups.size, orderLineTaxes) ||
       shippingTax.applies ||
-      lineProjection.lines.some((line) => line.reason !== 'unchanged');
+      projectedLines.some((line) => line.reason !== 'unchanged');
     // Forma base (ver arriba): el split ya se decidió con la inclusividad de
     // ORIGEN; lo que se persiste es base + cuota, así que toda fila de
     // tributo nace `is_inclusive = false` — el gate lee `tax.is_inclusive`
@@ -4990,15 +5132,25 @@ export class InvoicingService {
   ): Promise<number | undefined> {
     if (preferred_id == null) return undefined;
     const now = new Date();
-    const preferred = await this.prisma.invoice_resolutions.findFirst({
-      where: {
-        id: preferred_id,
+    // F8 · la preferida solo vale si está asignada a la tienda (modo
+    // ORGANIZATION); si no, se cae a la selección automática, que ya respeta
+    // la asignación.
+    const establishment = await resolveEstablishmentFilter(
+      this.prisma.withoutScope(),
+      {
         accounting_entity_id,
         document_type,
-        is_active: true,
-        valid_from: { lte: now },
-        valid_to: { gte: now },
+        store_id: this.getContext().store_id ?? null,
       },
+    );
+    const preferred = await this.prisma.invoice_resolutions.findFirst({
+      where: activeResolutionWhere({
+        accounting_entity_id,
+        document_type,
+        now,
+        resolution_id: preferred_id,
+        establishment,
+      }),
       select: { id: true, current_number: true, range_to: true },
     });
     if (preferred && preferred.current_number < preferred.range_to) {

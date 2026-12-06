@@ -19,6 +19,12 @@ export interface EcommerceCatalogSettings {
 }
 
 export interface StoreSettings {
+  /**
+   * QUI-1003 r4 — `stores.slug` (GET /store/settings, sólo lectura). Va fuera
+   * de `general` para que la app móvil, que reenvía `general` completo, nunca
+   * reenvíe el slug.
+   */
+  store_slug?: string;
   general: GeneralSettings;
   inventory: InventorySettings;
   checkout: CheckoutSettings;
@@ -405,6 +411,11 @@ export interface GeneralSettings {
   tax_included: boolean;
   // Campos de la tabla stores
   name?: string;
+  /**
+   * QUI-1003 — copia local de `StoreSettings.store_slug` para el formulario
+   * General; sólo se envía en el PATCH cuando el usuario la cambia.
+   */
+  slug?: string;
   logo_url?: string | null;
   store_type?: 'physical' | 'online' | 'hybrid' | 'popup' | 'kiosko';
   /**

@@ -5,6 +5,8 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { StorefrontPriceService } from '../../ecommerce/shared/services/storefront-price.service';
+import { PriceResolverService } from '../products/services/price-resolver.service';
 
 /**
  * Targeted unit tests for the menu/section ownership and uniqueness
@@ -124,6 +126,10 @@ describe('MenusService / MenuSectionsService — ownership & uniqueness', () => 
         MenuSectionsService,
         { provide: StorePrismaService, useValue: prismaMock },
         { provide: S3Service, useValue: s3Mock },
+        // QUI-862: resolver REAL (sin mock) — es aritmetica pura y el test
+        // tiene que fijar la cifra que ve el cliente, no la de un doble.
+        StorefrontPriceService,
+        PriceResolverService,
         {
           provide: RequestContextService,
           useValue: { getContext: () => ({ store_id: STORE_ID }) },
@@ -324,6 +330,107 @@ describe('MenusService / MenuSectionsService — ownership & uniqueness', () => 
     expect(s3Mock.signUrl).toHaveBeenCalledWith(
       'stores/1/products/99/main.webp',
     );
+  });
+
+  // QUI-862: el builder no mostraba precio. `findFull` ahora entrega el
+  // `final_price` que ve el cliente en la carta publica (impuestos + oferta),
+  // cotizado con el mismo resolver, sin filtrar los insumos de la cotizacion.
+  it('findFull returns the customer-facing final_price of each dish (QUI-862)', async () => {
+    const mod: TestingModule = await buildMenusModule(
+      { 1: { id: 1, store_id: STORE_ID, name: 'Lunch' } },
+      {},
+      {},
+    );
+    const iva19 = {
+      is_inclusive: null,
+      tax_categories: {
+        is_inclusive: false,
+        tax_rates: [{ rate: '0.19', is_inclusive: false }],
+      },
+    };
+    const incIncluded = {
+      is_inclusive: true,
+      tax_categories: {
+        is_inclusive: true,
+        tax_rates: [{ rate: '0.08', is_inclusive: true }],
+      },
+    };
+    const dish = (id: number, overrides: Record<string, unknown>) => ({
+      id,
+      product: {
+        id,
+        name: `Plato ${id}`,
+        base_price: '0',
+        is_on_sale: false,
+        sale_price: null,
+        track_inventory: true,
+        product_tax_assignments: [],
+        product_images: [],
+        ...overrides,
+      },
+    });
+    prismaMock.menus.findFirst.mockResolvedValueOnce({
+      id: 1,
+      store_id: STORE_ID,
+      name: 'Lunch',
+      availability_windows: [],
+      sections: [
+        {
+          id: 10,
+          name: 'Platos',
+          availability_windows: [],
+          items: [
+            // IVA 19 % sobre la base: 10.000 -> 11.900.
+            dish(1, { base_price: '10000', product_tax_assignments: [iva19] }),
+            // Oferta vigente: manda el sale_price (15.000 + IVA = 17.850).
+            dish(2, {
+              base_price: '20000',
+              is_on_sale: true,
+              sale_price: '15000',
+              product_tax_assignments: [iva19],
+            }),
+            // Impuesto incluido: el precio publicado ya lo trae, no se suma.
+            dish(3, { base_price: '8000', product_tax_assignments: [incIncluded] }),
+            // Sin impuestos: el precio final es la base.
+            dish(4, { base_price: '5000' }),
+            // Precio en cero: se cotiza 0, no revienta.
+            dish(5, { base_price: '0' }),
+            { id: 6, product: null },
+          ],
+        },
+      ],
+    });
+
+    const full: any = await mod.get(MenusService).findFull(1);
+    const items = full.sections[0].items;
+
+    expect(items.map((i: any) => i.product?.final_price)).toEqual([
+      11900,
+      17850,
+      8000,
+      5000,
+      0,
+      undefined,
+    ]);
+    // Los insumos de la cotizacion no se filtran a la respuesta del builder.
+    for (const key of [
+      'product_tax_assignments',
+      'sale_price',
+      'is_on_sale',
+      'track_inventory',
+    ]) {
+      expect(items[0].product[key]).toBeUndefined();
+    }
+    // El resto del contrato previo sigue intacto.
+    expect(items[0].product).toEqual(
+      expect.objectContaining({
+        id: 1,
+        name: 'Plato 1',
+        base_price: '10000',
+        image_url: null,
+      }),
+    );
+    expect(items[5].product).toBeNull();
   });
 
   it('addItem returns the new item with a signed image, not a bare key', async () => {

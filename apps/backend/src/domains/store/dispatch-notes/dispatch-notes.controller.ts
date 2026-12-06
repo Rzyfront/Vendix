@@ -49,6 +49,7 @@ import {
   CreateReturnDispatchDto,
   CreatePurchaseReceiptDispatchDto,
   UpdateDispatchNoteAddressDto,
+  UpdateDispatchNoteCourierDto,
 } from './dto';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
@@ -408,6 +409,23 @@ export class DispatchNotesController {
     return this.responseService.updated(
       result,
       'Dirección de remisión actualizada',
+    );
+  }
+
+  /**
+   * QUI-1023 — corrige el domiciliario de una remisión entregada/facturada.
+   * Mismo permiso que entregar: quien registra el portador puede corregirlo.
+   */
+  @Patch(':id/courier')
+  @Permissions('store:dispatch_notes:deliver')
+  async updateCourier(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateDispatchNoteCourierDto,
+  ) {
+    const result = await this.dispatchNotesService.updateCourierName(id, dto);
+    return this.responseService.updated(
+      result,
+      'Domiciliario de la remisión actualizado',
     );
   }
 

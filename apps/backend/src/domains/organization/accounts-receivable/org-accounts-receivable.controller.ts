@@ -13,10 +13,6 @@ import { ApiTags } from '@nestjs/swagger';
 
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-} from '../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../common/responses/response.service';
 
 import { OrgAccountsReceivableService } from './org-accounts-receivable.service';
@@ -35,8 +31,7 @@ import { CreatePaymentAgreementDto } from '../../store/accounts-receivable/dto/c
  */
 @ApiTags('Organization Accounts Receivable')
 @Controller('organization/accounts-receivable')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgAccountsReceivableController {
   constructor(
     private readonly ar: OrgAccountsReceivableService,

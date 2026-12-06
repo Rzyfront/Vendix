@@ -1,7 +1,8 @@
 import { TestBed, ComponentFixture } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
-import { of } from 'rxjs';
-import { DialogService, ToastService } from '../../../../../../../shared/components';
+import { of, throwError } from 'rxjs';
+import { DialogService, ToastService, TooltipComponent } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { ProductionOrder, ProductionOrderLine } from '../../interfaces';
 import { ProductionOrdersService } from '../../services/production-orders.service';
@@ -42,6 +43,11 @@ describe('ProductionOrderDetailComponent — S3 supplies table', () => {
     }) as ProductionOrder;
 
   const root = () => fixture.nativeElement as HTMLElement;
+  const tooltipOf = (pill: Element | null | undefined): string =>
+    fixture.debugElement
+      .queryAll(By.directive(TooltipComponent))
+      .find((d) => !!pill && (d.nativeElement as HTMLElement).contains(pill))
+      ?.componentInstance.content() ?? '';
   const text = () => (root().textContent ?? '').replace(/\s+/g, ' ');
   const headers = () => Array.from(root().querySelectorAll('th')).map((th) => (th.textContent ?? '').trim());
 
@@ -95,6 +101,20 @@ describe('ProductionOrderDetailComponent — S3 supplies table', () => {
     expect(text()).toContain('0,0025');
   });
 
+  it('marks a line without a current recipe with the short "Sin receta" pill and explains it in the tooltip', async () => {
+    await render(orderOf({ production_recipe_state: 'missing' } as Partial<ProductionOrder>));
+
+    const pill = root().querySelector('[data-testid="missing-recipe-pill"]');
+    expect(pill?.textContent?.trim()).toBe('Sin receta');
+    expect(tooltipOf(pill)).toContain('Esta línea va a producción y no tiene receta vigente');
+    expect(text()).toContain('Crear receta');
+  });
+
+  it('shows no recipe pill when the recipe is current', async () => {
+    await render(orderOf());
+    expect(root().querySelector('[data-testid="missing-recipe-pill"]')).toBeNull();
+  });
+
   it('says "Sin desglose de consumo" when the order has no lines', async () => {
     await render(orderOf({ status: 'completed', lines: [] }));
 
@@ -122,5 +142,98 @@ describe('ProductionOrderDetailComponent — S3 supplies table', () => {
     expect(complete).toHaveBeenCalledWith(7, { produced_qty: 2 });
     expect(getById).toHaveBeenCalledTimes(2);
     expect(text()).toContain('COP 6000');
+  });
+});
+
+describe('ProductionOrderDetailComponent — one dialog per action (QUI-1041)', () => {
+  let fixture: ComponentFixture<ProductionOrderDetailComponent>;
+  let confirm: jasmine.Spy;
+  let start: jasmine.Spy;
+  let cancel: jasmine.Spy;
+  let toastError: jasmine.Spy;
+  let answer: (ok: boolean) => void;
+
+  const order = {
+    id: 7,
+    store_id: 1,
+    product_id: 2,
+    recipe_id: 3,
+    planned_qty: 2,
+    status: 'draft',
+    source: 'manual',
+    order_number: 'PO-7',
+    product: { id: 2, name: 'Pan' },
+    lines: [],
+    created_at: '2026-11-11T10:00:00Z',
+    updated_at: '2026-11-11T10:00:00Z',
+  } as unknown as ProductionOrder;
+
+  beforeEach(async () => {
+    confirm = jasmine.createSpy('confirm').and.callFake(
+      () => new Promise<boolean>((resolve) => (answer = resolve)),
+    );
+    start = jasmine.createSpy('start');
+    cancel = jasmine.createSpy('cancel');
+    toastError = jasmine.createSpy('error');
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ProductionOrdersService, useValue: { getById: () => of(order), start, cancel } },
+        { provide: ProductionSseService, useValue: { listen: () => undefined } },
+        { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
+        {
+          provide: ToastService,
+          useValue: { success: () => undefined, error: toastError, warning: () => undefined },
+        },
+        { provide: DialogService, useValue: { confirm } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => undefined, format: (v: number) => `COP ${v}` },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(ProductionOrderDetailComponent);
+    fixture.componentRef.setInput('orderId', 7);
+    fixture.detectChanges();
+    await fixture.whenStable();
+  });
+
+  it('a double click on «Iniciar» opens a single confirm dialog', async () => {
+    start.and.returnValue(of(order));
+    const first = fixture.componentInstance.start();
+    const second = fixture.componentInstance.start();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.dialogOpen()).toBeTrue();
+
+    answer(true);
+    await Promise.all([first, second]);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('a double click on «Cancelar» opens a single confirm dialog', async () => {
+    void fixture.componentInstance.cancel();
+    void fixture.componentInstance.cancel();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    answer(false);
+  });
+
+  it('dismissing the dialog releases the guard so the action can be tried again', async () => {
+    const first = fixture.componentInstance.start();
+    answer(false);
+    await first;
+    expect(fixture.componentInstance.dialogOpen()).toBeFalse();
+    expect(start).not.toHaveBeenCalled();
+
+    void fixture.componentInstance.start();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    answer(false);
+  });
+
+  it('a backend rejection (409) shows its message on screen', async () => {
+    start.and.returnValue(throwError(() => 'La orden ya está en producción'));
+    const run = fixture.componentInstance.start();
+    answer(true);
+    await run;
+    expect(toastError).toHaveBeenCalledWith('La orden ya está en producción');
+    expect(fixture.componentInstance.busy()).toBeFalse();
   });
 });

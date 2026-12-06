@@ -104,14 +104,83 @@ export function isStepCompleted(
   return stepIndex(step) < stepIndex(nextActivationStep(snapshot, now));
 }
 
-/** Se puede volver a un paso completado o al actual; no saltar hacia adelante. */
+/**
+ * F5-R14: cualquier paso es accesible. Nada de lo que falta frena la
+ * navegación: lo incompleto se marca «Con pendientes» y se lista.
+ */
 export function canEnterStep(
+  step: ActivationStepId,
+  _snapshot?: ActivationSnapshot,
+  _now: Date = new Date(),
+): boolean {
+  return stepIndex(step) >= 0;
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * F5-R14: lo que falta en un paso, en palabras de la persona. Se DERIVA del
+ * estado del backend (Regla 7: ningún progreso paralelo ni persistido); no
+ * bloquea nada. Vacío = el paso no tiene pendientes.
+ */
+export function activationStepPending(
+  step: ActivationStepId,
+  snapshot: ActivationSnapshot,
+  now: Date = new Date(),
+): string[] {
+  const { config, axis } = snapshot;
+  switch (step) {
+    case 'company':
+      return snapshot.legalDataComplete
+        ? []
+        : ['Faltan los datos de la empresa que factura'];
+    case 'software': {
+      const pending: string[] = [];
+      const softwareId = config?.software_id?.trim() ?? '';
+      if (!softwareId) pending.push('Falta el Software ID');
+      else if (!UUID_PATTERN.test(softwareId)) {
+        pending.push('Software ID: no tiene formato válido');
+      }
+      if (!config?.software_pin_encrypted) pending.push('Falta el PIN');
+      const testSetId = config?.test_set_id?.trim() ?? '';
+      if (!testSetId) pending.push('Falta el Test Set ID');
+      else if (!UUID_PATTERN.test(testSetId)) {
+        pending.push('Test Set ID: no tiene formato válido');
+      }
+      return pending;
+    }
+    case 'certificate': {
+      if (!hasValidCertificate(config, now)) {
+        const present =
+          config?.certificate_present ?? Boolean(config?.certificate_s3_key);
+        return [
+          present
+            ? 'El certificado digital está vencido'
+            : 'Falta el certificado digital',
+        ];
+      }
+      return [];
+    }
+    case 'testing':
+      return testSetPassed(axis) ? [] : ['El set de pruebas aún no está aprobado'];
+    case 'production_ranges':
+      return hasProductionResolution(axis, now)
+        ? []
+        : ['Falta una resolución de facturación vigente para producción'];
+    case 'promote':
+      return isProductionActive(axis)
+        ? []
+        : ['La facturación electrónica aún no está en producción'];
+  }
+}
+
+export function isStepPending(
   step: ActivationStepId,
   snapshot: ActivationSnapshot,
   now: Date = new Date(),
 ): boolean {
-  if (activationOverallState(snapshot) === 'completed') return true;
-  return stepIndex(step) <= stepIndex(nextActivationStep(snapshot, now));
+  return activationStepPending(step, snapshot, now).length > 0;
 }
 
 /** El eje de factura de venta es la habilitación invoicing. */

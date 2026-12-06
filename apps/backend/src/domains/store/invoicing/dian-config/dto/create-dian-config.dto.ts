@@ -2,7 +2,6 @@ import {
   IsString,
   IsOptional,
   IsBoolean,
-  IsUUID,
   MaxLength,
   MinLength,
   Matches,
@@ -82,8 +81,8 @@ export class CreateDianConfigDto {
   // SoftwareID and TestSetId are UUIDs issued by the DIAN portal and pasted by
   // hand. `MaxLength(100)` accepted values like "9547" and "12312", which reach
   // the DIAN as-is and get the batch discarded without a verdict. Any UUID
-  // version is allowed (the portal's version is not part of our contract), but
-  // the shape is enforced.
+  // version is allowed (the portal's version is not part of our contract); the
+  // shape is enforced in production (see F5-R5 below).
   //
   // QUI-657 — exigirlo SIEMPRE era un bloqueo circular. La DIAN emite el
   // Software ID al inscribir el software, y el tenant de la rama `without_cert`
@@ -94,26 +93,31 @@ export class CreateDianConfigDto {
   //
   // Se exige, entonces, en función de la rama — no de la existencia del campo:
   //   - `with_cert` (y cualquier cliente viejo que no mande `certificate_branch`)
-  //     se comporta EXACTAMENTE igual que antes: obligatorio y con forma de UUID.
+  //     en producción: obligatorio (y con forma de UUID, ver F5-R5 abajo).
   //   - `without_cert` lo acepta ausente o vacío, porque es un estado de espera.
-  //
-  // Lo que NO se relaja es la forma: si el usuario escribió algo, se valida como
-  // UUID igual que siempre. Un "9547" mal copiado no falla acá, falla en la DIAN
-  // descartando el lote sin veredicto — que es la razón por la que este
-  // `@IsUUID` existe. Ausencia y error no son lo mismo.
   //
   // La columna es NOT NULL, así que la ausencia se guarda como cadena vacía: es
   // lo que los tres lectores del dato (`readiness`, checklist de plataforma,
   // directorio de tenants) ya interpretan como "sin configurar".
+  //
+  // F5-R5 (R3 · DT-6) + fix P1-1: the shape depends on the environment.
+  //   - `test`: the assistant is permissive. Missing or malformed values are
+  //     saved and reported as pending; the test set (DIAN_TEST_SET_010) judges
+  //     them before anything reaches the DIAN.
+  //   - `production`: the value must be a UUID. A mistyped "9547" would reach
+  //     the DIAN as-is and get the batch discarded without a verdict, burning
+  //     the consecutive. The services enforce it with
+  //     `assertProductionDianUuids` (DIAN_CONFIG_005, 400 in Spanish) on create
+  //     AND on update, because only there the stored environment is known.
   @ValidateIf(
     (o: CreateDianConfigDto) =>
-      o.certificate_branch !== 'without_cert' || !!o.software_id,
+      (o.environment === 'production' &&
+        o.certificate_branch !== 'without_cert') ||
+      !!o.software_id,
   )
   @TrimString()
   @IsString()
-  @IsUUID(undefined, {
-    message: 'software_id must be the UUID issued by the DIAN portal',
-  })
+  @MaxLength(100)
   software_id?: string;
 
   // The PIN is numeric in practice but its format is not contractually fixed by
@@ -126,7 +130,9 @@ export class CreateDianConfigDto {
   // habilitación lo sigue reportando como pendiente.
   @ValidateIf(
     (o: CreateDianConfigDto) =>
-      o.certificate_branch !== 'without_cert' || !!o.software_pin,
+      (o.environment === 'production' &&
+        o.certificate_branch !== 'without_cert') ||
+      !!o.software_pin,
   )
   @TrimString()
   @IsString()
@@ -162,8 +168,6 @@ export class CreateDianConfigDto {
   @IsOptional()
   @TrimString()
   @IsString()
-  @IsUUID(undefined, {
-    message: 'test_set_id must be the TestSetId UUID issued by the DIAN portal',
-  })
+  @MaxLength(100)
   test_set_id?: string;
 }

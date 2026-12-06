@@ -132,7 +132,7 @@ type ReportTab =
       </app-card>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="Error">
+        <app-alert-banner variant="danger" heading="Error">
           {{ msg }}
         </app-alert-banner>
       }

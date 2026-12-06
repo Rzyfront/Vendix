@@ -148,6 +148,8 @@ export interface DispatchNote {
     id: number;
     order_number?: string;
     state?: string;
+    /** QUI-1023: decides if the remisión is a shipment (courier field). */
+    delivery_type?: string | null;
     shipping_tax_amount?: number | string | null;
     shipping_tax_name?: string | null;
   } | null;

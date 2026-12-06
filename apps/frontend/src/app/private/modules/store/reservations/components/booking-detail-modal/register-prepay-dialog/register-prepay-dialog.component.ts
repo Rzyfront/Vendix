@@ -23,7 +23,7 @@ import {
   storePaymentMethodRows,
   toDepositMethodChoices,
 } from '../../service-stations/open-session-deposit/deposit-payment-methods.util';
-import { BookingPrepay, RegisterPrepayPaymentInput } from '../../../interfaces/reservation.interface';
+import { BookingDeposit, BookingPrepay, RegisterPrepayPaymentInput } from '../../../interfaces/reservation.interface';
 
 /** Methods that are not money received at the desk (the backend answers STATION_BOOKING_016 for them). */
 const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
@@ -32,6 +32,10 @@ const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
  * "Registrar pago": the prepay ("cobro para reservar") collected in person. The method list is the store's
  * enabled methods (same util as the consumable deposit); a bank transfer also asks for the destination account.
  * The backend decides amounts, the cash-register gate and idempotency; errors go through the catalog.
+ *
+ * QUI-1166: the prepay is paid from the minimum still missing up to what the order owes of the rental
+ * (`payable_max`). `kind="deposit"` is «Registrar anticipo»: the consumable deposit of a $0 rental, at least
+ * what the station still asks and without a cap.
  */
 @Component({
   selector: 'app-register-prepay-dialog',
@@ -44,15 +48,20 @@ const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
       (isOpenChange)="$event ? null : closed.emit()"
       (opened)="onOpen()"
       [dialog]="true"
-      title="Registrar pago"
+      [title]="isDeposit() ? 'Registrar anticipo' : 'Registrar pago'"
       [subtitle]="'Reserva #' + bookingNumber()"
       size="md"
     >
       <div class="space-y-4">
         <div class="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
-          <span class="text-sm text-[var(--color-text-secondary)]">Por cobrar</span>
+          <span class="text-sm text-[var(--color-text-secondary)]">{{ isDeposit() ? 'Anticipo pendiente' : 'Por cobrar' }}</span>
           <strong class="text-base text-[var(--color-text-primary)]">{{ remaining() | currency }}</strong>
         </div>
+        @if (maxAmount() != null && maxAmount()! > remaining()) {
+          <p class="text-xs text-[var(--color-text-secondary)]">
+            Puede pagar desde {{ remaining() | currency }} hasta {{ maxAmount() | currency }} del alquiler. Lo que no se pague queda pendiente en la orden.
+          </p>
+        }
 
         <app-selector
           label="Medio de pago"
@@ -96,7 +105,7 @@ const NOT_AT_THE_DESK = ['wompi', 'wallet', 'cash_on_delivery'];
       <div slot="footer" class="flex items-center justify-end gap-2">
         <app-button variant="ghost" size="sm" (clicked)="closed.emit()">Volver</app-button>
         <app-button variant="primary" size="sm" [disabled]="!canSubmit()" [loading]="submitting()" (clicked)="submit()">
-          Registrar pago
+          {{ isDeposit() ? 'Registrar anticipo' : 'Registrar pago' }}
         </app-button>
       </div>
     </app-modal>
@@ -112,6 +121,9 @@ export class RegisterPrepayDialogComponent {
   readonly bookingId = input<number | null>(null);
   readonly bookingNumber = input<string>('');
   readonly prepay = input<BookingPrepay | null>(null);
+  /** QUI-1166: `deposit` = «Registrar anticipo» (consumable deposit of a $0 rental). */
+  readonly kind = input<'prepay' | 'deposit'>('prepay');
+  readonly deposit = input<BookingDeposit | null>(null);
 
   readonly closed = output<void>();
   /** The payment was registered: the parent reloads the booking. */
@@ -129,7 +141,23 @@ export class RegisterPrepayDialogComponent {
   /** Idempotency key of this open: a double click or a retry reaches the backend as the same payment. */
   private requestId = '';
 
-  readonly remaining = computed(() => this.prepay()?.remaining ?? 0);
+  readonly isDeposit = computed(() => this.kind() === 'deposit');
+
+  /** Least amount to register: what the minimum still misses. */
+  readonly remaining = computed(() => {
+    if (this.isDeposit()) {
+      const dep = this.deposit();
+      return Math.max(0, Number(dep?.required ?? 0) - Number(dep?.received ?? 0));
+    }
+    return this.prepay()?.remaining ?? 0;
+  });
+
+  /** Most amount to register: what the order still owes of the rental; no cap for a consumable deposit. */
+  readonly maxAmount = computed<number | null>(() => {
+    if (this.isDeposit()) return null;
+    const block = this.prepay();
+    return Math.max(block?.payable_max ?? 0, block?.remaining ?? 0);
+  });
 
   readonly methodOptions = computed<SelectorOption[]>(() =>
     this.choices().map((c) => ({ value: c.id, label: c.label })),
@@ -151,7 +179,8 @@ export class RegisterPrepayDialogComponent {
   readonly canSubmit = computed(() => {
     if (this.submitting() || this.bookingId() == null || this.methodId() == null) return false;
     const amount = Number(this.amount());
-    if (!(amount > 0) || amount > this.remaining()) return false;
+    const max = this.maxAmount();
+    if (!(amount > 0) || amount < this.remaining() || (max != null && amount > max)) return false;
     return this.accountOptions().length === 0 || this.accountId() != null;
   });
 
@@ -161,7 +190,8 @@ export class RegisterPrepayDialogComponent {
     this.submitting.set(false);
     this.reference.set('');
     this.accountId.set(null);
-    this.amount.set(this.remaining() > 0 ? this.remaining() : null);
+    const min = this.remaining();
+    this.amount.set(min > 0 ? min : this.maxAmount() || null);
     if (this.choices().length || this.loading()) return;
     this.loading.set(true);
     this.paymentMethodsApi
@@ -190,6 +220,24 @@ export class RegisterPrepayDialogComponent {
     if (id == null || methodId == null || !this.canSubmit()) return;
     this.submitting.set(true);
     this.errorMessage.set(null);
+    if (this.isDeposit()) {
+      this.reservationsService
+        .registerBookingDeposit(id, {
+          amount: Number(this.amount()),
+          store_payment_method_id: methodId,
+          ...(this.selectedChoice()?.type ? { method: this.selectedChoice()!.type } : {}),
+          request_id: this.requestId,
+        })
+        .pipe(finalize(() => this.submitting.set(false)), takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: () => {
+            this.toastService.success('Anticipo registrado');
+            this.done.emit();
+          },
+          error: (err) => this.errorMessage.set(extractApiErrorMessage(err) || 'No fue posible registrar el anticipo.'),
+        });
+      return;
+    }
     const body: RegisterPrepayPaymentInput = {
       store_payment_method_id: methodId,
       amount: Number(this.amount()),

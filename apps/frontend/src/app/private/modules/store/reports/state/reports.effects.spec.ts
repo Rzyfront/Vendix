@@ -192,10 +192,106 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
     expect(data.fetchReportData).not.toHaveBeenCalled();
   });
 
+  it('FT2: un reporte con pantalla propia (libro auxiliar) no pide datos por el flujo genérico', () => {
+    expect(getReportById('subsidiary-ledger')?.ownScreen).toBeTrue();
+    state = { ...state, selectedReportId: 'subsidiary-ledger' }; store.setState({ reports: state });
+    const results: Action[] = [];
+    subscriptions.add(effects.loadReportData$.subscribe(a => results.push(a)));
+    send(ReportsActions.loadReportData());
+    expect(data.fetchReportData).not.toHaveBeenCalled();
+    // Suelta el «cargando» sin inventar filas.
+    expect(results).toEqual([ReportsActions.loadReportDataSuccess({ data: [], meta: {}, isSummary: false })]);
+  });
+
   it('releases pending work when effect subscriptions are disposed', () => {
     subscriptions.add(effects.loadReportData$.subscribe()); subscriptions.add(effects.exportReport$.subscribe());
     send(ReportsActions.loadReportData()); send(ReportsActions.exportReport());
     subscriptions.unsubscribe();
     expect(loads[0].observed).toBeFalse(); expect(exports[0].observed).toBeFalse();
+  });
+
+  describe('QUI-543 caché larga de reportes con cacheTtlMs', () => {
+    it('paginar y volver al arqueo no limpia su caché (la clave ya distingue página y rango)', () => {
+      subscriptions.add(effects.selectReportAndLoad$.subscribe());
+      subscriptions.add(effects.reloadOnFilterChange$.subscribe());
+      send(ReportsActions.selectReport({ reportId: 'cash-sessions' }));
+      send(ReportsActions.setPage({ page: 2 }));
+      send(ReportsActions.setItemsPerPage({ itemsPerPage: 25 }));
+      // El shell re-despacha el rango al volver a Reportes.
+      send(ReportsActions.setDateRange({ dateRange: range }));
+      expect(data.clearCache).not.toHaveBeenCalled();
+    });
+
+    it('los reportes sin cacheTtlMs conservan la invalidación de siempre', () => {
+      subscriptions.add(effects.selectReportAndLoad$.subscribe());
+      subscriptions.add(effects.reloadOnFilterChange$.subscribe());
+      send(ReportsActions.selectReport({ reportId: 'inventory-low-stock' }));
+      expect(data.clearCache).toHaveBeenCalledWith('inventory-low-stock');
+      send(ReportsActions.setPage({ page: 3 }));
+      expect(data.clearCache).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('FQ3 reportes de nómina', () => {
+    it('con el rango sin tocar («Este mes») arranca desde el mes anterior para no mostrar «Sin datos» a inicio de mes', () => {
+      state = { ...state, dateRange: { start_date: '2026-12-01', end_date: '2026-12-03', preset: 'thisMonth' } };
+      store.setState({ reports: state });
+      const results: Action[] = [];
+      subscriptions.add(effects.selectReportAndLoad$.subscribe(action => results.push(action)));
+      send(ReportsActions.selectReport({ reportId: 'payroll-summary' }));
+
+      const now = new Date();
+      const firstOfPrevious = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      expect(results.length).toBe(1);
+      expect(results[0]).toEqual(ReportsActions.setDateRange({
+        dateRange: {
+          start_date: `${firstOfPrevious.getFullYear()}-${pad(firstOfPrevious.getMonth() + 1)}-01`,
+          end_date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+          preset: 'custom',
+        },
+      }));
+    });
+
+    it('un rango elegido por la persona se respeta', () => {
+      const results: Action[] = [];
+      subscriptions.add(effects.selectReportAndLoad$.subscribe(action => results.push(action)));
+      send(ReportsActions.selectReport({ reportId: 'payroll-summary' }));
+      expect(results).toEqual([ReportsActions.loadReportData()]);
+    });
+
+    it('«Reintentar» limpia la caché del reporte y vuelve a cargar', () => {
+      state = { ...state, selectedReportId: 'payroll-summary' };
+      store.overrideSelector(selectSelectedReport, getReportById('payroll-summary')!);
+      store.refreshState();
+      const results: Action[] = [];
+      subscriptions.add(effects.retryLoad$.subscribe(action => results.push(action)));
+      send(ReportsActions.retryLoadReportData());
+      expect(data.clearCache).toHaveBeenCalledWith('payroll-summary');
+      expect(results).toEqual([ReportsActions.loadReportData()]);
+    });
+
+    it('exporta el PDF desde pdfEndpoint con el mismo rango y lo baja como .pdf', () => {
+      store.overrideSelector(selectSelectedReport, getReportById('payroll-summary')!);
+      store.refreshState();
+      const results: Action[] = [];
+      subscriptions.add(effects.exportReportPdf$.subscribe(action => results.push(action)));
+      send(ReportsActions.exportReportPdf());
+      expect(data.exportFromBackend).toHaveBeenCalledWith(
+        'store/reports/payroll/summary/export-pdf', range, jasmine.any(Object));
+      const blob = new Blob(['%PDF-']);
+      exports[0].next(blob);
+      expect(exporter.downloadBlob).toHaveBeenCalledWith(blob, 'resumen-nomina', 'pdf');
+      expect(results).toEqual([ReportsActions.exportReportSuccess()]);
+    });
+
+    it('un export fallido no guarda error de carga (no pinta «Reintentar» sobre datos cargados)', () => {
+      const next = reportsReducer(
+        { ...initialReportsState, error: null, exporting: true },
+        ReportsActions.exportReportFailure({ error: 'x' }),
+      );
+      expect(next.error).toBeNull();
+      expect(next.exporting).toBeFalse();
+    });
   });
 });

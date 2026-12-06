@@ -1,8 +1,13 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { IconComponent } from '../../../../../../../shared/components';
+import {
+  IconComponent,
+  TableNotePillComponent,
+  TooltipComponent,
+} from '../../../../../../../shared/components';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { bookingNoteText } from '../../../../../../../shared/utils/booking-note.util';
 import {
   ProductionOrderComponent,
   ProductionOrderSaleLine,
@@ -18,7 +23,7 @@ import {
   selector: 'app-production-sale-lines',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent],
+  imports: [RouterLink, IconComponent, TableNotePillComponent, TooltipComponent],
   template: `
     @if (saleOrder(); as so) {
       <div
@@ -35,11 +40,29 @@ import {
           <p class="text-text-secondary truncate">
             {{ so.customer_name || 'Cliente general' }}
           </p>
+          <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
+          <app-table-note-pill [note]="so.table_note" />
         </div>
         @if (dueLabel(); as due) {
           <p class="text-text-secondary text-xs md:text-sm">Entrega: {{ due }}</p>
         }
       </div>
+      @if (so.notes?.trim(); as orderNote) {
+        <!-- The order note is always visible, never hidden in a tooltip. -->
+        <div
+          class="mt-2 flex gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm"
+          role="note"
+          data-testid="sale-order-note"
+        >
+          <app-icon name="sticky-note" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+          <div class="min-w-0">
+            <p class="text-xs font-semibold uppercase tracking-wide text-text-secondary">
+              Nota de la orden
+            </p>
+            <p class="whitespace-pre-wrap font-medium text-text-primary">{{ orderNote }}</p>
+          </div>
+        </div>
+      }
     }
 
     @if (lines().length > 0) {
@@ -49,8 +72,8 @@ import {
             <p class="font-semibold text-text-primary">
               {{ line.quantity }} × {{ productName() }}
             </p>
-            @if (line.notes) {
-              <p class="mt-1 italic text-text-secondary">Nota: {{ line.notes }}</p>
+            @if (lineNote(line); as note) {
+              <p class="mt-1 italic text-text-secondary" data-testid="sale-line-note">Nota: {{ note }}</p>
             }
             @for (addon of line.addons; track $index) {
               <div class="mt-2 flex gap-2 rounded-lg bg-muted p-2">
@@ -73,12 +96,21 @@ import {
                   @if (addon.recipe?.components?.length) {
                     <!-- QUI-1000 R4: la adición descuenta el stock de su insumo;
                          su receta es solo referencia para prepararla. -->
-                    <p
-                      class="mt-1 text-[10px] uppercase tracking-wide text-text-secondary"
-                      data-testid="addon-recipe-reference-label"
+                    <app-tooltip
+                      class="mt-1"
+                      content="Receta de referencia: se descuenta del stock del insumo"
+                      color="default"
+                      size="sm"
                     >
-                      Receta de referencia — se descuenta del stock del insumo
-                    </p>
+                      <span
+                        tabindex="0"
+                        class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[10px] font-medium text-text-secondary"
+                        data-testid="addon-recipe-reference-label"
+                      >
+                        <app-icon name="info" [size]="11" />
+                        Referencia
+                      </span>
+                    </app-tooltip>
                     <ul class="mt-1 text-xs text-text-secondary">
                       @for (c of addon.recipe!.components; track $index) {
                         <li>{{ componentText(c) }}</li>
@@ -106,6 +138,11 @@ export class ProductionSaleLinesComponent {
     const due = this.saleOrder()?.due_at;
     return due ? formatStoreDateTime(due, this.settings.timezone()) : '';
   });
+
+  /** QUI-1152: the note a person wrote, never the `[BOOKING:{...}]` of a scheduled service. */
+  lineNote(line: ProductionOrderSaleLine): string | null {
+    return bookingNoteText(line.notes);
+  }
 
   componentText(c: ProductionOrderComponent): string {
     return `${c.quantity}${c.unit ? ' ' + c.unit : ''} ${c.name}`;

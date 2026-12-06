@@ -315,6 +315,8 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     const txBookings: any[] = [];
 
     const prisma: any = {
+      // QUI-1068: create() reads the store timezone; null falls back to the default.
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(async (callback: any) => {
         // Run the callback with a `tx` proxy that re-uses the same prisma
         // methods. When the callback throws, we leave `txBookings` empty
@@ -512,7 +514,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
   const baseDto: any = {
     customer_id: 1,
     product_id: 100,
-    date: '2026-09-01',
+    date: '2099-09-01',
     start_time: '10:00',
     end_time: '11:00',
     channel: 'pos' as const,
@@ -607,7 +609,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       const result: any = await ctx.service.create({ ...dtoWithoutTime });
       expect(ctx.bookings).toHaveLength(1);
       expect(ctx.bookings[0]).toMatchObject({ start_time: '08:00', end_time: '08:00' });
-      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2099-09-03');
       expect(result.product.service_arrival_time).toBe('08:00');
     });
 
@@ -616,7 +618,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       ctx.products[0] = { ...twoDays, service_arrival_time: null };
       await ctx.service.create({ ...dtoWithoutTime });
       expect(ctx.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00' });
-      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2099-09-03');
     });
 
     it('T1: en el canal online la hora recibida (00:00–23:59) se normaliza a días completos', async () => {
@@ -624,7 +626,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       ctx.products[0] = { ...twoDays, service_arrival_time: null };
       await ctx.service.create({ ...baseDto, start_time: '00:00', end_time: '23:59', channel: 'ecommerce' as any });
       expect(ctx.bookings[0]).toMatchObject({ start_time: '00:00', end_time: '00:00' });
-      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2026-09-03');
+      expect(new Date(ctx.bookings[0].end_date).toISOString().slice(0, 10)).toBe('2099-09-03');
     });
 
     it('T1: en POS/panel la hora que se manda se respeta (B6 sin cambios)', async () => {
@@ -652,7 +654,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       };
       await ctx.service.create({ ...baseDto, provider_id: 5, start_time: '09:00', end_time: '09:00' });
       expect(ctx.availabilityService.isSlotAvailable).toHaveBeenCalled();
-      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0].slice(1, 3)).toEqual(['2026-09-01', '09:00']);
+      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0].slice(1, 3)).toEqual(['2099-09-01', '09:00']);
       expect(ctx.bookings[0]).toMatchObject({ start_time: '09:00' });
     });
 
@@ -680,6 +682,61 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       ctx.products[0] = { ...twoDays, service_duration_minutes: 60 };
       await expect(ctx.service.create({ ...dtoWithoutTime })).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_START_TIME_001' });
       expect(ctx.bookings).toHaveLength(0);
+    });
+  });
+
+  // QUI-1123 — a service of N days runs exactly N x 24 h from its entry. The end
+  // comes from the duration, never from the end date/time the client sends.
+  describe('QUI-1123: servicio de N días = N × 24 h desde la entrada', () => {
+    const withProvider = (minutes: number) => {
+      const ctx = buildServiceForCreate();
+      ctx.products[0] = {
+        ...ctx.products[0],
+        booking_mode: 'provider_required',
+        service_duration_minutes: minutes,
+        service_duration_unit: 'day',
+      };
+      ctx.prisma.provider_services = {
+        findFirst: jest.fn().mockResolvedValue({ provider: { id: 5, is_active: true } }),
+      };
+      return ctx;
+    };
+    const endDayOf = (booking: any) => new Date(booking.end_date).toISOString().slice(0, 10);
+
+    it('2 días entrando a las 09:00 terminan en D+2 a las 09:00 aunque el formulario mande una fecha fin D+1', async () => {
+      const ctx = withProvider(2880);
+      await ctx.service.create({
+        ...baseDto,
+        provider_id: 5,
+        start_time: '09:00',
+        end_time: '09:00',
+        end_date: '2099-09-02', // "inclusive" end date of the old form: one day short
+      });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '09:00', end_time: '09:00' });
+      expect(endDayOf(ctx.bookings[0])).toBe('2099-09-03');
+      // The availability check validates the whole span (D -> D+2).
+      expect(ctx.availabilityService.isSlotAvailable.mock.calls[0][6]).toBe('2099-09-03');
+    });
+
+    it('3 días entrando a las 15:30 terminan en D+3 a las 15:30; una hora fin distinta se corrige', async () => {
+      const ctx = withProvider(3 * 1440);
+      await ctx.service.create({ ...baseDto, provider_id: 5, start_time: '15:30', end_time: '18:00' });
+      expect(ctx.bookings[0]).toMatchObject({ start_time: '15:30', end_time: '15:30' });
+      expect(endDayOf(ctx.bookings[0])).toBe('2099-09-04');
+    });
+
+    it('servicios de horas siguen igual: 12 h que cruzan la medianoche terminan en D+1 y 1 h no tiene fecha fin', async () => {
+      const twelve = withProvider(720);
+      twelve.products[0].service_duration_unit = 'hour';
+      await twelve.service.create({ ...baseDto, provider_id: 5, start_time: '15:00', end_time: '03:00' });
+      expect(twelve.bookings[0]).toMatchObject({ start_time: '15:00', end_time: '03:00' });
+      expect(endDayOf(twelve.bookings[0])).toBe('2099-09-02');
+
+      const hour = withProvider(60);
+      hour.products[0].service_duration_unit = 'hour';
+      await hour.service.create({ ...baseDto, provider_id: 5, start_time: '10:00', end_time: '11:00' });
+      expect(hour.bookings[0]).toMatchObject({ start_time: '10:00', end_time: '11:00' });
+      expect(hour.bookings[0].end_date ?? null).toBeNull();
     });
   });
 
@@ -718,7 +775,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
       return {
         resolveBooking: jest.fn(async (_product: any, input: any) => ({
           date: input.date,
-          endDate: '2026-09-02',
+          endDate: '2099-09-02',
           departureId: input.departure_id,
           paxAdults: input.pax_adults ?? 1,
           paxChildren: 0,
@@ -756,7 +813,7 @@ describe('ReservationsService — create (QUI-649 atomicity)', () => {
     await ctx.service.create({ ...baseDto, start_time: '23:00', end_time: '01:00' });
 
     expect(ctx.bookings[0].end_time).toBe('01:00');
-    expect(ctx.bookings[0].end_date).toEqual(new Date('2026-09-02'));
+    expect(ctx.bookings[0].end_date).toEqual(new Date('2099-09-02'));
     expect(ctx.bookings[0].is_open_ended).toBe(false);
   });
 
@@ -1091,6 +1148,12 @@ describe('ReservationsService.hold — free_booking multi-day tour (hotfix)', ()
       expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2026-11-03') }) }),
     );
   });
+
+  it('QUI-1123 pulido: a variant of another product is rejected in Spanish', async () => {
+    const { service, prisma } = build({ booking_mode: 'free_booking', service_duration_minutes: 2880 });
+    await expect(service.hold({ ...dto, product_variant_id: 99 } as any)).rejects.toThrow('La variante no pertenece al producto');
+    expect(prisma.bookings.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('ReservationsService.hold — QUI-1090 T1: servicios por días sin hora en el canal online', () => {
@@ -1320,6 +1383,26 @@ describe('ReservationsService.reschedule — provider change (QUI-972)', () => {
     );
   });
 
+  it('QUI-1123: al aprobar una solicitud, un servicio de 2 días conserva 48 h exactas aunque la solicitud traiga otra hora fin', async () => {
+    const { service, prisma, availabilityService } = build();
+    prisma.products.findFirst.mockResolvedValue({ requires_station: false, booking_mode: 'provider_required', service_duration_minutes: 2880 });
+    const request = {
+      id: 3, booking_id: 7, status: 'pending', requested_date: new Date('2026-11-03T00:00:00Z'),
+      requested_start_time: '09:00', requested_end_time: '18:00',
+    };
+    prisma.booking_reschedule_requests = {
+      findUnique: jest.fn().mockResolvedValue(request),
+      update: jest.fn().mockResolvedValue({ ...request, status: 'approved' }),
+    };
+    await service.approveRescheduleRequest(3, { decidedByUserId: 1 });
+    expect(availabilityService.isSlotAvailable).toHaveBeenCalledWith(10, '2026-11-03', '09:00', '09:00', 1, 7, '2026-11-05');
+    expect(prisma.bookings.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ start_time: '09:00', end_time: '09:00', end_date: new Date('2026-11-05') }),
+      }),
+    );
+  });
+
   it('propagates slot conflicts for the target provider', async () => {
     const { service } = build({ slotAvailable: false });
     await expect(
@@ -1423,6 +1506,8 @@ describe('ReservationsService — station deposits', () => {
       ...options.booking,
     };
     const prisma: any = {
+      // QUI-1068: create() reads the store timezone; null falls back to the default.
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findFirst: jest.fn().mockResolvedValue(options.product ?? stationProduct) },
       bookings: {
         findFirst: jest.fn(({ where }: any) => Promise.resolve(where?.booking_number ? null : { ...row })),
@@ -1462,6 +1547,7 @@ describe('ReservationsService — station deposits', () => {
       deferNoShowIfDeposit: jest.fn().mockResolvedValue(false),
       decide: jest.fn().mockResolvedValue({ action: 'retain' }),
       assertCashGate: jest.fn().mockResolvedValue(undefined),
+      assertChargeMet: jest.fn().mockResolvedValue(undefined),
       ...options.deposits,
     };
     const emits: any[] = [];
@@ -1600,6 +1686,54 @@ describe('ReservationsService — station deposits', () => {
     });
     expect(result.payment_path).toBeUndefined();
     expect(result.deposit).toBeUndefined();
+  });
+
+  // QUI-1123 r1 P1-1: a `station_rate` rental chooses its end (any multiple of the
+  // block), so a stay of several days keeps the end date the cashier picked; without
+  // one, an end exactly `entry + block` lands on the block's real day (D+N), not D+1.
+  describe('QUI-1123: alquiler con tarifa por tiempo de la estación por días', () => {
+    const dayRental = (minutes: number) => ({
+      ...stationProduct,
+      rental_pricing_mode: 'station_rate',
+      service_duration_minutes: minutes,
+      service_duration_unit: 'day',
+    });
+
+    it('create: respeta la fecha fin elegida (bloque de 1 día alquilado 3 días: D+3)', async () => {
+      const { service, prisma, coordinator } = build({ product: dayRental(1440) });
+      await service.create({ ...createDto, start_time: '10:00', end_time: '10:00', end_date: '2099-09-04' });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ end_date: new Date('2099-09-04'), start_time: '10:00', end_time: '10:00' }),
+        }),
+      );
+      expect(coordinator.allocateBooking).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ endDate: '2099-09-04' }),
+      );
+    });
+
+    it('create: sin fecha fin, un bloque de 2 días que termina a la hora de entrada ocupa hasta D+2', async () => {
+      const { service, prisma } = build({ product: dayRental(2880) });
+      await service.create({ ...createDto, start_time: '10:00', end_time: '10:00' });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2099-09-03'), end_time: '10:00' }) }),
+      );
+    });
+
+    it('hold: un bloque de 2 días aparta la estación hasta D+2 (no D+1)', async () => {
+      const { service, prisma, coordinator } = build({ product: dayRental(2880) });
+      await service.hold({
+        customer_id: 1, product_id: 100, date: '2099-09-01', start_time: '10:00', end_time: '10:00', station_id: 5,
+      });
+      expect(prisma.bookings.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ end_date: new Date('2099-09-03'), end_time: '10:00' }) }),
+      );
+      expect(coordinator.allocateBooking).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ endDate: '2099-09-03' }),
+      );
+    });
   });
 
   describe('alquiler: cotización y cobro para reservar (S1, S2, S3, S15, T15)', () => {
@@ -1887,6 +2021,15 @@ describe('ReservationsService — station deposits', () => {
     });
   });
 
+  it('QUI-1166 confirm: a station booking without the deposit its station asks is refused and nothing moves', async () => {
+    const { service, prisma, deposits } = build();
+    deposits.assertChargeMet.mockRejectedValue(new VendixHttpException(ErrorCodes.STATION_BOOKING_021));
+    await expect(service.confirm(77)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'STATION_BOOKING_021' }) });
+    expect(deposits.assertChargeMet).toHaveBeenCalledWith(77, 'confirmar');
+    expect(prisma.bookings.updateMany).not.toHaveBeenCalled();
+    expect(prisma.service_allocations.updateMany).not.toHaveBeenCalled();
+  });
+
   it('confirm: without the deposits service nothing is promoted (as before)', async () => {
     const { service, prisma, coordinator } = build();
     const bare = new ReservationsService(
@@ -2103,7 +2246,10 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
       bookings: bookingsDelegate,
       products: { findFirst: jest.fn(({ where }: any) => Promise.resolve(products.find((p) => p.id === where.id) ?? null)) },
       tables: { updateMany: jest.fn() },
-      store_settings: { findUnique: jest.fn().mockResolvedValue(null) },
+      store_settings: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
+      },
       booking_reschedule_requests: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data })),
@@ -2204,6 +2350,53 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     expect(bookings).toHaveLength(0);
   });
 
+  describe('QUI-1068: no se reserva en una fecha anterior a hoy en la zona de la tienda', () => {
+    afterEach(() => jest.useRealTimers());
+    // 2026-11-26 21:00 in America/Bogota (UTC-5) = 2026-11-27 02:00 UTC.
+    const bogotaNight = new Date('2026-11-27T02:00:00Z');
+
+    it('rechaza una fecha de ayer y no crea orden ni reserva', async () => {
+      jest.useFakeTimers({ now: new Date('2026-11-26T15:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings, ordersService } = build();
+      await expect(service.create({ ...hourlyDto, date: '2026-11-25' })).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_PAST_DATE_001',
+      });
+      expect(ordersService.create).not.toHaveBeenCalled();
+      expect(bookings).toHaveLength(0);
+    });
+
+    it('acepta la fecha de hoy aunque la hora ya haya pasado', async () => {
+      jest.useFakeTimers({ now: new Date('2026-11-26T15:00:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings } = build();
+      await service.create({ ...hourlyDto, date: '2026-11-26', start_time: '08:00', end_time: '09:00' });
+      expect(bookings).toHaveLength(1);
+    });
+
+    it('el borde es el día de la tienda, no el de UTC', async () => {
+      jest.useFakeTimers({ now: bogotaNight, doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings } = build();
+      await service.create({ ...hourlyDto, date: '2026-11-26T00:00:00.000Z' });
+      expect(bookings).toHaveLength(1);
+      await expect(service.create({ ...hourlyDto, date: '2026-11-25' })).rejects.toMatchObject({
+        errorCode: 'SERVICE_BOOKING_PAST_DATE_001',
+      });
+    });
+
+    it('rechaza también con skip_availability_check y en un plan de varios días', async () => {
+      jest.useFakeTimers({ now: bogotaNight, doNotFake: ['nextTick', 'setImmediate'] });
+      const { service, bookings, ordersService, servicePlans } = build();
+      await expect(
+        service.create({ ...hourlyDto, date: '2026-11-25', skip_availability_check: true }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
+      await expect(
+        service.create({ ...planDto, date: '2026-11-20', end_date: '2026-11-22', skip_availability_check: true }),
+      ).rejects.toMatchObject({ errorCode: 'SERVICE_BOOKING_PAST_DATE_001' });
+      expect(servicePlans.reserveSeatsInTx).not.toHaveBeenCalled();
+      expect(ordersService.create).not.toHaveBeenCalled();
+      expect(bookings).toHaveLength(0);
+    });
+  });
+
   it('un plan guarda regreso, salida y grupo, toma cupos en la transacción y cobra el precio del paquete', async () => {
     const { service, bookings, servicePlans, ordersService, prisma } = build();
     await service.create(planDto);
@@ -2245,6 +2438,149 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     const line = ordersService.create.mock.calls[0][0].items[0];
     expect(line).toMatchObject({ unit_price: 1_800_000, booking_id: 999 });
     expect(planLineShelfPrice(line)).toBe(1_800_000);
+  });
+
+  describe('QUI-1158: precio editado autorizado al crear reserva con orden', () => {
+    afterEach(() => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+      });
+    });
+
+    it('paquete/plan con final_unit_price autorizado crea la orden con el precio editado y auditoría', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const { service, ordersService, prisma } = build();
+      const origFindFirst = prisma.products.findFirst;
+      prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+
+      await service.create({
+        ...planDto,
+        final_unit_price: 1_500_000,
+        price_override_reason: 'Precio especial grupo',
+      });
+
+      const orderCall = ordersService.create.mock.calls[0][0];
+      const line = orderCall.items[0];
+      expect(line).toMatchObject({
+        product_name: 'Tour Amazonas 3D/2N (paquete para 3 personas)',
+        unit_price: 1_500_000,
+        total_price: 1_500_000,
+        final_unit_price: 1_500_000,
+        catalog_unit_price: 1_800_000,
+        is_price_overridden: true,
+        price_override_reason: 'Precio especial grupo',
+      });
+      expect(planLineShelfPrice(line)).toBe(1_800_000);
+      expect(orderCall.subtotal).toBe(1_500_000);
+      expect(orderCall.total_amount).toBe(1_500_000);
+    });
+
+    it('servicio simple con final_unit_price autorizado crea la orden con el precio editado', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const { service, ordersService, prisma } = build();
+      const origFindFirst = prisma.products.findFirst;
+      prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+
+      await service.create({
+        ...hourlyDto,
+        final_unit_price: 45_000,
+        price_override_reason: 'Convenio',
+      });
+
+      const line = ordersService.create.mock.calls[0][0].items[0];
+      expect(line).toMatchObject({
+        unit_price: 45_000,
+        total_price: 45_000,
+        final_unit_price: 45_000,
+        is_price_overridden: true,
+        price_override_reason: 'Convenio',
+      });
+    });
+
+    it('rechaza final_unit_price si allow_pos_price_override es false o si falta permiso', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const lockedRun = build();
+      await expect(
+        lockedRun.service.create({ ...planDto, final_unit_price: 1_500_000 }),
+      ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: [],
+      });
+      const noPermRun = build();
+      const origFindFirst = noPermRun.prisma.products.findFirst;
+      noPermRun.prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+      await expect(
+        noPermRun.service.create({ ...planDto, final_unit_price: 1_500_000 }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+
+    });
+
+    it('desde la tienda en línea (storefrontDirect) rechaza el precio editado aunque haya permiso y el producto lo permita', async () => {
+      (RequestContextService.getContext as jest.Mock).mockReturnValue({
+        user_id: 1,
+        store_id: 1,
+        organization_id: 1,
+        roles: ['cashier'],
+        permissions: ['store:pos:price_override'],
+      });
+      const { service, ordersService, prisma } = build();
+      const origFindFirst = prisma.products.findFirst;
+      prisma.products.findFirst = jest.fn(async (args: any) => {
+        const found = await origFindFirst(args);
+        return found ? { ...found, allow_pos_price_override: true } : null;
+      });
+
+      await expect(
+        service.create({ ...hourlyDto, final_unit_price: 45_000 }, { storefrontDirect: true }),
+      ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+      expect(ordersService.create).not.toHaveBeenCalled();
+    });
+
+    it('un precio editado que no es un número válido responde con error tipado en español', async () => {
+      const { service, ordersService } = build();
+
+      await expect(
+        service.create({ ...hourlyDto, final_unit_price: -5 }),
+      ).rejects.toMatchObject({
+        errorCode: 'SYS_VALIDATION_001',
+        message: 'El precio editado debe ser un número válido.',
+      });
+      expect(ordersService.create).not.toHaveBeenCalled();
+    });
   });
 
   it('sin cupos: no queda reserva y la orden se compensa', async () => {
@@ -2481,6 +2817,24 @@ describe('ReservationsService — planes de varios días (QUI-1060)', () => {
     await service.create({ customer_id: 1, product_id: 300, date: '2099-02-10', departure_id: 2, pax_adults: 4 } as any);
 
     expect(bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', end_date: null, departure_id: 2, pax_adults: 4 });
+  });
+
+  it('QUI-1123 r2: un paquete de agenda fija solo entra a la hora fija de su salida, aunque llegue otra hora', async () => {
+    const { service, bookings, servicePlans } = build();
+    (servicePlans.resolveBooking as jest.Mock).mockResolvedValueOnce({
+      date: '2099-02-10', endDate: null, departureId: 2, paxAdults: 2, paxChildren: 0, totalPax: 2,
+      price: 1_700_000, unitPrice: 850_000, priceMode: 'per_person', priceSource: 'base', departureTime: '07:30',
+    });
+    const prisma = (service as any).prisma;
+    const hourlyPackage = { ...plan, id: 300, plan_duration_days: null, service_duration_minutes: 480, service_duration_unit: 'hours' };
+    prisma.products.findFirst.mockImplementationOnce(() => Promise.resolve(hourlyPackage));
+
+    await service.create({
+      customer_id: 1, product_id: 300, date: '2099-02-10', departure_id: 2, pax_adults: 2,
+      start_time: '13:00', end_time: '21:00',
+    } as any);
+
+    expect(bookings[0]).toMatchObject({ start_time: '07:30', end_time: '15:30', departure_id: 2 });
   });
 
   it('regresión: un servicio por horas sigue apartándose con hold', async () => {

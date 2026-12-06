@@ -1,7 +1,8 @@
-import { Controller, Get, Query, Res } from '@nestjs/common';
+import { Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { PilaReportService } from './pila-report.service';
 import { ResponseService } from '../../../../common/responses/response.service';
+import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { QueryPilaReportDto } from './dto/query-pila-report.dto';
 import { QueryPilaSubmissionsDto } from './dto/query-pila-submissions.dto';
@@ -13,6 +14,8 @@ import { QueryPilaSubmissionsDto } from './dto/query-pila-submissions.dto';
  *   por cotizante), listo para pago por operador (SOI / Aportes en Línea).
  */
 @Controller('store/payroll/pila')
+// FQ1 · TQ1.2 (N-04): sin la guarda los `@Permissions` no se evaluaban.
+@UseGuards(PermissionsGuard)
 export class PilaReportController {
   constructor(
     private readonly pila_report_service: PilaReportService,

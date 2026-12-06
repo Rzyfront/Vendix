@@ -113,7 +113,7 @@
     <p>revisa también los otros planes de la tabla.</p>
     <div class="comparison-ctas">
       <a class="comparison-cta comparison-cta--primary" routerLink="/pricing">Ver planes de Vendix</a>
-      <a class="comparison-cta" routerLink="/auth/register">Probar 14 días gratis</a>
+      <a class="comparison-cta" routerLink="/auth/register" [queryParams]="{ intent: 'trial' }">Probar 14 días gratis</a>
     </div>
   </section>
 </main>

@@ -21,6 +21,7 @@ import { InventoryScannerModalComponent } from './components/inventory-scanner-m
 import { AdjustmentListComponent } from './components/adjustment-list';
 
 import { InventoryService } from '../services';
+import { openDocumentFromQuery } from '../../../../../shared/utils/open-document-from-query.util';
 import {
   InventoryAdjustment,
   AdjustmentType,
@@ -169,7 +170,14 @@ export class StockAdjustmentsComponent implements OnInit {
   showScannerModal = signal(false);
   isSubmitting = signal(false);
   locationOptions = signal<SelectorOption[]>([]);
-ngOnInit(): void {
+constructor() {
+    // FT1: «Documento origen» of a journal entry → ?adjustmentId=<id>.
+    openDocumentFromQuery('adjustmentId', (id) => this.inventoryService.getAdjustmentById(id), (adjustment) =>
+      this.viewDetail(adjustment),
+    );
+  }
+
+  ngOnInit(): void {
     this.loadAdjustments();
     this.loadLocations();
   }

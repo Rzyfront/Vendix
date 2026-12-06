@@ -17,10 +17,13 @@ import {
 import { VatPeriodicity } from '../constants/fiscal-responsibilities.catalog';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 import { FiscalObligationService } from './fiscal-obligation.service';
+import { obligationAppliesToProfile } from './fiscal-obligation-applicability.util';
+import { DIAN_CALENDAR_OBLIGATION_TYPES } from './fiscal-tax-calendar.service';
 import { FiscalAuditService } from './fiscal-audit.service';
 import { resolveFiscalPeriodRange } from './fiscal-period.util';
 import {
   FiscalCalendarPeriodRef,
+  normalizeFilingVatPeriodicity,
   normalizeVatPeriodicity,
   vatWindowCandidates,
 } from './fiscal-calendar-window.util';
@@ -168,7 +171,7 @@ export class FiscalCalendarRemindersService {
   ): Promise<FiscalCalendarSyncResult> {
     const fiscalData = await this.fiscalDataFor(context);
     const previous = normalizeVatPeriodicity(input.previous_periodicity);
-    const next = normalizeVatPeriodicity(fiscalData?.vat_periodicity);
+    const next = normalizeFilingVatPeriodicity(fiscalData?.vat_periodicity);
     const now = input.now ?? new Date();
 
     let replaced: FiscalCalendarSyncResult['replaced'] = null;
@@ -192,7 +195,7 @@ export class FiscalCalendarRemindersService {
   ): Promise<FiscalCalendarChangePreview> {
     const fiscalData = await this.fiscalDataFor(context);
     const current = normalizeVatPeriodicity(fiscalData?.vat_periodicity);
-    const next = normalizeVatPeriodicity(nextValue);
+    const next = normalizeFilingVatPeriodicity(nextValue);
     const changed = !!current && !!next && current !== next;
     if (!changed) {
       return {
@@ -227,7 +230,7 @@ export class FiscalCalendarRemindersService {
   ): Promise<FiscalCalendarSyncResult> {
     const now = options.now ?? new Date();
     const fiscalData = await this.fiscalDataFor(context);
-    const periodicity = normalizeVatPeriodicity(fiscalData?.vat_periodicity);
+    const periodicity = normalizeFilingVatPeriodicity(fiscalData?.vat_periodicity);
     const base: FiscalCalendarSyncResult = {
       status: 'generated',
       periodicity,
@@ -251,10 +254,18 @@ export class FiscalCalendarRemindersService {
     const today = new Date(Date.UTC(civil.year, civil.month - 1, civil.day));
 
     try {
+      // FQ4 (RQ4.6 · DT-59): the same regime rule as «Generar obligaciones».
+      // The SIMPLE files VAT once a year, so it gets no bimonthly window.
+      const profile = await this.obligations.taxpayerProfile(context);
+      const vatApplies = obligationAppliesToProfile('vat_return', periodicity, profile);
       const targets = [
-        ...(await this.vatTargets(context, periodicity, civil, today)),
+        ...(vatApplies
+          ? await this.vatTargets(context, periodicity, civil, today)
+          : []),
         ...(await this.retentionTargets(context, civil, today)),
-      ];
+      ].filter((target) =>
+        obligationAppliesToProfile(target.type, target.periodicity, profile),
+      );
       if (!targets.length) return this.finish(base);
 
       const existing = await this.existingObligations(context, targets);
@@ -508,13 +519,17 @@ export class FiscalCalendarRemindersService {
       ...target.ref,
       periodicity: target.periodicity,
     });
+    // FQ4 (RQ4.1): same rule as `generateInternal` — only a national DIAN
+    // deadline that cannot be resolved blocks; an estimated date does not.
+    const blocks =
+      deadline.due_date == null && DIAN_CALENDAR_OBLIGATION_TYPES.has(target.type);
     const updated = await this.prisma.fiscal_obligations.update({
       where: { id: current.id },
       data: {
-        status: deadline.due_date_verified ? 'pending' : 'blocked',
-        blocking_reason: deadline.due_date_verified
-          ? null
-          : `${CALENDAR_BLOCK_PREFIX} ${deadline.warning ?? 'A verified fiscal deadline is not configured.'}`,
+        status: blocks ? 'blocked' : 'pending',
+        blocking_reason: blocks
+          ? `${CALENDAR_BLOCK_PREFIX} ${deadline.warning ?? 'Aún no tenemos el vencimiento oficial de esta obligación.'}`
+          : null,
         notes: null,
         periodicity: target.periodicity,
         due_date: deadline.due_date,

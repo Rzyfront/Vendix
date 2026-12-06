@@ -5,6 +5,7 @@ import {
   PositionPublisherState,
   PublishPositionPoint,
 } from '../interfaces/route-tracking.interface';
+import { isUnclassifiedDataError } from '../../../../../core/utils/parse-api-error';
 
 /**
  * Copy shown when someone other than the responsible dispatches a route:
@@ -180,10 +181,16 @@ export class RoutePositionPublisherService {
           this.buffer.splice(0, batch.length);
         } catch (e: any) {
           const status = e?.status;
-          if (status === 403 || status === 404 || status === 409) {
+          // P1-1: un 409/404 de la red de seguridad de datos (Prisma escapado)
+          // no significa «la planilla ya no es tuya»: se trata como el 500 que
+          // era antes y se reintenta, sin apagar el GPS del repartidor.
+          if (
+            status === 403 ||
+            ((status === 404 || status === 409) && !isUnclassifiedDataError(e))
+          ) {
             this.stop();
           }
-          // other errors (network/5xx): keep buffer, retry on next tick
+          // other errors (network/5xx/data safety net): keep buffer, retry on next tick
           break;
         }
       }

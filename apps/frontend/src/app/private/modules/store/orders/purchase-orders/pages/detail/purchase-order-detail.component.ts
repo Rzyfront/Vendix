@@ -61,6 +61,8 @@ import { SupportDocumentService } from '../../../../invoicing/services/support-d
 import { SupportDocumentCreateComponent } from '../../../../invoicing/components/support-documents/support-document-create.component';
 import type { PurchaseOrderSupportContext } from '../../../../invoicing/interfaces/support-document.interface';
 import { PurchaseOrderSupportDocumentCardComponent } from './purchase-order-support-document-card.component';
+import { PurchaseOrderLateWithholdingCardComponent } from './purchase-order-late-withholding-card.component';
+import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 
 const STATUS_LABELS: Record<PurchaseOrderStatus, string> = {
   draft: 'Borrador',
@@ -135,6 +137,7 @@ interface ReceiveLine {
   selector: 'app-store-purchase-order-detail',
   standalone: true,
   imports: [
+    AccountingEntriesPanelComponent,
     FormsModule,
     DatePipe,
     AlertBannerComponent,
@@ -150,6 +153,7 @@ interface ReceiveLine {
     WorkflowEntityLinkComponent,
     SupportDocumentCreateComponent,
     PurchaseOrderSupportDocumentCardComponent,
+    PurchaseOrderLateWithholdingCardComponent,
   ],
   template: `
     <div class="w-full min-h-screen">
@@ -167,7 +171,7 @@ interface ReceiveLine {
 
       <div class="max-w-[1400px] mx-auto px-2 md:px-4 py-3 md:py-4">
         @if (errorMessage(); as msg) {
-          <app-alert-banner variant="danger" title="Error" customClasses="mb-3">
+          <app-alert-banner variant="danger" heading="Error" customClasses="mb-3">
             {{ msg }}
           </app-alert-banner>
         }
@@ -702,6 +706,11 @@ interface ReceiveLine {
                           @if (paymentAllocationsLabel(payment); as allocLabel) {
                             <div class="text-[11px] text-text-muted" data-testid="po-payment-allocations">{{ allocLabel }}</div>
                           }
+                          @if (+(payment.withholding_amount ?? 0) > 0) {
+                            <div class="text-[11px] text-text-muted" data-testid="po-payment-withholding">
+                              Retención descontada {{ money(payment.withholding_amount!) }} · pagado al proveedor {{ money(+payment.amount - +payment.withholding_amount!) }}
+                            </div>
+                          }
                         </div>
                       </div>
                     }
@@ -712,6 +721,16 @@ interface ReceiveLine {
               <!-- QUI-684 — Documento soporte ligado a la OC (solo con la función habilitada) -->
               @if (supportContext(); as ctx) {
                 <app-purchase-order-support-document-card [documents]="ctx.documents" />
+              }
+
+              <!-- R9 · DT-76 — retención que no se pudo practicar al causar la compra -->
+              @if (po(); as order) {
+                <app-purchase-order-late-withholding-card [purchaseOrderId]="order.id" [version]="order" />
+              }
+
+              <!-- FT1 · RT1.3: asientos contables de la compra (recepciones, pagos, anticipos) -->
+              @if (po(); as order) {
+                <vendix-accounting-entries-panel documentType="purchase_order" [documentId]="order.id" />
               }
 
               <!-- Attachments -->

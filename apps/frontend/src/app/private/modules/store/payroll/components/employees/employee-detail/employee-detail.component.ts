@@ -212,8 +212,8 @@ import { EmployeeFiscalProfileFormComponent } from '../employee-fiscal-profile/e
 
               <app-selector
                 label="Centro de Costo"
-                formControlName="cost_center"
-                [options]="costCenterOptions"
+                formControlName="cost_center_id"
+                [options]="costCenterOptions()"
               ></app-selector>
             </div>
           </div>
@@ -439,11 +439,8 @@ export class EmployeeDetailComponent {
     { label: 'Nivel V (6.960%)', value: 5 },
   ];
 
-  costCenterOptions: SelectorOption[] = [
-    { label: 'Administrativo', value: 'administrative' },
-    { label: 'Operativo / Producción', value: 'operational' },
-    { label: 'Ventas', value: 'sales' },
-  ];
+  /** FV6 fix1: centros de costo de la tienda, por nombre (nunca id). */
+  readonly costCenterOptions = signal<SelectorOption[]>([]);
 
   constructor() {
     this.employeeForm = this.fb.group({
@@ -460,7 +457,7 @@ export class EmployeeDetailComponent {
       salary_type: ['ordinary'],
       position: [''],
       department: [''],
-      cost_center: ['administrative'],
+      cost_center_id: [null as number | null],
       base_salary: [null, [Validators.required, Validators.min(1)]],
       payment_frequency: ['monthly', [Validators.required]],
       bank_name: [''],
@@ -482,6 +479,7 @@ export class EmployeeDetailComponent {
       const emp = this.employee();
       if (emp) {
         this.patchForm(emp);
+        this.loadCostCenters();
         if (emp.status === 'terminated') {
           this.employeeForm.disable();
         } else {
@@ -522,7 +520,7 @@ export class EmployeeDetailComponent {
       salary_type: employee.salary_type || 'ordinary',
       position: employee.position || '',
       department: employee.department || '',
-      cost_center: employee.cost_center || 'administrative',
+      cost_center_id: employee.cost_center_id ?? null,
       base_salary: employee.base_salary,
       payment_frequency: employee.payment_frequency,
       bank_name: employee.bank_name || '',
@@ -560,7 +558,7 @@ export class EmployeeDetailComponent {
           salary_type: formValue.salary_type || undefined,
           position: formValue.position || undefined,
           department: formValue.department || undefined,
-          cost_center: formValue.cost_center || undefined,
+          cost_center_id: formValue.cost_center_id ? Number(formValue.cost_center_id) : undefined,
           base_salary: Number(formValue.base_salary),
           payment_frequency: formValue.payment_frequency,
           bank_name: formValue.bank_name || undefined,
@@ -653,4 +651,31 @@ export class EmployeeDetailComponent {
     };
     return classes[status] || 'bg-[var(--color-surface-secondary)] text-text-primary';
   }
+
+  /**
+   * FV6 fix1: centros activos de la tienda, más el actual del empleado si
+   * quedó inactivo (para que se vea su nombre y no se pierda al guardar).
+   */
+  private loadCostCenters(): void {
+    this.payrollService
+      .getCostCenters(true)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          const current = this.employeeForm.get('cost_center_id')?.value;
+          this.costCenterOptions.set(
+            (res.data ?? [])
+              .filter((c) => c.is_active || c.id === current)
+              .map((c) => ({
+                value: c.id,
+                label: c.is_active ? c.name : `${c.name} (inactivo)`,
+                description: c.puc_group,
+                disabled: !c.is_active,
+              })),
+          );
+        },
+        error: () => this.costCenterOptions.set([]),
+      });
+  }
+
 }

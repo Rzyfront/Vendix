@@ -521,8 +521,13 @@ export class OrdersBulkService {
   async bulkTransition(
     dto: BulkTransitionOrdersDto,
   ): Promise<BulkOrdersResultDto> {
+    // QUI-1151 (pulido): la cancelación masiva deja un motivo de negocio en la
+    // orden y en las notas de sus reservas; los demás destinos no cambian.
     const reason =
-      dto.reason?.trim() || `Operación masiva QUI-599 (${dto.targetState})`;
+      dto.reason?.trim() ||
+      (dto.targetState === 'cancelled'
+        ? 'Cancelación masiva desde Órdenes'
+        : `Operación masiva QUI-599 (${dto.targetState})`);
 
     const results: BulkOrderResultItemDto[] = [];
     let successful = 0;
@@ -532,15 +537,21 @@ export class OrdersBulkService {
       try {
         // Lease por orden (S6b): si la facturación masiva u otra operación ya
         // la tiene, esta orden falla con ORDERS_BULK_LOCKED_001 y el lote sigue.
-        await this.lease.withLease(id, () =>
+        const forced = await this.lease.withLease(id, () =>
           this.orderFlowService.forceOrderState(id, dto.targetState, {
             reason,
           }),
         );
+        // QUI-1151 (pulido): avisos de la cancelación (p. ej. una reserva con
+        // anticipo que queda viva) para que el operador los vea en el informe.
+        const warnings = (forced as { warnings?: unknown } | null | undefined)?.warnings;
         results.push({
           id,
           status: 'ok',
           message: `Orden ${id} → ${dto.targetState}`,
+          ...(Array.isArray(warnings) && warnings.length > 0
+            ? { warnings: warnings.map(String) }
+            : {}),
         });
         successful++;
       } catch (error: any) {

@@ -13,7 +13,14 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { OptionsDropdownComponent } from '../../../../shared/components/options-dropdown/options-dropdown.component';
 import { FilterConfig, FilterValues, HeaderPinConfig } from '../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 
-import { toLocalDateString, getDefaultEndDate, formatChartPeriod } from '../../../../shared/utils/date.util';
+import {
+  toLocalDateString,
+  getDefaultEndDate,
+  formatChartPeriod,
+  isInvertedDateRange,
+  INVERTED_DATE_RANGE_MESSAGE,
+} from '../../../../shared/utils/date.util';
+import { describeAnalyticsLoadError } from '../shared/utils/analytics-load-error.util';
 import { AnalyticsService, ProfitLossSummary } from '../analytics/services/analytics.service';
 import { DateRangeFilter } from '../analytics/interfaces/analytics.interface';
 import {
@@ -32,6 +39,10 @@ import {
   hasIncompleteCost as hasIncompleteCostFn,
 } from './utils/profit-loss-cards.util';
 import { StoreDashboardService } from './services/store-dashboard.service';
+import {
+  PERIOD_PRESET_OPTIONS,
+  getPeriodComparisonLabel,
+} from './utils/dashboard-period.util';
 import { ChannelsLogCardComponent } from './components/channels-log-card/channels-log-card.component';
 import { IncompleteCostNoticeComponent } from './components/incomplete-cost-notice/incomplete-cost-notice.component';
 
@@ -323,17 +334,7 @@ export class DashboardComponent {
   readonly periodPin: HeaderPinConfig = { key: FIXED_PERIOD_FILTER_KEY, label: 'Fijar' };
 
   // Preset options for the date filter
-  private readonly presetOptions = [
-    { value: 'today', label: 'Hoy' },
-    { value: 'yesterday', label: 'Ayer' },
-    { value: 'thisWeek', label: 'Esta Semana' },
-    { value: 'lastWeek', label: 'Semana Pasada' },
-    { value: 'thisMonth', label: 'Este Mes' },
-    { value: 'lastMonth', label: 'Mes Pasado' },
-    { value: 'thisYear', label: 'Este Año' },
-    { value: 'lastYear', label: 'Año Pasado' },
-    { value: 'custom', label: 'Personalizado' },
-  ];
+  private readonly presetOptions = [...PERIOD_PRESET_OPTIONS];
 
   // Store — derived from facade signal (userStore$ converted once)
   private readonly userStore = toSignal(this.authFacade.userStore$, { initialValue: null });
@@ -407,8 +408,15 @@ export class DashboardComponent {
   // del bootstrap cuando la hidratación del período fijado cambia el preset.
   private lastLoadedRangeSignature: string | null = null;
 
+  /**
+   * QUI-1018: range of the figures on screen. A range that is never fetched
+   * (inverted) or that the API rejects keeps the previous figures, so the
+   * label keeps naming the period they belong to.
+   */
+  private readonly shownRange = signal<DateRangeFilter | null>(null);
+
   dateRangeLabel = computed(() => {
-    const range = this.dateRange();
+    const range = this.shownRange() ?? this.dateRange();
     if (!range.start_date || !range.end_date) {
       return 'Selecciona un rango';
     }
@@ -575,6 +583,9 @@ export class DashboardComponent {
 
     if (preset === 'custom') {
       if (!saved?.start_date || !saved?.end_date) return;
+      // QUI-1018: an inverted range fixed before the guard would toast on
+      // every opening; it is ignored like any other unrestorable value.
+      if (isInvertedDateRange(saved.start_date, saved.end_date)) return;
       this.customRange.set({
         start_date: saved.start_date,
         end_date: saved.end_date,
@@ -598,7 +609,9 @@ export class DashboardComponent {
   /**
    * Persiste el período actual solo si el pin "Fijar" está marcado. Al
    * desmarcarlo se borra la key: la próxima apertura vuelve al default "Hoy".
-   * Un rango custom incompleto no se persiste porque no es restaurable.
+   * Un rango custom incompleto no se persiste porque no es restaurable. Uno
+   * invertido tampoco (QUI-1018): se conserva el último período fijado válido,
+   * que es el que sigue en pantalla.
    */
   private persistFixedPeriod(fixed: boolean): void {
     if (typeof localStorage === 'undefined') return;
@@ -621,6 +634,7 @@ export class DashboardComponent {
           localStorage.removeItem(key);
           return;
         }
+        if (isInvertedDateRange(range.start_date, range.end_date)) return;
         state.start_date = range.start_date;
         state.end_date = range.end_date;
       }
@@ -636,7 +650,22 @@ export class DashboardComponent {
     const storeId = this.storeId();
     if (!storeId) return;
 
-    const query: SalesAnalyticsQueryDto = { date_range: this.dateRange() };
+    const range = this.dateRange();
+
+    // QUI-1018: the API rejects an inverted custom range (400) on all three
+    // range queries. Skip them: the figures and the label stay on the last
+    // valid range and the toast says why.
+    if (
+      range.preset === 'custom' &&
+      isInvertedDateRange(range.start_date, range.end_date)
+    ) {
+      this.toastService.error(INVERTED_DATE_RANGE_MESSAGE);
+      return;
+    }
+
+    const previousRange = this.shownRange();
+    this.shownRange.set(range);
+    const query: SalesAnalyticsQueryDto = { date_range: range };
 
     // Reset loading states
     this.loading.set(true);
@@ -655,8 +684,17 @@ export class DashboardComponent {
           this.profitLoss.set(response.data);
           this.loading.set(false);
         },
-        error: () => {
-          this.toastService.error('Error al cargar el resumen');
+        error: (err: unknown) => {
+          // QUI-1018: a 400 validation error shows its reason when it is
+          // presentable Spanish copy, the generic text otherwise.
+          const { message, rejectedQuery } = describeAnalyticsLoadError(
+            err,
+            'Error al cargar el resumen',
+          );
+          this.toastService.error(message);
+          // The range itself was rejected: trends and channels share it, so
+          // all three keep the previous figures and the label goes back too.
+          if (rejectedQuery) this.shownRange.set(previousRange);
           this.loading.set(false);
         },
       });
@@ -885,23 +923,7 @@ export class DashboardComponent {
 
   /** What the previous equivalent period is called, per selected preset. */
   private comparisonLabel(): string {
-    switch (this.selectedPreset()) {
-      case 'today':
-        return 'ayer';
-      case 'yesterday':
-        return 'día ant.';
-      case 'thisWeek':
-      case 'lastWeek':
-        return 'semana ant.';
-      case 'thisMonth':
-      case 'lastMonth':
-        return 'mes ant.';
-      case 'thisYear':
-      case 'lastYear':
-        return 'año ant.';
-      default:
-        return 'período ant.';
-    }
+    return getPeriodComparisonLabel(this.selectedPreset());
   }
 
   getMarginText(margin?: number | null): string {

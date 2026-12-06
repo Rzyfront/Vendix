@@ -118,6 +118,8 @@ const EMBEDDING_ENTITIES: Record<
 
 const SUBSCRIPTION_EMAILS: Record<string, string> = {
   'trial.ending.email': 'avisar que la prueba gratis está por terminar',
+  'subscription.api-plan-expiry.email':
+    'avisar al aliado que la suscripción de un comercio está por vencer',
   'plan.intent.reminder.email':
     'recordar el plan elegido que no se completó',
   'subscription.payment-method-expiring.email':

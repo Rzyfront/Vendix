@@ -1,14 +1,22 @@
 /**
- * cuotas-ia-planes S9 (R13, R31, R34) — a free trial has EXACTLY the
- * capabilities of Vendix Impulsa: plan switches, AI caps and every other
- * limit. It REFLECTS Impulsa when the plan in force is resolved (if Impulsa
- * changes, the trial changes with it); no value is ever copied.
+ * cuotas-ia-planes S9 (R13, R31, R34) — a free trial REFLECTS Vendix Impulsa
+ * for its AI capabilities only: AI flags (Vex, Vexi), AI pool caps and the AI
+ * plan switches. If Impulsa changes, the trial changes with it; no value is
+ * ever copied.
  *
- * The trial keeps its own identity (code, name, price, grace days, billing):
- * only the capability reads go to the mirror.
+ * Everything else (electronic emission, automatic accounting, concurrent
+ * sessions, workflow limits, identity, billing) stays the trial plan's own:
+ * the mirror must never take away a function a trial store already uses
+ * (release #1519 P0-1; Rafael: nothing may block anyone's current operation).
  *
  * Pure data + pure functions: no Nest, no Prisma client.
  */
+
+/** Plan switches a trial takes from Vendix Impulsa (AI only). */
+export const TRIAL_MIRROR_AI_SWITCH_KEYS = [
+  'ai_workflow_nodes_enabled',
+  'vex_editor_enabled',
+] as const;
 
 /** Code prefix of the plan every trial reflects (all its billing cycles). */
 export const TRIAL_MIRROR_PLAN_PREFIX = 'vendix-impulsa';

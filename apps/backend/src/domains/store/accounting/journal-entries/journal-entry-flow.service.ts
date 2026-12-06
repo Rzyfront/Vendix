@@ -1,9 +1,13 @@
 import { Injectable, ConflictException, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { withStoreVisibility } from '../../../../common/helpers/store-visibility.helper';
+import { resolveStoreVisibilityContext } from '../../../../common/helpers/store-visibility-context';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
+import { entryLineStoreId } from '../shared/entry-line-store';
 
 type EntryStatus = 'draft' | 'posted' | 'voided';
 
@@ -48,11 +52,182 @@ const ENTRY_INCLUDE = {
   },
 };
 
+const DECLARATION_LABELS: Record<string, string> = {
+  vat: 'IVA',
+  inc: 'impuesto al consumo',
+  withholding: 'retención en la fuente',
+  reteiva: 'retención de IVA',
+  reteica: 'retención de ICA',
+  ica: 'ICA',
+  exogenous: 'información exógena',
+  income_tax_precierre: 'renta',
+};
+
+function startOfUtcDay(date: Date): Date {
+  const d = new Date(date);
+  return new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
+  );
+}
+
+function formatDay(date: Date): string {
+  const d = new Date(date);
+  return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${d.getUTCFullYear()}`;
+}
+
+function formatMoney(amount: number): string {
+  return `$${amount.toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * Voids a posted entry and books its reversal (debits and credits swapped)
+ * inside the caller's transaction. Shared by the manual «Anular» action and
+ * by flows that must undo their own automatic entry atomically with other
+ * writes (FQ3 r2 · P2-2: revert a payroll approval).
+ */
+export async function voidEntryWithReversal(
+  tx: any,
+  entry: {
+    id: number;
+    entry_number: string;
+    entry_type: any;
+    description: string | null;
+    store_id: number | null;
+    accounting_entity_id: number;
+    fiscal_period_id: number | null;
+    total_debit: any;
+    total_credit: any;
+    /** FT1 · M4: la reversión hereda el documento del original. */
+    source_document_type?: string | null;
+    source_document_id?: number | null;
+    source_reference?: string | null;
+    accounting_entry_lines?: Array<{
+      account_id: number;
+      description: string | null;
+      debit_amount: any;
+      credit_amount: any;
+      third_party_id?: number | null;
+      third_party_type?: string | null;
+      third_party_name?: string | null;
+      third_party_tax_id?: string | null;
+      third_party_dv?: string | null;
+      third_party_document_type?: string | null;
+      store_id?: number | null;
+      /** FV6 · P-FV6.2 = A: centro de costo opcional por línea. */
+      cost_center_id?: number | null;
+    }>;
+  },
+  actor: { organization_id: number; user_id?: number | null },
+  /**
+   * Where the reversal is booked. Default: the original's period, dated now.
+   * A void of a closed month books it in the open period (P-FQ6.2 B).
+   */
+  placement?: {
+    fiscal_period_id: number;
+    entry_date: Date;
+    description_suffix?: string;
+  },
+  /** FV2 · TV2: motivo de la anulación (Vex lo exige); queda en la reversión. */
+  reason?: string | null,
+) {
+  // Void the original entry
+  const voided_entry = await tx.accounting_entries.update({
+    where: { id: entry.id },
+    data: {
+      status: 'voided',
+    },
+  });
+
+  // Generate reversal entry number
+  const year = new Date().getFullYear();
+  const prefix = `AE-${year}-`;
+  const latest = await tx.accounting_entries.findFirst({
+    where: {
+      organization_id: actor.organization_id,
+      accounting_entity_id: entry.accounting_entity_id,
+      entry_number: { startsWith: prefix },
+    },
+    orderBy: { entry_number: 'desc' },
+  });
+
+  let sequence = 1;
+  if (latest) {
+    const last_number = parseInt(latest.entry_number.replace(prefix, ''), 10);
+    if (!isNaN(last_number)) {
+      sequence = last_number + 1;
+    }
+  }
+  const reversal_number = `${prefix}${String(sequence).padStart(6, '0')}`;
+
+  // Create reversal entry (swap debits and credits)
+  const reversal_entry = await tx.accounting_entries.create({
+    data: {
+      organization_id: actor.organization_id,
+      store_id: entry.store_id,
+      accounting_entity_id: entry.accounting_entity_id,
+      entry_number: reversal_number,
+      entry_type: entry.entry_type,
+      status: 'posted',
+      fiscal_period_id: placement?.fiscal_period_id ?? entry.fiscal_period_id,
+      entry_date: placement?.entry_date ?? new Date(),
+      description: (
+        `Reversal of ${entry.entry_number}: ${entry.description || ''}`.trim() +
+        (placement?.description_suffix ? ` ${placement.description_suffix}` : '') +
+        (reason?.trim() ? ` Motivo: ${reason.trim()}` : '')
+      ).slice(0, 500),
+      source_type: 'reversal',
+      source_id: entry.id,
+      // FT1 · M4: enlace explícito al original y mismo documento origen, para
+      // que el panel «Asientos contables» del documento muestre la reversión.
+      reversal_of_entry_id: entry.id,
+      source_document_type: entry.source_document_type ?? null,
+      source_document_id: entry.source_document_id ?? null,
+      source_reference: entry.source_reference ?? null,
+      total_debit: entry.total_debit,
+      total_credit: entry.total_credit,
+      created_by_user_id: actor.user_id,
+      posted_by_user_id: actor.user_id,
+      posted_at: new Date(),
+    },
+  });
+
+  // Create reversed lines (swap debit/credit)
+  const original_lines = entry.accounting_entry_lines;
+  if (original_lines && original_lines.length > 0) {
+    await tx.accounting_entry_lines.createMany({
+      data: original_lines.map((line) => ({
+        entry_id: reversal_entry.id,
+        account_id: line.account_id,
+        description: `Reversal: ${line.description || ''}`.trim(),
+        debit_amount: line.credit_amount, // Swap
+        credit_amount: line.debit_amount, // Swap
+        // The reversal keeps the third party of each line (C-02), so the
+        // auxiliary by third party also nets to zero.
+        third_party_id: line.third_party_id ?? null,
+        third_party_type: line.third_party_type ?? null,
+        third_party_name: line.third_party_name ?? null,
+        third_party_tax_id: line.third_party_tax_id ?? null,
+        third_party_dv: line.third_party_dv ?? null,
+        third_party_document_type: line.third_party_document_type ?? null,
+        // F9 · M5a: the reversal keeps the store of each original line.
+        store_id: entryLineStoreId(line.store_id, entry.store_id),
+        // FV6 fix1: and its cost center, so the filter by center nets to zero.
+        ...(line.cost_center_id != null && { cost_center_id: line.cost_center_id }),
+      })),
+    });
+  }
+
+  return { voided_entry, reversal_entry };
+}
+
 @Injectable()
 export class JournalEntryFlowService {
   private readonly logger = new Logger(JournalEntryFlowService.name);
 
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly fiscalScope: FiscalScopeService,
+  ) {}
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -63,8 +238,13 @@ export class JournalEntryFlowService {
   }
 
   private async getEntry(id: number) {
+    // F1 · T1.3: un asiento de otra tienda no se publica ni se anula (404).
     const entry = await this.prisma.accounting_entries.findFirst({
-      where: { id },
+      where: withStoreVisibility(
+        { id },
+        'accounting_entries',
+        await resolveStoreVisibilityContext(this.fiscalScope),
+      ),
       include: ENTRY_INCLUDE,
     });
 
@@ -140,85 +320,27 @@ export class JournalEntryFlowService {
     return updated;
   }
 
-  async void(id: number) {
+  async void(id: number, options?: { reason?: string | null }) {
     const entry = await this.getEntry(id);
     const context = this.getContext();
 
     this.validateTransition(entry.status, 'voided');
 
+    const placement = await this.resolveVoidPlacement(entry);
+
     // Create reversal entry and void the original in a transaction
-    const result = await this.prisma.$transaction(async (tx: any) => {
-      // Void the original entry
-      const voided_entry = await tx.accounting_entries.update({
-        where: { id },
-        data: {
-          status: 'voided',
+    const result = await this.prisma.$transaction((tx: any) =>
+      voidEntryWithReversal(
+        tx,
+        entry,
+        {
+          organization_id: context.organization_id!,
+          user_id: context.user_id,
         },
-      });
-
-      // Generate reversal entry number
-      const year = new Date().getFullYear();
-      const prefix = `AE-${year}-`;
-      const latest = await tx.accounting_entries.findFirst({
-        where: {
-          organization_id: context.organization_id,
-          accounting_entity_id: entry.accounting_entity_id,
-          entry_number: { startsWith: prefix },
-        },
-        orderBy: { entry_number: 'desc' },
-      });
-
-      let sequence = 1;
-      if (latest) {
-        const last_number = parseInt(
-          latest.entry_number.replace(prefix, ''),
-          10,
-        );
-        if (!isNaN(last_number)) {
-          sequence = last_number + 1;
-        }
-      }
-      const reversal_number = `${prefix}${String(sequence).padStart(6, '0')}`;
-
-      // Create reversal entry (swap debits and credits)
-      const reversal_entry = await tx.accounting_entries.create({
-        data: {
-          organization_id: context.organization_id,
-          store_id: entry.store_id,
-          accounting_entity_id: entry.accounting_entity_id,
-          entry_number: reversal_number,
-          entry_type: entry.entry_type,
-          status: 'posted',
-          fiscal_period_id: entry.fiscal_period_id,
-          entry_date: new Date(),
-          description:
-            `Reversal of ${entry.entry_number}: ${entry.description || ''}`.trim(),
-          source_type: 'reversal',
-          source_id: entry.id,
-          total_debit: entry.total_debit,
-          total_credit: entry.total_credit,
-          created_by_user_id: context.user_id,
-          posted_by_user_id: context.user_id,
-          posted_at: new Date(),
-        },
-      });
-
-      // Create reversed lines (swap debit/credit)
-      const original_lines = entry.accounting_entry_lines;
-      if (original_lines && original_lines.length > 0) {
-        await tx.accounting_entry_lines.createMany({
-          data: original_lines.map((line: any) => ({
-            entry_id: reversal_entry.id,
-            account_id: line.account_id,
-            description: `Reversal: ${line.description || ''}`.trim(),
-            debit_amount: line.credit_amount, // Swap
-            credit_amount: line.debit_amount, // Swap
-          })),
-        });
-      }
-
-      return { voided_entry, reversal_entry };
-    });
+        placement ?? undefined,
+        options?.reason ?? null,
+      ),
+    );
 
     this.logger.log(
       `Journal entry #${id} (${entry.entry_number}) voided by user #${context.user_id}. ` +
@@ -227,6 +349,107 @@ export class JournalEntryFlowService {
 
     // Return the voided entry with full includes
     return this.getEntry(id);
+  }
+
+  /**
+   * P-FQ6.2 B (Q39 · DT-77): voiding an entry of a closed month never changes
+   * that month. The reversal is booked in the open period of today only when
+   * the entry is of the current year and no declaration covering its date was
+   * presented; otherwise the void stops with «Requiere decisión del contador»
+   * and the impact in view. Open month: the reversal stays in the same period.
+   */
+  private async resolveVoidPlacement(entry: {
+    entry_number: string;
+    entry_date: Date;
+    accounting_entity_id: number | null;
+    total_debit: unknown;
+    fiscal_period: { name: string; status: string };
+  }): Promise<{
+    fiscal_period_id: number;
+    entry_date: Date;
+    description_suffix: string;
+  } | null> {
+    const period = entry.fiscal_period;
+    if (period.status === 'open') return null;
+
+    const now = new Date();
+    const entry_year = new Date(entry.entry_date).getUTCFullYear();
+    const amount = Number(entry.total_debit);
+    const impact = {
+      entry_number: entry.entry_number,
+      closed_period: period.name,
+      amount,
+    };
+
+    if (entry_year !== now.getUTCFullYear()) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_CONFLICT_001,
+        `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${period.name}, ` +
+          `un mes cerrado de ${entry_year}. Anularlo cambiaría los estados financieros de ese año ` +
+          `por ${formatMoney(amount)}. Registra el ajuste con un asiento manual en el periodo abierto.`,
+        { reason: 'closed_period_other_year', ...impact },
+      );
+    }
+
+    const declaration = entry.accounting_entity_id
+      ? await this.prisma.tax_declaration_drafts.findFirst({
+          where: {
+            accounting_entity_id: entry.accounting_entity_id,
+            status: { in: ['submitted', 'accepted', 'paid'] },
+            period_start: { lte: entry.entry_date },
+            period_end: { gte: startOfUtcDay(entry.entry_date) },
+          },
+          select: {
+            declaration_type: true,
+            period_start: true,
+            period_end: true,
+          },
+        })
+      : null;
+    if (declaration) {
+      const label =
+        DECLARATION_LABELS[declaration.declaration_type] ??
+        declaration.declaration_type;
+      const range = `${formatDay(declaration.period_start)} al ${formatDay(declaration.period_end)}`;
+      throw new VendixHttpException(
+        ErrorCodes.ACC_CONFLICT_001,
+        `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${period.name}, ` +
+          `un mes cerrado, y la declaración de ${label} del ${range} ya se presentó. ` +
+          `Anularlo cambiaría cifras ya declaradas por ${formatMoney(amount)}. ` +
+          `Registra el ajuste con un asiento manual en el periodo abierto o corrige la declaración.`,
+        {
+          reason: 'declaration_presented',
+          declaration: `${label} del ${range}`,
+          ...impact,
+        },
+      );
+    }
+
+    const open_period = entry.accounting_entity_id
+      ? await this.prisma.fiscal_periods.findFirst({
+          where: {
+            accounting_entity_id: entry.accounting_entity_id,
+            status: 'open',
+            start_date: { lte: now },
+            end_date: { gte: startOfUtcDay(now) },
+          },
+          select: { id: true, name: true },
+        })
+      : null;
+    if (!open_period) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_CONFLICT_001,
+        `El mes ${period.name} está cerrado y no hay un periodo abierto para hoy donde registrar ` +
+          `la anulación del asiento ${entry.entry_number}. Crea o abre el periodo del mes actual y vuelve a anular.`,
+        { reason: 'no_open_period', ...impact },
+      );
+    }
+
+    return {
+      fiscal_period_id: open_period.id,
+      entry_date: now,
+      description_suffix: `(registrada en ${open_period.name}: ${period.name} está cerrado)`,
+    };
   }
 
   getValidTransitions(current_status: string): EntryStatus[] {

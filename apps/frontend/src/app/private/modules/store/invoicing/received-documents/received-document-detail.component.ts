@@ -8,6 +8,7 @@ import { formatDateOnlyUTC, formatStoreDateTime } from '../../../../../shared/ut
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { describeApiFailure } from '../utils/invoicing-errors.util';
+import { describeReceivedDownloadFailure } from './received-documents-download-error.util';
 import type { ReceivedDocument, ReceivedDocumentFile, ReceivedDocumentTax, ReceivedDocumentsScope } from './received-documents.interface';
 import { ReceivedDocumentsService } from './received-documents.service';
 import { ReceivedDocumentFormComponent } from './received-document-form.component';
@@ -315,8 +316,15 @@ export class ReceivedDocumentDetailComponent {
         const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename;
         document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
       },
-      error: (err: unknown) => { if (contextKey === this.contextKey) this.toast.error(describeApiFailure(err).message || 'No se pudo descargar el archivo original.'); },
+      error: (err: unknown) => { void this.showDownloadError(err, contextKey); },
     });
+  }
+
+  /** FQ2 · D-08: el cuerpo del error de una descarga llega como Blob; se lee antes de avisar. */
+  private async showDownloadError(err: unknown, contextKey: unknown): Promise<void> {
+    const failure = await describeReceivedDownloadFailure(err);
+    if (contextKey !== this.contextKey) return;
+    this.toast.error(failure.message, failure.requestId ? { requestId: failure.requestId } : undefined);
   }
 
   dateOnly(value: string | null | undefined): string {

@@ -26,7 +26,11 @@ export const ReportsActions = createActionGroup({
     'Load Report Data Success': props<{ data: any[]; meta?: Record<string, any>; isSummary?: boolean; summaryData?: Record<string, any> }>(),
     'Load Report Data Failure': props<{ error: string; isForbidden?: boolean }>(),
 
+    // Reintentar la carga tras un error (limpia la caché del reporte)
+    'Retry Load Report Data': emptyProps(),
+
     // Export
+    'Export Report Pdf': emptyProps(),
     'Export Report': emptyProps(),
     'Export Report Success': emptyProps(),
     'Export Report Failure': props<{ error: string }>(),

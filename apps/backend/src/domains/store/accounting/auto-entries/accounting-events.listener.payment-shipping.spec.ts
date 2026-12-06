@@ -65,6 +65,21 @@ describe('AccountingEventsListener.handlePaymentReceived — envío', () => {
     };
   }
 
+  // F5-R9 (DT-38, DT-40) · fix P2-5: el registro contable no lee los
+  // pendientes de emisión. Con la emisión retenida la venta queda sin factura
+  // (`invoices.findFirst` → null) y aun así se contabiliza UNA vez.
+  it('emisión retenida por pendientes: la venta sin factura se contabiliza una vez', async () => {
+    const { listener, captured } = setup();
+    await listener.handlePaymentReceived(event({
+      subtotal_amount: 10000, tax_amount: 1900, shipping_cost: 0,
+      shipping_tax_amount: 0, grand_total: 11900,
+    }));
+    expect(captured).toHaveLength(1);
+    const { d, c } = totals(captured[0].lines);
+    expect(d).toBe(1190000);
+    expect(c).toBe(d);
+  });
+
   it('envío sin impuesto: 414505 por el flete bruto y D = C', async () => {
     const { listener, captured } = setup();
     await listener.handlePaymentReceived(event({

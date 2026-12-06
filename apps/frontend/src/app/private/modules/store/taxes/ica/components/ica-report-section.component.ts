@@ -14,6 +14,9 @@ import {
   SelectorOption,
 } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
+import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { IcaReportWarning, describeIcaWarning } from '../ica-warnings.util';
 
 export interface IcaReportBreakdownEntry {
   municipality: string;
@@ -31,15 +34,19 @@ export interface IcaReport {
   total_ica: number;
   invoice_count: number;
   breakdown: IcaReportBreakdownEntry[];
+  warnings?: IcaReportWarning[];
+  ica_not_applicable?: boolean;
+  note?: string | null;
 }
 
-type IcaPeriodType = 'month' | 'quarter' | 'year';
+/** ICA is declared bimonthly or annually (never quarterly). */
+type IcaPeriodType = 'bimester' | 'year';
 
 @Component({
   selector: 'app-ica-report-section',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, SelectorComponent],
+  imports: [FormsModule, SelectorComponent, AlertBannerComponent],
   template: `
     <div class="bg-[var(--color-surface)] rounded-lg shadow mt-4">
       <div class="p-4 border-b border-border">
@@ -61,23 +68,13 @@ type IcaPeriodType = 'month' | 'quarter' | 'year';
               (ngModelChange)="onPeriodTypeChange($event)"
             ></app-selector>
           </div>
-          @if (periodType() === 'month') {
-            <div class="w-full md:w-44">
+          @if (periodType() === 'bimester') {
+            <div class="w-full md:w-52">
               <app-selector
-                label="Mes"
-                [options]="monthOptions"
-                [ngModel]="selectedMonth()"
-                (ngModelChange)="onMonthChange($event)"
-              ></app-selector>
-            </div>
-          }
-          @if (periodType() === 'quarter') {
-            <div class="w-full md:w-44">
-              <app-selector
-                label="Trimestre"
-                [options]="quarterOptions"
-                [ngModel]="selectedQuarter()"
-                (ngModelChange)="onQuarterChange($event)"
+                label="Bimestre"
+                [options]="bimesterOptions"
+                [ngModel]="selectedBimester()"
+                (ngModelChange)="onBimesterChange($event)"
               ></app-selector>
             </div>
           }
@@ -86,7 +83,21 @@ type IcaPeriodType = 'month' | 'quarter' | 'year';
 
       @if (loading()) {
         <div class="p-8 text-center text-text-secondary text-sm">Cargando reporte...</div>
+      } @else if (loadError(); as msg) {
+        <app-alert-banner variant="danger" heading="No se pudo cargar el reporte ICA" class="m-4 block">
+          {{ msg }}
+        </app-alert-banner>
       } @else if (report(); as r) {
+        @for (warning of r.warnings ?? []; track $index) {
+          <app-alert-banner variant="warning" heading="Atención" class="m-4 block">
+            {{ describe(warning) }}
+          </app-alert-banner>
+        }
+        @if (r.ica_not_applicable) {
+          <app-alert-banner variant="info" heading="Sin ICA independiente" class="m-4 block">
+            {{ r.note }}
+          </app-alert-banner>
+        } @else {
         <!-- Summary -->
         <div class="grid grid-cols-3 gap-4 p-4 border-b border-border">
           <div>
@@ -131,7 +142,11 @@ type IcaPeriodType = 'month' | 'quarter' | 'year';
               @empty {
                 <tr>
                   <td colspan="5" class="px-4 py-8 text-center text-text-secondary">
-                    Sin movimientos ICA en el período seleccionado
+                    @if ((r.warnings ?? []).length > 0) {
+                      No hay cifras para mostrar: revisa los avisos de arriba
+                    } @else {
+                      Sin movimientos ICA en el período seleccionado
+                    }
                   </td>
                 </tr>
               }
@@ -147,9 +162,10 @@ type IcaPeriodType = 'month' | 'quarter' | 'year';
             </tbody>
           </table>
         </div>
+        }
       } @else {
         <div class="p-8 text-center text-text-secondary text-sm">
-          No se pudo cargar el reporte para el período seleccionado
+          No hay reporte para el período seleccionado
         </div>
       }
     </div>
@@ -158,53 +174,41 @@ type IcaPeriodType = 'month' | 'quarter' | 'year';
 export class IcaReportSectionComponent {
   private service = inject(IcaService);
   private currencyService = inject(CurrencyFormatService);
+  private errors = inject(ApiErrorService);
   private destroyRef = inject(DestroyRef);
 
-  readonly periodType = signal<IcaPeriodType>('month');
-  readonly selectedYear = signal(new Date().getFullYear());
-  readonly selectedMonth = signal(new Date().getMonth() + 1);
-  readonly selectedQuarter = signal(Math.floor(new Date().getMonth() / 3) + 1);
+  readonly periodType = signal<IcaPeriodType>('bimester');
+  readonly selectedYear = signal(new Date().getUTCFullYear());
+  readonly selectedBimester = signal(Math.floor(new Date().getUTCMonth() / 2) + 1);
 
   readonly report = signal<IcaReport | null>(null);
   readonly loading = signal(false);
+  readonly loadError = signal<string | null>(null);
 
   readonly period = computed<string>(() => {
     const year = this.selectedYear();
-    switch (this.periodType()) {
-      case 'month':
-        return `${year}-${String(this.selectedMonth()).padStart(2, '0')}`;
-      case 'quarter':
-        return `${year}-Q${this.selectedQuarter()}`;
-      default:
-        return `${year}`;
-    }
+    return this.periodType() === 'bimester'
+      ? `${year}-B${this.selectedBimester()}`
+      : `${year}`;
   });
 
   readonly yearOptions: SelectorOption[] = Array.from({ length: 5 }, (_, i) => {
-    const year = new Date().getFullYear() - i;
+    const year = new Date().getUTCFullYear() - i;
     return { value: year, label: String(year) };
   });
 
   readonly periodTypeOptions: SelectorOption[] = [
-    { value: 'month', label: 'Mensual' },
-    { value: 'quarter', label: 'Trimestral' },
+    { value: 'bimester', label: 'Bimestral' },
     { value: 'year', label: 'Anual' },
   ];
 
-  readonly monthOptions: SelectorOption[] = [
-    { value: 1, label: 'Enero' }, { value: 2, label: 'Febrero' },
-    { value: 3, label: 'Marzo' }, { value: 4, label: 'Abril' },
-    { value: 5, label: 'Mayo' }, { value: 6, label: 'Junio' },
-    { value: 7, label: 'Julio' }, { value: 8, label: 'Agosto' },
-    { value: 9, label: 'Septiembre' }, { value: 10, label: 'Octubre' },
-    { value: 11, label: 'Noviembre' }, { value: 12, label: 'Diciembre' },
-  ];
-
-  readonly quarterOptions: SelectorOption[] = [
-    { value: 1, label: 'Q1 (Ene-Mar)' },
-    { value: 2, label: 'Q2 (Abr-Jun)' },
-    { value: 3, label: 'Q3 (Jul-Sep)' },
-    { value: 4, label: 'Q4 (Oct-Dic)' },
+  readonly bimesterOptions: SelectorOption[] = [
+    { value: 1, label: 'Bimestre 1 (Ene-Feb)' },
+    { value: 2, label: 'Bimestre 2 (Mar-Abr)' },
+    { value: 3, label: 'Bimestre 3 (May-Jun)' },
+    { value: 4, label: 'Bimestre 4 (Jul-Ago)' },
+    { value: 5, label: 'Bimestre 5 (Sep-Oct)' },
+    { value: 6, label: 'Bimestre 6 (Nov-Dic)' },
   ];
 
   constructor() {
@@ -223,20 +227,15 @@ export class IcaReportSectionComponent {
     this.loadReport();
   }
 
-  onMonthChange(value: string | number | null): void {
+  onBimesterChange(value: string | number | null): void {
     if (value == null) return;
-    this.selectedMonth.set(Number(value));
-    this.loadReport();
-  }
-
-  onQuarterChange(value: string | number | null): void {
-    if (value == null) return;
-    this.selectedQuarter.set(Number(value));
+    this.selectedBimester.set(Number(value));
     this.loadReport();
   }
 
   private loadReport(): void {
     this.loading.set(true);
+    this.loadError.set(null);
     this.service.getReport(this.period())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -244,11 +243,18 @@ export class IcaReportSectionComponent {
           this.report.set(res.data || null);
           this.loading.set(false);
         },
-        error: () => {
+        error: (err) => {
           this.report.set(null);
+          this.loadError.set(
+            this.errors.humanize(err, 'No se pudo cargar el reporte para el período seleccionado.'),
+          );
           this.loading.set(false);
         },
       });
+  }
+
+  describe(warning: IcaReportWarning): string {
+    return describeIcaWarning(warning);
   }
 
   formatCurrency(value: number): string {

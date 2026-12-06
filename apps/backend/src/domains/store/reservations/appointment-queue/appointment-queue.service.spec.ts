@@ -175,6 +175,23 @@ describe('AppointmentQueueService', () => {
       expect(board.day).toBe('2026-07-18');
     });
 
+    it('QUI-1151: marca la reserva cuya orden está cancelada sin sacarla de su grupo', async () => {
+      const { service, findMany } = buildService([
+        row({ id: 1, status: 'confirmed', start_time: '11:00', order: { state: 'cancelled' } }),
+        row({ id: 2, status: 'confirmed', start_time: '12:00', order: { state: 'confirmed' } }),
+        row({ id: 3, status: 'confirmed', start_time: '13:00', order: null }),
+      ]);
+
+      const board = await service.dayBoard(1, '2026-07-18', now);
+
+      expect(findMany.mock.calls[0][0].select.order).toEqual({ select: { state: true } });
+      expect(board.upcoming.map((r) => [r.booking_id, r.order_cancelled])).toEqual([
+        [1, true],
+        [2, false],
+        [3, false],
+      ]);
+    });
+
     it('nunca persiste posiciones: es solo lectura', async () => {
       const { service, update, transaction } = buildService([row({ id: 4 })]);
       await service.dayBoard(1, '2026-07-18', now);

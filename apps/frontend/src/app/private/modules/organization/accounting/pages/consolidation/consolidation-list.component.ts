@@ -104,7 +104,7 @@ interface PageMeta {
       </div>
 
       @if (errorMessage(); as msg) {
-        <app-alert-banner variant="danger" title="No se pudieron cargar las sesiones">
+        <app-alert-banner variant="danger" heading="No se pudieron cargar las sesiones">
           {{ msg }}
         </app-alert-banner>
       }

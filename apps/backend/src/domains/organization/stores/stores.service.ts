@@ -32,6 +32,12 @@ import {
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StoreSettings } from '../../store/settings/interfaces/store-settings.interface';
 import { StoreBootstrapHelper } from '@common/helpers/store-bootstrap.helper';
+import {
+  StoreSlugAvailability,
+  assertStoreSlugAvailable,
+  checkStoreSlugAvailability,
+  isStoreSlugUniqueViolation,
+} from '@common/helpers/store-slug.helper';
 import { SubscriptionTrialService } from '../../store/subscriptions/services/subscription-trial.service';
 import { StaffProvisioningService } from '@common/services/staff-provisioning.service';
 import { PwaCacheService } from '@common/services/pwa-cache.service';
@@ -67,6 +73,34 @@ export class StoresService {
     return !!store;
   }
 
+  /**
+   * QUI-1003 — disponibilidad en vivo del slug para el modal «Editar Tienda»
+   * de la organización (al crear, el slug se deriva del nombre: decisión 25A).
+   * `excludeStoreId` sólo aplica a una tienda de esta organización (el cliente
+   * es scoped): un id ajeno se ignora, así que su slug cuenta como ocupado
+   * igual que el de cualquier otra tienda.
+   */
+  async checkSlugAvailability(
+    slug: string,
+    excludeStoreId?: number,
+  ): Promise<StoreSlugAvailability> {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!organization_id) {
+      throw new BadRequestException('Organization context is required');
+    }
+    const visible = excludeStoreId
+      ? await this.prisma.stores.findFirst({
+          where: { id: excludeStoreId },
+          select: { id: true },
+        })
+      : null;
+    return checkStoreSlugAvailability(this.prisma.stores, {
+      organization_id,
+      store_id: visible ? excludeStoreId : undefined,
+      slug,
+    });
+  }
+
   async create(createStoreDto: CreateStoreDto) {
     // Obtener organization_id del contexto
     const organization_id = RequestContextService.getOrganizationId();
@@ -76,6 +110,10 @@ export class StoresService {
       throw new BadRequestException('Organization context is required');
     }
 
+    // QUI-1003 · decisión 25A (3-dic): al crear, el slug se deriva SIEMPRE del
+    // nombre (`slugify` translitera tildes y ñ) y el `slug` del DTO se ignora,
+    // así la app móvil sigue creando igual que antes. El slug sólo se cambia
+    // después, al editar, con la verificación de disponibilidad.
     const slug = slugify(createStoreDto.name, { lower: true, strict: true });
 
     // Pre-check for slug conflict so we surface a clear error before the
@@ -341,87 +379,23 @@ export class StoresService {
     const { settings, address, operating_hours, ...storeData } =
       updateStoreDto as any;
 
-    // Update store settings if provided. Mirror `industries` into
-    // `settings.general.industries` to keep the JSON mirror in sync with
-    // the `stores.industries` column (same pattern as create()).
-    // QUI-983: merge over the STORED settings, section by section (same
-    // pattern as SettingsService.updateSettings). Building the JSON from the
-    // DTO alone wiped fiscal_data, invoicing, pos, general.timezone, etc.
-    if (settings || storeData.industries?.length) {
-      const current = await this.prisma.store_settings.findUnique({
-        where: { store_id: id },
-        select: { settings: true },
-      });
-      const mergedSettings = this.mergeSettingsSections(
-        current?.settings,
-        settings,
-      );
-      if (storeData.industries?.length) {
-        mergedSettings.general = {
-          ...(mergedSettings.general ?? {}),
-          industries: storeData.industries,
-        };
-      }
-      await this.prisma.store_settings.upsert({
-        where: { store_id: id },
-        update: { settings: mergedSettings },
-        create: { store_id: id, settings: mergedSettings },
-      });
-    }
-
-    // Handle address: upsert primary address for the store
-    if (address) {
-      const orgId = existing.organization_id;
-      const line1 = (address.address_line1 ?? address.street ?? '').trim();
-      const city = (address.city ?? '').trim();
-      const stateProv = (address.state_province ?? address.state ?? '').trim() || null;
-      const postCode = (address.postal_code ?? address.zipCode ?? '').trim() || null;
-      const countryRaw = (address.country_code ?? address.country ?? 'CO').trim();
-      const countryCode = countryRaw.length === 2
-        ? countryRaw.toUpperCase()
-        : (countryRaw.toLowerCase() === 'colombia' ? 'CO' : 'CO');
-
-      if (line1 && city) {
-        const existingPrimary =
-          (await this.prisma.addresses.findFirst({
-            where: { store_id: id, is_primary: true },
-          })) ||
-          (await this.prisma.addresses.findFirst({
-            where: { store_id: id, type: 'store_physical' },
-          }));
-
-        if (existingPrimary) {
-          await this.prisma.addresses.update({
-            where: { id: existingPrimary.id },
-            data: {
-              address_line1: line1,
-              address_line2: address.address_line2 ?? null,
-              city,
-              state_province: stateProv,
-              postal_code: postCode,
-              country_code: countryCode,
-              phone_number: address.phone_number ?? null,
-              type: 'store_physical',
-              is_primary: true,
-            },
-          });
-        } else {
-          await this.prisma.addresses.create({
-            data: {
-              store_id: id,
-              organization_id: orgId,
-              address_line1: line1,
-              address_line2: address.address_line2 ?? null,
-              city,
-              state_province: stateProv,
-              postal_code: postCode,
-              country_code: countryCode,
-              phone_number: address.phone_number ?? null,
-              type: 'store_physical',
-              is_primary: true,
-            },
-          });
-        }
+    // QUI-1003 — el slug se valida ANTES de abrir la transacción (falla
+    // rápido con un error claro) y otra vez dentro, antes de escribir. Cambiar
+    // el slug sólo toca `stores.slug`: los dominios no se renombran, crean ni
+    // borran (se gestionan aparte en Ajustes → Dominios).
+    let slugChanged = false;
+    if (storeData.slug !== undefined) {
+      const trimmed =
+        typeof storeData.slug === 'string' ? storeData.slug.trim() : '';
+      if (trimmed === existing.slug) {
+        delete storeData.slug;
+      } else {
+        storeData.slug = await assertStoreSlugAvailable(this.prisma.stores, {
+          organization_id: existing.organization_id,
+          store_id: id,
+          slug: storeData.slug,
+        });
+        slugChanged = true;
       }
     }
 
@@ -430,11 +404,126 @@ export class StoresService {
       storeData.operating_hours = operating_hours;
     }
 
-    const updated = await this.prisma.stores.update({
-      where: { id },
-      data: { ...storeData, updated_at: new Date() },
-      include: { organizations: true, addresses: true, store_settings: true },
-    });
+    // QUI-1003 r4 — settings, dirección y `stores` se escriben en UNA
+    // transacción: un 409 por el slug (o cualquier fallo) revierte todo y no
+    // deja el guardado a medias. El cliente de la transacción no lleva el scope
+    // de organización, así que cada escritura filtra por la tienda `id`, que
+    // `findOne` ya comprobó que es de esta organización.
+    let updated;
+    try {
+      updated = await this.prisma.$transaction(async (tx: any) => {
+        // Se vuelve a validar dentro de la transacción, justo antes de
+        // escribir: acorta la ventana con otra tienda que tome el mismo slug.
+        // El índice único `(organization_id, slug)` cierra el resto (P2002).
+        if (slugChanged) {
+          await assertStoreSlugAvailable(tx.stores, {
+            organization_id: existing.organization_id,
+            store_id: id,
+            slug: storeData.slug,
+          });
+        }
+
+        // Update store settings if provided. Mirror `industries` into
+        // `settings.general.industries` to keep the JSON mirror in sync with
+        // the `stores.industries` column (same pattern as create()).
+        // QUI-983: merge over the STORED settings, section by section (same
+        // pattern as SettingsService.updateSettings). Building the JSON from the
+        // DTO alone wiped fiscal_data, invoicing, pos, general.timezone, etc.
+        if (settings || storeData.industries?.length) {
+          const current = await tx.store_settings.findUnique({
+            where: { store_id: id },
+            select: { settings: true },
+          });
+          const mergedSettings = this.mergeSettingsSections(
+            current?.settings,
+            settings,
+          );
+          if (storeData.industries?.length) {
+            mergedSettings.general = {
+              ...(mergedSettings.general ?? {}),
+              industries: storeData.industries,
+            };
+          }
+          await tx.store_settings.upsert({
+            where: { store_id: id },
+            update: { settings: mergedSettings },
+            create: { store_id: id, settings: mergedSettings },
+          });
+        }
+
+        // Handle address: upsert primary address for the store
+        if (address) {
+          const orgId = existing.organization_id;
+          const line1 = (address.address_line1 ?? address.street ?? '').trim();
+          const city = (address.city ?? '').trim();
+          const stateProv = (address.state_province ?? address.state ?? '').trim() || null;
+          const postCode = (address.postal_code ?? address.zipCode ?? '').trim() || null;
+          const countryRaw = (address.country_code ?? address.country ?? 'CO').trim();
+          const countryCode = countryRaw.length === 2
+            ? countryRaw.toUpperCase()
+            : (countryRaw.toLowerCase() === 'colombia' ? 'CO' : 'CO');
+
+          if (line1 && city) {
+            const existingPrimary =
+              (await tx.addresses.findFirst({
+                where: { store_id: id, is_primary: true },
+              })) ||
+              (await tx.addresses.findFirst({
+                where: { store_id: id, type: 'store_physical' },
+              }));
+
+            if (existingPrimary) {
+              await tx.addresses.update({
+                where: { id: existingPrimary.id },
+                data: {
+                  address_line1: line1,
+                  address_line2: address.address_line2 ?? null,
+                  city,
+                  state_province: stateProv,
+                  postal_code: postCode,
+                  country_code: countryCode,
+                  phone_number: address.phone_number ?? null,
+                  type: 'store_physical',
+                  is_primary: true,
+                },
+              });
+            } else {
+              await tx.addresses.create({
+                data: {
+                  store_id: id,
+                  organization_id: orgId,
+                  address_line1: line1,
+                  address_line2: address.address_line2 ?? null,
+                  city,
+                  state_province: stateProv,
+                  postal_code: postCode,
+                  country_code: countryCode,
+                  phone_number: address.phone_number ?? null,
+                  type: 'store_physical',
+                  is_primary: true,
+                },
+              });
+            }
+          }
+        }
+
+        return tx.stores.update({
+          where: { id },
+          data: { ...storeData, updated_at: new Date() },
+          include: {
+            organizations: true,
+            addresses: true,
+            store_settings: true,
+          },
+        });
+      });
+    } catch (error) {
+      // Carrera: otra tienda tomó el slug entre el pre-check y la escritura.
+      if (slugChanged && isStoreSlugUniqueViolation(error)) {
+        throw new VendixHttpException(ErrorCodes.STORE_SLUG_TAKEN);
+      }
+      throw error;
+    }
 
     // `stores.logo_url` alimenta el ícono instalable y `stores.name` el nombre
     // del manifest; ambos se cachean en S3 + Redis y no se re-derivan solos.

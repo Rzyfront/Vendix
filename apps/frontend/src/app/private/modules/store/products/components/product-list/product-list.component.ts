@@ -43,6 +43,10 @@ import {
   ScrollableTab,
 } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import {
+  FREE_SERVICE_LABEL,
+  showsFreeServiceLabel,
+} from '../../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 // QUI-729 — el filtro tri-estado vive ahora en `app-options-dropdown` como
@@ -323,7 +327,7 @@ export class ProductListComponent {
       width: '100px',
       align: 'right',
       priority: 1,
-      transform: (value: number) => this.formatCurrency(value),
+      transform: (value: number, item?: Product) => this.formatListPrice(value, item),
     },
     {
       key: 'pricing_type',
@@ -441,7 +445,8 @@ export class ProductListComponent {
     footerKey: 'base_price',
     footerLabel: 'Precio',
     footerStyle: 'prominent', // Large price display
-    footerTransform: (val: any) => this.formatCurrency(val),
+    footerTransform: (val: any, item?: Product) =>
+      this.formatListPrice(val, item),
     detailKeys: [
       {
         key: 'sku',
@@ -634,6 +639,26 @@ export class ProductListComponent {
 
   formatCurrency(value: any): string {
     return this.currencyService.format(Number(value) || 0);
+  }
+
+  /** QUI-1160: un servicio de $0 se lista «Sin costo», no «$ 0». */
+  formatListPrice(value: unknown, item?: Product): string {
+    if (
+      item &&
+      showsFreeServiceLabel({
+        product_type: item.product_type,
+        price: item.base_price,
+        service_pricing_type: item.service_pricing_type,
+        requires_booking: item.requires_booking,
+        requires_station: item.requires_station,
+        rental_pricing_mode: item.rental_pricing_mode,
+        has_variants: item.has_variants,
+        variant_count: item.variant_count,
+      })
+    ) {
+      return FREE_SERVICE_LABEL;
+    }
+    return this.formatCurrency(value);
   }
 
   getEmptyStateTitle(): string {

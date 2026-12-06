@@ -136,7 +136,8 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
           findFirst: jest.fn().mockResolvedValue({ ...run, status }),
         },
       };
-      const emitter = { emit: jest.fn() };
+      // FQ3 r1: a run that cannot transmit awaits its accrual (emitAsync).
+      const emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
       const service = new PayrollFlowService(
         prisma as never,
         {} as never,
@@ -202,7 +203,17 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
         $transaction: transactionOf(tx),
         accounting_entries: { findFirst: jest.fn().mockResolvedValue(entry) },
       };
-      return { tx, service: new JournalEntryFlowService(prisma as never) };
+      // F1 T1.3: el servicio lee el fiscal_scope; STORE deja la consulta base.
+      const fiscalScope = {
+        getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+      };
+      return {
+        tx,
+        service: new JournalEntryFlowService(
+          prisma as never,
+          fiscalScope as never,
+        ),
+      };
     };
 
     it('records the event with the transaction of the posting', async () => {

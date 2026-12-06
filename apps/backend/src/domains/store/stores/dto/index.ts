@@ -22,6 +22,7 @@ import {
   ArrayMinSize,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
  * Address-related fields that flow into `addresses` (one row per store) rather
@@ -578,8 +579,8 @@ export class StoreQueryDto {
   industries?: StoreIndustry[];
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 }
 
@@ -645,8 +646,8 @@ export class AdminStoreQueryDto {
   industries?: StoreIndustry[];
 
   @IsOptional()
+  @QueryBoolean()
   @IsBoolean()
-  @Type(() => Boolean)
   is_active?: boolean;
 
   @IsOptional()
@@ -655,7 +656,7 @@ export class AdminStoreQueryDto {
   organization_id?: number;
 
   @IsOptional()
-  @Transform(({ value }) => value === 'true' || value === true)
+  @QueryBoolean()
   @IsBoolean()
   include_non_production?: boolean;
 }

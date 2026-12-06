@@ -30,6 +30,8 @@ import {
   REFUNDABLE_ORDER_STATES,
   OrderActionSnapshot,
   OrderItemActionSnapshot,
+  isServiceOnlyOrder,
+  isZeroTotalServiceOrder,
 } from './order-action-policy.util';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 
@@ -1257,5 +1259,34 @@ describe('reparto financiero saldado — cierre de ciclo de vida habilitado, din
 
   it('sin split el comportamiento de fast_track no cambia', () => {
     expect(canFastTrack({ state: 'draft', delivery_type: 'dine_in', hasOrderItems: true })).toEqual({ enabled: true });
+  });
+});
+
+describe('QUI-1160 (PR #1683 P2-4) — orden de $0 solo de servicios', () => {
+  const line = (product_type: string | null, cancelled_at: Date | null = null) => ({
+    cancelled_at,
+    products: product_type ? { product_type } : null,
+  });
+
+  it('solo servicios vivos: es de servicios; con $0 toma el camino sin cobro', () => {
+    const order = { grand_total: '0.00', order_items: [line('service'), line('service')] };
+    expect(isServiceOnlyOrder(order)).toBe(true);
+    expect(isZeroTotalServiceOrder(order)).toBe(true);
+  });
+
+  it('un producto vivo (cupón del 100 %), una línea sin producto o sin líneas: no es de servicios', () => {
+    expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [line('service'), line('physical')] })).toBe(false);
+    expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [line('prepared')] })).toBe(false);
+    expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [line(null)] })).toBe(false);
+    expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [] })).toBe(false);
+    expect(isZeroTotalServiceOrder({ grand_total: 0 })).toBe(false);
+  });
+
+  it('las líneas canceladas no cuentan; un total con valor o sin cargar no es $0', () => {
+    const cancelledProduct = line('physical', new Date('2026-12-01T00:00:00Z'));
+    expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [line('service'), cancelledProduct] })).toBe(true);
+    expect(isZeroTotalServiceOrder({ grand_total: 0, order_items: [cancelledProduct] })).toBe(false);
+    expect(isZeroTotalServiceOrder({ grand_total: 35000, order_items: [line('service')] })).toBe(false);
+    expect(isZeroTotalServiceOrder({ grand_total: null, order_items: [line('service')] })).toBe(false);
   });
 });

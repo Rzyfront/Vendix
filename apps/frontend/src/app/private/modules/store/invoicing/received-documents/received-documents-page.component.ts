@@ -23,6 +23,7 @@ import { isReceivedDocumentSafeNotice } from './received-documents.interface';
 import { ReceivedEmailMessagesComponent } from './received-email-messages.component';
 import { ReceivedEmailReceptionWizardComponent } from './received-email-reception-wizard.component';
 import { ReceivedEmailReceptionService } from './received-email-reception.service';
+import type { ReceivedEmailStatus } from './received-email-reception.interface';
 import { receivedEmailStatusCopy } from './received-email-reception-projection.util';
 import { ReceivedDocumentsService } from './received-documents.service';
 import { ReceivedDocumentsInboxFacade } from './received-documents-inbox.facade';
@@ -41,7 +42,7 @@ import {
   template: `
     <div class="w-full space-y-4">
       @if (scope === 'organization') {
-        <app-org-fiscal-scope-selector [selectedStoreId]="storeId() ?? null" [showHeader]="false" (storeChange)="onFiscalStoreChange($event)" />
+        <app-org-fiscal-scope-selector [selectedStoreId]="storeId() ?? null" [showHeader]="false" [entityLevel]="true" (storeChange)="onFiscalStoreChange($event)" />
       }
       <div #statsStrip class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
         <app-stats title="Nuevas" [value]="summaryValue('new')" smallText="Por revisar" iconName="inbox" iconBgColor="bg-primary/10" iconColor="text-primary" />
@@ -64,7 +65,10 @@ import {
             </div>
             }
           </div>
-          @if (scope === 'store' && canRead()) {
+          @if (scope === 'organization' && !requiresStoreSelector() && canRead()) {
+            <app-org-fiscal-scope-selector class="mt-3 block" [selectedStoreId]="orgEmailStoreId()" [showHeader]="false" [allowConsolidated]="false" (storeChange)="orgEmailStoreId.set($event)" />
+          }
+          @if (emailAreaEnabled()) {
             <nav class="mt-3 flex flex-wrap gap-2" aria-label="Secciones del Buzón">
               <app-button customClasses="min-h-11" variant="outline" [ariaPressed]="areaView() === 'invoices'" [disabled]="areaChangeLocked()" (clicked)="setAreaView('invoices')">Facturas</app-button>
               <app-button customClasses="min-h-11" variant="outline" [ariaPressed]="areaView() === 'not_processed'" [disabled]="areaChangeLocked()" (clicked)="setAreaView('not_processed')">No procesados ({{ emailNotProcessedCount() }})</app-button>
@@ -92,7 +96,7 @@ import {
                   <p>Primero termina la activación de facturación electrónica de tu negocio.</p>
                   <app-button customClasses="min-h-11" variant="outline" (clicked)="openConfiguration()">Ver configuración</app-button>
                 } @else {
-                  <app-button customClasses="min-h-11" (clicked)="openEmailWizard()">{{ inbox.health()?.email?.configured ? 'Cómo configurarlo' : 'Activar' }}</app-button>
+                  <app-button customClasses="min-h-11" (clicked)="openEmailWizard()">{{ emailStatus()?.configured ? 'Cómo configurarlo' : 'Activar' }}</app-button>
                 }
               }
               @if (addressError()) { <p role="status">{{ addressError() }}</p> }
@@ -128,9 +132,9 @@ import {
           </div>
         }
         }
-        @if (scope === 'store' && canRead()) {
+        @if (emailAreaEnabled()) {
           <div class="px-2 py-3 md:px-6">
-            <app-received-email-messages [tenantKey]="tenantKey()" [contextReady]="scopeReady()"
+            <app-received-email-messages [tenantKey]="tenantKey()" [contextReady]="scopeReady()" [organizationStoreId]="emailStoreId()"
               [canRead]="canRead()" [canImport]="canImportInCurrentScope()" [canConfigure]="canConfigureEmail()" [canSync]="canSyncEmail()"
               [isActive]="areaView() !== 'invoices'" [view]="areaView() === 'not_processed' ? 'not_processed' : 'history'" [timezone]="timezone()"
               (protectedChange)="emailMessagesProtected.set($event)" (manualImportRequested)="openManualFromEmail()"
@@ -139,8 +143,8 @@ import {
         }
       </app-card>
       <p class="text-xs text-text-secondary">Recepción, revisión, aceptación legal y conciliación son independientes. Leer por OCR no acepta ni contabiliza una factura.</p>
-      @if (scope === 'store' && canRead()) {
-        <app-received-email-reception-wizard [(isOpen)]="emailWizardOpen" [tenantKey]="tenantKey()"
+      @if (emailAreaEnabled()) {
+        <app-received-email-reception-wizard [(isOpen)]="emailWizardOpen" [tenantKey]="tenantKey()" [organizationStoreId]="emailStoreId()"
           [scope]="scope" [contextReady]="scopeReady()" [canRead]="canRead()" [canConfigure]="canConfigureEmail()"
           (protectedChange)="emailWizardProtected.set($event)" (completed)="onEmailCompleted()"
           (manualImportRequested)="openManualFromEmail()" (historyRequested)="onEmailHistoryRequested()" />
@@ -213,7 +217,7 @@ export class ReceivedDocumentsPageComponent {
     || this.emailWizardOpen() || this.emailMessagesProtected() || this.manualImportOptionsOpen());
   private readonly emailMessages = viewChild(ReceivedEmailMessagesComponent);
   private readonly emailWizard = viewChild(ReceivedEmailReceptionWizardComponent);
-  readonly emailNotProcessedCount = computed(() => this.inbox.healthError() ? '—' : this.inbox.health()?.email?.not_processed_count ?? '—');
+  readonly emailNotProcessedCount = computed(() => this.inbox.healthError() ? '—' : this.emailStatus()?.not_processed_count ?? '—');
   readonly addressError = signal<string | null>(null);
   readonly addressCopyMessage = signal<string | null>(null);
   private readonly addressValue = signal<string | null>(null);
@@ -233,18 +237,28 @@ export class ReceivedDocumentsPageComponent {
   readonly canConfigure = computed(() => this.inbox.health()?.dian_active === false
     ? this.auth.hasPermission(this.scope === 'store' ? 'invoicing:write' : 'organization:invoicing:dian:write')
     : this.auth.hasPermission(`${this.permissionPrefix}:connections:configure`));
-  readonly canConfigureEmail = computed(() => this.scope === 'store' && this.canRead()
-    && this.auth.hasPermission('invoicing:received:connections:configure'));
-  readonly canSyncEmail = computed(() => this.scope === 'store' && this.canRead()
-    && this.auth.hasPermission('invoicing:received:connections:sync'));
-  readonly emailAvailable = computed(() => this.scope === 'store' && this.scopeReady() && !this.inbox.healthError()
-    && this.inbox.health()?.email?.pilot_available === true);
-  private readonly emailAddressContextKey = computed(() => JSON.stringify([this.tenantKey(), this.canConfigureEmail(),
-    this.emailAvailable(), this.inbox.health()?.email?.configured === true]));
+  /** Organization panel under fiscal_scope ORGANIZATION: establishment picked for the per-store email inbox. */
+  readonly orgEmailStoreId = signal<number | null>(null);
+  readonly orgEmailStatus = signal<ReceivedEmailStatus | undefined>(undefined);
+  private orgEmailStatusRequest?: Subscription;
+  /** Organization panel: establishment whose inbox is operated (per-store inbox); null in the store panel. */
+  readonly emailStoreId = computed<number | null>(() => this.scope === 'organization'
+    ? (this.requiresStoreSelector() ? (this.storeId() ?? null) : this.orgEmailStoreId()) : null);
+  readonly emailAreaEnabled = computed(() => this.canRead() && (this.scope === 'store' || this.emailStoreId() !== null));
+  readonly canConfigureEmail = computed(() => this.emailAreaEnabled()
+    && this.auth.hasPermission(`${this.permissionPrefix}:connections:configure`));
+  readonly canSyncEmail = computed(() => this.emailAreaEnabled()
+    && this.auth.hasPermission(`${this.permissionPrefix}:connections:sync`));
+  /** Email block of the reception status: from the health in the store panel, per establishment in the organization. */
+  readonly emailStatus = computed(() => this.scope === 'store' ? this.inbox.health()?.email : this.orgEmailStatus());
+  readonly emailAvailable = computed(() => this.emailAreaEnabled() && this.scopeReady() && !this.inbox.healthError()
+    && this.emailStatus()?.pilot_available === true);
+  private readonly emailAddressContextKey = computed(() => JSON.stringify([this.tenantKey(), this.emailStoreId(), this.canConfigureEmail(),
+    this.emailAvailable(), this.emailStatus()?.configured === true]));
   readonly emailAddress = computed(() => this.emailAvailable() && this.canConfigureEmail()
     && this.addressSnapshotKey() === this.emailAddressContextKey() ? this.addressValue() : null);
   readonly emptyState = computed(() => {
-    if (this.emailAvailable() && this.canConfigureEmail() && !this.hasFilters() && !this.inbox.health()?.email?.configured)
+    if (this.emailAvailable() && this.canConfigureEmail() && !this.hasFilters() && !this.emailStatus()?.configured)
       return { title: 'Recibe tus facturas automáticamente por correo', description: 'Activa tu dirección Vendix y reenvía las facturas de tus proveedores. No necesitas compartir la contraseña de tu correo.', configure: true, clearFilters: false };
     return receivedInboxEmptyState(this.inbox.healthError() ? null : this.inbox.health(), this.hasFilters(), this.canConfigure());
   });
@@ -347,6 +361,11 @@ export class ReceivedDocumentsPageComponent {
       untracked(() => this.inbox.setProtected(protectedWork));
     });
     effect(() => {
+      const storeId = this.emailStoreId();
+      const enabled = this.emailAreaEnabled();
+      untracked(() => this.loadOrgEmailStatus(enabled ? storeId : null));
+    });
+    effect(() => {
       const key = this.emailAddressContextKey();
       untracked(() => { this.addressSnapshotKey.set(key); this.refreshEmailAddress(); });
     });
@@ -369,7 +388,7 @@ export class ReceivedDocumentsPageComponent {
     });
   }
   setAreaView(view: 'invoices' | 'not_processed' | 'history'): void {
-    if (this.scope !== 'store' || !this.canRead() || !this.scopeReady()) return;
+    if (!this.emailAreaEnabled() || !this.scopeReady()) return;
     if (this.areaChangeLocked()) return;
     this.areaView.set(view);
     // Invoice URL/search/filter/page and open manual buffers are untouched. Only the active area shows a paginator.
@@ -377,17 +396,17 @@ export class ReceivedDocumentsPageComponent {
   onEmailHistoryRequested(): void {
     const wizard = this.emailWizard();
     if (!wizard || wizard.busy() || wizard.tenantKey() !== this.tenantKey() || !this.scopeReady()
-      || this.scope !== 'store' || !this.canRead()) return;
+      || !this.emailAreaEnabled()) return;
     // Explicit user intent only; completion never closes the assistant.
     this.emailWizardOpen.set(false);
     this.areaView.set('not_processed');
   }
   onEmailForwardingRequested(): void {
     if (this.canConfigureEmail()) this.openEmailWizard();
-    else if (this.scope === 'store' && this.canRead()) this.toast.info('Pide a una persona autorizada que revise el reenvío de facturas de esta tienda.');
+    else if (this.emailAreaEnabled()) this.toast.info('Pide a una persona autorizada que revise el reenvío de facturas de esta tienda.');
   }
   onEmailDocumentRequested(id: number): void {
-    if (this.scope !== 'store' || !this.canRead() || !this.scopeReady() || this.areaView() === 'invoices'
+    if (!this.emailAreaEnabled() || !this.scopeReady() || this.areaView() === 'invoices'
       || this.emailMessages()?.tenantKey() !== this.tenantKey() || !Number.isSafeInteger(id) || id <= 0) return;
     // The child emits only an ID present in its current scoped metadata projection, never a hidden duplicate.
     this.openDocumentDetail(id);
@@ -447,12 +466,22 @@ export class ReceivedDocumentsPageComponent {
     if (this.emailAvailable() && this.canConfigureEmail() && this.inbox.health()?.dian_active) this.openEmailWizard();
     else this.openConfiguration();
   }
+  private loadOrgEmailStatus(storeId: number | null): void {
+    this.orgEmailStatusRequest?.unsubscribe();
+    this.orgEmailStatus.set(undefined);
+    if (this.scope !== 'organization' || storeId === null) return;
+    this.orgEmailStatusRequest = this.emailApi.status(storeId).pipe(timeout(20_000), takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (status) => { if (storeId === this.emailStoreId()) this.orgEmailStatus.set(status); },
+      error: () => { if (storeId === this.emailStoreId()) this.orgEmailStatus.set(undefined); },
+    });
+  }
   openEmailWizard(): void {
     if (!this.emailAvailable() || !this.canConfigureEmail() || this.inbox.health()?.dian_active !== true) return;
     this.emailWizardOpen.set(true);
   }
   onEmailCompleted(): void {
     // The wizard remains open; protected rows/new membership stay buffered until the user closes it.
+    this.loadOrgEmailStatus(this.emailStoreId());
     this.inbox.refreshAfterMutation();
     this.refreshEmailAddress();
   }
@@ -483,10 +512,10 @@ export class ReceivedDocumentsPageComponent {
     this.addressGeneration++;
     this.addressRequest?.unsubscribe();
     this.addressValue.set(null); this.addressError.set(null); this.addressCopyMessage.set(null);
-    if (!this.emailAvailable() || !this.canConfigureEmail() || !this.inbox.health()?.email?.configured) return;
+    if (!this.emailAvailable() || !this.canConfigureEmail() || !this.emailStatus()?.configured) return;
     const generation = this.addressGeneration;
     const key = this.emailAddressContextKey();
-    this.addressRequest = this.emailApi.configuration().pipe(timeout(20_000), takeUntilDestroyed(this.destroyRef)).subscribe({
+    this.addressRequest = this.emailApi.configuration(this.emailStoreId()).pipe(timeout(20_000), takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (configuration) => {
         if (generation !== this.addressGeneration || key !== this.emailAddressContextKey()) return;
         const address = configuration?.address;

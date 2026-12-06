@@ -135,6 +135,64 @@ describe('EnvironmentSwitchService (QUI-981)', () => {
     ]);
   });
 
+  // K11: «Entrar al panel de aliado» must leave the session in the partner
+  // app, so the reload boots with it and not with the sign-up ORG_ADMIN.
+  it('switches to the partner app, stores it as the boot environment and opens its merchants', async () => {
+    const http = TestBed.inject(HttpClient) as unknown as { post: jasmine.Spy };
+    http.post = jasmine.createSpy('post').and.returnValue(
+      of({
+        success: true,
+        data: { ...okResponse.data, updated_environment: 'API_PARTNER_ADMIN' },
+      }),
+    );
+
+    await expectAsync(
+      service.performEnvironmentSwitch('API_PARTNER_ADMIN'),
+    ).toBeResolvedTo(true);
+
+    expect(http.post).toHaveBeenCalledWith(
+      jasmine.stringMatching(/\/auth\/switch-environment$/),
+      { target_environment: 'API_PARTNER_ADMIN' },
+    );
+    expect(localStorage.setItem).toHaveBeenCalledWith(
+      'vendix_user_environment',
+      'API_PARTNER_ADMIN',
+    );
+    expect(log).toEqual([
+      'suspendOutlet',
+      'restoreAuthState',
+      'config:API_PARTNER_ADMIN',
+      'replaceRoutes',
+      'navigate:/admin/merchants',
+      'resumeOutlet',
+    ]);
+  });
+
+  it('keeps the organization switch as it was (same request, dashboard)', async () => {
+    const http = TestBed.inject(HttpClient) as unknown as { post: jasmine.Spy };
+    http.post = jasmine.createSpy('post').and.returnValue(
+      of({
+        success: true,
+        data: { ...okResponse.data, updated_environment: 'ORG_ADMIN' },
+      }),
+    );
+
+    await expectAsync(
+      service.performEnvironmentSwitch('ORG_ADMIN'),
+    ).toBeResolvedTo(true);
+
+    expect(http.post).toHaveBeenCalledWith(
+      jasmine.stringMatching(/\/auth\/switch-environment$/),
+      { target_environment: 'ORG_ADMIN' },
+    );
+    expect(localStorage.setItem).toHaveBeenCalledWith(
+      'vendix_user_environment',
+      'ORG_ADMIN',
+    );
+    expect(log).toContain('config:ORG_ADMIN');
+    expect(log).toContain('navigate:/admin/dashboard');
+  });
+
   it('remounts the outlet when the switch fails after it was suspended', async () => {
     switchResponds(okResponse);
     restoreAuthState.and.throwError('boom');

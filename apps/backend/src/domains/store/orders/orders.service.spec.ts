@@ -1813,6 +1813,33 @@ describe('OrdersService', () => {
       expect(codes).not.toContain('ready_for_pickup');
     });
 
+    it('does not offer dispatch_order on a processing counter (direct_delivery) kitchen order — it can never generate a remisión', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue({
+        id: 55,
+        state: 'processing',
+        delivery_type: 'direct_delivery',
+        shipping_method_id: null,
+        payment_form: '1',
+        grand_total: 20_000,
+        payments: [{ state: 'succeeded', amount: 20_000 }],
+        refunds: [],
+        order_items: [
+          {
+            id: 551,
+            item_type: 'prepared',
+            kitchen_ticket_items: [{ id: 1, status: 'delivered' }],
+          },
+        ],
+        order_promotions: [],
+        coupon_uses: [],
+      });
+
+      const order = await service.findOne(55);
+      const codes = ((order as any).available_actions as Array<{ code: string }>).map((action) => action.code);
+      expect(codes).not.toContain('dispatch_order');
+      expect(codes).not.toContain('collect_payment');
+    });
+
     it('attaches item-level available_actions (deliver/cancel/reverse_delivered/resend) per order item', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue({
         id: 51,
@@ -2457,6 +2484,149 @@ describe('OrdersService', () => {
         spy.mockRestore();
       }
     });
+
+    /**
+     * QUI-1158 r2 (P2-2): `POST /store/orders` (the controller passes
+     * `enforcePriceOverridePermission`) checks a declared edited price with the same rule as
+     * the POS charge. Catalog: 100 without taxes.
+     */
+    describe('QUI-1158 r2: precio editado declarado en POST /store/orders', () => {
+      const arrangeCatalog = (allowOverride: boolean, permissions: string[]) => {
+        const spy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          is_super_admin: false,
+          is_owner: false,
+          user_id: 55,
+          roles: ['cashier'],
+          permissions,
+          request_id: 'req-test-create-override',
+        } as any);
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [], cost_price: 50,
+        } as any);
+        mockPrismaService.products.findMany.mockResolvedValue([
+          {
+            id: 1,
+            price_unit_quantity: 1,
+            product_tax_assignments: [],
+            base_price: 100,
+            is_on_sale: false,
+            sale_price: null,
+            product_type: 'simple',
+          },
+        ] as any);
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          name: 'Test product',
+          allow_pos_price_override: allowOverride,
+        } as any);
+        mockPrismaService.orders.create.mockResolvedValue({
+          id: 902,
+          store_id: 1,
+          order_number: 'ORD-TEST-0003',
+          grand_total: 150,
+          currency: 'COP',
+          order_items: [
+            { product_id: 1, product_variant_id: null, quantity: 1, stock_units_consumed: null, products: { track_inventory: false } },
+          ],
+        } as any);
+        return spy;
+      };
+      const dtoAt = (finalUnitPrice: number) =>
+        ({
+          order_number: 'ORD-TEST-0003',
+          subtotal: finalUnitPrice,
+          tax_amount: 0,
+          total_amount: finalUnitPrice,
+          skip_schedule_validation: true,
+          items: [
+            {
+              product_id: 1,
+              product_name: 'Test product',
+              quantity: 1,
+              unit_price: finalUnitPrice,
+              total_price: finalUnitPrice,
+              tax_amount_item: 0,
+              tax_rate: 0,
+              final_unit_price: finalUnitPrice,
+              is_price_overridden: true,
+              price_override_reason: 'Precio negociado',
+            },
+          ],
+        }) as any;
+      const enforce = { enforcePriceOverridePermission: true };
+      const writtenLine = () =>
+        (mockPrismaService.orders.create.mock.calls[0][0] as any).data.order_items.create[0];
+      afterEach(() => {
+        mockPrismaService.products.findFirst.mockReset();
+        mockPrismaService.orders.create.mockReset();
+      });
+
+      it('con permiso y producto habilitado guarda el precio editado, el motivo y el autor', async () => {
+        const spy = arrangeCatalog(true, ['store:pos:price_override']);
+        try {
+          await service.create(dtoAt(150), { id: 55 }, enforce);
+          expect(writtenLine()).toMatchObject({
+            is_price_overridden: true,
+            price_override_reason: 'Precio negociado',
+            price_overridden_by_user_id: 55,
+          });
+          expect(Number(writtenLine().final_unit_price)).toBe(150);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('rechaza si el producto no permite editar el precio, sin crear la orden', async () => {
+        const spy = arrangeCatalog(false, ['store:pos:price_override']);
+        try {
+          await expect(service.create(dtoAt(150), { id: 55 }, enforce)).rejects.toMatchObject({
+            errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001',
+          });
+          expect(mockPrismaService.orders.create).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('rechaza si el usuario no tiene el permiso de editar precio en POS', async () => {
+        const spy = arrangeCatalog(true, []);
+        try {
+          await expect(service.create(dtoAt(150), { id: 55 }, enforce)).rejects.toMatchObject({
+            errorCode: 'AUTH_PERM_001',
+          });
+          expect(mockPrismaService.orders.create).not.toHaveBeenCalled();
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('un precio igual al del catálogo no es edición: no pide permiso y guarda la línea sin marca, motivo ni autor', async () => {
+        const spy = arrangeCatalog(false, []);
+        try {
+          await service.create(dtoAt(100), { id: 55 }, enforce);
+          expect(mockPrismaService.products.findFirst).not.toHaveBeenCalled();
+          const line = writtenLine();
+          expect(line.is_price_overridden).toBe(false);
+          expect(line.price_override_reason).toBeUndefined();
+          expect(line.price_overridden_by_user_id).toBeUndefined();
+          expect(Number(line.final_unit_price)).toBe(100);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+
+      it('los llamadores internos (cotización, Reservas) no pasan la opción y no repiten la compuerta', async () => {
+        const spy = arrangeCatalog(false, []);
+        try {
+          await service.create(dtoAt(150), { id: 55 });
+          expect(mockPrismaService.products.findFirst).not.toHaveBeenCalled();
+          expect(writtenLine().is_price_overridden).toBe(true);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    });
   });
 
   /**
@@ -2544,6 +2714,50 @@ describe('OrdersService', () => {
         spy.mockRestore();
       }
     });
+
+    it('QUI-1158 P2-1/P2-2: OrdersService.create con precio editado e IVA exclusivo 19% (cotización/reserva) despeja impuestos desde el bruto y guarda price_overridden_by_user_id', async () => {
+      const spy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        store_id: 1, organization_id: 1, is_super_admin: false, is_owner: false, user_id: 77, request_id: 'req-plan-4',
+      } as any);
+      try {
+        arrangePlanCreate(false);
+        const editedItem = markPlanLine(
+          {
+            product_id: 1,
+            product_name: 'Expedición (4 personas × $700.000)',
+            quantity: 1,
+            unit_price: 2800000,
+            total_price: 2800000,
+            final_unit_price: 2800000,
+            is_price_overridden: true,
+            price_override_reason: 'Precio de cotización COT-001',
+          },
+          3400000,
+        );
+        await service.create(
+          {
+            order_number: 'ORD-PLAN-EDIT-1',
+            subtotal: 2800000,
+            total_amount: 2800000,
+            skip_schedule_validation: true,
+            items: [editedItem],
+          } as any,
+          77,
+        );
+        const data = written();
+        const line = data.order_items.create[0];
+        expect(Number(data.grand_total)).toBe(2800000);
+        expect(Number(line.final_unit_price)).toBe(2800000);
+        expect(Number(line.unit_price)).toBeCloseTo(2352941.18, 2);
+        expect(Number(line.tax_amount_item)).toBeCloseTo(447058.82, 2);
+        expect(line.order_item_taxes.create[0].is_inclusive).toBe(false);
+        expect(line.is_price_overridden).toBe(true);
+        expect(line.price_override_reason).toBe('Precio de cotización COT-001');
+        expect(line.price_overridden_by_user_id).toBe(77);
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 
   describe('update — todo cambio de estado pasa por el seam de OrderFlowService', () => {
@@ -2616,6 +2830,68 @@ describe('OrdersService', () => {
         expect(mockPrismaService.orders.update).not.toHaveBeenCalled();
       },
     );
+
+    it('QUI-1151: cancelar desde el listado guarda el motivo que envía el listado y devuelve los avisos de la cancelación', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
+      const warning = 'La reserva BKG-7 tiene anticipo; cancélala desde Reservas.';
+      mockOrderFlowService.forceOrderState.mockResolvedValueOnce({
+        ...processingOrder,
+        state: 'cancelled',
+        warnings: [warning],
+      });
+      const reread = { id: 590, order_number: 'ORD590', state: 'cancelled' };
+      // `update` lee la orden con `findOne` al entrar y la relee tras forzar.
+      const findOne = jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValueOnce(processingOrder as any)
+        .mockResolvedValueOnce(reread as any);
+
+      const result = await service.update(590, {
+        state: 'cancelled',
+        reason: 'Cancelada desde el listado de órdenes',
+      } as any);
+
+      expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'cancelled', {
+        reason: 'Cancelada desde el listado de órdenes',
+      });
+      expect(result).toEqual({ ...reread, warnings: [warning] });
+      findOne.mockRestore();
+    });
+
+    it('QUI-1151: una cancelación sin motivo (p. ej. desde Reservas) conserva el texto genérico, no el del listado', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
+      mockOrderFlowService.forceOrderState.mockResolvedValueOnce({ ...processingOrder, state: 'cancelled' });
+      const reread = { id: 590, order_number: 'ORD590', state: 'cancelled' };
+      const findOne = jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValueOnce(processingOrder as any)
+        .mockResolvedValueOnce(reread as any);
+
+      await service.update(590, { state: 'cancelled' } as any);
+
+      expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'cancelled', {
+        reason: 'Transición manual desde la gestión de órdenes',
+      });
+      findOne.mockRestore();
+    });
+
+    it('QUI-1151: las demás transiciones del PATCH conservan su motivo y su respuesta', async () => {
+      mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
+      mockOrderFlowService.forceOrderState.mockResolvedValueOnce({ ...processingOrder, state: 'shipped' });
+      const reread = { id: 590, order_number: 'ORD590', state: 'shipped' };
+      const findOne = jest
+        .spyOn(service, 'findOne')
+        .mockResolvedValueOnce(processingOrder as any)
+        .mockResolvedValueOnce(reread as any);
+
+      const result = await service.update(590, { state: 'shipped' } as any);
+
+      expect(mockOrderFlowService.forceOrderState).toHaveBeenCalledWith(590, 'shipped', {
+        reason: 'Transición manual desde la gestión de órdenes',
+      });
+      expect(result).toBe(reread);
+      findOne.mockRestore();
+    });
 
     it('no fuerza nada cuando el estado pedido es el actual', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue(processingOrder);
@@ -3396,6 +3672,105 @@ describe('OrdersService', () => {
      * N1 (PR #1003): `PUT /orders/:id/editor` recrea las líneas igual que
      * `PUT /items`; mismo contrato para las adiciones de la línea.
      */
+    /**
+     * QUI-1123 pulido — POS «Editar orden»: as a cashier, when I schedule (or move) a
+     * 2-day tour while editing an order, it occupies its 2 days and the professional is
+     * checked like a POS sale; a reservation that does not move is saved as before.
+     */
+    describe('QUI-1123 pulido: reservas agendadas desde el editor', () => {
+      const tourLine = (booking: Record<string, unknown>) => ({
+        ...fullDto,
+        items: [{ ...fullDto.items[0], booking }],
+      });
+      let bookingsCreate: jest.Mock;
+      let bookingsUpdate: jest.Mock;
+      let resolveEditorSlot: jest.Mock;
+      const arrangeBookings = (existing: Record<string, unknown> | null) => {
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          service_pricing_type: 'per_session', requires_booking: true, requires_station: false, rental_pricing_mode: null,
+        } as any);
+        mockPrismaService.order_items.findMany.mockImplementation((async (args: any) =>
+          args?.select?.id ? [{ id: 61, product_id: 1, product_variant_id: null }] : []) as any);
+        bookingsCreate = jest.fn().mockResolvedValue({ id: 70 });
+        bookingsUpdate = jest.fn().mockResolvedValue({});
+        Object.assign(mockPrismaService.bookings as any, {
+          findFirst: jest.fn().mockResolvedValue(existing),
+          create: bookingsCreate,
+          update: bookingsUpdate,
+        });
+        resolveEditorSlot = jest.fn(async (_tx: unknown, input: any) => {
+          input.booking.end_time = '09:00';
+          return { endDate: '2030-01-12', providerId: 5 };
+        });
+        (service as any).orderLineBookings = { resolveEditorSlot, quotePlanLine: jest.fn().mockResolvedValue(null) };
+      };
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+        for (const key of ['findFirst', 'create', 'update']) delete (mockPrismaService.bookings as any)[key];
+        mockPrismaService.order_items.findMany.mockReset();
+      });
+
+      it('un tour de 2 días agendado desde el editor se guarda con end_date D+2 y el validador del POS', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings(null);
+          await service.updateOrderFromEditor(500, tourLine({ provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '09:00' }));
+          expect(resolveEditorSlot).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ storeId: 1, productId: 1, productVariantId: null, customerId: 99 }),
+          );
+          expect(bookingsCreate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({
+                date: new Date('2030-01-10'), start_time: '09:00', end_time: '09:00', end_date: new Date('2030-01-12'), provider_id: 5,
+              }),
+            }),
+          );
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('reagendar el tour desde el editor recalcula el fin y no choca consigo mismo', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings({ id: 31, product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2030-01-10T00:00:00Z'), start_time: '09:00', end_time: '09:00' });
+          await service.updateOrderFromEditor(500, tourLine({ booking_id: 31, provider_id: 5, date: '2030-01-15', start_time: '14:00', end_time: '14:00' }));
+          expect(resolveEditorSlot).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ excludeBookingId: 31, booking: expect.objectContaining({ date: '2030-01-15', start_time: '14:00' }) }),
+          );
+          expect(bookingsUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ date: new Date('2030-01-15'), end_date: new Date('2030-01-12') }) }),
+          );
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('no regresión: una reserva que no se mueve se guarda como antes (sin revalidar ni tocar end_date)', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings({ id: 31, product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2030-01-10T00:00:00Z'), start_time: '06:00', end_time: '06:00' });
+          // The POS resends the day-long fallback end time; the booking does not move.
+          await service.updateOrderFromEditor(500, tourLine({ booking_id: 31, provider_id: 5, date: '2030-01-10', start_time: '06:00', end_time: '23:59' }));
+          expect(resolveEditorSlot).not.toHaveBeenCalled();
+          const data = bookingsUpdate.mock.calls[0][0].data;
+          expect(data).not.toHaveProperty('end_date');
+          expect(data.end_time).toBe('23:59');
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+    });
+
     describe('N1: adiciones del borrador en el editor', () => {
       const optionRow = {
         id: 501,
@@ -5429,6 +5804,553 @@ describe('OrdersService', () => {
           .map((call: any[]) => call[0]?.data)
           .find((data: any) => data?.grand_total != null);
         expect(Number(header.grand_total)).toBe(3400000);
+      });
+
+      it('QUI-1158 modo Plan con precio editado autorizado: conserva final_unit_price, despeja IVA y actualiza etiqueta por persona', async () => {
+        arrangeBooking();
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Expedición Cabo de la Vela',
+          allow_pos_price_override: true,
+        });
+        const ctxSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 5,
+          roles: ['cashier'],
+          permissions: ['store:pos:price_override'],
+        } as any);
+        try {
+          lineBookings.quotePlanLine.mockResolvedValue({
+            price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: 'Expedición Cabo de la Vela',
+          });
+          const planBlock = { date: '2030-01-10', pax_adults: 4 };
+          await service.updateOrderItems(700, {
+            items: [{
+              ...serviceLine,
+              unit_price: 2352941.18,
+              total_price: 2352941.18,
+              final_unit_price: 2800000,
+              is_price_overridden: true,
+              price_override_reason: 'Precio negociado',
+              booking: planBlock,
+            }],
+          } as any);
+
+          const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+          expect(created).toMatchObject({
+            product_name: 'Expedición Cabo de la Vela (4 personas × $700.000)',
+            is_price_overridden: true,
+            price_override_reason: 'Precio negociado',
+            price_overridden_by_user_id: 5,
+          });
+          expect(Number(created.final_unit_price)).toBe(2800000);
+          expect(Number(created.unit_price)).toBeCloseTo(2352941.18, 2);
+          expect(Number(created.total_price) + Number(created.tax_amount_item)).toBeCloseTo(2800000, 2);
+          const header = mockPrismaService.orders.update.mock.calls
+            .map((call: any[]) => call[0]?.data)
+            .find((data: any) => data?.grand_total != null);
+          expect(Number(header.grand_total)).toBe(2800000);
+        } finally {
+          ctxSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1158 modo Plan con precio editado rechaza si allow_pos_price_override es false o falta permiso', async () => {
+        arrangeBooking();
+        lineBookings.quotePlanLine.mockResolvedValue({
+          price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: 'Expedición Cabo de la Vela',
+        });
+        const planBlock = { date: '2030-01-10', pax_adults: 4 };
+        const overrideItem = {
+          ...serviceLine,
+          unit_price: 2800000,
+          total_price: 2800000,
+          final_unit_price: 2800000,
+          is_price_overridden: true,
+          booking: planBlock,
+        };
+
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Expedición Cabo de la Vela',
+          allow_pos_price_override: false,
+        });
+        await expect(
+          service.updateOrderItems(700, { items: [overrideItem] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Expedición Cabo de la Vela',
+          allow_pos_price_override: true,
+        });
+        const ctxSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 5,
+          roles: ['cashier'],
+          permissions: [],
+        } as any);
+        try {
+          await expect(
+            service.updateOrderItems(700, { items: [overrideItem] } as any),
+          ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+        } finally {
+          ctxSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1158 P1-1: plan con final_unit_price igual al precio del catálogo no dispara la compuerta de permiso', async () => {
+        arrangeBooking();
+        lineBookings.quotePlanLine.mockResolvedValue({
+          price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: 'Expedición Cabo de la Vela',
+        });
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Expedición Cabo de la Vela',
+          allow_pos_price_override: false,
+        });
+        const ctxSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 12,
+          roles: ['cashier'],
+          permissions: [],
+        } as any);
+        try {
+          const planBlock = { date: '2030-01-10', pax_adults: 4 };
+          await service.updateOrderItems(700, {
+            items: [{
+              ...serviceLine,
+              unit_price: 2857142.86,
+              total_price: 2857142.86,
+              final_unit_price: 3400000,
+              is_price_overridden: true,
+              price_override_reason: 'Bandera colgada',
+              booking: planBlock,
+            }],
+          } as any);
+
+          const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+          expect(created.is_price_overridden).toBe(false);
+          expect(created.price_override_reason).toBeUndefined();
+          expect(created.price_overridden_by_user_id).toBeUndefined();
+          expect(Number(created.final_unit_price)).toBe(3400000);
+        } finally {
+          ctxSpy.mockRestore();
+        }
+      });
+
+      /**
+       * QUI-1158 r2 (P2-1): a reservation made from Reservas and opened in the POS comes back
+       * with `booking_id` (no schedule block) and the name the cart knows. After the cashier
+       * edits its price, order, ticket and invoice show the per-person price of the edit.
+       */
+      describe('QUI-1158 r2: paquete de una reserva abierta en el POS (booking_id)', () => {
+        const keptBooking = {
+          id: 33,
+          product_id: 1,
+          product_variant_id: null,
+          date: new Date('2030-01-10T00:00:00.000Z'),
+          departure_id: null,
+          pax_adults: 4,
+          pax_children: 0,
+        };
+        const keptLine = (extra: Record<string, unknown>) => ({
+          ...serviceLine,
+          product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+          unit_price: 2352941.18,
+          total_price: 2352941.18,
+          booking_id: 33,
+          ...extra,
+        });
+        const arrangeKept = () => {
+          arrangeBooking();
+          mockPrismaService.bookings.findMany.mockResolvedValue([keptBooking] as any);
+          lineBookings.quotePlanLine.mockResolvedValue({
+            price: 3400000, unitPrice: 850000, priceMode: 'per_person', totalPax: 4, productName: 'Expedición Cabo de la Vela',
+          });
+          mockPrismaService.products.findFirst.mockResolvedValue({
+            id: 1, name: 'Expedición Cabo de la Vela', allow_pos_price_override: true,
+          });
+          return jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+            store_id: 1, organization_id: 1, user_id: 5, roles: ['cashier'], permissions: ['store:pos:price_override'],
+          } as any);
+        };
+        afterEach(() => {
+          mockPrismaService.bookings.findMany.mockReset();
+          mockPrismaService.bookings.findMany.mockResolvedValue([]);
+        });
+
+        it('el precio editado renombra la línea con el precio por persona de la edición', async () => {
+          const ctxSpy = arrangeKept();
+          try {
+            await service.updateOrderItems(700, {
+              items: [keptLine({ final_unit_price: 2800000, is_price_overridden: true })],
+            } as any);
+
+            expect(mockPrismaService.bookings.findMany).toHaveBeenCalledWith(
+              expect.objectContaining({
+                where: expect.objectContaining({ id: { in: [33] }, store_id: 1, order_id: 700 }),
+              }),
+            );
+            expect(lineBookings.quotePlanLine).toHaveBeenCalledWith(mockPrismaService, {
+              storeId: 1,
+              productId: 1,
+              productVariantId: null,
+              block: { date: '2030-01-10', departure_id: null, pax_adults: 4, pax_children: 0 },
+            });
+            const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+            expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
+            expect(Number(created.final_unit_price)).toBe(2800000);
+            expect(created.is_price_overridden).toBe(true);
+          } finally {
+            ctxSpy.mockRestore();
+          }
+        });
+
+        it('sin el precio que cobra la línea, conserva el nombre que trae y no cotiza el plan', async () => {
+          const ctxSpy = arrangeKept();
+          try {
+            await service.updateOrderItems(700, { items: [keptLine({})] } as any);
+
+            expect(lineBookings.quotePlanLine).not.toHaveBeenCalled();
+            const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+            expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $850.000)');
+          } finally {
+            ctxSpy.mockRestore();
+          }
+        });
+
+        it('si hoy el plan no se puede cotizar (salida cerrada), guarda la edición con el nombre que trae', async () => {
+          const ctxSpy = arrangeKept();
+          lineBookings.quotePlanLine.mockRejectedValue(
+            new VendixHttpException(ErrorCodes.POS_BOOKING_INVALID, 'Salida cerrada'),
+          );
+          try {
+            await service.updateOrderItems(700, {
+              items: [keptLine({ final_unit_price: 2800000, is_price_overridden: true })],
+            } as any);
+
+            const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+            expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $850.000)');
+            expect(Number(created.final_unit_price)).toBe(2800000);
+          } finally {
+            ctxSpy.mockRestore();
+          }
+        });
+
+        /**
+         * QUI-1158 r3 (P3-1): adding another item re-sends the package line at the price the
+         * order already charges. It keeps its stored label and the plan is not quoted again,
+         * even if the cart sends the catalog name or today's plan would quote another label.
+         */
+        it('sin cambio de precio conserva la etiqueta guardada y no vuelve a cotizar el plan', async () => {
+          const ctxSpy = arrangeKept();
+          mockPrismaService.order_items.findMany.mockResolvedValue([{
+            id: 61,
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Expedición Cabo de la Vela (4 personas × $700.000)',
+            unit_price: '2352941.18',
+            tax_amount_item: '447058.82',
+            final_unit_price: '2800000.00',
+          }] as any);
+          try {
+            await service.updateOrderItems(700, {
+              items: [
+                keptLine({
+                  product_name: 'Expedición Cabo de la Vela',
+                  final_unit_price: 2800000,
+                  is_price_overridden: true,
+                }),
+              ],
+            } as any);
+
+            expect(lineBookings.quotePlanLine).not.toHaveBeenCalled();
+            const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+            expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
+            expect(Number(created.final_unit_price)).toBe(2800000);
+          } finally {
+            ctxSpy.mockRestore();
+          }
+        });
+
+        it('con precio distinto al que guarda la orden sí renombra con el precio por persona nuevo', async () => {
+          const ctxSpy = arrangeKept();
+          mockPrismaService.order_items.findMany.mockResolvedValue([{
+            id: 61,
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Expedición Cabo de la Vela (4 personas × $850.000)',
+            unit_price: '2857142.86',
+            tax_amount_item: '542857.14',
+            final_unit_price: '3400000.00',
+          }] as any);
+          try {
+            await service.updateOrderItems(700, {
+              items: [keptLine({ final_unit_price: 2800000, is_price_overridden: true })],
+            } as any);
+
+            expect(lineBookings.quotePlanLine).toHaveBeenCalledTimes(1);
+            const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+            expect(created.product_name).toBe('Expedición Cabo de la Vela (4 personas × $700.000)');
+          } finally {
+            ctxSpy.mockRestore();
+          }
+        });
+      });
+
+      it('QUI-1158 P1-1: mesero sin permiso puede cambiar cantidad de una línea ya editada en mesa/orden adoptada sin error 403/400 y conserva el autor original', async () => {
+        arrange();
+        mockPrismaService.orders.findUnique.mockResolvedValue({
+          id: 700,
+          order_items: [
+            {
+              product_id: 1,
+              product_variant_id: null,
+              quantity: 1,
+              weight: null,
+              price_unit_quantity: null,
+              applied_price_tier_id: null,
+              unit_price: '7563.03',
+              total_price: '7563.03',
+              tax_rate: '0.19',
+              tax_amount_item: '1436.97',
+              final_unit_price: '9000.00',
+              is_price_overridden: true,
+              price_override_reason: 'Cortesía supervisor',
+              price_overridden_by_user_id: 42,
+              order_item_taxes: [],
+              products: { id: 1, track_inventory: false },
+            },
+          ],
+        } as any);
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Test product',
+          allow_pos_price_override: false,
+        });
+        const ctxSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 88,
+          roles: ['waiter'],
+          permissions: [],
+        } as any);
+        try {
+          await service.updateOrderItems(700, {
+            items: [
+              {
+                product_id: 1,
+                product_name: 'Test product',
+                quantity: 2,
+                unit_price: 7563.03,
+                total_price: 15126.06,
+                final_unit_price: 9000,
+                is_price_overridden: true,
+                price_override_reason: 'Cortesía supervisor',
+              },
+            ],
+          } as any);
+
+          const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+          expect(created.quantity).toBe(2);
+          expect(Number(created.final_unit_price)).toBe(9000);
+          expect(created.is_price_overridden).toBe(true);
+          expect(created.price_override_reason).toBe('Cortesía supervisor');
+          expect(created.price_overridden_by_user_id).toBe(42);
+        } finally {
+          ctxSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1158 P1-1: mesero sin permiso agrega otra unidad con precio de catálogo aunque el cliente mande is_price_overridden=true colgada', async () => {
+        arrange();
+        mockPrismaService.orders.findUnique.mockResolvedValue({
+          id: 700,
+          order_items: [
+            {
+              product_id: 1,
+              product_variant_id: null,
+              quantity: 1,
+              weight: null,
+              price_unit_quantity: null,
+              applied_price_tier_id: null,
+              unit_price: '7563.03',
+              total_price: '7563.03',
+              tax_rate: '0.19',
+              tax_amount_item: '1436.97',
+              final_unit_price: '9000.00',
+              is_price_overridden: true,
+              price_override_reason: 'Cortesía supervisor',
+              price_overridden_by_user_id: 42,
+              order_item_taxes: [],
+              products: { id: 1, track_inventory: false },
+            },
+          ],
+        } as any);
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Test product',
+          allow_pos_price_override: false,
+        });
+        const ctxSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 88,
+          roles: ['waiter'],
+          permissions: [],
+        } as any);
+        try {
+          await service.updateOrderItems(700, {
+            items: [
+              {
+                product_id: 1,
+                product_name: 'Test product',
+                quantity: 2,
+                unit_price: 10000,
+                total_price: 20000,
+                final_unit_price: 11900,
+                is_price_overridden: true,
+                price_override_reason: 'Cortesía supervisor',
+              },
+            ],
+          } as any);
+
+          const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+          expect(created.quantity).toBe(2);
+          expect(Number(created.final_unit_price)).toBe(11900);
+          expect(created.is_price_overridden).toBe(false);
+          expect(created.price_override_reason).toBeUndefined();
+          expect(created.price_overridden_by_user_id).toBeUndefined();
+        } finally {
+          ctxSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1158 P1-1/P2-1: editar el precio de una línea no-plan valida flag + permiso y registra price_overridden_by_user_id', async () => {
+        arrange();
+        const editedLine = {
+          product_id: 1,
+          product_name: 'Test product',
+          quantity: 1,
+          unit_price: 6722.69,
+          total_price: 6722.69,
+          final_unit_price: 8000,
+          is_price_overridden: true,
+          price_override_reason: 'Ajuste en mesa',
+        };
+
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Test product',
+          allow_pos_price_override: false,
+        });
+        await expect(
+          service.updateOrderItems(700, { items: [editedLine] } as any),
+        ).rejects.toMatchObject({ errorCode: 'POS_PRICE_OVERRIDE_NOT_ALLOWED_001' });
+
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          id: 1,
+          name: 'Test product',
+          allow_pos_price_override: true,
+        });
+        const noPermSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 88,
+          roles: ['cashier'],
+          permissions: [],
+        } as any);
+        try {
+          await expect(
+            service.updateOrderItems(700, { items: [editedLine] } as any),
+          ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+        } finally {
+          noPermSpy.mockRestore();
+        }
+
+        const withPermSpy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+          store_id: 1,
+          organization_id: 1,
+          user_id: 55,
+          roles: ['cashier'],
+          permissions: ['store:pos:price_override'],
+        } as any);
+        try {
+          await service.updateOrderItems(700, { items: [editedLine] } as any);
+          const created = mockPrismaService.order_items.create.mock.calls[0][0].data;
+          expect(Number(created.final_unit_price)).toBe(8000);
+          expect(created.is_price_overridden).toBe(true);
+          expect(created.price_override_reason).toBe('Ajuste en mesa');
+          expect(created.price_overridden_by_user_id).toBe(55);
+        } finally {
+          withPermSpy.mockRestore();
+        }
+      });
+
+      it('QUI-1158 P2-1/P2-2: conversión de cotización/reserva con precio editado e IVA exclusivo 19% despeja impuestos desde el bruto y registra price_overridden_by_user_id', async () => {
+        const rates = new Map<number, any[]>([
+          [
+            1,
+            [
+              {
+                id: 12,
+                name: 'IVA 19% excl',
+                rate: 0.19,
+                is_compound: false,
+                tax_type: 'iva',
+                is_inclusive: false,
+              },
+            ],
+          ],
+        ]);
+        const planned = (service as any).planServerOrderLine(
+          {
+            product_id: 1,
+            quantity: 2,
+            unit_price: 84033.61,
+            total_price: 168067.22,
+            final_unit_price: 100000,
+            is_price_overridden: true,
+          },
+          null,
+          rates,
+          new Map(),
+          100000, // catalog shelf 100.000 + 19% excl = 119.000 gross
+          'orders.create',
+        );
+        expect(planned.final_unit_price).toBe(100000);
+        expect(planned.unit_price).toBeCloseTo(84033.62, 2);
+        expect(planned.tax_amount_item).toBeCloseTo(15966.38, 2);
+        expect(planned.total_price).toBeCloseTo(168067.24, 2);
+        expect(planned.line_tax_total).toBeCloseTo(31932.76, 2);
+        expect(planned.total_price + planned.line_tax_total).toBeCloseTo(200000, 2);
+        expect(planned.taxes[0].is_inclusive).toBe(false);
+
+        // Si el precio coincide con el bruto de catálogo (119.000), no entra en editedGross
+        // y suma el 19% exclusivo sobre la base normalmente.
+        const atCatalog = (service as any).planServerOrderLine(
+          {
+            product_id: 1,
+            quantity: 1,
+            unit_price: 100000,
+            total_price: 100000,
+            final_unit_price: 119000,
+            is_price_overridden: true,
+          },
+          null,
+          rates,
+          new Map(),
+          100000,
+          'orders.create',
+        );
+        expect(atCatalog.source).toBe('exclusive_base');
+        expect(atCatalog.unit_price).toBe(100000);
+        expect(atCatalog.tax_amount_item).toBe(19000);
+        expect(atCatalog.final_unit_price).toBe(119000);
       });
 
       it('modo Plan con variante: la cotización del plan lleva la variante de la línea', async () => {

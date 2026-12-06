@@ -35,6 +35,11 @@ import {
   CurrencyFormatService,
 } from '../../../../../shared/pipes/currency';
 import { extractApiError } from '../../../../../shared/utils/http-error.util';
+import {
+  FREE_SERVICE_LABEL,
+  isFreeService,
+  showsFreeServiceLabel,
+} from '../../../../../shared/utils/free-service.util';
 import { Router } from '@angular/router';
 
 import {
@@ -85,6 +90,7 @@ import { SerialNumbersService } from '../../serial-numbers/services/serial-numbe
 import { PosCashRegisterService } from '../services/pos-cash-register.service';
 import { PosApiService } from '../services/pos-api.service';
 import { StockSourcingSuggestionResponse } from '../models/sourcing.model';
+import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { environment } from '../../../../../../environments/environment';
 import {
   selectAccessToken,
@@ -550,6 +556,8 @@ function isMultiTokenQuery(query: string): boolean {
                       <span class="text-[10px] text-slate-400 line-through font-normal">
                         {{ product.final_price | currency }}
                       </span>
+                    } @else if (showsFreeServiceLabel(product)) {
+                      <span>{{ freeServiceLabel }}</span>
                     } @else {
                       <span>{{ promotionalPrice(product) | currency }}</span>
                     }
@@ -829,6 +837,13 @@ function isMultiTokenQuery(query: string): boolean {
                             {{ product.final_price | currency }}
                           </span>
                         </div>
+                      } @else if (showsFreeServiceLabel(product)) {
+                        <span
+                          class="text-slate-900 font-black text-sm sm:text-base leading-tight truncate"
+                          [title]="freeServiceLabel"
+                        >
+                          {{ freeServiceLabel }}
+                        </span>
                       } @else {
                         <span
                           class="text-slate-900 font-black text-sm sm:text-base leading-tight truncate"
@@ -1327,6 +1342,11 @@ export class PosProductSelectionComponent {
   private store = inject(Store);
   private menuFilter = inject(MenuFilterService);
   private currencyService = inject(CurrencyFormatService);
+  /** QUI-1160: servicio de $0 se muestra «Sin costo». */
+  protected readonly isFreeService = isFreeService;
+  /** QUI-1160 pulido: plan, variantes o tarifa de estación muestran su precio. */
+  protected readonly showsFreeServiceLabel = showsFreeServiceLabel;
+  protected readonly freeServiceLabel = FREE_SERVICE_LABEL;
   private scaleService = inject(PosScaleService);
   private saleUnitService = inject(PosSaleUnitService);
   private restaurantIntegration = inject(PosRestaurantIntegrationService);
@@ -2236,7 +2256,9 @@ export class PosProductSelectionComponent {
     // E.4 (F-069) — al tope: la elección ya se hizo aunque el flujo derive
     // (variantes/booking/precio). Fire-and-forget, jamás bloquea la venta.
     this.emitSearchSelection(product);
-    if (product.price <= 0) {
+    // QUI-1160: un servicio puede valer $0 («Sin costo»); solo los productos
+    // siguen exigiendo un precio de venta mayor a 0.
+    if (product.price <= 0 && !isFreeService(product)) {
       this.dialogService
         .confirm({
           title: 'Precio no configurado',
@@ -2260,10 +2282,10 @@ export class PosProductSelectionComponent {
       return;
     }
 
-    // CP-POS-SVC-BOOKING-001 — When selecting a service or booking-required product,
-    // intercept and emit bookingRequired so the scheduler modal opens to configure
-    // date, time, provider, and location before adding to cart.
-    if (product.product_type === 'service' || product.requires_booking === true) {
+    // CP-POS-SVC-BOOKING-001 — A bookable service (or a station rental) opens the
+    // scheduler to configure date, time, provider and location before adding to cart.
+    // QUI-1156: a service that is not bookable goes straight to the cart, no agenda.
+    if (posProductNeedsSchedule(product)) {
       this.bookingRequired.emit({ product, variant: null });
       return;
     }
@@ -2371,7 +2393,7 @@ export class PosProductSelectionComponent {
     if (!product) return;
     if (this.blockedWithoutRegister()) return;
 
-    if (product.product_type === 'service' || product.requires_booking === true) {
+    if (posProductNeedsSchedule(product)) {
       this.bookingRequired.emit({ product, variant });
       return;
     }

@@ -1,3 +1,5 @@
+import type { PendingItem } from './fiscal-pending.model';
+
 export type FiscalArea = 'invoicing' | 'accounting' | 'payroll';
 export type FiscalStatusState = 'INACTIVE' | 'WIP' | 'ACTIVE' | 'LOCKED';
 
@@ -56,6 +58,8 @@ export interface FiscalStatusReadResult {
     store_name: string;
     fiscal_status: FiscalStatusBlock;
   }>;
+  /** F5: `finalize` ya no falla por pasos faltantes: responde lo que queda pendiente. */
+  pending?: PendingItem[];
 }
 
 export const FISCAL_AREAS: FiscalArea[] = [
@@ -82,6 +86,17 @@ export const FISCAL_STEP_LABELS: Record<FiscalWizardStepId, string> = {
   payroll_config: 'Nómina',
   validation: 'Validación',
 };
+
+/**
+ * Human label of a wizard step. Unknown keys (a newer backend) are humanized
+ * (`tax_review` → «Tax review») so the raw snake_case key never reaches the UI.
+ */
+export function fiscalStepLabel(step: string): string {
+  const known = FISCAL_STEP_LABELS[step as FiscalWizardStepId];
+  if (known) return known;
+  const words = step.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : '';
+}
 
 export const REQUIRED_STEPS_BY_AREA: Record<FiscalArea, FiscalWizardStepId[]> =
   {
@@ -168,6 +183,101 @@ export type FiscalStageRequirement =
   | { area: FiscalArea | 'any' }
   | { step: FiscalWizardStepId };
 
+/**
+ * API surface of the logged-in app: ORG_ADMIN talks to `/organization/*`,
+ * every other app to `/store/*`. Decides both the fiscal-status URL and the
+ * permission its backend guard checks, so they can never diverge.
+ */
+export type FiscalStatusScope = 'store' | 'organization';
+
+export function fiscalStatusScopeFor(appType: string | null | undefined): FiscalStatusScope {
+  return appType === 'ORG_ADMIN' ? 'organization' : 'store';
+}
+
+/**
+ * Permission that lets a user configure fiscal management (run the wizard,
+ * finalize an area) on each surface. They are NOT interchangeable: the store
+ * endpoints check the store permission and the organization endpoints the
+ * organization one, so a store admin holding only the organization permission
+ * would get 403 from `/store/settings/fiscal-status`.
+ */
+export const FISCAL_MANAGEMENT_PERMISSION_BY_SCOPE: Readonly<Record<FiscalStatusScope, string>> = {
+  store: 'store:settings:fiscal_status:write',
+  organization: 'organization:settings:fiscal_status:write',
+};
+
+/** Fiscal management permission required in the given app. */
+export function fiscalManagementPermissionFor(appType: string | null | undefined): string {
+  return FISCAL_MANAGEMENT_PERMISSION_BY_SCOPE[fiscalStatusScopeFor(appType)];
+}
+
+/**
+ * Roles trusted to manage fiscal setup without the explicit permission.
+ * `fiscalManagementGuard` and `MenuFilterService` share it so the wizard route
+ * and its sidebar entry never disagree.
+ */
+export const FISCAL_MANAGEMENT_TRUSTED_ROLES: readonly string[] = [
+  'owner',
+  'super_admin',
+  'STORE_OWNER',
+  'ORG_OWNER',
+];
+
+/** What `canManageFiscal` reads from the auth facade. */
+export interface FiscalManagementAccess {
+  hasAnyRole(roles: string[]): boolean;
+  hasPermission(permission: string): boolean;
+  selectedAppType(): string | null | undefined;
+}
+
+/**
+ * "May manage fiscal setup in the current app": a trusted role or the fiscal
+ * management permission of the app (store or organization, never
+ * interchangeable). Single rule for `fiscalManagementGuard` (wizard route) and
+ * the «Asistente fiscal» sidebar entry.
+ */
+export function canManageFiscal(access: FiscalManagementAccess): boolean {
+  return (
+    access.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES]) ||
+    access.hasPermission(fiscalManagementPermissionFor(access.selectedAppType()))
+  );
+}
+
+/** Organization fields that decide its fiscal scope. */
+export interface FiscalScopeSource {
+  fiscal_scope?: string | null;
+  operating_scope?: string | null;
+  account_type?: string | null;
+}
+
+/**
+ * DT-17: the one default of `fiscal_scope` in the frontend (selectors, facade
+ * and menu filter). The column is NOT NULL (default STORE), so the fallbacks
+ * only apply to a payload without it.
+ */
+export function resolveFiscalScope(
+  organization: FiscalScopeSource | null | undefined,
+): 'STORE' | 'ORGANIZATION' {
+  const value =
+    organization?.fiscal_scope ??
+    organization?.operating_scope ??
+    (organization?.account_type === 'MULTI_STORE_ORG' ? 'ORGANIZATION' : 'STORE');
+  return value === 'ORGANIZATION' ? 'ORGANIZATION' : 'STORE';
+}
+
+/**
+ * Placeholder for "may manage fiscal setup in the current app": resolved at
+ * check time to `fiscalManagementPermissionFor(appType)` or a trusted role.
+ */
+export const FISCAL_MANAGEMENT_REQUIREMENT = { fiscalManagement: true } as const;
+
+/**
+ * One permission requirement of a fiscal setup screen: a literal permission or
+ * the app-scoped fiscal management requirement. A screen's requirements must
+ * ALL be satisfied.
+ */
+export type FiscalSetupRequirement = string | typeof FISCAL_MANAGEMENT_REQUIREMENT;
+
 export interface FiscalStageRouteGate {
   /** Route of the sidebar leaf; it also gates every URL below it. */
   route: string;
@@ -178,6 +288,12 @@ export interface FiscalStageRouteGate {
    * the screens the wizard sends the owner to).
    */
   setupRoutes?: string[];
+  /**
+   * What a non-owner needs to configure the stage: every requirement must be
+   * met. Shared by the sidebar setup entry and its URLs, so the menu and
+   * `panelUiGuard` never disagree.
+   */
+  setupPermissions?: readonly FiscalSetupRequirement[];
   /** Read-only surface a permissioned reader keeps while the stage is missing. */
   readFallback?: { permission: string; route: string };
 }
@@ -194,6 +310,8 @@ export const FISCAL_STAGE_ROUTE_GATES: readonly FiscalStageRouteGate[] = [
     route: '/admin/fiscal',
     requires: { area: 'any' },
     setupRoutes: ['/admin/fiscal/wizard', '/admin/fiscal/activation'],
+    // Same rule as `fiscalManagementGuard`, the guard of the wizard route.
+    setupPermissions: [FISCAL_MANAGEMENT_REQUIREMENT],
   },
   { route: '/admin/taxes', requires: { step: 'default_taxes' } },
   {
@@ -204,6 +322,9 @@ export const FISCAL_STAGE_ROUTE_GATES: readonly FiscalStageRouteGate[] = [
       '/admin/invoicing/dian-config',
       '/admin/invoicing/resolutions',
     ],
+    // The activation screen saves through `invoicing:write` (dian-config) and
+    // reads/finalizes the area through the fiscal status endpoints.
+    setupPermissions: ['invoicing:write', FISCAL_MANAGEMENT_REQUIREMENT],
     readFallback: {
       permission: 'invoicing:received:read',
       route: '/admin/invoicing/received-documents',
@@ -223,6 +344,11 @@ export function fiscalStageGateForRoute(
 ): FiscalStageRouteGate | null {
   if (!route) return null;
   return FISCAL_STAGE_ROUTE_GATES.find((gate) => gate.route === route) ?? null;
+}
+
+/** Setup requirements of the gate on `route` (empty when it has none). */
+export function fiscalSetupPermissionsFor(route: string): readonly FiscalSetupRequirement[] {
+  return fiscalStageGateForRoute(route)?.setupPermissions ?? [];
 }
 
 /** Gate covering a URL (query and fragment ignored), or null. */

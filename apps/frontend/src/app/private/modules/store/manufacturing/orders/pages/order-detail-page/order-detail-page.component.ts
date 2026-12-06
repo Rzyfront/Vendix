@@ -10,7 +10,6 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { EMPTY, Subject, Subscription } from 'rxjs';
 import { catchError, switchMap, tap } from 'rxjs/operators';
-import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 
 import {
   BadgeComponent,
@@ -20,6 +19,7 @@ import {
   StickyHeaderActionButton,
   StickyHeaderComponent,
   ToastService,
+  TooltipComponent,
 } from '../../../../../../../shared/components/index';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
@@ -53,6 +53,7 @@ const LIST_ROUTE = '/admin/manufacturing/orders';
     CardComponent,
     BadgeComponent,
     IconComponent,
+    TooltipComponent,
     CurrencyPipe,
     CompleteOrderModalComponent,
     ProductionSaleLinesComponent,
@@ -62,14 +63,12 @@ const LIST_ROUTE = '/admin/manufacturing/orders';
 export class OrderDetailPageComponent implements OnInit {
   private readonly ordersService = inject(ManufacturingOrdersService);
   private readonly settingsService = inject(ManufacturingSettingsService);
-  private readonly productionOrdersService = inject(ProductionOrdersService);
   private readonly toastService = inject(ToastService);
   private readonly dialogService = inject(DialogService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly sse = inject(ProductionSseService);
-  private readonly auth = inject(AuthFacade);
 
   /** Id of the order on screen; SSE events and silent reloads follow it. */
   private currentId: number | null = null;
@@ -230,32 +229,36 @@ export class OrderDetailPageComponent implements OnInit {
     this.orderRequests.next({ id: orderId, silent });
   }
 
-  /** Only orders born from a sale have the "Pedido de venta" section. */
+  /**
+   * Only orders born from a sale have the "Pedido de venta" section. It always
+   * reads Planta's own endpoint (`manufacturing-orders/:id/sale-detail`): it
+   * passes Planta's guards in every store, while the restaurant endpoint fails
+   * in Planta-only stores and depends on restaurant permissions elsewhere.
+   */
   private loadSaleDetail(order: ManufacturingOrder): void {
     this.saleDetailSub?.unsubscribe();
     if (order.order_id == null) {
       this.saleDetail.set(null);
       return;
     }
-    if (!this.auth.isRestaurant()) {
-      // Planta-only store: the restaurant endpoint (`store/production-orders/:id`)
-      // fails its industry guard. The manufacturing order already carries the
-      // sale link; the lines and add-ons need a manufacturing detail endpoint.
+    // First load of this order: show the sale link right away. On reloads of
+    // the same order (SSE, actions) keep what is on screen until the response
+    // arrives, so the note and lines never blink. Changing `:id` clears it.
+    if (this.saleDetail() == null) {
       this.saleDetail.set({
         sale_order: order.sale_order
           ? { ...order.sale_order, customer_name: null, due_at: null }
           : null,
         order_lines: [],
       });
-      return;
     }
-    this.saleDetailSub = this.productionOrdersService
-      .getById(order.id)
+    this.saleDetailSub = this.ordersService
+      .getSaleDetail(order.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (detail) => this.saleDetail.set(detail),
-        // Optional context: Planta users may lack production_orders:read.
-        error: () => this.saleDetail.set(null),
+        // Optional context: keep what is shown (at least the sale link).
+        error: () => undefined,
       });
   }
 

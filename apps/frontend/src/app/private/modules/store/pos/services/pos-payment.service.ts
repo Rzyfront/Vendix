@@ -689,8 +689,11 @@ export class PosPaymentService {
       // que su preview (`resolvePosChargeRoute` → `pos_payments`). Sin la
       // bandera el backend cobra el bruto (contrato del POS móvil).
       collect_net_of_withholding: true,
+      // QUI-1160: a $0 sale with nothing of value sends no method at all.
       ...(hasMultiPayments
         ? { payments: multiPayments }
+        : paymentRequest.noCharge === true
+        ? {}
         : {
             store_payment_method_id: parseInt(paymentRequest.paymentMethod.id),
             // QUI-576 (P2-2) — sólo el efectivo informa lo recibido. Sin
@@ -817,6 +820,8 @@ export class PosPaymentService {
       interest_rate: number;
       initial_payment: number;
       initial_payment_method_id?: number;
+      /** QUI-1159 — cuenta de destino de un abono por transferencia. */
+      initial_payment_bank_account_id?: number;
     },
     editingOrderId?: number | null,
   ): Observable<any> {
@@ -939,6 +944,8 @@ export class PosPaymentService {
         interest_rate: creditConfig.interest_rate || 0,
         initial_payment: creditConfig.initial_payment || 0,
         initial_payment_method_id: creditConfig.initial_payment_method_id,
+        initial_payment_bank_account_id:
+          creditConfig.initial_payment_bank_account_id,
       };
     } else if (paymentRequest) {
       // Pago del método elegido. Incluye contra entrega: el backend usa el
@@ -1112,6 +1119,8 @@ export class PosPaymentService {
       interest_type?: string;
       initial_payment: number;
       initial_payment_method_id?: number;
+      /** QUI-1159 — cuenta de destino de un abono por transferencia. */
+      initial_payment_bank_account_id?: number;
     },
     createdBy: string,
     creditType: 'installments' | 'free' = 'installments',
@@ -1179,6 +1188,8 @@ export class PosPaymentService {
         interest_type: creditConfig.interest_type || 'simple',
         initial_payment: creditConfig.initial_payment || 0,
         initial_payment_method_id: creditConfig.initial_payment_method_id,
+        initial_payment_bank_account_id:
+          creditConfig.initial_payment_bank_account_id,
       },
     };
 

@@ -114,7 +114,6 @@ const MASKED_SECRET = '****';
           [disabled]="saving() || context().readOnly"
           [hideCertificate]="true"
           [requireDianCredentials]="true"
-          (validityChange)="valid.set($event)"
         ></app-dian-config-form>
 
         @if (context().config?.id; as configId) {
@@ -153,7 +152,6 @@ export class ActivationSoftwareStepComponent {
 
   readonly saving = signal(false);
   readonly error = signal<string | null>(null);
-  readonly valid = signal(false);
   readonly scannerOpen = signal(false);
   /** Identidad fiscal del paso 1, para sembrar el alta cuando aún no hay configuración. */
   private readonly fiscalData = signal<FiscalDataSettings | null>(null);
@@ -227,29 +225,16 @@ export class ActivationSoftwareStepComponent {
 
   save(): void {
     if (this.context().readOnly) return;
+    // F5-R14: guardar nunca se frena por un campo incompleto o con formato
+    // dudoso (Software ID, PIN, Test Set ID). Se guarda lo que haya y el
+    // asistente lista lo que queda pendiente («Software ID: no tiene formato
+    // válido», «Falta el PIN»). El aviso inline de cada campo sigue visible.
     const form = this.form();
     form.markAllTouched();
-    if (!this.valid()) {
-      const problems = form.describeInvalidFields();
-      this.error.set(
-        problems.length
-          ? `No se puede guardar. Revisa: ${problems.join(', ')}.`
-          : 'Revisa los datos: hay campos obligatorios incompletos.',
-      );
-      return;
-    }
 
     const value = form.getValue();
     const config = this.context().config;
     const pinTouched = Boolean(value.software_pin) && value.software_pin !== MASKED_SECRET;
-    const missing: string[] = [];
-    if (!value.software_id?.trim()) missing.push('Software ID');
-    if (!pinTouched && !config?.software_pin_encrypted) missing.push('PIN del software');
-    if (!value.test_set_id?.trim()) missing.push('Test Set ID');
-    if (missing.length) {
-      this.error.set(`Para continuar necesitas: ${missing.join(', ')}.`);
-      return;
-    }
 
     const body: Record<string, unknown> = {
       name: value.name,

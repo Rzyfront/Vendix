@@ -18,6 +18,10 @@ import { CartService } from '../../services/cart.service';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { formatDurationUnit } from '../../../../../shared/utils/duration-unit.util';
+import {
+  FREE_SERVICE_LABEL,
+  showsFreeServiceLabel,
+} from '../../../../../shared/utils/free-service.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
@@ -194,7 +198,7 @@ import { prepMinutesOrNull } from '../../../../../public/ecommerce/components/st
               <span class="price-from-label">desde</span>
             }
             <span class="price" [class.sale-price]="hasActiveDiscount()">
-              {{ displayPrice() | currency }}
+              {{ isFreeService() ? freeServiceLabel : (displayPrice() | currency) }}
             </span>
             @if (product().pricing_type === 'weight') {
               <span class="weight-unit">/kg</span>
@@ -876,6 +880,24 @@ export class ProductCardComponent {
    */
   showPromotionBadge(): boolean {
     return this.hasActiveDiscount() || !!this.product().active_promotion?.badge_label;
+  }
+
+  /** QUI-1160: un servicio de $0 se anuncia «Sin costo», no «$ 0». */
+  protected readonly freeServiceLabel = FREE_SERVICE_LABEL;
+  isFreeService(): boolean {
+    const product = this.product();
+    // QUI-1160 pulido: un plan/tour, un servicio con variantes o una estación con
+    // tarifa propia no se anuncian «Sin costo» aunque su base sea $0.
+    return showsFreeServiceLabel({
+      product_type: product.product_type,
+      price: this.displayPrice(),
+      is_plan: product.is_plan,
+      service_pricing_type: product.service_pricing_type,
+      requires_booking: product.requires_booking,
+      requires_station: product.requires_station,
+      rental_pricing_mode: product.rental_pricing_mode,
+      variant_count: product.variant_count,
+    });
   }
 
   /**

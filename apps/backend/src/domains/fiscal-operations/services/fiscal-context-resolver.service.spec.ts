@@ -75,7 +75,12 @@ describe('FiscalContextResolverService', () => {
       RequestContextService.run(requestContext, () =>
         service.resolveForOrganization({ require_single_entity: true }),
       ),
-    ).rejects.toThrow(BadRequestException);
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        error_code: 'FISCAL_STORE_REQUIRED_001',
+        details: expect.objectContaining({ field: 'store_id' }),
+      }),
+    });
     expect(fiscalScope.resolveAccountingEntityForFiscal).not.toHaveBeenCalled();
   });
 

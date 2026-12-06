@@ -86,6 +86,28 @@ describe('AgendaQueueBoardComponent', () => {
     component.ngOnDestroy();
   });
 
+  it('QUI-1151: una reserva de orden cancelada sigue listada pero nunca es la siguiente ni cuenta por atender', () => {
+    const component = setup(
+      board({
+        waiting: [
+          row({ booking_id: 2, status: 'arriving', checked_in: true, order_cancelled: true }),
+          row({ booking_id: 3, status: 'arriving', checked_in: true }),
+        ],
+        upcoming: [row({ booking_id: 4, order_cancelled: true }), row({ booking_id: 5 })],
+      }),
+    );
+    component.ngOnInit();
+
+    expect(component.waiting().map((r) => r.booking_id)).toEqual([2, 3]);
+    expect(component.next()?.booking_id).toBe(3);
+    expect(component.following().map((r) => r.booking_id)).toEqual([5]);
+    expect(component.pendingCount()).toBe(2);
+    expect(component.statusLabel(row({ order_cancelled: true }))).toBe('Orden cancelada');
+    // Sin la marca, la etiqueta es la de siempre.
+    expect(component.statusLabel(row({ status: 'attending' }))).toBe('En atención');
+    component.ngOnDestroy();
+  });
+
   it('el monitor público usa primer nombre y la inicial del apellido', () => {
     const component = setup(board());
     component.ngOnInit();
@@ -138,8 +160,9 @@ describe('AgendaQueueBoardComponent', () => {
   it('una respuesta vieja del polling no pisa a la última', () => {
     const first = new Subject<QueueBoard>();
     const second = new Subject<QueueBoard>();
-    getQueueBoard.and.returnValues(first, second);
     const component = setup(board());
+    // After setup(): it creates the spy, so configuring it before was lost.
+    getQueueBoard.and.returnValues(first, second);
     component.ngOnInit();
     component.refresh(false); // segunda petición en vuelo
     second.next(board({ day: '2026-11-25', waiting: [row({ booking_id: 50, status: 'arriving', checked_in: true })] }));

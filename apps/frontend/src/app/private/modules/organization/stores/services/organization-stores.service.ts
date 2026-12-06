@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { CurrencyService } from '../../../../../services/currency.service';
 
@@ -21,6 +21,7 @@ import {
   OrganizationProfitLossSummary,
 } from '../interfaces/store.interface';
 import { collectAllPages } from '../utils/collect-all-pages.util';
+import { StoreSlugAvailability } from '../../../../../shared/utils/store-slug-availability.validator';
 
 // All interfaces now available locally
 
@@ -105,6 +106,26 @@ export class OrganizationStoresService {
   }
 
   /**
+   * QUI-1003 — live slug availability for «Editar Tienda» (on create the backend derives the slug from the name).
+   * `excludeStoreId` is the store being edited (its own slug is available).
+   */
+  checkSlugAvailability(
+    slug: string,
+    excludeStoreId?: number,
+  ): Observable<StoreSlugAvailability> {
+    let params = new HttpParams().set('slug', slug);
+    if (excludeStoreId !== undefined) {
+      params = params.set('exclude_store_id', String(excludeStoreId));
+    }
+    return this.http
+      .get<ApiResponse<StoreSlugAvailability>>(
+        `${this.apiUrl}/organization/stores/slug-availability`,
+        { params },
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /**
    * Update a store (only if belongs to current organization)
    */
   updateStore(
@@ -157,8 +178,16 @@ export class OrganizationStoresService {
    */
   getOrganizationProfitLoss(
     datePreset = 'today',
+    customRange?: { date_from: string; date_to: string },
   ): Observable<ApiResponse<OrganizationProfitLossSummary>> {
-    const params = new HttpParams().set('date_preset', datePreset);
+    // Same contract as the store dashboard: the backend resolves every preset
+    // in each store's timezone; only 'custom' travels with explicit dates.
+    let params = new HttpParams().set('date_preset', datePreset);
+    if (datePreset === 'custom' && customRange) {
+      params = params
+        .set('date_from', customRange.date_from)
+        .set('date_to', customRange.date_to);
+    }
     return this.http.get<ApiResponse<OrganizationProfitLossSummary>>(
       `${this.apiUrl}/organization/stores/dashboard/profit-loss`,
       { params },

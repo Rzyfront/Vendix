@@ -8,6 +8,7 @@ import {
   Param,
   ParseIntPipe,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { WithholdingTaxService } from './withholding-tax.service';
 import { ResponseService } from '@common/responses/response.service';
@@ -18,8 +19,16 @@ import {
   CreateUvtValueDto,
   PreviewWithholdingDto,
   CalculationsQueryDto,
+  LateWithholdingsQueryDto,
+  ResolveLateWithholdingDto,
 } from './dto';
+import { LateWithholdingService } from './late-withholding.service';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../auth/guards/permissions.guard';
+import {
+  ProcessReadinessGuard,
+  RequireProcessReady,
+} from '../../../common/guards/process-readiness.guard';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 
 /**
@@ -55,11 +64,37 @@ function resolveCertificateYear(raw?: string): number {
 }
 
 @Controller('store/withholding-tax')
+// FQ1 · TQ1.3 (I-11): sin la guarda los `@Permissions` no se evaluaban.
+@UseGuards(PermissionsGuard, ProcessReadinessGuard)
 export class WithholdingTaxController {
   constructor(
     private readonly withholding_tax_service: WithholdingTaxService,
     private readonly response_service: ResponseService,
+    private readonly late_withholding_service: LateWithholdingService,
   ) {}
+
+  // ===== Retención tardía (R9 · DT-76) =====
+
+  @Get('late')
+  @Permissions('withholding:read')
+  async listLateWithholdings(@Query() query: LateWithholdingsQueryDto) {
+    const result = await this.late_withholding_service.list(query);
+    return this.response_service.success(result);
+  }
+
+  @Post('late/:id/resolve')
+  @Permissions('withholding:write')
+  async resolveLateWithholding(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: ResolveLateWithholdingDto,
+  ) {
+    const result = await this.late_withholding_service.resolve(
+      id,
+      body.action,
+      body.note,
+    );
+    return this.response_service.success(result);
+  }
 
   // ===== Concepts =====
 
@@ -146,7 +181,19 @@ export class WithholdingTaxController {
   // ===== Preview (no persistence) =====
 
   @Post('preview')
-  @Permissions('withholding:read')
+  // FQ1 · TQ1.3 / RQ1.8: el POS calcula la retención del carrito con este
+  // endpoint (solo calcula, no persiste). Al activarse PermissionsGuard, los
+  // roles que cobran sin `withholding:read` perderían la retención en pantalla
+  // (el frontend convierte el 403 en retención 0) mientras el cobro sigue
+  // saliendo. La guarda evalúa con OR; cada rol de POS del seed tiene uno:
+  // `cashier`/`waiter` → `store:pos:access`; `employee` y `carrier` → abrir
+  // turno de caja (`store:cash_registers:open_session`). `store:payments:process`
+  // no sirve: el filtro del seed lo nombra, pero no existe como permiso.
+  @Permissions(
+    'withholding:read',
+    'store:pos:access',
+    'store:cash_registers:open_session',
+  )
   async previewWithholding(@Body() dto: PreviewWithholdingDto) {
     const result = await this.withholding_tax_service.previewWithholding(dto);
     return this.response_service.success(result);
@@ -155,6 +202,7 @@ export class WithholdingTaxController {
   // ===== Apply to Invoice =====
 
   @Post('apply/:invoiceId')
+  @RequireProcessReady('withholding_apply')
   @Permissions('withholding:write')
   async applyWithholding(
     @Param('invoiceId', ParseIntPipe) invoice_id: number,

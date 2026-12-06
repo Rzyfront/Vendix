@@ -15,11 +15,6 @@ import {
 
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
-import {
-  ModuleFlowGuard,
-  RequireModuleFlow,
-  SkipModuleFlowGuard,
-} from '../../../../common/guards/module-flow.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 
 import { OrgChartOfAccountsService } from './chart-of-accounts.service';
@@ -40,8 +35,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
  * when `operating_scope=STORE` (read+write paths).
  */
 @Controller('organization/accounting/chart-of-accounts')
-@UseGuards(ModuleFlowGuard, PermissionsGuard)
-@RequireModuleFlow('accounting')
+@UseGuards(PermissionsGuard)
 export class OrgChartOfAccountsController {
   constructor(
     private readonly chartOfAccounts: OrgChartOfAccountsService,
@@ -64,7 +58,6 @@ export class OrgChartOfAccountsController {
    * `?tree=true` is not a page, so it keeps the plain success envelope.
    */
   @Get()
-  @SkipModuleFlowGuard() // bootstrap: wizard loadInitial() reads chart while module still WIP
   @Permissions('organization:accounting:chart_of_accounts:read')
   async findAll(
     @Query() query: QueryAccountDto,
@@ -87,7 +80,6 @@ export class OrgChartOfAccountsController {
   }
 
   @Get('tree')
-  @SkipModuleFlowGuard() // bootstrap: wizard previews tree during chart setup
   @Permissions('organization:accounting:chart_of_accounts:read')
   async getTree(@Query('store_id') storeIdRaw?: string) {
     const store_id = storeIdRaw ? +storeIdRaw : undefined;
@@ -96,7 +88,6 @@ export class OrgChartOfAccountsController {
   }
 
   @Post('seed-default')
-  @SkipModuleFlowGuard() // bootstrap: wizard uses this to seed PUC and activate module
   @Permissions('organization:accounting:chart_of_accounts:create')
   @HttpCode(HttpStatus.CREATED)
   async seedDefault(
@@ -133,7 +124,6 @@ export class OrgChartOfAccountsController {
   }
 
   @Post()
-  @SkipModuleFlowGuard() // bootstrap: wizard may create individual PUC accounts before module is ACTIVE; ambiguous bootstrap-vs-daily-use, kept skipped because creating accounts is part of initial setup
   @Permissions('organization:accounting:chart_of_accounts:create')
   @HttpCode(HttpStatus.CREATED)
   async create(

@@ -1,5 +1,5 @@
 import { createReducer, on } from '@ngrx/store';
-import { CustomerAcquisitionState, initialCustomerAcquisitionState } from './customer-acquisition.state';
+import { initialCustomerAcquisitionState } from './customer-acquisition.state';
 import * as AcquisitionActions from './customer-acquisition.actions';
 
 export const customerAcquisitionReducer = createReducer(
@@ -12,26 +12,6 @@ export const customerAcquisitionReducer = createReducer(
   on(AcquisitionActions.setGranularity, (state, { granularity }) => ({
     ...state,
     granularity,
-  })),
-
-  on(AcquisitionActions.loadAcquisitionSummary, (state) => ({
-    ...state,
-    loading: true,
-    error: null,
-  })),
-  on(AcquisitionActions.loadAcquisitionSummarySuccess, (state, { newCustomers, conversionRate, acquisitionCost, bestChannel }) => ({
-    ...state,
-    newCustomers,
-    conversionRate,
-    acquisitionCost,
-    bestChannel,
-    loading: false,
-    error: null,
-  })),
-  on(AcquisitionActions.loadAcquisitionSummaryFailure, (state, { error }) => ({
-    ...state,
-    loading: false,
-    error,
   })),
 
   on(AcquisitionActions.loadAcquisitionTrends, (state) => ({
@@ -56,14 +36,22 @@ export const customerAcquisitionReducer = createReducer(
     loadingChannels: true,
     error: null,
   })),
-  on(AcquisitionActions.loadAcquisitionChannelsSuccess, (state, { channels }) => ({
-    ...state,
-    channels,
-    loadingChannels: false,
-    error: null,
-  })),
+  on(
+    AcquisitionActions.loadAcquisitionChannelsSuccess,
+    (state, { channels, summary, note }) => ({
+      ...state,
+      channels,
+      summary,
+      channelsNote: note,
+      loadingChannels: false,
+      error: null,
+    }),
+  ),
+  // Un error nunca deja a la vista mostrando canales o tarjetas de otra consulta.
   on(AcquisitionActions.loadAcquisitionChannelsFailure, (state, { error }) => ({
     ...state,
+    channels: [],
+    summary: null,
     loadingChannels: false,
     error,
   })),

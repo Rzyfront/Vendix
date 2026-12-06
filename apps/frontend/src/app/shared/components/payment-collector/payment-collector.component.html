@@ -7,10 +7,31 @@
     <div
       class="pc-stepped-grid"
       [class.pc-stepped-grid--with-keypad]="
-        mode() === 'contado' && !multiEnabled() && isCashSelected() && config().showKeypad && subStep() === montoIndex() && !amountCollapsed()
+        !noChargeActive() && mode() === 'contado' && !multiEnabled() && isCashSelected() && config().showKeypad && subStep() === montoIndex() && !amountCollapsed()
       "
     >
       <div class="pc-stepped-main">
+        @if (noChargeActive()) {
+          <!-- QUI-1160: total $0, nothing to charge. One step, no method or
+               amount; the footer CTA confirms it and finishes the sale. -->
+          @if (!amountCollapsed()) {
+            <section class="pc-card">
+              <div class="pc-section-title">
+                <app-icon name="gift" [size]="20" class="pc-section-icon" />
+                <h3 class="pc-section-label">Sin costo</h3>
+              </div>
+              <p class="text-sm text-text-secondary">
+                No hay nada que cobrar: la venta se finaliza sin medio de pago.
+              </p>
+            </section>
+          } @else {
+            <button type="button" class="pc-panel-collapsed" (click)="expandAmount()">
+              <span class="sw-check"><app-icon name="check" [size]="16" /></span>
+              <span class="sw-label">Sin costo: nada que cobrar</span>
+              <span class="sw-edit"><app-icon name="pencil" [size]="16" /></span>
+            </button>
+          }
+        } @else {
         <!-- Panel: Forma de pago (mode) -->
         @if (hasModoStep()) {
           @if (subStep() === 0) {
@@ -516,11 +537,14 @@
                 [(terms)]="creditTerms"
                 [initialCreditType]="preferredCreditType()"
                 [financeBase]="effectiveBase()"
-                [paymentMethods]="resolvedMethods()"
+                [paymentMethods]="creditInitialMethods()"
+                [bankAccountsByMethod]="creditBankAccountsByMethod()"
                 [currencyDecimals]="currencyDecimals()"
               />
             </section>
           }
+        }
+
         }
 
         <!-- Feedback de validación: nombra el dato que falta, justo debajo del
@@ -537,7 +561,7 @@
 
       <!-- Keypad column (cash + montoIndex only) -->
       @if (
-        mode() === 'contado' && !multiEnabled() && isCashSelected() && config().showKeypad && subStep() === montoIndex() && !amountCollapsed()
+        !noChargeActive() && mode() === 'contado' && !multiEnabled() && isCashSelected() && config().showKeypad && subStep() === montoIndex() && !amountCollapsed()
       ) {
         <aside class="pc-keypad-col">
           <div class="keypad">
@@ -1010,7 +1034,8 @@
           [(terms)]="creditTerms"
           [initialCreditType]="preferredCreditType()"
           [financeBase]="effectiveBase()"
-          [paymentMethods]="resolvedMethods()"
+          [paymentMethods]="creditInitialMethods()"
+          [bankAccountsByMethod]="creditBankAccountsByMethod()"
           [currencyDecimals]="currencyDecimals()"
         />
       </section>

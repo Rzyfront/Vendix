@@ -89,6 +89,29 @@ function sumVariantStock(
   return seen ? total : undefined;
 }
 
+/** FV0 · TV0.8: options of a dry run requested from the chat (Vex). */
+export interface BulkDryRunOptions {
+  /**
+   * Hard cap of rows in the WHOLE file (not a window). Above it the dry run
+   * refuses with a clear message and stages nothing.
+   */
+  maxTotalRows?: number;
+}
+
+/** «Este archivo tiene 600 filas; desde Vex puedes importar hasta 500. …» */
+export function chatImportCapMessage(total: number, cap: number): string {
+  return `Este archivo tiene ${total} filas; desde Vex puedes importar hasta ${cap}. Usa la pantalla de importación.`;
+}
+
+function assertWithinChatImportCap(total: number, cap: number): void {
+  if (total > cap) {
+    throw new VendixHttpException(
+      ErrorCodes.SYS_VALIDATION_001,
+      chatImportCapMessage(total, cap),
+    );
+  }
+}
+
 @Injectable()
 export class BulkImportService {
   private readonly logger = new Logger(BulkImportService.name);
@@ -191,6 +214,7 @@ export class BulkImportService {
   async dryRun(
     entity: BulkImportEntity,
     dto: BulkDryRunDto,
+    opts: BulkDryRunOptions = {},
   ): Promise<BulkImportSessionRecord> {
     const handler = this.getHandler(entity);
     const storeId = RequestContextService.getStoreId();
@@ -205,11 +229,22 @@ export class BulkImportService {
       );
     }
 
-    const rowOffset = Math.max(0, dto.row_offset ?? 0);
-    const rowLimit = Math.min(
-      BULK_IMPORT_MAX_RECORDS,
-      Math.max(1, dto.row_limit ?? BULK_IMPORT_MAX_RECORDS),
-    );
+    // With a whole-file cap (chat import) windows are ignored: the file is
+    // analysed from its first row up to the cap, or refused.
+    const rowOffset = opts.maxTotalRows ? 0 : Math.max(0, dto.row_offset ?? 0);
+    const rowLimit = opts.maxTotalRows
+      ? Math.min(BULK_IMPORT_MAX_RECORDS, opts.maxTotalRows)
+      : Math.min(
+          BULK_IMPORT_MAX_RECORDS,
+          Math.max(1, dto.row_limit ?? BULK_IMPORT_MAX_RECORDS),
+        );
+
+    // FV0 · TV0.8 (R6 · RV0.8): a fiscal import from the chat is analysed
+    // whole or not at all — never in windows — and above the cap it is
+    // refused before any session exists.
+    if (opts.maxTotalRows && Array.isArray(dto.rows)) {
+      assertWithinChatImportCap(dto.rows.length, opts.maxTotalRows);
+    }
 
     const parsed = await this.loadSourceData({
       attachment_id: dto.attachment_id,
@@ -218,6 +253,10 @@ export class BulkImportService {
       rowOffset,
       rowLimit,
     });
+
+    if (opts.maxTotalRows) {
+      assertWithinChatImportCap(parsed.totalFileRows, opts.maxTotalRows);
+    }
 
     const sampleRaw = parsed.rows.slice(0, 30).map((r) => r.raw);
     const { mapped, headerToField, unmapped_with_data, missing_required } =
@@ -249,6 +288,7 @@ export class BulkImportService {
       default_menu_name: dto.default_menu_name,
       default_section_name: dto.default_section_name,
       create_missing_dishes: dto.create_missing_dishes ?? false,
+      opening_balance_date: dto.opening_balance_date,
     };
 
     const handlerResult = await handler.dryRun({
@@ -705,6 +745,15 @@ export class BulkImportService {
       clearInterval(lockHeartbeat);
       await this.sessions.releaseApplyLock(storeId, sessionId, lockToken);
     }
+  }
+
+  /**
+   * FV8 · TV8: the staged session of the caller (same store and user), as
+   * reviewed, so a confirmation preview shows exactly what would be applied.
+   * Reads Redis only.
+   */
+  async getSessionRecord(sessionId: string): Promise<BulkImportSessionRecord> {
+    return this.sessions.getOrThrow(sessionId);
   }
 
   /** Returns compact session progress without leaking raw payloads. */

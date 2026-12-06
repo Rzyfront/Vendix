@@ -1,6 +1,10 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { booking_mode_enum, Prisma } from '@prisma/client';
 import { AvailabilityService } from './availability.service';
+import { providerDisplayName } from './providers/provider-name.util';
+
+/** QUI-1157 — the slot answer the person reads, with its accent and what to do next. */
+export const SLOT_UNAVAILABLE_MESSAGE = 'El horario solicitado no está disponible. Elige otra hora.';
 
 /**
  * Read client the validator queries with: the request's scoped Prisma
@@ -29,6 +33,8 @@ export interface BookingRequestCheck {
    * assigned (a POS sale skips the ones its earlier lines already booked).
    */
   isProviderFree?: (providerId: number) => Promise<boolean>;
+  /** QUI-1123 pulido: the booking being rescheduled does not collide with itself. */
+  excludeBookingId?: number;
 }
 
 /**
@@ -87,7 +93,7 @@ export class BookingRequestValidator {
           input.date,
           input.startTime,
           input.endTime,
-          undefined,
+          input.excludeBookingId,
           input.endDate,
         );
         for (const candidate of availableProviders) {
@@ -98,7 +104,7 @@ export class BookingRequestValidator {
         }
         if (availableProviders.length > 0 && !resolvedProviderId) {
           // Every free professional is taken by this same sale.
-          throw new ConflictException('El horario solicitado no esta disponible');
+          throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
         }
         // Providers exist but none is free: the availability check below rejects.
       }
@@ -121,11 +127,13 @@ export class BookingRequestValidator {
         input.startTime,
         input.endTime,
         resolvedProviderId ?? undefined,
-        undefined,
+        input.excludeBookingId,
         input.endDate,
       );
       if (!isAvailable) {
-        throw new ConflictException('El horario solicitado no esta disponible');
+        throw new ConflictException(
+          await this.unavailableMessage(db, input.storeId, input.productId, input.providerId),
+        );
       }
     }
 
@@ -139,5 +147,39 @@ export class BookingRequestValidator {
     }
 
     return { providerId: resolvedProviderId, availabilityChecked: !shouldSkipAvailability };
+  }
+
+  /**
+   * QUI-1157 — names the professional the person chose, so they know who is
+   * not free at that time; without a chosen professional (or a readable
+   * name) the message stays generic. Only read when the slot was rejected.
+   */
+  private async unavailableMessage(
+    db: BookingReadClient,
+    storeId: number,
+    productId: number,
+    chosenProviderId?: number | null,
+  ): Promise<string> {
+    if (!chosenProviderId) return SLOT_UNAVAILABLE_MESSAGE;
+    const assignment = await db.provider_services.findFirst({
+      where: {
+        provider_id: chosenProviderId,
+        product_id: productId,
+        provider: { store_id: storeId },
+      },
+      select: {
+        provider: {
+          select: {
+            display_name: true,
+            user: { select: { first_name: true, last_name: true } },
+            employee: { select: { first_name: true, last_name: true } },
+          },
+        },
+      },
+    });
+    const name = providerDisplayName(assignment?.provider);
+    return name
+      ? `El horario solicitado no está disponible para ${name}. Elige otra hora u otro profesional.`
+      : SLOT_UNAVAILABLE_MESSAGE;
   }
 }

@@ -774,6 +774,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PERM_OBLIGATIONS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, context) => {
         const label = `Obligaciones fiscales ${args?.period_year ?? '?'}${args?.period_month ? `-${String(args.period_month).padStart(2, '0')}` : ''}`;
         const resolved = await resolveGuardedContext(context);
@@ -908,6 +909,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PERM_DECLARATIONS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, context) => {
         const typeLabel =
           DECLARATION_TYPE_LABELS[String(args?.declaration_type)] ??
@@ -1042,6 +1044,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PERM_DECLARATIONS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, context) => {
         const resolved = await resolveGuardedContext(context);
         if ('error' in resolved) {
@@ -1151,6 +1154,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PERM_DECLARATIONS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, context) => {
         const resolved = await resolveGuardedContext(context);
         if ('error' in resolved) {
@@ -1290,6 +1294,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PERM_DECLARATIONS_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
       preview: async (args, context) => {
         const resolved = await resolveGuardedContext(context);
@@ -1510,6 +1515,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PERM_CLOSE_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       preview: async (args, context) => {
         const resolved = await resolveGuardedContext(context);
         if ('error' in resolved) {
@@ -1621,6 +1627,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       },
       requiredPermissions: [PERM_CLOSE_WRITE],
       requiresConfirmation: true,
+      fiscalResponsibility: 'strict',
       irreversible: true,
       preview: async (args, context) => {
         const resolved = await resolveGuardedContext(context);
@@ -1731,7 +1738,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       domain: 'fiscal',
       readOnly: true,
       description:
-        'Checklist de configuración fiscal de la tienda: qué prerrequisitos están completos (identidad fiscal, DIAN, PUC, periodos, impuestos, mapeos, resoluciones) y cuáles bloquean la operación, cada uno con su ruta de solución. Úsala antes de proponer cualquier write fiscal: si algo falta, manda al usuario a configurarlo en vez de proponer a ciegas.',
+        'Checklist de configuración fiscal de la tienda: qué prerrequisitos están completos (identidad fiscal, DIAN, PUC, periodos, impuestos, mapeos, resoluciones) y cuáles bloquean la operación, cada uno con su ruta de solución. Úsala antes de proponer cualquier write fiscal: si algo falta, manda al usuario a configurarlo en vez de proponer a ciegas. No responde «¿qué me falta para facturar?»: para eso usa get_fiscal_wizard_pending_items (la lista del asistente y el plan).',
       parameters: {
         type: 'object',
         properties: {},

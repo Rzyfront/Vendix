@@ -297,7 +297,9 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
               />
             </a>
           }
-          <app-help-search-overlay></app-help-search-overlay>
+          @if (show_help_search()) {
+            <app-help-search-overlay></app-help-search-overlay>
+          }
           @if (show_notifications_bell()) {
             <app-notifications-dropdown></app-notifications-dropdown>
           }
@@ -417,7 +419,7 @@ export class HeaderComponent {
    */
   readonly storeLogo = computed<string | null>(() => {
     const domainConfig = this.configFacade.getCurrentConfig()?.domainConfig;
-    if (domainConfig?.isMainVendixDomain) return 'vlogo.png';
+    if (domainConfig?.isMainVendixDomain) return 'vlogo-128.png';
 
     const ownLogo =
       this.authFacade.userStore()?.logo_url ||
@@ -479,7 +481,18 @@ export class HeaderComponent {
    * panel de organización no tiene campana propia y el backend rechaza esos
    * endpoints a un token ORG_ADMIN.
    */
-  readonly show_notifications_bell = computed(() => !this.is_org_admin());
+  readonly show_notifications_bell = computed(
+    () => !this.is_org_admin() && !this.is_partner_app(),
+  );
+
+  /**
+   * Partner app (Vendix Factura API): no store, so no `/store/notifications`
+   * bell, and no help center (`/admin/help/*` does not exist there).
+   */
+  private readonly is_partner_app = computed(
+    () => this.authFacade.selectedAppType() === 'API_PARTNER_ADMIN',
+  );
+  readonly show_help_search = computed(() => !this.is_partner_app());
 
   readonly show_scope_chip = computed(
     () => this.authFacade.isAuthenticated() && this.is_org_admin(),

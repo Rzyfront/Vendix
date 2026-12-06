@@ -24,6 +24,7 @@ import { BadgeComponent } from '../badge/badge.component';
 import { ModalComponent as AppModalComponent } from '../modal/modal.component';
 import { ToastService } from '../toast/toast.service';
 import { toLocalDateString } from '../../utils/date.util';
+import { endsOnLaterDayLabel, entryEndDate, isLongServiceSpan } from '../../utils/schedule-window.util';
 import { environment } from '../../../../environments/environment';
 import { StepsLineComponent, StepsLineItem } from '../steps-line/steps-line.component';
 import {
@@ -45,6 +46,8 @@ import {
   PlanDeparture,
   ServicePlansService,
 } from '../../../private/modules/store/products/services/service-plans.service';
+import { BookingPriceEditComponent } from './booking-price-edit.component';
+import { bookingPriceEditFields, type BookingPriceEdit } from '../../utils/booking-price-edit.util';
 
 export type SchedulerWizardStep = 'date_time' | 'provider' | 'customer' | 'confirm';
 export type CalendarViewMode = 'day' | 'week' | 'month';
@@ -117,6 +120,12 @@ function addMinutes(hhmm: string, minutes: number): string {
   return `${String(newH).padStart(2, '0')}:${String(newM).padStart(2, '0')}`;
 }
 
+/** Minutes since midnight of an HH:mm string. */
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((part) => parseInt(part, 10));
+  return h * 60 + m;
+}
+
 /**
  * Helper to compute the default slot based on current local time.
  * Rounds to current / nearest 30-minute boundary within 08:00–20:00 range.
@@ -148,6 +157,15 @@ function resolveDefaultCurrentSlot(durationMinutes: number = 30): { start: strin
   return { start, end };
 }
 
+/**
+ * QUI-1155 pulido: default time when the scheduler opens or moves to today. A service of
+ * 12 h or more gets none — its clamped default (08:00) is usually past or not offered and
+ * would read «100% Completo»; the cashier picks one of the offered entries instead.
+ */
+function defaultSlotFor(durationMinutes: number): { start: string; end: string } {
+  return isLongServiceSpan(durationMinutes) ? { start: '', end: '' } : resolveDefaultCurrentSlot(durationMinutes);
+}
+
 const MONTH_NAMES = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
@@ -167,6 +185,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
     AppModalComponent,
     StepsLineComponent,
     InputsearchComponent,
+    BookingPriceEditComponent,
   ],
   template: `
     <app-modal
@@ -442,9 +461,27 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                         <span class="text-[10px]" [class.text-white/80]="startTime() === slot.start" [class.text-text-secondary]="startTime() !== slot.start">
                           hasta {{ slot.end }}
                         </span>
+                        @if (endDayLabel(slot.start, slot.end); as endsOn) {
+                          <span
+                            class="text-[10px] font-semibold"
+                            [class.text-white]="startTime() === slot.start"
+                            [class.text-amber-700]="startTime() !== slot.start"
+                            data-testid="scheduler-slot-ends-on"
+                          >{{ endsOn }}</span>
+                        }
                       </div>
 
                       <div class="flex items-center gap-1 text-[10px]">
+                        @if (isCurrentTimeSlot(slot.start)) {
+                          <span
+                            class="font-bold px-1.5 py-0.5 rounded border"
+                            [class.border-white/60]="startTime() === slot.start"
+                            [class.text-white]="startTime() === slot.start"
+                            [class.border-primary/40]="startTime() !== slot.start"
+                            [class.text-primary]="startTime() !== slot.start"
+                            data-testid="scheduler-current-slot"
+                          >Actual</span>
+                        }
                         @if (startTime() === slot.start) {
                           <span class="font-bold flex items-center gap-1 bg-white/20 px-1.5 py-0.5 rounded text-white">
                             <app-icon name="check" [size]="11"></app-icon>
@@ -479,6 +516,9 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                   } @else if (isTimeSelected()) {
                     <span class="text-text-secondary">•</span>
                     <span class="text-primary font-mono">{{ startTime() }} – {{ endTime() }}</span>
+                    @if (endDayLabel(startTime(), endTime()); as endsOn) {
+                      <span class="text-[10px] text-amber-700 font-semibold" data-testid="scheduler-ends-on">({{ endsOn }})</span>
+                    }
                     <span class="text-[10px] text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded font-semibold">({{ formattedDuration() }})</span>
                   }
                 </div>
@@ -704,7 +744,7 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
               </div>
             } @else if (noAvailabilityForSlot() && !providersLoading() && !slotsLoading()) {
               <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 text-center">
-                No hay profesionales disponibles en este horario.
+                No hay profesionales libres en este horario. Elige otra hora.
               </div>
             }
           </div>
@@ -836,6 +876,9 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                       }
                     } @else {
                       {{ formattedSelectedDate() }} | {{ startTime() }} – {{ endTime() }}
+                      @if (endDayLabel(startTime(), endTime()); as endsOn) {
+                        <span class="text-amber-700" data-testid="scheduler-confirm-ends-on">({{ endsOn }})</span>
+                      }
                     }
                   </p>
                 </div>
@@ -874,6 +917,16 @@ const WEEK_DAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
                     </p>
                     @if (quote(); as q) {
                       <p class="text-text-secondary mt-0.5">{{ q.label }}</p>
+                    }
+                    <!-- QUI-1165: the agenda may edit the package price (POS rule, off in the POS itself). -->
+                    @if (canEditPrice()) {
+                      <div class="mt-2 pt-2 border-t border-border/50">
+                        <app-booking-price-edit
+                          [price]="quotedFinalPrice() ?? 0"
+                          [edit]="priceEdit()"
+                          (editChange)="onPriceEdit($event)"
+                        />
+                      </div>
                     }
                   </div>
                 }
@@ -970,6 +1023,12 @@ export class BookingSchedulerModalComponent {
   readonly confirmBusy = input<boolean>(false);
   readonly modalTitleOverride = input<string | null>(null);
   readonly posCustomer = input<any>(null);
+  /**
+   * QUI-1165: the host lets the user edit the package price (same rule as the POS cart
+   * line: `allow_pos_price_override` + `store:pos:price_override`). Off by default: the POS
+   * edits the price on its cart line, so its payload never carries an edit from here.
+   */
+  readonly priceEditable = input<boolean>(false);
 
   // ── Outputs ──
   readonly scheduled = output<any>();
@@ -1054,6 +1113,29 @@ export class BookingSchedulerModalComponent {
   readonly quote = signal<PlanQuote | null>(null);
   readonly quoteLoading = signal<boolean>(false);
   readonly quoteError = signal<string | null>(null);
+  /** Price edit and the quote it was made on (QUI-1165). */
+  private readonly priceEditState = signal<{ edit: BookingPriceEdit; quoted: number } | null>(null);
+  /** What the package charges without an edit (taxes included), as the quote shows it. */
+  readonly quotedFinalPrice = computed<number | null>(() => {
+    const q = this.quote();
+    if (!q) return null;
+    const price = Number(q.final_price ?? q.price);
+    return Number.isFinite(price) ? price : null;
+  });
+  /** A new package booking whose host allows the edit and that the server already quoted. */
+  readonly canEditPrice = computed<boolean>(
+    () =>
+      this.priceEditable() &&
+      this.isPackage() &&
+      !this.isPlanReschedule() &&
+      this.quotedFinalPrice() !== null,
+  );
+  /** The edit holds for the quote it was made on: other people, date or event drop it. */
+  readonly priceEdit = computed<BookingPriceEdit | null>(() => {
+    const state = this.priceEditState();
+    if (!state || !this.canEditPrice()) return null;
+    return state.quoted === this.quotedFinalPrice() ? state.edit : null;
+  });
   private planLoadedFor: number | null = null;
   readonly planDepartureMode = signal<string | null>(null);
 
@@ -1087,12 +1169,19 @@ export class BookingSchedulerModalComponent {
    * Variant the sale carries (POS selection, cart line or booking being edited), with its
    * service overrides; null when the product has no variant.
    */
-  readonly selectedVariant = computed<{ service_pricing_type?: string | null } | null>(() => {
+  readonly selectedVariant = computed<{
+    service_pricing_type?: string | null;
+    service_duration_minutes?: number | string | null;
+  } | null>(() => {
     const product = this.resolvedProduct();
     if (product?.selected_variant) return product.selected_variant;
     const id = this.productVariantId() ?? this.cartItem()?.variant_id ?? this.existingBooking()?.product_variant_id ?? null;
     if (!id) return null;
-    const list: Array<{ id?: number | string; service_pricing_type?: string | null }> =
+    const list: Array<{
+      id?: number | string;
+      service_pricing_type?: string | null;
+      service_duration_minutes?: number | string | null;
+    }> =
       product?.product_variants ?? product?.variants ?? [];
     return list.find((v) => Number(v.id) === Number(id)) ?? this.existingBooking()?.product_variant ?? null;
   });
@@ -1128,6 +1217,31 @@ export class BookingSchedulerModalComponent {
     const eb = this.existingBooking();
     return this.isPackage() && !!(eb?.booking_id ?? eb?.id);
   });
+
+  /**
+   * QUI-1100: saved booking being rescheduled (list «Reprogramar» or a POS line with a
+   * saved booking). It does not occupy its own time, so that time stays offered.
+   * A new cart line has no saved booking: availability is asked exactly as before.
+   */
+  readonly rescheduledBookingId = computed<number | null>(() => {
+    const eb = this.existingBooking();
+    const n = Number(eb?.booking_id ?? eb?.id);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  });
+
+  /** QUI-1155 pulido: «termina mañana 3:00 a. m.» when an entry ends on a later day; null otherwise. */
+  endDayLabel(start: string, end: string): string | null {
+    const date = this.date();
+    if (!date || !start || !end) return null;
+    return endsOnLaterDayLabel(date, entryEndDate(date, start, this.durationMinutes()), end);
+  }
+
+  /** QUI-1100: the slot is the current time of the booking being rescheduled. */
+  isCurrentTimeSlot(start: string): boolean {
+    const eb = this.existingBooking();
+    if (this.rescheduledBookingId() === null || !eb?.date || !eb?.start_time) return false;
+    return String(eb.date).slice(0, 10) === this.date() && eb.start_time === start;
+  }
 
   /** Event of the booking being rescheduled: always offered, even when it is full. */
   private readonly ownDepartureId = computed<number | null>(() => {
@@ -1207,7 +1321,10 @@ export class BookingSchedulerModalComponent {
 
   readonly durationMinutes = computed<number>(() => {
     const p = this.resolvedProduct();
-    const dur = Number(p?.service_duration_minutes ?? p?.duration_minutes ?? 30);
+    // QUI-1155 pulido: a variant with its own duration rules the end and the label (as the server).
+    const dur = Number(
+      this.selectedVariant()?.service_duration_minutes ?? p?.service_duration_minutes ?? p?.duration_minutes ?? 30,
+    );
     return Number.isFinite(dur) && dur > 0 ? dur : 30;
   });
 
@@ -1528,8 +1645,25 @@ export class BookingSchedulerModalComponent {
     );
   });
 
+  /**
+   * A start and an end are picked. QUI-1155: a service whose duration runs past midnight
+   * ends on a later day at an earlier or equal clock time (12 h: `15:00 → 03:00`; 2 days:
+   * `09:00 → 09:00`), like the backend's `end_time <= start_time` (S21). Such a pair only
+   * counts for a start the server offered, the event fixes or the booking being
+   * rescheduled holds, so the untouched default (`08:00 → 08:00` on 2 days) still asks
+   * for a time (QUI-1090 P1-2); any other `end <= start` pair keeps blocking the step.
+   */
   readonly isTimeSelected = computed<boolean>(() => {
-    return !!this.startTime() && !!this.endTime() && this.startTime() < this.endTime();
+    const start = this.startTime();
+    const end = this.endTime();
+    if (!start || !end) return false;
+    if (start < end) return true;
+    if (hhmmToMinutes(start) + this.durationMinutes() < 24 * 60) return false;
+    return (
+      this.availableTimeSlots().some((slot) => slot.start === start) ||
+      this.eventTime()?.start === start ||
+      this.existingBooking()?.start_time === start
+    );
   });
 
   readonly step1ProgressPercent = computed<number>(() => {
@@ -1698,7 +1832,7 @@ export class BookingSchedulerModalComponent {
         this.startTime.set(eb.start_time);
         this.endTime.set(eb.end_time || addMinutes(eb.start_time, dur));
       } else {
-        const def = resolveDefaultCurrentSlot(dur);
+        const def = defaultSlotFor(dur);
         this.startTime.set(def.start);
         this.endTime.set(def.end);
       }
@@ -1808,6 +1942,9 @@ export class BookingSchedulerModalComponent {
       this.cartItem()?.variant_id ??
       this.existingBooking()?.product_variant_id;
     if (variantId) params['product_variant_id'] = String(variantId);
+    // QUI-1100: the booking being rescheduled keeps its own time selectable.
+    const ownBookingId = this.rescheduledBookingId();
+    if (ownBookingId !== null) params['exclude_booking_id'] = String(ownBookingId);
     this.http
       .get<any>(
         `${environment.apiUrl}/store/reservations/availability/${productId}`,
@@ -1951,7 +2088,7 @@ export class BookingSchedulerModalComponent {
 
     const todayStr = toLocalDateString(new Date());
     if (dateStr === todayStr && !this.existingBooking()?.start_time) {
-      const def = resolveDefaultCurrentSlot(this.durationMinutes());
+      const def = defaultSlotFor(this.durationMinutes());
       this.startTime.set(def.start);
       this.endTime.set(def.end);
     }
@@ -1995,7 +2132,7 @@ export class BookingSchedulerModalComponent {
     this.cursorDate.set(today);
     this.date.set(toLocalDateString(today));
     if (!this.existingBooking()?.start_time) {
-      const def = resolveDefaultCurrentSlot(this.durationMinutes());
+      const def = defaultSlotFor(this.durationMinutes());
       this.startTime.set(def.start);
       this.endTime.set(def.end);
     }
@@ -2060,6 +2197,12 @@ export class BookingSchedulerModalComponent {
     };
   }
 
+  /** QUI-1165: price edited in the confirm step; null goes back to the quoted price. */
+  onPriceEdit(edit: BookingPriceEdit | null): void {
+    const quoted = this.quotedFinalPrice();
+    this.priceEditState.set(edit && quoted !== null ? { edit, quoted } : null);
+  }
+
   onCancel(): void {
     // QUI-649 (r4 P1-1) — while "Agendando" the booking and its order are
     // being saved: closing now would leave the adoption half done.
@@ -2097,6 +2240,8 @@ export class BookingSchedulerModalComponent {
       customer_id: this.selectedCustomer()?.id ?? undefined,
       customer: this.selectedCustomer() ?? undefined,
       ...this.planPayload(),
+      // QUI-1165: only a host with `priceEditable` gets here with an edit.
+      ...bookingPriceEditFields(this.priceEdit()),
     };
 
     if (this.selectedCustomer()) {

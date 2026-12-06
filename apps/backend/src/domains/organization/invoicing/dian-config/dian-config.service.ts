@@ -4,10 +4,15 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import {
+  assertProductionDianUuids,
+  productionUuidCandidates,
+} from '../../../store/invoicing/dian-config/dian-production-uuid.guard';
 import { CreateDianConfigDto } from '../../../store/invoicing/dian-config/dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from '../../../store/invoicing/dian-config/dto/update-dian-config.dto';
 import { CertificateValidationResult } from '../../../store/invoicing/dian-config/certificates/certificate-issuer.interface';
-import { certificateNitMatches } from '../../../store/invoicing/dian-config/certificates/nit-match.util';
+import { certificateNitMatches,
+  certificateOtherNitMessage } from '../../../store/invoicing/dian-config/certificates/nit-match.util';
 import { findInheritableCertificate } from '../../../store/invoicing/dian-config/certificates/inheritance.util';
 import { redactDianConfigForHttp } from '../../../store/invoicing/dian-config/dian-config-redaction.util';
 
@@ -154,6 +159,7 @@ export class OrgDianConfigService {
       resolved_store_id = dto.store_id;
     }
     // For ORGANIZATION: ignore any dto.store_id; row is anchored to org only.
+    assertProductionDianUuids(dto.environment || 'test', dto);
 
     const accounting_entity =
       await this.fiscalScope.resolveAccountingEntityForFiscal({
@@ -325,6 +331,11 @@ export class OrgDianConfigService {
     if (!config) {
       throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_001);
     }
+    // P1-1: same rule as the store-level service.
+    assertProductionDianUuids(
+      dto.environment ?? config.environment,
+      productionUuidCandidates(dto, config),
+    );
 
     const update_data: any = {};
     if (dto.name !== undefined) update_data.name = dto.name;
@@ -349,7 +360,8 @@ export class OrgDianConfigService {
         dto.software_pin,
       );
     if (dto.environment !== undefined) update_data.environment = dto.environment;
-    if (dto.test_set_id !== undefined) update_data.test_set_id = dto.test_set_id;
+    // Same as `software_id`: empty means "not yet", never a silent wipe.
+    if (dto.test_set_id) update_data.test_set_id = dto.test_set_id;
     // Same contract as the store-level service: '' withdraws the key and returns
     // the configuration to in-process custody. With `fiscal_scope=ORGANIZATION`
     // this is the ONLY path that can register the ARN, since store-level creation
@@ -408,7 +420,9 @@ export class OrgDianConfigService {
     const config_nit = this.onlyDigits(config.nit);
     const certificate_nit = this.onlyDigits(certificate_info?.tax_id);
     if (config_nit && !certificate_nit) {
-      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004, undefined, {
+      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004,
+        certificateOtherNitMessage(null, config_nit),
+        {
         dian_configuration_id: id,
         expected_nit: config_nit,
         certificate_nit: null,
@@ -423,7 +437,9 @@ export class OrgDianConfigService {
         dv: config.nit_dv,
       })
     ) {
-      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004, undefined, {
+      throw new VendixHttpException(ErrorCodes.DIAN_CERT_004,
+        certificateOtherNitMessage(certificate_nit, config_nit),
+        {
         dian_configuration_id: id,
         expected_nit: config_nit,
         certificate_nit,

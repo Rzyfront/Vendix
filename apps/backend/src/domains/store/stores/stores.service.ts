@@ -14,6 +14,7 @@ import {
   StoreDashboardDto,
 } from './dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { prepareStoreDeletionResolutions } from '../invoicing/utils/store-resolution-guard.util';
 import { Prisma } from '@prisma/client';
 import slugify from 'slugify';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -274,8 +275,6 @@ export class StoresService {
     // Sincronizar nombre en dominios y organización si el nombre cambió
     if (storeData.name) {
       try {
-        const organization_id = updated.organization_id;
-
         // Actualizar TODOS los dominios de la tienda
         const domains = await this.prisma.domain_settings.findMany({
           where: { store_id: id },
@@ -299,14 +298,8 @@ export class StoresService {
           });
         }
 
-        // Si es la tienda principal (o simplemente queremos consistencia),
-        // actualizar el nombre de la organización también
-        if (organization_id) {
-          await this.prisma.organizations.update({
-            where: { id: organization_id },
-            data: { name: storeData.name },
-          });
-        }
+        // QUI-1072: the organization keeps its own name; renaming a store
+        // must not overwrite organizations.name.
       } catch (error) {
         // No fallar el update de la tienda si falla la sincronización
         console.error('Failed to sync name across entities:', error);
@@ -330,6 +323,10 @@ export class StoresService {
     if (activeOrders > 0) {
       throw new BadRequestException('Cannot delete store with active orders');
     }
+
+    // F8 · una resolución vigente asignada bloquea el borrado (FK RESTRICT);
+    // las asignaciones a resoluciones archivadas se sueltan (P2-3).
+    await prepareStoreDeletionResolutions(this.prisma.withoutScope(), id);
 
     // Eliminar registros relacionados que podrían causar violación de FK
     await this.prisma.login_attempts.deleteMany({

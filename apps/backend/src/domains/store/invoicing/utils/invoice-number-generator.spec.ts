@@ -35,6 +35,15 @@ describe('InvoiceNumberGenerator', () => {
           .fn()
           .mockResolvedValue({ ...resolution, current_number: 11 }),
       },
+      // Entidad de tienda por defecto: modo STORE, sin filtro por establecimiento.
+      accounting_entities: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 5 }),
+      },
+      stores: {
+        findUnique: jest.fn().mockResolvedValue({ name: 'Tienda Sur' }),
+      },
       ...txOverrides,
     };
     const client = {
@@ -66,6 +75,202 @@ describe('InvoiceNumberGenerator', () => {
       technicalKeyVault,
     };
   };
+
+  describe('F8 · resolución por establecimiento (modo ORGANIZATION)', () => {
+    const orgEntity = () => ({
+      accounting_entities: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ fiscal_scope: 'ORGANIZATION', store_id: null }),
+      },
+    });
+
+    it('numera solo con la resolución asignada a la tienda que emite', async () => {
+      const { service, tx } = createService(orgEntity());
+
+      await expect(
+        service.generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 77,
+          store_id: 12,
+          document_type: 'sales_invoice',
+        }),
+      ).resolves.toEqual({ invoice_number: 'FE11', resolution_id: 9 });
+
+      expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          accounting_entity_id: 77,
+          document_type: 'sales_invoice',
+          establishments: { some: { store_id: 12 } },
+        }),
+        orderBy: { created_at: 'desc' },
+      });
+    });
+
+    it('P2-1 · dos tiendas con resoluciones distintas numeran cada una con la suya, sin cruzar consecutivos', async () => {
+      // Norte (11) tiene «FN» y Sur (12) tiene «FS», de la misma entidad de
+      // organización. Base en memoria: la selección filtra por tienda y el
+      // incremento va por la fila elegida.
+      const rows = [
+        { id: 31, prefix: 'FN', current_number: 4, range_from: 1, range_to: 100, technical_key: VALID_CLTEC, store_ids: [11] },
+        { id: 32, prefix: 'FS', current_number: 500, range_from: 501, range_to: 600, technical_key: VALID_CLTEC, store_ids: [12] },
+      ];
+      const pick = (id: number) => {
+        const { store_ids, ...row } = rows.find((r) => r.id === id)!;
+        return { ...row };
+      };
+      const { service, tx } = createService({
+        ...orgEntity(),
+        invoice_resolutions: {
+          findFirst: jest.fn(async ({ where }: any) => {
+            const store_id = where.establishments?.some?.store_id;
+            const row = rows.find((r) => r.store_ids.includes(store_id));
+            return row ? pick(row.id) : null;
+          }),
+          updateMany: jest.fn(async ({ where, data }: any) => {
+            const row = rows.find((r) => r.id === where.id)!;
+            if (!(row.current_number < where.current_number.lt)) return { count: 0 };
+            row.current_number = data.current_number;
+            return { count: 1 };
+          }),
+          findUnique: jest.fn(async ({ where }: any) => pick(where.id)),
+        },
+      });
+      const emit = (store_id: number) =>
+        service.generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 77,
+          store_id,
+          document_type: 'sales_invoice',
+        });
+
+      const issued: string[] = [];
+      for (const store_id of [11, 12, 11, 12, 12]) {
+        issued.push((await emit(store_id)).invoice_number);
+      }
+      // En paralelo también: cada una sigue su propio cursor.
+      const parallel = await Promise.all([emit(11), emit(12)]);
+
+      expect(issued).toEqual(['FN5', 'FS501', 'FN6', 'FS502', 'FS503']);
+      expect(parallel.map((r) => r.invoice_number)).toEqual(['FN7', 'FS504']);
+      expect(rows.map((r) => r.current_number)).toEqual([7, 504]);
+      expect(
+        tx.invoice_resolutions.updateMany.mock.calls.every(
+          ([args]: any) => [31, 32].includes(args.where.id),
+        ),
+      ).toBe(true);
+    });
+
+    it.each(['sales_invoice', 'support_document', 'pos_equivalent_document'])(
+      'sin resolución asignada (%s) rechaza con ESTABLISHMENT_002 y no consume consecutivo',
+      async (document_type) => {
+        const { service, tx } = createService({
+          ...orgEntity(),
+          invoice_resolutions: {
+            // Hay una resolución SIN asignar en la entidad, pero el filtro la
+            // excluye: la consulta con `establishments` devuelve null.
+            findFirst: jest.fn().mockResolvedValue(null),
+            updateMany: jest.fn(),
+            update: jest.fn(),
+            create: jest.fn(),
+            findUnique: jest.fn(),
+          },
+        });
+
+        const error = await service
+          .generateNextNumber({
+            organization_id: 1,
+            accounting_entity_id: 77,
+            store_id: 12,
+            document_type: document_type as any,
+          })
+          .catch((e: any) => e);
+
+        expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
+        expect(error.getStatus()).toBe(403);
+        const { message, details } = error.getResponse();
+        // P1-2: dice por qué se bloquea y que la salida es crear y asignar una
+        // resolución NUEVA (la compartida con numeración usada no se reasigna).
+        expect(message).toContain(
+          'Esta tienda (Tienda Sur) no puede emitir',
+        );
+        expect(message).toContain('porque no tiene una resolución asignada');
+        expect(message).toContain(
+          'La organización debe crear una resolución nueva para esta tienda y asignársela en Organización → Facturación → Resoluciones.',
+        );
+        expect(message).toContain(
+          'Una resolución que ya usó numeración no se puede asignar a otra tienda.',
+        );
+        expect(message).not.toMatch(/\b12\b/);
+        const link = `/admin/invoicing/resolutions?create=${document_type}&establishment_store_id=12`;
+        expect(details.remediation_link).toBe(link);
+        expect(details.pending).toEqual([
+          expect.objectContaining({ code: 'establishment.resolution', link }),
+        ]);
+        expect(tx.invoice_resolutions.findFirst).toHaveBeenCalledTimes(1);
+        expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+        expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('sin tienda en el contexto no usa ninguna resolución', async () => {
+      const { service, tx } = createService({
+        ...orgEntity(),
+        invoice_resolutions: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          updateMany: jest.fn(),
+          findUnique: jest.fn(),
+        },
+      });
+
+      const error = await service
+        .generateNextNumber({
+          organization_id: 1,
+          accounting_entity_id: 77,
+          document_type: 'sales_invoice',
+        })
+        .catch((e: any) => e);
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_002');
+      expect(error.getResponse().message).toContain('(sin tienda)');
+      expect(tx.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual(
+        expect.objectContaining({
+          establishments: { some: { id: { lt: 0 } } },
+        }),
+      );
+      expect(tx.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('las notas siguen numerando con la serie interna de la entidad', async () => {
+      const { service, tx } = createService(orgEntity());
+
+      await service.generateNextNumber({
+        organization_id: 1,
+        accounting_entity_id: 77,
+        store_id: 12,
+        document_type: 'credit_note',
+      });
+
+      const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
+      expect(where).not.toHaveProperty('establishments');
+      expect(tx.accounting_entities.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('en modo STORE la selección no cambia', async () => {
+      const { service, tx } = createService();
+
+      await service.generateNextNumber({
+        organization_id: 1,
+        accounting_entity_id: 77,
+        store_id: 12,
+        document_type: 'sales_invoice',
+      });
+
+      const where = tx.invoice_resolutions.findFirst.mock.calls[0][0].where;
+      expect(where).not.toHaveProperty('establishments');
+    });
+  });
 
   it('locks and increments by accounting entity and fiscal document type', async () => {
     const { service, tx, fiscalScope } = createService();

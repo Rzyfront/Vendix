@@ -7,6 +7,8 @@ import {
   bookingEndDateFor,
   bookingMinuteSpan,
   bookingsOverlappingRangeWhere,
+  durationEnd,
+  isLongServiceSpan,
   spansOverlap,
   toMinutes,
 } from '@common/utils/schedule-window.util';
@@ -19,6 +21,14 @@ import { isMultiDayPlan, isPlanSale, planEndTime, type PlanVariantFields } from 
 import { ServicePlansService, type PlanBookingResolution } from './service-plans/service-plans.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
+import { BOOKING_ORDER_NOT_CANCELLED } from './booking-occupancy.util';
+import { toCents } from '../service-deposits/utils/service-deposit-math';
+import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import {
+  formatMoneyEs,
+  STATION_CHARGE_SELECT,
+  stationBookingCharge,
+} from '../service-stations/station-booking-charge.util';
 
 /**
  * QUI-1089 — schedule of a service line, configured in the POS cart and sent
@@ -44,6 +54,13 @@ export interface OrderLineBookingInput {
   productVariantId: number | null;
   booking: OrderLineBookingBlock;
 }
+
+/**
+ * QUI-1166 — what the sale settles now, for the station deposit rule of the cart: `full` (a cash sale pays
+ * the whole order), or cents (the initial payment of a credit sale, 0 for a saved draft). Absent: the
+ * settled payments the order already has (editing the items of an existing order).
+ */
+export type CartPaidNow = 'full' | number;
 
 export interface CancelOrderBookingsResult {
   /** Bookings cancelled (allocation released). */
@@ -71,6 +88,19 @@ const PROVIDER_BUSY_STATES = [
 
 /** States in which a booking of an order still holds its slot and can be cancelled with it. */
 const CANCELLABLE_WITH_ORDER_STATES = ['pending', 'confirmed'] as const;
+
+/** QUI-1151 — the line a booking cancelled with its order keeps in its internal notes. */
+function cancelledWithOrderNote(reason?: string, orderNumber?: string | null): string | null {
+  const trimmed = reason?.trim();
+  if (!trimmed) return null;
+  const order = orderNumber ? ` ${orderNumber}` : '';
+  return `Cancelada con la orden${order}. Motivo: ${trimmed}`;
+}
+
+function appendNoteLine(existing: string | null | undefined, line: string): string {
+  const current = existing?.trimEnd();
+  return current ? `${current}\n${line}` : line;
+}
 
 /** Columns the domain rules read from the scheduled product. */
 const PLAN_VARIANT_SELECT = {
@@ -168,6 +198,7 @@ export class OrderLineBookingsService {
       orderId: number;
       customerId: number | null | undefined;
       lines: OrderLineBookingInput[];
+      paidNow?: CartPaidNow;
     },
   ): Promise<number[]> {
     if (input.lines.length === 0) return [];
@@ -181,8 +212,10 @@ export class OrderLineBookingsService {
       const lockBlocks = await this.withAutoAssignCandidates(tx, input.storeId, input.lines);
       await this.lockProviderDays(tx, input.storeId, lockBlocks);
       const ids: number[] = [];
+      // QUI-1166: the station deposits of every line of the sale add up against what it pays now.
+      const charges = { requiredCents: 0 };
       for (const line of input.lines) {
-        ids.push(await this.createOne(tx, { ...input, customerId: input.customerId!, line }));
+        ids.push(await this.createOne(tx, { ...input, customerId: input.customerId!, line, charges }));
       }
       return ids;
     } catch (error: unknown) {
@@ -300,9 +333,94 @@ export class OrderLineBookingsService {
     }
   }
 
+  /**
+   * QUI-1155 / QUI-1123 (PR #1667 r3 P1-A) — a long service (12 h or more) runs
+   * exactly its duration from the entry, possibly several days; the end clock the
+   * cart sends cannot say on which day it lands, so the server derives it from the
+   * duration (the variant's first), like `ReservationsService`. Without a station
+   * the end is always entry + duration. A station service keeps the end the cashier
+   * chose (a free-duration station rents any multiple of its block) and only gets
+   * the derived day when that end matches the duration. Returns the `end_date`.
+   */
+  private longServiceEnd(
+    product: { requires_station: boolean | null; service_duration_minutes: number | null },
+    variantDuration: number | null | undefined,
+    b: OrderLineBookingBlock,
+    endDate: string | null,
+  ): string | null {
+    const duration = Number(variantDuration ?? product.service_duration_minutes ?? 0);
+    if (!isLongServiceSpan(duration)) return endDate;
+    const exact = durationEnd(b.date!, b.start_time!, duration);
+    if (!product.requires_station) b.end_time = exact.end_time;
+    return b.end_time === exact.end_time ? exact.end_date : endDate;
+  }
+
+  /**
+   * QUI-1123 pulido — POS «Editar orden» (`PUT /store/orders/:id/editor`) creates or reschedules
+   * a booking with the same slot rules as a POS sale (`createOne`): a service of N days ends
+   * N × 24 h after the entry (the variant's duration wins) and the slot and the professional are
+   * checked. `excludeBookingId`: the booking being rescheduled does not collide with itself.
+   * Adjusts `b.end_time` of a long service (not of a station rental, like `createOne`); returns
+   * the day the booking ends (null: same day) and the professional the checks resolved.
+   */
+  async resolveEditorSlot(
+    tx: Prisma.TransactionClient,
+    input: {
+      storeId: number;
+      productId: number;
+      productVariantId: number | null;
+      customerId: number | null;
+      booking: OrderLineBookingBlock;
+      excludeBookingId?: number;
+    },
+  ): Promise<{ endDate: string | null; providerId: number | null }> {
+    const { storeId, productId, booking: b, excludeBookingId } = input;
+    let endDate = bookingEndDateFor(b.date!, b.start_time!, b.end_time!);
+    const product = await tx.products.findFirst({
+      where: { id: productId, store_id: storeId },
+      select: BOOKABLE_PRODUCT_SELECT,
+    });
+    if (!product) return { endDate, providerId: b.provider_id ?? null };
+    const variant = input.productVariantId
+      ? await tx.product_variants.findFirst({
+          where: { id: input.productVariantId, product_id: productId },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    endDate = this.longServiceEnd(product, variant?.service_duration_minutes, b, endDate);
+    const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
+      storeId,
+      productId,
+      bookingMode: product.booking_mode,
+      providerId: b.provider_id ?? null,
+      customerId: input.customerId,
+      date: b.date!,
+      startTime: b.start_time!,
+      endTime: b.end_time!,
+      endDate,
+      excludeBookingId,
+      isProviderFree: product.requires_station
+        ? undefined
+        : async (candidateId) =>
+            !(await this.findProviderConflict(tx, storeId, { ...b, provider_id: candidateId }, endDate, excludeBookingId)),
+    });
+    if (!product.requires_station && providerId) {
+      await this.lockProviderDays(tx, storeId, [{ ...b, provider_id: providerId }]);
+      await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId }, endDate, excludeBookingId);
+    }
+    return { endDate, providerId };
+  }
+
   async createOne(
     tx: Prisma.TransactionClient,
-    input: { storeId: number; orderId: number; customerId: number; line: OrderLineBookingInput },
+    input: {
+      storeId: number;
+      orderId: number;
+      customerId: number;
+      line: OrderLineBookingInput;
+      paidNow?: CartPaidNow;
+      charges?: { requiredCents: number };
+    },
   ): Promise<number> {
     const { storeId, orderId, customerId, line } = input;
     const b = { ...line.booking };
@@ -319,7 +437,8 @@ export class OrderLineBookingsService {
     const variant = line.productVariantId
       ? await tx.product_variants.findFirst({
           where: { id: line.productVariantId, product_id: line.productId },
-          select: PLAN_VARIANT_SELECT,
+          // QUI-1123: the variant duration decides the end of a service of N days.
+          select: { ...PLAN_VARIANT_SELECT, service_duration_minutes: true },
         })
       : null;
     if (line.productVariantId && !variant) {
@@ -341,6 +460,17 @@ export class OrderLineBookingsService {
     if (product.requires_station && !b.station_id) {
       throw new VendixHttpException(ErrorCodes.STATION_012);
     }
+    // QUI-1166: the cart applies the station deposit rule of the agenda and the online store.
+    const quotedCents = product.requires_station
+      ? await this.assertCartStationCharge(tx, {
+          storeId,
+          orderId,
+          stationId: b.station_id!,
+          orderItemId: line.orderItemId,
+          paidNow: input.paidNow,
+          charges: input.charges ?? { requiredCents: 0 },
+        })
+      : null;
     // QUI-1090 (B6, P1-1/P1-2): a service booked by date (one or more days, free
     // booking, no station) ignores the time the cart sends: it starts at the
     // service's arrival time (or 00:00) and lasts its duration, possibly several
@@ -362,6 +492,9 @@ export class OrderLineBookingsService {
       b.end_time = `${String(Math.floor(endOfDay / 60)).padStart(2, '0')}:${String(endOfDay % 60).padStart(2, '0')}`;
       const days = Math.floor(endMin / 1440);
       endDate = days >= 1 ? addDaysToDateString(b.date!.slice(0, 10), days) : null;
+    } else if (!(plan && isMultiDayPlan(product))) {
+      // QUI-1123: the variant duration wins (a 3-day variant of a 2-day service ends on D+3).
+      endDate = this.longServiceEnd(product, plan ? null : variant?.service_duration_minutes, b, endDate);
     }
     const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
       storeId,
@@ -379,11 +512,12 @@ export class OrderLineBookingsService {
       // bookings this same sale already created (read with the transaction).
       isProviderFree: product.requires_station
         ? undefined
-        : async (candidateId) => !(await this.findProviderConflict(tx, storeId, { ...b, provider_id: candidateId })),
+        : async (candidateId) =>
+            !(await this.findProviderConflict(tx, storeId, { ...b, provider_id: candidateId }, endDate)),
     });
     if (!product.requires_station && providerId) {
       // Every candidate professional was locked by `createForOrder`.
-      await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId });
+      await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId }, endDate);
     }
 
     const created = await tx.bookings.create({
@@ -408,6 +542,8 @@ export class OrderLineBookingsService {
         pax_children: plan?.paxChildren ?? null,
         channel: 'pos',
         status: 'confirmed',
+        // QUI-1166: a station that charges to reserve freezes the rental of the line, like the agenda.
+        ...(quotedCents != null ? { quoted_amount: new Prisma.Decimal(quotedCents).div(100) } : {}),
         booking_number: await this.nextBookingNumber(tx, storeId, b.date!),
       },
       select: { id: true, store_id: true, booking_number: true, customer_id: true, date: true, start_time: true },
@@ -450,6 +586,59 @@ export class OrderLineBookingsService {
   }
 
   /**
+   * QUI-1166 — the station deposit rule in the POS cart. A $0 rental with a consumable deposit is refused
+   * (the deposit is a customer credit, not a line of a sale: it is taken from Reservas or Estaciones). A
+   * rental with a minimum deposit needs the sale to pay at least the minimum of all its station lines.
+   * Returns the rental cents the booking freezes as its quote, or null when the station asks nothing.
+   */
+  private async assertCartStationCharge(
+    tx: Prisma.TransactionClient,
+    args: {
+      storeId: number;
+      orderId: number;
+      stationId: number;
+      orderItemId: number;
+      paidNow: CartPaidNow | undefined;
+      charges: { requiredCents: number };
+    },
+  ): Promise<number | null> {
+    const [station, item] = await Promise.all([
+      tx.service_stations.findFirst({ where: { id: args.stationId, store_id: args.storeId }, select: STATION_CHARGE_SELECT }),
+      tx.order_items.findFirst({ where: { id: args.orderItemId, order_id: args.orderId }, select: { final_unit_price: true, quantity: true } }),
+    ]);
+    const rentalCents = item ? toCents(item.final_unit_price) * Number(item.quantity ?? 1) : 0;
+    const charge = stationBookingCharge(station, rentalCents / 100);
+    if (charge.mode === 'none') return null;
+    if (charge.mode === 'consumable') {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_023,
+        `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} para agendarla: agéndala desde Reservas o ábrela desde Estaciones.`,
+        { stage: 'booking_validation' },
+      );
+    }
+    args.charges.requiredCents += charge.min_cents;
+    if (args.paidNow === 'full') return rentalCents;
+    const paidCents =
+      args.paidNow ??
+      toCents(
+        getSettledOrderAmount(
+          (await tx.orders.findFirst({
+            where: { id: args.orderId, store_id: args.storeId },
+            select: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          })) ?? { payments: [] },
+        ),
+      );
+    if (paidCents < args.charges.requiredCents) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_021,
+        `Esta estación exige un anticipo de ${formatMoneyEs(charge.min_cents)} del alquiler: cobra la venta en el acto (efectivo, tarjeta o transferencia) o registra un abono inicial de al menos ${formatMoneyEs(args.charges.requiredCents)}. Un cobro por pasarela, enlace o contra entrega no asienta el anticipo.`,
+        { stage: 'booking_validation' },
+      );
+    }
+    return rentalCents;
+  }
+
+  /**
    * QUI-1089 (P1-1) — cancels the bookings of an order that still hold their
    * slot (`pending`/`confirmed`) and releases their station/professional
    * allocations, inside the caller's transaction. `keepBookingIds` are the
@@ -458,11 +647,16 @@ export class OrderLineBookingsService {
    * round-trip `booking_id`, e.g. the AI `update_order_items` tool); each one
    * keeps one booking WITHOUT station of its product/variant. Station lines
    * always name their booking (SERVICE_BOOKING_001), so they never claim.
-   * `skipWithDeposit` leaves untouched a booking with deposit movements: its
-   * money is settled from the booking (`ReservationsService.cancel`), and it
-   * is returned in `keptWithDeposit` so the caller warns the operator.
+   * `skipWithDeposit` (order cancellation only) keeps a booking with deposit
+   * movements: its money is settled from the booking
+   * (`ReservationsService.cancel`), and it is returned in `keptWithDeposit` so
+   * the caller warns the operator. Its station/professional allocation is
+   * still released (QUI-1151): a booking of a cancelled order does not occupy.
    * `rejectWithDeposit` (r2 P1, `PUT /items`) throws ORDER_BOOKING_HAS_DEPOSIT
    * instead, before anything is cancelled.
+   * `cancelReason` (QUI-1151, order cancellation): the order's reason is
+   * written on each cancelled booking's internal notes, so the booking tells
+   * why it was cancelled (bookings have no reason column of their own).
    */
   async cancelOrderBookings(
     tx: Prisma.TransactionClient,
@@ -473,6 +667,8 @@ export class OrderLineBookingsService {
       unclaimedLines?: ReadonlyArray<{ product_id?: number | null; product_variant_id?: number | null }>;
       skipWithDeposit?: boolean;
       rejectWithDeposit?: boolean;
+      cancelReason?: string;
+      orderNumber?: string | null;
     },
   ): Promise<CancelOrderBookingsResult> {
     const keep = new Set(input.keepBookingIds ?? []);
@@ -487,10 +683,13 @@ export class OrderLineBookingsService {
         booking_number: true,
         product_id: true,
         product_variant_id: true,
+        internal_notes: true,
         product: { select: { requires_station: true } },
       },
       orderBy: { id: 'asc' },
     });
+    const notesById = new Map(active.map((booking) => [booking.id, booking.internal_notes]));
+    const reasonLine = cancelledWithOrderNote(input.cancelReason, input.orderNumber);
     const claims = [...(input.unclaimedLines ?? [])];
     let toCancel = active
       .filter((booking) => {
@@ -529,6 +728,10 @@ export class OrderLineBookingsService {
       }
       for (const booking of heldRows) {
         keptWithDeposit.push({ id: booking.id, booking_number: booking.booking_number });
+        // QUI-1151: the booking stays (its deposit is settled from Reservas) but the
+        // cancelled order no longer occupies its station or professional. The deposit
+        // and the booking status are left untouched.
+        await this.allocationCoordinator.releaseBooking(tx, input.storeId, booking.id, 'released');
       }
       toCancel = toCancel.filter((id) => !held.has(id));
     }
@@ -539,7 +742,11 @@ export class OrderLineBookingsService {
       // to their departure exactly once (releasePlanSeatsForBookingInTx contract).
       const claim = await tx.bookings.updateMany({
         where: { id: bookingId, store_id: input.storeId, status: { in: [...CANCELLABLE_WITH_ORDER_STATES] } },
-        data: { status: 'cancelled', updated_at: new Date() },
+        data: {
+          status: 'cancelled',
+          updated_at: new Date(),
+          ...(reasonLine ? { internal_notes: appendNoteLine(notesById.get(bookingId), reasonLine) } : {}),
+        },
       });
       if (claim.count !== 1) continue;
       await this.allocationCoordinator.releaseBooking(tx, input.storeId, bookingId, 'cancelled');
@@ -637,8 +844,10 @@ export class OrderLineBookingsService {
     tx: Prisma.TransactionClient,
     storeId: number,
     b: OrderLineBookingBlock,
+    endDate?: string | null,
+    excludeBookingId?: number,
   ): Promise<void> {
-    if (await this.findProviderConflict(tx, storeId, b)) {
+    if (await this.findProviderConflict(tx, storeId, b, endDate, excludeBookingId)) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_SLOT_TAKEN,
         'El profesional ya tiene una cita en ese horario. Elige otro horario.',
@@ -647,24 +856,33 @@ export class OrderLineBookingsService {
     }
   }
 
-  /** Active booking of the professional overlapping the slot (read with `tx`). */
+  /**
+   * Active booking of the professional overlapping the slot (read with `tx`).
+   * `endDate` is the day the slot ends (QUI-1123: a service of 2 days ends on
+   * D+2); without it, D+1 when the slot crosses midnight.
+   */
   private async findProviderConflict(
     tx: Prisma.TransactionClient,
     storeId: number,
     b: OrderLineBookingBlock,
+    endDate?: string | null,
+    excludeBookingId?: number,
   ): Promise<boolean> {
     const day = b.date!.slice(0, 10);
     const span = bookingMinuteSpan(
-      { date: day, start_time: b.start_time!, end_time: b.end_time! },
+      { date: day, end_date: endDate ?? null, start_time: b.start_time!, end_time: b.end_time! },
       day,
     );
     if (span.endMin <= span.startMin) return false;
-    const scanTo = bookingEndDateFor(day, b.start_time!, b.end_time!) ?? day;
+    const scanTo = endDate ?? bookingEndDateFor(day, b.start_time!, b.end_time!) ?? day;
     const candidates = await tx.bookings.findMany({
       where: {
         store_id: storeId,
         provider_id: b.provider_id!,
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
         status: { in: [...PROVIDER_BUSY_STATES] },
+        // QUI-1151: a booking of a cancelled order does not hold the professional.
+        AND: [BOOKING_ORDER_NOT_CANCELLED],
         // Bookings starting from the day before (they may spill past midnight)
         // up to the slot's last day, plus multi-day ones still running.
         ...bookingsOverlappingRangeWhere(addDaysToDateString(day, -1), scanTo),

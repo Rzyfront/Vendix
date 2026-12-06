@@ -10,6 +10,7 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
+import { TableNotePillComponent } from '../../../../../../../shared/components/table-note-pill/table-note-pill.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { KitchenTicketsService } from '../../services/kitchen-tickets.service';
 import {
@@ -37,7 +38,14 @@ import {
 @Component({
   selector: 'app-kds-ticket-card',
   standalone: true,
-  imports: [CommonModule, ButtonComponent, BadgeComponent, IconComponent, AlertBannerComponent],
+  imports: [
+    CommonModule,
+    ButtonComponent,
+    BadgeComponent,
+    IconComponent,
+    AlertBannerComponent,
+    TableNotePillComponent,
+  ],
   templateUrl: './kds-ticket-card.component.html',
   styleUrl: './kds-ticket-card.component.scss',
 })

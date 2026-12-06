@@ -1,4 +1,5 @@
 import { PosFiscalEmissionService } from './pos-fiscal-emission.service';
+import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { mockRequestContext } from 'src/testing/prisma-mock';
 
 // Reproduce el defecto reportado: un fallo PERMANENTE de `send()` (no un
@@ -55,6 +56,8 @@ describe('PosFiscalEmissionService', () => {
         .fn()
         .mockResolvedValue({ on_failure: 'block' }),
       createFromOrder: jest.fn(),
+      // QUI-1161: por defecto la orden tiene algo que facturar.
+      orderHasBillableLines: jest.fn().mockResolvedValue(true),
       ...overrides.invoicing,
     };
 
@@ -692,6 +695,144 @@ describe('PosFiscalEmissionService', () => {
       ).resolves.toBeUndefined();
     });
   });
+  // F2-R4/F2-R7 (DT-4, DT-44): el carril POS pregunta el candado con el texto
+  // del documento POS; plan sin emisión ⇒ `not_applicable` con ese texto, sin
+  // consumir consecutivo ni marcar la venta.
+  describe('F2 · candado de emisión en el POS', () => {
+    const HELD_REASON =
+      'Así no va a funcionar la emisión: falta el certificado digital. La emisión electrónica empieza a funcionar cuando completes lo pendiente.';
+    const PLAN_TEXT =
+      'La venta quedó registrada, pero no se emitió el documento electrónico POS porque tu plan Emprendedor no tiene facturación electrónica.';
+
+    it('getStatusForOrder: plan sin emisión ⇒ not_applicable con el texto POS', async () => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: PLAN_TEXT,
+        code: 'PLAN_MODULE_NOT_INCLUDED',
+        alert: false,
+      });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(invoicing.getElectronicEmissionEligibility).toHaveBeenCalledWith('pos_equivalent');
+      expect(result.state).toBe('not_applicable');
+      expect(result.message).toBe(PLAN_TEXT);
+    });
+
+    it('emitForOrder: plan sin emisión ⇒ no crea factura (no consume consecutivo)', async () => {
+      const { service, prisma, invoicing, invoice_flow } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: PLAN_TEXT,
+        code: 'PLAN_MODULE_NOT_INCLUDED',
+        alert: false,
+      });
+
+      const result = await service.emitForOrder(1);
+
+      expect(invoicing.getElectronicEmissionEligibility).toHaveBeenCalledWith('pos_equivalent');
+      expect(result.state).toBe('not_applicable');
+      expect(result.message).toBe(PLAN_TEXT);
+      expect(invoicing.createFromOrder).not.toHaveBeenCalled();
+      expect(invoice_flow.send).not.toHaveBeenCalled();
+    });
+
+    // F5-R8 (Q6 = A) · fix P2-5: área activa con pendientes ⇒ la venta queda
+    // cobrada, el documento no se crea (no gasta consecutivo) y se dice por qué.
+    it('emitForOrder: emisión retenida por pendientes ⇒ no crea factura ni transmite, con el motivo', async () => {
+      const { service, prisma, invoicing, invoice_flow } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getElectronicEmissionEligibility.mockResolvedValue({
+        eligible: false,
+        reason: HELD_REASON,
+        code: 'INVOICING_PENDING_001',
+        pending: [{ key: 'dian.certificate', label: 'Certificado digital', action_route: '/admin/invoicing/activation' }],
+        alert: true,
+      });
+
+      const result = await service.emitForOrder(1);
+
+      expect(result.state).toBe('not_applicable');
+      expect(result.message).toBe(HELD_REASON);
+      expect(invoicing.createFromOrder).not.toHaveBeenCalled();
+      expect(invoice_flow.send).not.toHaveBeenCalled();
+    });
+  });
+
+  // QUI-1161 — una venta cuyas líneas están TODAS en $0 sin impuesto no tiene
+  // nada que facturar: no es un fallo de la emisión, no deja constancia de
+  // «venta sin documento» y el POS se lo dice al cajero en vez de quedarse en
+  // «Emitiendo…» para siempre.
+  describe('QUI-1161 · venta sin valor a facturar', () => {
+    const NOTHING_TO_INVOICE =
+      'Esta venta no tiene valor a facturar: todas sus líneas están en $0. No se emitió factura electrónica ni se usó ningún número.';
+
+    it('emitForOrder: createFromOrder dice «nada que facturar» ⇒ not_applicable con motivo, sin constancia ni banner', async () => {
+      const { service, prisma, invoicing, invoice_flow, retry_queue } =
+        createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.createFromOrder.mockRejectedValue(
+        new VendixHttpException(
+          ErrorCodes.INVOICING_CREATE_004,
+          'La orden #1 no tiene valor a facturar.',
+          { order_id: 1, excluded_lines: 1 },
+        ),
+      );
+
+      const result = await service.emitForOrder(1);
+
+      expect(result.state).toBe('not_applicable');
+      expect(result.reason).toBe('nothing_to_invoice');
+      expect(result.message).toBe(NOTHING_TO_INVOICE);
+      expect(result.blockers).toEqual([]);
+      expect(invoice_flow.validate).not.toHaveBeenCalled();
+      expect(invoice_flow.send).not.toHaveBeenCalled();
+      expect(retry_queue.recordBlocked).not.toHaveBeenCalled();
+      expect(prisma.fiscal_operation_events.create).not.toHaveBeenCalled();
+      expect(prisma.orders.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('emitForOrder: cualquier otro fallo de createFromOrder sigue siendo failed', async () => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.createFromOrder.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.INVOICING_CREATE_003, 'Otro fallo.'),
+      );
+
+      const result = await service.emitForOrder(1);
+
+      expect(result.state).toBe('failed');
+      expect(result.reason).toBeUndefined();
+    });
+
+    it('getStatusForOrder: sin documento y sin nada que facturar ⇒ not_applicable, no «Emitiendo…»', async () => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.orderHasBillableLines.mockResolvedValue(false);
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(invoicing.orderHasBillableLines).toHaveBeenCalledWith(1);
+      expect(result.state).toBe('not_applicable');
+      expect(result.reason).toBe('nothing_to_invoice');
+      expect(result.message).toBe(NOTHING_TO_INVOICE);
+    });
+
+    it('getStatusForOrder: sin documento y con algo que facturar ⇒ sigue en pending', async () => {
+      const { service, prisma } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(result.state).toBe('pending');
+      expect(result.message).toBe('Emitiendo el documento electrónico…');
+      expect(result.reason).toBeUndefined();
+    });
+  });
+
   describe('reparto financiero activo', () => {
     it('runEmission no crea, valida ni transmite cuando la orden tiene split activo', async () => {
       const { service, prisma, invoicing, invoice_flow } = createService();

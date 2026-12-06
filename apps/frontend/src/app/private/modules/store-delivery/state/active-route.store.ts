@@ -10,6 +10,7 @@ import type {
   DispatchRoute,
   DispatchRouteStop,
 } from '../interfaces/repartos.interface';
+import { isUnclassifiedDataError } from '../../../../core/utils/parse-api-error';
 
 /**
  * Estado global (singleton) de la ruta activa del carrier en Vendix Repartos.
@@ -300,6 +301,8 @@ function isNoActiveRouteError(err: unknown): boolean {
   if (!e) return false;
   if (e.errorCode === 'CARRIER_NO_ACTIVE_ROUTE') return true;
   const original = e.original as { status?: number } | undefined;
+  // P1-1: un 404 de la red de seguridad de datos no significa «sin planilla».
+  if (isUnclassifiedDataError(err)) return false;
   return e.status === 404 || original?.status === 404;
 }
 

@@ -6,6 +6,7 @@ export {
   ErrorCodeKey,
   FiscalScopeBlockerCode,
   FiscalScopeBlockerCodes,
+  NON_FORCEABLE_FISCAL_SCOPE_BLOCKERS,
 } from './error-codes';
 export {
   VendixHttpException,

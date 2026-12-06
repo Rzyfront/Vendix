@@ -5,7 +5,9 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AIToolDefinition } from '../interfaces/ai-provider.interface';
 import {
   DEFAULT_TOOL_VERSION,
+  FISCAL_RESPONSIBILITY_VALUES,
   RegisteredTool,
+  ToolPreview,
   ToolDeprecation,
   ToolExecutionContext,
   ToolExecutionResult,
@@ -21,6 +23,11 @@ import { VexiConfirmationService } from '../../domains/store/vexi/vexi-confirmat
 import { validateToolArgs } from './tool-args.validator';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../domains/store/vexi/vexi-confirmation.service';
+import {
+  FISCAL_WRITE_APPLIED_EVENT,
+  FiscalWriteAppliedEvent,
+  isAppliedOutput,
+} from './fiscal-write-applied.event';
 import {
   AGENT_TOOL_DENIED_EVENT,
   AgentToolDeniedEvent,
@@ -50,6 +57,41 @@ export function toolAccessProblem(tool: RegisteredTool): string | null {
   return null;
 }
 
+/**
+ * FV0 (RV0.1): `fiscalResponsibility` only on writes — a read or an export
+ * never shows the responsibility notice (R8). `null` when valid.
+ */
+export function fiscalResponsibilityProblem(
+  tool: RegisteredTool,
+): string | null {
+  if (tool.fiscalResponsibility === undefined) return null;
+  if (!FISCAL_RESPONSIBILITY_VALUES.includes(tool.fiscalResponsibility))
+    return `unknown fiscalResponsibility "${String(tool.fiscalResponsibility)}"`;
+  if (
+    tool.requiresConfirmation !== true ||
+    tool.readOnly === true ||
+    tool.clientSide === true
+  )
+    return 'fiscalResponsibility is only valid on a confirmed write';
+  return null;
+}
+
+/**
+ * FV0 (RV0.2): copies the tool's declared responsibility onto its preview, so
+ * the confirmation and batch cards render the notice from the registry, never
+ * from what the tool's own preview (or the model) says. A preview without a
+ * declaration loses any `fiscalResponsibility` it tried to set itself.
+ */
+export function stampFiscalResponsibility(
+  tool: RegisteredTool,
+  preview: ToolPreview,
+): ToolPreview {
+  const { fiscalResponsibility: _ignored, ...rest } = preview;
+  return tool.fiscalResponsibility
+    ? { ...rest, fiscalResponsibility: tool.fiscalResponsibility }
+    : rest;
+}
+
 export interface ToolExecutionOptions {
   confirmationToken?: string;
   /** Server turn binding for newly issued G proposals, never from tool args. */
@@ -65,6 +107,10 @@ export interface ToolExecutionOptions {
    */
   agentKey?: string;
 }
+
+/** FV0 · TV0.9 (DT-58): fiscal tools of Vex run only inside a store. */
+export const FISCAL_TOOLS_STORE_ONLY_MESSAGE =
+  'Vex hace cambios fiscales y contables solo dentro de una tienda; en el panel de la organización se hacen a mano.';
 
 export const toolPreviewHash = (preview: unknown): string =>
   createHash('sha256').update(canonicalJson(preview)).digest('hex');
@@ -110,6 +156,10 @@ export class AIToolRegistry {
     const accessProblem = toolAccessProblem(tool);
     if (accessProblem) {
       throw new Error(`Tool "${tool.name}" cannot be registered: ${accessProblem}`);
+    }
+    const fiscalProblem = fiscalResponsibilityProblem(tool);
+    if (fiscalProblem) {
+      throw new Error(`Tool "${tool.name}" cannot be registered: ${fiscalProblem}`);
     }
     if (this.tools.has(tool.name)) {
       this.logger.warn(`Tool "${tool.name}" is being overwritten`);
@@ -576,7 +626,8 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
-    const preview = await tool.preview(args, context);
+    const raw = await tool.preview(args, context);
+    const preview = raw ? stampFiscalResponsibility(tool, raw) : raw;
     if (!preview || preview.status === 'error')
       throw new VendixHttpException(
         ErrorCodes.AI_AGENT_005,
@@ -710,6 +761,19 @@ export class AIToolRegistry {
       }
     }
 
+    // FV0 · TV0.9 (R7 · RV0.9, DT-58): fiscal and accounting changes through
+    // Vex happen only inside a store. From the organization panel (or without
+    // a store in context) they are not offered and nothing runs.
+    if (
+      tool.fiscalResponsibility &&
+      (!requestContext?.store_id || requestContext?.app_type === 'ORG_ADMIN')
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.AI_AGENT_004,
+        FISCAL_TOOLS_STORE_ONLY_MESSAGE,
+      );
+    }
+
     // Validación en el borde (T3): ningún `preview` ni `handler` ejecuta con
     // args inválidos. Va DESPUÉS del permiso para no filtrar el schema a quien
     // no puede usar el tool, y ANTES de la confirmación para no acuñar un
@@ -762,8 +826,20 @@ export class AIToolRegistry {
         `Executing tool: ${name} with args: ${JSON.stringify(publicSandboxArgs(tool.name, args)).substring(0, 200)}`,
       );
       agentDeadlineContext.getStore()?.assertCanStart();
+      // FV0 · TV0.3: the "before" of a fiscal write is its preview, taken
+      // right before the handler runs (never trusted for the write itself).
+      const fiscalBefore = tool.fiscalResponsibility
+        ? await this.safeFiscalPreview(tool, args, context)
+        : null;
       onHandlerStart?.();
       const result = await tool.handler(args, context);
+      if (tool.fiscalResponsibility && isAppliedOutput(result)) {
+        await this.emitFiscalWriteApplied(tool, args, context, {
+          preview: fiscalBefore,
+          output: result,
+          agentKey: options?.agentKey,
+        });
+      }
       // Only reached after the confirmation token was redeemed: a confirmed
       // in-process write that returned without failure IS applied.
       return tool.requiresConfirmation && tool.effectTransport !== 'http'
@@ -807,7 +883,7 @@ export class AIToolRegistry {
   ): Promise<void> {
     if (!confirmationToken) {
       const preview = tool.preview
-        ? await tool.preview(args, context)
+        ? await this.stampedPreview(tool, args, context)
         : undefined;
 
       // A preview that already knows the change is impossible must not hand
@@ -846,7 +922,7 @@ export class AIToolRegistry {
 
     if (expectedPreviewHash !== undefined) {
       const preview = tool.preview
-        ? await tool.preview(args, context)
+        ? await this.stampedPreview(tool, args, context)
         : undefined;
       if (
         !preview ||
@@ -875,6 +951,63 @@ export class AIToolRegistry {
         : `La confirmación de "${name}" expiró o ya se usó. Vuelve a proponer el cambio.`,
       { tool: name, reason: outcome } as any,
     );
+  }
+
+  /** Preview for the audit row only; a failing preview never blocks the write. */
+  private async safeFiscalPreview(
+    tool: RegisteredTool,
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ): Promise<ToolPreview | null> {
+    if (!tool.preview) return null;
+    try {
+      return (await this.stampedPreview(tool, args, context)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * FV0 · TV0.3: one event per applied fiscal write. Awaited so the audit row
+   * lands before the response; a listener failure never undoes the write.
+   */
+  private async emitFiscalWriteApplied(
+    tool: RegisteredTool,
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+    input: { preview: ToolPreview | null; output: string; agentKey?: string },
+  ): Promise<void> {
+    if (!this.events) return;
+    const event: FiscalWriteAppliedEvent = {
+      tool: tool.name,
+      domain: tool.domain,
+      fiscalResponsibility: tool.fiscalResponsibility!,
+      irreversible: tool.irreversible === true,
+      args,
+      preview: input.preview,
+      output: input.output,
+      user_id: context.user_id,
+      store_id: context.store_id,
+      organization_id: context.organization_id,
+      conversation_id: context.conversation_id,
+      ...(input.agentKey ? { agent_key: input.agentKey } : {}),
+    };
+    try {
+      await this.events.emitAsync(FISCAL_WRITE_APPLIED_EVENT, event);
+    } catch (error) {
+      this.logger.warn(
+        `Fiscal audit event failed for "${tool.name}": ${(error as Error)?.message}`,
+      );
+    }
+  }
+
+  private async stampedPreview(
+    tool: RegisteredTool,
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ): Promise<ToolPreview | undefined> {
+    const preview = await tool.preview!(args, context);
+    return preview ? stampFiscalResponsibility(tool, preview) : preview;
   }
 
   private toDefinition(tool: RegisteredTool): AIToolDefinition {

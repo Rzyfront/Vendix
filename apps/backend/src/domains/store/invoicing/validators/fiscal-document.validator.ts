@@ -328,6 +328,7 @@ export type FiscalDocumentFindingCode =
   | 'LINE_UNIT_CODE_UNKNOWN'
   | 'LINE_UNIT_CODE_MISSING'
   | 'LINE_AMOUNT_NEGATIVE'
+  | 'LINE_AMOUNT_ZERO'
   | 'CURRENCY_NOT_COP'
   | 'CURRENCY_MISSING'
   | 'OPERATION_TYPE_UNKNOWN'
@@ -416,6 +417,11 @@ export interface FiscalDocumentFinding {
  *    no conoce el concepto: para la DIAN la resolución existe o no.
  *  · `TECHNICAL_KEY_NOT_APPLICABLE` — sobra un dato que no viaja. Sin rechazo
  *    posible, sin regla.
+ *  · `LINE_AMOUNT_ZERO` — anticipa el rechazo `FAW01` que la DIAN le devolvió a
+ *    Kava 11 (QUI-1161), pero la fila de esa regla no está transcrita en
+ *    `DIAN_RULES` con su línea del anexo, y una cita sin `annex_line`
+ *    verificable es peor que ninguna. El código del rechazo viaja en el texto
+ *    del hallazgo mientras tanto.
  */
 const FINDING_RULE_KEYS: Readonly<
   Partial<Record<FiscalDocumentFindingCode, DianRuleKey>>
@@ -511,6 +517,23 @@ export interface FiscalDocumentReport {
 
 const SCREEN_DOCUMENT_LINES =
   'Facturación → abre el documento → pestaña «Líneas»';
+
+/**
+ * Documentos donde una línea en $0 se rechaza (QUI-1161): los que emite una
+ * venta. Ver `checkZeroValueLines`.
+ */
+const ZERO_VALUE_LINE_DOCUMENTS: ReadonlySet<FiscalDocumentType> = new Set<
+  FiscalDocumentType
+>(['sales_invoice', 'pos_equivalent_document']);
+
+/**
+ * ¿Este tipo de documento juzga las líneas en $0? Exportado para que la puerta
+ * previa a la numeración (`InvoiceFlowService.validate`) no invoque la regla
+ * sobre documentos que nunca la aplican.
+ */
+export function judgesZeroValueLines(document_type: FiscalDocumentType): boolean {
+  return ZERO_VALUE_LINE_DOCUMENTS.has(document_type);
+}
 const SCREEN_DOCUMENT_HEADER =
   'Facturación → abre el documento → cabecera (moneda, tipo de operación, totales)';
 const SCREEN_RESOLUTIONS =
@@ -560,6 +583,7 @@ export class FiscalDocumentValidator {
     const computed = this.computeTotals(input, items, taxes);
 
     findings.push(...this.checkContent(input, items, requirements.label));
+    findings.push(...this.checkZeroValueLines(input.document_type, items));
     findings.push(...this.checkCurrency(input));
     findings.push(...this.checkOperationType(input, items));
     findings.push(...this.checkPositiveValues(input, items, taxes));
@@ -574,6 +598,23 @@ export class FiscalDocumentValidator {
       input.document_type,
       findings.map((finding) => this.annotate(finding, input.document_type)),
       computed,
+    );
+  }
+
+  /**
+   * Sólo las líneas en $0 que la DIAN rechazaría (QUI-1161).
+   *
+   * Existe aparte de `validate()` porque se juzga ANTES de numerar: el
+   * prevalidador completo corre después de tomar el consecutivo —la resolución
+   * se mide contra el número—, y una línea en cero no depende del número. Es la
+   * MISMA comprobación que `validate()` incluye, no una copia: así la puerta
+   * previa y el prevalidador no pueden discrepar sobre qué línea es «cero».
+   */
+  zeroValueLineFindings(
+    input: Pick<FiscalDocumentValidationInput, 'document_type' | 'items'>,
+  ): FiscalDocumentFinding[] {
+    return this.checkZeroValueLines(input.document_type, input.items ?? []).map(
+      (finding) => this.annotate(finding, input.document_type),
     );
   }
 
@@ -763,6 +804,62 @@ export class FiscalDocumentValidator {
       findings.push(...this.checkUnitCode(item, index, line));
     });
 
+    return findings;
+  }
+
+  /**
+   * Línea cuyo importe emitido es exactamente $0 (QUI-1161).
+   *
+   * La DIAN rechaza (`FAW01`) una línea con `cbc:LineExtensionAmount` en cero
+   * que no informa su precio de referencia comercial (`cac:PricingReference`),
+   * y el emisor de Vendix no declara muestras gratis: esa línea sólo puede
+   * tumbar el documento, después de gastar el consecutivo. El caso real fue la
+   * cava de Kava 11 — el servicio de estación sin tarifa, en $0 —.
+   *
+   * Alcance deliberadamente estrecho:
+   *
+   * - Sólo factura de venta y documento equivalente POS, que son los que una
+   *   venta emite. Las notas y el documento soporte quedan como estaban.
+   * - No juzga componentes AIU: su base la gobierna el régimen AIU y tiene sus
+   *   propias comprobaciones.
+   * - No juzga una línea con cantidad no positiva: ésa ya tiene su bloqueante
+   *   (`LINE_QUANTITY_NOT_POSITIVE`) y repetirlo sólo entierra el mensaje.
+   * - Negativo NO es cero: ése sigue siendo `LINE_AMOUNT_NEGATIVE`.
+   */
+  private checkZeroValueLines(
+    document_type: FiscalDocumentType,
+    items: FiscalDocumentLineInput[],
+  ): FiscalDocumentFinding[] {
+    if (!judgesZeroValueLines(document_type)) return [];
+
+    const findings: FiscalDocumentFinding[] = [];
+    items.forEach((item, index) => {
+      if ((item.aiu_component ?? '').trim()) return;
+      if (!toDecimal(item.quantity).greaterThan(ZERO)) return;
+
+      const line_amount = toDecimal(
+        dianLineExtension({
+          quantity: item.quantity,
+          unit_price: item.unit_price,
+          discount_amount: item.discount_amount,
+          price_unit_quantity: item.price_unit_quantity,
+        }),
+      );
+      if (!line_amount.isZero()) return;
+
+      findings.push({
+        code: 'LINE_AMOUNT_ZERO',
+        severity: 'blocker',
+        category: 'content',
+        field: `items[${index}].unit_price`,
+        problem: `${this.lineLabel(item, index)} vale $0. La DIAN rechaza (FAW01) una línea de valor cero que no informa su precio de referencia comercial, y Vendix no emite muestras gratis: enviarla gastaría el consecutivo en un documento rechazado.`,
+        fix: `Ponle precio a la línea o quítala del documento en ${SCREEN_DOCUMENT_LINES}. Si viene de una venta, la línea en $0 sigue en la orden y en el ticket: sólo queda fuera de la factura electrónica.`,
+        details: {
+          line_number: item.line_number ?? index + 1,
+          line_extension_amount: dianAmount(line_amount),
+        },
+      });
+    });
     return findings;
   }
 

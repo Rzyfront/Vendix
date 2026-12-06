@@ -236,6 +236,20 @@ export class DispatchNotesService {
     );
   }
 
+  /**
+   * QUI-1023 — corrige el domiciliario de una remisión entregada/facturada.
+   * `null` (o vacío) borra el nombre.
+   */
+  updateCourier(id: number, courier_name: string | null): Observable<DispatchNote> {
+    return this.http
+      .patch<any>(`${this.apiUrl}/store/dispatch-notes/${id}/courier`, { courier_name })
+      .pipe(
+        map((r) => r.data || r),
+        tap(() => this.invalidateCache()),
+        catchError((error) => throwError(() => error)),
+      );
+  }
+
   void(id: number, dto: { void_reason: string }): Observable<DispatchNote> {
     return this.http.post<any>(`${this.apiUrl}/store/dispatch-notes/${id}/void`, dto).pipe(
       map((r) => r.data || r),

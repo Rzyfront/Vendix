@@ -37,18 +37,17 @@ import {
   CancelBookingDto,
   DepositDecisionDto,
   RegisterPrepayPaymentDto,
+  RegisterBookingDepositDto,
   StartBookingDto,
   AssignBookingProviderDto,
+  FreeProvidersQueryDto,
+  ProviderConflictsQueryDto,
 } from './dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import {
   sendXlsxReport,
   buildReportFilename,
 } from '@common/reports/report-response.util';
-import type {
-  ReportColumn,
-  ReportSheet,
-} from '@common/reports/report-column.types';
 import {
   resolveStoreTimezone,
   DEFAULT_STORE_TIMEZONE,
@@ -61,27 +60,6 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { BookingConfirmationService } from './booking-confirmation.service';
 import { AppointmentQueueService } from './appointment-queue/appointment-queue.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
-
-/** QUI-975 — Spanish labels for the export (matches the UI labels). */
-const BOOKING_STATUS_LABELS: Record<string, string> = {
-  pending: 'Pendiente',
-  confirmed: 'Confirmada',
-  arriving: 'En sala',
-  attending: 'Atendiendo',
-  in_progress: 'En progreso',
-  completed: 'Completada',
-  cancelled: 'Cancelada',
-  no_show: 'No asistió',
-};
-
-/** QUI-975 — Spanish labels for the export channels. */
-const BOOKING_CHANNEL_LABELS: Record<string, string> = {
-  pos: 'POS',
-  ecommerce: 'Ecommerce',
-  whatsapp: 'WhatsApp',
-  agent: 'Agente AI',
-  marketplace: 'Marketplace',
-};
 
 @Controller('store/reservations')
 @UseGuards(PermissionsGuard)
@@ -160,33 +138,7 @@ export class ReservationsController {
         'No hay reservas para exportar en este rango',
       );
     }
-    const columns: ReportColumn[] = [
-      { key: 'booking_number', header: 'Número', type: 'text', width: 22 },
-      { key: 'date', header: 'Fecha', type: 'date-only', width: 13 },
-      { key: 'start_time', header: 'Inicio', type: 'text', width: 9 },
-      { key: 'end_time', header: 'Fin', type: 'text', width: 9 },
-      { key: 'service_name', header: 'Servicio', type: 'text', width: 28 },
-      { key: 'provider_name', header: 'Profesional', type: 'text', width: 22 },
-      { key: 'customer_name', header: 'Cliente', type: 'text', width: 26 },
-      { key: 'customer_phone', header: 'Teléfono', type: 'text', width: 16 },
-      { key: 'status', header: 'Estado', type: 'text', width: 14 },
-      { key: 'channel', header: 'Canal', type: 'text', width: 12 },
-      { key: 'order_number', header: 'Orden', type: 'text', width: 16 },
-      { key: 'total', header: 'Valor', type: 'currency', width: 14 },
-    ];
-    const sheet: ReportSheet = {
-      name: 'Reservas',
-      columns,
-      rows: rows.map((r) => ({
-        ...r,
-        customer_name:
-          `${r.customer_first_name} ${r.customer_last_name}`.trim() ||
-          'Sin cliente',
-        status: BOOKING_STATUS_LABELS[r.status] ?? r.status,
-        channel: BOOKING_CHANNEL_LABELS[r.channel] ?? r.channel,
-      })),
-      tz,
-    };
+    const sheet = this.reservationsExportService.toSheet(rows, tz);
     const buffer = await buildReportBuffer({ sheets: [sheet] });
     sendXlsxReport(res, buffer, buildReportFilename('reservas', { tz }));
   }
@@ -206,6 +158,7 @@ export class ReservationsController {
         product_variant_id: query.product_variant_id,
         station_id: query.station_id,
         include_booked: query.include_booked,
+        exclude_booking_id: query.exclude_booking_id,
       },
     );
     return this.responseService.success(
@@ -215,9 +168,53 @@ export class ReservationsController {
   }
 
   /**
+   * QUI-1157 — professionals free at the exact time tapped on the calendar,
+   * with the rule the booking is saved with, so the quick booking only offers
+   * them. `checked: false` = saving does not check the agenda for this service.
+   */
+  @Get('availability/:productId/free-providers')
+  @Permissions('store:reservations:read')
+  async getFreeProviders(
+    @Param('productId', ParseIntPipe) productId: number,
+    @Query() query: FreeProvidersQueryDto,
+  ) {
+    const result = await this.reservationsService.getFreeProvidersForBooking(
+      productId,
+      query.date,
+      query.start_time,
+      query.end_time,
+      query.product_variant_id,
+    );
+    return this.responseService.success(result, 'Profesionales libres obtenidos');
+  }
+
+  /**
+   * QUI-1123 pulido — appointments of the chosen professional that a booking
+   * saved without checking the agenda would overlap (read only; the screen warns).
+   */
+  @Get('availability/:productId/provider-conflicts')
+  @Permissions('store:reservations:read')
+  async getProviderConflicts(
+    @Param('productId', ParseIntPipe) productId: number,
+    @Query() query: ProviderConflictsQueryDto,
+  ) {
+    const result = await this.reservationsService.getProviderConflictsForBooking(
+      productId,
+      query.provider_id,
+      query.date,
+      query.start_time,
+      query.end_time,
+      query.product_variant_id,
+    );
+    return this.responseService.success(result, 'Citas del profesional en ese horario');
+  }
+
+  /**
    * Returns dates within a range where the given provider has active
    * schedule blocks, plus the count of existing bookings per date.
    * Used by the reschedule modal to show only available days.
+   * QUI-1100: optional `exclude_booking_id` (the booking being rescheduled)
+   * does not occupy its own time in the free-slot count.
    */
   @Get('provider-dates/:providerId')
   @Permissions('store:reservations:read')
@@ -226,12 +223,15 @@ export class ReservationsController {
     @Query('date_from') dateFrom: string,
     @Query('date_to') dateTo: string,
     @Query('product_id') productId?: string,
+    @Query('exclude_booking_id') excludeBookingId?: string,
   ) {
+    const excluded = excludeBookingId ? Number(excludeBookingId) : NaN;
     const result = await this.availabilityService.getProviderDatesWithBookings(
       providerId,
       dateFrom,
       dateTo,
       productId ? parseInt(productId, 10) : undefined,
+      Number.isInteger(excluded) && excluded > 0 ? excluded : undefined,
     );
     return this.responseService.success(
       result,
@@ -663,6 +663,17 @@ export class ReservationsController {
   ) {
     const result = await this.rentalPrepay.registerInPerson(id, dto);
     return this.responseService.success(result, 'Pago registrado');
+  }
+
+  /** QUI-1166 «Registrar anticipo»: the consumable deposit received in person after the booking was created. */
+  @Post(':id/deposit-payment')
+  @Permissions('store:reservations:update')
+  async depositPayment(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RegisterBookingDepositDto,
+  ) {
+    const result = await this.reservationDeposits.receiveInPerson(id, dto);
+    return this.responseService.success(result, 'Anticipo registrado');
   }
 
   /** What happens with the deposit of a booking that did not show up (S17). */

@@ -1,7 +1,14 @@
 // Spec para el spec del backend: apps/backend/src/common/helpers/vat-responsibility.helper.spec.ts.
 // Si este spec pasa y el backend no, hay divergencia.
 
-import { resolveIsVatResponsible, selectUserName } from './auth.selectors';
+import {
+  resolveIsVatResponsible,
+  selectFiscalStatus,
+  selectIsModuleVisible,
+  selectUserName,
+  selectVisibleModules,
+} from './auth.selectors';
+import { resolveFiscalScope } from '../../models/fiscal-status.model';
 
 describe('resolveIsVatResponsible (mirror del helper backend)', () => {
   describe('responsabilidad explícita (RUT casilla 53)', () => {
@@ -53,5 +60,69 @@ describe('selectUserName', () => {
     expect(name({ name: 'Caja 1' })).toBe('Caja 1');
     expect(name({ first_name: '', last_name: null })).toBeNull();
     expect(name(null)).toBeNull();
+  });
+});
+
+describe('resolveFiscalScope (DT-17, F3-R9)', () => {
+  it('usa fiscal_scope cuando viene', () => {
+    expect(resolveFiscalScope({ fiscal_scope: 'ORGANIZATION', operating_scope: 'STORE' })).toBe('ORGANIZATION');
+    expect(resolveFiscalScope({ fiscal_scope: 'STORE', operating_scope: 'ORGANIZATION' })).toBe('STORE');
+  });
+  it('sin fiscal_scope cae a operating_scope', () => {
+    expect(resolveFiscalScope({ operating_scope: 'ORGANIZATION' })).toBe('ORGANIZATION');
+  });
+  it('sin ninguno, MULTI_STORE_ORG es ORGANIZATION', () => {
+    expect(resolveFiscalScope({ account_type: 'MULTI_STORE_ORG' })).toBe('ORGANIZATION');
+  });
+  it('sin ninguno ni cuenta multitienda (o sin organización) es STORE', () => {
+    expect(resolveFiscalScope({ account_type: 'SINGLE_STORE' })).toBe('STORE');
+    expect(resolveFiscalScope(null)).toBe('STORE');
+  });
+});
+
+describe('selectVisibleModules / selectIsModuleVisible (F3-R1)', () => {
+  const inactive = {
+    invoicing: { state: 'INACTIVE' },
+    accounting: { state: 'INACTIVE' },
+    payroll: { state: 'INACTIVE' },
+  };
+  const state = (fiscalScope: 'STORE' | 'ORGANIZATION') =>
+    ({
+      auth: {
+        user: {
+          organizations: {
+            fiscal_scope: fiscalScope,
+            operating_scope: fiscalScope,
+            organization_settings: { settings: { fiscal_status: inactive } },
+          },
+        },
+        user_settings: {
+          app_type: 'STORE_ADMIN',
+          config: {
+            panel_ui: {
+              STORE_ADMIN: { pos: true, invoicing: true, accounting: true, payroll: true, taxes: true, reports: false },
+            },
+          },
+        },
+        store_settings: { fiscal_status: inactive },
+      },
+    }) as never;
+
+  it('tienda STORE con las tres áreas INACTIVE: conserva las keys fiscales de su panel', () => {
+    const keys = selectVisibleModules(state('STORE'));
+    expect(keys).toEqual(['pos', 'invoicing', 'accounting', 'payroll', 'taxes']);
+  });
+
+  it('T3.6: «Ver Contabilidad» y «Ver nómina» de Reportes leen la key visible con áreas INACTIVE', () => {
+    expect(selectIsModuleVisible('accounting')(state('STORE'))).toBe(true);
+    expect(selectIsModuleVisible('payroll')(state('STORE'))).toBe(true);
+    // panel_ui sigue mandando.
+    expect(selectIsModuleVisible('reports')(state('STORE'))).toBe(false);
+  });
+
+  it('tienda bajo ORGANIZATION: el estado fiscal de la organización sigue restando (temporal hasta F3b)', () => {
+    expect(selectFiscalStatus(state('ORGANIZATION'))).toEqual(inactive as never);
+    expect(selectVisibleModules(state('ORGANIZATION'))).toEqual(['pos', 'taxes']);
+    expect(selectIsModuleVisible('accounting')(state('ORGANIZATION'))).toBe(false);
   });
 });

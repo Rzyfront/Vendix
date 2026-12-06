@@ -1,6 +1,7 @@
 import { signal } from '@angular/core';
 import { TestBed, ComponentFixture } from '@angular/core/testing';
-import { ToastService } from '../../../../../../../shared/components/index';
+import { By } from '@angular/platform-browser';
+import { ToastService, TooltipComponent } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { ManufacturingOrder } from '../../../interfaces';
 import { ManufacturingOrdersService } from '../../../services';
@@ -71,5 +72,48 @@ describe('CompleteOrderModalComponent (Planta) — remaining quantity', () => {
 
     expect(fixture.componentInstance.remaining()).toBe('0');
     expect(fixture.componentInstance.form.controls.produced_qty.value).toBeNull();
+  });
+
+  describe('indicadores cortos con tooltip', () => {
+    const find = (selector: string): Element | null =>
+      (fixture.nativeElement as HTMLElement).querySelector(selector) ?? document.querySelector(selector);
+    const tooltipOf = (pill: Element | null | undefined): string =>
+      fixture.debugElement
+        .queryAll(By.directive(TooltipComponent))
+        .find((d) => !!pill && (d.nativeElement as HTMLElement).contains(pill))
+        ?.componentInstance.content() ?? '';
+
+    it('la ayuda de cantidad es corta y el motivo va en el tooltip', async () => {
+      await open(orderOf(10, 4));
+      const root = `${(fixture.nativeElement as HTMLElement).textContent} ${document.body.textContent}`;
+      expect(root).toContain('Pendiente: 6');
+      expect(root).not.toContain('Pendiente: 6. Si produces menos');
+      const contents = fixture.debugElement
+        .queryAll(By.directive(TooltipComponent))
+        .map((d) => d.componentInstance.content() as string);
+      expect(contents).toContain(
+        'Si produces menos, la orden queda parcialmente completada y podrás completar el resto después.',
+      );
+    });
+
+    it('lote opcional: píldora «Opcional» con el motivo en el tooltip', async () => {
+      await open(orderOf(10, 0));
+      const pill = find('[data-testid="lot-requirement-pill"]');
+      expect(pill?.textContent?.trim()).toBe('Opcional');
+      expect(tooltipOf(pill)).toContain('Déjalo vacío si no manejas lotes');
+    });
+
+    it('lote exigido por la planta: píldora «Obligatorio» con el motivo en el tooltip', async () => {
+      fixture = TestBed.createComponent(CompleteOrderModalComponent);
+      fixture.componentRef.setInput('lotRequired', true);
+      fixture.componentRef.setInput('order', orderOf(10, 0));
+      fixture.componentInstance.isOpen.set(true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const pill = find('[data-testid="lot-requirement-pill"]');
+      expect(pill?.textContent?.trim()).toBe('Obligatorio');
+      expect(tooltipOf(pill)).toContain('La planta exige lote: indica los datos del lote que ingresa');
+    });
   });
 });

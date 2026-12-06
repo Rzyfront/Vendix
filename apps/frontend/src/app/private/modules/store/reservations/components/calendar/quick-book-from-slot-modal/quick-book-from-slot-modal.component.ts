@@ -3,6 +3,7 @@ import { Component, input, output, signal, computed, inject, DestroyRef } from '
 import { DecimalPipe } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
+import type { FreeProvidersAtTime } from '../../../interfaces/reservation.interface';
 import {
   ModalComponent,
   ButtonComponent,
@@ -12,18 +13,33 @@ import {
   StepsLineItem,
 } from '../../../../../../../shared/components';
 import { ReservationsService } from '../../../services/reservations.service';
+import { ServicePlansService } from '../../../../products/services/service-plans.service';
 import { ToastService } from '../../../../../../../shared/components';
 import { environment } from '../../../../../../../../environments/environment';
-import { debounceTime, Subject, switchMap, of } from 'rxjs';
+import { debounceTime, Subject, switchMap, of, forkJoin, catchError, Observable } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { formatArrivalTime, isDateOnlyBookingService } from '../../../utils/service-duration.util';
+import { BookingSchedulerModalComponent } from '../../../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
+import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
+import {
+  needsPosConfigurator,
+  schedulerPayloadToCreateBooking,
+  type SchedulerBookingPayload,
+} from '../../../utils/scheduler-booking.util';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { BookingPriceEditComponent } from '../../../../../../../shared/components/booking-scheduler-modal/booking-price-edit.component';
+import {
+  bookingPriceEditFields,
+  canOverrideBookingPrice,
+  type BookingPriceEdit,
+} from '../../../../../../../shared/utils/booking-price-edit.util';
 
 @Component({
   selector: 'app-quick-book-from-slot-modal',
   standalone: true,
   imports: [ProviderNamePipe, FormsModule, ModalComponent, ButtonComponent, IconComponent, SpinnerComponent, StepsLineComponent,
-    DecimalPipe,
+    DecimalPipe, BookingSchedulerModalComponent, BookingPriceEditComponent,
   ],
   templateUrl: './quick-book-from-slot-modal.component.html',
   styleUrls: ['./quick-book-from-slot-modal.component.scss'],
@@ -32,6 +48,8 @@ export class QuickBookFromSlotModalComponent {
   private http = inject(HttpClient);
   private reservationsService = inject(ReservationsService);
   private toastService = inject(ToastService);
+  private plansService = inject(ServicePlansService);
+  private authFacade = inject(AuthFacade);
 
   // Inputs
   readonly isOpen = input<boolean>(false);
@@ -66,6 +84,30 @@ export class QuickBookFromSlotModalComponent {
   loadingProviders = signal(false);
   skipAvailability = signal(false);
 
+  /**
+   * QUI-1157 — who is free at the tapped time, read with the rule the booking is
+   * saved with. null while unknown, for a service booked by date, or when the
+   * read failed: then every professional of the service is offered, as before.
+   */
+  freeCheck = signal<FreeProvidersAtTime | null>(null);
+  private readonly freeProviderIds = computed<Set<number> | null>(() => {
+    const check = this.freeCheck();
+    return check?.checked ? new Set(check.providers.map((p) => p.id)) : null;
+  });
+  /**
+   * Professionals offered: only the free ones. Booking without checking the
+   * availability keeps offering all of them, the busy ones marked «Ocupado».
+   */
+  readonly visibleProviders = computed(() => {
+    const free = this.freeProviderIds();
+    if (!free || this.skipAvailability()) return this.providers();
+    return this.providers().filter((p) => free.has(p.id));
+  });
+  /** Nobody is free at the tapped time: said before the form, and it cannot continue. */
+  readonly nobodyFree = computed(
+    () => this.freeProviderIds()?.size === 0 && !this.skipAvailability(),
+  );
+
   customerSearch = signal('');
   customers = signal<any[]>([]);
   selectedCustomer = signal<any>(null);
@@ -90,6 +132,50 @@ export class QuickBookFromSlotModalComponent {
    */
   readonly isDaysService = computed(() => isDateOnlyBookingService(this.selectedService()));
   readonly arrivalLabel = computed(() => formatArrivalTime(this.selectedService()));
+
+  /**
+   * QUI-1165: a group package is configured with the POS configurator
+   * (`app-booking-scheduler-modal`): people by type, event, server price, professional,
+   * notes and location. It opens prefilled with the tapped day and hour; any other
+   * service keeps the quick steps below.
+   */
+  readonly configuratorService = signal<any>(null);
+  /** Package whose plan the server is confirming (`is_plan`) before the configurator opens. */
+  readonly checkingPlanId = signal<number | null>(null);
+  readonly configuratorPrefill = computed(() => ({
+    date: this.prefilledDate(),
+    ...(this.prefilledTime() ? { start_time: this.prefilledTime() } : {}),
+  }));
+
+  /**
+   * QUI-1165: the agenda edits the booking price with the POS cart rule: the service allows
+   * price editing (`allow_pos_price_override`) and the user holds `store:pos:price_override`
+   * (or is super admin). The server checks it again (QUI-1158). Without it, nothing is offered.
+   */
+  readonly canEditPrice = computed(() =>
+    canOverrideBookingPrice(
+      this.selectedService(),
+      this.authFacade.userPermissions(),
+      this.authFacade.userRoles(),
+    ),
+  );
+  /** Price edited in the confirmation step of a simple appointment; null charges the catalog. */
+  readonly priceEdit = signal<BookingPriceEdit | null>(null);
+  /** What a simple appointment charges without an edit (taxes included), as the catalog lists it. */
+  readonly catalogPrice = computed<number>(() => {
+    const service = this.selectedService();
+    const price = Number(service?.final_price ?? service?.base_price ?? 0);
+    return Number.isFinite(price) ? price : 0;
+  });
+
+  onPriceEdit(edit: BookingPriceEdit | null): void {
+    this.priceEdit.set(edit);
+  }
+
+  /** The service list marks the ones that open the POS configurator. */
+  isConfiguredService(service: any): boolean {
+    return needsPosConfigurator(service);
+  }
 
   readonly wizardSteps: StepsLineItem[] = [
     { label: 'Servicio' },
@@ -144,8 +230,12 @@ export class QuickBookFromSlotModalComponent {
     this.customerSearch.set('');
     this.customers.set([]);
     this.providers.set([]);
+    this.freeCheck.set(null);
     this.selectedProvider.set(null);
     this.skipAvailability.set(false);
+    this.configuratorService.set(null);
+    this.checkingPlanId.set(null);
+    this.priceEdit.set(null);
     this.loadServices();
   }
 
@@ -171,21 +261,130 @@ export class QuickBookFromSlotModalComponent {
   }
 
   selectService(service: any): void {
+    if (this.checkingPlanId() === service?.id) return;
     this.selectedService.set(service);
+    this.configuratorService.set(null);
+    // P3-1: a check still running for another service must not block tapping it again.
+    this.checkingPlanId.set(null);
+    // An edit belongs to the service it was made on.
+    this.priceEdit.set(null);
+    if (!needsPosConfigurator(service)) {
+      this.startQuickSteps(service);
+      return;
+    }
+    // The product list omits `rental_pricing_mode`: the server flag `is_plan` decides, as
+    // in «Nueva reserva». A station rented at its own rate keeps the quick steps.
+    this.checkingPlanId.set(service.id);
+    this.plansService
+      .get(service.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (plan) => {
+          if (this.selectedService()?.id !== service.id) return;
+          this.checkingPlanId.set(null);
+          if (plan?.is_plan === true) {
+            this.configuratorService.set({ ...service, is_plan: true });
+            return;
+          }
+          this.startQuickSteps(service);
+        },
+        error: (err) => {
+          if (this.selectedService()?.id !== service.id) return;
+          this.checkingPlanId.set(null);
+          this.selectedService.set(null);
+          this.toastService.error(extractApiErrorMessage(err) || 'No se pudo cargar el paquete');
+        },
+      });
+  }
+
+  private startQuickSteps(service: any): void {
     this.loadProviders(service.id);
     this.currentStep.set(1);
   }
 
+  /** Closing the POS configurator returns to the service list. */
+  onConfiguratorCancelled(): void {
+    if (this.submitting()) return;
+    this.configuratorService.set(null);
+    this.selectedService.set(null);
+  }
+
+  /**
+   * QUI-1165: what the POS configurator confirmed becomes the booking. The server creates
+   * its order at the plan price, as for the POS line. On error the configurator stays
+   * open with the choices made.
+   */
+  onConfiguratorScheduled(payload: SchedulerBookingPayload): void {
+    if (this.submitting()) return;
+    const dto = schedulerPayloadToCreateBooking({
+      ...payload,
+      product_id: payload.product_id ?? this.configuratorService()?.id,
+    });
+    if (!dto) {
+      this.toastService.error('Elige el cliente de la reserva.');
+      return;
+    }
+    this.submitting.set(true);
+    this.reservationsService.createReservation(dto).subscribe({
+      next: () => {
+        this.submitting.set(false);
+        this.configuratorService.set(null);
+        this.toastService.success('Reserva creada exitosamente');
+        this.created.emit();
+      },
+      error: (err) => {
+        this.submitting.set(false);
+        this.toastService.error(extractApiErrorMessage(err) || 'Error al crear la reserva');
+      },
+    });
+  }
+
   private loadProviders(productId: number): void {
     this.loadingProviders.set(true);
-    this.reservationsService.getProvidersForService(productId)
-      .subscribe({
-        next: (providers) => {
-          this.providers.set(providers);
-          this.loadingProviders.set(false);
-        },
-        error: () => this.loadingProviders.set(false),
-      });
+    this.freeCheck.set(null);
+    forkJoin({
+      providers: this.reservationsService.getProvidersForService(productId),
+      free: this.freeProvidersCheck(productId),
+    }).subscribe({
+      next: ({ providers, free }) => {
+        this.providers.set(providers);
+        this.freeCheck.set(free);
+        this.loadingProviders.set(false);
+      },
+      error: () => this.loadingProviders.set(false),
+    });
+  }
+
+  /**
+   * QUI-1157 — who is free at the tapped time (same start and end the booking is
+   * sent with). A service booked by date has no time to check, and a failed read
+   * offers everyone, as before: saving still checks the agenda.
+   */
+  private freeProvidersCheck(productId: number): Observable<FreeProvidersAtTime | null> {
+    const date = this.prefilledDate();
+    const start = this.prefilledTime();
+    const end = this.getEndTime();
+    if (this.isDaysService() || !date || !start || !end) return of(null);
+    return this.reservationsService
+      .getFreeProvidersAt(productId, date, start, end)
+      .pipe(catchError(() => of(null)));
+  }
+
+  /** The professional is busy at the tapped time (only known when the agenda is checked). */
+  isBusyProvider(provider: any): boolean {
+    const free = this.freeProviderIds();
+    return !!free && !!provider && !free.has(provider.id);
+  }
+
+  /**
+   * Back to checking the availability: a busy professional picked while booking
+   * without checking is no longer offered, so «Cualquiera» is picked instead.
+   */
+  toggleSkipAvailability(): void {
+    this.skipAvailability.set(!this.skipAvailability());
+    if (!this.skipAvailability() && this.isBusyProvider(this.selectedProvider())) {
+      this.selectedProvider.set(null);
+    }
   }
 
   selectProvider(provider: any): void {
@@ -239,7 +438,7 @@ export class QuickBookFromSlotModalComponent {
   }
 
   goToConfirmation(): void {
-    if (this.selectedCustomer()) {
+    if (this.selectedCustomer() && !this.nobodyFree()) {
       this.currentStep.set(2);
     }
   }
@@ -302,6 +501,8 @@ export class QuickBookFromSlotModalComponent {
       channel: 'pos',
       provider_id: this.selectedProvider()?.id || undefined,
       skip_availability_check: this.skipAvailability() || undefined,
+      // QUI-1165: only an authorized edit travels; without it the body is unchanged.
+      ...bookingPriceEditFields(this.canEditPrice() ? this.priceEdit() : null),
     }).subscribe({
       next: () => {
         this.toastService.success('Reserva creada exitosamente');

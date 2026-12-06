@@ -11,6 +11,13 @@ import { ModuleFlowGuard } from '../../../common/guards/module-flow.guard';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createAccountingTools } from '../../../ai-engine/tools/domains/accounting.tools';
 import { createFinanceOpsTools } from '../../../ai-engine/tools/domains/finance-ops.tools';
+import { createJournalVexTools } from '../../../ai-engine/tools/domains/journal-vex.tools';
+import { S3Service } from '../../../common/services/s3.service';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveStoreTimezone,
+} from '../../../common/utils/store-timezone.util';
 
 // Chart of Accounts
 import { ChartOfAccountsController } from './chart-of-accounts/chart-of-accounts.controller';
@@ -19,6 +26,7 @@ import { DefaultChartOfAccountsSeederService } from '../../../common/services/de
 
 // Journal Entries
 import { JournalEntriesController } from './journal-entries/journal-entries.controller';
+import { ThirdPartiesController } from './third-parties/third-parties.controller';
 import { JournalEntriesService } from './journal-entries/journal-entries.service';
 import { JournalEntryFlowService } from './journal-entries/journal-entry-flow.service';
 
@@ -29,6 +37,7 @@ import { FiscalPeriodsService } from './fiscal-periods/fiscal-periods.service';
 // Reports
 import { AccountingReportsController } from './reports/accounting-reports.controller';
 import { AccountingReportsService } from './reports/accounting-reports.service';
+import { UnpostedDocumentsService } from './reports/unposted-documents.service';
 import { InventoryReconciliationService } from './reports/inventory-reconciliation.service';
 
 // Account Mappings
@@ -100,6 +109,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     ChartOfAccountsController,
     EntryFailuresController,
     JournalEntriesController,
+    ThirdPartiesController,
     FiscalPeriodsController,
     AccountingReportsController,
     AccountMappingController,
@@ -120,6 +130,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     JournalEntryFlowService,
     FiscalPeriodsService,
     AccountingReportsService,
+    UnpostedDocumentsService,
     InventoryReconciliationService,
     AccountMappingService,
     AutoEntryService,
@@ -190,6 +201,8 @@ export class AccountingModule implements OnModuleInit {
     private readonly reconciliationService: ReconciliationService,
     private readonly reconciliationMatchingService: ReconciliationMatchingService,
     private readonly consolidationService: ConsolidationService,
+    private readonly s3: S3Service,
+    private readonly storePrisma: StorePrismaService,
   ) {}
 
   /**
@@ -214,6 +227,19 @@ export class AccountingModule implements OnModuleInit {
         fiscalScopeService: this.fiscalScopeService,
         accountMappingService: this.accountMappingService,
         entryFailureService: this.entryFailureService,
+      }),
+    );
+    // FV2 · TV2: Vex en asientos, trazabilidad y libros auxiliares (lecturas
+    // y exportaciones sobre los mismos servicios de las pantallas FT1/FT2).
+    this.toolRegistry.registerMany(
+      createJournalVexTools({
+        journalEntriesService: this.journalEntriesService,
+        reportsService: this.reportsService,
+        s3: this.s3,
+        storeTimezone: (store_id) =>
+          store_id
+            ? resolveStoreTimezone(this.storePrisma, store_id)
+            : Promise.resolve(DEFAULT_STORE_TIMEZONE),
       }),
     );
     // Paso 12 track B: familia finance-ops (F-95..F-100). Mismo módulo dueño,

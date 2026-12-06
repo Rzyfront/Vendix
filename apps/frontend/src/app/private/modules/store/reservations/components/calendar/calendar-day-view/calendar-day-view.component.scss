@@ -3,6 +3,13 @@
   overflow: auto;
 }
 
+// QUI-977 P1-1 — agenda (autoScroll): the container's `.calendar-content` is
+// the only scroller, so the sticky `.day-view-header` (date + «Hoy») pins to
+// it. The booking wizard keeps the host scroll above.
+:host(.agenda-scroll) {
+  overflow: visible;
+}
+
 .day-view {
   min-width: 320px;
 }
@@ -43,7 +50,7 @@
 
 .time-gutter {
   .time-label {
-    height: 60px;
+    height: var(--cal-row-px, 60px);
     display: flex;
     align-items: flex-start;
     justify-content: flex-end;
@@ -65,9 +72,13 @@
   position: relative;
   border-left: 1px solid var(--color-border);
   cursor: pointer;
+  // QUI-971: bookings get a z-index per paint order (shorter on top); the
+  // column is its own stacking context so they never paint over the sticky
+  // `.day-view-header`.
+  isolation: isolate;
 
   .time-row {
-    height: 60px;
+    height: var(--cal-row-px, 60px);
     border-bottom: 1px solid var(--color-border);
     position: relative;
 
@@ -94,16 +105,24 @@
   }
 }
 
-.booking-block {
+/**
+ * QUI-971: horizontal box of a booking from the overlap layout. `--item-left`
+ * / `--item-width` (% of the column) indent a booking drawn over another one;
+ * z-index comes inline (paint order: shorter on top).
+ */
+.booking-block,
+.booking-stack {
   position: absolute;
-  left: 4px;
-  right: 4px;
+  left: calc(var(--item-left, 0%) + 4px);
+  width: calc(var(--item-width, 100%) - 8px);
+}
+
+.booking-block {
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 12px;
   overflow: hidden;
   cursor: pointer;
-  z-index: 2;
   transition: box-shadow 0.15s ease;
   display: flex;
   flex-direction: column;
@@ -111,7 +130,15 @@
 
   &:hover {
     box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
-    z-index: 3;
+  }
+
+  // Drawn over another booking: a thin surface outline separates the two.
+  &.is-overlapping {
+    box-shadow: 0 0 0 1px var(--color-surface, #fff);
+
+    &:hover {
+      box-shadow: 0 0 0 1px var(--color-surface, #fff), 0 2px 12px rgba(0, 0, 0, 0.15);
+    }
   }
 
   .booking-block-header {
@@ -215,21 +242,50 @@
     color: #991b1b;
     opacity: 0.55;
   }
+
+  // QUI-1151: the booking is still alive but its order was cancelled. It no
+  // longer occupies the slot, so it reads like a cancelled one: faded red,
+  // struck through, with the «Orden cancelada» label.
+  &.order-cancelled,
+  &.order-cancelled.expired-pending {
+    background: #fee2e2;
+    border-left: 4px solid #ef4444;
+    color: #991b1b;
+    opacity: 0.55;
+
+    .booking-time,
+    .booking-title,
+    .booking-customer {
+      text-decoration: line-through;
+    }
+  }
 }
 
 /**
- * QUI-971: stack of same-hour bookings. Mirrors `.booking-block`
- * geometry (left/right 4px) and its unified yellow palette — rows only
- * differ for expired/cancelled/no-show, like the blocks do.
+ * QUI-971: stack of same-span bookings. Mirrors `.booking-block` geometry
+ * and its unified yellow palette — rows only differ for
+ * expired/cancelled/no-show, like the blocks do. In the last slot
+ * it runs past the grid, which grows to show it (never an inner scroll).
  */
 .booking-stack {
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--cal-stack-gap-px, 2px);
+  overflow-x: clip;
+  overflow-y: visible;
+  // QUI-971 (ronda 5, P2-1): the box has no background, so its empty part
+  // must not catch clicks either: they reach the booking drawn below (or the
+  // column). Rows and the toggle stay clickable.
+  pointer-events: none;
+
+  .stack-row,
+  .stack-more {
+    pointer-events: auto;
+  }
+
+  &.is-overlapping .stack-row {
+    box-shadow: 0 0 0 1px var(--color-surface, #fff);
+  }
 
   .stack-row {
     display: flex;
@@ -238,6 +294,12 @@
     width: 100%;
     text-align: left;
     border-radius: 8px;
+    // QUI-971: fixed height so the TS column layout (STACK_METRICS) knows
+    // exactly how tall a stack is and never lets the next group cover it.
+    flex: none;
+    box-sizing: border-box;
+    height: var(--cal-stack-row-px, 24px);
+    overflow: hidden;
     padding: 4px 10px;
     font-size: 11px;
     line-height: 1.4;
@@ -285,10 +347,28 @@
     &.status-no_show {
       opacity: 0.55;
     }
+
+    // QUI-1151: booking of a cancelled order (see `.booking-block`).
+    &.order-cancelled,
+    &.order-cancelled.expired-pending {
+      background: #fee2e2;
+      border-left-color: #ef4444;
+      color: #991b1b;
+      opacity: 0.55;
+
+      .stack-time,
+      .stack-customer {
+        text-decoration: line-through;
+      }
+    }
   }
 
   .stack-more {
     align-self: flex-start;
+    flex: none;
+    box-sizing: border-box;
+    height: var(--cal-stack-toggle-px, 20px);
+    line-height: 1;
     border: 0;
     background: var(--color-surface, #fff);
     color: var(--color-primary);
@@ -311,7 +391,8 @@
   right: 0;
   height: 2px;
   background: #ef4444;
-  z-index: 4;
+  // Above every booking layer (z-index = paint order, local to the column).
+  z-index: 10000;
 
   &::before {
     content: '';

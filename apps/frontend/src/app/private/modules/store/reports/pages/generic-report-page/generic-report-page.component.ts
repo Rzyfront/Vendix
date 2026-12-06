@@ -53,6 +53,7 @@ import {
       [enableRefresh]="true"
       (refreshClick)="onRefresh()"
       [categoryOptions]="categoryOptions()"
+      [plantOptions]="plantOptions()"
       [activeDataFilters]="activeDataFilters()"
       (dataFiltersChange)="onDataFiltersChange($event)"
     />
@@ -82,6 +83,8 @@ export class GenericReportPageComponent {
 
   /** Opciones del filtro de categoría (solo se cargan si el reporte lo declara). */
   readonly categoryOptions = signal<SelectorOption[]>([]);
+  /** Opciones del filtro de planta (solo se cargan si el reporte lo declara). */
+  readonly plantOptions = signal<SelectorOption[]>([]);
   /** Filtros vigentes en el store: el viewer los adopta al nacer o volver. */
   readonly activeDataFilters = toSignal(this.store.select(selectDataFilters), {
     initialValue: {} as Record<string, string | null>,
@@ -107,7 +110,33 @@ export class GenericReportPageComponent {
       } else if (this.categoryOptions().length > 0) {
         this.categoryOptions.set([]);
       }
+
+      const needsPlants = (this.report()?.dataFilters ?? []).some(
+        (f) => f.optionsSource === 'plants',
+      );
+      if (needsPlants) {
+        this.loadPlantOptions();
+      } else if (this.plantOptions().length > 0) {
+        this.plantOptions.set([]);
+      }
     });
+  }
+
+  private loadPlantOptions(): void {
+    this.http
+      .get<{ data?: Array<{ id: number; name: string }> }>(
+        `${environment.apiUrl}/store/manufacturing/plants`,
+        { params: { include_inactive: 'true' } },
+      )
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.plantOptions.set(
+            (res?.data ?? []).map((p) => ({ value: String(p.id), label: p.name })),
+          );
+        },
+        error: () => this.plantOptions.set([]),
+      });
   }
 
   private loadCategoryOptions(): void {

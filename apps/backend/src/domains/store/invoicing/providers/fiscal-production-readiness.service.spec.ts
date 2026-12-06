@@ -16,6 +16,12 @@ describe('FiscalProductionReadinessService', () => {
         // defecto: nadie más comparte la clave.
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // F8 · entidad de tienda: sin filtro por establecimiento.
+      accounting_entities: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ fiscal_scope: 'STORE', store_id: 2 }),
+      },
     };
     const prisma = { withoutScope: () => client };
     return {

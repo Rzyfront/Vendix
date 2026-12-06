@@ -144,7 +144,8 @@ export class SchedulingRecordHostComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => this.afterChange('Reserva confirmada'),
-        error: () => this.toast.error('Error al confirmar la reserva'),
+        // QUI-1166: a station booking without its deposit is refused with what is missing.
+        error: (err) => this.toast.error(extractApiErrorMessage(err) || 'Error al confirmar la reserva'),
       });
   }
 
