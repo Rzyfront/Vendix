@@ -317,7 +317,7 @@ describe('CrmSegmentMembersService', () => {
       const result = await as(() => service.addMany(5, [ANA, LUIS, 99, ANA]));
 
       expect(prisma.store_users.findMany).toHaveBeenCalledWith({
-        where: { user_id: { in: [ANA, LUIS, 99] } },
+        where: { user_id: { in: [ANA, LUIS, 99] }, user: { state: { not: 'archived' } } },
         select: { user_id: true },
       });
       expect(prisma.crm_segment_members.createMany).toHaveBeenCalledWith({

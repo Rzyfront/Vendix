@@ -25,7 +25,7 @@ function setup() {
     $transaction: jest.fn(),
   };
   prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma));
-  const raw = jest.fn((sql: Prisma.Sql) =>
+  const raw = jest.fn((sql: Prisma.Sql): Promise<unknown[]> =>
     Promise.resolve(
       sql.text.includes('AS "count"')
         ? [{ count: 2 }]
@@ -251,6 +251,11 @@ describe('CrmSegmentsService.freeze', () => {
       skipDuplicates: true,
     });
     expect(result).toMatchObject({ id: 30, is_dynamic: false, last_count: 2 });
+    // Large segments copy many chunks: the 5 s interactive default is too short.
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxWait: 10_000,
+      timeout: 60_000,
+    });
   });
 
   it('a segment of another store answers 404 and creates nothing', async () => {

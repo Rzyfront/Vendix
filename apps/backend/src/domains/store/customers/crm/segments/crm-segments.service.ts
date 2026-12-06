@@ -156,7 +156,7 @@ export class CrmSegmentsService {
           });
         }
         return segment;
-      });
+      }, FREEZE_TX_OPTIONS);
     } catch (error) {
       throw this.mapUnique(error);
     }
@@ -219,6 +219,8 @@ export class CrmSegmentsService {
 }
 
 /** Member rows written per statement when freezing a large segment. */
+/** Large segments take many chunks: the 5 s interactive default is too short. */
+const FREEZE_TX_OPTIONS = { maxWait: 10_000, timeout: 60_000 };
 const FREEZE_CHUNK = 1000;
 
 const SEGMENT_SELECT = {

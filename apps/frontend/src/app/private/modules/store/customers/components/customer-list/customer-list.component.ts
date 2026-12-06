@@ -257,8 +257,13 @@ export class CustomerListComponent {
   readonly selectedIds = signal<Set<string | number>>(new Set());
   readonly targetSegmentId = signal<number | null>(null);
   readonly applyingSegment = signal<'add' | 'remove' | null>(null);
+  /**
+   * Every segment of the store, loaded when selection starts: the filter
+   * options hide empty segments, and a new manual segment starts empty.
+   */
+  readonly targetSegments = signal<Array<{ id: number; name: string; is_dynamic: boolean }>>([]);
   readonly segmentOptions = computed<SelectorOption[]>(() =>
-    this.segments().map((segment) => ({ value: segment.id, label: segment.name })),
+    this.targetSegments().map((segment) => ({ value: segment.id, label: segment.name })),
   );
   readonly canApplySegment = computed(
     () =>
@@ -380,7 +385,7 @@ export class CustomerListComponent {
         variant: 'primary',
       },
     ];
-    const canSegment = this.canManageSegments() && this.segments().length > 0;
+    const canSegment = this.canManageSegments();
     return actions.filter((action) =>
       action.action === 'bulk-edit'
         ? canBulkEdit
@@ -576,8 +581,24 @@ export class CustomerListComponent {
         this.bulkEdit.emit();
         break;
       case 'segment-members':
-        this.selecting.set(true);
+        void this.startSelecting();
         break;
+    }
+  }
+
+  private async startSelecting(): Promise<void> {
+    try {
+      const segments = await firstValueFrom(this.segmentsApi.segments());
+      this.targetSegments.set(
+        segments.map(({ id, name, is_dynamic }) => ({ id, name, is_dynamic })),
+      );
+      if (!segments.length) {
+        this.toast.info('Primero crea un segmento en Clientes → Segmentos');
+        return;
+      }
+      this.selecting.set(true);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
     }
   }
 
@@ -591,7 +612,8 @@ export class CustomerListComponent {
     const segmentId = this.targetSegmentId();
     const ids = [...this.selectedIds()].map(Number).filter((id) => Number.isInteger(id) && id > 0);
     if (!segmentId || !ids.length || this.applyingSegment()) return;
-    const name = this.segments().find((segment) => segment.id === segmentId)?.name ?? '';
+    const segment = this.targetSegments().find((item) => item.id === segmentId);
+    const name = segment?.name ?? '';
     this.applyingSegment.set(mode);
     try {
       if (mode === 'add') {
@@ -603,7 +625,8 @@ export class CustomerListComponent {
       } else {
         const result = await firstValueFrom(this.segmentsApi.removeSegmentMembers(segmentId, ids));
         this.toast.success(
-          `Se quitaron ${result.removed} ${result.removed === 1 ? 'cliente' : 'clientes'} de «${name}»`,
+          `Se quitaron ${result.removed} ${result.removed === 1 ? 'cliente' : 'clientes'} de «${name}»` +
+            (segment?.is_dynamic ? ' (los que cumplen sus reglas siguen en el segmento)' : ''),
         );
       }
       this.stopSelecting();

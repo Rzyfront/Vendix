@@ -245,8 +245,8 @@ export class SegmentMembersModalComponent {
   private async readRows(file: File): Promise<unknown[][]> {
     if (/\.(csv|txt)$/i.test(file.name)) return rowsFromText(await file.text());
     const xlsx = await import('xlsx');
-    const workbook: XLSX.WorkBook = xlsx.read(await file.arrayBuffer(), { type: 'array' });
+    const workbook: XLSX.WorkBook = xlsx.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
     const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    return sheet ? (xlsx.utils.sheet_to_json(sheet, { header: 1, raw: false }) as unknown[][]) : [];
+    return sheet ? (xlsx.utils.sheet_to_json(sheet, { header: 1, raw: false, rawNumbers: true }) as unknown[][]) : [];
   }
 }

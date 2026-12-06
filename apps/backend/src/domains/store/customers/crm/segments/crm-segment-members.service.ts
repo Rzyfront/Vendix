@@ -329,7 +329,8 @@ export class CrmSegmentMembersService {
     const ids = [...new Set(customerIds)];
     const customers = ids.length
       ? await this.prisma.store_users.findMany({
-          where: { user_id: { in: ids } },
+          // Archived customers are not addable, same as the import.
+          where: { user_id: { in: ids }, user: { state: { not: 'archived' } } },
           select: { user_id: true },
         })
       : [];
