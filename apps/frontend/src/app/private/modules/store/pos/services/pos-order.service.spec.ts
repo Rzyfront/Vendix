@@ -98,4 +98,17 @@ describe('PosOrderService.createOrderFromCart — credit sale price per line', (
     expect(Object.prototype.hasOwnProperty.call(items[0], 'final_unit_price')).toBeFalse();
     expect(items[1]['final_unit_price']).toBe(2500);
   });
+
+  // QUI-743: the server ignores customer_name/customer_phone (deprecated); the
+  // POS identifies the buyer by customer_id and keeps the name only locally.
+  it('no envía customer_name ni customer_phone y conserva el nombre en la orden local', async () => {
+    const result = await firstValueFrom(service.createOrderFromCart(cart([line({})]), '5'));
+    const body = post.calls.mostRecent().args[1];
+
+    expect('customer_name' in body).toBeFalse();
+    expect('customer_phone' in body).toBeFalse();
+    expect(body.customer_id).toBe(9);
+    expect(body.customer_email).toBe('c@x.co');
+    expect(result.customer?.name).toBe('Cliente POS');
+  });
 });
