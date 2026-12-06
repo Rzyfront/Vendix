@@ -44,6 +44,21 @@ export interface OrderCancellationPolicy {
     | null;
 }
 
+/**
+ * QUI-578 — last state change made through the manual (forced) lane, typed by
+ * the backend from the order's audit trail. `forced` is true only when the
+ * change skipped the state machine.
+ */
+export interface OrderForcedTransition {
+  from: string;
+  to: string;
+  forced: boolean;
+  reason: string | null;
+  user_id: number | null;
+  user_name: string | null;
+  at: string | null;
+}
+
 // Core entities - Aligned with backend models
 /**
  * Titular de la orden (fila `users`) tal como lo proyecta el backend.
@@ -145,6 +160,8 @@ export interface Order {
   order_number: string;
   state: OrderState;
   cancellation_policy?: OrderCancellationPolicy;
+  /** QUI-578 — detail only; null when the order was never forced. */
+  forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
   production_status?: OrderProductionStatus;
   /** T13 — suggested disposition when cancelling with finished production; null = no question. */
