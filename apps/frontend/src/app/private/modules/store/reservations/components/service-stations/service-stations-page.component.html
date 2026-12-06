@@ -514,6 +514,31 @@
       <div class="station-section">
         <div class="flex items-center justify-between gap-3">
           <div>
+            <span class="text-xs font-bold text-[var(--color-text-primary)]">Usar sin servicio</span>
+            <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">Se abre o reserva solo el espacio y lo que se consuma en él. Apagado, el servicio es obligatorio.</p>
+          </div>
+          <app-toggle
+            [checked]="newServiceOptional()"
+            ariaLabel="Permitir usar la estación sin servicio"
+            (changed)="newServiceOptional.set($event)"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-3 mt-3">
+          <div>
+            <span class="text-xs font-bold text-[var(--color-text-primary)]">Usar sin responsable</span>
+            <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">El técnico o especialista es opcional aunque la estación tenga personal. Si el servicio elegido exige proveedor, se sigue pidiendo.</p>
+          </div>
+          <app-toggle
+            [checked]="newProviderOptional()"
+            ariaLabel="Permitir usar la estación sin responsable"
+            (changed)="newProviderOptional.set($event)"
+          />
+        </div>
+      </div>
+
+      <div class="station-section">
+        <div class="flex items-center justify-between gap-3">
+          <div>
             <span class="text-xs font-bold text-[var(--color-text-primary)]">Cronómetro de atención</span>
             <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">Muestra el tiempo transcurrido de cada atención en esta estación. Apagado, no se controla tiempo.</p>
           </div>
@@ -817,10 +842,10 @@
             [options]="serviceSelectorOptions()"
             [ngModel]="checkinProductId() || null"
             (ngModelChange)="onCheckinServiceChange($event)"
-            placeholder="Selecciona el servicio"
-            [required]="true"
+            [placeholder]="checkinServiceRequired() ? 'Selecciona el servicio' : 'Sin servicio (solo la estación)'"
+            [required]="checkinServiceRequired()"
           />
-          @if (!serviceSelectorOptions().length) {
+          @if (checkinServiceRequired() && !serviceSelectorOptions().length) {
             <p class="mt-1 text-xs text-red-600">Esta estación no tiene servicios activos. Asígnalos en Configurar estación → Servicios.</p>
           }
         </div>
@@ -915,7 +940,7 @@
         </div>
       }
 
-      @if (!checkinNeedsProvider() && !checkinProvidersLoading()) {
+      @if (!checkinHasStaff() && !checkinProvidersLoading()) {
         <p class="text-xs text-[var(--color-text-secondary)]">
           Esta estación no tiene personal asignado: la atención se abre sin especialista.
         </p>
@@ -923,8 +948,8 @@
       <div>
         <app-selector
           label="Técnico / Especialista Asignado"
-          placeholder="Selecciona una persona de servicio"
-          [required]="true"
+          [placeholder]="checkinNeedsProvider() ? 'Selecciona una persona de servicio' : 'Sin responsable (opcional)'"
+          [required]="checkinNeedsProvider()"
           [options]="providerSelectorOptions()"
           [ngModel]="checkinProviderId()"
           (ngModelChange)="checkinProviderId.set($event)"
@@ -1054,6 +1079,31 @@
               [ngModel]="editStationType()"
               (ngModelChange)="editStationType.set($event)"
             />
+
+            <div class="station-section">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <span class="text-xs font-bold text-[var(--color-text-primary)]">Usar sin servicio</span>
+                  <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">Se abre o reserva solo el espacio y lo que se consuma en él. Apagado, el servicio es obligatorio.</p>
+                </div>
+                <app-toggle
+                  [checked]="editServiceOptional()"
+                  ariaLabel="Permitir usar la estación sin servicio"
+                  (changed)="editServiceOptional.set($event)"
+                />
+              </div>
+              <div class="flex items-center justify-between gap-3 mt-3">
+                <div>
+                  <span class="text-xs font-bold text-[var(--color-text-primary)]">Usar sin responsable</span>
+                  <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">El técnico o especialista es opcional aunque la estación tenga personal. Si el servicio elegido exige proveedor, se sigue pidiendo.</p>
+                </div>
+                <app-toggle
+                  [checked]="editProviderOptional()"
+                  ariaLabel="Permitir usar la estación sin responsable"
+                  (changed)="editProviderOptional.set($event)"
+                />
+              </div>
+            </div>
 
             <div class="station-section">
               <div class="flex items-center justify-between gap-3">

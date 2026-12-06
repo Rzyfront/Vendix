@@ -117,7 +117,7 @@ export interface StationChargedEvent {
           @if (planOptions().length > 0) {
             <app-selector
               label="Servicio"
-              placeholder="Selecciona el servicio"
+              [placeholder]="serviceRequired() ? 'Selecciona el servicio' : 'Sin servicio (solo la estación)'"
               [options]="planOptions()"
               [ngModel]="planId()"
               (ngModelChange)="onPlan($event)"
@@ -311,9 +311,13 @@ export class PosChargeStationModalComponent {
     );
     return this.plans().filter((p) => linked.has(p.id));
   });
-  readonly planOptions = computed(() =>
-    this.stationPlans().map((p) => ({ value: p.id, label: p.name })),
-  );
+  /** QUI-1167: same station rule as Asignar — the service is optional only where the station allows it. */
+  readonly serviceRequired = computed(() => !this.selectedStation()?.service_optional);
+  readonly planOptions = computed(() => {
+    const plans = this.stationPlans().map((p) => ({ value: p.id, label: p.name }));
+    if (!plans.length || this.serviceRequired()) return plans;
+    return [{ value: 0, label: 'Sin servicio' }, ...plans];
+  });
   readonly selectedPlan = computed<PosRentalPlan | null>(
     () => this.stationPlans().find((p) => p.id === this.planId()) ?? null,
   );
@@ -343,6 +347,11 @@ export class PosChargeStationModalComponent {
       this.customer()?.id,
     );
     if (customerError) return customerError;
+    if (this.serviceRequired() && this.planId() == null) {
+      return this.stationPlans().length
+        ? 'Selecciona el servicio de la estación.'
+        : 'Esta estación no tiene servicios para abrir desde el POS. Asígnalos en Configurar estación → Servicios.';
+    }
     if (
       station.deposit_policy &&
       station.deposit_policy !== 'none' &&
@@ -461,7 +470,8 @@ export class PosChargeStationModalComponent {
     this.planId.set(null);
     this.variantId.set(null);
     const plans = this.stationPlans();
-    if (plans.length === 1) this.onPlan(plans[0].id);
+    // QUI-1167: a station used for its space only never gets a service preselected.
+    if (plans.length === 1 && this.serviceRequired()) this.onPlan(plans[0].id);
   }
 
   onPlan(raw: unknown): void {

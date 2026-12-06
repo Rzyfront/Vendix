@@ -474,6 +474,9 @@ export class ServiceStationsPageComponent implements OnInit {
   /** Empty means: the backend takes the type from the chosen template. */
   readonly newStationType = signal<StationType | ''>('');
   readonly newTrackTime = signal(false);
+  /** QUI-1167: usage rule of the station (single source, enforced by the backend). */
+  readonly newServiceOptional = signal(false);
+  readonly newProviderOptional = signal(false);
   readonly newTargetMinutes = signal<number | null>(null);
 
   // Check-in form
@@ -659,6 +662,10 @@ export class ServiceStationsPageComponent implements OnInit {
           service_duration_minutes: s.product?.service_duration_minutes ?? null,
         })) ?? []
       : list;
+    // QUI-1167: a station used for its space only can go back to "no service".
+    if (!this.checkinServiceRequired()) {
+      opts.push({ value: 0, label: 'Sin servicio', description: 'Solo la estación y lo que se consuma en ella' });
+    }
     for (const s of effective) {
       opts.push({
         value: s.id,
@@ -711,7 +718,18 @@ export class ServiceStationsPageComponent implements OnInit {
    * A specialist is mandatory only where the station has active staff assigned. Rooms and
    * cavas usually have none, and the API opens those sessions without a provider.
    */
-  readonly checkinNeedsProvider = computed(() => this.checkinProviderAvailability().some((entry) => entry.status !== 'inactive'));
+  readonly checkinNeedsProvider = computed(() => {
+    if (!this.checkinProviderAvailability().some((entry) => entry.status !== 'inactive')) return false;
+    // QUI-1167: a station marked provider_optional opens without one, unless the chosen service demands it.
+    const station = this.selectedCheckinStation();
+    if (!station?.provider_optional) return true;
+    const service = station.services?.find((s) => s.product_id === Number(this.checkinProductId() || 0));
+    return service?.product?.booking_mode === 'provider_required';
+  });
+  /** Staffed station: the specialist selector is shown even when choosing one is optional (QUI-1167). */
+  readonly checkinHasStaff = computed(() => this.checkinProviderAvailability().some((entry) => entry.status !== 'inactive'));
+  /** QUI-1167: the service is mandatory unless the station is used for its space only. */
+  readonly checkinServiceRequired = computed(() => !this.selectedCheckinStation()?.service_optional);
 
   private loadCheckinProviderAvailability(): void {
     const stationId = Number(this.checkinStationId() || 0);
@@ -771,6 +789,8 @@ export class ServiceStationsPageComponent implements OnInit {
   readonly editStationType = signal<StationType>('carro');
   readonly editCapacity = signal(1);
   readonly editTrackTime = signal(false);
+  readonly editServiceOptional = signal(false);
+  readonly editProviderOptional = signal(false);
   readonly editTargetMinutes = signal<number | null>(null);
   readonly serviceIds = signal<number[]>([]);
   readonly providerIds = signal<number[]>([]);
@@ -1417,6 +1437,8 @@ export class ServiceStationsPageComponent implements OnInit {
     this.newName.set('');
     this.newStationType.set('');
     this.newTrackTime.set(false);
+    this.newServiceOptional.set(false);
+    this.newProviderOptional.set(false);
     this.newTargetMinutes.set(null);
     this.newIntakeTemplateId.set(0);
     this.newTaxCategoryId.set(null);
@@ -1503,6 +1525,8 @@ export class ServiceStationsPageComponent implements OnInit {
       // Sin tipo elegido, el backend usa el de su plantilla (carro, moto, barbería…).
       ...(this.newStationType() ? { station_type: this.newStationType() as StationType } : {}),
       track_time: this.newTrackTime(),
+      service_optional: this.newServiceOptional(),
+      provider_optional: this.newProviderOptional(),
       target_minutes: this.newTrackTime() ? this.positiveMinutes(this.newTargetMinutes()) : null,
       intake_template_id: templateId,
       rental_tax_category_id: this.newTaxCategoryId(),
@@ -1663,6 +1687,8 @@ export class ServiceStationsPageComponent implements OnInit {
 
   private defaultCheckinServiceId(station: ServiceStation | null): number {
     // Con un único servicio se preselecciona; con varios se elige a mano (es obligatorio).
+    // QUI-1167: si la estación se usa sin servicio, nada se preselecciona (no se cobra un servicio por defecto).
+    if (station?.service_optional) return 0;
     const linked = station?.services?.map((s) => s.product_id) ?? [];
     const active = linked.filter((id) => this.services().some((s) => s.id === id && (!s.state || s.state === 'active')));
     return active.length === 1 ? active[0] : 0;
@@ -1887,11 +1913,12 @@ export class ServiceStationsPageComponent implements OnInit {
     }
 
     const selectedServiceId = Number(this.checkinProductId() || 0);
-    if (!this.serviceSelectorOptions().length) {
+    const serviceRequired = this.checkinServiceRequired();
+    if (serviceRequired && !this.serviceSelectorOptions().length) {
       this.toastService.error('Esta estación no tiene servicios activos. Asígnalos en Configurar estación → Servicios.');
       return;
     }
-    if (!selectedServiceId || !this.serviceSelectorOptions().some((o) => Number(o.value) === selectedServiceId)) {
+    if ((serviceRequired || selectedServiceId) && (!selectedServiceId || !this.serviceSelectorOptions().some((o) => Number(o.value) === selectedServiceId))) {
       this.toastService.error('Selecciona el servicio de la atención.');
       return;
     }
@@ -2088,6 +2115,8 @@ export class ServiceStationsPageComponent implements OnInit {
     this.editStationType.set(this.getStationType(station));
     this.editCapacity.set(1);
     this.editTrackTime.set(!!station.track_time);
+    this.editServiceOptional.set(!!station.service_optional);
+    this.editProviderOptional.set(!!station.provider_optional);
     this.editTargetMinutes.set(station.target_minutes ?? null);
     this.editIntakeTemplateId.set(station.intake_template_id ?? 0);
     this.editTaxCategoryId.set(station.rental_tax_category_id ?? null);
@@ -2122,6 +2151,8 @@ export class ServiceStationsPageComponent implements OnInit {
         // Only sent when the person changed it, so older stations keep their derived type.
         ...(this.editStationType() !== this.getStationType(station) ? { station_type: this.editStationType() } : {}),
         track_time: this.editTrackTime(),
+        service_optional: this.editServiceOptional(),
+        provider_optional: this.editProviderOptional(),
         target_minutes: this.editTrackTime() ? this.positiveMinutes(this.editTargetMinutes()) : null,
         rental_tax_category_id: this.editTaxCategoryId(),
         rental_tax_is_inclusive: this.editTaxIsInclusive(),
