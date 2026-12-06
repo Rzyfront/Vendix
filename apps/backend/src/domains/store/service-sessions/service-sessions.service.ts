@@ -42,6 +42,8 @@ import { ServiceDepositsService } from '../service-deposits/service-deposits.ser
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
 import { centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
+import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
 import { STATION_CHARGE_SELECT, stationBookingCharge, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
@@ -106,6 +108,18 @@ function rentalOrderBalance(row: { state: string; grand_total: Prisma.Decimal | 
   const owedCents = row.state === 'cancelled' ? 0 : Math.max(0, toCents(row.grand_total) - paidCents);
   return { paidCents, owedCents };
 }
+/** QUI-1169: payment columns the charge summary reads (paid, state and method). */
+const CHARGE_PAYMENT_SELECT = {
+  id: true,
+  order_id: true,
+  amount: true,
+  withheld_amount: true,
+  state: true,
+  paid_at: true,
+  created_at: true,
+  gateway_response: true,
+  store_payment_method: { select: { display_name: true, system_payment_method: { select: { display_name: true, type: true } } } },
+} satisfies Prisma.paymentsSelect;
 const ITEM_SESSION_STATUSES = ['open', 'in_progress', 'paused'];
 /** Reintentos de un walk-in sin estación cuando otra atención le gana la estación elegida. */
 const MAX_WALK_IN_PICK_RETRIES = 3;
@@ -1646,18 +1660,49 @@ export class ServiceSessionsService {
 
   /** Deja la cuenta lista para "Registrar pago" sin cerrar la atención. */
   async prepareCharge(id: number) {
-    const { storeId } = this.requireContext();
+    const { storeId, userId } = this.requireContext();
     const session = await this.findOne(id);
     if (!session.order_id) throw new VendixHttpException(ErrorCodes.STATION_006, 'La atención aún no tiene cuenta para cobrar.');
-    const { covered } = await this.prisma.$transaction(async (tx) => {
+    // QUI-1169: a consumable deposit still held in the ledger is paid money: it goes to the account
+    // before charging, so the cashier collects only consumption + rental − deposit − payments.
+    const held = (session as { deposit?: { balance?: number | string | null; settled_at?: unknown } | null }).deposit;
+    const settleable =
+      held && !held.settled_at && toCents(held.balance ?? 0) > 0 ? await this.requireSettleableSession(storeId, id) : null;
+    const { covered, paymentReceived, currency } = await this.prisma.$transaction(async (tx) => {
       // El alquiler por bloque entra en el cobro, para que el cierre no quede con saldo.
       const order = await lockOrderLifecycle(tx, session.order_id!, storeId);
       if (order.state === 'draft') await this.addRentalLine(tx, storeId, session, session.order_id!);
       // El cobro parte del total recalculado (base + order_item_taxes), no del último
       // total persistido: una propuesta aprobada suma líneas a la orden.
       await this.recalcOrderTotals(tx, session.order_id!, new Date());
-      return this.ensureChargeBudget(tx, storeId, id, session.order_id!);
+      // Same plan `settle` runs (rental line, "Gastos de reserva" line, deposit to apply).
+      const prep = settleable ? await this.prepareSettlementTx(tx, storeId, settleable) : null;
+      const budget = await this.ensureChargeBudget(tx, storeId, id, session.order_id!);
+      const none = { covered: budget.covered, paymentReceived: null as ServiceDepositPaymentReceived | null, currency: prep?.currency ?? null };
+      if (!budget.covered || !prep || prep.plan.apply_cents <= 0) return none;
+      // The deposit covers the whole account: "Liquidar" closes it and refunds or credits the leftover.
+      if (prep.plan.to_collect_cents <= 0) {
+        throw new VendixHttpException(
+          ErrorCodes.SERVICE_DEPOSIT_010,
+          'El anticipo cubre toda la cuenta: usa «Liquidar» en el panel del anticipo, no hay saldo por cobrar.',
+          { session_id: id, order_id: session.order_id },
+        );
+      }
+      if (!prep.customerId) {
+        throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002, 'Identifica al cliente para descontar el anticipo del cobro.');
+      }
+      const applied = await this.deposits.applyToOrderInTx(tx, {
+        store_id: storeId,
+        order_id: session.order_id!,
+        booking_id: settleable!.booking_id,
+        session_id: id,
+        user_id: userId ?? null,
+      });
+      return { ...none, paymentReceived: applied.payment_received };
     });
+    if (paymentReceived) {
+      await this.emitDepositPaymentReceived(session.order_id!, paymentReceived, currency ?? (await this.settings.getStoreCurrency()), userId ?? null);
+    }
     if (!covered) {
       throw new VendixHttpException(
         ErrorCodes.SERVICE_BUDGET_001,
@@ -1874,14 +1919,17 @@ export class ServiceSessionsService {
               users: {
                 select: { id: true, first_name: true, last_name: true, email: true, phone: true, document_number: true },
               },
+              // QUI-1169: what was already paid, with its method, for the charge summary and the pre-bill.
+              payments: { select: CHARGE_PAYMENT_SELECT },
             },
           })
         : null,
     ]);
     const eventsHaveOlder = recentEvents.length > 100;
     const progressEvents = recentEvents.slice(0, 100).reverse();
+    // `payments` only feeds the charge summary: the order keeps the shape the screens already read.
     const normalizedOrder = order
-      ? (({ users, ...orderData }) => ({
+      ? (({ users, payments: _payments, ...orderData }) => ({
           ...orderData,
           customer: users
             ? (({ document_number, ...customer }) => ({ ...customer, identification_number: document_number }))(users)
@@ -1904,7 +1952,7 @@ export class ServiceSessionsService {
     const rentalOrder = session.rental_order_id
       ? await this.prisma.orders.findFirst({
           where: { id: session.rental_order_id, store_id: storeId },
-          select: { id: true, state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          select: { id: true, state: true, grand_total: true, payments: { select: CHARGE_PAYMENT_SELECT } },
         })
       : null;
     const rentalBalance = rentalOrder ? rentalOrderBalance(rentalOrder) : null;
@@ -1925,12 +1973,14 @@ export class ServiceSessionsService {
         }
       : null;
     const toCollect = Math.round(((consumption?.remaining ?? 0) + (rental?.remaining ?? 0)) * 100) / 100;
+    const charge = await this.buildChargeSummary(storeId, session, { order, rentalOrder, deposit, consumption, rental, toCollect });
     return {
       ...session,
       deposit,
       rental,
       consumption,
       to_collect: toCollect,
+      charge,
       subjects,
       allocations,
       progress_events: progressEvents,
@@ -1940,6 +1990,62 @@ export class ServiceSessionsService {
       planned_end_at: plannedEnd ? plannedEnd.toISOString() : null,
       next_reservation: toNextReservation(nextRow),
     };
+  }
+
+  /**
+   * QUI-1169: what the customer already paid (rental deposit, applied consumable deposit, partial payments,
+   * each with its method), the consumable deposit still held, and the balance the cashier collects:
+   * consumption + rental − deposit − payments. `null` without an account.
+   */
+  private async buildChargeSummary(
+    storeId: number,
+    session: { id: number; booking_id: number | null; opened_at: Date | null; settled_at: Date | null },
+    parts: {
+      order: { payments?: ChargePaymentSource[] | null } | null;
+      rentalOrder: { payments?: ChargePaymentSource[] | null } | null;
+      deposit: { received: number; balance: number } | null;
+      consumption: { total: number; remaining: number } | null;
+      rental: { total: number; remaining: number } | null;
+      toCollect: number;
+    },
+  ) {
+    if (!parts.consumption && !parts.rental) return null;
+    const heldCents = parts.deposit && !session.settled_at ? Math.max(0, toCents(parts.deposit.balance)) : 0;
+    const depositMethods = parts.deposit && toCents(parts.deposit.received) > 0 ? await this.depositMethodLabels(storeId, session) : [];
+    return buildSessionCharge({
+      openedAt: session.opened_at ?? null,
+      totalCents: toCents(parts.consumption?.total ?? 0) + toCents(parts.rental?.total ?? 0),
+      owedCents: toCents(parts.toCollect),
+      payments: [...(parts.order?.payments ?? []), ...(parts.rentalOrder?.payments ?? [])],
+      depositHeldCents: heldCents,
+      depositMethods,
+    });
+  }
+
+  /** How the consumable deposit was received ("Efectivo", "Nequi"...), distinct and in order. */
+  private async depositMethodLabels(storeId: number, session: { id: number; booking_id: number | null }): Promise<string[]> {
+    const receipts = await this.prisma.service_deposits.findMany({
+      where: {
+        store_id: storeId,
+        kind: 'received',
+        status: 'completed',
+        OR: [{ session_id: session.id }, ...(session.booking_id != null ? [{ booking_id: session.booking_id }] : [])],
+      },
+      orderBy: { id: 'asc' },
+      select: { method: true, store_payment_method_id: true },
+    });
+    const methodIds = [...new Set(receipts.map((row) => row.store_payment_method_id).filter((id): id is number => id != null))];
+    const storeMethods = methodIds.length
+      ? await this.prisma.store_payment_methods.findMany({
+          where: { id: { in: methodIds } },
+          select: { id: true, display_name: true, system_payment_method: { select: { display_name: true, type: true } } },
+        })
+      : [];
+    const byId = new Map(storeMethods.map((row) => [row.id, paymentMethodLabel({ store_payment_method: row })]));
+    const labels = receipts
+      .map((row) => (row.store_payment_method_id != null ? byId.get(row.store_payment_method_id) : null) ?? (row.method ? cashMethodLabel(row.method) : null))
+      .filter((label): label is string => !!label);
+    return [...new Set(labels)];
   }
 
   /**

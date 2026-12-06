@@ -501,6 +501,59 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         data: expect.objectContaining({ order_id: 88, service_session_id: 77, product_name: 'Alquiler Sala 2', quantity: 1, item_type: 'service' }),
       });
     });
+
+    describe('anticipo retenido (QUI-1169)', () => {
+      const plan = (apply_cents: number, to_collect_cents: number, customerId: number | null = 5) => ({
+        plan: { fee_cents: 0, invoice_cents: 50_000_000, remaining_cents: apply_cents + to_collect_cents, apply_cents, to_collect_cents, leftover_cents: 0 },
+        balance: { received: 200000, balance: 200000 },
+        consumptionCents: 50_000_000,
+        customerId,
+        currency: 'COP',
+        paidCents: 0,
+      });
+      const withDeposit = (prep: ReturnType<typeof plan>) => {
+        const tx = setup(null);
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, deposit: { balance: 200000, settled_at: null } } as any);
+        jest.spyOn(service as any, 'requireSettleableSession').mockResolvedValue({ id: 77, order_id: 88, booking_id: 12 });
+        jest.spyOn(service as any, 'prepareSettlementTx').mockResolvedValue(prep);
+        const emit = jest.spyOn(service as any, 'emitDepositPaymentReceived').mockResolvedValue(undefined);
+        const deposits = { applyToOrderInTx: jest.fn().mockResolvedValue({ applied: true, amount: 200000, payment_received: { payment_id: 3 } }) };
+        (service as any).deposits = deposits;
+        return { tx, deposits, emit };
+      };
+
+      it('anticipo de $200.000 y consumos por $500.000: lo aplica a la cuenta antes de cobrar', async () => {
+        const { deposits, emit } = withDeposit(plan(20_000_000, 30_000_000));
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+        expect(deposits.applyToOrderInTx).toHaveBeenCalledWith(expect.anything(), { store_id: 1, order_id: 88, booking_id: 12, session_id: 77, user_id: 9 });
+        expect(emit).toHaveBeenCalledWith(88, { payment_id: 3 }, 'COP', 9);
+      });
+
+      it('si el anticipo cubre toda la cuenta pide liquidar y no cobra', async () => {
+        const { deposits } = withDeposit(plan(20_000_000, 0));
+        await expect(service.prepareCharge(77)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_010' }) });
+        expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
+      });
+
+      it('sin cliente identificado no descuenta en silencio', async () => {
+        const { deposits } = withDeposit(plan(20_000_000, 30_000_000, null));
+        await expect(service.prepareCharge(77)).rejects.toMatchObject({ response: expect.objectContaining({ error_code: 'SERVICE_DEPOSIT_002' }) });
+        expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
+      });
+
+      it('no regresión: sin anticipo (o ya liquidado) el cobro no toca el libro de anticipos', async () => {
+        setup(null);
+        const settleable = jest.spyOn(service as any, 'requireSettleableSession');
+        const deposits = { applyToOrderInTx: jest.fn() };
+        (service as any).deposits = deposits;
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, deposit: { balance: 200000, settled_at: '2026-12-05T20:00:00Z' } } as any);
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+        jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, order_id: 88, deposit: null } as any);
+        await expect(service.prepareCharge(77)).resolves.toEqual({ order_id: 88 });
+        expect(settleable).not.toHaveBeenCalled();
+        expect(deposits.applyToOrderInTx).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('variantes en la cuenta', () => {
@@ -2058,9 +2111,20 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         service_subjects: { findMany: jest.fn().mockResolvedValue([]) },
         service_allocations: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn() },
         service_progress_events: { findMany: jest.fn().mockResolvedValue([]) },
+        // QUI-1169: how the deposit was received, for the charge summary.
+        service_deposits: { findMany: jest.fn().mockResolvedValue([{ method: 'cash', store_payment_method_id: null }]) },
+        store_payment_methods: { findMany: jest.fn().mockResolvedValue([]) },
       });
       prisma.orders.findFirst.mockResolvedValue(order);
       jest.spyOn(service as any, 'buildIntakeSummary').mockResolvedValue(null);
+    });
+
+    it('QUI-1169: el resumen de cobro muestra el anticipo retenido con su método y lo descuenta del saldo', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ ...base, deposit_policy: 'required', deposit_required_amount: 100000, deposit_exhausted_policy: 'recharge', leftover_policy: 'refund_or_credit', settled_at: null });
+      deposits.balanceOf.mockResolvedValue(balance(100000));
+      const found: any = await service.findOne(30);
+      expect(found.charge).toMatchObject({ deposit_held: 100000, due: Math.max(0, found.to_collect - 100000) });
+      expect(found.charge.lines).toEqual([expect.objectContaining({ kind: 'deposit', label: 'Anticipo', amount: 100000, pending: true, method: expect.any(String) })]);
     });
 
     it('expone requerido, recibido, aplicado, saldo y lo que queda por consumir (sin contar la línea de reserva)', async () => {
