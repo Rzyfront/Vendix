@@ -22,6 +22,7 @@ import {
   ArrayMinSize,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { OmitType } from '@nestjs/mapped-types';
 import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 
 /**
@@ -551,6 +552,45 @@ export class UpdateStoreDto {
     [key: string]: any;
   };
 }
+
+/**
+ * QUI-577 — keys of `UpdateStoreDto` that are NOT columns of `stores`.
+ * Only the super-admin service routes them (to `addresses[]` and the
+ * `store_settings.settings` JSONB). The store-admin `PATCH store/stores/:id`
+ * spread them straight into `prisma.stores.update`, so Prisma failed and the
+ * raw error (container path + schema) went back behind an HTTP 200. No client
+ * sends them to that endpoint, so its DTO drops them and the global
+ * ValidationPipe (`forbidNonWhitelisted`) answers 400.
+ */
+export const STORE_NON_COLUMN_UPDATE_KEYS = [
+  'domain',
+  'description',
+  'email',
+  'phone',
+  'website',
+  'address_line1',
+  'address_line2',
+  'city',
+  'state_province',
+  'country_code',
+  'postal_code',
+  'latitude',
+  'longitude',
+  'currency_code',
+  'color_primary',
+  'color_secondary',
+  'color_accent',
+] as const;
+
+/**
+ * Body of `PATCH store/stores/:id`: only `stores` columns plus `settings`
+ * (merged into `store_settings`). Currency and colors still travel inside
+ * `settings`, as before.
+ */
+export class UpdateOwnStoreDto extends OmitType(
+  UpdateStoreDto,
+  STORE_NON_COLUMN_UPDATE_KEYS,
+) {}
 
 export class StoreQueryDto {
   @IsOptional()

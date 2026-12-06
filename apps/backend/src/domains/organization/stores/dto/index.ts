@@ -137,10 +137,10 @@ export class UpdateStoreDto {
   @IsString()
   logo_url?: string;
 
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
-  domain?: string;
+  // QUI-577: no `domain` here. It is not a `stores` column (domains live in
+  // `domain_settings`, managed from Ajustes → Dominios) and the service spread
+  // it into `stores.update`, so Prisma failed. The edit modal never sends it;
+  // the global ValidationPipe now answers 400.
 
   @IsOptional()
   @IsString()

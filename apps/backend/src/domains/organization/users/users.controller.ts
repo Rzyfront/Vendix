@@ -179,22 +179,15 @@ export class UsersController {
     @Param('id', ParseIntPipe) id: number,
     @Body() updateUserDto: UpdateUserDto,
   ) {
-    try {
-      const result = await this.usersService.update(id, updateUserDto);
-      return this.responseService.updated(
-        result,
-        'Usuario actualizado exitosamente',
-      );
-    } catch (error) {
-      // A taken username must reach the form as a real 409 with its code so
-      // the username field can be flagged (instead of a 2xx error envelope).
-      if (error?.errorCode === ErrorCodes.USER_USERNAME_TAKEN.code) throw error;
-      return this.responseService.error(
-        error.message || 'Error al actualizar el usuario',
-        error.response?.message || error.message,
-        error.status || 400,
-      );
-    }
+    // QUI-577: no catch that echoes `error.message` in a 2xx envelope. The
+    // global filter keeps typed errors (e.g. a taken username → 409 with its
+    // code) and turns raw Prisma errors into a safe message, so the server
+    // path and schema never reach the client.
+    const result = await this.usersService.update(id, updateUserDto);
+    return this.responseService.updated(
+      result,
+      'Usuario actualizado exitosamente',
+    );
   }
 
   @Delete(':id')
