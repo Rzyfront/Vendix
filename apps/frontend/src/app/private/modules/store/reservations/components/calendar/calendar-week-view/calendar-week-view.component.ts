@@ -23,6 +23,7 @@ import {
   PlacedBookingGroup,
   StackMetrics,
   bookingCustomerName,
+  bookingDisplayName,
   bookingProviderName,
   groupBookingsBySpan,
   placeBookingGroups,
@@ -322,6 +323,11 @@ export class CalendarWeekViewComponent {
 
   customerName(booking: Booking): string {
     return bookingCustomerName(booking);
+  }
+
+  /** Short name for the week box: first word of the typed guest name or the profile's first name. */
+  displayName(booking: Booking): string {
+    return booking.contact_name?.trim().split(/\s+/)[0] || booking.customer?.first_name || '';
   }
 
   providerName(booking: Booking): string {

@@ -39,6 +39,11 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
+  // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
+  // órdenes, la agenda y el checkout dan 500.
+  'orders.contact_name',
+  'bookings.contact_name',
   // --- Documento origen del asiento y tercero de la línea (FT1 · M4/M5,
   // 20270207090000 y 20270207090100) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, crear o

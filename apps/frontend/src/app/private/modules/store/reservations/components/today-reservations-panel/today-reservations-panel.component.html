@@ -43,11 +43,7 @@
             [class.line-through]="isOrderCancelled(booking)"
             [class.opacity-60]="isOrderCancelled(booking)">
             <p class="text-sm font-semibold text-[var(--color-text-primary)] truncate">
-              @if (booking.customer?.first_name || booking.customer?.last_name) {
-                {{ booking.customer?.first_name }} {{ booking.customer?.last_name }}
-              } @else {
-                Sin cliente
-              }
+              {{ customerName(booking) }}
             </p>
             <p class="text-xs text-[var(--color-text-secondary)] truncate">
               {{ booking.product?.name ?? 'Uso de la estación' }}

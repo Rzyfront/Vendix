@@ -2,7 +2,9 @@ import { Booking } from '../../interfaces/reservation.interface';
 import {
   BookingStackGroup,
   PlacedBookingGroup,
+  bookingContactDifferences,
   bookingCustomerName,
+  bookingCustomerPhone,
   bookingProviderName,
   groupBookingsBySpan,
   placeBookingGroups,
@@ -105,6 +107,41 @@ describe('booking-stack.util (QUI-971)', () => {
     expect(bookingCustomerName(booking({ customer: undefined }))).toBe('Sin cliente');
     expect(bookingCustomerName(booking({ customer: {} }))).toBe('Sin cliente');
     expect(bookingCustomerName(null)).toBe('Sin cliente');
+  });
+
+  it('shows the contact typed at a guest booking before the profile', () => {
+    const typed = booking({
+      customer: { first_name: 'Ana', last_name: 'Ruiz', email: 'ana@x.co' },
+      contact_name: 'Otra Persona',
+      contact_phone: '311 000 0000',
+    });
+    expect(bookingCustomerName(typed)).toBe('Otra Persona');
+    expect(bookingCustomerPhone(typed)).toBe('311 000 0000');
+    expect(bookingCustomerPhone(booking({ customer: { phone: '3001' } }))).toBe('3001');
+    expect(bookingCustomerPhone(booking({ customer: {} }))).toBe('');
+  });
+
+  it('lists the profile data that differs from the typed contact', () => {
+    expect(
+      bookingContactDifferences(
+        booking({
+          customer: { first_name: 'Ana', last_name: 'Ruiz', email: 'ana@x.co' },
+          contact_name: 'Otra Persona',
+          contact_phone: '3110000000',
+          contact_email: 'ANA@x.co',
+        }),
+      ),
+    ).toEqual(['Nombre en la ficha: Ana Ruiz', 'Teléfono en la ficha: sin teléfono']);
+    expect(
+      bookingContactDifferences(
+        booking({
+          customer: { first_name: 'Ana', last_name: 'Ruiz', phone: '300 111 2233' },
+          contact_name: ' ana  ruiz ',
+          contact_phone: '3001112233',
+        }),
+      ),
+    ).toEqual([]);
+    expect(bookingContactDifferences(booking({ customer: { first_name: 'Ana' } }))).toEqual([]);
   });
 
   it('resolves provider name with empty fallback', () => {

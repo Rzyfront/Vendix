@@ -45,9 +45,20 @@
               Cliente
               <app-tooltip size="sm" position="top">Información del cliente asociado a esta reserva</app-tooltip>
             </span>
-            <span class="info-value">{{ b.customer?.first_name }} {{ b.customer?.last_name }}</span>
-            @if (b.customer?.phone) {
-              <span class="info-meta">{{ b.customer?.phone }}</span>
+            <span class="info-value">{{ customerName(b) }}</span>
+            @if (customerPhone(b); as phone) {
+              <span class="info-meta">{{ phone }}</span>
+            }
+            @if (contactDifferences().length) {
+              <span class="contact-diff-pill">
+                Difiere de la ficha
+                <app-tooltip size="sm" position="top">
+                  Datos escritos al reservar sin sesión. La ficha del cliente no se cambió.
+                  @for (line of contactDifferences(); track line) {
+                    <br />{{ line }}
+                  }
+                </app-tooltip>
+              </span>
             }
           </div>
         </div>
@@ -532,7 +543,7 @@
           <app-icon name="calendar-clock" [size]="18" class="text-[var(--color-primary)]"></app-icon>
           <div>
             <h4 class="reschedule-title">Reagendar reserva</h4>
-            <p class="reschedule-subtitle">{{ b.product?.name ?? 'Uso de la estación' }} · {{ b.customer?.first_name }} {{ b.customer?.last_name }}</p>
+            <p class="reschedule-subtitle">{{ b.product?.name ?? 'Uso de la estación' }} · {{ customerName(b) }}</p>
           </div>
         </div>
 

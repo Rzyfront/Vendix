@@ -556,6 +556,7 @@ export class EcommerceReservationsController {
       pax_children: dto.pax_children,
       departure_id: dto.departure_id,
     }, { storefrontDirect: true });
+    if (isGuest) await this.guestBooking.recordContact(booking.id, dto.guest);
 
     return {
       success: true,
@@ -588,6 +589,7 @@ export class EcommerceReservationsController {
       departure_id: dto.departure_id,
       prepay_amount: dto.prepay_amount,
     });
+    if (isGuest) await this.guestBooking.recordContact(hold.id, dto.guest);
 
     return { success: true, data: isGuest ? toGuestBookingView(hold) : hold };
   }

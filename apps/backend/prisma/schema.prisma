@@ -1976,6 +1976,11 @@ model orders {
   // `orders_customer_xor_alias` (en la migración add_customer_alias) garantiza
   // que nunca ambos se pueblen en la misma fila.
   customer_alias                                  String?                    @db.VarChar(100)
+  /// Contact typed at a guest checkout (no session). Never copied onto an
+  /// existing customer's profile.
+  contact_name                                    String?                    @db.VarChar(200)
+  contact_phone                                   String?                    @db.VarChar(40)
+  contact_email                                   String?                    @db.VarChar(255)
   order_number                                    String                    @db.VarChar(50)
   shipping_address_id                             Int?
   billing_address_id                              Int?
@@ -11940,6 +11945,11 @@ model bookings {
   channel                   order_channel_enum            @default(pos)
   notes                     String?                       @db.Text
   internal_notes            String?                       @db.Text
+  /// Contact typed at a guest booking (no session). Never copied onto an
+  /// existing customer's profile; the agenda shows it before the profile's.
+  contact_name              String?                       @db.VarChar(200)
+  contact_phone             String?                       @db.VarChar(40)
+  contact_email             String?                       @db.VarChar(255)
   order_id                  Int?
   table_id                  Int?
   created_by_user_id        Int?

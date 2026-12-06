@@ -2,6 +2,7 @@ import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
 } from '../../store/production/production-sale-sync';
+import { toGuestContactColumns } from '@common/utils/guest-contact.util';
 import { resolveVariantEffectivePrice } from '../../store/taxes/utils/final-price.util';
 import { isSaleNature } from '../../store/products/services/product-usage-nature.util';
 import { HttpException, Injectable, Optional } from '@nestjs/common';
@@ -2876,6 +2877,9 @@ export class CheckoutService {
       guest_customer,
       resolved_customer_id,
     );
+    // What the visitor typed stays on the order and its bookings: a guest
+    // checkout never rewrites the matched customer's profile.
+    const guest_contact = is_guest ? toGuestContactColumns(guest_customer) : null;
     // Every scheduled booking (station or not) reserves before order/payment
     // creation: a scheduled sale cannot exist without its slot, so any
     // allocation error aborts checkout without leaving a payable order.
@@ -2958,6 +2962,7 @@ export class CheckoutService {
             order_number,
             customer_id: resolved_customer_id,
             customer_alias: guest_customer_alias,
+            ...(guest_contact ?? {}),
             // Canal unificado CP-tienda-checkout-whatsapp: "Finalizar por
             // WhatsApp" recorre este mismo núcleo con channel='whatsapp'; el
             // endpoint legacy POST /whatsapp sigue creando channel='whatsapp'
@@ -3109,7 +3114,7 @@ export class CheckoutService {
           for (const bookingId of createdBookingIds) {
             const linked = await tx.bookings.updateMany({
               where: { id: bookingId, store_id: order.store_id, order_id: null },
-              data: { order_id: order.id, updated_at: new Date() },
+              data: { order_id: order.id, ...(guest_contact ?? {}), updated_at: new Date() },
             });
             if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_001);
           }
@@ -3999,12 +4004,14 @@ export class CheckoutService {
       guest_customer,
       resolved_customer_id,
     );
+    const wa_guest_contact = is_guest ? toGuestContactColumns(guest_customer) : null;
     const createOrder = async (tx: CheckoutOrderTx) => {
       const created = await tx.orders.create({
           data: {
             order_number,
             customer_id: resolved_customer_id,
             customer_alias: wa_guest_customer_alias,
+            ...(wa_guest_contact ?? {}),
             channel: 'whatsapp',
             currency: cart_currency,
             subtotal_amount: subtotal,

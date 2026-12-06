@@ -18,6 +18,7 @@ import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-h
 import { finalize } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { bookingMultiDaySpan, bookingPaymentUrl, bookingSeriesLabel } from '../../utils/booking-display.util';
+import { bookingContactDifferences, bookingCustomerName, bookingCustomerPhone } from '../calendar/booking-stack.util';
 import { ProductsService } from '../../../products/services/products.service';
 import { Product } from '../../../products/interfaces/product.interface';
 import { ServicePlansService, PlanBookingItinerary, PlanBookingTask } from '../../../products/services/service-plans.service';
@@ -61,6 +62,10 @@ export type RescheduleProviderIssue = 'inactive' | 'no_schedule' | 'no_slots';
 export class BookingDetailModalComponent {
   /** "Serie i/n" badge of a recurring booking (S19). */
   protected readonly seriesLabel = bookingSeriesLabel;
+  /** Guest booking: typed contact first, then the profile's (never copied onto it). */
+  protected readonly customerName = bookingCustomerName;
+  protected readonly customerPhone = bookingCustomerPhone;
+  protected readonly contactDifferences = computed(() => bookingContactDifferences(this.booking()));
   private destroyRef = inject(DestroyRef);
   private reservationsService = inject(ReservationsService);
   private submissionsService = inject(DataCollectionSubmissionsService);
