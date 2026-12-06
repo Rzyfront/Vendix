@@ -2041,11 +2041,14 @@ export class ServiceSessionsService {
           select: { id: true, display_name: true, system_payment_method: { select: { display_name: true, type: true } } },
         })
       : [];
-    const byId = new Map(storeMethods.map((row) => [row.id, paymentMethodLabel({ store_payment_method: row })]));
-    const labels = receipts
-      .map((row) => (row.store_payment_method_id != null ? byId.get(row.store_payment_method_id) : null) ?? (row.method ? cashMethodLabel(row.method) : null))
-      .filter((label): label is string => !!label);
-    return [...new Set(labels)];
+    const byId = new Map<number, string | null>(storeMethods.map((row) => [row.id, paymentMethodLabel({ store_payment_method: row })]));
+    const labels = new Set<string>();
+    for (const row of receipts) {
+      const storeLabel = row.store_payment_method_id != null ? byId.get(row.store_payment_method_id) : null;
+      const label = storeLabel ?? (row.method ? cashMethodLabel(String(row.method)) : null);
+      if (label) labels.add(label);
+    }
+    return [...labels];
   }
 
   /**
