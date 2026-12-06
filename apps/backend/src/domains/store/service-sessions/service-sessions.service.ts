@@ -78,6 +78,20 @@ const OPEN_RENTAL_ORDER_STATES = ['draft', 'created', 'pending_payment'] as cons
  * flight (gateway, cash on delivery or a credit sale) and keeps the previous flow.
  */
 const MERGEABLE_BOOKING_ORDER_STATES = ['draft', 'created'] as const;
+
+/**
+ * QUI-1166: a line the booking brought to the order it gave the session (kept when the session is cancelled):
+ * the booked rental line (`rental`, with its product) or the booked product's line without a kind. Session
+ * lines (consumption, extension, the station's own «Alquiler» block line without product) are not.
+ */
+function isBookedLine(
+  line: { product_id: number | null; service_line_kind: string | null },
+  bookedProductId: number | null,
+): boolean {
+  if (line.product_id == null) return false;
+  if (line.service_line_kind === RENTAL_LINE_KIND) return true;
+  return line.service_line_kind == null && bookedProductId != null && line.product_id === bookedProductId;
+}
 /** Payment rows whose money is still on its way (gateway not settled yet). */
 const IN_FLIGHT_PAYMENT_STATES = ['pending', 'authorized'];
 
@@ -1313,7 +1327,7 @@ export class ServiceSessionsService {
             // separate rental order did (the refund/credit flows own that money): only what the session added is
             // voided and the order leaves the open-account state. Without a payment it is cancelled as always.
             if (await this.isPaidBookingOrder(tx, storeId, existing.order_id, existing.booking_id ?? null, id)) {
-              await this.returnBookingOrder(tx, storeId, existing.order_id, id);
+              await this.returnBookingOrder(tx, storeId, existing.order_id, id, existing.product_id ?? null);
               returnedBookingOrderId = existing.order_id;
             } else {
               await tx.orders.updateMany({ where: { id: existing.order_id, store_id: storeId, state: 'draft' }, data: { state: 'cancelled', updated_at: new Date() } });
@@ -1435,18 +1449,46 @@ export class ServiceSessionsService {
 
   /**
    * QUI-1166: a cancelled / no-show session gives the paid booking order back as it was before «Iniciar», the
-   * same result the separate rental order had: the lines the session added are voided (their stock was released
-   * by the caller), the totals go back to the booking line, and the order leaves the session (no
-   * `service_session_id`, so a later charge of its balance is a plain booking-order charge) and `draft` (open
-   * account) for `created`, the state the booking order had.
+   * same result the separate rental order had in develop: the booked lines (and the money paid for them) stay,
+   * only what the session added is voided (its stock was released by the caller), the totals go back to the
+   * booked lines, and the order leaves the session (no `service_session_id`, so a later charge or refund of its
+   * money is a plain booking-order operation) and `draft` (open account) for `created`.
+   *
+   * «Iniciar» sealed every line of the order with the session id, so the booked lines are told apart by what the
+   * seal keeps: the rental line (`service_line_kind = 'rental'`, marked when the order was taken) or, for a priced
+   * service that is not a rental product, the line of the booked product without a kind. Every line is detached
+   * from the session BEFORE the order is: the composite FK `order_items_service_session_fkey`
+   * (`order_id, service_session_id` → `orders.id, service_session_id`, ON UPDATE NO ACTION) rejects an order that
+   * leaves its session while a line still points at the pair.
    */
-  private async returnBookingOrder(tx: Prisma.TransactionClient, storeId: number, orderId: number, sessionId: number) {
+  private async returnBookingOrder(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    orderId: number,
+    sessionId: number,
+    bookedProductId: number | null,
+  ) {
     const now = new Date();
-    const voided = await tx.order_items.updateMany({
-      where: { order_id: orderId, service_session_id: sessionId, cancelled_at: null },
-      data: { cancelled_at: now, updated_at: now },
+    const sessionLines = await tx.order_items.findMany({
+      where: { order_id: orderId, service_session_id: sessionId },
+      select: { id: true, product_id: true, service_line_kind: true, cancelled_at: true },
     });
-    if (voided.count > 0) await writeSessionOrderTotals(tx, orderId, now);
+    const addedBySession = sessionLines
+      .filter((line) => !line.cancelled_at && !isBookedLine(line, bookedProductId))
+      .map((line) => line.id);
+    if (addedBySession.length > 0) {
+      await tx.order_items.updateMany({
+        where: { id: { in: addedBySession }, order_id: orderId, cancelled_at: null },
+        data: { cancelled_at: now, updated_at: now },
+      });
+    }
+    if (sessionLines.length > 0) {
+      await tx.order_items.updateMany({
+        where: { order_id: orderId, service_session_id: sessionId },
+        data: { service_session_id: null, updated_at: now },
+      });
+    }
+    if (addedBySession.length > 0) await writeSessionOrderTotals(tx, orderId, now);
     await tx.orders.updateMany({
       where: { id: orderId, store_id: storeId, state: 'draft', service_session_id: sessionId },
       data: { state: 'created', service_session_id: null, updated_at: now },
@@ -1454,9 +1496,9 @@ export class ServiceSessionsService {
   }
 
   /**
-   * QUI-1166: the session order is the booking's own order and already has a settled payment. The booking
-   * order is told from the session's own account (`SVC-<session>`) by its number and by its booked line,
-   * written before the session existed (no `service_session_id`).
+   * QUI-1166: the session order is the booking's own order (not the session account `SVC-<session>`) and already
+   * has a settled payment: cancel / no-show must never cancel it with that money inside. Its lines are not looked
+   * at here: «Iniciar» sealed all of them with the session id.
    */
   private async isPaidBookingOrder(
     tx: Prisma.TransactionClient,
@@ -1473,11 +1515,7 @@ export class ServiceSessionsService {
       select: { order_number: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
     });
     if (!order || order.order_number === `SVC-${sessionId}`) return false;
-    const bookedLine = await tx.order_items.findFirst({
-      where: { order_id: orderId, service_session_id: null, product_id: { not: null }, cancelled_at: null },
-      select: { id: true },
-    });
-    return !!bookedLine && getSettledOrderAmount(order).greaterThan(0);
+    return getSettledOrderAmount(order).greaterThan(0);
   }
 
   /**
