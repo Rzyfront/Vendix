@@ -26,7 +26,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
-import { AvailableProviderUser, FreeProvidersAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
+import { AvailableProviderUser, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
 // can import the type from the service module. The interface lives in
@@ -506,13 +506,39 @@ export class ReservationsService {
     date: string,
     startTime: string,
     endTime: string,
+    productVariantId?: number | null,
   ): Observable<FreeProvidersAtTime> {
-    const params = new HttpParams()
+    let params = new HttpParams()
       .set('date', date)
       .set('start_time', startTime)
       .set('end_time', endTime);
+    // QUI-1123 pulido: the variant's duration decides the end of a service of N days.
+    if (productVariantId) params = params.set('product_variant_id', String(productVariantId));
     return this.http
       .get<any>(`${this.apiUrl}/availability/${productId}/free-providers`, { params })
+      .pipe(map((response) => response.data || response));
+  }
+
+  /**
+   * QUI-1123 pulido — appointments of the professional that this booking would
+   * overlap, read before saving without checking the agenda (to warn, not block).
+   */
+  getProviderConflictsAt(
+    productId: number,
+    providerId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+    productVariantId?: number | null,
+  ): Observable<ProviderConflictsAtTime> {
+    let params = new HttpParams()
+      .set('provider_id', String(providerId))
+      .set('date', date)
+      .set('start_time', startTime)
+      .set('end_time', endTime);
+    if (productVariantId) params = params.set('product_variant_id', String(productVariantId));
+    return this.http
+      .get<any>(`${this.apiUrl}/availability/${productId}/provider-conflicts`, { params })
       .pipe(map((response) => response.data || response));
   }
 

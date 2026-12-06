@@ -338,6 +338,62 @@ export class OrderLineBookingsService {
     return b.end_time === exact.end_time ? exact.end_date : endDate;
   }
 
+  /**
+   * QUI-1123 pulido — POS «Editar orden» (`PUT /store/orders/:id/editor`) creates or reschedules
+   * a booking with the same slot rules as a POS sale (`createOne`): a service of N days ends
+   * N × 24 h after the entry (the variant's duration wins) and the slot and the professional are
+   * checked. `excludeBookingId`: the booking being rescheduled does not collide with itself.
+   * Adjusts `b.end_time` of a long service (not of a station rental, like `createOne`); returns
+   * the day the booking ends (null: same day) and the professional the checks resolved.
+   */
+  async resolveEditorSlot(
+    tx: Prisma.TransactionClient,
+    input: {
+      storeId: number;
+      productId: number;
+      productVariantId: number | null;
+      customerId: number | null;
+      booking: OrderLineBookingBlock;
+      excludeBookingId?: number;
+    },
+  ): Promise<{ endDate: string | null; providerId: number | null }> {
+    const { storeId, productId, booking: b, excludeBookingId } = input;
+    let endDate = bookingEndDateFor(b.date!, b.start_time!, b.end_time!);
+    const product = await tx.products.findFirst({
+      where: { id: productId, store_id: storeId },
+      select: BOOKABLE_PRODUCT_SELECT,
+    });
+    if (!product) return { endDate, providerId: b.provider_id ?? null };
+    const variant = input.productVariantId
+      ? await tx.product_variants.findFirst({
+          where: { id: input.productVariantId, product_id: productId },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    endDate = this.longServiceEnd(product, variant?.service_duration_minutes, b, endDate);
+    const { providerId } = await this.requestValidator.resolveProviderAndSlot(tx, {
+      storeId,
+      productId,
+      bookingMode: product.booking_mode,
+      providerId: b.provider_id ?? null,
+      customerId: input.customerId,
+      date: b.date!,
+      startTime: b.start_time!,
+      endTime: b.end_time!,
+      endDate,
+      excludeBookingId,
+      isProviderFree: product.requires_station
+        ? undefined
+        : async (candidateId) =>
+            !(await this.findProviderConflict(tx, storeId, { ...b, provider_id: candidateId }, endDate, excludeBookingId)),
+    });
+    if (!product.requires_station && providerId) {
+      await this.lockProviderDays(tx, storeId, [{ ...b, provider_id: providerId }]);
+      await this.assertProviderFree(tx, storeId, { ...b, provider_id: providerId }, endDate, excludeBookingId);
+    }
+    return { endDate, providerId };
+  }
+
   async createOne(
     tx: Prisma.TransactionClient,
     input: { storeId: number; orderId: number; customerId: number; line: OrderLineBookingInput },
@@ -699,8 +755,9 @@ export class OrderLineBookingsService {
     storeId: number,
     b: OrderLineBookingBlock,
     endDate?: string | null,
+    excludeBookingId?: number,
   ): Promise<void> {
-    if (await this.findProviderConflict(tx, storeId, b, endDate)) {
+    if (await this.findProviderConflict(tx, storeId, b, endDate, excludeBookingId)) {
       throw new VendixHttpException(
         ErrorCodes.POS_BOOKING_SLOT_TAKEN,
         'El profesional ya tiene una cita en ese horario. Elige otro horario.',
@@ -719,6 +776,7 @@ export class OrderLineBookingsService {
     storeId: number,
     b: OrderLineBookingBlock,
     endDate?: string | null,
+    excludeBookingId?: number,
   ): Promise<boolean> {
     const day = b.date!.slice(0, 10);
     const span = bookingMinuteSpan(
@@ -731,6 +789,7 @@ export class OrderLineBookingsService {
       where: {
         store_id: storeId,
         provider_id: b.provider_id!,
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
         status: { in: [...PROVIDER_BUSY_STATES] },
         // QUI-1151: a booking of a cancelled order does not hold the professional.
         AND: [BOOKING_ORDER_NOT_CANCELLED],

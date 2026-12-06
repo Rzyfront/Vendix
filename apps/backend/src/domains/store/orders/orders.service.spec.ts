@@ -3672,6 +3672,105 @@ describe('OrdersService', () => {
      * N1 (PR #1003): `PUT /orders/:id/editor` recrea las líneas igual que
      * `PUT /items`; mismo contrato para las adiciones de la línea.
      */
+    /**
+     * QUI-1123 pulido — POS «Editar orden»: as a cashier, when I schedule (or move) a
+     * 2-day tour while editing an order, it occupies its 2 days and the professional is
+     * checked like a POS sale; a reservation that does not move is saved as before.
+     */
+    describe('QUI-1123 pulido: reservas agendadas desde el editor', () => {
+      const tourLine = (booking: Record<string, unknown>) => ({
+        ...fullDto,
+        items: [{ ...fullDto.items[0], booking }],
+      });
+      let bookingsCreate: jest.Mock;
+      let bookingsUpdate: jest.Mock;
+      let resolveEditorSlot: jest.Mock;
+      const arrangeBookings = (existing: Record<string, unknown> | null) => {
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        mockPrismaService.products.findFirst.mockResolvedValue({
+          service_pricing_type: 'per_session', requires_booking: true, requires_station: false, rental_pricing_mode: null,
+        } as any);
+        mockPrismaService.order_items.findMany.mockImplementation((async (args: any) =>
+          args?.select?.id ? [{ id: 61, product_id: 1, product_variant_id: null }] : []) as any);
+        bookingsCreate = jest.fn().mockResolvedValue({ id: 70 });
+        bookingsUpdate = jest.fn().mockResolvedValue({});
+        Object.assign(mockPrismaService.bookings as any, {
+          findFirst: jest.fn().mockResolvedValue(existing),
+          create: bookingsCreate,
+          update: bookingsUpdate,
+        });
+        resolveEditorSlot = jest.fn(async (_tx: unknown, input: any) => {
+          input.booking.end_time = '09:00';
+          return { endDate: '2030-01-12', providerId: 5 };
+        });
+        (service as any).orderLineBookings = { resolveEditorSlot, quotePlanLine: jest.fn().mockResolvedValue(null) };
+      };
+      afterEach(() => {
+        delete (service as any).orderLineBookings;
+        for (const key of ['findFirst', 'create', 'update']) delete (mockPrismaService.bookings as any)[key];
+        mockPrismaService.order_items.findMany.mockReset();
+      });
+
+      it('un tour de 2 días agendado desde el editor se guarda con end_date D+2 y el validador del POS', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings(null);
+          await service.updateOrderFromEditor(500, tourLine({ provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '09:00' }));
+          expect(resolveEditorSlot).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ storeId: 1, productId: 1, productVariantId: null, customerId: 99 }),
+          );
+          expect(bookingsCreate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({
+                date: new Date('2030-01-10'), start_time: '09:00', end_time: '09:00', end_date: new Date('2030-01-12'), provider_id: 5,
+              }),
+            }),
+          );
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('reagendar el tour desde el editor recalcula el fin y no choca consigo mismo', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings({ id: 31, product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2030-01-10T00:00:00Z'), start_time: '09:00', end_time: '09:00' });
+          await service.updateOrderFromEditor(500, tourLine({ booking_id: 31, provider_id: 5, date: '2030-01-15', start_time: '14:00', end_time: '14:00' }));
+          expect(resolveEditorSlot).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ excludeBookingId: 31, booking: expect.objectContaining({ date: '2030-01-15', start_time: '14:00' }) }),
+          );
+          expect(bookingsUpdate).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ date: new Date('2030-01-15'), end_date: new Date('2030-01-12') }) }),
+          );
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+
+      it('no regresión: una reserva que no se mueve se guarda como antes (sin revalidar ni tocar end_date)', async () => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          arrangeBookings({ id: 31, product_id: 1, product_variant_id: null, provider_id: 5, date: new Date('2030-01-10T00:00:00Z'), start_time: '06:00', end_time: '06:00' });
+          // The POS resends the day-long fallback end time; the booking does not move.
+          await service.updateOrderFromEditor(500, tourLine({ booking_id: 31, provider_id: 5, date: '2030-01-10', start_time: '06:00', end_time: '23:59' }));
+          expect(resolveEditorSlot).not.toHaveBeenCalled();
+          const data = bookingsUpdate.mock.calls[0][0].data;
+          expect(data).not.toHaveProperty('end_date');
+          expect(data.end_time).toBe('23:59');
+        } finally {
+          contextSpy.mockRestore();
+        }
+      });
+    });
+
     describe('N1: adiciones del borrador en el editor', () => {
       const optionRow = {
         id: 501,

@@ -15,7 +15,9 @@ import {
   addDaysToDateString,
   bookingEndDateFor,
   bookingMinuteSpan,
+  bookingsOverlappingRangeWhere,
   longServiceEnd,
+  spansOverlap,
   toMinutes,
 } from '@common/utils/schedule-window.util';
 import {
@@ -62,6 +64,7 @@ import {
 } from './service-plans/service-plan-pricing.util';
 import { releasePlanSeatsForBookingInTx, releasePlanSeatsInTx } from './service-plans/service-plan-seats.util';
 import { occupyingBookingWhere } from './booking-occupancy.util';
+import { providerDisplayName } from './providers/provider-name.util';
 import { markPlanLine } from '../orders/utils/plan-line-price.util';
 
 /** A plan line is priced at the plan price as its shelf price (inclusive tax inside). */
@@ -330,7 +333,7 @@ export class ReservationsService {
         },
       });
       if (!selectedVariant) {
-        throw new BadRequestException('Variant does not belong to product');
+        throw new BadRequestException('La variante no pertenece al producto');
       }
     }
 
@@ -536,7 +539,7 @@ export class ReservationsService {
 
             if (providerBooked > 0) {
               throw new ConflictException(
-                'El horario ya no esta disponible (reservado por otro usuario)',
+                'El horario ya no está disponible (reservado por otro usuario)',
               );
             }
           }
@@ -1104,6 +1107,7 @@ export class ReservationsService {
     date: string,
     startTime: string,
     endTime: string,
+    productVariantId?: number | null,
   ): Promise<{ checked: boolean; providers: AvailableProvider[] }> {
     const product = await this.prisma.products.findFirst({
       where: { id: productId },
@@ -1136,7 +1140,14 @@ export class ReservationsService {
     const day = date.slice(0, 10);
     // QUI-1123: the same end `create` saves — a service of N days ends exactly
     // N x 24 h after its entry; other services keep the legacy end day.
-    const long = this.longServiceEndFor(product, null, day, startTime, endTime);
+    // QUI-1123 pulido: the variant duration wins, like `create` (a 3-day variant ends on D+3).
+    const variant = productVariantId
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: productVariantId, product_id: productId },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    const long = this.longServiceEndFor(product, variant, day, startTime, endTime);
     const end = long?.fixed ? long.endTime : endTime;
     const endDate = long?.endDate ?? bookingEndDateFor(day, startTime, end);
     const providers = await this.availabilityService.getAvailableProvidersForSlot(
@@ -1148,6 +1159,100 @@ export class ReservationsService {
       endDate,
     );
     return { checked: true, providers };
+  }
+
+  /**
+   * QUI-1123 pulido — appointments of the professional that a booking about to be
+   * saved with «Agendar sin verificar disponibilidad» / «Reservar ahora» overlaps.
+   * Read only: saving keeps the permission to overlap; the screen only warns
+   * «Juan ya tiene una cita de 10:00 a 11:00; se guardará igual» before saving.
+   * The booking's end is the one `create` saves (a service of N days ends
+   * N x 24 h after its entry; the variant duration wins). Cancelled, finished and
+   * no-show bookings, and bookings of a cancelled order, do not count.
+   */
+  async getProviderConflictsForBooking(
+    productId: number,
+    providerId: number,
+    date: string,
+    startTime: string,
+    endTime: string,
+    productVariantId?: number | null,
+  ): Promise<{
+    provider_name: string | null;
+    conflicts: Array<{
+      id: number;
+      booking_number: string;
+      date: string;
+      end_date: string | null;
+      start_time: string;
+      end_time: string;
+      customer_name: string;
+      service_name: string;
+    }>;
+  }> {
+    const product = await this.prisma.products.findFirst({
+      where: { id: productId },
+      select: { id: true, service_duration_minutes: true, rental_pricing_mode: true },
+    });
+    if (!product) {
+      throw new NotFoundException('Producto/servicio no encontrado');
+    }
+    const variant = productVariantId
+      ? await this.prisma.product_variants.findFirst({
+          where: { id: productVariantId, product_id: productId },
+          select: { service_duration_minutes: true },
+        })
+      : null;
+    const day = date.slice(0, 10);
+    const long = this.longServiceEndFor(product, variant, day, startTime, endTime);
+    const end = long?.fixed ? long.endTime : endTime;
+    const endDate = long?.endDate ?? bookingEndDateFor(day, startTime, end);
+    const span = bookingMinuteSpan({ date: day, end_date: endDate, start_time: startTime, end_time: end }, day);
+    const provider = await this.prisma.service_providers.findFirst({
+      where: { id: providerId },
+      select: {
+        display_name: true,
+        user: { select: { first_name: true, last_name: true } },
+        employee: { select: { first_name: true, last_name: true } },
+      },
+    });
+    if (!provider) {
+      throw new NotFoundException('Profesional no encontrado');
+    }
+    const candidates = await this.prisma.bookings.findMany({
+      where: {
+        provider_id: providerId,
+        ...occupyingBookingWhere([booking_status_enum.completed, booking_status_enum.no_show]),
+        // From the day before (an overnight booking spills into this one) up to the
+        // booking's last day, plus multi-day ones still running.
+        ...bookingsOverlappingRangeWhere(addDaysToDateString(day, -1), endDate ?? day),
+      },
+      select: {
+        id: true,
+        booking_number: true,
+        date: true,
+        end_date: true,
+        start_time: true,
+        end_time: true,
+        product: { select: { name: true } },
+        customer: { select: { first_name: true, last_name: true } },
+      },
+      orderBy: [{ date: 'asc' }, { start_time: 'asc' }],
+    });
+    const iso = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+    const conflicts = candidates
+      .filter((other) => spansOverlap(span, bookingMinuteSpan(other, day)))
+      .map((other) => ({
+        id: other.id,
+        booking_number: other.booking_number,
+        date: iso(other.date)!,
+        end_date: iso(other.end_date),
+        start_time: other.start_time,
+        end_time: other.end_time,
+        customer_name: [other.customer?.first_name, other.customer?.last_name].filter(Boolean).join(' '),
+        service_name: other.product?.name ?? '',
+      }));
+    return { provider_name: providerDisplayName(provider) || null, conflicts };
   }
 
   /**
@@ -1293,7 +1398,7 @@ export class ReservationsService {
         })
       : null;
     if (dto.product_variant_id && !holdVariant) {
-      throw new BadRequestException('Variant does not belong to product');
+      throw new BadRequestException('La variante no pertenece al producto');
     }
     if (isPlanSale(product, holdVariant)) {
       // A plan hold with no payment step (only a station can charge prepay or deposit) would keep
@@ -2275,7 +2380,7 @@ export class ReservationsService {
 
     if (!isAvailable) {
       throw new ConflictException(
-        'El nuevo horario solicitado no esta disponible',
+        'El nuevo horario solicitado no está disponible',
       );
     }
 

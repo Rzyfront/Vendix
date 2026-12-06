@@ -85,8 +85,13 @@
             <span class="info-value">{{ formatDate(b.date) }}</span>
             <span class="info-time">
               <app-icon name="clock" [size]="13"></app-icon>
-              {{ formatTime(b.start_time) }} — {{ formatTime(b.end_time) }}
-              <span class="duration-badge">{{ getDurationMinutes() }} min</span>
+              @if (multiDaySpan(); as span) {
+                <span data-test="booking-span">{{ span.range }}</span>
+                <span class="duration-badge">{{ span.duration }}</span>
+              } @else {
+                {{ formatTime(b.start_time) }} — {{ formatTime(b.end_time) }}
+                <span class="duration-badge">{{ getDurationMinutes() }} min</span>
+              }
             </span>
           </div>
         </div>
@@ -516,7 +521,11 @@
 
         <div class="current-schedule">
           <span class="current-label">Horario actual</span>
-          <span class="current-value">{{ formatDate(b.date) }} · {{ formatTime(b.start_time) }} - {{ formatTime(b.end_time) }}</span>
+          @if (multiDaySpan(); as span) {
+            <span class="current-value">{{ span.range }} · {{ span.duration }}</span>
+          } @else {
+            <span class="current-value">{{ formatDate(b.date) }} · {{ formatTime(b.start_time) }} - {{ formatTime(b.end_time) }}</span>
+          }
         </div>
 
         <!-- QUI-972: the professional cannot take the booking → say so and offer a switch -->

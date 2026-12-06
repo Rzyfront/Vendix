@@ -14,7 +14,7 @@ import {
   InputComponent,
   SelectorComponent,
 } from '../../../../../../shared/components';
-import { ToastService } from '../../../../../../shared/components';
+import { DialogService, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { isGroupPackage, isMultiDayPlan, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import { isBookedPlan } from '../../../../../../shared/utils/plan-quote.util';
@@ -34,10 +34,10 @@ import { ServiceStationsService, ServiceStation } from '../service-stations/serv
 import { CalendarDayViewComponent, FreeSlot } from '../calendar/calendar-day-view/calendar-day-view.component';
 import { bookingDaySpan } from '../calendar/booking-day-span.util';
 import { environment } from '../../../../../../../environments/environment';
-import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, finalize, map, catchError, tap, Observable } from 'rxjs';
+import { debounceTime, distinctUntilChanged, Subject, switchMap, of, forkJoin, finalize, map, catchError, tap, Observable, firstValueFrom } from 'rxjs';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import type { PlanQuote, PlanQuoteBody } from '../../../../../../shared/utils/plan-quote.util';
-import { bookingPaymentUrl } from '../../utils/booking-display.util';
+import { bookingPaymentUrl, providerConflictWarning } from '../../utils/booking-display.util';
 import {
   AGENDA_ENTRY_STEP_MINUTES,
   isLongServiceSpan,
@@ -104,6 +104,7 @@ export class ReservationFormModalComponent {
   private reservationsService = inject(ReservationsService);
   private serviceStationsService = inject(ServiceStationsService);
   private toastService = inject(ToastService);
+  private dialogService = inject(DialogService);
   private destroyRef = inject(DestroyRef);
   private paymentMethodsApi = inject(PaymentMethodsService);
   private plansService = inject(ServicePlansService);
@@ -2033,6 +2034,45 @@ export class ReservationFormModalComponent {
         }
       : null;
 
+    // QUI-1123 pulido: saving without checking the agenda keeps its permission to
+    // overlap, but first says who the booking collides with (no collision, no warning).
+    if (!this.skipAvailabilityCheck() || !dto.provider_id || this.isPlan()) {
+      this.saveReservation(dto, payment);
+      return;
+    }
+    this.confirmProviderConflicts(dto, dto.provider_id).then((save) => {
+      if (save) this.saveReservation(dto, payment);
+      else this.submitting.set(false);
+    });
+  }
+
+  /**
+   * QUI-1123 pulido — with «Agendar sin verificar disponibilidad» / «Reservar ahora» and a
+   * professional, reads the professional's appointments the booking overlaps and asks to
+   * confirm with «Juan ya tiene una cita de 10:00 a. m. a 11:00 a. m.; se guardará igual.».
+   * Resolves true to save (no collision, or the read failed: as before).
+   */
+  private confirmProviderConflicts(dto: CreateBookingDto, providerId: number): Promise<boolean> {
+    // A service booked by date sends no time: the backend starts it at the arrival time (or 00:00).
+    const start = dto.start_time ?? arrivalTimeLabel(this.selectedService()) ?? '00:00';
+    const end = dto.end_time ?? start;
+    return firstValueFrom(
+      this.reservationsService
+        .getProviderConflictsAt(dto.product_id, providerId, dto.date, start, end, dto.product_variant_id)
+        .pipe(catchError(() => of(null))),
+    ).then((result) => {
+      const warning = providerConflictWarning(result, dto.date);
+      if (!warning) return true;
+      return this.dialogService.confirm({
+        title: 'El profesional ya tiene una cita',
+        message: warning,
+        confirmText: 'Guardar igual',
+        cancelText: 'Volver',
+      });
+    });
+  }
+
+  private saveReservation(dto: CreateBookingDto, payment: RegisterPrepayPaymentInput | null): void {
     this.reservationsService.createReservation(dto).subscribe({
       next: (booking) => {
         // A payment link has to be handed to the customer before the modal closes (S15).

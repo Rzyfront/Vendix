@@ -6225,18 +6225,50 @@ export class OrdersService {
             const product = await tx.products.findFirst({ where: { id: existing.product_id, store_id: storeId }, select: { requires_station: true } });
             const previousAllocation = product?.requires_station ? await tx.service_allocations.findFirst({ where: { store_id: storeId, booking_id: existing.id, state: { in: ['held', 'payment_pending', 'confirmed', 'in_service'] } }, select: { station_id: true } }) : null;
             if (product?.requires_station) await this.allocationCoordinator!.releaseBooking(tx, storeId, existing.id, 'cancelled');
+            // Preservar al técnico solo en reservas de estación (la
+            // reasignación pasa por el coordinador); fuera de estación se
+            // mantiene el contrato anterior: omitir lo desasigna.
+            const nextProviderId = product?.requires_station
+              ? (b.provider_id ?? existing.provider_id)
+              : (b.provider_id ?? null);
+            // QUI-1123 pulido: reagendar desde el editor aplica la misma regla
+            // del POS (N días = N × 24 h, fin del día que toca) y revisa la
+            // franja y al profesional. Solo si la fecha, la hora de entrada o
+            // el profesional cambian: una reserva que no se mueve se guarda
+            // como antes (la caja reenvía la hora fin de respaldo de los
+            // servicios por días y no debe revalidarse ni recalcularse).
+            const existingDay = existing.date.toISOString().split('T')[0];
+            const slot = {
+              ...b,
+              provider_id: nextProviderId,
+              date: b.date ?? existingDay,
+              start_time: b.start_time ?? existing.start_time,
+              end_time: b.end_time ?? existing.end_time,
+            };
+            const slotChanged =
+              slot.date.slice(0, 10) !== existingDay ||
+              slot.start_time !== existing.start_time ||
+              (nextProviderId ?? null) !== (existing.provider_id ?? null);
+            const editorSlot = slotChanged && this.orderLineBookings
+              ? await this.orderLineBookings.resolveEditorSlot(tx, {
+                  storeId,
+                  productId: existing.product_id,
+                  productVariantId: existing.product_variant_id,
+                  customerId: dto.customer_id ?? null,
+                  booking: slot,
+                  excludeBookingId: existing.id,
+                })
+              : null;
             await tx.bookings.update({
               where: { id: b.booking_id },
               data: {
-                // Preservar al técnico solo en reservas de estación (la
-                // reasignación pasa por el coordinador); fuera de estación se
-                // mantiene el contrato anterior: omitir lo desasigna.
-                provider_id: product?.requires_station
-                  ? (b.provider_id ?? existing.provider_id)
-                  : (b.provider_id ?? null),
+                provider_id: nextProviderId,
                 date: b.date ? new Date(b.date) : undefined,
                 start_time: b.start_time ?? undefined,
-                end_time: b.end_time ?? undefined,
+                end_time: editorSlot ? slot.end_time : (b.end_time ?? undefined),
+                ...(editorSlot
+                  ? { end_date: editorSlot.endDate ? new Date(editorSlot.endDate) : null }
+                  : {}),
                 notes: b.notes ?? undefined,
                 service_location_type:
                   b.service_location_type ?? undefined,
@@ -6251,7 +6283,8 @@ export class OrdersService {
                 providerId: b.provider_id ?? existing.provider_id,
                 date: b.date ?? existing.date.toISOString().split('T')[0],
                 startTime: b.start_time ?? existing.start_time,
-                endTime: b.end_time ?? existing.end_time,
+                endTime: editorSlot ? slot.end_time : (b.end_time ?? existing.end_time),
+                ...(editorSlot ? { endDate: editorSlot.endDate } : {}),
                 excludeBookingId: existing.id,
               });
             }
@@ -6259,6 +6292,20 @@ export class OrdersService {
             // Fresh booking. Generate a stable per-day booking_number
             // so the cashier has a human-readable handle. Mirrors
             // reservations.service.ts:1559.
+            // QUI-1123 pulido: misma regla y mismo validador que la venta POS
+            // (`OrderLineBookingsService.createOne`): un servicio de N días
+            // termina N × 24 h después de la entrada y la franja y el
+            // profesional se revisan antes de guardar.
+            const slot = { ...b, date: b.date, start_time: b.start_time, end_time: b.end_time };
+            const editorSlot = this.orderLineBookings
+              ? await this.orderLineBookings.resolveEditorSlot(tx, {
+                  storeId,
+                  productId: item.product_id!,
+                  productVariantId: item.product_variant_id ?? null,
+                  customerId: dto.customer_id ?? null,
+                  booking: slot,
+                })
+              : null;
             const booking_number = await this.generateBookingNumberForEditor(
               tx,
               storeId,
@@ -6273,10 +6320,13 @@ export class OrdersService {
                   item.product_id ? item.product_variant_id ?? null : null,
                 order_id: orderId,
                 cart_item_id: `oi-${orderItemId}`,
-                provider_id: b.provider_id ?? null,
+                provider_id: editorSlot ? editorSlot.providerId : (b.provider_id ?? null),
                 date: new Date(b.date),
                 start_time: b.start_time,
-                end_time: b.end_time,
+                end_time: slot.end_time,
+                ...(editorSlot
+                  ? { end_date: editorSlot.endDate ? new Date(editorSlot.endDate) : null }
+                  : {}),
                 notes: b.notes ?? null,
                 service_location_type: b.service_location_type ?? 'shop',
                 channel: 'pos',
@@ -6291,8 +6341,9 @@ export class OrdersService {
               await this.allocationCoordinator.allocateBooking(tx, {
                 storeId, bookingId: createdBooking.id, productId: item.product_id!,
                 productVariantId: item.product_variant_id ?? null,
-                stationId: b.station_id, providerId: b.provider_id ?? null,
-                date: b.date, startTime: b.start_time, endTime: b.end_time,
+                stationId: b.station_id, providerId: editorSlot ? editorSlot.providerId : (b.provider_id ?? null),
+                date: b.date, startTime: b.start_time, endTime: slot.end_time,
+                ...(editorSlot ? { endDate: editorSlot.endDate } : {}),
                 excludeBookingId: createdBooking.id,
               });
             }

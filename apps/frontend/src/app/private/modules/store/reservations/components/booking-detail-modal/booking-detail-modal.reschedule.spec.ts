@@ -75,6 +75,17 @@ describe('BookingDetailModalComponent — reschedule provider fallback (QUI-972)
     return c;
   };
 
+  it('QUI-1123 pulido: a 2-day tour reads its return day and days; a 1 h booking stays as today', () => {
+    const tour = { ...booking({ id: 6, display_name: 'Laura', is_active: true }), end_date: '2026-12-12T00:00:00.000Z', end_time: '09:00' } as Booking;
+    expect(create(tour, [laura], {}).multiDaySpan()).toEqual({
+      range: '10 dic 9:00 a. m. → 12 dic 9:00 a. m.',
+      duration: '2 días',
+      end: '12 dic 9:00 a. m.',
+    });
+    TestBed.resetTestingModule();
+    expect(create(booking({ id: 6, display_name: 'Laura', is_active: true }), [laura], {}).multiDaySpan()).toBeNull();
+  });
+
   it('H1: an inactive professional with one other active professional shows the notice AND the picker', () => {
     const c = create(booking({ id: 5, display_name: 'Ana', is_active: false }), [laura], {});
 

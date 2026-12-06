@@ -496,3 +496,21 @@ export interface FreeProvidersAtTime {
   checked: boolean;
   providers: AvailableProvider[];
 }
+
+/**
+ * QUI-1123 pulido — appointments of the chosen professional that a booking saved
+ * without checking the agenda overlaps (`GET availability/:productId/provider-conflicts`).
+ */
+export interface ProviderConflictsAtTime {
+  provider_name: string | null;
+  conflicts: Array<{
+    id: number;
+    booking_number: string;
+    date: string;
+    end_date: string | null;
+    start_time: string;
+    end_time: string;
+    customer_name: string;
+    service_name: string;
+  }>;
+}

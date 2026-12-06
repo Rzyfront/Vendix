@@ -4,7 +4,7 @@ import { of } from 'rxjs';
 import { ReservationFormModalComponent } from './reservation-form-modal.component';
 import { ReservationsService } from '../../services/reservations.service';
 import { ServiceStationsService } from '../service-stations/service-stations.service';
-import { ToastService } from '../../../../../../shared/components';
+import { DialogService, ToastService } from '../../../../../../shared/components';
 import { PaymentMethodsService } from '../../../settings/payments/services/payment-methods.service';
 import type { ServicePlan } from '../../../products/services/service-plans.service';
 
@@ -769,5 +769,90 @@ describe('ReservationFormModalComponent — fecha fin de servicios por días (QU
     c.submit();
     expect(sentDto().end_time).toBe('11:00');
     expect(sentDto().end_date).toBeUndefined();
+  });
+});
+
+// QUI-1123 pulido: «Agendar sin verificar disponibilidad» / «Reservar ahora» keeps its
+// permission to overlap, but with a professional it first says who the booking collides with.
+describe('ReservationFormModalComponent — aviso de choque al agendar sin verificar (QUI-1123 pulido)', () => {
+  const DAY = '2099-09-01';
+  const JUAN_BUSY = {
+    provider_name: 'Juan',
+    conflicts: [{ id: 3, booking_number: 'B-3', date: DAY, end_date: null, start_time: '10:00', end_time: '11:00', customer_name: 'Ana Ruiz', service_name: 'Corte' }],
+  };
+  let createReservation: jasmine.Spy;
+  let getProviderConflictsAt: jasmine.Spy;
+  let confirm: jasmine.Spy;
+
+  const create = (conflicts: unknown, confirmed = true) => {
+    createReservation = jasmine.createSpy('createReservation').and.returnValue(of({ id: 1 }));
+    getProviderConflictsAt = jasmine.createSpy('getProviderConflictsAt').and.returnValue(of(conflicts));
+    confirm = jasmine.createSpy('confirm').and.returnValue(Promise.resolve(confirmed));
+    TestBed.configureTestingModule({
+      imports: [ReservationFormModalComponent],
+      providers: [
+        { provide: HttpClient, useValue: { get: () => of({}), post: () => of({}) } },
+        {
+          provide: ReservationsService,
+          useValue: { getAvailability: () => of([]), getCalendar: () => of({}), createReservation, getProviderConflictsAt },
+        },
+        { provide: ServiceStationsService, useValue: { getAvailability: () => of([]), list: () => of({ data: [] }) } },
+        { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined, success: () => undefined } },
+        { provide: PaymentMethodsService, useValue: {} },
+        { provide: DialogService, useValue: { confirm } },
+      ],
+    }).overrideComponent(ReservationFormModalComponent, { set: { template: '' } });
+    const c = TestBed.createComponent(ReservationFormModalComponent).componentInstance;
+    c.selectedService.set({ id: 9, name: 'Corte', booking_mode: 'provider_required', service_duration_minutes: 60 });
+    c.selectedCustomer.set({ id: 1 });
+    c.selectedDate.set(DAY);
+    c.startTime.set('10:30');
+    c.endTime.set('11:30');
+    c.selectedProvider.set({ id: 7, display_name: 'Juan' });
+    return c;
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+  it('con choque avisa quién y qué cita choca, y al confirmar guarda igual', async () => {
+    const c = create(JUAN_BUSY);
+    c.skipAvailabilityCheck.set(true);
+    c.submit();
+    await settle();
+    expect(getProviderConflictsAt).toHaveBeenCalledWith(9, 7, DAY, '10:30', '11:30', undefined);
+    expect(confirm).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        message: 'Juan ya tiene una cita de 10:00 a. m. a 11:00 a. m. con Ana Ruiz; se guardará igual.',
+        confirmText: 'Guardar igual',
+      }),
+    );
+    expect(createReservation).toHaveBeenCalledTimes(1);
+    expect(createReservation.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ provider_id: 7, skip_availability_check: true }));
+  });
+
+  it('si la persona vuelve atrás no se guarda nada', async () => {
+    const c = create(JUAN_BUSY, false);
+    c.skipAvailabilityCheck.set(true);
+    c.submit();
+    await settle();
+    expect(confirm).toHaveBeenCalled();
+    expect(createReservation).not.toHaveBeenCalled();
+    expect(c.submitting()).toBeFalse();
+  });
+
+  it('sin choque no hay aviso y se guarda como hoy', async () => {
+    const c = create({ provider_name: 'Juan', conflicts: [] });
+    c.skipAvailabilityCheck.set(true);
+    c.submit();
+    await settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(createReservation).toHaveBeenCalledTimes(1);
+  });
+
+  it('no regresión: verificando disponibilidad no consulta choques ni pregunta (guarda directo)', () => {
+    const c = create(JUAN_BUSY);
+    c.submit();
+    expect(getProviderConflictsAt).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(createReservation).toHaveBeenCalledTimes(1);
   });
 });

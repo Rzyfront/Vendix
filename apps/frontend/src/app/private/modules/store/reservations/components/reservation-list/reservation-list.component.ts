@@ -23,7 +23,7 @@ import {
 import { Booking, BookingStatus } from '../../interfaces/reservation.interface';
 import { ReservationPrintService } from '../../services/reservation-print.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
-import { bookingSeriesLabel } from '../../utils/booking-display.util';
+import { bookingMultiDaySpan, bookingSeriesLabel } from '../../utils/booking-display.util';
 
 @Component({
   selector: 'app-reservation-list',
@@ -128,6 +128,9 @@ export class ReservationListComponent {
       priority: 1,
       transform: (val: any, row: any) => {
         if (!val) return '-';
+        // QUI-1123 pulido: a booking of 24 h or more shows its return day.
+        const span = bookingMultiDaySpan(row);
+        if (span) return `${span.range} · ${span.duration}`;
         const start = val.substring(0, 5);
         const end = row?.end_time ? row.end_time.substring(0, 5) : '';
         return end ? `${start} - ${end}` : start;

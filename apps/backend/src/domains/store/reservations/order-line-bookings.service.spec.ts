@@ -98,6 +98,7 @@ function memoryDb(opts: {
           if (b.store_id !== where.store_id) return false;
           if (where.order_id != null && b.order_id !== where.order_id) return false;
           if (where.provider_id != null && b.provider_id !== where.provider_id) return false;
+          if (where.id?.not != null && b.id === where.id.not) return false;
           if (where.status?.in && !where.status.in.includes(b.status)) return false;
           // QUI-1151 BOOKING_ORDER_NOT_CANCELLED: no order, or an order that is not cancelled.
           for (const clause of where.AND ?? []) {
@@ -920,6 +921,76 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
     // The variant duration wins: 3 days end on D+3.
     const threeDays = await sell(41);
     expect(dayOf(threeDays.booking.end_date)).toBe('2030-01-13');
+  });
+
+  describe('QUI-1123 pulido: POS «Editar orden» agenda con la misma regla del POS (resolveEditorSlot)', () => {
+    const tour = { id: 40, store_id: STORE, requires_station: false, ...bookable, service_duration_minutes: 2880, service_duration_unit: 'day' };
+    const short = { id: 20, store_id: STORE, requires_station: false, ...bookable, service_duration_minutes: 60 };
+    const guides = [
+      { provider_id: 5, product_id: 40, provider: { id: 5, is_active: true, store_id: STORE } },
+      { provider_id: 5, product_id: 20, provider: { id: 5, is_active: true, store_id: STORE } },
+    ];
+    const resolve = (db: ReturnType<typeof memoryDb>, service: OrderLineBookingsService, input: any) =>
+      db.$transaction((tx) => service.resolveEditorSlot(tx, { storeId: STORE, customerId: 9, productVariantId: null, ...input }));
+
+    it('un tour de 2 días agendado desde el editor ocupa 48 h: termina en D+2 a la hora de entrada', async () => {
+      const db = memoryDb({ products: [tour], providerServices: guides });
+      const { service, availability } = build();
+      const booking = { provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '09:00' };
+      const slot = await resolve(db, service, { productId: 40, booking });
+      expect(slot).toEqual({ endDate: '2030-01-12', providerId: 5 });
+      expect(booking.end_time).toBe('09:00');
+      // Same slot check as the POS sale, with the real end day.
+      expect(availability.isSlotAvailable).toHaveBeenCalledWith(40, '2030-01-10', '09:00', '09:00', 5, undefined, '2030-01-12');
+    });
+
+    it('la duración de la variante manda (3 días → D+3)', async () => {
+      const db = memoryDb({ products: [tour], providerServices: guides, variants: [{ id: 41, product_id: 40, service_duration_minutes: 4320 }] });
+      const { service } = build();
+      const slot = await resolve(db, service, { productId: 40, productVariantId: 41, booking: { provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '09:00' } });
+      expect(slot.endDate).toBe('2030-01-13');
+    });
+
+    it('el guía con una cita en el segundo día del tour: el editor rechaza con POS_BOOKING_SLOT_TAKEN', async () => {
+      const db = memoryDb({
+        products: [tour],
+        providerServices: guides,
+        bookings: [{ id: 1, store_id: STORE, provider_id: 5, date: new Date('2030-01-11'), start_time: '12:00', end_time: '13:00', status: 'confirmed', booking_number: 'BKG-20300111-0001' }],
+      });
+      const { service } = build();
+      await expect(
+        resolve(db, service, { productId: 40, booking: { provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '09:00' } }),
+      ).rejects.toMatchObject({ errorCode: 'POS_BOOKING_SLOT_TAKEN' });
+    });
+
+    it('horario no disponible para el profesional: 409 y nada se guarda', async () => {
+      const db = memoryDb({ products: [tour], providerServices: guides });
+      const { service } = build({ available: false });
+      await expect(
+        resolve(db, service, { productId: 40, booking: { provider_id: 5, date: '2030-01-10', start_time: '09:00', end_time: '09:00' } }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('reagendar el tour no choca consigo mismo: la reserva que se mueve queda excluida', async () => {
+      const db = memoryDb({
+        products: [tour],
+        providerServices: guides,
+        bookings: [{ id: 7, store_id: STORE, provider_id: 5, date: new Date('2030-01-10'), end_date: new Date('2030-01-11'), start_time: '09:00', end_time: '09:00', status: 'confirmed', booking_number: 'BKG-20300110-0001' }],
+      });
+      const { service, availability } = build();
+      const slot = await resolve(db, service, { productId: 40, excludeBookingId: 7, booking: { provider_id: 5, date: '2030-01-11', start_time: '09:00', end_time: '09:00' } });
+      expect(slot.endDate).toBe('2030-01-13');
+      expect(availability.isSlotAvailable).toHaveBeenCalledWith(40, '2030-01-11', '09:00', '09:00', 5, 7, '2030-01-13');
+    });
+
+    it('no regresión: un servicio de 60 min desde el editor guarda la hora que manda la caja y sin end_date', async () => {
+      const db = memoryDb({ products: [short], providerServices: guides });
+      const { service } = build();
+      const booking = { provider_id: 5, date: '2030-01-10', start_time: '10:00', end_time: '11:00' };
+      const slot = await resolve(db, service, { productId: 20, booking });
+      expect(slot).toEqual({ endDate: null, providerId: 5 });
+      expect(booking.end_time).toBe('11:00');
+    });
   });
 
   describe('cancelOrderBookings (P1-1)', () => {

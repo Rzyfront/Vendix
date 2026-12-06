@@ -33,6 +33,8 @@ export interface BookingRequestCheck {
    * assigned (a POS sale skips the ones its earlier lines already booked).
    */
   isProviderFree?: (providerId: number) => Promise<boolean>;
+  /** QUI-1123 pulido: the booking being rescheduled does not collide with itself. */
+  excludeBookingId?: number;
 }
 
 /**
@@ -91,7 +93,7 @@ export class BookingRequestValidator {
           input.date,
           input.startTime,
           input.endTime,
-          undefined,
+          input.excludeBookingId,
           input.endDate,
         );
         for (const candidate of availableProviders) {
@@ -125,7 +127,7 @@ export class BookingRequestValidator {
         input.startTime,
         input.endTime,
         resolvedProviderId ?? undefined,
-        undefined,
+        input.excludeBookingId,
         input.endDate,
       );
       if (!isAvailable) {
