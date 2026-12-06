@@ -764,6 +764,8 @@ export class CartService {
             // QUI-1090 (P1-1): campos de la regla «se reserva por fecha»
             // (`isDateOnlyBooking`): sin ellos el checkout no sabe si pedir franja.
             booking_mode: item.product.booking_mode ?? null,
+            // Ticket B (P2-1): checkout offers only the hours with a free seat.
+            booking_slot_capacity: item.product.booking_slot_capacity ?? null,
             requires_station: item.product.requires_station === true,
             service_pricing_type: item.product.service_pricing_type ?? null,
             plan_duration_days: item.product.plan_duration_days ?? null,

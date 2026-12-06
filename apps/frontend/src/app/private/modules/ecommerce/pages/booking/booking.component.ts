@@ -132,6 +132,8 @@ export class BookingComponent implements OnInit {
                 if (!Array.isArray(list)) return null;
                 return list
                   .filter((slot) => String(slot.date ?? date).slice(0, 10) === date && !!slot.start_time)
+                  // Ticket B (P2-1): a service with seats only offers the hours with a free seat.
+                  .filter((slot) => slot.unlimited === true || slot.total_available == null || slot.total_available > 0)
                   .map((slot) => ({ time: slot.start_time, endTime: slot.end_time }));
               }),
               catchError(() => of(null)),
@@ -425,8 +427,16 @@ export class BookingComponent implements OnInit {
    * hour or less still ends inside the window.
    */
   readonly freeBookingSlots = computed(
-    () => this.freeBookingServerSlots() ?? freeEntryClockSlots(this.durationSource().minutes || 60),
+    () =>
+      this.freeBookingServerSlots() ??
+      // Ticket B (P2-1): a service with seats never falls back to hours nobody checked.
+      (this.seatLimited() ? [] : freeEntryClockSlots(this.durationSource().minutes || 60)),
   );
+  /** Ticket B (P2-1): booked without a professional against the service seats. */
+  readonly seatLimited = computed(() => {
+    const product = this.product();
+    return product?.booking_mode === 'hybrid' || product?.booking_slot_capacity != null;
+  });
   /** Entries the server offers for the chosen date (null while loading, or when the call failed). */
   readonly freeBookingServerSlots = signal<Array<{ time: string; endTime: string }> | null>(null);
   readonly freeBookingSlotsLoading = signal(false);
@@ -648,8 +658,11 @@ export class BookingComponent implements OnInit {
             if (!this.selectedVariantId() && response.data.variants?.length) {
               this.selectedVariantId.set(response.data.variants[0].id);
             }
+            // Ticket B (P2-1): online, a hybrid service is booked without a
+            // professional (its seats decide the hours), like a free one.
             this.isFreeBooking.set(
-              response.data.booking_mode === 'free_booking',
+              response.data.booking_mode === 'free_booking' ||
+                response.data.booking_mode === 'hybrid',
             );
             if (isBookedPlan(response.data)) {
               this.loadPlan();

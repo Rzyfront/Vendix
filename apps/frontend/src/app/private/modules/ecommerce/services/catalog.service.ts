@@ -168,7 +168,9 @@ export interface EcommerceProduct {
   /** Plan departures: `fixed` = only events, `on_demand` = free date, `both`. */
   plan_departure_mode?: 'on_demand' | 'fixed' | 'both' | null;
   requires_station?: boolean;
-  booking_mode?: 'provider_required' | 'free_booking';
+  booking_mode?: 'provider_required' | 'free_booking' | 'hybrid';
+  /** Ticket B: seats of a booking without a professional (null = no limit). */
+  booking_slot_capacity?: number | null;
   /** QUI-1090 (P1-1): fields of the «booked by date» rule. */
   service_pricing_type?: string | null;
   plan_duration_days?: number | null;
@@ -307,7 +309,9 @@ export interface ProductDetail extends EcommerceProduct {
   }[];
   avg_rating: number;
   review_count: number;
-  booking_mode?: 'provider_required' | 'free_booking';
+  booking_mode?: 'provider_required' | 'free_booking' | 'hybrid';
+  /** Ticket B: seats of a booking without a professional (null = no limit). */
+  booking_slot_capacity?: number | null;
   /** QUI-1060 F2: duración del plan (precio por grupo, eventos, itinerario). */
   plan_duration_days?: number | null;
   plan_duration_nights?: number | null;
