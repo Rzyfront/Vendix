@@ -69,6 +69,7 @@ import { DispatchRoute, DispatchRouteStats } from './interfaces/planilla.interfa
       <!-- Active tab content -->
       @if (activeTab() === 'lista') {
         <app-planillas-list
+          [pendingCloseCount]="stats()?.pending_close ?? 0"
           (viewDetail)="onViewDetail($event)"
           (create)="openCreateModal()"
           (refresh)="refresh()"

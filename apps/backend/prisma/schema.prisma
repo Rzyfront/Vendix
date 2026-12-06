@@ -5485,6 +5485,9 @@ enum notification_type_enum {
   crm_task_reassigned
   crm_task_closed
   crm_task_digest
+  /// QUI-1124 — ruta de despacho abierta después de su fecha planeada
+  /// (recordatorio diario, `DispatchRouteRemindersJob`).
+  dispatch_route_overdue
 }
 
 model notifications {
