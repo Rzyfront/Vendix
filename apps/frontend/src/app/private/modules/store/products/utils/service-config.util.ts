@@ -63,6 +63,25 @@ export function perHourPriceFromTotal(total: unknown, hours: number | null): num
 }
 
 /**
+ * QUI-1122: stored minutes shown in their saved unit, with the same rule the unit picker
+ * uses (`convertDurationAmount`): the unit is kept when the minutes can be written with up
+ * to 2 decimals that are exactly the same minutes (90 min in hours -> 1.5, 720 min in
+ * days -> 0.5). Otherwise (or without a duration) it falls back to minutes, so the stored
+ * duration never changes just by showing it.
+ */
+export function durationInUnit(
+  minutes: number | null | undefined,
+  unit: unknown,
+): { amount: number | null; unit: ServiceDurationUnit } {
+  if (!minutes || minutes <= 0) return { amount: null, unit: 'minute' };
+  const target: ServiceDurationUnit = unit === 'hour' || unit === 'day' ? unit : 'minute';
+  const factor = UNIT_MINUTES[target];
+  const amount = Math.round((minutes / factor) * 100) / 100;
+  if (Math.abs(amount * factor - minutes) < 1e-6) return { amount, unit: target };
+  return { amount: minutes, unit: 'minute' };
+}
+
+/**
  * Converts the visible duration number when the unit changes (S10): 3 h -> 180 min,
  * 2 days -> 48 h, 90 min -> 1.5 h, when the value is exact in the new unit (up to 2
  * decimals that round-trip to the same minutes). Otherwise the typed number is kept in the
