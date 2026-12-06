@@ -230,7 +230,8 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     c.selectedSlot.set({ date: '2030-01-15', start_time: '19:00', end_time: '20:00', station_id: 3, charges_online: true } as any);
     TestBed.tick();
 
-    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(30, 3, '2030-01-15', '19:00', undefined);
+    // Not a plan: no plan selection travels with the quote (unchanged amount to reserve).
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(30, 3, '2030-01-15', '19:00', undefined, undefined);
     expect(c.onlineCharge()).toEqual({ mode: 'rental', min_amount: 200000, max_amount: 400000 });
     expect(c.canPayFullRental()).toBeTrue();
 
@@ -544,6 +545,54 @@ describe('BookingComponent — planes: personas, evento y cotización (S14)', ()
 
     c.onSlotSelected({ start_time: '06:30', end_time: '10:30' } as any);
     expect(c.selectedSlot()?.start_time).toBe('06:30');
+  });
+
+  it('QUI-1166 P2-9: un plan con estación que cobra para reservar cotiza el anticipo con sus personas y evento', () => {
+    const hourly = {
+      ...plan,
+      requires_station: true,
+      service_duration_minutes: 240,
+      service_duration_unit: 'hour',
+    };
+    const sheet = {
+      ...planSheet,
+      is_multi_day: false,
+      duration_days: 1,
+      duration_nights: null,
+      duration_minutes: 240,
+      duration_unit: 'hour',
+      departures: [{ id: 9, departure_date: '2030-01-20', departure_time: null, seats_available: 4, price: null }],
+    };
+    const c = create(hourly, sheet);
+    c.onPaxAdultsChange(3);
+    c.onPaxChildrenChange(1);
+    c.selectedDate.set('2030-01-15');
+    c.selectedSlot.set({ date: '2030-01-15', start_time: '10:00', end_time: '14:00', station_id: 3, charges_online: true } as any);
+    TestBed.tick();
+
+    expect(c.isPlan()).toBeTrue();
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(55, 3, '2030-01-15', '10:00', undefined, {
+      pax_adults: 3,
+      pax_children: 1,
+    });
+
+    // Another group size changes the package price, so the amount to reserve is quoted again.
+    c.onPaxAdultsChange(4);
+    TestBed.tick();
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(55, 3, '2030-01-15', '10:00', undefined, {
+      pax_adults: 4,
+      pax_children: 1,
+    });
+
+    // The chosen event travels too (the server prices its override).
+    c.onDepartureSelected(sheet.departures[0]);
+    c.selectedSlot.set({ date: '2030-01-20', start_time: '10:00', end_time: '14:00', station_id: 3, charges_online: true } as any);
+    TestBed.tick();
+    expect(bookingService.getRentalQuote).toHaveBeenCalledWith(55, 3, '2030-01-20', '10:00', undefined, {
+      pax_adults: 4,
+      pax_children: 1,
+      departure_id: 9,
+    });
   });
 
   it('arranca con los adultos en el mínimo del plan y valida el máximo', () => {

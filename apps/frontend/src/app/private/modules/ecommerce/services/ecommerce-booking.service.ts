@@ -237,6 +237,8 @@ export class EcommerceBookingService {
     date: string,
     startTime: string,
     productVariantId?: number,
+    /** QUI-1166: group and event of a plan, so its amount to reserve is the package price. */
+    plan?: { pax_adults: number; pax_children: number; departure_id?: number },
   ): Observable<RentalQuote> {
     let params = new HttpParams()
       .set('station_id', String(stationId))
@@ -244,6 +246,14 @@ export class EcommerceBookingService {
       .set('start_time', startTime);
     if (productVariantId) {
       params = params.set('product_variant_id', String(productVariantId));
+    }
+    if (plan) {
+      params = params
+        .set('pax_adults', String(plan.pax_adults))
+        .set('pax_children', String(plan.pax_children));
+      if (plan.departure_id) {
+        params = params.set('departure_id', String(plan.departure_id));
+      }
     }
     return this.http
       .get<{ success: boolean; data: RentalQuote }>(

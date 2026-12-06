@@ -4,12 +4,18 @@ import { EcommerceReservationsController } from './ecommerce-reservations.contro
 
 describe('EcommerceReservationsController - cotización pública de alquiler', () => {
   const quote = { amount: 12000, cents: 1200000, blocks: 2, pricing_mode: 'station_rate' };
-  let rentalQuote: { quote: jest.Mock };
+  const noCharge = { mode: 'none' };
+  let rentalQuote: { quote: jest.Mock; bookingCharge: jest.Mock };
+  let reservations: { planHoldQuotedAmount: jest.Mock };
   let availability: any;
   let controller: EcommerceReservationsController;
 
   beforeEach(() => {
-    rentalQuote = { quote: jest.fn().mockResolvedValue(quote) };
+    rentalQuote = {
+      quote: jest.fn().mockResolvedValue(quote),
+      bookingCharge: jest.fn().mockResolvedValue(noCharge),
+    };
+    reservations = { planHoldQuotedAmount: jest.fn().mockResolvedValue(null) };
     availability = {
       prisma: {
         store_settings: {
@@ -22,7 +28,7 @@ describe('EcommerceReservationsController - cotización pública de alquiler', (
     };
     controller = new EcommerceReservationsController(
       availability,
-      {} as any,
+      reservations as any,
       {} as any,
       {} as any,
       rentalQuote as any,
@@ -38,7 +44,9 @@ describe('EcommerceReservationsController - cotización pública de alquiler', (
   it('cotiza la estación con la hora local de la tienda convertida a UTC', async () => {
     const res = await controller.getRentalQuote(9, '3', '2026-11-04', '10:00', '7');
 
-    expect(res).toEqual({ success: true, data: quote });
+    expect(res).toEqual({ success: true, data: { ...quote, charge: noCharge } });
+    // Not a plan: the amount to reserve is computed on the station quote (unchanged).
+    expect(rentalQuote.bookingCharge).toHaveBeenCalledWith(3, 12000);
     const arg = rentalQuote.quote.mock.calls[0][0];
     expect(arg).toMatchObject({ productId: 9, variantId: 7, stationId: 3 });
     // 10:00 Bogotá (UTC-5) = 15:00 UTC
@@ -53,6 +61,40 @@ describe('EcommerceReservationsController - cotización pública de alquiler', (
       controller.getRentalQuote(9, '3', 'mañana', '10:00'),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(rentalQuote.quote).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1166 P2-9: a plan sale is charged on its package price, the same amount the hold freezes', async () => {
+    const charge = { mode: 'rental', min_amount: 50000, max_amount: 180000 };
+    reservations.planHoldQuotedAmount.mockResolvedValue(180000);
+    rentalQuote.bookingCharge.mockResolvedValue(charge);
+
+    const res = await controller.getRentalQuote(9, '3', '2026-11-04', '10:00', '7', '3', '1', '44');
+
+    expect(reservations.planHoldQuotedAmount).toHaveBeenCalledWith({
+      product_id: 9,
+      product_variant_id: 7,
+      date: '2026-11-04',
+      departure_id: 44,
+      pax_adults: 3,
+      pax_children: 1,
+    });
+    expect(rentalQuote.bookingCharge).toHaveBeenCalledWith(3, 180000);
+    expect(res).toEqual({ success: true, data: { ...quote, charge } });
+  });
+
+  it('QUI-1166 P2-9: an invalid plan selection shows no amount to pay instead of a wrong one', async () => {
+    reservations.planHoldQuotedAmount.mockRejectedValue(new BadRequestException('grupo fuera de rango'));
+
+    const res = await controller.getRentalQuote(9, '3', '2026-11-04', '10:00', undefined, '99');
+
+    expect(res).toEqual({ success: true, data: { ...quote, charge: null } });
+    expect(rentalQuote.bookingCharge).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1166 P2-9: an unexpected failure is not hidden as «no charge»', async () => {
+    reservations.planHoldQuotedAmount.mockRejectedValue(new Error('db down'));
+
+    await expect(controller.getRentalQuote(9, '3', '2026-11-04', '10:00')).rejects.toThrow('db down');
   });
 });
 

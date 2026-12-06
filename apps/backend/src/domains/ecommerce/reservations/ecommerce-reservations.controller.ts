@@ -10,6 +10,7 @@ import {
   Header,
   ForbiddenException,
   BadRequestException,
+  HttpException,
   HttpStatus,
   Delete,
 } from '@nestjs/common';
@@ -87,6 +88,10 @@ export class EcommerceReservationsController {
     @Query('date') date?: string,
     @Query('start_time') startTime?: string,
     @Query('product_variant_id') variantIdRaw?: string,
+    // QUI-1166 (P2-9): the plan selection the hold will send, so a plan is quoted at its package price.
+    @Query('pax_adults') paxAdultsRaw?: string,
+    @Query('pax_children') paxChildrenRaw?: string,
+    @Query('departure_id') departureIdRaw?: string,
   ) {
     const stationId = parseInt(stationIdRaw ?? '', 10);
     const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date ?? '');
@@ -117,8 +122,29 @@ export class EcommerceReservationsController {
       stationId,
       startAt,
     });
-    // QUI-1166: the amount to pay to reserve, shown before the customer pays.
-    const charge = await this.rentalQuote.bookingCharge(stationId, quote.amount);
+    // QUI-1166: the amount to pay to reserve, shown before the customer pays. A plan sale is charged
+    // on its package price (the hold freezes it as `quoted_amount`), not on the station quote (P2-9).
+    const positiveInt = (raw?: string) => {
+      const value = parseInt(raw ?? '', 10);
+      return value > 0 ? value : null;
+    };
+    let planAmount: number | null;
+    try {
+      planAmount = await this.reservationsService.planHoldQuotedAmount({
+        product_id: productId,
+        product_variant_id: variantId > 0 ? variantId : null,
+        date: `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`,
+        departure_id: positiveInt(departureIdRaw),
+        pax_adults: positiveInt(paxAdultsRaw),
+        pax_children: parseInt(paxChildrenRaw ?? '', 10) >= 0 ? parseInt(paxChildrenRaw!, 10) : null,
+      });
+    } catch (err) {
+      // An invalid plan selection (group size, event) cannot be priced: show no amount to pay rather
+      // than a wrong one. The hold re-validates the selection and rejects it with its own message.
+      if (!(err instanceof HttpException)) throw err;
+      return { success: true, data: { ...quote, charge: null } };
+    }
+    const charge = await this.rentalQuote.bookingCharge(stationId, planAmount ?? quote.amount);
     return { success: true, data: { ...quote, charge } };
   }
 
