@@ -2,6 +2,7 @@ import {
   Component,
   DestroyRef,
   inject,
+  input,
   output,
   signal,
   OnInit,
@@ -24,6 +25,8 @@ import {
   CardComponent,
   SelectorComponent,
   SelectorOption,
+  IconComponent,
+  ButtonComponent,
 } from '../../../../../../shared/components/index';
 
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
@@ -69,6 +72,8 @@ const STATUS_COLORS: Record<string, string> = {
     CardComponent,
     SelectorComponent,
     AssignCarrierModalComponent,
+    IconComponent,
+    ButtonComponent,
   ],
   template: `
     <div class="md:space-y-4">
@@ -113,6 +118,37 @@ const STATUS_COLORS: Record<string, string> = {
             </div>
           </div>
         </div>
+
+        <!-- QUI-1124: aviso de rutas pendientes de cierre. Se ve mientras haya
+             alguna (o mientras el filtro esté activo) y filtra al hacer clic. -->
+        @if (pendingCloseCount() > 0 || pendingCloseOnly()) {
+          <div
+            class="mx-2 mt-2 md:mx-6 md:mt-4 flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 md:flex-row md:items-center md:justify-between"
+            role="status"
+            data-testid="pending-close-banner"
+          >
+            <div class="flex items-center gap-2">
+              <app-icon name="alert-triangle" [size]="16" class="shrink-0 text-amber-600"></app-icon>
+              <span>
+                @if (pendingCloseOnly()) {
+                  Mostrando solo las rutas pendientes de cierre: siguen abiertas después de su fecha planeada.
+                } @else {
+                  {{ pendingCloseCount() }}
+                  {{ pendingCloseCount() === 1 ? 'ruta pendiente' : 'rutas pendientes' }}
+                  de cierre: siguen abiertas después de su fecha planeada.
+                }
+              </span>
+            </div>
+            <app-button
+              variant="outline"
+              size="sm"
+              data-testid="pending-close-toggle"
+              (clicked)="togglePendingClose()"
+            >
+              {{ pendingCloseOnly() ? 'Ver todas' : 'Ver pendientes' }}
+            </app-button>
+          </div>
+        }
 
         <!-- Loading State -->
         @if (loading()) {
@@ -192,6 +228,9 @@ export class PlanillasListComponent implements OnInit {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly destroyRef = inject(DestroyRef);
 
+  /** QUI-1124: rutas pendientes de cierre según `GET stats` (lo pasa el padre). */
+  readonly pendingCloseCount = input<number>(0);
+
   readonly viewDetail = output<DispatchRoute>();
   readonly create = output<void>();
   readonly refresh = output<void>();
@@ -203,6 +242,8 @@ export class PlanillasListComponent implements OnInit {
   readonly totalItems = signal(0);
   readonly search = signal('');
   readonly statusFilter = signal<DispatchRouteStatus | ''>('');
+  /** QUI-1124: solo rutas abiertas con fecha planeada anterior a hoy. */
+  readonly pendingCloseOnly = signal(false);
   readonly filterValues = signal<FilterValues>({});
   /** Route whose carrier is being assigned (QUI-660); null = modal closed. */
   readonly assignTarget = signal<DispatchRoute | null>(null);
@@ -387,6 +428,7 @@ export class PlanillasListComponent implements OnInit {
         limit: this.limit(),
         search: this.search() || undefined,
         status: (this.statusFilter() || undefined) as DispatchRouteStatus,
+        pending_close: this.pendingCloseOnly() || undefined,
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -415,9 +457,17 @@ export class PlanillasListComponent implements OnInit {
     this.load();
   }
 
+  /** QUI-1124: activa o quita el filtro de rutas pendientes de cierre. */
+  togglePendingClose() {
+    this.pendingCloseOnly.update((on) => !on);
+    this.page.set(1);
+    this.load();
+  }
+
   clearFilters() {
     this.search.set('');
     this.statusFilter.set('');
+    this.pendingCloseOnly.set(false);
     this.filterValues.set({});
     this.page.set(1);
     this.load();
@@ -447,7 +497,7 @@ export class PlanillasListComponent implements OnInit {
   }
 
   hasFilters(): boolean {
-    return !!(this.search() || this.statusFilter());
+    return !!(this.search() || this.statusFilter() || this.pendingCloseOnly());
   }
 
   emptyStateTitle(): string {
