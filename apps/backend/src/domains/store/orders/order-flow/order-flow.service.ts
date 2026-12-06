@@ -823,6 +823,52 @@ export class OrderFlowService {
     return locked;
   }
 
+  /**
+   * PR #1683 P2-1 (QUI-1160): the $0 fast-track promotes a draft only when no
+   * other flow owns it: a hotel folio, the bill of an open table or of a
+   * running service session keeps its own closing flow.
+   */
+  private async assertZeroTotalDraftIsFree(order: {
+    id: number;
+    store_id: number;
+    state: order_state_enum;
+    lodging_folio?: { id: number } | null;
+    service_session_id?: number | null;
+  }): Promise<void> {
+    if (order.state !== 'draft') return;
+    assertNotLodgingFolioOrder(order);
+    const table = await this.prisma.table_sessions.findFirst({
+      where: { order_id: order.id, store_id: order.store_id, closed_at: null },
+      select: { id: true },
+    });
+    if (table) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_FAST_TRACK_INVALID_STATE_001,
+        'Esta orden es la cuenta de una mesa abierta: ciérrala desde Mesas.',
+        { table_session_id: table.id },
+      );
+    }
+    const service = await this.prisma.service_sessions.findFirst({
+      where: {
+        store_id: order.store_id,
+        status: { in: ['open', 'paused'] },
+        OR: [
+          { order_id: order.id },
+          { rental_order_id: order.id },
+          ...(order.service_session_id != null ? [{ id: order.service_session_id }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    if (service) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_FAST_TRACK_INVALID_STATE_001,
+        'Esta orden es la cuenta de una sesión de servicio en curso: ciérrala desde la sesión.',
+        { service_session_id: service.id },
+      );
+    }
+  }
+
   private async assertNoOpenTableForDraft(
     order: {
       id: number;
@@ -10251,6 +10297,9 @@ export class OrderFlowService {
         );
       }
       const stuck = await this.getOrder(orderId);
+      if (zeroTotalWithoutPayment && !splitSettled) {
+        await this.assertZeroTotalDraftIsFree(stuck);
+      }
       if (stuck.state === 'draft') {
         await this.promoteDraftToCreated(orderId, stuck.store_id);
         stepsExecuted.push('promote');

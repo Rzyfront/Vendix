@@ -11,6 +11,8 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     let state = String(order.state);
     const prisma: any = {
       orders: { findFirst: jest.fn(async () => ({ id: 1, state })) },
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const service = new OrderFlowService(
       prisma,
@@ -64,11 +66,18 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
         return {} as any;
       });
     jest.spyOn(service as any, 'fastTrackIncludes').mockReturnValue({});
+    const promote = jest
+      .spyOn(service as any, 'promoteDraftToCreated')
+      .mockImplementation(async () => {
+        state = 'created';
+      });
     const kitchen = jest
       .spyOn(service as any, 'hasPendingKitchenItems')
       .mockResolvedValue(false);
     return {
       service,
+      prisma,
+      promote,
       kitchen,
       updateState,
       pay,
@@ -131,6 +140,74 @@ describe('OrderFlowService.fastTrackOrder — orden de $0 (QUI-1160)', () => {
     });
     expect(t.updateState).not.toHaveBeenCalled();
     expect(t.pay).not.toHaveBeenCalled();
+  });
+
+  describe('PR #1683 P2-1: un borrador de $0 solo se promueve si nadie más lo gestiona', () => {
+    const draft = { state: 'draft', grand_total: 0, remaining_balance: 0 };
+
+    it('el borrador libre («Guardar orden» → «Procesar completa») se promueve y se cierra', async () => {
+      const t = build(draft);
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.promote).toHaveBeenCalledWith(1, 3);
+      expect(t.state()).toBe('finished');
+    });
+
+    it('la cuenta de una mesa abierta no se promueve: se cierra desde Mesas', async () => {
+      const t = build(draft);
+      t.prisma.table_sessions.findFirst.mockResolvedValue({ id: 44 });
+
+      await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+        errorCode: 'ORD_FAST_TRACK_INVALID_STATE_001',
+      });
+      expect(t.prisma.table_sessions.findFirst).toHaveBeenCalledWith({
+        where: { order_id: 1, store_id: 3, closed_at: null },
+        select: { id: true },
+      });
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.updateState).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+
+    it('la cuenta de una sesión de servicio en curso no se promueve', async () => {
+      const t = build({ ...draft, service_session_id: 8 });
+      t.prisma.service_sessions.findFirst.mockResolvedValue({ id: 8 });
+
+      await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+        errorCode: 'ORD_FAST_TRACK_INVALID_STATE_001',
+      });
+      expect(t.prisma.service_sessions.findFirst).toHaveBeenCalledWith({
+        where: {
+          store_id: 3,
+          status: { in: ['open', 'paused'] },
+          OR: [{ order_id: 1 }, { rental_order_id: 1 }, { id: 8 }],
+        },
+        select: { id: true },
+      });
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+
+    it('el folio de una reserva de hotel no se promueve: se gestiona desde Hotelería', async () => {
+      const t = build({ ...draft, lodging_folio: { id: 9 } });
+
+      await expect(t.service.fastTrackOrder(1, {} as any)).rejects.toMatchObject({
+        errorCode: 'ORD_STATUS_001',
+      });
+      expect(t.promote).not.toHaveBeenCalled();
+      expect(t.state()).toBe('draft');
+    });
+
+    it('una orden de $0 ya creada no consulta mesas ni sesiones (sin regresión)', async () => {
+      const t = build({ state: 'created', grand_total: 0, remaining_balance: 0 });
+
+      await t.service.fastTrackOrder(1, {} as any);
+
+      expect(t.prisma.table_sessions.findFirst).not.toHaveBeenCalled();
+      expect(t.prisma.service_sessions.findFirst).not.toHaveBeenCalled();
+      expect(t.state()).toBe('finished');
+    });
   });
 
   it('un total no cargado no se trata como $0', async () => {
