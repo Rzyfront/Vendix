@@ -40,6 +40,7 @@ import { FiscalOperationsService } from '../services/fiscal-operations.service';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
 import { pendingHeading } from '../../../../core/models/fiscal-pending.model';
+import { fiscalChecklistRoute } from '../utils/fiscal-checklist-route.util';
 import { FiscalPendingListComponent } from '../../../../shared/components/fiscal-pending-list/fiscal-pending-list.component';
 
 type FlowLaneKey = 'sales' | 'purchases' | 'payroll' | 'convergence';
@@ -965,7 +966,6 @@ export class FiscalFlowDashboardComponent {
 
   /** link_hint semántico del backend → ruta real (null = sin destino navegable). */
   checklistRoute(item: FiscalConfigChecklistItem): string | null {
-    const isStore = this.scope() === 'store';
     const isPlatform = this.scope() === 'platform';
     if (isPlatform) {
       // La plataforma no tiene wizard (siempre opera) ni módulos de
@@ -991,25 +991,12 @@ export class FiscalFlowDashboardComponent {
     }
     // Organización con fiscal_scope=STORE: no hay asistente único; la DIAN se
     // gestiona por tienda en la vista por tienda de la organización.
-    const orgDefersToStores =
-      this.scope() === 'organization' && this.authFacade.fiscalScope() === 'STORE';
-    const map: Record<string, string | null> = {
-      'settings/fiscal': '/admin/fiscal/wizard',
-      // Asistente lineal único de activación (tienda y organización).
-      'fiscal/dian': orgDefersToStores
-        ? '/admin/invoicing/dian-config'
-        : '/admin/invoicing/activation',
-      'accounting/chart-of-accounts': '/admin/accounting/chart-of-accounts',
-      'accounting/periods': '/admin/accounting/fiscal-periods',
-      taxes: '/admin/accounting/taxes',
-      'accounting/mappings': '/admin/accounting/configuration/mappings',
-      'fiscal/withholding': '/admin/accounting/taxes/withholding',
-      'invoicing/resolutions': '/admin/invoicing/resolutions',
-      // La UVT vigente se gestiona dentro del módulo de retenciones.
-      'fiscal/uvt': '/admin/accounting/taxes/withholding',
-      'payroll/settings': isStore ? '/admin/payroll/settings' : '/admin/payroll',
-    };
-    return map[item.link_hint] ?? null;
+    const scope = this.scope() === 'store' ? 'store' : 'organization';
+    return fiscalChecklistRoute(item.link_hint, {
+      scope,
+      orgDefersToStores:
+        scope === 'organization' && this.authFacade.fiscalScope() === 'STORE',
+    });
   }
 
   goToChecklistItem(item: FiscalConfigChecklistItem): void {
