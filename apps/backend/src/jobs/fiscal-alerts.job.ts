@@ -19,6 +19,14 @@ export const DEFAULT_ONBOARDING_STALE_BUSINESS_DAYS = 5;
 export const ONBOARDING_STALE_ENV = 'FISCAL_ONBOARDING_STALE_BUSINESS_DAYS';
 /** A stale onboarding reminds the store at most once per this many days. */
 export const ONBOARDING_STORE_REMINDER_DAYS = 7;
+/**
+ * Business days after the stale threshold during which a stalled onboarding is
+ * still reported (≈4 weekly reminders). Past it the tenant is treated as having
+ * set e-invoicing aside and is no longer reminded nor listed in the digest.
+ */
+export const ONBOARDING_REMINDER_WINDOW_BUSINESS_DAYS = 20;
+/** Low (not yet exhausted) numbering and expired certificates repeat weekly. */
+export const WEEKLY_REMINDER_DAYS = 7;
 /** Max stores listed by name in the internal (platform) digest body. */
 const PLATFORM_DIGEST_MAX_LINES = 10;
 
@@ -63,6 +71,14 @@ export interface FiscalAlertItem {
   store_id: number | null;
   /** Stable id of the fact (config / resolution group) for the payload. */
   ref: string;
+  /**
+   * Stage of the fact (certificate tier, low/exhausted, stale). A store is told
+   * again only when the stage changes or `repeat_days` have passed since the
+   * last notification that carried this same (ref, stage).
+   */
+  stage: string;
+  /** Minimum days between two notifications of the same (ref, stage). */
+  repeat_days: number;
   /** Lower = more urgent; used to pick the title of a grouped alert. */
   urgency: number;
   title: string;
@@ -133,20 +149,32 @@ export function buildCertificateItem(
   if (days > CERTIFICATE_ALERT_DAYS) return null;
 
   const who = `El certificado digital de "${config.name}" (NIT ${config.nit})`;
+  // Tiers 30/15/7: told once on entering the 30- and 15-day tiers, daily in the
+  // last 7 days, and weekly once expired (it stays blocking until renewed).
   let title: string;
   let line: string;
+  let stage: string;
+  let repeat_days: number;
   if (days <= 0) {
     title = 'Certificado DIAN vencido';
     line = `${who} venció. No podrás emitir documentos electrónicos hasta renovarlo.`;
+    stage = 'expired';
+    repeat_days = WEEKLY_REMINDER_DAYS;
   } else if (days <= 7) {
     title = `Certificado DIAN vence en ${days} ${days === 1 ? 'día' : 'días'}`;
     line = `${who} vence en ${days} ${days === 1 ? 'día' : 'días'}. Renuévalo ya para no interrumpir la facturación.`;
+    stage = 'tier_7';
+    repeat_days = 1;
   } else if (days <= 15) {
     title = `Certificado DIAN vence en ${days} días`;
     line = `${who} vence en ${days} días. Planea su renovación pronto.`;
+    stage = 'tier_15';
+    repeat_days = 15 - 7;
   } else {
     title = `Certificado DIAN vence en ${days} días`;
     line = `${who} vence en ${days} días. Recuerda renovarlo a tiempo.`;
+    stage = 'tier_30';
+    repeat_days = CERTIFICATE_ALERT_DAYS - 15;
   }
 
   return {
@@ -154,11 +182,14 @@ export function buildCertificateItem(
     organization_id: config.organization_id,
     store_id: config.store_id,
     ref: `dian_configuration:${config.id}`,
+    stage,
+    repeat_days,
     urgency: days,
     title,
     line,
     data: {
       dian_configuration_id: config.id,
+      tier: stage,
       days_remaining: days,
       certificate_expiry: config.certificate_expiry.toISOString(),
     },
@@ -235,6 +266,10 @@ export function buildResolutionItems(
       organization_id: g.organization_id,
       store_id: g.store_id,
       ref: `resolutions:${g.store_id ?? `org-${g.organization_id}`}:${g.document_type}`,
+      // Running low → weekly; reaching zero is a new stage, so it is told at
+      // once, then weekly while no new resolution is loaded.
+      stage: g.remaining === 0 ? 'exhausted' : 'low',
+      repeat_days: WEEKLY_REMINDER_DAYS,
       urgency: g.remaining,
       title:
         g.remaining === 0
@@ -252,6 +287,15 @@ export function buildResolutionItems(
   return items;
 }
 
+/** Most recent of the given dates (nulls ignored); null when none. */
+function latestDate(dates: Array<Date | null | undefined>): Date | null {
+  let latest: Date | null = null;
+  for (const d of dates) {
+    if (d && (!latest || d.getTime() > latest.getTime())) latest = d;
+  }
+  return latest;
+}
+
 export function buildOnboardingItem(
   config: {
     id: number;
@@ -261,14 +305,28 @@ export function buildOnboardingItem(
     enablement_status: string;
     created_at: Date | null;
     updated_at: Date | null;
+    /**
+     * Other traces of progress: certificate upload, enablement, latest DIAN
+     * audit log (test-set sends, status checks) and latest identity document.
+     * `dian_configurations.updated_at` has no `@updatedAt`, and the enablement
+     * flow changes the status without touching it, so on its own it freezes
+     * at creation time.
+     */
+    activity_at?: Array<Date | null | undefined>;
   },
   now: Date,
   threshold: number,
 ): FiscalAlertItem | null {
-  const last_activity = config.updated_at ?? config.created_at;
+  const last_activity = latestDate([
+    config.created_at,
+    config.updated_at,
+    ...(config.activity_at ?? []),
+  ]);
   if (!last_activity) return null;
   const business_days = countBusinessDays(last_activity, now);
   if (business_days < threshold) return null;
+  // Past the reminder window the tenant set e-invoicing aside: stop nagging.
+  if (business_days > threshold + ONBOARDING_REMINDER_WINDOW_BUSINESS_DAYS) return null;
 
   const status = ENABLEMENT_STATUS_LABEL[config.enablement_status] ?? config.enablement_status;
   return {
@@ -276,6 +334,8 @@ export function buildOnboardingItem(
     organization_id: config.organization_id,
     store_id: config.store_id,
     ref: `dian_configuration:${config.id}`,
+    stage: 'stale',
+    repeat_days: ONBOARDING_STORE_REMINDER_DAYS,
     urgency: -business_days,
     title: 'La activación de la facturación electrónica no avanza',
     line: `La configuración DIAN "${config.name}" sigue ${status} hace ${business_days} días hábiles. Retómala en Facturación › Activar facturación electrónica; si necesitas ayuda, escríbenos.`,
@@ -303,9 +363,13 @@ export function buildOnboardingItem(
  * digest per type for the Vendix team in the super-admin platform feed
  * (`PlatformNotificationsService`), never in a store bell.
  *
- * Idempotent per (store, type, Colombia day): a re-run or a second replica on
- * the same day finds the existing row and writes nothing. Stale-onboarding
- * reminders to the store repeat at most every 7 days. Tenants without
+ * Cadence per fact (ref + stage): certificates are told on entering the 30-
+ * and 15-day tiers, daily in the last 7 days and weekly once expired; low or
+ * exhausted numbering weekly (exhausting is a new stage, told at once); stale
+ * onboarding weekly, for at most `ONBOARDING_REMINDER_WINDOW_BUSINESS_DAYS`
+ * business days past the threshold. A re-run on the same day finds the rows
+ * already written and writes nothing (read-then-write: not atomic across two
+ * concurrent runs; crons only mount on the worker role). Tenants without
  * `dian_configurations` simply produce no certificate/onboarding facts; the
  * resolution check does not depend on them. Never throws.
  */
@@ -369,22 +433,27 @@ export class FiscalAlertsJob {
 
     const day_start = colombiaDayStart(now);
     const day_key = colombiaDayKey(now);
+    /** Facts actually told to at least one store in this run. */
+    const notified = new Set<FiscalAlertItem>();
     for (const { store_id, type, items: group } of byStoreType.values()) {
       try {
-        const since =
-          type === 'onboarding_stale_fiscal'
-            ? new Date(day_start.getTime() - (ONBOARDING_STORE_REMINDER_DAYS - 1) * DAY_MS)
-            : day_start;
-        const existing = await this.prisma.notifications.findFirst({
-          where: { scope: 'store', store_id, type, created_at: { gte: since } },
-          select: { id: true },
+        const max_repeat = Math.max(...group.map((i) => i.repeat_days));
+        const recent = await this.prisma.notifications.findMany({
+          where: {
+            scope: 'store',
+            store_id,
+            type,
+            created_at: { gte: reminderWindowStart(day_start, max_repeat) },
+          },
+          select: { created_at: true, data: true },
         });
-        if (existing) {
+        const fresh = group.filter((item) => !alreadyNotified(item, recent, day_start));
+        if (fresh.length === 0) {
           result.store_skipped_duplicates++;
           continue;
         }
 
-        const sorted = [...group].sort((a, b) => a.urgency - b.urgency);
+        const sorted = [...fresh].sort((a, b) => a.urgency - b.urgency);
         const title =
           sorted.length === 1
             ? sorted[0].title
@@ -398,18 +467,24 @@ export class FiscalAlertsJob {
             alert_type: type,
             alert_day: day_key,
             route: STORE_ROUTE[type],
-            items: sorted.map((i) => ({ ref: i.ref, ...i.data })),
+            items: sorted.map((i) => ({ ref: i.ref, stage: i.stage, ...i.data })),
           },
         );
-        if (created) result.store_notifications++;
+        if (created) {
+          result.store_notifications++;
+          sorted.forEach((i) => notified.add(i));
+        }
       } catch (err: any) {
         this.logger.error(`Fiscal alert ${type} for store ${store_id} failed: ${err?.message ?? err}`);
       }
     }
 
-    // Internal digest for the Vendix team: one platform row per type per day.
+    // Internal digest for the Vendix team: one platform row per type per day,
+    // listing only the facts told to a store today, so the team follows the
+    // same 30/15/7 and weekly cadence instead of a daily repeat.
     const byType = new Map<FiscalAlertType, Array<{ item: FiscalAlertItem; stores: Array<{ id: number; name: string }> }>>();
     items.forEach((item, index) => {
+      if (!notified.has(item)) return;
       const list = byType.get(item.type) ?? [];
       list.push({ item, stores: storesByItem[index] });
       byType.set(item.type, list);
@@ -467,9 +542,22 @@ export class FiscalAlertsJob {
         name: true,
         nit: true,
         certificate_expiry: true,
+        certificate_fingerprint: true,
       },
+      orderBy: { id: 'asc' },
     });
-    return configs
+    // A cloned configuration (e.g. the "(Documento Soporte)" copy) carries the
+    // same certificate: report each certificate once per owner.
+    const seen = new Set<string>();
+    const unique = configs.filter((c) => {
+      const key = `${c.organization_id}:${c.store_id ?? 'org'}:${
+        c.certificate_fingerprint ?? c.certificate_expiry!.toISOString()
+      }`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return unique
       .map((c) => buildCertificateItem({ ...c, certificate_expiry: c.certificate_expiry! }, now))
       .filter((i): i is FiscalAlertItem => i !== null);
   }
@@ -507,10 +595,42 @@ export class FiscalAlertsJob {
         enablement_status: true,
         created_at: true,
         updated_at: true,
+        certificate_uploaded_at: true,
+        enabled_at: true,
+        dian_audit_logs: {
+          select: { created_at: true },
+          orderBy: { created_at: 'desc' },
+          take: 1,
+        },
+        identity_documents: {
+          select: { uploaded_at: true },
+          orderBy: { uploaded_at: 'desc' },
+          take: 1,
+        },
       },
     });
     return configs
-      .map((c) => buildOnboardingItem(c, now, threshold))
+      .map((c) =>
+        buildOnboardingItem(
+          {
+            id: c.id,
+            organization_id: c.organization_id,
+            store_id: c.store_id,
+            name: c.name,
+            enablement_status: c.enablement_status,
+            created_at: c.created_at,
+            updated_at: c.updated_at,
+            activity_at: [
+              c.certificate_uploaded_at,
+              c.enabled_at,
+              c.dian_audit_logs[0]?.created_at,
+              c.identity_documents[0]?.uploaded_at,
+            ],
+          },
+          now,
+          threshold,
+        ),
+      )
       .filter((i): i is FiscalAlertItem => i !== null);
   }
 
@@ -583,4 +703,35 @@ export function buildPlatformDigest(
     body: shown.join('\n'),
     store_ids: [...store_ids],
   };
+}
+
+/** Start of the look-back window for a fact that repeats every `repeat_days`. */
+function reminderWindowStart(day_start: Date, repeat_days: number): Date {
+  return new Date(day_start.getTime() - (Math.max(1, repeat_days) - 1) * DAY_MS);
+}
+
+/**
+ * True when a store notification written inside the fact's repeat window
+ * already carried the same (ref, stage).
+ */
+export function alreadyNotified(
+  item: Pick<FiscalAlertItem, 'ref' | 'stage' | 'repeat_days'>,
+  recent: Array<{ created_at: Date | null; data: unknown }>,
+  day_start: Date,
+): boolean {
+  const since = reminderWindowStart(day_start, item.repeat_days).getTime();
+  return recent.some((row) => {
+    if (!row.created_at || row.created_at.getTime() < since) return false;
+    const items = (row.data as { items?: unknown } | null)?.items;
+    return (
+      Array.isArray(items) &&
+      items.some(
+        (x) =>
+          !!x &&
+          typeof x === 'object' &&
+          (x as { ref?: unknown }).ref === item.ref &&
+          (x as { stage?: unknown }).stage === item.stage,
+      )
+    );
+  });
 }

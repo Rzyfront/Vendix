@@ -10,6 +10,7 @@ jest.mock(
 
 import {
   FiscalAlertsJob,
+  alreadyNotified,
   buildCertificateItem,
   buildOnboardingItem,
   buildPlatformDigest,
@@ -28,7 +29,8 @@ function makeJob(overrides: {
   onboardingConfigs?: any[];
   resolutions?: any[];
   stores?: any[];
-  existingStore?: (where: any) => boolean;
+  /** Recent store rows returned for the cadence look-back. */
+  recentStore?: (where: any) => any[];
   existingPlatform?: (where: any) => boolean;
 }) {
   const prisma = {
@@ -46,13 +48,10 @@ function makeJob(overrides: {
       findMany: jest.fn(async () => overrides.stores ?? []),
     },
     notifications: {
-      findFirst: jest.fn(async ({ where }: any) => {
-        const hit =
-          where.scope === 'platform'
-            ? overrides.existingPlatform?.(where)
-            : overrides.existingStore?.(where);
-        return hit ? { id: 1 } : null;
-      }),
+      findMany: jest.fn(async ({ where }: any) => overrides.recentStore?.(where) ?? []),
+      findFirst: jest.fn(async ({ where }: any) =>
+        overrides.existingPlatform?.(where) ? { id: 1 } : null,
+      ),
     },
   };
   const notifications = {
@@ -158,6 +157,77 @@ describe('fiscal alert helpers', () => {
     expect(stale?.line).toContain('5 días hábiles');
   });
 
+  it('onboarding: a status change today without touching updated_at is not stale (P1)', () => {
+    // updated_at stays frozen at creation (no @updatedAt), 10+ business days ago,
+    // but the enablement flow sent the test set today (DIAN audit log).
+    const config = {
+      id: 5,
+      organization_id: 1,
+      store_id: 10,
+      name: 'Config',
+      enablement_status: 'testing',
+      created_at: new Date('2026-11-16T15:00:00Z'),
+      updated_at: new Date('2026-11-16T15:00:00Z'),
+    };
+    expect(buildOnboardingItem(config, NOW, 5)).not.toBeNull();
+    expect(
+      buildOnboardingItem({ ...config, activity_at: [new Date('2026-12-07T13:00:00Z')] }, NOW, 5),
+    ).toBeNull();
+    // Any of the traces counts; the latest one wins.
+    const item = buildOnboardingItem(
+      { ...config, activity_at: [null, new Date('2026-11-30T15:00:00Z'), undefined] },
+      NOW,
+      5,
+    );
+    expect(item?.data.business_days_without_progress).toBe(5);
+  });
+
+  it('onboarding stops being reported after the reminder window (no reminder forever)', () => {
+    const config = {
+      id: 5,
+      organization_id: 1,
+      store_id: 10,
+      name: 'Config',
+      enablement_status: 'not_started',
+      created_at: null,
+    };
+    // Monday Nov 2 → Monday Dec 7 = 25 business days = 5 + 20 → still reported.
+    expect(
+      buildOnboardingItem({ ...config, updated_at: new Date('2026-11-02T15:00:00Z') }, NOW, 5),
+    ).not.toBeNull();
+    // One more business day → past the window → silent.
+    expect(
+      buildOnboardingItem({ ...config, updated_at: new Date('2026-10-30T15:00:00Z') }, NOW, 5),
+    ).toBeNull();
+  });
+
+  it('certificate stages follow the 30/15/7 tiers', () => {
+    const base = { id: 1, organization_id: 1, store_id: 10, name: 'Tienda', nit: '900' };
+    const at = (days: number) =>
+      buildCertificateItem({ ...base, certificate_expiry: new Date(NOW.getTime() + days * DAY) }, NOW);
+    expect(at(30)).toMatchObject({ stage: 'tier_30', repeat_days: 15 });
+    expect(at(16)).toMatchObject({ stage: 'tier_30' });
+    expect(at(15)).toMatchObject({ stage: 'tier_15', repeat_days: 8 });
+    expect(at(7)).toMatchObject({ stage: 'tier_7', repeat_days: 1 });
+    expect(at(0)).toMatchObject({ stage: 'expired', repeat_days: 7 });
+  });
+
+  it('alreadyNotified matches the same (ref, stage) inside the repeat window only', () => {
+    const dayStart = colombiaDayStart(NOW);
+    const row = (daysAgo: number, stage: string) => ({
+      created_at: new Date(NOW.getTime() - daysAgo * DAY),
+      data: { items: [{ ref: 'dian_configuration:1', stage }] },
+    });
+    const item = { ref: 'dian_configuration:1', stage: 'tier_30', repeat_days: 15 };
+    expect(alreadyNotified(item, [row(10, 'tier_30')], dayStart)).toBe(true);
+    expect(alreadyNotified(item, [row(20, 'tier_30')], dayStart)).toBe(false);
+    expect(alreadyNotified({ ...item, stage: 'tier_15' }, [row(1, 'tier_30')], dayStart)).toBe(
+      false,
+    );
+    expect(alreadyNotified({ ...item, repeat_days: 1 }, [row(1, 'tier_30')], dayStart)).toBe(false);
+    expect(alreadyNotified(item, [{ created_at: NOW, data: null }], dayStart)).toBe(false);
+  });
+
   it('platform digest lists affected stores, most urgent first', () => {
     const item = (urgency: number, line: string) =>
       ({ type: 'certificate_expiry_fiscal', urgency, line }) as any;
@@ -217,12 +287,16 @@ describe('FiscalAlertsJob.runOnce', () => {
     });
   });
 
-  it('is idempotent per (store, type, day): an existing row today means nothing is written', async () => {
+  it('is idempotent per day: a row written today for the same fact means nothing is written', async () => {
     const { job, prisma, notifications, platform } = makeJob({
       certConfigs: [cert()],
       stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
-      existingStore: () => true,
-      existingPlatform: () => true,
+      recentStore: () => [
+        {
+          created_at: new Date('2026-12-07T13:10:00Z'),
+          data: { items: [{ ref: 'dian_configuration:1', stage: 'tier_7' }] },
+        },
+      ],
     });
 
     const result = await job.runOnce(NOW);
@@ -230,7 +304,7 @@ describe('FiscalAlertsJob.runOnce', () => {
     expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
     expect(platform.notifyPlatform).not.toHaveBeenCalled();
     expect(result.store_skipped_duplicates).toBe(1);
-    const storeWhere = (prisma.notifications.findFirst.mock.calls[0] as any)[0].where;
+    const storeWhere = (prisma.notifications.findMany.mock.calls[0] as any)[0].where;
     expect(storeWhere).toMatchObject({
       scope: 'store',
       store_id: 10,
@@ -272,26 +346,93 @@ describe('FiscalAlertsJob.runOnce', () => {
   });
 
   it('stale onboarding reminds the store at most once every 7 days', async () => {
-    const { job, prisma } = makeJob({
-      onboardingConfigs: [
-        {
-          id: 3,
-          organization_id: 1,
-          store_id: 10,
-          name: 'Config',
-          enablement_status: 'not_started',
-          created_at: new Date('2026-11-01T15:00:00Z'),
-          updated_at: null,
-        },
+    const onboarding = {
+      id: 3,
+      organization_id: 1,
+      store_id: 10,
+      name: 'Config',
+      enablement_status: 'not_started',
+      created_at: new Date('2026-11-16T15:00:00Z'),
+      updated_at: null,
+      certificate_uploaded_at: null,
+      enabled_at: null,
+      dian_audit_logs: [],
+      identity_documents: [],
+    };
+    const reminded = (daysAgo: number) => () => [
+      {
+        created_at: new Date(NOW.getTime() - daysAgo * DAY),
+        data: { items: [{ ref: 'dian_configuration:3', stage: 'stale' }] },
+      },
+    ];
+
+    const recent = makeJob({
+      onboardingConfigs: [onboarding],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+      recentStore: reminded(6),
+    });
+    await recent.job.runOnce(NOW);
+    const where = (recent.prisma.notifications.findMany.mock.calls[0] as any)[0].where;
+    expect(where.type).toBe('onboarding_stale_fiscal');
+    expect(where.created_at.gte.toISOString()).toBe('2026-12-01T05:00:00.000Z');
+    expect(recent.notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(recent.platform.notifyPlatform).not.toHaveBeenCalled();
+
+    const old = makeJob({
+      onboardingConfigs: [onboarding],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+      recentStore: reminded(7),
+    });
+    await old.job.runOnce(NOW);
+    expect(old.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('certificate: told once in the 30-day tier, again on entering the 15-day tier', async () => {
+    const notifiedAt = (daysAgo: number, stage: string) => () => [
+      {
+        created_at: new Date(NOW.getTime() - daysAgo * DAY),
+        data: { items: [{ ref: 'dian_configuration:1', stage }] },
+      },
+    ];
+    const stores = [{ id: 10, name: 'Tienda Uno', organization_id: 1 }];
+
+    // 20 days left, told 10 days ago in the same tier → silent (store and team).
+    const sameTier = makeJob({
+      certConfigs: [cert({ certificate_expiry: new Date(NOW.getTime() + 20 * DAY) })],
+      stores,
+      recentStore: notifiedAt(10, 'tier_30'),
+    });
+    await sameTier.job.runOnce(NOW);
+    expect(sameTier.notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(sameTier.platform.notifyPlatform).not.toHaveBeenCalled();
+
+    // 15 days left, last told in the 30-day tier → new tier → told now.
+    const newTier = makeJob({
+      certConfigs: [cert({ certificate_expiry: new Date(NOW.getTime() + 15 * DAY) })],
+      stores,
+      recentStore: notifiedAt(5, 'tier_30'),
+    });
+    await newTier.job.runOnce(NOW);
+    expect(newTier.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    const data = (newTier.notifications.createAndBroadcast.mock.calls[0] as any[])[4];
+    expect(data.items[0]).toMatchObject({ ref: 'dian_configuration:1', stage: 'tier_15' });
+    expect(newTier.platform.notifyPlatform).toHaveBeenCalledTimes(1);
+  });
+
+  it('a cloned configuration with the same certificate is reported once', async () => {
+    const { job, notifications } = makeJob({
+      certConfigs: [
+        cert({ id: 1, certificate_fingerprint: 'abc' }),
+        cert({ id: 2, name: 'Tienda Uno (Documento Soporte)', certificate_fingerprint: 'abc' }),
       ],
       stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
     });
 
     await job.runOnce(NOW);
 
-    const where = (prisma.notifications.findFirst.mock.calls[0] as any)[0].where;
-    expect(where.type).toBe('onboarding_stale_fiscal');
-    expect(where.created_at.gte.toISOString()).toBe('2026-12-01T05:00:00.000Z');
+    const [, , title, body] = notifications.createAndBroadcast.mock.calls[0] as any[];
+    expect(title).toBe('Certificado DIAN vence en 5 días');
+    expect(body.split('\n')).toHaveLength(1);
   });
 
   it('tolerates tenants without dian_configurations: only the resolution check runs', async () => {
