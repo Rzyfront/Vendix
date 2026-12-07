@@ -96,22 +96,6 @@ describe('ScheduledOrderSchedulingSource (agenda-unificada F1)', () => {
     });
   });
 
-  it('QUI-1012: una venta de contado cerrada y programada después sigue el estado de la programación', async () => {
-    const base = schedule(1, '2026-11-24T20:00:00.000Z');
-    prisma.order_fulfillment_schedules.findMany.mockResolvedValue([
-      {
-        ...base,
-        created_at: new Date('2026-11-23T11:00:00.000Z'),
-        order: { ...base.order, state: 'finished', completed_at: new Date('2026-11-23T10:00:00.000Z') },
-      },
-    ]);
-    const page = await source.fetch({ store_id: 7, timezone: TZ, user_id: 1, can_see_all_tasks: false }, { order: 'asc' }, 20);
-    expect(page.events.map((e) => e.status)).toEqual(['scheduled']);
-    const select = prisma.order_fulfillment_schedules.findMany.mock.calls[0][0].select;
-    expect(select.created_at).toBe(true);
-    expect(select.order.select.completed_at).toBe(true);
-  });
-
   it('respeta el tope de lectura y lo informa como truncado', async () => {
     const rows = Array.from({ length: SCHEDULED_ORDER_READ_CAP + 1 }, (_, i) =>
       schedule(i + 1, '2026-11-24T15:00:00.000Z'),

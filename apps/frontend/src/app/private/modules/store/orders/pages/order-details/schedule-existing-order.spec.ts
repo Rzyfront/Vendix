@@ -41,9 +41,11 @@ describe('QUI-1012 — Programar entrega desde el detalle', () => {
       ).toBeFalse();
     });
 
-    it('no aparece si la tienda no usa pedidos programados', () => {
+    it('no aparece si la tienda no tiene activos los pedidos programados (ni en una venta de contado cerrada)', () => {
+      const OFF = { storeUsesScheduledOrders: false, canCreate: true };
+      expect(canScheduleExistingOrder({ state: 'processing' }, OFF)).toBeFalse();
       expect(
-        canScheduleExistingOrder({ state: 'processing' }, { storeUsesScheduledOrders: false, canCreate: true }),
+        canScheduleExistingOrder({ state: 'finished', scheduled_fulfillment: null, closed_sale_schedulable: true }, OFF),
       ).toBeFalse();
     });
 

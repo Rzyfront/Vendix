@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import {
   resolveStoreTimezone,
@@ -80,25 +81,8 @@ export const FULFILLMENT_TRANSITIONS: Record<FulfillmentStatus, FulfillmentStatu
 };
 
 /**
- * QUI-1012 — a schedule taken AFTER the sale was closed (a counter sale paid in
- * cash, `finished`, scheduled later from the order detail) is pure logistics:
- * the sale stays closed (stock and cost of sales already recorded) and the
- * agenda follows the schedule's own status, not the order's. A schedule taken
- * at the POS / checkout is created inside the sale's transaction, before the
- * order is closed, so its `created_at` is never after `completed_at`.
- */
-export function isScheduledAfterClose(
-  order_completed_at: Date | null | undefined,
-  schedule_created_at: Date | null | undefined,
-): boolean {
-  if (!order_completed_at || !schedule_created_at) return false;
-  return schedule_created_at.getTime() > order_completed_at.getTime();
-}
-
-/**
  * Derives the agenda status from the sale and its production (S23):
- * cancelled (sale cancelled or refunded) > delivered (sale finished/delivered,
- * except a sale closed before it was scheduled — QUI-1012) > expired
+ * cancelled (sale cancelled or refunded) > delivered (sale finished/delivered) > expired
  * (slot passed without delivery) > ready (all linked production completed and
  * nothing pending for the kitchen) > in_production (production started or sent
  * to the kitchen) > scheduled. Pure: callers batch the inputs.
@@ -113,9 +97,6 @@ export function deriveFulfillmentDisplayStatus(
     production_statuses: string[];
     /** Dishes still pending for "Enviar a cocina" (`kitchenPendingItemsWhere`). */
     pending_kitchen_count: number;
-    /** QUI-1012: `orders.completed_at` and the schedule's `created_at`. */
-    order_completed_at?: Date | null;
-    schedule_created_at?: Date | null;
   },
   now = new Date(),
 ): FulfillmentDisplayStatus {
@@ -126,11 +107,8 @@ export function deriveFulfillmentDisplayStatus(
   ) {
     return 'cancelled';
   }
-  const closedBeforeSchedule =
-    input.order_state === 'finished' &&
-    isScheduledAfterClose(input.order_completed_at, input.schedule_created_at);
   if (
-    (input.order_state === 'finished' && !closedBeforeSchedule) ||
+    input.order_state === 'finished' ||
     input.order_state === 'delivered' ||
     input.stored_status === 'delivered'
   ) {
@@ -165,9 +143,9 @@ export function deriveFulfillmentDisplayStatus(
  * Abiertas: creada, por pagar (crédito / anticipo), en proceso (cocina,
  * producción, domicilio) o esperando entrega; y finalizada solo si es una
  * venta de mostrador cobrada en caja que nunca se entregó
- * (`isUndeliveredTillSale`), programada como logística pura sin reabrirla
- * (ver `isScheduledAfterClose`). Fuera: borrador, despachada, entregada,
- * cancelada y reembolsada.
+ * (`isUndeliveredTillSale`): al programarla se reabre (`processing`) y se
+ * finaliza al entregarla (decisión A de Rafael). Fuera: borrador, despachada,
+ * entregada, cancelada y reembolsada.
  */
 export const SCHEDULABLE_ORDER_STATES = [
   'created',
@@ -289,8 +267,6 @@ const SCHEDULED_ORDER_SELECT = {
   order_number: true,
   grand_total: true,
   state: true,
-  // QUI-1012: tells a sale closed before it was scheduled (`isScheduledAfterClose`).
-  completed_at: true,
   customer_id: true,
   customer_alias: true,
   users: { select: { first_name: true, last_name: true, phone: true, email: true } },
@@ -524,14 +500,20 @@ export class ScheduledOrdersService {
 
   /**
    * QUI-1012: programa desde el detalle una orden que se vendió sin
-   * programación. Reusa `createForOrder` (cupo bajo el bloqueo de la tienda,
-   * anticipación, historial «Pedido programado» a nombre de quien programa).
-   * No mueve inventario: las líneas ya descontadas o enviadas a cocina quedan
-   * marcadas (`inventory_committed` / `inventory_consumed_at_fire`) y la
-   * entrega y la producción las saltan; las demás siguen apartadas hasta la
-   * entrega. Una venta de contado ya cerrada (`finished`) se programa sin
-   * reabrirla: inventario y costo de ventas quedan como están y la agenda
-   * sigue el estado de la programación (`isScheduledAfterClose`).
+   * programación. Solo si la tienda tiene activos los pedidos programados
+   * (`SCHED_DISABLED`, 400, antes de mirar la orden). Reusa `createForOrder`
+   * (cupo bajo el bloqueo de la tienda, anticipación, historial «Pedido
+   * programado» a nombre de quien programa). No mueve inventario: las líneas
+   * ya descontadas o enviadas a cocina quedan marcadas (`inventory_committed`
+   * / `inventory_consumed_at_fire`) y la entrega y la producción las saltan.
+   *
+   * Venta de contado ya cobrada y cerrada (`finished`), decisión A de Rafael:
+   * la venta se REABRE (`finished → processing`, como la venta del POS que
+   * queda abierta hasta la entrega, S22) y se finaliza al entregarla con
+   * «Finalizar». Sus líneas siguen `inventory_committed`, así que al
+   * finalizar `commitOrderDelivery` no vuelve a descontar inventario ni a
+   * registrar el costo de ventas (sin costo no se emite `order.completed`).
+   * El pago y la caja no se tocan.
    */
   async scheduleExistingOrder(
     order_id: number,
@@ -539,30 +521,39 @@ export class ScheduledOrdersService {
     now = new Date(),
   ) {
     const { store_id, user_id } = this.context();
-    return this.prisma.$transaction(async (tx: Tx) => {
+    // Opción de la tienda apagada → 400 con mensaje claro, sin tocar la orden.
+    await this.availability.getEnabledConfig(store_id);
+    const afterCommit: Array<() => void> = [];
+    const created = await this.prisma.$transaction(async (tx: Tx) => {
       // Row lock: a concurrent cancellation waits for this schedule (and then
       // cancels it with `cancelForOrder`) or wins and is seen as cancelled.
       await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order_id} AND store_id = ${store_id} FOR UPDATE`;
       const order = await tx.orders.findFirst({
         where: { id: order_id, store_id },
-        select: { id: true, state: true, customer_id: true, delivery_type: true },
+        select: {
+          id: true,
+          state: true,
+          customer_id: true,
+          delivery_type: true,
+          order_number: true,
+          grand_total: true,
+          stores: { select: { organization_id: true } },
+        },
       });
       if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
       if (!isOrderSchedulableState(order.state)) {
         throw new VendixHttpException(ErrorCodes.SCHED_ORDER_NOT_SCHEDULABLE);
       }
       // A closed sale only when it was a counter sale never delivered (P1).
-      if (
-        order.state === 'finished' &&
-        !isUndeliveredTillSale(await loadClosedSaleTrace(tx, order.id, store_id))
-      ) {
+      const reopen = order.state === 'finished';
+      if (reopen && !isUndeliveredTillSale(await loadClosedSaleTrace(tx, order.id, store_id))) {
         throw new VendixHttpException(ErrorCodes.SCHED_ORDER_NOT_SCHEDULABLE);
       }
       // Igual que en el POS: a quién se entrega y a quién se recuerda.
       if (order.customer_id == null) {
         throw new VendixHttpException(ErrorCodes.SCHED_CUSTOMER_REQUIRED);
       }
-      return this.createForOrder(tx, {
+      const schedule = await this.createForOrder(tx, {
         store_id,
         order_id: order.id,
         schedule: { start: input.start, end: input.end, notes: input.notes },
@@ -570,7 +561,63 @@ export class ScheduledOrdersService {
         user_id,
         now,
       });
+      if (reopen) await this.reopenClosedSale(tx, order, store_id, afterCommit);
+      return schedule;
     });
+    for (const publish of afterCommit) publish();
+    return created;
+  }
+
+  /**
+   * QUI-1012 (decisión A): reabre una venta de contado cerrada para entregarla
+   * en su franja. Misma escritura que `OrderFlowService.updateOrderState` para
+   * un estado sin inventario: estado + historial `state_changed` + evento de
+   * flujos en la transacción, y `order.status_changed` tras el commit. No toca
+   * líneas, pagos, `completed_at` ni inventario.
+   */
+  private async reopenClosedSale(
+    tx: Tx,
+    order: {
+      id: number;
+      order_number: string;
+      grand_total: Prisma.Decimal | number | null;
+      stores?: { organization_id: number | null } | null;
+    },
+    store_id: number,
+    afterCommit: Array<() => void>,
+  ) {
+    await tx.orders.update({
+      where: { id: order.id },
+      data: { state: 'processing', updated_at: new Date() },
+    });
+    const history = await this.orderHistory?.record(tx, {
+      orderId: order.id,
+      storeId: store_id,
+      organizationId: order.stores?.organization_id ?? null,
+      type: 'state_changed',
+      fromState: 'finished',
+      toState: 'processing',
+    });
+    if (history) {
+      await recordTriggerEvent(tx, 'order.status_changed', {
+        store_id,
+        order_id: order.id,
+        order_number: order.order_number,
+        from_state: 'finished',
+        to_state: 'processing',
+        grand_total: order.grand_total,
+        transition_id: history.id,
+      });
+    }
+    afterCommit.push(() =>
+      this.eventEmitter.emit('order.status_changed', {
+        store_id,
+        order_id: order.id,
+        order_number: order.order_number,
+        old_state: 'finished',
+        new_state: 'processing',
+      }),
+    );
   }
 
   /** Cancela el agendamiento cuando la orden se cancela (antes de entregar). */
@@ -823,12 +870,7 @@ export class ScheduledOrdersService {
       status: string;
       produced_at: Date | null;
       scheduled_end: Date;
-      created_at?: Date | null;
-      order?: {
-        state?: string | null;
-        completed_at?: Date | null;
-        production_orders?: Array<{ status: string }>;
-      } | null;
+      order?: { state?: string | null; production_orders?: Array<{ status: string }> } | null;
     },
     pending_kitchen_count: number,
     now: Date,
@@ -841,8 +883,6 @@ export class ScheduledOrdersService {
         order_state: row.order?.state,
         production_statuses: (row.order?.production_orders ?? []).map((o) => o.status),
         pending_kitchen_count,
-        order_completed_at: row.order?.completed_at ?? null,
-        schedule_created_at: row.created_at ?? null,
       },
       now,
     );

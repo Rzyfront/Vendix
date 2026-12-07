@@ -67,9 +67,10 @@ const NOTES_MAX = 500;
             >
               <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-primary" />
               <span>
-                La venta ya está cobrada y cerrada: sigue cerrada y solo se agenda la entrega. Lo
-                ya descontado del inventario queda apartado y no se vuelve a costear; un preparado
-                aún sin descontar se descuenta al iniciar su producción.
+                La venta ya está cobrada y cerrada: al programarla se reabre y se finaliza al
+                entregarla, con «Finalizar». El pago no cambia. Lo ya descontado del inventario
+                queda apartado y no se vuelve a descontar ni a costear; un preparado aún sin
+                descontar se descuenta al iniciar su producción.
               </span>
             </div>
           }
@@ -174,7 +175,7 @@ export class ScheduleExistingOrderModalComponent {
   readonly orderNumber = input<string>('');
   /** `orders.delivery_type`: home delivery is delivered, anything else is picked up. */
   readonly deliveryType = input<string | null | undefined>(null);
-  /** The sale is already paid and closed (`finished`): logistics only. */
+  /** The sale is already paid and closed (`finished`): it reopens until delivery. */
   readonly saleClosed = input(false);
   /** Some dish is still on the kitchen screen (KDS) for now. */
   readonly kitchenActive = input(false);

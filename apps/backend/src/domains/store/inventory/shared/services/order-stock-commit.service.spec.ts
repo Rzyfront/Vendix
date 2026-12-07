@@ -137,6 +137,24 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
     expect(again.committedItemCount).toBe(0);
   });
 
+  it('QUI-1012: venta de contado reabierta al programarla: al finalizarla en la entrega no vuelve a descontar inventario ni a registrar costo', async () => {
+    // La venta se cobró y cerró en caja (línea ya descontada) y luego se
+    // reabrió a `processing` al programar su entrega. «Finalizar» pasa por
+    // `updateOrderState('finished')` → commitOrderDelivery.
+    const reopened = buildOrder();
+    reopened.order_items[0].inventory_committed = true;
+    txMock.orders.findUnique.mockResolvedValue(reopened);
+    txMock.orders.findFirst.mockResolvedValue(reopened);
+
+    const result = await service.commitOrderDelivery(1, { ...OPTS, reason: 'Order completed' }, txMock);
+
+    expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
+    expect(txMock.order_items.updateMany).not.toHaveBeenCalled();
+    expect(result.committedItemCount).toBe(0);
+    // Sin costo, `emitDeliveryCogs` no emite `order.completed` (costo de ventas).
+    expect(result.totalCost).toBe(0);
+  });
+
   it('perdedor de la carrera (updateMany count=0) NO deduce stock ni marca committed', async () => {
     txMock.order_items.updateMany.mockResolvedValue({ count: 0 });
 

@@ -114,13 +114,14 @@ describe('ScheduleExistingOrderModalComponent (QUI-1012)', () => {
     ).toContain('Entrega a domicilio');
   });
 
-  it('venta de contado cerrada: explica que sigue cerrada y solo se agenda la entrega', () => {
+  it('venta de contado cerrada: explica que se reabre y se finaliza al entregarla sin volver a costear', () => {
     expect(setup().el.querySelector('[data-testid="schedule-existing-closed-notice"]')).toBeNull();
     TestBed.resetTestingModule();
     const notice = setup({ saleClosed: true }).el.querySelector('[data-testid="schedule-existing-closed-notice"]');
     const text = notice?.textContent?.replace(/\s+/g, ' ') ?? '';
-    expect(text).toContain('sigue cerrada');
-    expect(text).toContain('no se vuelve a costear');
+    expect(text).toContain('se reabre y se finaliza al entregarla');
+    expect(text).toContain('no se vuelve a descontar ni a costear');
+    expect(text).not.toContain('sigue cerrada');
   });
 
   it('platos en la pantalla de cocina: avisa que programar no los retira', () => {

@@ -3,7 +3,6 @@ import { FulfillmentAvailabilityService } from './fulfillment-availability.servi
 import {
   ScheduledOrdersService,
   deriveFulfillmentDisplayStatus,
-  isScheduledAfterClose,
   isUndeliveredTillSale,
   kitchenPendingItemsWhere,
   type ClosedSaleTrace,
@@ -76,6 +75,9 @@ function makeHarness(
   let lock: Promise<void> = Promise.resolve();
   /** QUI-1012: `SELECT … FOR UPDATE` on the order before scheduling it. */
   const queryRaw = jest.fn(async () => []);
+  /** QUI-1012: writes to `orders` (estimated_ready_at mirror, reopening). */
+  const orderUpdates: Array<{ where: { id: number }; data: Record<string, unknown> }> = [];
+  const history = { record: jest.fn(async () => ({ id: 501 })) };
 
   const schedulesDelegate = {
     findMany: jest.fn(async ({ where }: any) =>
@@ -131,8 +133,12 @@ function makeHarness(
         count: jest.fn(async () => trace.delivery_events),
       },
       kitchen_ticket_items: { count: jest.fn(async () => trace.delivered_kitchen_items) },
+      workflow_definitions: { findFirst: jest.fn(async () => null) },
       orders: {
-        update: jest.fn(async () => ({})),
+        update: jest.fn(async (args: any) => {
+          orderUpdates.push(args);
+          return {};
+        }),
         findFirst: jest.fn(async ({ where }: any) =>
           orderRow && orderRow.id === where.id && where.store_id === 1 ? { ...orderRow } : null,
         ),
@@ -161,8 +167,8 @@ function makeHarness(
 
   const events = { emit: jest.fn() };
   const availability = new FulfillmentAvailabilityService(prisma);
-  const service = new ScheduledOrdersService(prisma, availability, events as any);
-  return { service, rows, changes, events, runInTx, schedulesDelegate, queryRaw };
+  const service = new ScheduledOrdersService(prisma, availability, events as any, history as any);
+  return { service, rows, changes, events, runInTx, schedulesDelegate, queryRaw, orderUpdates, history };
 }
 
 /** Applies a Prisma-like `select` (recursively) so a missing field in the query is missing in the result. */
@@ -502,13 +508,39 @@ describe('ScheduledOrdersService', () => {
       },
     );
 
-    it('venta de contado cerrada (finished): se programa sin reabrirla ni tocar la orden', async () => {
-      const { service, rows } = makeHarness(settings, { ...OPEN_ORDER, state: 'finished' });
+    it('venta de contado cerrada (finished), decisión A: se programa y la venta se reabre (processing) sin tocar inventario, pago ni fecha de cierre', async () => {
+      const { service, rows, orderUpdates, history, events } = makeHarness(settings, {
+        ...OPEN_ORDER,
+        state: 'finished',
+        order_number: 'ORD-60',
+        grand_total: 50000,
+      });
       await expect(service.scheduleExistingOrder(60, SLOT, NOW)).resolves.toMatchObject({
         order_id: 60,
         status: 'scheduled',
       });
       expect(rows).toHaveLength(1);
+      const reopen = orderUpdates.filter((u) => 'state' in u.data);
+      expect(reopen).toHaveLength(1);
+      expect(reopen[0].where).toEqual({ id: 60 });
+      // Solo el estado: líneas (`inventory_committed`), pagos y `completed_at` intactos.
+      expect(Object.keys(reopen[0].data).sort()).toEqual(['state', 'updated_at']);
+      expect(reopen[0].data.state).toBe('processing');
+      expect(history.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ orderId: 60, type: 'state_changed', fromState: 'finished', toState: 'processing' }),
+      );
+      expect(events.emit).toHaveBeenCalledWith(
+        'order.status_changed',
+        expect.objectContaining({ order_id: 60, old_state: 'finished', new_state: 'processing' }),
+      );
+    });
+
+    it('una orden abierta no cambia de estado al programarla', async () => {
+      const { service, orderUpdates, events } = makeHarness(settings, OPEN_ORDER);
+      await service.scheduleExistingOrder(60, SLOT, NOW);
+      expect(orderUpdates.filter((u) => 'state' in u.data)).toHaveLength(0);
+      expect(events.emit).not.toHaveBeenCalledWith('order.status_changed', expect.anything());
     });
 
     it.each<[string, Partial<ClosedSaleTrace>]>([
@@ -570,11 +602,21 @@ describe('ScheduledOrdersService', () => {
       expect(rows.filter((r) => r.order_id === 60)).toHaveLength(0);
     });
 
-    it('tienda sin pedidos programados: SCHED_DISABLED', async () => {
-      const { service, rows } = makeHarness({ scheduled_orders: { ...settings.scheduled_orders, enabled: false } }, OPEN_ORDER);
-      await expect(service.scheduleExistingOrder(60, SLOT, NOW)).rejects.toMatchObject({
-        errorCode: 'SCHED_DISABLED',
-      });
+    it.each([
+      ['abierta', OPEN_ORDER],
+      ['de contado cerrada', { ...OPEN_ORDER, state: 'finished' }],
+      ['sin cliente', { ...OPEN_ORDER, customer_id: null }],
+    ])('tienda sin pedidos programados, orden %s: 400 SCHED_DISABLED con mensaje claro, sin tocar la orden ni tomar cupo', async (_label, order) => {
+      const { service, rows, orderUpdates, queryRaw } = makeHarness(
+        { scheduled_orders: { ...settings.scheduled_orders, enabled: false } },
+        order,
+      );
+      const error: any = await service.scheduleExistingOrder(60, SLOT, NOW).catch((e) => e);
+      expect(error).toMatchObject({ errorCode: 'SCHED_DISABLED' });
+      expect(error.getStatus()).toBe(400);
+      expect(JSON.stringify(error.getResponse())).toContain('Los pedidos programados no están activos en esta tienda.');
+      expect(queryRaw).not.toHaveBeenCalled();
+      expect(orderUpdates).toHaveLength(0);
       expect(rows).toHaveLength(0);
     });
 
@@ -791,33 +833,6 @@ describe('ScheduledOrdersService', () => {
       expect(derive({ order_state: 'finished', scheduled_end: PAST_END })).toBe('delivered');
       expect(derive({ order_state: 'delivered' })).toBe('delivered');
     });
-    describe('QUI-1012: sale closed before it was scheduled (logistics only)', () => {
-      const CLOSED = new Date('2026-11-02T15:00:00.000Z');
-      const SCHEDULED_LATER = new Date('2026-11-02T15:30:00.000Z');
-      const after = (over: Record<string, unknown>) =>
-        deriveFulfillmentDisplayStatus(
-          { ...base, order_state: 'finished', order_completed_at: CLOSED, schedule_created_at: SCHEDULED_LATER, ...over },
-          NOW_D,
-        );
-      it('follows the schedule, not the closed sale', () => {
-        expect(after({})).toBe('scheduled');
-        expect(after({ stored_status: 'in_production' })).toBe('in_production');
-        expect(after({ scheduled_end: PAST_END })).toBe('expired');
-        expect(after({ stored_status: 'delivered' })).toBe('delivered');
-        expect(after({ stored_status: 'cancelled' })).toBe('cancelled');
-      });
-      it('a schedule taken with the sale (POS / checkout) still reads delivered once the sale finishes', () => {
-        expect(after({ schedule_created_at: new Date('2026-11-02T14:00:00.000Z') })).toBe('delivered');
-        expect(after({ schedule_created_at: CLOSED })).toBe('delivered');
-        expect(after({ order_completed_at: null })).toBe('delivered');
-      });
-      it('isScheduledAfterClose needs both dates and a schedule strictly after the close', () => {
-        expect(isScheduledAfterClose(CLOSED, SCHEDULED_LATER)).toBe(true);
-        expect(isScheduledAfterClose(CLOSED, CLOSED)).toBe(false);
-        expect(isScheduledAfterClose(null, SCHEDULED_LATER)).toBe(false);
-        expect(isScheduledAfterClose(CLOSED, null)).toBe(false);
-      });
-    });
     it('ready when every linked production order is completed and nothing is pending for the kitchen', () => {
       expect(derive({ production_statuses: ['completed', 'completed'] })).toBe('ready');
     });
@@ -910,25 +925,6 @@ describe('ScheduledOrdersService', () => {
       ]);
       expect(prisma.order_items.groupBy).toHaveBeenCalledTimes(1);
       expect(agenda[0].status).toBe('scheduled'); // stored status untouched
-    });
-
-    it('QUI-1012: a cash sale closed before it was scheduled is not shown as delivered', async () => {
-      const closed = new Date('2999-11-01T15:00:00.000Z');
-      const rows = [
-        row(1, 50, {
-          created_at: new Date('2999-11-01T16:00:00.000Z'),
-          order: { ...row(1, 50).order, state: 'finished', completed_at: closed },
-        }),
-        row(2, 51, {
-          created_at: new Date('2999-11-01T14:00:00.000Z'),
-          order: { ...row(2, 51).order, state: 'finished', completed_at: closed },
-        }),
-      ];
-      const { service } = agendaHarness(rows, {});
-
-      const agenda: any[] = await service.getAgenda({ from: '2999-11-03', to: '2999-11-03' });
-
-      expect(agenda.map((r) => r.display_status)).toEqual(['scheduled', 'delivered']);
     });
 
     it('filters by the derived status, not by the stored one', async () => {

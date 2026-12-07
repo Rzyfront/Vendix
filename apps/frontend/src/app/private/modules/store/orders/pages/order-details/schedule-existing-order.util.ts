@@ -4,9 +4,9 @@
  * sales (created, awaiting payment — credit or deposit —, in kitchen /
  * production / delivery, or awaiting delivery) and a closed sale (`finished`)
  * only when the backend flags it `closed_sale_schedulable` (a counter sale
- * closed at the till that never went through delivery), scheduled as logistics
- * only without reopening it. Drafts, shipped, delivered, cancelled and
- * refunded orders are out.
+ * closed at the till that never went through delivery), which the backend
+ * reopens until delivery (Rafael's decision A). Drafts, shipped, delivered,
+ * cancelled and refunded orders are out.
  */
 export const SCHEDULABLE_ORDER_STATES: readonly string[] = [
   'created',
@@ -42,8 +42,9 @@ export function hasActiveKitchenItems(
 }
 
 /**
- * Whether «Programar entrega» shows for an order: the store uses scheduled
- * orders, the user may create them, the order is open and not scheduled yet
+ * Whether «Programar entrega» shows for an order: the store has scheduled
+ * orders ACTIVE (setting + industry; otherwise never, not even for a closed
+ * cash sale), the user may create them, the order is open and not scheduled yet
  * (a scheduled one is moved with the existing reschedule).
  */
 export function canScheduleExistingOrder(
