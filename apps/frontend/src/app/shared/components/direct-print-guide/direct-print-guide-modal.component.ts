@@ -11,6 +11,7 @@ import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { IconComponent } from '../icon/icon.component';
 import type { IconName } from '../icon/icons.registry';
+import { ToastService } from '../toast/toast.service';
 import { PrintDialogDetectorService } from '../../services/print/print-dialog-detector.service';
 
 /** Chromium flag that sends every print job to the default printer, no dialog. */
@@ -76,7 +77,9 @@ export function buildMacCommand(posUrl: string): string {
             impresora predeterminada, es decir, en la del tiquete. Si en esta caja también
             imprimes en hoja carta, usa otro navegador para eso o abre el POS con un perfil
             aparte agregando <code class="px-1 rounded bg-surface-secondary">--user-data-dir</code>
-            (por ejemplo <code class="px-1 rounded bg-surface-secondary">--user-data-dir="C:\\VendixPOS"</code>):
+            (en Windows, <code class="px-1 rounded bg-surface-secondary">--user-data-dir="C:\\VendixPOS"</code>;
+            en macOS, <code class="px-1 rounded bg-surface-secondary">--user-data-dir="$HOME/VendixPOS"</code>
+            después de <code class="px-1 rounded bg-surface-secondary">--args</code>):
             así el Chrome normal sigue mostrando el cuadro (en ese perfil nuevo repite el paso 2).
           </p>
         </div>
@@ -178,6 +181,7 @@ export function buildMacCommand(posUrl: string): string {
 })
 export class DirectPrintGuideModalComponent {
   private readonly detector = inject(PrintDialogDetectorService);
+  private readonly toast = inject(ToastService);
 
   readonly isOpen = model<boolean>(false);
 
@@ -217,10 +221,18 @@ export class DirectPrintGuideModalComponent {
 
   copy(which: 'windows' | 'mac', text: string): void {
     const clipboard = globalThis.navigator?.clipboard;
-    if (!clipboard) return;
+    if (!clipboard) {
+      this.notifyCopyFailed();
+      return;
+    }
     clipboard
       .writeText(text)
       .then(() => this.copied.set(which))
-      .catch(() => undefined);
+      .catch(() => this.notifyCopyFailed());
+  }
+
+  private notifyCopyFailed(): void {
+    this.copied.set(null);
+    this.toast.warning('No se pudo copiar. Selecciona el texto y cópialo a mano.');
   }
 }

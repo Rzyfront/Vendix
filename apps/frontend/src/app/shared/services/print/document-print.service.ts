@@ -203,6 +203,14 @@ function legacyMirror(
 }
 
 /**
+ * True when the document prints on a continuous roll (`@page { size: <w>mm auto }`),
+ * the paper of the POS ticket. Only those prints feed the dialog reading (QUI-951).
+ */
+export function isRollDocument(documentHtml: string): boolean {
+  return /@page\s*\{[^}]*size\s*:\s*[\d.]+mm\s+auto\b/i.test(documentHtml);
+}
+
+/**
  * The single point of entry for printing anything from the web app.
  *
  * Before this service there were eleven independent emitters and exactly one of
@@ -735,7 +743,9 @@ export class DocumentPrintService {
    * printer, waiting for the document and its images first.
    *
    * `detectDialog: false` skips the dialog/direct reading (QUI-951) for jobs
-   * whose print() can block long without any dialog (bulk printing).
+   * whose print() can block long without any dialog (bulk printing). Sheet
+   * documents are never read either: a multi-page letter invoice can block
+   * print() for seconds in kiosk mode, and the reading targets the POS ticket.
    */
   private async sendToPrinter(
     documentHtml: string,
@@ -775,7 +785,7 @@ export class DocumentPrintService {
     // dialog or prints directly (kiosk printing) — QUI-951.
     const startedAt = performance.now();
     view.print();
-    if (options.detectDialog === false) return;
+    if (options.detectDialog === false || !isRollDocument(documentHtml)) return;
     try {
       this.printDialogDetector.recordPrintDuration(performance.now() - startedAt);
     } catch {

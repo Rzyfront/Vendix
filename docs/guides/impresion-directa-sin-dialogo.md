@@ -13,7 +13,7 @@ Una página web no puede imprimir sola: el navegador siempre abre su cuadro de i
 
 ## Antes de empezar: afecta todo lo que se imprima desde ese Chrome
 
-Con `--kiosk-printing`, **todo** lo que se imprima desde ese Chrome (facturas en hoja carta, cotizaciones, reportes y otras páginas web) sale sin cuadro en la impresora predeterminada, es decir, en la del tiquete. Chrome no deja elegir impresora por documento. Si en la caja también se imprime en hoja carta, usa otro navegador para eso o abre el POS con un perfil aparte agregando `--user-data-dir` (por ejemplo `--user-data-dir="C:\VendixPOS"`): así el Chrome normal sigue mostrando el cuadro (en ese perfil nuevo repite el paso 2). Elegir impresora por tipo de documento solo lo resolvería un agente local, que queda fuera de esta entrega.
+Con `--kiosk-printing`, **todo** lo que se imprima desde ese Chrome (facturas en hoja carta, cotizaciones, reportes y otras páginas web) sale sin cuadro en la impresora predeterminada, es decir, en la del tiquete. Chrome no deja elegir impresora por documento. Si en la caja también se imprime en hoja carta, usa otro navegador para eso o abre el POS con un perfil aparte agregando `--user-data-dir` (en Windows, `--user-data-dir="C:\VendixPOS"`; en macOS, `--user-data-dir="$HOME/VendixPOS"` después de `--args`): así el Chrome normal sigue mostrando el cuadro (en ese perfil nuevo repite el paso 2). Elegir impresora por tipo de documento solo lo resolvería un agente local, que queda fuera de esta entrega.
 
 ## Pasos
 
@@ -38,6 +38,6 @@ Con `--kiosk-printing`, **todo** lo que se imprima desde ese Chrome (facturas en
 ## Notas técnicas
 
 - La detección vive en `apps/frontend/src/app/shared/services/print/print-dialog-detector.service.ts`. El navegador no expone si corre con `--kiosk-printing`; la única señal es cuánto bloquea `print()`: menos de 2 s = imprimió directo, 3 s o más = esperó a una persona en el cuadro; entre ambos no cambia la lectura.
-- `DocumentPrintService.sendToPrinter` (paso común de todas las impresiones del servicio) mide cada impresión, salvo la impresión por lote: con cientos de tiquetes `print()` puede tardar varios segundos aunque no haya cuadro. Un fallo al guardar la lectura nunca impide imprimir. La lectura es por equipo (`localStorage`), no por tienda; si el almacenamiento no está disponible vive solo en la sesión y nunca bloquea la impresión.
+- `DocumentPrintService.sendToPrinter` (paso común de todas las impresiones del servicio) mide solo los documentos de rollo (`@page { size: <ancho>mm auto }`, el papel del tiquete) y nunca la impresión por lote: con cientos de tiquetes, o con una factura carta de varias páginas, `print()` puede tardar varios segundos aunque no haya cuadro. Un fallo al guardar la lectura nunca impide imprimir. La lectura es por equipo (`localStorage`), no por tienda; si el almacenamiento no está disponible vive solo en la sesión y nunca bloquea la impresión.
 - Si un equipo ocultó el aviso y luego imprime directo, el aviso vuelve a aparecer si algún día regresa el cuadro.
 - Decisión de Rafael (opción C): guía sin instalar nada. El agente local propio o QZ Tray quedan fuera por ahora.

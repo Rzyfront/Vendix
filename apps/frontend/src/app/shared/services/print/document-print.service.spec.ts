@@ -363,10 +363,13 @@ describe('DocumentPrintService Print Formats gates', () => {
 
     afterEach(() => window.document.querySelectorAll('iframe').forEach((f) => f.remove()));
 
+    const rollHtml =
+      '<html><head><style>@page { size: 80mm auto; margin: 0; }</style></head><body><p>A</p></body></html>';
+
     it('still calls print() and records how long it blocked', async () => {
       spyOn(detector, 'recordPrintDuration');
 
-      await service.printGatewayHtml('<html><head></head><body><p>A</p></body></html>', 1);
+      await service.printGatewayHtml(rollHtml, 1);
 
       expect(view.print).toHaveBeenCalledTimes(1);
       expect(detector.recordPrintDuration).toHaveBeenCalledTimes(1);
@@ -375,9 +378,7 @@ describe('DocumentPrintService Print Formats gates', () => {
     it('prints even if the reading throws', async () => {
       spyOn(detector, 'recordPrintDuration').and.throwError('storage');
 
-      await expectAsync(
-        service.printGatewayHtml('<html><head></head><body><p>A</p></body></html>', 1),
-      ).toBeResolved();
+      await expectAsync(service.printGatewayHtml(rollHtml, 1)).toBeResolved();
       expect(view.print).toHaveBeenCalledTimes(1);
     });
 
@@ -385,6 +386,18 @@ describe('DocumentPrintService Print Formats gates', () => {
       spyOn(detector, 'recordPrintDuration');
 
       await (service as any).sendToPrinter('<html><body>lote</body></html>', { detectDialog: false });
+
+      expect(view.print).toHaveBeenCalledTimes(1);
+      expect(detector.recordPrintDuration).not.toHaveBeenCalled();
+    });
+
+    it('does not read sheet documents, whose layout can block print() without a dialog', async () => {
+      spyOn(detector, 'recordPrintDuration');
+
+      await service.printGatewayHtml(
+        '<html><head><style>@page { size: letter; margin: 10mm; }</style></head><body><p>A</p></body></html>',
+        1,
+      );
 
       expect(view.print).toHaveBeenCalledTimes(1);
       expect(detector.recordPrintDuration).not.toHaveBeenCalled();

@@ -13,6 +13,7 @@ import {
   buildWindowsShortcutTarget,
 } from './direct-print-guide-modal.component';
 import { DirectPrintNoticeComponent } from './direct-print-notice.component';
+import { ToastService } from '../toast/toast.service';
 
 describe('Direct print guide (QUI-951)', () => {
   const clearStorage = (): void => {
@@ -105,6 +106,22 @@ describe('Direct print guide (QUI-951)', () => {
     const text = (document.body.textContent ?? '') + (fixture.nativeElement.textContent ?? '');
     expect(text).toContain('Afecta todo lo que imprimas desde ese Chrome');
     expect(text).toContain('--user-data-dir');
+    expect(text).toContain('--user-data-dir="$HOME/VendixPOS"');
     expect(text).toContain('⌘Q');
+  });
+
+  it('tells the cashier when copying fails instead of failing silently', async () => {
+    TestBed.configureTestingModule({ imports: [DirectPrintGuideModalComponent] });
+    const fixture = TestBed.createComponent(DirectPrintGuideModalComponent);
+    const toast = TestBed.inject(ToastService);
+    spyOn(toast, 'warning');
+    spyOn(navigator.clipboard, 'writeText').and.rejectWith(new Error('denied'));
+
+    fixture.componentInstance.copy('mac', 'open -na');
+    await fixture.whenStable();
+    await Promise.resolve();
+
+    expect(fixture.componentInstance.copied()).toBeNull();
+    expect(toast.warning).toHaveBeenCalledWith('No se pudo copiar. Selecciona el texto y cópialo a mano.');
   });
 });
