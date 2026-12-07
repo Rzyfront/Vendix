@@ -89,6 +89,7 @@ describe('Products image AI async scan', () => {
         {} as any,
         response as any,
         { enqueue } as any,
+        {} as any,
       );
       return { ctrl, enqueue, response };
     };

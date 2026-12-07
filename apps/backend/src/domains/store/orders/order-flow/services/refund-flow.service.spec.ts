@@ -587,6 +587,70 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     });
   });
 
+  describe('QUI-432 — combo that deducted its components', () => {
+    const comboOrder = {
+      id: 1,
+      store_id: 10,
+      state: 'finished',
+      payments: [{ id: 100, state: 'succeeded' }],
+      stores: { id: 10, organization_id: 1 },
+      order_items: [
+        {
+          id: 1,
+          product_id: 50,
+          product_name: 'Combo almuerzo',
+          products: { id: 50, track_inventory: false, is_combo: true },
+        },
+      ],
+    };
+    const comboCalculation = (action: string) => ({
+      items: [
+        {
+          order_item_id: 1,
+          product_name: 'Combo almuerzo',
+          quantity: 1,
+          inventory_action: action,
+          location_id: 7,
+          refund_amount: 100,
+          tax_amount: 0,
+          discount_amount: 0,
+          unit_price: 100,
+          gross_amount: 100,
+          net_amount: 100,
+        },
+      ],
+      subtotal_refund: 100,
+      tax_refund: 0,
+      shipping_refund: 0,
+      total_refund: 100,
+      is_full_refund: false,
+      already_refunded: 0,
+      max_refundable: 5000,
+    });
+
+    it('a restock is rejected naming the combo, before any refund is written', async () => {
+      mockPrisma.orders.findFirst.mockResolvedValue(comboOrder);
+      mockCalculationService.calculate.mockResolvedValue(comboCalculation('restock'));
+      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: 7, organization_id: 1 });
+      (mockPrisma as any).inventory_transactions = { count: jest.fn().mockResolvedValue(2) };
+
+      await expect(
+        service.createRefund(1, {
+          items: [{ order_item_id: 1, quantity: 1, inventory_action: 'restock' }],
+          include_shipping: false,
+          refund_method: 'cash',
+          reason: 'test',
+        } as any),
+      ).rejects.toThrow(/Combo almuerzo/);
+      expect((mockPrisma as any).inventory_transactions.count).toHaveBeenCalledWith({
+        where: { order_item_id: 1, product_id: { not: 50 }, quantity_change: { lt: 0 } },
+      });
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+      delete (mockPrisma as any).inventory_transactions;
+    });
+  });
+
   describe('default-location fallback', () => {
     it('throws a clear error when neither default_location nor any active warehouse exists', async () => {
       mockPrisma.orders.findFirst.mockResolvedValue({

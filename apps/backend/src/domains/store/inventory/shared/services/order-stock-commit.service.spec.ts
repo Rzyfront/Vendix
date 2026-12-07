@@ -1137,3 +1137,299 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
     );
   });
 });
+
+describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () => {
+  const OPTS = {
+    movementType: 'sale' as const,
+    blockOnInsufficient: true,
+    consumeSerials: false,
+    reason: 'test',
+  };
+  const COMBO = 100;
+  const BURGER = 201;
+  const SODA = 202;
+
+  let service: OrderStockCommitService;
+  let txMock: any;
+  let stockLevelManagerMock: any;
+  let recipesMock: any;
+  let levels: Record<number, number>;
+  let row: any;
+
+  const buildRow = (industries: string[], over: Record<string, unknown> = {}) => ({
+    id: 1,
+    store_id: 7,
+    stores: { organization_id: 1, industries },
+    order_items: [
+      {
+        id: 10,
+        product_id: COMBO,
+        product_variant_id: null,
+        quantity: 2,
+        stock_units_consumed: null,
+        products: {
+          id: COMBO,
+          track_inventory: false,
+          product_type: 'physical',
+          name: 'Combo desayuno',
+          is_combo: true,
+        },
+        product_variants: null,
+        inventory_committed: false,
+        inventory_consumed_at_fire: false,
+        addons_consumed_at: null,
+        skip_kds: true,
+        fulfillment_destination: 'stock',
+        order_item_options: [],
+        ...over,
+      },
+    ],
+  });
+
+  const setup = (industries: string[] = ['retail'], over: Record<string, unknown> = {}) => {
+    row = buildRow(industries, over);
+    levels = { [COMBO]: 0, [BURGER]: 50, [SODA]: 50 };
+    txMock = {
+      orders: {
+        findUnique: jest.fn(async () => row),
+        findFirst: jest.fn(async () => row),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'processing' }]),
+      order_items: {
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const item = row.order_items.find((i: any) => i.id === where.id);
+          if (!item) return { count: 0 };
+          if ('addons_consumed_at' in where) return { count: 0 };
+          if (item.inventory_committed !== where.inventory_committed) return { count: 0 };
+          item.inventory_committed = data.inventory_committed;
+          return { count: 1 };
+        }),
+      },
+      production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
+      recipes: {
+        findMany: jest.fn().mockResolvedValue([{ id: 40, product_variant_id: null }]),
+      },
+      products: {
+        findFirst: jest.fn().mockResolvedValue({ is_batch_produced: false }),
+        findMany: jest.fn().mockResolvedValue([
+          { id: BURGER, name: 'Hamburguesa', track_inventory: true, product_type: 'physical' },
+          { id: SODA, name: 'Gaseosa', track_inventory: true, product_type: 'physical' },
+        ]),
+      },
+    };
+    stockLevelManagerMock = {
+      getDefaultLocationForProduct: jest.fn().mockResolvedValue(3),
+      releaseReservationsByReference: jest.fn().mockResolvedValue(undefined),
+      releaseReservationQuantity: jest.fn().mockResolvedValue(0),
+      updateStock: jest.fn().mockResolvedValue({ cost_snapshot: { total_cost: 5 } }),
+    };
+    const realAllocator = new SellableStockAllocator({} as any);
+    const allocatorMock: any = {
+      allocate: realAllocator.allocate.bind(realAllocator),
+      absorbShortfall: realAllocator.absorbShortfall.bind(realAllocator),
+      allocateForLine: jest.fn(async (_s, productId, _v, qty, preferred = []) =>
+        realAllocator.allocate(
+          qty,
+          [{ location_id: 3, quantity_available: levels[productId] ?? 0 }],
+          preferred,
+        ),
+      ),
+    };
+    // One combo = 1 burger + 2 sodas; explodeBom receives the units sold.
+    recipesMock = {
+      explodeBom: jest.fn(async (recipeId: number, units: Record<number, number>) => [
+        { component_product_id: BURGER, quantity: 1 * units[recipeId], batch_recipe_id: null },
+        { component_product_id: SODA, quantity: 2 * units[recipeId], batch_recipe_id: null },
+      ]),
+    };
+    service = new OrderStockCommitService(
+      { withoutScope: jest.fn(() => txMock) } as unknown as StorePrismaService,
+      stockLevelManagerMock as unknown as StockLevelManager,
+      allocatorMock as unknown as SellableStockAllocator,
+      { isSerialized: jest.fn().mockResolvedValue(false) } as any,
+      {} as unknown as InventorySerialNumbersService,
+      recipesMock,
+      { resolveInventoryPolicy: jest.fn() } as any,
+    );
+  };
+
+  const deductions = () =>
+    stockLevelManagerMock.updateStock.mock.calls.map(([a]: any[]) => [a.product_id, a.quantity_change]);
+
+  it('selling 2 combos in a retail store deducts each included product (qty x units), never the combo', async () => {
+    setup();
+    const result = await service.commitOrderDelivery(1, OPTS, txMock);
+
+    expect(deductions()).toEqual([
+      [BURGER, -2],
+      [SODA, -4],
+    ]);
+    expect(stockLevelManagerMock.updateStock.mock.calls[0][0]).toMatchObject({
+      movement_type: 'sale',
+      order_item_id: 10,
+      location_id: 3,
+    });
+    expect(result).toEqual({ totalCost: 10, committedItemCount: 1 });
+    expect(row.order_items[0].inventory_committed).toBe(true);
+  });
+
+  it('an online combo whose components were reserved at checkout is delivered consuming those reservations (no stall)', async () => {
+    setup();
+    // Checkout reserved 2 burgers + 4 sodas under ('order', 1): the available
+    // stock is 0 for both, but the reservation belongs to this very order.
+    levels = { [COMBO]: 0, [BURGER]: 0, [SODA]: 0 };
+    txMock.stock_reservations.findMany.mockImplementation(async ({ where }: any) =>
+      where.product_id === BURGER
+        ? [{ location_id: 3, quantity: 2 }]
+        : where.product_id === SODA
+          ? [{ location_id: 3, quantity: 4 }]
+          : [],
+    );
+    stockLevelManagerMock.releaseReservationQuantity.mockImplementation(
+      async (_t: string, _id: number, productId: number, _v: unknown, qty: number) => {
+        // Consuming the reservation frees the units for this commit.
+        if (productId === BURGER || productId === SODA) levels[productId] += qty;
+        return qty;
+      },
+    );
+
+    await expect(service.commitOrderDelivery(1, OPTS, txMock)).resolves.toMatchObject({
+      committedItemCount: 1,
+    });
+    expect(stockLevelManagerMock.releaseReservationQuantity).toHaveBeenCalledWith(
+      'order', 1, BURGER, null, 2, 'consumed', txMock, expect.anything(),
+    );
+    expect(stockLevelManagerMock.releaseReservationQuantity).toHaveBeenCalledWith(
+      'order', 1, SODA, null, 4, 'consumed', txMock, expect.anything(),
+    );
+    expect(deductions()).toEqual([
+      [BURGER, -2],
+      [SODA, -4],
+    ]);
+  });
+
+  describe('remisión (dispatch note)', () => {
+    const leafItem = (id: number, name: string, quantity: number) => ({
+      component_product_id: id, quantity, waste_percent: 0, waste_mode: 'percent', waste_absolute: 0,
+      component_product: {
+        id, name, track_inventory: true, product_type: 'physical', is_batch_produced: false,
+      },
+    });
+    const setupDispatch = (industries: string[]) => {
+      setup(industries);
+      txMock.stores = {
+        findUnique: jest.fn().mockResolvedValue({ industries }),
+        findFirst: jest.fn().mockResolvedValue({ industries }),
+      };
+      txMock.products.findMany = jest.fn(async ({ where }: any) => {
+        if (where.is_combo === true) return [{ id: COMBO }];
+        if (where.id.in.includes(COMBO)) {
+          return [{ id: COMBO, name: 'Combo desayuno', track_inventory: false, product_type: 'physical', is_combo: true }];
+        }
+        return [];
+      });
+      txMock.recipes.findMany = jest.fn(async ({ where }: any) =>
+        where.product_id.in.includes(COMBO)
+          ? [{
+              product_id: COMBO, yield_quantity: 1, waste_percent: 0,
+              items: [leafItem(BURGER, 'Hamburguesa', 1), leafItem(SODA, 'Gaseosa', 2)],
+            }]
+          : [],
+      );
+      txMock.product_variants = { findMany: jest.fn().mockResolvedValue([]) };
+    };
+    const note = {
+      id: 77, store_id: 7, order_id: 1, sales_order_id: null, dispatch_location_id: 3,
+      dispatch_note_items: [
+        { product_id: COMBO, product_variant_id: null, dispatched_quantity: 2, location_id: null },
+      ],
+    };
+
+    it('delivering a combo by remisión deducts its included products and claims the order line once', async () => {
+      setupDispatch(['retail']);
+
+      const result = await service.commitDispatchDelivery(note, OPTS, txMock);
+
+      expect(deductions()).toEqual([
+        [BURGER, -2],
+        [SODA, -4],
+      ]);
+      expect(result).toEqual({ totalCost: 10, committedItemCount: 1 });
+      expect(row.order_items[0].inventory_committed).toBe(true);
+
+      stockLevelManagerMock.updateStock.mockClear();
+      await service.commitDispatchDelivery(note, OPTS, txMock);
+      expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('restaurants keep today’s remisión behavior (the combo line is not exploded)', async () => {
+      setupDispatch(['restaurant']);
+
+      await service.commitDispatchDelivery(note, OPTS, txMock);
+
+      expect(txMock.recipes.findMany).not.toHaveBeenCalled();
+      expect(deductions()).toEqual([]);
+    });
+  });
+
+  it('a second commit of the same combo never deducts the components twice', async () => {
+    setup();
+    await service.commitOrderLines(1, [10], { ...OPTS, tx: txMock });
+    const again = await service.commitOrderDelivery(1, { ...OPTS, reason: 'Order completed' }, txMock);
+    expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(2);
+    expect(again.committedItemCount).toBe(0);
+  });
+
+  it('a missing component blocks the sale naming that product when oversell is off', async () => {
+    setup();
+    levels[SODA] = 1;
+    const failure = await service
+      .commitOrderDelivery(1, OPTS, txMock)
+      .then(() => null, (error) => error);
+    expect(failure).toMatchObject({ errorCode: 'INV_STOCK_002' });
+    expect(failure.message).toContain('Gaseosa');
+  });
+
+  it('an untracked component is not deducted', async () => {
+    setup();
+    txMock.products.findMany.mockResolvedValue([
+      { id: BURGER, name: 'Hamburguesa', track_inventory: true, product_type: 'physical' },
+      { id: SODA, name: 'Gaseosa', track_inventory: false, product_type: 'physical' },
+    ]);
+    await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(deductions()).toEqual([[BURGER, -2]]);
+  });
+
+  it('a combo without an active recipe keeps today behavior (its own stock)', async () => {
+    setup(['retail'], {
+      products: { id: COMBO, track_inventory: true, product_type: 'physical', name: 'Combo', is_combo: true },
+    });
+    levels[COMBO] = 10;
+    txMock.recipes.findMany.mockResolvedValue([]);
+    await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(deductions()).toEqual([[COMBO, -2]]);
+    expect(recipesMock.explodeBom).not.toHaveBeenCalled();
+  });
+
+  it('an active recipe without components keeps today behavior instead of committing at cost 0', async () => {
+    setup(['retail'], {
+      products: { id: COMBO, track_inventory: true, product_type: 'physical', name: 'Combo', is_combo: true },
+    });
+    levels[COMBO] = 10;
+    recipesMock.explodeBom.mockResolvedValue([]);
+    await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(deductions()).toEqual([[COMBO, -2]]);
+  });
+
+  it('restaurants keep their kitchen flow: a prepared combo is not exploded here', async () => {
+    setup(['restaurant'], {
+      products: { id: COMBO, track_inventory: true, product_type: 'prepared', name: 'Combo', is_combo: true },
+      skip_kds: false,
+      fulfillment_destination: 'kds',
+    });
+    await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
+    expect(recipesMock.explodeBom).not.toHaveBeenCalled();
+  });
+});

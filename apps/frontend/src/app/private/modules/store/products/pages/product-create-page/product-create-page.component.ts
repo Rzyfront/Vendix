@@ -98,6 +98,10 @@ import {
   resolveReservedIndicator,
 } from '../../components/product-reservations/product-reservations.component';
 import {
+  ComboItemRow,
+  ComboItemsEditorComponent,
+} from '../../components/combo-items-editor/combo-items-editor.component';
+import {
   BatchCreateAdjustmentsRequest,
   PreselectedProduct,
 } from '../../../inventory/interfaces';
@@ -313,7 +317,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
 @Component({
   selector: 'app-product-create-page',
   standalone: true,
-  imports: [ProviderNamePipe, ProductReservationsComponent, 
+  imports: [ProviderNamePipe, ProductReservationsComponent, ComboItemsEditorComponent,
     RouterModule,
     AlertBannerComponent,
     ReactiveFormsModule,
@@ -759,6 +763,19 @@ export class ProductCreatePageComponent {
   readonly isRestaurant = computed(() =>
     this.storeIndustries().includes('restaurant'),
   );
+
+  /**
+   * QUI-432: productos que incluye el combo, editados dentro del formulario en
+   * cualquier industria. Se guardan con el producto (`combo_items`).
+   */
+  readonly comboItems = signal<ComboItemRow[]>([]);
+  /** Lo que se cargó del backend: en edición solo se reenvía si cambió. */
+  private comboItemsSnapshot = '[]';
+  /**
+   * QUI-432: «Controlar inventario» antes de que el usuario marcara «combo»,
+   * para devolverlo si lo desmarca. `null` = no hay nada que restaurar.
+   */
+  private trackInventoryBeforeCombo: boolean | null = null;
   /**
    * Dónde se produce: visible para productos producidos en lote en tiendas
    * con manufactura. Restaurante puro no lo ve (todo va a Cocina, como antes).
@@ -2527,6 +2544,14 @@ export class ProductCreatePageComponent {
       });
     this.syncPricingTypeControlState(this.isService);
 
+    // QUI-432: fuera de restaurante el stock de un combo son sus productos
+    // incluidos; al marcarlo combo se deja de controlar su inventario propio
+    // para que POS y tienda en línea lo ofrezcan.
+    this.productForm
+      .get('is_combo')
+      ?.valueChanges.pipe(takeUntilDestroyed())
+      .subscribe((isCombo) => this.syncComboInventoryTracking(!!isCombo));
+
     // F4 — Gate "no responsable de IVA": si el comercio no es responsable y el
     // usuario agrega una categoría IVA, revertimos el cambio (emitEvent:false
     // para no reentrar) y abrimos el modal de activación fiscal. INC/ICA/
@@ -3692,6 +3717,17 @@ export class ProductCreatePageComponent {
     );
     this.imagesTouched.set(false);
     this.refreshImageList();
+
+    // QUI-432: productos incluidos del combo, tal cual se guardaron.
+    const loadedComboItems: ComboItemRow[] = (product.combo_items ?? []).map(
+      (item: { product_id: number; quantity: number; name?: string }) => ({
+        product_id: Number(item.product_id),
+        quantity: Number(item.quantity),
+        name: item.name,
+      }),
+    );
+    this.comboItems.set(loadedComboItems);
+    this.comboItemsSnapshot = this.comboItemsKey(loadedComboItems);
 
     // Capture original baseline for strict variant/stock transition guards
     this.originalBaseStock.set(Number(product.stock_quantity ?? 0));
@@ -5157,6 +5193,76 @@ export class ProductCreatePageComponent {
     };
   }
 
+  /**
+   * QUI-432: el editor de productos incluidos aplica a combos sin variantes
+   * fuera de restaurante. En restaurante los componentes siguen viniendo de
+   * Recetas (cocina, permisos `store:recipes:*`): nada cambia allí.
+   */
+  /**
+   * QUI-432: fuera de restaurante, marcar «combo» apaga «Controlar inventario»
+   * (su stock son sus productos incluidos) y desmarcarlo lo devuelve como
+   * estaba. Solo ante un cambio del usuario (control `dirty`): cargar un combo
+   * existente con `patchValue` nunca toca su inventario.
+   */
+  syncComboInventoryTracking(isCombo: boolean): void {
+    if (this.isRestaurant() || !this.productForm.get('is_combo')?.dirty) return;
+    const trackInventory = this.productForm.get('track_inventory');
+    if (isCombo) {
+      this.trackInventoryBeforeCombo = trackInventory?.value !== false;
+      trackInventory?.setValue(false);
+    } else if (this.trackInventoryBeforeCombo !== null) {
+      trackInventory?.setValue(this.trackInventoryBeforeCombo);
+      this.trackInventoryBeforeCombo = null;
+    }
+  }
+
+  usesComboEditor(formValue: { is_combo?: boolean; is_ingredient?: boolean }): boolean {
+    return (
+      !!formValue.is_combo &&
+      !formValue.is_ingredient &&
+      !this.hasVariants &&
+      !this.isRestaurant()
+    );
+  }
+
+  /**
+   * QUI-432: combo guardado sin productos incluidos que el usuario no activó
+   * ni editó en esta sesión. Guardar otro campo no debe obligar a armarlo.
+   */
+  private isUntouchedLegacyCombo(): boolean {
+    return (
+      this.isEditMode() &&
+      this.comboItemsSnapshot === '[]' &&
+      this.comboItems().length === 0 &&
+      !this.productForm.get('is_combo')?.dirty
+    );
+  }
+
+  private comboItemsKey(rows: ComboItemRow[]): string {
+    return JSON.stringify(rows.map((row) => [row.product_id, Number(row.quantity)]));
+  }
+
+  /**
+   * QUI-432: `combo_items` viaja al crear un combo y, al editar, solo si sus
+   * productos cambiaron (así guardar otro campo nunca reescribe la receta).
+   */
+  private comboItemsPayload(formValue: {
+    is_combo?: boolean;
+    is_ingredient?: boolean;
+  }): { combo_items?: Array<{ product_id: number; quantity: number }> } {
+    if (!this.usesComboEditor(formValue)) return {};
+    const rows = this.comboItems();
+    if (this.isEditMode() && this.comboItemsKey(rows) === this.comboItemsSnapshot) {
+      return {};
+    }
+    return {
+      combo_items: rows.map((row) => ({
+        product_id: Number(row.product_id),
+        quantity: Number(row.quantity),
+      })),
+    };
+  }
+
   private collectSaveRequirements(): SaveRequirement[] {
     const requirements: SaveRequirement[] = [];
     const form = this.productForm;
@@ -5485,6 +5591,31 @@ export class ProductCreatePageComponent {
           target: 'sale-unit-section',
         },
       });
+    }
+
+    // (b2) Combo sin productos incluidos (QUI-432) -----------------------
+    // Un combo que ya existía sin productos (creado por API, IA o antes de un
+    // cambio de industria) se sigue guardando como antes mientras nadie toque
+    // el combo: solo se exigen productos si el usuario lo activó o los editó.
+    if (this.usesComboEditor(form.getRawValue()) && !this.isUntouchedLegacyCombo()) {
+      const rows = this.comboItems();
+      const valid = rows.filter((row) => row.product_id != null && row.quantity > 0);
+      const repeated =
+        new Set(valid.map((row) => row.product_id)).size !== valid.length;
+      if (valid.length === 0 || valid.length !== rows.length || repeated) {
+        requirements.push({
+          id: 'combo_items',
+          label: 'Productos incluidos en el combo',
+          reason:
+            valid.length === 0
+              ? 'Agrega al menos un producto al combo, con su cantidad.'
+              : repeated
+                ? 'Un producto aparece en dos filas: deja una sola y ajusta su cantidad.'
+                : 'Cada fila del combo necesita un producto y una cantidad mayor a 0.',
+          severity: 'required',
+          action: { label: 'Ir al combo', kind: 'scroll', target: 'combo-items-section' },
+        });
+      }
     }
 
     // (c) Stock reservado (producto simple) -------------------------------
@@ -5971,6 +6102,7 @@ export class ProductCreatePageComponent {
       is_ingredient: usageNature === 'supply' || (!isNonSale && !!formValue.is_ingredient),
       // Un insumo no puede ser combo / menú fijo: se neutraliza por robustez.
       is_combo: formValue.is_ingredient ? false : !!formValue.is_combo,
+      ...this.comboItemsPayload(formValue),
       is_batch_produced: !!formValue.is_batch_produced,
       // Solo viaja donde el formulario lo muestra (tiendas con manufactura).
       ...(this.showProductionSite() && {

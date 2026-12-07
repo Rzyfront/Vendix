@@ -3,6 +3,7 @@ import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createRecipeTools } from '../../../ai-engine/tools/domains/menus.tools';
 import { RecipesController } from './recipes.controller';
 import { RecipesService } from './recipes.service';
+import { ComboComponentsService } from './combo-components.service';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { S3Module } from '@common/services/s3.module';
@@ -18,8 +19,8 @@ import { S3Module } from '@common/services/s3.module';
 @Module({
   imports: [ResponseModule, PrismaModule, S3Module],
   controllers: [RecipesController],
-  providers: [RecipesService],
-  exports: [RecipesService],
+  providers: [RecipesService, ComboComponentsService],
+  exports: [RecipesService, ComboComponentsService],
 })
 export class RecipesModule implements OnModuleInit {
   constructor(

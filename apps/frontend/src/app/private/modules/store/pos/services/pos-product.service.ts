@@ -884,7 +884,14 @@ export class PosProductService {
             : null,
         is_available: productIsAvailable,
         effective_track_inventory: effectiveTrackInventory ?? true,
-        track_inventory: product.track_inventory,
+        // QUI-432 — a combo does not track its own stock, but the backend
+        // sends the whole combos its included products allow
+        // (`effective_track_inventory: true`). Treat it as tracked so the card
+        // shows «Agotado» and the cart caps the quantity like any product.
+        track_inventory:
+          product.is_combo === true && product.effective_track_inventory === true
+            ? true
+            : product.track_inventory,
         // QUI-431 — surfaced so the POS opens the serial-selection modal for
         // serialized products before adding them to the cart.
         requires_serial_numbers: product.requires_serial_numbers === true,

@@ -211,6 +211,103 @@ describe('CatalogService reviews', () => {
     expect(result.base_price).toBeDefined();
   });
 
+  describe('QUI-432 — combo limited by the products it includes', () => {
+    const VASO = 1;
+    let storeIdSpy: jest.SpyInstance;
+
+    function comboDb(vasoStock: number) {
+      return {
+        stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+        products: { findMany: jest.fn().mockResolvedValue([{ id: 100 }]) },
+        recipes: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              product_id: 100,
+              yield_quantity: 1,
+              waste_percent: 0,
+              items: [
+                {
+                  component_product_id: VASO,
+                  quantity: 2,
+                  waste_percent: 0,
+                  waste_mode: 'percent',
+                  waste_absolute: 0,
+                  component_product: {
+                    id: VASO, name: 'Vaso', track_inventory: true, is_batch_produced: false,
+                  },
+                },
+              ],
+            },
+          ]),
+        },
+        stock_levels: {
+          findMany: jest
+            .fn()
+            .mockResolvedValue([{ product_id: VASO, quantity_available: vasoStock }]),
+        },
+      };
+    }
+
+    beforeEach(() => {
+      storeIdSpy = jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(10);
+      prisma.store_settings.findFirst.mockResolvedValue(disabledSettings);
+    });
+    afterEach(() => storeIdSpy.mockRestore());
+
+    const combo = {
+      ...baseProduct,
+      reviews: undefined,
+      track_inventory: false,
+      is_combo: true,
+      stock_levels: [],
+      _count: { product_variants: 0 },
+    };
+
+    it('the detail shows the whole combos its components allow', async () => {
+      (prisma as any).withoutScope = jest.fn().mockReturnValue(comboDb(7));
+      prisma.products.findFirst.mockResolvedValue(combo);
+
+      const result: any = await service.getProductBySlug('producto');
+
+      expect(result).toMatchObject({
+        is_available: true,
+        available_stock: 3,
+        effective_track_inventory: true,
+        track_inventory: true,
+      });
+    });
+
+    it('the detail shows the combo sold out when a component is short', async () => {
+      (prisma as any).withoutScope = jest.fn().mockReturnValue(comboDb(1));
+      prisma.products.findFirst.mockResolvedValue(combo);
+
+      const result: any = await service.getProductBySlug('producto');
+
+      expect(result).toMatchObject({ is_available: false, available_stock: 0 });
+    });
+
+    it('a regular product keeps its own stock (no combo lookup)', async () => {
+      (prisma as any).withoutScope = jest.fn();
+      prisma.products.findFirst.mockResolvedValue({
+        ...baseProduct,
+        reviews: undefined,
+        stock_levels: [{ product_variant_id: null, quantity_available: 4 }],
+      });
+
+      const result: any = await service.getProductBySlug('producto');
+
+      expect(result).toMatchObject({ available_stock: 4, track_inventory: true });
+      expect((prisma as any).withoutScope).not.toHaveBeenCalled();
+    });
+
+    it('lists the sold-out combos so the in-stock filter hides them', async () => {
+      (prisma as any).withoutScope = jest.fn().mockReturnValue(comboDb(1));
+      prisma.products.findMany.mockResolvedValueOnce([{ id: 100 }]);
+
+      await expect((service as any).resolveSoldOutComboIds(10)).resolves.toEqual([100]);
+    });
+  });
+
   it('uses real approved review aggregates while returning the latest public reviews', async () => {
     prisma.products.findFirst.mockResolvedValue({
       ...baseProduct,
@@ -245,6 +342,7 @@ describe('CatalogService reviews', () => {
 describe('CatalogService active promotions on listing', () => {
   let service: CatalogService;
   let prisma: {
+    withoutScope: jest.Mock;
     store_settings: { findFirst: jest.Mock };
     products: { findMany: jest.Mock; count: jest.Mock };
     promotions: { findMany: jest.Mock };
@@ -282,6 +380,8 @@ describe('CatalogService active promotions on listing', () => {
 
   beforeEach(async () => {
     prisma = {
+      // QUI-432: no combos unless a test says so (sold-out combo filter).
+      withoutScope: jest.fn(() => ({ products: { findMany: jest.fn().mockResolvedValue([]) } })),
       store_settings: {
         findFirst: jest.fn().mockResolvedValue({
           settings: { ecommerce: { catalog: { allow_reviews: true } } },
@@ -480,6 +580,7 @@ describe('CatalogService active promotions on listing', () => {
 describe('CatalogService featured fill cascade', () => {
   let service: CatalogService;
   let prisma: {
+    withoutScope: jest.Mock;
     store_settings: { findFirst: jest.Mock };
     products: { findMany: jest.Mock; count: jest.Mock };
     order_items: { groupBy: jest.Mock };
@@ -522,6 +623,8 @@ describe('CatalogService featured fill cascade', () => {
 
   beforeEach(async () => {
     prisma = {
+      // QUI-432: no combos unless a test says so (sold-out combo filter).
+      withoutScope: jest.fn(() => ({ products: { findMany: jest.fn().mockResolvedValue([]) } })),
       store_settings: {
         findFirst: jest.fn().mockResolvedValue({
           settings: { ecommerce: { catalog: {} } },
@@ -802,6 +905,8 @@ describe('CatalogService available_sale_units (QUI-648 fase 2b)', () => {
 
   const buildModule = async (selectorEnabled: boolean | undefined) => {
     prisma = {
+      // QUI-432: no combos unless a test says so (sold-out combo filter).
+      withoutScope: jest.fn(() => ({ products: { findMany: jest.fn().mockResolvedValue([]) } })),
       store_settings: {
         findFirst: jest.fn().mockResolvedValue({
           settings: {
@@ -1055,6 +1160,8 @@ describe('CatalogService public smart search (D.3)', () => {
 
   beforeEach(async () => {
     prisma = {
+      // QUI-432: no combos unless a test says so (sold-out combo filter).
+      withoutScope: jest.fn(() => ({ products: { findMany: jest.fn().mockResolvedValue([]) } })),
       store_settings: {
         findFirst: jest.fn().mockResolvedValue({
           // show_out_of_stock:true ⇒ sin andFilters: wheres limpios.
@@ -1607,6 +1714,8 @@ describe('CatalogQueryDto y paridad precio vista previa == público', () => {
     ]);
 
     const prismaMock = {
+      // QUI-432: no combos (sold-out combo filter).
+      withoutScope: jest.fn(() => ({ products: { findMany: jest.fn().mockResolvedValue([]) } })),
       store_settings: { findFirst: jest.fn().mockResolvedValue({ settings: {} }) },
       products: {
         findMany: jest.fn().mockResolvedValue([productRow]),

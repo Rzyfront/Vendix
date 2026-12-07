@@ -1615,6 +1615,47 @@ describe('ProductsService', () => {
       expect(pos.data.map((p: any) => p.variant_count)).toEqual([0, 3, 0]);
     });
 
+    it('QUI-432: el POS muestra un combo con los combos que alcanzan sus productos incluidos (agotado si falta uno)', async () => {
+      const rows = [
+        { id: 10, name: 'Combo A', stock_levels: [], track_inventory: false, is_combo: true, _count: {} },
+        { id: 11, name: 'Combo B', stock_levels: [], track_inventory: false, is_combo: true, _count: {} },
+        { id: 12, name: 'Vaso', track_inventory: true, _count: {},
+          stock_levels: [{ product_variant_id: null, quantity_available: 5 }] },
+      ];
+      mockPrismaService.products.findMany.mockResolvedValue(rows);
+      mockPrismaService.products.count.mockResolvedValue(rows.length);
+      mockPrismaService.stores.findUnique.mockResolvedValue({ default_location_id: 1 });
+      const item = (id: number, name: string, quantity: number) => ({
+        component_product_id: id, quantity, waste_percent: 0, waste_mode: 'percent', waste_absolute: 0,
+        component_product: { id, name, track_inventory: true, is_batch_produced: false },
+      });
+      const raw = {
+        stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+        products: { findMany: jest.fn().mockResolvedValue([{ id: 10 }, { id: 11 }]) },
+        recipes: { findMany: jest.fn().mockResolvedValue([
+          { product_id: 10, yield_quantity: 1, waste_percent: 0, items: [item(12, 'Vaso', 2)] },
+          { product_id: 11, yield_quantity: 1, waste_percent: 0, items: [item(13, 'Licuadora', 1)] },
+        ]) },
+        stock_levels: { findMany: jest.fn().mockResolvedValue([
+          { product_id: 12, quantity_available: 5 },
+        ]) },
+      };
+      (mockPrismaService as any).withoutScope = jest.fn().mockReturnValue(raw);
+
+      try {
+        const pos = await service.findAll({ page: 1, limit: 10, pos_optimized: true });
+        const byId = new Map(pos.data.map((p: any) => [p.id, p]));
+        expect(byId.get(10)).toMatchObject({
+          available_stock: 2, is_available: true, effective_track_inventory: true, track_inventory: false,
+        });
+        expect(byId.get(11)).toMatchObject({ available_stock: 0, is_available: false });
+        // A regular product keeps its own stock.
+        expect(byId.get(12)).toMatchObject({ available_stock: 5, is_available: true });
+      } finally {
+        delete (mockPrismaService as any).withoutScope;
+      }
+    });
+
     describe('exclude_plans — el editor de pedidos del POS no lista planes (SERVICE_PLAN_030)', () => {
       // Positive form (not a NOT block): a normal service has a NULL
       // service_pricing_type and must keep showing.

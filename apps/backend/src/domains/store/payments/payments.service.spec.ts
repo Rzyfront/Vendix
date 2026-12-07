@@ -5533,6 +5533,36 @@ describe('PaymentsService', () => {
       expect(tx.order_items.findMany).not.toHaveBeenCalled();
     });
 
+    it('QUI-432: un combo (fuera de restaurante) exige el stock de sus productos incluidos, nombrándolos', async () => {
+      const { order, tx } = arrangePosSale('cash');
+      order.order_items.push({
+        id: 903, product_id: 600, product_variant_id: null,
+        quantity: 2, stock_units_consumed: null, skip_kds: true,
+      } as any);
+      tx.products = { findMany: jest.fn().mockResolvedValue([
+        { id: 600, name: 'Combo licuadora', track_inventory: false, product_type: 'physical', is_combo: true },
+      ]) };
+      (tx as any).stores = { findFirst: jest.fn().mockResolvedValue({ industries: ['retail'] }) };
+      (tx as any).recipes = { findMany: jest.fn().mockResolvedValue([{
+        product_id: 600, yield_quantity: 1, waste_percent: 0,
+        items: [{
+          component_product_id: 601, quantity: 2, waste_percent: 0, waste_mode: 'percent', waste_absolute: 0,
+          component_product: { id: 601, name: 'Vaso', track_inventory: true, is_batch_produced: false },
+        }],
+      }]) };
+      assertLinesAvailableMock.mockRejectedValueOnce(
+        new VendixHttpException(ErrorCodes.INV_STOCK_INSUFFICIENT_LINES, 'Sin stock para Vaso'),
+      );
+
+      await expect(service.processPosPayment(
+        buildPosDto({ is_draft: true, requires_payment: false }), posUser,
+      )).rejects.toMatchObject({ errorCode: 'INV_STOCK_INSUFFICIENT_LINES' });
+      expect(assertLinesAvailableMock).toHaveBeenCalledWith(
+        [{ product_id: 601, quantity: 4, product_name: 'Vaso' }],
+        { orderId: 4242, tx, allowOversell: false },
+      );
+    });
+
     it('un borrador POS con stock reserva en el mismo tx antes de salir', async () => {
       const { order, tx } = arrangePosSale('cash');
       order.order_items.push({

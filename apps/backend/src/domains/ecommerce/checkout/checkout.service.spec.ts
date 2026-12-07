@@ -3005,6 +3005,119 @@ describe('CheckoutService - promotions and coupons', () => {
     });
   });
 
+  describe('QUI-432 — combo en la tienda en línea', () => {
+    const COMBO_ID = 400;
+    const VASO_ID = 401;
+    const LICUADORA_ID = 402;
+
+    function setupCombo(opts: { industries: string[]; vasoStock: number }) {
+      const combo = buildProduct({
+        id: COMBO_ID,
+        name: 'Combo licuadora',
+        product_type: 'physical',
+        track_inventory: false,
+        is_combo: true,
+      } as any);
+      prisma.products.findUnique.mockImplementation(({ where }: any) =>
+        Promise.resolve(where.id === COMBO_ID ? combo : null),
+      );
+      const raw = {
+        stores: {
+          findFirst: jest.fn().mockResolvedValue({ industries: opts.industries }),
+        },
+        products: { findMany: jest.fn().mockResolvedValue([{ id: COMBO_ID }]) },
+        recipes: {
+          findMany: jest.fn(({ where }: any) =>
+            Promise.resolve(
+              where.product_id.in.includes(COMBO_ID)
+                ? [
+                    {
+                      product_id: COMBO_ID,
+                      yield_quantity: 1,
+                      waste_percent: 0,
+                      items: [
+                        {
+                          component_product_id: VASO_ID,
+                          quantity: 2,
+                          waste_percent: 0,
+                          waste_mode: 'percent',
+                          waste_absolute: 0,
+                          component_product: {
+                            id: VASO_ID, name: 'Vaso', track_inventory: true, is_batch_produced: false,
+                          },
+                        },
+                        {
+                          component_product_id: LICUADORA_ID,
+                          quantity: 1,
+                          waste_percent: 0,
+                          waste_mode: 'percent',
+                          waste_absolute: 0,
+                          component_product: {
+                            id: LICUADORA_ID, name: 'Licuadora', track_inventory: true, is_batch_produced: false,
+                          },
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+            ),
+          ),
+        },
+      };
+      prisma.withoutScope = jest.fn().mockReturnValue(raw);
+      const validator = (service as any).stockValidatorService;
+      validator.validateAvailability.mockImplementation(
+        (productId: number, _v: unknown, qty: number) =>
+          Promise.resolve(
+            productId === VASO_ID
+              ? { isAvailable: opts.vasoStock >= qty, available: opts.vasoStock }
+              : { isAvailable: true, available: 100 },
+          ),
+      );
+      mockOrderCreate(10000);
+    }
+
+    function checkoutCombo(quantity: number) {
+      return service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: COMBO_ID, quantity }],
+      } as any);
+    }
+
+    it('reserva los productos incluidos (cantidad × combos), no el combo', async () => {
+      setupCombo({ industries: [], vasoStock: 10 });
+      await checkoutCombo(2);
+      const reserve = (service as any).stockLevelManager.reserveStock;
+      expect(reserve).toHaveBeenCalledTimes(2);
+      expect(reserve).toHaveBeenCalledWith(
+        VASO_ID, undefined, 1, 4, 'order', 1, undefined, false,
+      );
+      expect(reserve).toHaveBeenCalledWith(
+        LICUADORA_ID, undefined, 1, 2, 'order', 1, undefined, false,
+      );
+      expect(reserve).not.toHaveBeenCalledWith(
+        COMBO_ID, expect.anything(), expect.anything(), expect.anything(),
+        expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      );
+    });
+
+    it('rechaza el pago si falta un producto incluido, nombrándolo, sin crear la orden', async () => {
+      setupCombo({ industries: [], vasoStock: 3 });
+      await expect(checkoutCombo(2)).rejects.toMatchObject({
+        errorCode: ErrorCodes.ECOM_CART_003.code,
+      });
+      await expect(checkoutCombo(2)).rejects.toThrow(/Vaso/);
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+      expect((service as any).stockLevelManager.reserveStock).not.toHaveBeenCalled();
+    });
+
+    it('restaurante: el combo sigue como hoy (no reserva componentes)', async () => {
+      setupCombo({ industries: ['restaurant'], vasoStock: 0 });
+      await checkoutCombo(1);
+      expect((service as any).stockLevelManager.reserveStock).not.toHaveBeenCalled();
+    });
+  });
+
   /**
    * Impuesto opcional por tarifa de envío: el checkout (núcleo unificado y el
    * endpoint WhatsApp antiguo) congela la copia de la tarifa en la orden sin

@@ -117,6 +117,7 @@ import {
   EMPTY_SHIPPING_TAX,
   type ShippingTaxSnapshot,
 } from '../../store/shipping/utils/shipping-tax.util';
+import { loadComboLeaves } from '../../store/inventory/shared/helpers/combo-availability.helper';
 
 /**
  * QUI-INC — la fila de catálogo que `TaxesService.calculateProductTaxes`
@@ -157,6 +158,14 @@ interface CheckoutLineTaxSnapshot {
 type CheckoutOrderTx = TriggerOutboxClient & {
   orders: EcommercePrismaService['orders'];
 };
+
+/** QUI-432 — one product a combo line reserves, in stock units. */
+interface ComboReservationTarget {
+  product_id: number;
+  product_variant_id: number | null;
+  units: number;
+  name: string;
+}
 
 @Injectable()
 export class CheckoutService {
@@ -2792,11 +2801,19 @@ export class CheckoutService {
 
     // Falta de stock medida en unidades de stock: si sobra, hay que fallar
     // ANTES de crear la orden y el pago.
+    // QUI-432: a combo (outside restaurants) demands and reserves the stock
+    // of the products it includes, so a paid order never stalls at delivery.
+    const comboDemand = await this.resolveComboDemand(
+      cart_items,
+      stockUnitsByIndex,
+      cartLineDestinations,
+    );
     await this.assertPackagedStockAvailability(
       cart_items,
       stockUnitsByIndex,
       deferredPreparedProductIds,
       cartLineDestinations,
+      comboDemand,
     );
 
     // The guest customer is created only now: every cart/booking validation
@@ -3289,7 +3306,9 @@ export class CheckoutService {
     // debe salir del inventario.
     for (let index = 0; index < cart_items.length; index++) {
       const item = cart_items[index];
+      const comboParts = comboDemand[index];
       if (
+        !comboParts &&
         !this.shouldReserveStock(
           item,
           deferredPreparedProductIds,
@@ -3298,26 +3317,37 @@ export class CheckoutService {
       )
         continue;
       try {
-        // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
-        // otherwise falls back to the legacy per-product default location.
-        const location_id = await this.resolveReservationLocationId({
-          product_id: item.product_id,
-          product_variant_id: item.product_variant_id ?? null,
-        });
-        await this.stockLevelManager.reserveStock(
-          item.product_id,
-          item.product_variant_id || undefined,
-          location_id,
-          // Reservar en la unidad MÍNIMA. Vender 1 bulto de 50 kg reserva 50, no
-          // 1: el commit posterior descuenta `stock_units_consumed ?? quantity`,
-          // así que reservar `quantity` dejaría la reserva y el descuento en
-          // números distintos y el inventario se desincronizaría.
-          stockUnitsByIndex[index] ?? item.quantity,
-          'order',
-          order.id,
-          undefined,
-          false, // Already validated stock above
-        );
+        // QUI-432: a combo reserves each included product under the same
+        // order reference; the delivery commit consumes those reservations.
+        const targets = comboParts ?? [
+          {
+            product_id: item.product_id,
+            product_variant_id: item.product_variant_id ?? null,
+            units: stockUnitsByIndex[index] ?? item.quantity,
+          },
+        ];
+        for (const target of targets) {
+          // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
+          // otherwise falls back to the legacy per-product default location.
+          const location_id = await this.resolveReservationLocationId({
+            product_id: target.product_id,
+            product_variant_id: target.product_variant_id,
+          });
+          await this.stockLevelManager.reserveStock(
+            target.product_id,
+            target.product_variant_id || undefined,
+            location_id,
+            // Reservar en la unidad MÍNIMA. Vender 1 bulto de 50 kg reserva 50, no
+            // 1: el commit posterior descuenta `stock_units_consumed ?? quantity`,
+            // así que reservar `quantity` dejaría la reserva y el descuento en
+            // números distintos y el inventario se desincronizaría.
+            target.units,
+            'order',
+            order.id,
+            undefined,
+            false, // Already validated stock above
+          );
+        }
       } catch (error) {
         // QUI-557/559: mismo criterio que el POS. Un error de stock es una
         // respuesta de negocio, no un incidente. Tragarlo dejaba la orden creada
@@ -3883,11 +3913,19 @@ export class CheckoutService {
     const deferredPreparedProductIds =
       await this.getDeferredPreparedProductIds(cart_items, cartLineDestinations);
 
+    // QUI-432: a combo (outside restaurants) demands and reserves the stock
+    // of the products it includes, so a paid order never stalls at delivery.
+    const comboDemand = await this.resolveComboDemand(
+      cart_items,
+      stockUnitsByIndex,
+      cartLineDestinations,
+    );
     await this.assertPackagedStockAvailability(
       cart_items,
       stockUnitsByIndex,
       deferredPreparedProductIds,
       cartLineDestinations,
+      comboDemand,
     );
 
     // Resolve promotional + coupon discounts on the backend (same source of
@@ -4169,7 +4207,9 @@ export class CheckoutService {
     // debe salir del inventario.
     for (let index = 0; index < cart_items.length; index++) {
       const item = cart_items[index];
+      const comboParts = comboDemand[index];
       if (
+        !comboParts &&
         !this.shouldReserveStock(
           item,
           deferredPreparedProductIds,
@@ -4178,26 +4218,37 @@ export class CheckoutService {
       )
         continue;
       try {
-        // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
-        // otherwise falls back to the legacy per-product default location.
-        const location_id = await this.resolveReservationLocationId({
-          product_id: item.product_id,
-          product_variant_id: item.product_variant_id ?? null,
-        });
-        await this.stockLevelManager.reserveStock(
-          item.product_id,
-          item.product_variant_id || undefined,
-          location_id,
-          // Reservar en la unidad MÍNIMA. Vender 1 bulto de 50 kg reserva 50, no
-          // 1: el commit posterior descuenta `stock_units_consumed ?? quantity`,
-          // así que reservar `quantity` dejaría la reserva y el descuento en
-          // números distintos y el inventario se desincronizaría.
-          stockUnitsByIndex[index] ?? item.quantity,
-          'order',
-          order.id,
-          undefined,
-          false, // Already validated stock above
-        );
+        // QUI-432: a combo reserves each included product under the same
+        // order reference; the delivery commit consumes those reservations.
+        const targets = comboParts ?? [
+          {
+            product_id: item.product_id,
+            product_variant_id: item.product_variant_id ?? null,
+            units: stockUnitsByIndex[index] ?? item.quantity,
+          },
+        ];
+        for (const target of targets) {
+          // P3.4: Resolves to central warehouse when org scope = ORGANIZATION,
+          // otherwise falls back to the legacy per-product default location.
+          const location_id = await this.resolveReservationLocationId({
+            product_id: target.product_id,
+            product_variant_id: target.product_variant_id,
+          });
+          await this.stockLevelManager.reserveStock(
+            target.product_id,
+            target.product_variant_id || undefined,
+            location_id,
+            // Reservar en la unidad MÍNIMA. Vender 1 bulto de 50 kg reserva 50, no
+            // 1: el commit posterior descuenta `stock_units_consumed ?? quantity`,
+            // así que reservar `quantity` dejaría la reserva y el descuento en
+            // números distintos y el inventario se desincronizaría.
+            target.units,
+            'order',
+            order.id,
+            undefined,
+            false, // Already validated stock above
+          );
+        }
       } catch (error) {
         // Mismo criterio que el checkout principal: el error de stock sube.
         if (error instanceof VendixHttpException) {
@@ -4900,6 +4951,7 @@ export class CheckoutService {
     stockUnitsByIndex: Array<number | null>,
     deferredPreparedProductIds: Set<number>,
     lineDestinations: Array<ResolvedLineDestination | null> = [],
+    comboDemand: Array<ComboReservationTarget[] | null> = [],
   ): Promise<void> {
     if (cart_items.length === 0) return;
 
@@ -4951,6 +5003,27 @@ export class CheckoutService {
       }
     }
 
+    // QUI-432: each combo adds the demand of the products it includes, summed
+    // with any line that sells the same product on its own.
+    for (const parts of comboDemand) {
+      for (const part of parts ?? []) {
+        const key = `${part.product_id}:null`;
+        const existing = demandByStock.get(key);
+        if (existing) {
+          existing.units += part.units;
+        } else {
+          demandByStock.set(key, {
+            product_id: part.product_id,
+            product_variant_id: null,
+            units: part.units,
+            alreadyValidated: 0,
+            product: { name: part.name },
+            product_variant: null,
+          });
+        }
+      }
+    }
+
     for (const demand of demandByStock.values()) {
       // El bucle temprano ya validó `quantity` para cada línea por separado; si
       // la demanda agregada no lo supera, no hay nada nuevo que preguntar.
@@ -4974,6 +5047,60 @@ export class CheckoutService {
         );
       }
     }
+  }
+
+  /**
+   * QUI-432 — per cart line (aligned by index), the tracked products a combo
+   * line consumes, in stock units (`quantity per combo × combos`, rounded up).
+   * `null` for every other line, for restaurant stores, for combos without an
+   * active recipe, and for lines that go to production — those keep today's
+   * behavior. The delivery commit (`commitComboComponents`) consumes exactly
+   * these products under the same `('order', id)` reservation reference.
+   */
+  private async resolveComboDemand(
+    cart_items: any[],
+    stockUnitsByIndex: Array<number | null>,
+    lineDestinations: Array<ResolvedLineDestination | null> = [],
+  ): Promise<Array<ComboReservationTarget[] | null>> {
+    const demand: Array<ComboReservationTarget[] | null> = cart_items.map(
+      () => null,
+    );
+    const comboIds = cart_items
+      .filter((item: any) => item?.product?.is_combo === true)
+      .map((item: any) => Number(item.product_id));
+    if (!comboIds.length) return demand;
+    const storeId = Number(RequestContextService.getStoreId());
+    const leavesByCombo = await loadComboLeaves(
+      this.prisma.withoutScope(),
+      storeId,
+      comboIds,
+    );
+    if (!leavesByCombo.size) return demand;
+
+    cart_items.forEach((item: any, index: number) => {
+      const leaves = leavesByCombo.get(Number(item?.product_id));
+      if (
+        !leaves ||
+        !lineConsumesOwnStock({
+          fulfillment_destination: lineDestinations[index]?.destination ?? null,
+        })
+      ) {
+        return;
+      }
+      const combos = Number(stockUnitsByIndex[index] ?? item.quantity);
+      if (!(combos > 0)) return;
+      const parts = leaves
+        .filter((leaf) => leaf.track_inventory)
+        .map((leaf) => ({
+          product_id: leaf.product_id,
+          product_variant_id: null,
+          units: Math.ceil(leaf.quantity * combos - 1e-9),
+          name: leaf.name,
+        }))
+        .filter((part) => part.units > 0);
+      demand[index] = parts;
+    });
+    return demand;
   }
 
   private shouldReserveStock(

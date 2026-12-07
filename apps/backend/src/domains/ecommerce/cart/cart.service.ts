@@ -27,6 +27,7 @@ import { PromotionEngineService } from '../../store/promotions/promotion-engine/
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
+import { resolveComboAvailability } from '../../store/inventory/shared/helpers/combo-availability.helper';
 
 /**
  * CP-ECOM-PROMO-UX-001 convergence-R5: retry helpers for the cart promo
@@ -1049,6 +1050,28 @@ export class CartService {
     variant: any,
     stockUnits: number,
   ) {
+    // QUI-432: outside restaurants a combo sells the stock of the products it
+    // includes, so it is limited by the whole combos those components allow.
+    if (product?.is_combo === true) {
+      const storeId = Number(RequestContextService.getStoreId());
+      const combo = (
+        await resolveComboAvailability(this.prisma.withoutScope(), storeId, [
+          product.id,
+        ])
+      ).get(product.id);
+      if (combo) {
+        if (combo.available !== null && combo.available < stockUnits) {
+          throw new VendixHttpException(
+            ErrorCodes.ECOM_CART_003,
+            combo.available === 0
+              ? `${product.name} está agotado: falta ${combo.limiting_component}.`
+              : `Solo quedan ${combo.available} de ${product.name}.`,
+          );
+        }
+        return;
+      }
+    }
+
     const shouldTrack = this.stockValidatorService.resolveEffectiveTracking(
       product,
       variant ?? undefined,
