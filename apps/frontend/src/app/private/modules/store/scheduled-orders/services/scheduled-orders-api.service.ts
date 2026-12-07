@@ -55,6 +55,14 @@ export class ScheduledOrdersApiService {
     return this.http.patch(`${this.baseUrl}/${id}/reschedule`, { start, end });
   }
 
+  /** QUI-1012: programa una orden vendida sin programación (desde su detalle). */
+  scheduleExistingOrder(
+    orderId: number,
+    body: { start: string; end: string; notes?: string },
+  ): Observable<unknown> {
+    return this.http.post(`${this.baseUrl}/orders/${orderId}`, body);
+  }
+
   getProductionList(date: string): Observable<ProductionList> {
     const params = new HttpParams().set('date', date);
     return this.http

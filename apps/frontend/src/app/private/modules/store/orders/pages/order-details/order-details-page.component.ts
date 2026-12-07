@@ -197,6 +197,9 @@ import {
   type BadgeVariant,
 } from '../../../../../../shared/components/badge/badge.component';
 import { ScheduledFulfillmentNoticeComponent } from '../../components/scheduled-fulfillment-notice/scheduled-fulfillment-notice.component';
+import { ScheduleExistingOrderModalComponent } from '../../../scheduled-orders/components/schedule-existing-order-modal/schedule-existing-order-modal.component';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { canScheduleExistingOrder, hasActiveKitchenItems } from './schedule-existing-order.util';
 import { applyProductionOrderStatus } from '../../utils/production-order-live.util';
 import { SelectorComponent, type SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import {
@@ -1373,6 +1376,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     ProductionOrderDetailModalComponent,
     BadgeComponent,
     ScheduledFulfillmentNoticeComponent,
+    ScheduleExistingOrderModalComponent,
     TooltipComponent,
     CdkConnectedOverlay,
     CdkOverlayOrigin,
@@ -1784,6 +1788,51 @@ export class OrderDetailsPageComponent {
           this.toastService.error(extractApiErrorMessage(err));
         },
       });
+  }
+
+  /**
+   * QUI-1012 — «Programar entrega» for a sale made without a schedule. Only
+   * when the store uses scheduled orders (industry + setting), the order is
+   * still open (the backend's `SCHEDULABLE_ORDER_STATES`) and has no schedule
+   * yet (a scheduled one is moved from the agenda). The server re-validates
+   * all of it plus slot capacity and lead time.
+   */
+  private readonly menuFilter = inject(MenuFilterService);
+  readonly showScheduleExistingModal = signal(false);
+  readonly canScheduleExistingOrder = computed(() =>
+    canScheduleExistingOrder(this.order(), {
+      storeUsesScheduledOrders:
+        this.settingsFacade.settings()?.scheduled_orders?.enabled === true &&
+        this.menuFilter.industryAllowsModule('orders_scheduled'),
+      canCreate: this.hasNamedPermission('store:scheduled_orders:create'),
+    }),
+  );
+
+  /** Dishes still on the KDS: the modal warns that scheduling does not pull them. */
+  readonly scheduleExistingKitchenActive = computed(() => hasActiveKitchenItems(this.order()));
+
+  /** A scheduled order is delivered to someone: ask for the customer first. */
+  async openScheduleExistingOrder(): Promise<void> {
+    const order = this.order();
+    if (!order) return;
+    if (order.customer_id == null) {
+      const assign = await this.dialogService.confirm({
+        title: 'Asigna un cliente',
+        message:
+          'Para programar la entrega la orden necesita un cliente: a quién se entrega y a quién se le recuerda. Asígnalo y vuelve a «Programar entrega».',
+        confirmText: 'Asignar cliente',
+        cancelText: 'Cancelar',
+        confirmVariant: 'primary',
+      });
+      if (assign) await this.openChangeCustomer();
+      return;
+    }
+    this.showScheduleExistingModal.set(true);
+  }
+
+  onExistingOrderScheduled(): void {
+    this.showScheduleExistingModal.set(false);
+    this.refreshOrder();
   }
 
   /** Suggestion for finished production on cancel; null = no question. */
