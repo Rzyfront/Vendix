@@ -24,26 +24,15 @@ export class GuestBookingService {
   ) {}
 
   /**
-   * Returns the customer id the booking is created for. Existing customer of
-   * this store with that email → that customer, untouched (no data is read back
-   * and no field of the account is overwritten by an anonymous caller);
-   * otherwise a guest customer is created with the same helper the guest
-   * checkout uses.
+   * Read-only first half of the guest resolution (QUI-1095): checks the store
+   * switch and the contact data, and returns the existing customer of this
+   * store with that email (used as is: no field of the account is read back
+   * or overwritten by an anonymous caller), or `null` when the guest is new.
+   * Nothing is written, so a booking refused later (slot taken, outside the
+   * store hours) leaves no guest behind.
    */
-  async resolveCustomerId(guest?: GuestBookingDto | null): Promise<number> {
-    const storeId = RequestContextService.getContext()?.store_id;
-    // Without a resolvable store the switch cannot be verified: fail closed.
-    if (!storeId || !(await this.isAllowed(storeId))) {
-      throw new VendixHttpException(ErrorCodes.STATION_BOOKING_013);
-    }
-
-    const name = guest?.name?.trim();
-    const email = guest?.email?.trim();
-    const phone = guest?.phone?.trim();
-    if (!name || !email || !phone || !EMAIL_PATTERN.test(email)) {
-      throw new VendixHttpException(ErrorCodes.STATION_BOOKING_014);
-    }
-
+  async findCustomerId(guest?: GuestBookingDto | null): Promise<number | null> {
+    const { storeId, email } = await this.assertGuest(guest);
     const existing = await this.globalPrisma.users.findFirst({
       where: {
         email: emailEquals(email),
@@ -53,8 +42,15 @@ export class GuestBookingService {
       },
       select: { id: true },
     });
-    if (existing) return existing.id;
+    return existing?.id ?? null;
+  }
 
+  /**
+   * Second half: creates the guest customer with the same helper the guest
+   * checkout uses. Called by the booking only after its slot was validated.
+   */
+  async createCustomerId(guest?: GuestBookingDto | null): Promise<number> {
+    const { storeId, name, email, phone } = await this.assertGuest(guest);
     const [firstName, ...rest] = name.split(/\s+/);
     // The phone is NOT handed to the helper: it also matches (and rewrites)
     // customers by phone, which would attach the booking to a stranger's account.
@@ -76,6 +72,23 @@ export class GuestBookingService {
       });
     }
     return resolved.customer_id;
+  }
+
+  /** Store switch (403 `STATION_BOOKING_013`) and contact data (400 `STATION_BOOKING_014`). */
+  private async assertGuest(guest?: GuestBookingDto | null) {
+    const storeId = RequestContextService.getContext()?.store_id;
+    // Without a resolvable store the switch cannot be verified: fail closed.
+    if (!storeId || !(await this.isAllowed(storeId))) {
+      throw new VendixHttpException(ErrorCodes.STATION_BOOKING_013);
+    }
+
+    const name = guest?.name?.trim();
+    const email = guest?.email?.trim();
+    const phone = guest?.phone?.trim();
+    if (!name || !email || !phone || !EMAIL_PATTERN.test(email)) {
+      throw new VendixHttpException(ErrorCodes.STATION_BOOKING_014);
+    }
+    return { storeId, name, email, phone };
   }
 
   /**
