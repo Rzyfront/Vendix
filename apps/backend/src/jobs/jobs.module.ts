@@ -7,7 +7,8 @@ import { LayawayOverdueJob } from './layaway-overdue.job';
 import { LayawayRemindersJob } from './layaway-reminders.job';
 import { DepreciationMonthlyJob } from './depreciation-monthly.job';
 import { DataRetentionJob } from './data-retention.job';
-import { CertificateExpiryAlertJob } from './certificate-expiry-alert.job';
+import { FiscalAlertsJob } from './fiscal-alerts.job';
+import { PlatformNotificationsModule } from '../domains/superadmin/platform-notifications/platform-notifications.module';
 import { AccountingEntryFailuresAlertJob } from './accounting-entry-failures-alert.job';
 import { PosLineGrossInvariantAuditJob } from './pos-line-gross-invariant-audit.job';
 import { DomainProvisioningJob } from './domain-provisioning.job';
@@ -88,6 +89,8 @@ import { ServiceAllocationModule } from '../domains/store/reservations/service-a
     ResponseModule,
     WeeklyReportModule,
     NotificationsModule,
+    // QUI-1083 — FiscalAlertsJob writes the internal digest to the super-admin feed.
+    PlatformNotificationsModule,
     MembershipAccessModule,
     SettingsModule,
     // Brings DianTestService for the habilitación batch re-poll job.
@@ -107,7 +110,7 @@ import { ServiceAllocationModule } from '../domains/store/reservations/service-a
     LayawayRemindersJob,
     DepreciationMonthlyJob,
     DataRetentionJob,
-    CertificateExpiryAlertJob,
+    FiscalAlertsJob,
     AccountingEntryFailuresAlertJob,
     PosLineGrossInvariantAuditJob,
     DomainProvisioningJob,

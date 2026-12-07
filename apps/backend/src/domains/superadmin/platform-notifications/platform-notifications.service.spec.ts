@@ -43,8 +43,14 @@ describe('PlatformNotificationsService', () => {
     return { text: String(q.sql).replace(/\s+/g, ' '), values: q.values };
   };
 
-  it('el catálogo de plataforma contiene los tipos de PQR', () => {
-    expect(PLATFORM_NOTIFICATION_TYPES).toEqual(['pqr_new', 'pqr_update']);
+  it('el catálogo de plataforma contiene los tipos de PQR y las alertas fiscales (QUI-1083)', () => {
+    expect(PLATFORM_NOTIFICATION_TYPES).toEqual([
+      'pqr_new',
+      'pqr_update',
+      'certificate_expiry_fiscal',
+      'resolution_range_low_fiscal',
+      'onboarding_stale_fiscal',
+    ]);
   });
 
   it('rechaza un tipo fuera del catálogo sin escribir nada', async () => {

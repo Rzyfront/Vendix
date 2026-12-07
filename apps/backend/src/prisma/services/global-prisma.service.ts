@@ -762,6 +762,12 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.dian_configurations;
   }
 
+  // QUI-1083 — `FiscalAlertsJob` reads every active numbering resolution
+  // across tenants (read-only) to warn about ranges running out.
+  get invoice_resolutions() {
+    return this.baseClient.invoice_resolutions;
+  }
+
   // Accounts Receivable models
   get accounts_receivable() {
     return this.baseClient.accounts_receivable;
