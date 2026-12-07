@@ -186,6 +186,10 @@ import {
   operationIsGoverned,
 } from '../workflows/gates/approval-gate';
 import { nextPosOrderNumber } from '../orders/utils/pos-order-number.util';
+import {
+  loadComboLeaves,
+  type ComboLeaf,
+} from '../inventory/shared/helpers/combo-availability.helper';
 
 /**
  * Multi-tarifa (Fase 5.5): snapshot por línea POS. Lleva tanto el dato
@@ -1551,6 +1555,7 @@ export class PaymentsService {
           track_inventory: boolean;
           name: string;
           product_type: string | null;
+          is_combo?: boolean | null;
         };
         const stockProductIds = Array.from(
           new Set(
@@ -1568,6 +1573,7 @@ export class PaymentsService {
                   track_inventory: true,
                   name: true,
                   product_type: true,
+                  is_combo: true,
                 },
               })
             : []
@@ -1625,6 +1631,18 @@ export class PaymentsService {
         // of 6 units each against a stock of 10 now block (12 > 10) instead
         // of each passing individually against the same 10.
         const stockDemandLines: StockDemandLine[] = [];
+        // QUI-432: outside restaurants a combo deducts the products it
+        // includes at commit; demand THOSE here so a short component blocks
+        // (or warns, with oversell) before the payment, naming the product.
+        const comboLeavesById = restaurantMode
+          ? new Map<number, ComboLeaf[]>()
+          : await loadComboLeaves(
+              tx,
+              order.store_id,
+              stockProductIds.filter(
+                (id) => stockProductById.get(id)?.is_combo === true,
+              ),
+            );
         for (const item of order.order_items as Array<{
           product_id?: number | null;
           product_variant_id?: number | null;
@@ -1648,6 +1666,19 @@ export class PaymentsService {
           // (`stock_units_consumed ?? quantity`): validar una cosa y descontar
           // otra dejaba pasar o bloquear ventas por el número equivocado.
           const requiredStock = resolveCommittedStockUnits(item);
+
+          const comboLeaves = comboLeavesById.get(item.product_id);
+          if (comboLeaves) {
+            for (const leaf of comboLeaves) {
+              if (!leaf.track_inventory) continue;
+              stockDemandLines.push({
+                product_id: leaf.product_id,
+                quantity: Math.ceil(leaf.quantity * requiredStock - 1e-9),
+                product_name: leaf.name,
+              });
+            }
+            continue;
+          }
 
           stockDemandLines.push({
             product_id: item.product_id,

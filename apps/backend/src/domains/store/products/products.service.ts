@@ -121,6 +121,10 @@ import {
   isPosCatalogBlockedWithoutRegister,
   registerCatalogProductsWhere,
 } from '../inventory/shared/helpers/pos-stock-scope.helper';
+import {
+  resolveComboAvailability,
+  type ComboAvailability,
+} from '../inventory/shared/helpers/combo-availability.helper';
 import { resolveProductLowStockThreshold } from '../inventory/shared/helpers/low-stock-threshold.helper';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import type { StoreSettings } from '../settings/interfaces/store-settings.interface';
@@ -3463,6 +3467,20 @@ export class ProductsService {
 
     // Para POS optimizado, retornar productos directamente con imágenes firmadas
     if (pos_optimized) {
+      // QUI-432: outside restaurants a combo sells the stock of the products
+      // it includes; the card shows the whole combos they allow, read from
+      // the same displayable stock scope as every other product.
+      const comboAvailability =
+        context?.store_id && products.some((p: any) => p.is_combo === true)
+          ? await resolveComboAvailability(
+              this.prisma.withoutScope(),
+              context.store_id,
+              products
+                .filter((p: any) => p.is_combo === true)
+                .map((p: any) => p.id),
+              { stockLevelsWhere: posStockLevelsWhere ?? null },
+            )
+          : new Map<number, ComboAvailability>();
       const productsWithSignedImages = await Promise.all(
         products.map(async (product) => {
           const raw_image_url = product.product_images?.[0]?.image_url || null;
@@ -3543,9 +3561,14 @@ export class ProductsService {
             (s: number, l: any) => s + (l.quantity_available ?? 0),
             0,
           );
+          const comboAvailable =
+            comboAvailability.get(product.id)?.available ?? null;
+          const productTracking =
+            comboAvailable !== null || !!product.track_inventory;
+          const productStockAvailable = comboAvailable ?? productStockQty;
           const productIsAvailable = hasVariantsRaw
             ? product_variants.some((v: any) => v.is_available)
-            : !product.track_inventory || productStockQty > 0;
+            : !productTracking || productStockAvailable > 0;
 
           const activePromotion =
             activePromotionsByProductId.get(product.id) ?? null;
@@ -3567,10 +3590,10 @@ export class ProductsService {
             min_stock_level: product.min_stock_level,
             reorder_point: product.reorder_point,
             low_stock_threshold: lowStockThreshold,
-            stock_quantity: productStockQty,
-            available_stock: product.track_inventory ? productStockQty : null,
+            stock_quantity: productStockAvailable,
+            available_stock: productTracking ? productStockAvailable : null,
             is_available: productIsAvailable,
-            effective_track_inventory: product.track_inventory,
+            effective_track_inventory: productTracking,
             state: product.state,
             pricing_type: String(product.pricing_type),
             product_type: product.product_type,
