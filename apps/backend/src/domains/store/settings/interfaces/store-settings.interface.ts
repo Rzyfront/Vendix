@@ -201,6 +201,9 @@ export interface EcommerceSettings {
     // Opt-in: comprobante obligatorio para bank_transfer en el checkout
     // ecommerce (voucher siempre opcional). Ausente ⇒ opcional (default `false`).
     require_payment_receipt?: boolean;
+    // Opt-in (QUI-1138): paso «¿Se te olvidó algo?» antes de pagar.
+    // Ausente o `enabled !== true` ⇒ el checkout no cambia.
+    cross_sell?: EcommerceCrossSellSettings;
   };
   orders?: {
     // Opt-out: oculta la barra de progreso de seguimiento en la vista
@@ -1549,4 +1552,18 @@ export interface DispatchSettings {
   enable_dispatch_with_remision?: boolean;
   enable_dispatch_direct_delivery?: boolean;
   enable_dispatch_to_pool?: boolean;
+}
+
+/**
+ * Venta cruzada antes de pagar (QUI-1138). Productos puntuales y/o categorías
+ * que se sugieren en el checkout de la tienda en línea.
+ */
+export interface EcommerceCrossSellSettings {
+  enabled?: boolean;
+  /** Título del paso; vacío ⇒ «¿Se te olvidó algo?». */
+  title?: string;
+  product_ids?: number[];
+  category_ids?: number[];
+  /** Máximo de productos a mostrar; ausente ⇒ 6. */
+  max_items?: number;
 }

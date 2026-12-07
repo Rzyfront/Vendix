@@ -22,6 +22,10 @@ import { ShippingMethodsService } from '../settings/shipping/services/shipping-m
 import { EcommerceService } from './services/ecommerce.service';
 import { ProductService } from '../products/services/product.service';
 import { CategoriesService } from '../products/services/categories.service';
+import {
+  DEFAULT_CROSS_SELL_MAX_ITEMS,
+  DEFAULT_CROSS_SELL_TITLE,
+} from '../../../../shared/utils/checkout-cross-sell.util';
 import { BrandsService } from '../products/services/brands.service';
 import {
   EcommerceSettings,
@@ -649,6 +653,17 @@ export class EcommerceComponent {
         require_registration: [false],
         allow_guest_booking: [false],
         require_payment_receipt: [false],
+        // QUI-1138: «¿Se te olvidó algo?» antes de pagar. Apagado por defecto.
+        cross_sell: this.fb.group({
+          enabled: [false],
+          title: [DEFAULT_CROSS_SELL_TITLE, [Validators.maxLength(80)]],
+          product_ids: [[] as number[]],
+          category_ids: [[] as number[]],
+          max_items: [
+            DEFAULT_CROSS_SELL_MAX_ITEMS,
+            [Validators.required, Validators.min(1), Validators.max(12)],
+          ],
+        }),
       }),
 
       // Pedidos (vista pública /pedido/:token) — opt-out: apagar = visible.
@@ -764,6 +779,24 @@ export class EcommerceComponent {
   }
   get requirePaymentReceiptControl() {
     return this.checkoutGroup.get('require_payment_receipt') as any;
+  }
+  get crossSellGroup(): FormGroup {
+    return this.checkoutGroup.get('cross_sell') as FormGroup;
+  }
+  get crossSellEnabledControl(): FormControl<boolean> {
+    return this.crossSellGroup.get('enabled') as FormControl<boolean>;
+  }
+  get crossSellTitleControl(): FormControl<string> {
+    return this.crossSellGroup.get('title') as FormControl<string>;
+  }
+  get crossSellProductIdsControl(): FormControl<number[]> {
+    return this.crossSellGroup.get('product_ids') as FormControl<number[]>;
+  }
+  get crossSellCategoryIdsControl(): FormControl<number[]> {
+    return this.crossSellGroup.get('category_ids') as FormControl<number[]>;
+  }
+  get crossSellMaxItemsControl(): FormControl<number> {
+    return this.crossSellGroup.get('max_items') as FormControl<number>;
   }
   get ordersGroup(): FormGroup {
     return this.settingsForm.get('orders') as FormGroup;
@@ -1605,6 +1638,13 @@ export class EcommerceComponent {
     // Preparar el objeto de configuración (strip confirm_whatsapp_number — frontend-only)
     const { confirm_whatsapp_number, ...checkoutPayload } =
       this.settingsForm.value.checkout;
+    // QUI-1138: el input numérico puede entregar texto; se guarda como entero.
+    if (checkoutPayload.cross_sell) {
+      checkoutPayload.cross_sell = {
+        ...checkoutPayload.cross_sell,
+        max_items: Number(checkoutPayload.cross_sell.max_items),
+      };
+    }
     // F-012: si el footer ya se persistió vía saveFooterOnly(), se omite
     // del payload general para que se guarde una sola vez (un solo PATCH
     // con footer y un solo toast "Footer guardado").

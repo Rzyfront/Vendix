@@ -92,6 +92,14 @@ export interface EcommerceSettings {
     whatsapp_number?: string;
     whatsapp_pitch?: string;
     require_payment_receipt?: boolean;
+    /** QUI-1138: «¿Se te olvidó algo?» antes de pagar. Apagado por defecto. */
+    cross_sell?: {
+      enabled?: boolean;
+      title?: string;
+      product_ids?: number[];
+      category_ids?: number[];
+      max_items?: number;
+    };
   };
 
   // Pedidos (vista pública /pedido/:token)

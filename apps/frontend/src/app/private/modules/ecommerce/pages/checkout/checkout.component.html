@@ -1551,11 +1551,24 @@
     </div>
   }
 
+  <!-- QUI-1138: «¿Se te olvidó algo?» antes de pagar. Va antes de la vista
+       rápida para que el selector de variantes quede encima del panel. -->
+  <app-checkout-cross-sell-panel
+    [(isOpen)]="crossSellOpen"
+    [title]="crossSellTitle()"
+    [products]="crossSellProducts()"
+    [addedIds]="crossSellAddedIds()"
+    [addingId]="crossSellAddingId()"
+    [subtotal]="crossSellSubtotal()"
+    (add)="onCrossSellAdd($event)"
+    (continue)="onCrossSellContinue()"
+  />
+
   <app-product-quick-view-modal
     [isOpen]="quickViewOpen()"
     [productSlug]="selectedProductSlug()"
     (closed)="quickViewOpen.set(false)"
-    (addedToCart)="onAddToCartFromSlider($event)"
+    (addedToCart)="onQuickViewAddedToCart($event)"
   />
 
   <app-guest-checkout-data-modal
