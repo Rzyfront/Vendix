@@ -31,6 +31,8 @@ import {
   ServiceSessionDepositDto,
   ServiceSessionTransitionDto,
   SettleServiceSessionDto,
+  CancelServiceSessionDto,
+  DepositQuoteQueryDto,
 } from './dto/service-session.dto';
 import { ReissueServiceSessionLinkDto } from './dto/reissue-service-session-link.dto';
 import { ServiceSessionsService } from './service-sessions.service';
@@ -65,6 +67,13 @@ export class ServiceSessionsController {
     return this.response.success(await this.sessions.assessProviders(query.station_id, end));
   }
 
+  /** Paquete estaciones: anticipo mínimo para abrir esta estación con este servicio. */
+  @Get('deposit-quote')
+  @Permissions('store:reservations:read')
+  async depositQuote(@Query() query: DepositQuoteQueryDto) {
+    return this.response.success(await this.sessions.depositQuote(query));
+  }
+
   @Get('intake-template')
   @Permissions('store:reservations:read')
   async intakeTemplate(@Query() query: ServiceIntakeQueryDto) {
@@ -90,6 +99,13 @@ export class ServiceSessionsController {
   @Permissions('store:reservations:close_with_balance')
   async closePending(@Param('id', ParseIntPipe) id: number) {
     return this.response.updated(await this.sessions.closePending(id), 'Atención cerrada con saldo por cobrar');
+  }
+
+  /** Paquete estaciones (S5): cancelar la atención decidiendo qué pasa con el anticipo. */
+  @Post(':id/cancel')
+  @Permissions('store:reservations:cancel_session')
+  async cancel(@Param('id', ParseIntPipe) id: number, @Body() dto: CancelServiceSessionDto) {
+    return this.response.updated(await this.sessions.cancelSession(id, dto), 'Atención cancelada');
   }
 
   @Patch(':id/extend')

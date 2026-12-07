@@ -1200,6 +1200,12 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/service-sessions/:id/close-pending',
       method: 'POST',
     },
+    {
+      name: 'store:reservations:cancel_session',
+      description: 'Cancelar una atención de estación decidiendo qué pasa con el anticipo',
+      path: '/api/store/service-sessions/:id/cancel',
+      method: 'POST',
+    },
 
     // ===== Business hours (appointment redesign phase 1) =====
     {

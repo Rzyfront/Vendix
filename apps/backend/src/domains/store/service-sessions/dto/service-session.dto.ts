@@ -100,6 +100,63 @@ export class SettleServiceSessionDto {
   request_id: string;
 }
 
+/**
+ * Paquete estaciones (S5): body of `POST store/service-sessions/:id/cancel`. With a deposit still held the
+ * decision is mandatory: refund it, leave it as credit, or retain part (or all) of it as "Gastos de reserva".
+ */
+export class CancelServiceSessionDto {
+  @IsString()
+  @MinLength(8)
+  @MaxLength(100)
+  request_id: string;
+
+  @IsOptional()
+  @IsIn(['refund', 'credit', 'retain'], { message: 'La decisión del anticipo es devolver, dejar como saldo a favor o retener' })
+  deposit_action?: 'refund' | 'credit' | 'retain';
+
+  @IsOptional()
+  @IsIn(Object.values(payment_methods_type_enum), { message: 'El método de pago no es válido' })
+  refund_method?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  store_payment_method_id?: number;
+
+  /** Amount retained as "Gastos de reserva" (retain only). Defaults to the whole deposit held; the rest stays as credit. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  retain_amount?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  public_text?: string;
+}
+
+/** Paquete estaciones: query of `GET store/service-sessions/deposit-quote`. */
+export class DepositQuoteQueryDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  station_id: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  product_id?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  product_variant_id?: number;
+}
+
 export class OpenServiceSessionDto {
   @IsOptional()
   @Type(() => Number)
