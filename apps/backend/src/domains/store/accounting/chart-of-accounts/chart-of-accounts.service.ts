@@ -5,6 +5,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { CreateAccountDto } from './dto/create-account.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 import { QueryAccountDto } from './dto/query-account.dto';
+import { EntryLinesDelegate, withMovementFlags } from './movement-flags.util';
 import { Prisma } from '@prisma/client';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 
@@ -160,7 +161,12 @@ export class ChartOfAccountsService {
     ]);
 
     return {
-      data,
+      data: query.with_movements
+        ? await withMovementFlags(
+            this.prisma.accounting_entry_lines as unknown as EntryLinesDelegate,
+            data,
+          )
+        : data,
       meta: {
         total,
         page,

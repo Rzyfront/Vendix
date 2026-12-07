@@ -1163,6 +1163,42 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
  * Adding a mapping key with a new event prefix only requires one entry here;
  * anything missing degrades to the raw prefix instead of breaking the catalog.
  */
+/**
+ * Whether the account a mapping points to can take the automatic entry, read
+ * up front so the screen flags broken rows before anyone edits them. Same
+ * three failures `assertAccountsUsableForMapping` rejects on save (QUI-1112),
+ * in the same order: missing from the entity's PUC, inactive, grouping.
+ */
+export type MappingAccountStatus =
+  | 'ok'
+  | 'missing'
+  | 'inactive'
+  | 'not_postable';
+
+export function mappingAccountStatus(
+  account?: { is_active: boolean; accepts_entries: boolean } | null,
+): MappingAccountStatus {
+  if (!account) return 'missing';
+  if (!account.is_active) return 'inactive';
+  if (!account.accepts_entries) return 'not_postable';
+  return 'ok';
+}
+
+const MAPPED_ACCOUNT_SELECT = {
+  id: true,
+  code: true,
+  name: true,
+  is_active: true,
+  accepts_entries: true,
+} as const;
+
+interface ResolvedMappingAccount {
+  account_code: string;
+  account_id: number;
+  description: string;
+  account_status: MappingAccountStatus;
+}
+
 export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'ap.payment': 'Pago de CxP',
   'ap.write_off': 'Castigo de CxP',
@@ -1468,6 +1504,7 @@ export class AccountMappingService {
       account_id?: number;
       description: string;
       source: 'store' | 'organization' | 'default';
+      account_status: MappingAccountStatus;
     }>
   > {
     const base_client = this.prisma.withoutScope();
@@ -1488,9 +1525,7 @@ export class AccountMappingService {
             is_active: true,
             ...(prefix && { mapping_key: { startsWith: prefix } }),
           },
-          include: {
-            account: { select: { id: true, code: true, name: true } },
-          },
+          include: { account: { select: MAPPED_ACCOUNT_SELECT } },
         });
 
     // Fetch store-level mappings if store_id provided
@@ -1503,33 +1538,29 @@ export class AccountMappingService {
           is_active: true,
           ...(prefix && { mapping_key: { startsWith: prefix } }),
         },
-        include: { account: { select: { id: true, code: true, name: true } } },
+        include: { account: { select: MAPPED_ACCOUNT_SELECT } },
       });
     }
 
     // Build org map
-    const org_map = new Map<
-      string,
-      { account_code: string; account_id: number; description: string }
-    >();
+    const org_map = new Map<string, ResolvedMappingAccount>();
     for (const m of org_mappings) {
       org_map.set(m.mapping_key, {
         account_code: m.account.code,
         account_id: m.account.id,
         description: m.account.name,
+        account_status: mappingAccountStatus(m.account),
       });
     }
 
     // Build store map
-    const store_map = new Map<
-      string,
-      { account_code: string; account_id: number; description: string }
-    >();
+    const store_map = new Map<string, ResolvedMappingAccount>();
     for (const m of store_mappings) {
       store_map.set(m.mapping_key, {
         account_code: m.account.code,
         account_id: m.account.id,
         description: m.account.name,
+        account_status: mappingAccountStatus(m.account),
       });
     }
 
@@ -1545,7 +1576,10 @@ export class AccountMappingService {
     // We scope the lookup to the accounting_entity that the cascade would
     // target if the user actually persisted a default value. This matches
     // ORG vs STORE operating_scope behavior in `chart_of_accounts`.
-    let default_account_id_by_code = new Map<string, number>();
+    const default_account_by_code = new Map<
+      string,
+      { id: number; is_active: boolean; accepts_entries: boolean }
+    >();
     try {
       const accountingEntity =
         await this.fiscalScopeService.resolveAccountingEntityForFiscal({
@@ -1563,11 +1597,16 @@ export class AccountMappingService {
             accounting_entity_id: accountingEntity.id,
             code: { in: default_codes },
           },
-          select: { id: true, code: true },
+          select: {
+            id: true,
+            code: true,
+            is_active: true,
+            accepts_entries: true,
+          },
         });
 
         for (const acc of default_accounts) {
-          default_account_id_by_code.set(acc.code, acc.id);
+          default_account_by_code.set(acc.code, acc);
         }
       }
     } catch (err) {
@@ -1589,6 +1628,7 @@ export class AccountMappingService {
           account_id: store_entry.account_id,
           description: store_entry.description,
           source: 'store' as const,
+          account_status: store_entry.account_status,
         };
       }
 
@@ -1601,6 +1641,7 @@ export class AccountMappingService {
           account_id: org_entry.account_id,
           description: org_entry.description,
           source: 'organization' as const,
+          account_status: org_entry.account_status,
         };
       }
 
@@ -1608,15 +1649,14 @@ export class AccountMappingService {
       // PUC code already exists in chart_of_accounts; otherwise leave it
       // undefined (frontend will handle missing id).
       const default_entry = DEFAULT_ACCOUNT_MAPPINGS[mapping_key];
-      const default_account_id = default_account_id_by_code.get(
-        default_entry.code,
-      );
+      const default_account = default_account_by_code.get(default_entry.code);
       return {
         mapping_key,
         account_code: default_entry.code,
-        account_id: default_account_id,
+        account_id: default_account?.id,
         description: default_entry.description,
         source: 'default' as const,
+        account_status: mappingAccountStatus(default_account),
       };
     });
 
