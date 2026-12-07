@@ -1313,6 +1313,16 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
     expect(recipesMock.explodeBom).not.toHaveBeenCalled();
   });
 
+  it('an active recipe without components keeps today behavior instead of committing at cost 0', async () => {
+    setup(['retail'], {
+      products: { id: COMBO, track_inventory: true, product_type: 'physical', name: 'Combo', is_combo: true },
+    });
+    levels[COMBO] = 10;
+    recipesMock.explodeBom.mockResolvedValue([]);
+    await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(deductions()).toEqual([[COMBO, -2]]);
+  });
+
   it('restaurants keep their kitchen flow: a prepared combo is not exploded here', async () => {
     setup(['restaurant'], {
       products: { id: COMBO, track_inventory: true, product_type: 'prepared', name: 'Combo', is_combo: true },

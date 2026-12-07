@@ -23,6 +23,16 @@ describe('ComboComponentsService (QUI-432)', () => {
     prisma = {
       product_variants: { count: jest.fn().mockResolvedValue(0) },
       recipes: { findFirst: jest.fn() },
+      products: {
+        findMany: jest.fn(async ({ where }: any) =>
+          where.id.in.map((id: number) => ({
+            id,
+            name: `Producto ${id}`,
+            state: 'active',
+            _count: { product_variants: 0 },
+          })),
+        ),
+      },
     };
     recipes = {
       create: jest.fn().mockResolvedValue({ id: 40 }),
@@ -59,15 +69,40 @@ describe('ComboComponentsService (QUI-432)', () => {
       { product_id: 202, quantity: 2 },
     ]);
 
+    // Created inactive and activated only after its components were stored.
     expect(recipes.create).toHaveBeenCalledWith({
       product_id: 5,
       yield_quantity: 1,
       yield_unit: 'unidad',
+      is_active: false,
     });
     expect(recipes.replaceItems).toHaveBeenCalledWith(40, [
       { component_product_id: 201, quantity: 1 },
       { component_product_id: 202, quantity: 2 },
     ]);
+    expect(recipes.restore).toHaveBeenCalledWith(40);
+    expect(recipes.restore.mock.invocationCallOrder[0]).toBeGreaterThan(
+      recipes.replaceItems.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('a failed first save leaves the new recipe inactive (never an empty active combo)', async () => {
+    prisma.recipes.findFirst.mockResolvedValueOnce(null);
+    recipes.replaceItems.mockRejectedValue(new Error('RECIPE_CYCLE_DETECTED'));
+    await expect(
+      service.syncComponents(5, [{ product_id: 201, quantity: 1 }]),
+    ).rejects.toThrow('RECIPE_CYCLE_DETECTED');
+    expect(recipes.create).toHaveBeenCalledWith(
+      expect.objectContaining({ is_active: false }),
+    );
+    expect(recipes.restore).not.toHaveBeenCalled();
+  });
+
+  it('an active recipe is not reactivated again on edit', async () => {
+    prisma.recipes.findFirst
+      .mockResolvedValueOnce({ id: 40, is_active: true, items: [] })
+      .mockResolvedValueOnce(storedRecipe);
+    await service.syncComponents(5, [{ product_id: 201, quantity: 1 }]);
     expect(recipes.restore).not.toHaveBeenCalled();
   });
 
@@ -128,6 +163,46 @@ describe('ComboComponentsService (QUI-432)', () => {
       service.syncComponents(5, [{ product_id: 201, quantity: 1 }]),
     ).rejects.toMatchObject({ errorCode: 'RECIPE_VARIANT_REQUIRED' });
     expect(recipes.replaceItems).not.toHaveBeenCalled();
+  });
+
+  it('a product repeated in two rows is rejected before anything is written', async () => {
+    await expect(
+      service.assertComponentsValid([
+        { product_id: 201, quantity: 1 },
+        { product_id: 201, quantity: 2 },
+      ]),
+    ).rejects.toMatchObject({ errorCode: 'RECIPE_ITEM_DUP' });
+    expect(recipes.create).not.toHaveBeenCalled();
+  });
+
+  it('a missing or archived component is rejected', async () => {
+    prisma.products.findMany.mockResolvedValue([
+      { id: 201, name: 'Viejo', state: 'archived', _count: { product_variants: 0 } },
+    ]);
+    await expect(
+      service.assertComponentsValid([
+        { product_id: 201, quantity: 1 },
+      ]),
+    ).rejects.toMatchObject({ errorCode: 'RECIPE_COMPONENT_NOT_FOUND' });
+    prisma.products.findMany.mockResolvedValue([]);
+    await expect(
+      service.assertComponentsValid([{ product_id: 999, quantity: 1 }]),
+    ).rejects.toMatchObject({ errorCode: 'RECIPE_COMPONENT_NOT_FOUND' });
+  });
+
+  it('a component with variants, the combo itself or a zero quantity is rejected', async () => {
+    prisma.products.findMany.mockResolvedValue([
+      { id: 201, name: 'Camiseta', state: 'active', _count: { product_variants: 3 } },
+    ]);
+    await expect(
+      service.assertComponentsValid([{ product_id: 201, quantity: 1 }]),
+    ).rejects.toMatchObject({ errorCode: 'RECIPE_COMPONENT_HAS_VARIANTS' });
+    await expect(
+      service.assertComponentsValid([{ product_id: 5, quantity: 1 }], 5),
+    ).rejects.toMatchObject({ errorCode: 'RECIPE_SELF_REFERENCE' });
+    await expect(
+      service.assertComponentsValid([{ product_id: 201, quantity: 0 }]),
+    ).rejects.toMatchObject({ errorCode: 'RECIPE_ITEM_INVALID_QUANTITY' });
   });
 
   it('an empty list is rejected', async () => {

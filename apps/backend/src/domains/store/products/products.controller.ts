@@ -60,6 +60,20 @@ export class ProductsController {
    * the product is a combo) replace the items of its base recipe. Returned
    * with the product so the form shows exactly what was stored.
    */
+  /**
+   * QUI-432: validates the combo components BEFORE the product is persisted,
+   * so a bad list (repeated product, missing component, variants…) rejects
+   * the whole save instead of leaving a half-saved combo behind.
+   */
+  private async assertComboItems(
+    isComboRequested: boolean | undefined,
+    items: ComboItemDto[] | undefined,
+    productId?: number,
+  ): Promise<void> {
+    if (!items || isComboRequested === false) return;
+    await this.comboComponents.assertComponentsValid(items, productId);
+  }
+
   private async applyComboItems(
     product: any,
     isComboRequested: boolean | undefined,
@@ -197,6 +211,7 @@ export class ProductsController {
   ) {
     try {
       const { combo_items, ...productDto } = createProductDto;
+      await this.assertComboItems(productDto.is_combo, combo_items);
       const result = await this.applyComboItems(
         await this.productsService.create(productDto as CreateProductDto),
         productDto.is_combo,
@@ -460,6 +475,7 @@ export class ProductsController {
   ) {
     try {
       const { combo_items, ...productDto } = updateProductDto;
+      await this.assertComboItems(productDto.is_combo, combo_items, id);
       const result = await this.applyComboItems(
         await this.productsService.update(id, productDto as UpdateProductDto),
         productDto.is_combo,

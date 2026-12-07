@@ -71,6 +71,79 @@ export class ComboComponentsService {
   }
 
   /**
+   * Validates the components a combo will include WITHOUT writing anything, so
+   * the product form can reject a bad list before the product itself is
+   * persisted: at least one, quantity > 0, no repeated product, not the combo
+   * itself, and each one an existing, non-archived product of this store
+   * without variants. `productId` is omitted while creating.
+   */
+  async assertComponentsValid(
+    items: ComboComponentInput[],
+    productId?: number,
+  ): Promise<void> {
+    if (!items.length) {
+      throw new VendixHttpException(
+        ErrorCodes.RECIPE_ITEMS_REQUIRED,
+        'Agrega al menos un producto al combo.',
+      );
+    }
+    const seen = new Set<number>();
+    for (const item of items) {
+      if (!(Number(item.quantity) > 0)) {
+        throw new VendixHttpException(
+          ErrorCodes.RECIPE_ITEM_INVALID_QUANTITY,
+          'La cantidad de cada producto del combo debe ser mayor a 0.',
+        );
+      }
+      if (productId != null && item.product_id === productId) {
+        throw new VendixHttpException(
+          ErrorCodes.RECIPE_SELF_REFERENCE,
+          'Un combo no puede incluirse a sí mismo.',
+        );
+      }
+      if (seen.has(item.product_id)) {
+        throw new VendixHttpException(
+          ErrorCodes.RECIPE_ITEM_DUP,
+          'Un producto aparece dos veces en el combo: deja una sola fila y ajusta su cantidad.',
+        );
+      }
+      seen.add(item.product_id);
+    }
+
+    const ids = [...seen];
+    const found: Array<{
+      id: number;
+      name: string;
+      state: string;
+      _count: { product_variants: number };
+    }> = await this.prisma.products.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        name: true,
+        state: true,
+        _count: { select: { product_variants: true } },
+      },
+    });
+    const byId = new Map(found.map((p) => [p.id, p]));
+    for (const id of ids) {
+      const component = byId.get(id);
+      if (!component || component.state === 'archived') {
+        throw new VendixHttpException(
+          ErrorCodes.RECIPE_COMPONENT_NOT_FOUND,
+          `El producto ${id} del combo no existe o está archivado.`,
+        );
+      }
+      if (component._count.product_variants > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.RECIPE_COMPONENT_HAS_VARIANTS,
+          `«${component.name}» tiene variantes y no puede incluirse en un combo. Usa un producto simple por cada presentación.`,
+        );
+      }
+    }
+  }
+
+  /**
    * Replaces the combo's components with `items`. Creates the base recipe
    * (yield 1 unit) when missing and reactivates an inactive one. Components
    * already in the recipe keep their waste / optional / notes settings, so an
@@ -80,12 +153,7 @@ export class ComboComponentsService {
     productId: number,
     items: ComboComponentInput[],
   ): Promise<ComboComponentView[]> {
-    if (!items.length) {
-      throw new VendixHttpException(
-        ErrorCodes.RECIPE_ITEMS_REQUIRED,
-        'Agrega al menos un producto al combo.',
-      );
-    }
+    await this.assertComponentsValid(items, productId);
     const variantCount = await this.prisma.product_variants.count({
       where: { product_id: productId },
     });
@@ -117,10 +185,14 @@ export class ComboComponentsService {
     const recipeId =
       recipe?.id ??
       (
+        // Created INACTIVE: it only becomes active once its components were
+        // stored, so a failed save never leaves an empty active recipe that
+        // would sell the combo without deducting anything.
         await this.recipes.create({
           product_id: productId,
           yield_quantity: 1,
           yield_unit: 'unidad',
+          is_active: false,
         })
       ).id;
 
@@ -144,7 +216,7 @@ export class ComboComponentsService {
       };
     });
     await this.recipes.replaceItems(recipeId, merged);
-    if (recipe && !recipe.is_active) await this.recipes.restore(recipeId);
+    if (!recipe || !recipe.is_active) await this.recipes.restore(recipeId);
 
     return this.getComponents(productId);
   }

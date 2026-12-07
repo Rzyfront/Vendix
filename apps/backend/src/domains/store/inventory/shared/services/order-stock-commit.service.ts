@@ -601,6 +601,20 @@ export class OrderStockCommitService {
     const units = Number(item.stock_units_consumed ?? item.quantity);
     if (!Number.isFinite(units) || units <= 0) return done;
 
+    // Explode BEFORE claiming: an active recipe without components (e.g. a
+    // form save that failed half way) must not swallow the line with cost 0.
+    // It keeps today's own-stock behavior instead.
+    const totals = new Map<number, number>();
+    for (const leaf of await resolvers.explode(recipeId, units)) {
+      const qty = Number(leaf.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      totals.set(
+        leaf.component_product_id,
+        (totals.get(leaf.component_product_id) ?? 0) + qty,
+      );
+    }
+    if (totals.size === 0) return notHandled;
+
     const db: any = tx;
     const claimed = await db.order_items.updateMany({
       where: { id: item.id, inventory_committed: false },
@@ -622,16 +636,6 @@ export class OrderStockCommitService {
       { decrementOnHand: false },
     );
 
-    const totals = new Map<number, number>();
-    for (const leaf of await resolvers.explode(recipeId, units)) {
-      const qty = Number(leaf.quantity);
-      if (!Number.isFinite(qty) || qty <= 0) continue;
-      totals.set(
-        leaf.component_product_id,
-        (totals.get(leaf.component_product_id) ?? 0) + qty,
-      );
-    }
-    if (totals.size === 0) return { handled: true, cost: 0, committed: true };
 
     const components: Array<{
       id: number;

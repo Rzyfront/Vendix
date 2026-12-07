@@ -2546,7 +2546,13 @@ export class ProductCreatePageComponent {
       .get('is_combo')
       ?.valueChanges.pipe(takeUntilDestroyed())
       .subscribe((isCombo) => {
-        if (isCombo && !this.isRestaurant()) {
+        // Solo ante un cambio del usuario (control `dirty`): cargar un combo
+        // existente con `patchValue` nunca apaga su inventario en silencio.
+        if (
+          isCombo &&
+          !this.isRestaurant() &&
+          this.productForm.get('is_combo')?.dirty
+        ) {
           this.productForm.get('track_inventory')?.setValue(false);
         }
       });
@@ -5192,9 +5198,18 @@ export class ProductCreatePageComponent {
     };
   }
 
-  /** QUI-432: el editor de productos incluidos aplica a combos sin variantes. */
+  /**
+   * QUI-432: el editor de productos incluidos aplica a combos sin variantes
+   * fuera de restaurante. En restaurante los componentes siguen viniendo de
+   * Recetas (cocina, permisos `store:recipes:*`): nada cambia allí.
+   */
   usesComboEditor(formValue: { is_combo?: boolean; is_ingredient?: boolean }): boolean {
-    return !!formValue.is_combo && !formValue.is_ingredient && !this.hasVariants;
+    return (
+      !!formValue.is_combo &&
+      !formValue.is_ingredient &&
+      !this.hasVariants &&
+      !this.isRestaurant()
+    );
   }
 
   private comboItemsKey(rows: ComboItemRow[]): string {
@@ -5556,14 +5571,18 @@ export class ProductCreatePageComponent {
     if (this.usesComboEditor(form.getRawValue())) {
       const rows = this.comboItems();
       const valid = rows.filter((row) => row.product_id != null && row.quantity > 0);
-      if (valid.length === 0 || valid.length !== rows.length) {
+      const repeated =
+        new Set(valid.map((row) => row.product_id)).size !== valid.length;
+      if (valid.length === 0 || valid.length !== rows.length || repeated) {
         requirements.push({
           id: 'combo_items',
           label: 'Productos incluidos en el combo',
           reason:
             valid.length === 0
               ? 'Agrega al menos un producto al combo, con su cantidad.'
-              : 'Cada fila del combo necesita un producto y una cantidad mayor a 0.',
+              : repeated
+                ? 'Un producto aparece en dos filas: deja una sola y ajusta su cantidad.'
+                : 'Cada fila del combo necesita un producto y una cantidad mayor a 0.',
           severity: 'required',
           action: { label: 'Ir al combo', kind: 'scroll', target: 'combo-items-section' },
         });

@@ -3,6 +3,7 @@ import {
   requestProductionSaleSync,
   type ProductionSaleCancelledOutcome,
 } from '../../production/production-sale-sync';
+import { assertComboRestockSupported } from './utils/combo-restock.util';
 import { assertNotLodgingFolioOrder } from '../shared/lodging-folio-policy';
 import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
 import {
@@ -7002,7 +7003,7 @@ export class OrderFlowService {
         delivered_at: true,
         cancelled_at: true,
         inventory_consumed_at_fire: true,
-        products: { select: { product_type: true } },
+        products: { select: { product_type: true, is_combo: true } },
         // H2/H4 — needed to scope the ingredient-refund lookup and stamp
         // ticket_id on the disposition audit (see `disposeConsumedPreparedLeaves`
         // / `auditPreparedDispositionInTx`). Mirrors the select in `cancelOrderItem`.
@@ -7049,6 +7050,16 @@ export class OrderFlowService {
         ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
         `No se puede reversar la entrega del ítem #${orderItemId}: no está entregado`,
       );
+    }
+
+    // QUI-432: a retail combo deducted its components, not its own stock;
+    // restocking them is not supported yet (rejected instead of a no-op).
+    if (
+      destination === 'restock' &&
+      orderItem.products?.product_type !== 'prepared' &&
+      orderItem.inventory_committed
+    ) {
+      await assertComboRestockSupported(this.prisma, orderItem);
     }
 
     const trimmedReason = reason.trim();

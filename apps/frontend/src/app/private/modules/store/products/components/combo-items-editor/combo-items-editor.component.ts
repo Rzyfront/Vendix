@@ -149,9 +149,18 @@ export class ComboItemsEditorComponent {
       .subscribe((rows) => this.candidates.set(rows));
   }
 
-  /** Offered options plus the row's own product, so a saved combo always shows its names. */
+  /**
+   * Offered options plus the row's own product, so a saved combo always shows
+   * its names. A product already chosen in another row is not offered again:
+   * the same product twice must be one row with a bigger quantity.
+   */
   optionsFor(row: ComboItemRow): SelectorOption[] {
-    const options = this.baseOptions();
+    const taken = new Set(
+      this.items()
+        .filter((other) => other !== row && other.product_id != null)
+        .map((other) => other.product_id),
+    );
+    const options = this.baseOptions().filter((o) => !taken.has(o.value as number));
     if (row.product_id == null || options.some((o) => o.value === row.product_id)) {
       return options;
     }

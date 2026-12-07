@@ -53,6 +53,7 @@ describe('ProductsController', () => {
   const mockComboComponents = {
     getComponents: jest.fn(),
     syncComponents: jest.fn(),
+    assertComponentsValid: jest.fn().mockResolvedValue(undefined),
   };
 
   const mockResponseService = {
@@ -380,6 +381,39 @@ describe('ProductsController', () => {
         { id: 5, name: 'Combo', is_combo: true, combo_items: stored },
         'Producto creado exitosamente',
       );
+    });
+
+    it('an invalid component list rejects the save before the product is created', async () => {
+      const dup = new VendixHttpException(ErrorCodes.RECIPE_ITEM_DUP);
+      mockComboComponents.assertComponentsValid.mockRejectedValueOnce(dup);
+
+      await expect(
+        controller.create(
+          {
+            name: 'Combo',
+            base_price: 20000,
+            is_combo: true,
+            combo_items: [
+              { product_id: 201, quantity: 1 },
+              { product_id: 201, quantity: 1 },
+            ],
+          } as CreateProductDto,
+          mockRequest,
+        ),
+      ).rejects.toBe(dup);
+      expect(service.create).not.toHaveBeenCalled();
+      expect(mockComboComponents.syncComponents).not.toHaveBeenCalled();
+    });
+
+    it('an invalid component list rejects an edit before the product is updated', async () => {
+      const dup = new VendixHttpException(ErrorCodes.RECIPE_ITEM_DUP);
+      mockComboComponents.assertComponentsValid.mockRejectedValueOnce(dup);
+
+      await expect(
+        controller.update(5, { price: 1, combo_items: comboItems } as unknown as UpdateProductDto),
+      ).rejects.toBe(dup);
+      expect(mockComboComponents.assertComponentsValid).toHaveBeenCalledWith(comboItems, 5);
+      expect(service.update).not.toHaveBeenCalled();
     });
 
     it('update stores the components of a combo', async () => {

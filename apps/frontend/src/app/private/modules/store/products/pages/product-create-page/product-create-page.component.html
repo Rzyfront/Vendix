@@ -1098,7 +1098,11 @@
 
               @if (productForm.get("is_combo")?.value) {
                 <div id="combo-items-section" class="md:col-span-2 w-full mt-1">
-                  @if (hasVariants) {
+                  @if (isRestaurant()) {
+                    <p class="text-xs text-text-secondary">
+                      En restaurante los productos incluidos del combo se arman desde Recetas.
+                    </p>
+                  } @else if (hasVariants) {
                     <p class="text-xs text-text-secondary">
                       Este producto tiene variantes: arma los productos incluidos de cada variante desde Recetas.
                     </p>

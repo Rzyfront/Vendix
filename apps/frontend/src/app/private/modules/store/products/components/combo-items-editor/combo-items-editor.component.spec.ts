@@ -68,6 +68,26 @@ describe('ComboItemsEditorComponent', () => {
     expect(editor.items()).toEqual([{ product_id: null, quantity: 1 }]);
   });
 
+  it('a product chosen in one row is not offered again in another row', () => {
+    const fixture = create();
+    http
+      .expectOne((req) => req.url.endsWith('/store/products'))
+      .flush({
+        data: [
+          { id: 201, name: 'Hamburguesa', product_type: 'physical' },
+          { id: 204, name: 'Gaseosa', product_type: 'physical' },
+        ],
+      });
+    const editor = fixture.componentInstance;
+    editor.addRow();
+    editor.setProduct(0, 201);
+    editor.addRow();
+
+    const [first, second] = editor.items();
+    expect(editor.optionsFor(second).map((o) => o.label)).toEqual(['Gaseosa']);
+    expect(editor.optionsFor(first).map((o) => o.label)).toEqual(['Hamburguesa', 'Gaseosa']);
+  });
+
   it('a saved component outside the loaded page still shows its name', () => {
     const fixture = create();
     http.expectOne((req) => req.url.endsWith('/store/products')).flush({ data: [] });
