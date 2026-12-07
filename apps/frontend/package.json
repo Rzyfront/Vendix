@@ -40,6 +40,8 @@
         "date-fns": "^4.1.0",
         "decimal.js": "10.5.0",
         "echarts": "^6.0.0",
+        "grapesjs": "^0.23.9",
+        "grapesjs-mjml": "^1.0.8",
         "heic2any": "0.0.4",
         "lucide-angular": "^0.544.0",
         "maplibre-gl": "^6.12.0",
