@@ -137,6 +137,23 @@ export function deriveFulfillmentDisplayStatus(
   return 'scheduled';
 }
 
+/**
+ * QUI-1012: estados de una orden que aún se puede programar desde el detalle.
+ * Abiertas: creada, por pagar (crédito / anticipo), en proceso (cocina,
+ * producción, domicilio) o esperando entrega. Fuera: borrador, despachada,
+ * entregada, finalizada (venta de mostrador cerrada), cancelada y reembolsada.
+ */
+export const SCHEDULABLE_ORDER_STATES = [
+  'created',
+  'pending_payment',
+  'processing',
+  'pending_delivery',
+] as const;
+
+export function isOrderSchedulableState(state: string | null | undefined): boolean {
+  return (SCHEDULABLE_ORDER_STATES as readonly string[]).includes(String(state));
+}
+
 /** Espacio de nombres del advisory lock (primer int4) para el cupo por tienda. */
 const SCHEDULE_LOCK_NAMESPACE = 734_210;
 
@@ -412,6 +429,45 @@ export class ScheduledOrdersService {
     });
 
     return created;
+  }
+
+  /**
+   * QUI-1012: programa desde el detalle una orden que se vendió sin
+   * programación. Reusa `createForOrder` (cupo bajo el bloqueo de la tienda,
+   * anticipación, historial «Pedido programado» a nombre de quien programa).
+   * No mueve inventario: las líneas ya descontadas o enviadas a cocina quedan
+   * marcadas (`inventory_committed` / `inventory_consumed_at_fire`) y la
+   * entrega y la producción las saltan; las demás siguen apartadas hasta la
+   * entrega. Una venta cerrada (`finished`) no se reabre aquí.
+   */
+  async scheduleExistingOrder(
+    order_id: number,
+    input: { start: string; end: string; notes?: string },
+    now = new Date(),
+  ) {
+    const { store_id, user_id } = this.context();
+    return this.prisma.$transaction(async (tx: Tx) => {
+      const order = await tx.orders.findFirst({
+        where: { id: order_id, store_id },
+        select: { id: true, state: true, customer_id: true, delivery_type: true },
+      });
+      if (!order) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
+      if (!isOrderSchedulableState(order.state)) {
+        throw new VendixHttpException(ErrorCodes.SCHED_ORDER_NOT_SCHEDULABLE);
+      }
+      // Igual que en el POS: a quién se entrega y a quién se recuerda.
+      if (order.customer_id == null) {
+        throw new VendixHttpException(ErrorCodes.SCHED_CUSTOMER_REQUIRED);
+      }
+      return this.createForOrder(tx, {
+        store_id,
+        order_id: order.id,
+        schedule: { start: input.start, end: input.end, notes: input.notes },
+        delivery_type: order.delivery_type,
+        user_id,
+        now,
+      });
+    });
   }
 
   /** Cancela el agendamiento cuando la orden se cancela (antes de entregar). */

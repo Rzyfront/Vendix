@@ -20,6 +20,7 @@ import {
   AgendaQueryDto,
   ProductionListQueryDto,
   RescheduleDto,
+  ScheduleExistingOrderDto,
   TransitionScheduleDto,
 } from './dto/scheduled-orders.dto';
 
@@ -51,6 +52,20 @@ export class ScheduledOrdersController {
   async productionList(@Query() query: ProductionListQueryDto) {
     const list = await this.production.productionList(query.date);
     return this.responseService.success(list, 'Lista de producción obtenida');
+  }
+
+  /**
+   * QUI-1012: programar desde el detalle de la orden una venta hecha sin
+   * programación (antes de `:id`).
+   */
+  @Post('orders/:orderId')
+  @Permissions('store:scheduled_orders:create')
+  async scheduleExistingOrder(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Body() dto: ScheduleExistingOrderDto,
+  ) {
+    const row = await this.scheduledOrders.scheduleExistingOrder(orderId, dto);
+    return this.responseService.success(row, 'Pedido programado');
   }
 
   @Get(':id')

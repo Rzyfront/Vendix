@@ -9655,7 +9655,13 @@ export class OrderFlowService {
         kitchen_tickets: { some: {} },
         state: { in: ['processing', 'delivered'] },
         updated_at: { lte: cutoff4h },
-        NOT: { delivery_type: 'home_delivery', state: 'processing' },
+        NOT: [
+          { delivery_type: 'home_delivery', state: 'processing' },
+          // QUI-1012: a sale scheduled after the fact (from the order detail)
+          // keeps its kitchen tickets from the sale; it stays open until its
+          // slot starts instead of closing 4h after the sale.
+          { state: 'processing', fulfillment_schedule: { is: { scheduled_start: { gt: now } } } },
+        ],
       },
       select: { id: true },
     });

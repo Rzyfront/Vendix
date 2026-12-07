@@ -9342,6 +9342,20 @@ describe('OrderFlowService — ORD_FINISH_UNPAID_BALANCE_001 (guard único de sa
       expect(update).toHaveBeenCalledTimes(1);
       expect(update).toHaveBeenCalledWith(2, 'finished', expect.anything(), { source: 'job' });
     });
+
+    it('QUI-1012: el pase de restaurante (4h) no cierra un pedido programado antes de su franja', async () => {
+      const { service, prisma } = build(codPending);
+      prisma.orders.findMany = jest.fn().mockResolvedValue([]);
+      await service.autoFinishDeliveredOrders();
+      const restaurantPass = (prisma.orders.findMany as jest.Mock).mock.calls[1][0];
+      expect(restaurantPass.where.NOT).toEqual([
+        { delivery_type: 'home_delivery', state: 'processing' },
+        {
+          state: 'processing',
+          fulfillment_schedule: { is: { scheduled_start: { gt: expect.any(Date) } } },
+        },
+      ]);
+    });
   });
 });
 

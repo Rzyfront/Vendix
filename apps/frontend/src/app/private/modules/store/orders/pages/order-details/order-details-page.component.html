@@ -943,6 +943,16 @@
             [timezone]="settingsFacade.timezone()"
           />
 
+          @if (showScheduleExistingModal()) {
+            <app-schedule-existing-order-modal
+              [orderId]="orderData.id"
+              [orderNumber]="orderData.order_number"
+              [deliveryType]="orderData.delivery_type"
+              (closed)="showScheduleExistingModal.set(false)"
+              (scheduled)="onExistingOrderScheduled()"
+            />
+          }
+
           <!-- 2. ÍTEMS DE LA ORDEN (rediseño items-orden-stitch): tabla
                Producto | Cocina/Estado | Subtotal | Acciones. Todas las
                acciones del ítem viven en el menú «…» (`itemMenu`), con las
@@ -990,6 +1000,19 @@
               </div>
 
               <div class="oi-header-actions flex flex-wrap items-center justify-end gap-2" data-testid="order-items-header-actions">
+                @if (canScheduleExistingOrder()) {
+                  <app-tooltip content="Programa la fecha y hora de entrega de esta venta" color="default" size="sm">
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      (clicked)="openScheduleExistingOrder()"
+                      data-testid="schedule-existing-order"
+                    >
+                      <app-icon slot="icon" name="calendar-plus" [size]="14" />
+                      Programar entrega
+                    </app-button>
+                  </app-tooltip>
+                }
                 @if (canSendScheduledToKitchen()) {
                   <app-tooltip content="Envía a cocina los platos de este pedido programado" color="default" size="sm">
                     <app-button
