@@ -12,6 +12,7 @@ import { PrintFormatType } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
+import { PrintDialogDetectorService } from './print-dialog-detector.service';
 import {
   PrintGeometryMargins,
   resolvePrintGeometry,
@@ -224,6 +225,7 @@ export class DocumentPrintService {
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly gatewayClient = inject(PrintGatewayClientService);
   private readonly mmToPx = inject(MmToPxService);
+  private readonly printDialogDetector = inject(PrintDialogDetectorService);
 
   /** Gateway copy metadata is normalized before body expansion. */
   normalizeGatewayCopies(copies: unknown): number {
@@ -757,7 +759,13 @@ export class DocumentPrintService {
     // `afterprint` can fire the moment it returns.
     this.removeAfterPrint(iframe, view);
     view?.focus();
-    view?.print();
+    if (!view) return;
+
+    // How long print() blocked tells whether this device shows the browser
+    // dialog or prints directly (kiosk printing) — QUI-951.
+    const startedAt = performance.now();
+    view.print();
+    this.printDialogDetector.recordPrintDuration(performance.now() - startedAt);
   }
 
   /**
