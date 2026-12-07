@@ -4911,17 +4911,17 @@ export const ErrorCodes = {
   ACC_FIND_001: {
     code: 'ACC_FIND_001',
     httpStatus: 404,
-    devMessage: 'Account not found',
+    devMessage: 'La cuenta no existe en el plan de cuentas.',
   },
   ACC_FIND_002: {
     code: 'ACC_FIND_002',
     httpStatus: 404,
-    devMessage: 'Journal entry not found',
+    devMessage: 'No encontramos ese asiento contable.',
   },
   ACC_FIND_003: {
     code: 'ACC_FIND_003',
     httpStatus: 404,
-    devMessage: 'Fiscal period not found',
+    devMessage: 'No encontramos ese periodo fiscal.',
   },
   ACC_ENTRY_FAILURE_NOT_FOUND: {
     code: 'ACC_ENTRY_FAILURE_NOT_FOUND',
@@ -4932,7 +4932,7 @@ export const ErrorCodes = {
   ACC_VALIDATE_001: {
     code: 'ACC_VALIDATE_001',
     httpStatus: 400,
-    devMessage: 'Accounting validation failed',
+    devMessage: 'Los datos contables no son válidos. Revisa el formulario.',
   },
   ACC_SOURCE_DOC_001: {
     code: 'ACC_SOURCE_DOC_001',
@@ -4946,20 +4946,45 @@ export const ErrorCodes = {
     devMessage:
       'No encontramos ese documento en esta tienda. Vuelve a la lista y ábrelo de nuevo.',
   },
+  // QUI-1112 (FQ7): mapeos, PUC y asientos manuales con mensajes claros.
+  ACC_MAPPING_001: {
+    code: 'ACC_MAPPING_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta elegida no se puede usar en un mapeo: elige una cuenta auxiliar activa (las cuentas de agrupación no reciben asientos).',
+  },
+  ACC_MAPPING_002: {
+    code: 'ACC_MAPPING_002',
+    httpStatus: 400,
+    devMessage: 'El concepto del mapeo no existe en el catálogo.',
+  },
+  ACC_ACCOUNT_CODE_LOCKED: {
+    code: 'ACC_ACCOUNT_CODE_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'No se puede cambiar el código de una cuenta que ya tiene movimientos contables. Puedes cambiar su nombre, o desactivarla y crear una cuenta nueva con el código que necesitas.',
+  },
+  ACC_NOTE_CONCEPT_REQUIRED: {
+    code: 'ACC_NOTE_CONCEPT_REQUIRED',
+    httpStatus: 400,
+    devMessage:
+      'Una nota de contabilidad (asiento sin documento origen) necesita un concepto que explique el ajuste.',
+    field: 'description',
+  },
   ACC_VALIDATE_002: {
     code: 'ACC_VALIDATE_002',
     httpStatus: 400,
-    devMessage: 'Invalid date range',
+    devMessage: 'El rango de fechas no es válido.',
   },
   ACC_CONFLICT_001: {
     code: 'ACC_CONFLICT_001',
     httpStatus: 409,
-    devMessage: 'Accounting resource conflict',
+    devMessage: 'La operación contable choca con datos existentes.',
   },
   ACC_PERM_001: {
     code: 'ACC_PERM_001',
     httpStatus: 403,
-    devMessage: 'Access denied to accounting resource',
+    devMessage: 'No tienes permiso para este recurso contable.',
   },
   CHART_ALREADY_SEEDED: {
     code: 'CHART_ALREADY_SEEDED',

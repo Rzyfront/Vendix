@@ -184,6 +184,25 @@ export interface ImportedJournalEntryResult {
   line_count: number;
 }
 
+/** QUI-1112: status names in user-facing messages, never raw enum values. */
+const FISCAL_PERIOD_STATUS_LABELS: Record<string, string> = {
+  open: 'abierto',
+  closing: 'en cierre',
+  closed: 'cerrado',
+  locked: 'bloqueado',
+};
+function fiscalPeriodStatusLabel(status: string | null | undefined): string {
+  return FISCAL_PERIOD_STATUS_LABELS[String(status)] ?? String(status ?? '');
+}
+const JOURNAL_ENTRY_STATUS_LABELS: Record<string, string> = {
+  draft: 'en borrador',
+  posted: 'contabilizado',
+  voided: 'anulado',
+};
+function journalEntryStatusLabel(status: string | null | undefined): string {
+  return JOURNAL_ENTRY_STATUS_LABELS[String(status)] ?? String(status ?? '');
+}
+
 @Injectable()
 export class JournalEntriesService {
   /** FT1 · RT1.1: catálogo y resolvedor del documento origen (sin dependencias). */
@@ -478,7 +497,16 @@ export class JournalEntriesService {
       ref = refs.get(`${dto.source_type}:${Number(dto.source_id)}`) ?? null;
       if (!ref) throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
     }
-    if (!ref) return none;
+    if (!ref) {
+      // QUI-1112 (FQ7): sin documento origen, el asiento es una «Nota de
+      // contabilidad» (ajustes, saldos iniciales, cierres) y su soporte es el
+      // concepto: nunca queda sin explicación.
+      const is_manual = (dto.entry_type ?? 'manual') === 'manual';
+      if (is_manual && !dto.description?.trim()) {
+        throw new VendixHttpException(ErrorCodes.ACC_NOTE_CONCEPT_REQUIRED);
+      }
+      return none;
+    }
     const document = await this.source_documents.findDocument(
       this.raw(),
       ref,
@@ -525,7 +553,7 @@ export class JournalEntriesService {
 
     if (fiscal_period.status !== 'open') {
       throw new ConflictException(
-        `Cannot create entries in fiscal period '${fiscal_period.name}' — status is '${fiscal_period.status}'`,
+        `No se pueden crear asientos en el periodo «${fiscal_period.name}» porque está ${fiscalPeriodStatusLabel(fiscal_period.status)}.`,
       );
     }
 
@@ -535,7 +563,7 @@ export class JournalEntriesService {
     ) {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_001,
-        'Fiscal period does not belong to the resolved fiscal accounting entity',
+        'El periodo fiscal elegido no pertenece a esta contabilidad.',
       );
     }
 
@@ -552,7 +580,7 @@ export class JournalEntriesService {
     if (Math.abs(total_debit - total_credit) > 0.001) {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_001,
-        `Double-entry mismatch: total debit (${total_debit}) does not equal total credit (${total_credit})`,
+        `El asiento no cuadra: el total débito (${total_debit}) debe ser igual al total crédito (${total_credit}).`,
       );
     }
 
@@ -564,14 +592,14 @@ export class JournalEntriesService {
       if (has_debit && has_credit) {
         throw new VendixHttpException(
           ErrorCodes.ACC_VALIDATE_001,
-          'A line cannot have both debit and credit amounts',
+          'Una línea no puede tener valor en débito y en crédito a la vez.',
         );
       }
 
       if (!has_debit && !has_credit) {
         throw new VendixHttpException(
           ErrorCodes.ACC_VALIDATE_001,
-          'Each line must have either a debit or credit amount',
+          'Cada línea debe tener un valor en débito o en crédito.',
         );
       }
     }
@@ -589,7 +617,7 @@ export class JournalEntriesService {
     if (accounts.length !== new Set(account_ids).size) {
       throw new VendixHttpException(
         ErrorCodes.ACC_FIND_001,
-        'One or more accounts not found',
+        'Una o más cuentas no existen en el plan de cuentas.',
       );
     }
 
@@ -597,7 +625,7 @@ export class JournalEntriesService {
     if (non_entry_accounts.length > 0) {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_001,
-        `Accounts [${non_entry_accounts.map((a) => a.code).join(', ')}] do not accept entries`,
+        `Las cuentas ${non_entry_accounts.map((a) => a.code).join(', ')} son de agrupación y no aceptan movimientos. Usa una cuenta auxiliar.`,
       );
     }
 
@@ -687,7 +715,7 @@ export class JournalEntriesService {
     // Only allow editing draft entries
     if (entry.status !== 'draft') {
       throw new ConflictException(
-        `Cannot edit entry in '${entry.status}' status. Only draft entries can be edited.`,
+        `Este asiento está ${journalEntryStatusLabel(entry.status)}: solo se pueden editar asientos en borrador.`,
       );
     }
 
@@ -706,7 +734,7 @@ export class JournalEntriesService {
 
       if (fiscal_period.status !== 'open') {
         throw new ConflictException(
-          `Cannot move entry to fiscal period '${fiscal_period.name}' — status is '${fiscal_period.status}'`,
+          `No se puede mover el asiento al periodo «${fiscal_period.name}» porque está ${fiscalPeriodStatusLabel(fiscal_period.status)}.`,
         );
       }
 
@@ -716,7 +744,7 @@ export class JournalEntriesService {
       ) {
         throw new VendixHttpException(
           ErrorCodes.ACC_VALIDATE_001,
-          'Fiscal period does not belong to this journal entry fiscal entity',
+          'El periodo fiscal elegido no pertenece a la contabilidad de este asiento.',
         );
       }
     }
@@ -735,7 +763,7 @@ export class JournalEntriesService {
       if (Math.abs(total_debit - total_credit) > 0.001) {
         throw new VendixHttpException(
           ErrorCodes.ACC_VALIDATE_001,
-          `Double-entry mismatch: total debit (${total_debit}) does not equal total credit (${total_credit})`,
+          `El asiento no cuadra: el total débito (${total_debit}) debe ser igual al total crédito (${total_credit}).`,
         );
       }
 
@@ -750,7 +778,7 @@ export class JournalEntriesService {
       if (accounts.length !== new Set(account_ids).size) {
         throw new VendixHttpException(
           ErrorCodes.ACC_FIND_001,
-          'One or more accounts not found',
+          'Una o más cuentas no existen en el plan de cuentas.',
         );
       }
 
@@ -758,7 +786,7 @@ export class JournalEntriesService {
       if (non_entry_accounts.length > 0) {
         throw new VendixHttpException(
           ErrorCodes.ACC_VALIDATE_001,
-          `Accounts [${non_entry_accounts.map((a) => a.code).join(', ')}] do not accept entries`,
+          `Las cuentas ${non_entry_accounts.map((a) => a.code).join(', ')} son de agrupación y no aceptan movimientos. Usa una cuenta auxiliar.`,
         );
       }
 
@@ -823,7 +851,7 @@ export class JournalEntriesService {
 
     if (entry.status !== 'draft') {
       throw new ConflictException(
-        `Cannot delete entry in '${entry.status}' status. Only draft entries can be deleted.`,
+        `Este asiento está ${journalEntryStatusLabel(entry.status)}: solo se pueden eliminar asientos en borrador.`,
       );
     }
 

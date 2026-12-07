@@ -294,7 +294,7 @@ export class OrgChartOfAccountsService {
     if (storeIds.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.STORE_CONTEXT_001,
-        'Organization has no active stores',
+        'La organización no tiene tiendas activas.',
       );
     }
     return storeIds[0];

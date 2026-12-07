@@ -156,11 +156,26 @@ export interface OrgFinancialReportQuery {
 }
 
 /** F9-R4: manual entry of the organization; `store_id: null` = «Sin establecimiento». */
+/** QUI-1112: row of `GET organization/accounting/journal-entries/source-documents`. */
+export interface OrgSourceDocumentOption {
+  document_type: string;
+  document_id: number;
+  label: string;
+  reference: string | null;
+  display: string;
+  third_party_name: string | null;
+  third_party_tax_id: string | null;
+  document_date: string | null;
+}
+
 export interface OrgCreateJournalEntryDto {
   fiscal_period_id: number;
   entry_date: string;
   description?: string;
   store_id: number | null;
+  /** QUI-1112: origin picked from `searchSourceDocuments` (never free text). */
+  source_document_type?: string;
+  source_document_id?: number;
   lines: Array<{
     account_id: number;
     description?: string;
@@ -218,6 +233,19 @@ export class OrgAccountingService {
   getSourceDocumentTypes(): Observable<ApiResponse<Array<{ value: string; label: string }>>> {
     return this.http.get<ApiResponse<Array<{ value: string; label: string }>>>(
       `${this.apiUrl}/organization/accounting/journal-entries/source-document-types`,
+    );
+  }
+
+  /** QUI-1112 (FQ7): existing documents of the organization for the entry origin. */
+  searchSourceDocuments(query: {
+    document_type: string;
+    search?: string;
+  }): Observable<ApiResponse<OrgSourceDocumentOption[]>> {
+    const params: Record<string, string> = { document_type: query.document_type };
+    if (query.search) params['search'] = query.search;
+    return this.http.get<ApiResponse<OrgSourceDocumentOption[]>>(
+      `${this.apiUrl}/organization/accounting/journal-entries/source-documents`,
+      { params },
     );
   }
 

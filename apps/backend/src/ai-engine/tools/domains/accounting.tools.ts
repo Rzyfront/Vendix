@@ -597,6 +597,16 @@ export function createAccountingTools(
       );
     }
 
+    // QUI-1112 (FQ7): a manual entry without a source document is a «Nota de
+    // contabilidad»; its concept is mandatory (the backend rejects it too).
+    if (!cleanString(args.description)) {
+      return writeFailure(
+        label,
+        'Falta el concepto: un asiento manual sin documento origen es una nota de contabilidad y necesita un concepto que explique el ajuste.',
+        'Pide al usuario el concepto (ej. "Ajuste de caja enero") y repite con description.',
+      );
+    }
+
     let period: any;
     try {
       period = await deps.fiscalPeriodsService.findOne(fiscal_period_id);
@@ -1671,7 +1681,7 @@ export function createAccountingTools(
           description: {
             type: 'string',
             description:
-              'Descripción humana del asiento (ej. "Ajuste de caja enero").',
+              'Concepto obligatorio del asiento (nota de contabilidad), ej. "Ajuste de caja enero".',
           },
           lines: {
             type: 'array',
@@ -1689,7 +1699,7 @@ export function createAccountingTools(
             },
           },
         },
-        required: ['fiscal_period_id', 'lines'],
+        required: ['fiscal_period_id', 'description', 'lines'],
       },
       requiredPermissions: [PERM_JOURNAL_CREATE],
       requiresConfirmation: true,
