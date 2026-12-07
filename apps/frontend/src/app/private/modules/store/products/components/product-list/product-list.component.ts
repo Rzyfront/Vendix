@@ -190,10 +190,8 @@ export class ProductListComponent {
         { value: '', label: 'Todos los Estados' },
         { value: ProductState.ACTIVE, label: 'Activo' },
         { value: ProductState.INACTIVE, label: 'Inactivo' },
-        // Archived is intentionally omitted from the filter dropdown per the
-        // "Datos archivados" issue: archived data must not be visible or
-        // filterable from the admin UI. Admins can still access archived
-        // products via direct URL (`/admin/products/:id`) to restore them.
+        // Archived is intentionally omitted: «Archivado» = deleted (QUI-1097).
+        // It is not listed, filtered, opened for editing or restored.
       ],
     },
     {

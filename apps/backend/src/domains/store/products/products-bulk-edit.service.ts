@@ -312,6 +312,7 @@ export class ProductsBulkEditService {
 
   async preview(dto: BulkEditProductsDto): Promise<BulkEditPreviewResultDto> {
     const ids = this.dedupeIds(dto.ids);
+    this.assertNotArchivingByEdit(dto.changes);
 
     // Paso batch, réplica de `products.service.ts:1891-1894`: el sanitizer de
     // insumo puro y la normalización por tipo corren UNA vez sobre el payload
@@ -462,9 +463,12 @@ export class ProductsBulkEditService {
     const items: BulkEditPreviewItemDto[] = ids.map((id) => {
       const product = productById.get(id);
 
-      // `products.service.ts:1897-1906`: findFirst con `state != archived`;
-      // ausente o archivado ⇒ PROD_FIND_001.
+      // Mismo código que lanzará `update()` en el apply: ausente ⇒
+      // PROD_FIND_001; archivado (= eliminado, QUI-1097) ⇒ PROD_ARCHIVED_001.
       if (!product || product.state === ProductState.ARCHIVED) {
+        const error = product
+          ? ErrorCodes.PROD_ARCHIVED_001
+          : ErrorCodes.PROD_FIND_001;
         return {
           id,
           // Sin fila no hay nombre real; el backend no fabrica uno. El `id` ya
@@ -473,10 +477,8 @@ export class ProductsBulkEditService {
           sku: product?.sku ?? null,
           status: 'error',
           changes: [],
-          code: ErrorCodes.PROD_FIND_001.code,
-          message: product
-            ? 'El producto está archivado y no se puede editar'
-            : ErrorCodes.PROD_FIND_001.devMessage,
+          code: error.code,
+          message: error.devMessage,
         };
       }
 
@@ -803,6 +805,7 @@ export class ProductsBulkEditService {
     const ids = this.dedupeIds(dto.ids);
 
     // Mismas validaciones de LOTE que el preview (una vez por lote).
+    this.assertNotArchivingByEdit(dto.changes);
     await this.assertKdsBelongsToStore(dto.changes.kds_id);
     await this.assertAccountCodeUsable(dto.changes.account_code);
 
@@ -1082,7 +1085,7 @@ export class ProductsBulkEditService {
         // Idempotencia: con una acción relacional o un ajuste, un payload vacío significa
         // que nada cambia en este producto ⇒ no se llama a `update()`.
         // Producto ausente o archivado: se deja que `update()` lance el
-        // PROD_FIND_001 que el preview ya anunció.
+        // PROD_FIND_001 / PROD_ARCHIVED_001 que el preview ya anunció.
         if (
           hasRelationalActions &&
           row &&
@@ -1536,6 +1539,18 @@ export class ProductsBulkEditService {
   // ===========================================================================
   // Validaciones de lote (KDS / cuenta PUC / factor de compra)
   // ===========================================================================
+
+  /**
+   * QUI-1097 — «Archivado» = eliminado. `state: archived` en la edición masiva
+   * se rechaza para todo el lote (falla rápido, antes del preview por fila):
+   * archivar solo por `archive()`/`remove()`, que dan de baja el inventario y
+   * dejan auditoría. `update()` también lo rechaza fila por fila.
+   */
+  private assertNotArchivingByEdit(changes: BulkEditProductsDto['changes']): void {
+    if (changes?.state === ProductState.ARCHIVED) {
+      throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
+    }
+  }
 
   /**
    * `kds_id` no nulo: la estación debe existir en la tienda actual. Una vez por

@@ -87,13 +87,6 @@ export class ProductService {
   }
 
   /**
-   * Restore archived product
-   */
-  restoreProduct(id: number): Observable<Product> {
-    return this.http.patch<Product>(`${this.API_URL}/${id}/restore`, {});
-  }
-
-  /**
    * Get product statistics
    */
   getProductStats(storeId?: number): Observable<ProductStats> {

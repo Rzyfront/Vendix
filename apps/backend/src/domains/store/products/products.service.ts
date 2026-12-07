@@ -1208,6 +1208,12 @@ export class ProductsService {
     // Fase 1: pure-ingredient sanitization. Idempotent.
     let sanitizedDto = this.sanitizeIngredientPayload(createProductDto);
     try {
+      // QUI-1097: un producto nunca nace archivado (eliminado); archivar solo
+      // por `remove()`.
+      if (sanitizedDto.state === ProductState.ARCHIVED) {
+        throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
+      }
+
       // Validate service-specific constraints
       this.validateByProductType(sanitizedDto);
 
@@ -3943,19 +3949,35 @@ export class ProductsService {
   }
 
   async findOne(id: number) {
-    return this.loadProductDetail(id, { include_archived: false });
+    return this.loadProductDetail(id);
   }
 
   /**
-   * Lectura enriquecida del detalle. `findOne()` (GET público) oculta los
-   * archivados; solo `update()` la usa con `include_archived` para devolver
-   * el producto que acaba de archivar (QUI-1069). El alcance de tienda no
-   * cambia en ningún caso.
+   * QUI-1097 — «Archivado» es eliminado (soft delete). Cuando la lectura no
+   * encuentra el producto, distingue «fue eliminado» (`PROD_ARCHIVED_001`) de
+   * «no existe» (`PROD_FIND_001`), con el mismo alcance de tienda, para que el
+   * panel pueda decir «Este producto fue eliminado». Ambos responden 404.
    */
-  private async loadProductDetail(
-    id: number,
-    options: { include_archived: boolean },
-  ) {
+  private async throwProductMissing(id: number): Promise<never> {
+    const context = RequestContextService.getContext();
+    const archived = await this.prisma.products.findFirst({
+      where: {
+        id,
+        state: ProductState.ARCHIVED,
+        ...(!context?.is_super_admin && { store_id: context?.store_id }),
+      },
+      select: { id: true },
+    });
+    throw new VendixHttpException(
+      archived ? ErrorCodes.PROD_ARCHIVED_001 : ErrorCodes.PROD_FIND_001,
+    );
+  }
+
+  /**
+   * Lectura enriquecida del detalle. Nunca devuelve archivados (eliminados,
+   * QUI-1097); el alcance de tienda no cambia en ningún caso.
+   */
+  private async loadProductDetail(id: number) {
     // Obtener contexto para aplicar scope automático
     const context = RequestContextService.getContext();
     // QUI-727 (A.1) / ADR-10 — proyección por rol: `cocina` no ve dinero.
@@ -3964,10 +3986,8 @@ export class ProductsService {
     const product = await this.prisma.products.findFirst({
       where: {
         id,
-        // No mostrar productos archivados
-        ...(!options.include_archived && {
-          state: { not: ProductState.ARCHIVED },
-        }),
+        // No mostrar productos archivados (eliminados)
+        state: { not: ProductState.ARCHIVED },
         // Aplicar scope de store_id a menos que sea super admin
         ...(!context?.is_super_admin && {
           store_id: context?.store_id,
@@ -4086,7 +4106,7 @@ export class ProductsService {
     });
 
     if (!product) {
-      throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+      return this.throwProductMissing(id);
     }
 
     // Calcular stock totals dinámicamente.
@@ -4447,7 +4467,14 @@ export class ProductsService {
       });
 
       if (!existingProduct) {
-        throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
+        // QUI-1097: un archivado (eliminado) no se edita ni se reactiva.
+        return await this.throwProductMissing(id);
+      }
+
+      // QUI-1097: archivar solo por `remove()` (baja de inventario, reservas y
+      // auditoría). Ni Editar, ni edición masiva, ni carga masiva, ni Vex.
+      if (sanitizedDto.state === ProductState.ARCHIVED) {
+        throw new VendixHttpException(ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001);
       }
 
       const effectiveProductType =
@@ -5655,15 +5682,6 @@ export class ProductsService {
       // extra.
       if (options?.lean) {
         return { id: result.id, name: result.name, sku: result.sku };
-      }
-
-      // QUI-1069 — archivar desde Editar: `findOne()` oculta los archivados y
-      // respondía 404 aunque el cambio ya estaba guardado. Se relee el mismo
-      // detalle incluyendo archivados solo para este retorno.
-      if (result.state === ProductState.ARCHIVED) {
-        return await this.loadProductDetail(result.id, {
-          include_archived: true,
-        });
       }
 
       return await this.findOne(result.id);

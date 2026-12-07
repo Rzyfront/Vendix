@@ -981,24 +981,24 @@ describe('ProductsBulkEditService — categorías, marca y ajustes (QUI-753/754)
     });
 
     // Regresión review #1482 (d) / P2-2: archivado + desborde ⇒ mismo código.
-    it('producto archivado con desborde: preview y apply dan PROD_FIND_001', async () => {
+    it('producto archivado con desborde: preview y apply dan PROD_ARCHIVED_001', async () => {
       prisma.products.findMany.mockResolvedValue([
         product({ state: ProductState.ARCHIVED, profit_margin: 990 }),
       ]);
       productsService.update.mockRejectedValue(
         new VendixHttpException(
-          ErrorCodes.PROD_FIND_001,
+          ErrorCodes.PROD_ARCHIVED_001,
         ),
       );
       const changes = {
         price_adjustments: { profit_margin: { op: 'increase_amount', value: 50 } },
       };
       const preview = await service.preview(dto([1], changes));
-      expect(preview.items[0].code).toBe(ErrorCodes.PROD_FIND_001.code);
+      expect(preview.items[0].code).toBe(ErrorCodes.PROD_ARCHIVED_001.code);
       const result = await service.apply(dto([1], changes));
       expect(result.results[0]).toMatchObject({
         status: 'error',
-        code: ErrorCodes.PROD_FIND_001.code,
+        code: ErrorCodes.PROD_ARCHIVED_001.code,
       });
     });
 

@@ -1394,9 +1394,10 @@ export class ProductsBulkService {
 
     // 2. Pre-fetch existing products by SKU for this store
     const existingProducts = await this.prisma.products.findMany({
-      // Incluye archivados: un SKU de archivo que coincide con un archivado
-      // se reactiva. Un archivado ya NO ocupa slug/barcode (índices únicos
-      // parciales WHERE state <> 'archived'), pero sí sirve para reactivar.
+      // Incluye archivados solo para avisar: un SKU que coincide con un
+      // archivado (eliminado) crea un producto nuevo, nunca lo reactiva
+      // (QUI-1097). Un archivado no ocupa SKU/slug/barcode (índices únicos
+      // parciales WHERE state <> 'archived').
       where: { store_id: storeId },
       select: {
         id: true,
@@ -1422,7 +1423,7 @@ export class ProductsBulkService {
         const prev = skuMap.get(key);
         // Con varios productos por SKU gana el no archivado (el commit lo
         // actualiza); si solo hay archivados, el más reciente (updated_at,
-        // luego id mayor) se reactiva.
+        // luego id mayor) da el nombre del aviso.
         const wins =
           !prev ||
           (prev.archived && !archived) ||
@@ -1650,6 +1651,16 @@ export class ProductsBulkService {
           field: 'sku',
         });
       }
+      // QUI-1097: «Archivado» = eliminado; solo se llega con Eliminar (baja
+      // de inventario + auditoría). Se avisa en el análisis, no al confirmar.
+      if (this.isArchivedStateCell(product.state)) {
+        item.errors.push({
+          code: ErrorCodes.PROD_ARCHIVE_VIA_DELETE_001.code,
+          message:
+            'El Estado "Archivado" no se puede cargar: un producto solo se elimina con la opción Eliminar. Usa "Activo" o "Inactivo".',
+          field: 'state',
+        });
+      }
       const hasPriceCellError = cellErrors.some(
         (e) => e.field === 'base_price',
       );
@@ -1688,17 +1699,18 @@ export class ProductsBulkService {
         }
 
         // Check if SKU exists in store
+        // QUI-1097: un archivado (eliminado) nunca se reactiva; la fila
+        // crea un producto nuevo con ese SKU.
         const existing = skuMap.get(skuLower);
-        if (existing) {
-          item.action = existing.archived ? 'reactivate' : 'update';
+        if (existing && !existing.archived) {
+          item.action = 'update';
           item.existing_product_id = existing.id;
-          if (existing.archived) {
-            item.warnings.push({
-              code: 'WILL_REACTIVATE_ARCHIVED',
-              message: `El SKU corresponde al producto archivado "${existing.name}": se reactivará con los datos del archivo`,
-              field: 'sku',
-            });
-          }
+        } else if (existing) {
+          item.warnings.push({
+            code: 'ARCHIVED_SKU_CREATES_NEW',
+            message: `El SKU era del producto eliminado "${existing.name}": se creará un producto nuevo (el eliminado no se reactiva)`,
+            field: 'sku',
+          });
         }
       }
 
@@ -3426,6 +3438,11 @@ export class ProductsBulkService {
     );
   }
 
+  private isArchivedStateCell(state: unknown): boolean {
+    if (typeof state !== 'string') return false;
+    return ['archivado', 'archived'].includes(state.trim().toLowerCase());
+  }
+
   private isInactiveStateCell(state: unknown): boolean {
     if (typeof state !== 'string') return false;
     return ['inactivo', 'inactive', 'deshabilitado'].includes(
@@ -3882,24 +3899,17 @@ export class ProductsBulkService {
         // Validar datos
         await this.validateProductData(productData, storeId);
 
-        // Prefiere el NO archivado; si solo hay archivados, el más reciente
-        // se reactiva (un archivado ya no ocupa el SKU ante un activo).
-        const existingProduct =
-          (await this.prisma.products.findFirst({
-            where: {
-              store_id: storeId,
-              sku: productData.sku,
-              state: { not: 'archived' },
-            },
-          })) ??
-          (await this.prisma.products.findFirst({
-            where: {
-              store_id: storeId,
-              sku: productData.sku,
-              state: 'archived',
-            },
-            orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
-          }));
+        // QUI-1097: «Archivado» = eliminado y nunca se reactiva. Solo un
+        // producto NO archivado se actualiza; si el SKU solo lo tuvo uno
+        // eliminado, la fila crea un producto nuevo (el archivado ya no ocupa
+        // el SKU: índice único parcial `state <> 'archived'`).
+        const existingProduct = await this.prisma.products.findFirst({
+          where: {
+            store_id: storeId,
+            sku: productData.sku,
+            state: { not: 'archived' },
+          },
+        });
 
         let resultProduct;
 
@@ -4035,22 +4045,7 @@ export class ProductsBulkService {
           }
         };
 
-        if (existingProduct && existingProduct.state === 'archived') {
-          resultProduct = await this.reactivateArchivedProduct(
-            existingProduct,
-            productData,
-            storeId,
-          );
-          await applyInitialLoad(existingProduct.id);
-          await applyVariantStock(existingProduct.id);
-
-          results.push({
-            product: resultProduct,
-            status: 'success',
-            action: 'reactivate',
-            message: `Producto con SKU ${productData.sku} reactivado con los datos del archivo`,
-          });
-        } else if (existingProduct) {
+        if (existingProduct) {
           // Actualizar producto existente (sparse update: solo campos presentes)
           // Multi-tarifa ⊕ variantes: `update` no ve las variantes (se upsertan
           // aparte), así que la guarda se aplica aquí, antes de tocar nada.
@@ -4810,182 +4805,6 @@ export class ProductsBulkService {
         await this.productsService.createVariant(productId, dto as any);
       }
     }
-  }
-
-  /**
-   * Payload "set completo" para reactivar un producto archivado.
-   *
-   * Regla: parte de `mapToCreateProductDto` (lo que trae el archivo se aplica)
-   * y todo campo que ese mapper gestiona y el archivo NO trae vuelve al valor
-   * por defecto de creación (`@default` de `model products`; nullable sin
-   * default => null; listas => []). El costo es la excepción: lo administra
-   * Inventario y se conserva hasta que una entrada válida lo recalcule.
-   * Sin `store_id`: `productsService.update` no lo acepta ni lo necesita.
-   * El stock no se toca (al archivar quedó en 0).
-   */
-  private mapToReactivateProductDto(product: BulkProductItemDto): any {
-    // `variants` se queda fuera: el update no las acepta (borraría las
-    // ausentes); se emparejan por SKU aparte en `reactivateArchivedProduct`.
-    const {
-      store_id: _omit,
-      variants: _variants,
-      cost_price: _inventoryCost,
-      ...fromFile
-    } = this.mapToCreateProductDto(product, 0);
-    const defaults: Record<string, any> = {
-      barcode: null,
-      scale_code: null,
-      description: null,
-      brand_id: null,
-      category_ids: [],
-      weight: null,
-      is_on_sale: false,
-      sale_price: null,
-      state: 'active',
-      available_for_ecommerce: false,
-      is_featured: false,
-      allow_pos_price_override: false,
-      tax_category_ids: [],
-      service_duration_minutes: null,
-      service_duration_unit: null,
-      service_modality: null,
-      service_pricing_type: null,
-      requires_booking: false,
-      booking_mode: 'provider_required',
-      buffer_minutes: 0,
-      is_recurring: false,
-      service_instructions: null,
-      preparation_time_minutes: null,
-      pricing_type: 'unit',
-      is_consultation: false,
-      send_preconsultation: false,
-      consultation_template_id: null,
-      preconsultation_template_id: null,
-      has_multiple_price_tiers: false,
-      stock_uom_id: null,
-      purchase_uom_id: null,
-      price_unit_quantity: 1,
-    };
-    const dto: any = { ...fromFile };
-    for (const [field, value] of Object.entries(defaults)) {
-      if (dto[field] === undefined) dto[field] = value;
-    }
-    return dto;
-  }
-
-  /**
-   * Reactiva el producto archivado que coincide por SKU (mismo id: el
-   * historial de ventas/facturas/kardex queda intacto) y le aplica el set
-   * completo del archivo. `productsService.update` rechaza archivados
-   * (PROD_FIND_001), así que primero se cambia el estado por el prisma
-   * scoped; si el update falla se compensa devolviendo `archived`.
-   */
-  private async reactivateArchivedProduct(
-    existing: { id: number; state: any },
-    productData: BulkProductItemDto,
-    storeId: number,
-  ): Promise<any> {
-    const dto = this.mapToReactivateProductDto(productData);
-    const targetState = dto.state;
-    // Un destino `archived` no tiene sentido para reactivar: se pasa por
-    // `inactive` y el update deja el estado pedido por el archivo.
-    const transitionState = targetState === 'archived' ? 'inactive' : targetState;
-
-    // Antes de cambiar el estado: el slug efectivo y el barcode del archivo no
-    // pueden estar ocupados por otro producto NO archivado (fila falla limpia,
-    // sin P2002 crudo y sin dejar el estado cambiado).
-    if (dto.slug) {
-      const slugOwner = await this.prisma.products.findFirst({
-        where: {
-          store_id: storeId,
-          slug: dto.slug,
-          state: { not: 'archived' },
-          id: { not: existing.id },
-        },
-        select: { id: true, name: true },
-      });
-      if (slugOwner) {
-        throw new VendixHttpException(
-          ErrorCodes.PROD_DUP_001,
-          `El slug "${dto.slug}" ya lo usa el producto "${slugOwner.name}". Cambia el nombre o la columna slug.`,
-        );
-      }
-    }
-    if (dto.barcode) {
-      const barcodeOwner = await this.prisma.products.findFirst({
-        where: {
-          store_id: storeId,
-          barcode: dto.barcode,
-          state: { not: 'archived' },
-          id: { not: existing.id },
-        },
-        select: { id: true, name: true },
-      });
-      if (barcodeOwner) {
-        throw new VendixHttpException(
-          ErrorCodes.PROD_BARCODE_DUP_001,
-          `El código de barras "${dto.barcode}" ya lo usa el producto "${barcodeOwner.name}".`,
-        );
-      }
-    }
-
-    await this.prisma.products.updateMany({
-      where: { id: existing.id, store_id: storeId },
-      data: { state: transitionState, updated_at: new Date() },
-    });
-
-    let updated: any;
-    try {
-      updated = await this.productsService.update(existing.id, dto);
-
-      // Variantes del archivo: emparejar por SKU con las del producto (cualquier
-      // estado). Las que el archivo no trae no se tocan.
-      await this.upsertVariantsBySku(
-        existing.id,
-        productData.variants,
-        productData.base_price,
-      );
-    } catch (err) {
-      await this.prisma.products
-        .updateMany({
-          where: { id: existing.id, store_id: storeId },
-          data: { state: 'archived', updated_at: new Date() },
-        })
-        .catch((e) =>
-          this.logger.error(
-            `Compensation (re-archive) failed for product ${existing.id}`,
-            e?.stack || e,
-          ),
-        );
-      throw err;
-    }
-
-    // Fuera del try: la reactivación ya ocurrió; un fallo de auditoría no
-    // debe re-archivar un producto que ya tiene los datos del archivo.
-    const context = RequestContextService.getContext();
-    await this.prisma.audit_logs
-      .create({
-        data: {
-          user_id: context?.user_id ?? null,
-          store_id: storeId,
-          organization_id: context?.organization_id ?? null,
-          action: 'PRODUCT_REACTIVATE',
-          resource: 'products',
-          resource_id: existing.id,
-          request_id: RequestContextService.getRequestId() ?? null,
-          old_values: { state: 'archived' },
-          new_values: { state: targetState },
-          metadata: { source: 'bulk', event: 'product_reactivated' },
-        },
-      })
-      .catch((e) =>
-        this.logger.error(
-          `Audit PRODUCT_REACTIVATE failed for product ${existing.id}`,
-          e?.stack || e,
-        ),
-      );
-
-    return updated;
   }
 
   private mapToUpdateProductDto(product: BulkProductItemDto): any {

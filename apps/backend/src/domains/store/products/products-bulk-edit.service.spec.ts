@@ -416,7 +416,7 @@ describe('ProductsBulkEditService', () => {
       expect(productsService.update).not.toHaveBeenCalled();
     });
 
-    it('reporta error PROD_FIND_001 para ids inexistentes o archivados', async () => {
+    it('reporta PROD_FIND_001 para inexistentes y PROD_ARCHIVED_001 para eliminados', async () => {
       prisma.products.findMany.mockResolvedValue([
         makeProduct({ id: 2, state: ProductState.ARCHIVED, name: 'Archivado' }),
       ]);
@@ -435,7 +435,9 @@ describe('ProductsBulkEditService', () => {
         id: 2,
         name: 'Archivado',
         status: 'error',
-        code: 'PROD_FIND_001',
+        code: 'PROD_ARCHIVED_001',
+        message:
+          'Este producto fue eliminado: no se puede abrir, editar ni cambiar de estado.',
       });
     });
 
@@ -561,6 +563,14 @@ describe('ProductsBulkEditService', () => {
       expect(result.items[0].status).toBe('warning');
       expect(result.items[0].message).toContain('receta activa');
       expect(result.items[1].status).toBe('ok');
+    });
+
+    // QUI-1097: «Archivado» = eliminado; archivar solo por Eliminar.
+    it('rechaza el lote con state=archived (PROD_ARCHIVE_VIA_DELETE_001) sin leer productos', async () => {
+      await expect(
+        service.preview(makeDto([1], { state: ProductState.ARCHIVED })),
+      ).rejects.toMatchObject({ errorCode: 'PROD_ARCHIVE_VIA_DELETE_001' });
+      expect(prisma.products.findMany).not.toHaveBeenCalled();
     });
 
     it('rechaza el lote cuando el payload de servicio trae atributos físicos', async () => {
@@ -702,6 +712,14 @@ describe('ProductsBulkEditService', () => {
   });
 
   describe('apply()', () => {
+    // QUI-1097: ni un solo producto se archiva por la edición masiva.
+    it('rechaza el lote con state=archived sin llamar a update()', async () => {
+      await expect(
+        service.apply(makeDto([1, 2], { state: ProductState.ARCHIVED })),
+      ).rejects.toMatchObject({ errorCode: 'PROD_ARCHIVE_VIA_DELETE_001' });
+      expect(productsService.update).not.toHaveBeenCalled();
+    });
+
     it('un fallo intermedio no aborta el lote', async () => {
       prisma.products.findMany.mockResolvedValue([
         { id: 1, name: 'Uno' },
