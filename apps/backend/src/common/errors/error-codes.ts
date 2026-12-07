@@ -3262,6 +3262,15 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Cannot modify invoice in current state',
   },
+  // QUI-1114 — a DIAN-rejected invoice only accepts corrections that keep the
+  // amount charged (acquirer data, codes, descriptions); anything else is
+  // void + re-invoice.
+  INVOICING_REJECTED_CORRECTION_001: {
+    code: 'INVOICING_REJECTED_CORRECTION_001',
+    httpStatus: 400,
+    devMessage:
+      'A rejected invoice only accepts acquirer, code and description corrections',
+  },
   INVOICING_RESOLUTION_001: {
     code: 'INVOICING_RESOLUTION_001',
     httpStatus: 400,

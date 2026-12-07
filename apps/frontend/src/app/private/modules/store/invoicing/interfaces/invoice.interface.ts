@@ -93,6 +93,8 @@ export interface Invoice {
   sales_order_id?: number;
   /** Contract relation; linked draft economics are frozen and cannot be edited here. */
   contract_id?: number | null;
+  /** Order financial account the invoice was issued from; its holder is immutable. */
+  financial_account_id?: number | null;
   resolution_id?: number;
   created_at: string;
   updated_at: string;
@@ -1090,6 +1092,20 @@ export interface InvoiceNoteContext {
   note_type: 'credit_note' | 'debit_note';
   items: InvoiceNoteContextLine[];
   warnings: string[];
+}
+
+/**
+ * QUI-1114 — `PATCH :id/correct-rejected`: what a DIAN-rejected invoice accepts
+ * before being resent with the same number. No amount fields on purpose.
+ */
+export interface CorrectRejectedInvoiceDto {
+  customer_name?: string;
+  customer_tax_id?: string;
+  customer_document_type?: string;
+  customer_verification_digit?: string;
+  customer_email?: string;
+  customer_phone?: string;
+  items?: Array<{ id: number; description?: string; unit_code?: string }>;
 }
 
 export interface UpdateInvoiceDto {

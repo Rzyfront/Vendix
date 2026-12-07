@@ -60,6 +60,8 @@ import {
 } from './invoice-fiscal-status.util';
 import { DianEventRegisterModalComponent } from './dian-event-register-modal.component';
 import { InvoiceNoteCreateComponent } from '../invoice-note-create/invoice-note-create.component';
+import { InvoiceRejectedCorrectionModalComponent } from './invoice-rejected-correction-modal.component';
+import { REJECTED_INVOICE_CORRECTION_SCOPE } from './invoice-rejected-correction.util';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -92,6 +94,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     AlertBannerComponent,
     DianEventRegisterModalComponent,
     InvoiceNoteCreateComponent,
+    InvoiceRejectedCorrectionModalComponent,
   ],
   template: `
     <app-modal
@@ -159,6 +162,19 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
                 <p class="text-xs text-error break-all">
                   Tracking DIAN: <code>{{ rej.trackingId }}</code>
                 </p>
+              }
+
+              <!-- QUI-1114 — qué se puede corregir de verdad antes de reenviar
+                   con el mismo número, y la salida cuando cambia el total. -->
+              @if (canCorrectRejected()) {
+                <p class="text-xs text-text-primary">{{ rejectedCorrectionScope }}</p>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  (clicked)="correctionModalOpen.set(true)">
+                  <app-icon slot="icon" name="edit" [size]="14"></app-icon>
+                  Corregir datos
+                </app-button>
               }
             </div>
           }
@@ -1125,6 +1141,15 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
                  («VALID_TRANSITIONS«) lo autoriza expresamente desde
                  «rejected« («rejected: ['sent', 'voided']«). Un boton aparte
                  apuntando a otra ruta seria una ruta inventada. -->
+            @if (canCorrectRejected()) {
+              <app-button
+                variant="outline"
+                size="sm"
+                (clicked)="correctionModalOpen.set(true)">
+                <app-icon slot="icon" name="edit" [size]="14"></app-icon>
+                Corregir datos
+              </app-button>
+            }
             @if (canResend()) {
               <app-button
                 variant="outline"
@@ -1268,6 +1293,14 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
         [(noteType)]="noteModalType"
         [invoice]="inv"
       ></vendix-invoice-note-create>
+
+      <!-- QUI-1114 — corrección de factura rechazada. Hermano del detalle por
+           el mismo motivo que los modales de arriba. -->
+      <vendix-invoice-rejected-correction-modal
+        [(isOpen)]="correctionModalOpen"
+        [invoice]="inv"
+        (corrected)="onRejectedCorrected()"
+      ></vendix-invoice-rejected-correction-modal>
     }
     `
 })
@@ -1342,6 +1375,10 @@ export class InvoiceDetailComponent {
     validators: [Validators.required, Validators.email],
   });
   readonly noteModalType = signal<'credit' | 'debit'>('credit');
+
+  /** QUI-1114 — modal de corrección de una factura rechazada por la DIAN. */
+  readonly correctionModalOpen = signal(false);
+  readonly rejectedCorrectionScope = REJECTED_INVOICE_CORRECTION_SCOPE;
 
   /**
    * Reloj que late para la cuenta regresiva de las 48 h.
@@ -2153,7 +2190,7 @@ export class InvoiceDetailComponent {
       case 'sent':
         return 'La factura está en la DIAN esperando veredicto. Las notas se habilitan cuando quede aceptada.';
       case 'rejected':
-        return 'La DIAN rechazó la factura, así que no hay nada que corregir con una nota: corrige el motivo del rechazo y reenvíala, o anúlala.';
+        return 'La DIAN rechazó la factura, así que no se corrige con una nota: con «Corregir datos» ajusta el cliente, los códigos o las descripciones y reenvíala con el mismo número. Si cambia el total, anúlala y vuelve a facturar.';
       case 'cancelled':
         return 'La factura fue cancelada antes de emitirse: nunca llegó a la DIAN y no admite nota.';
       case 'voided':
@@ -2186,6 +2223,20 @@ export class InvoiceDetailComponent {
    * salida: lo deja con la única que la DIAN reconoce.
    */
   readonly canVoid = computed(() => this.detail()?.status === 'rejected');
+
+  /**
+   * QUI-1114 — una factura rechazada se corrige (cliente, códigos y
+   * descripciones) antes de reenviarla con el mismo número. Las notas crédito
+   * y débito tienen su propio flujo y no pasan por aquí.
+   */
+  readonly canCorrectRejected = computed(() => {
+    const inv = this.detail();
+    return (
+      inv?.status === 'rejected' &&
+      inv.invoice_type !== 'credit_note' &&
+      inv.invoice_type !== 'debit_note'
+    );
+  });
 
   /** `FAB10a: Valor del CUFE no está calculado correctamente`. */
   describeReason(reason: DianRejectionReason): string {
@@ -2347,6 +2398,14 @@ export class InvoiceDetailComponent {
     const inv = this.detail();
     if (inv) {
       this.store.dispatch(InvoicingActions.cancelInvoice({ id: inv.id }));
+    }
+  }
+
+  /** Tras corregir, se recarga el detalle para pintar los datos nuevos. */
+  onRejectedCorrected(): void {
+    const inv = this.detail();
+    if (inv) {
+      this.store.dispatch(InvoicingActions.loadInvoice({ id: inv.id }));
     }
   }
 
