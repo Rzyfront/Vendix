@@ -84,7 +84,7 @@ export function addDaysToCivilDate(year: number, month: number, day: number, day
  * QUI-1113 · Ley 2300 (solo el canal `customer`; la campana interna no es
  * contacto con el deudor): el correo sale únicamente en horario legal (lunes a
  * viernes 7:00-19:00, sábados 8:00-15:00, nunca domingos ni festivos), nunca
- * si el cliente ya fue contactado hoy, ni si esta semana se le contactó por
+ * si el cliente ya fue contactado hoy (tampoco dos veces en la misma ejecución), ni si esta semana se le contactó por
  * otro canal. Lo de domingos y festivos se recupera el siguiente día hábil.
  */
 @Injectable()
@@ -131,6 +131,10 @@ export class CreditInstallmentRemindersJob {
       const coveredDays = customerAllowedNow
         ? customerCatchUpDays(today.year, today.month, today.day)
         : [todayStr];
+      // Ley 2300 · un contacto por día: el log recién creado tiene `sent_at`
+      // posterior a `now`, así que `priorOutboundContacts` no lo ve dentro de
+      // esta misma ejecución. Se lleva aquí a quién ya se le escribió.
+      const emailedThisRun = new Set<number>();
 
       for (const rule of settings.reminders ?? []) {
         for (const coveredDay of coveredDays) {
@@ -184,6 +188,7 @@ export class CreditInstallmentRemindersJob {
               if (channel === 'customer' && !customer?.email) continue;
               if (channel === 'customer') {
                 if (!order.customer_id) continue;
+                if (emailedThisRun.has(order.customer_id)) continue;
                 const prior = await this.collectionActivities.priorOutboundContacts(
                   row.store_id,
                   order.customer_id,
@@ -205,6 +210,9 @@ export class CreditInstallmentRemindersJob {
                 skipDuplicates: true,
               });
               if (created.count === 0) continue;
+              if (channel === 'customer' && order.customer_id) {
+                emailedThisRun.add(order.customer_id);
+              }
 
               const event: CreditInstallmentReminderEvent = {
                 store_id: row.store_id,

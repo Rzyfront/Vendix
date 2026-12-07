@@ -208,6 +208,21 @@ describe('CreditInstallmentRemindersJob · Ley 2300 (QUI-1113)', () => {
     expect(emitted(eventEmitter)).toEqual(['POS-1:staff:3']);
   });
 
+  it('un solo correo por cliente en la misma ejecución aunque tenga varias cuotas por avisar', async () => {
+    // Dos órdenes del mismo cliente (customer_id 7) con cuota en 3 días.
+    const { job, eventEmitter } = build({
+      installments: [installment(1, '2026-12-03'), installment(2, '2026-12-03')],
+    });
+
+    await job.run(NOW);
+
+    expect(emitted(eventEmitter)).toEqual([
+      'POS-1:staff:3',
+      'POS-1:customer:3',
+      'POS-2:staff:3',
+    ]);
+  });
+
   it('no escribe por correo si esta semana se le contactó por otro canal', async () => {
     const { job, eventEmitter } = build({
       installments: [installment(1, '2026-12-04')],

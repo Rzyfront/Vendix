@@ -369,8 +369,10 @@ export class OrgAccountsReceivableService {
         return await this.orgScope.runWithStoreContext(sid, () =>
           this.activityService.list(id),
         );
-      } catch {
-        // Not in this store (NotFound) — keep scanning the org's stores.
+      } catch (error) {
+        // Not in this store (NotFound) — keep scanning the org's stores. Any
+        // other failure (e.g. the database) must surface, not become a 404.
+        if (!(error instanceof NotFoundException)) throw error;
       }
     }
     throw new NotFoundException(`Cuenta por cobrar #${id} no encontrada`);

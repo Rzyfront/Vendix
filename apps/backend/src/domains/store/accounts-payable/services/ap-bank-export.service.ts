@@ -53,7 +53,8 @@ export class ApBankExportService {
    *
    * QUI-1113 (FQ8):
    * - Sin IDs internos: cada fila lleva una referencia de lote
-   *   (`L<aammddhhmm><nnn>`, hora local de la tienda) que el usuario copia en
+   *   (`L<aammddhhmmss><nnn>`, hora local de la tienda; con segundos para que
+   *   dos archivos del mismo minuto no repitan referencias) que el usuario copia en
    *   «Referencia bancaria» al registrar el pago, para cruzar banco y Vendix.
    * - Cuadra con los pagos: solo entran cuentas con saldo y con cuenta
    *   bancaria del proveedor (las demás se devuelven en `skipped`); el total
@@ -100,7 +101,7 @@ export class ApBankExportService {
       ? await resolveStoreTimezone(this.prisma, store_id)
       : 'America/Bogota';
     const local = localCivil(now, timezone);
-    const stamp = `${pad(local.year % 100)}${pad(local.month)}${pad(local.day)}${pad(local.hour)}${pad(local.minute)}`;
+    const stamp = `${pad(local.year % 100)}${pad(local.month)}${pad(local.day)}${pad(local.hour)}${pad(local.minute)}${pad(local.second)}`;
     const batch_reference = `L${stamp}`;
 
     const header =
