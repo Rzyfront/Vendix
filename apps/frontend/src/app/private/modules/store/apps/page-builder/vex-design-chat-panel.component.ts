@@ -31,9 +31,11 @@ import {
   DESIGN_CHAT_MAX_PHOTOS,
   mergeDesignChatPhotos,
 } from './vex-design-attachments';
+import type { PageAppKind } from '../templates';
 import {
   DesignChatAppKind,
   VexDesignChatService,
+  VexDesignChatTransport,
   VexDesignDocument,
   cloneDesignDocument,
   VexDesignStreamChunk,
@@ -87,6 +89,21 @@ export interface VexDesignApplyEvent<T extends VexDesignDocument = AppPageDocume
 export interface VexDesignDiscardEvent<T extends VexDesignDocument = AppPageDocument> {
   document: T;
   touchedBlockId: string | null;
+}
+
+/**
+ * Texts a host can swap so the same panel talks about something else than an
+ * app page (QUI-1132: WhatsApp templates). Everything is optional: without it
+ * the panel keeps the Apps copy.
+ */
+export interface VexDesignChatCopy {
+  /** «Ideas para empezar» buttons. */
+  ideas?: readonly string[];
+  emptyTitle?: string;
+  emptyHint?: string;
+  placeholder?: string;
+  /** Step label per tool name while Vex works. */
+  toolLabels?: Readonly<Record<string, string>>;
 }
 
 const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
@@ -193,10 +210,10 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
           <div class="space-y-3 py-4" data-testid="vex-design-empty">
             <div class="vx-ai-surface rounded-xl p-3">
               <p class="text-xs font-semibold text-[var(--color-text-primary)]">
-                Cuéntale a Vex cómo quieres ver tu página
+                {{ copy()?.emptyTitle ?? 'Cuéntale a Vex cómo quieres ver tu página' }}
               </p>
               <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
-                Cada cambio modifica solo tu borrador para que lo veas en la vista previa y decidas si aplicarlo o descartarlo. Nada se guarda ni se publica solo.
+                {{ copy()?.emptyHint ?? 'Cada cambio modifica solo tu borrador para que lo veas en la vista previa y decidas si aplicarlo o descartarlo. Nada se guarda ni se publica solo.' }}
               </p>
             </div>
 
@@ -504,23 +521,25 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
         />
         <label class="sr-only" for="vex-design-input">Describe el cambio de diseño para Vex</label>
         <div class="flex items-end gap-2">
-          <button
-            type="button"
-            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] disabled:opacity-40"
-            aria-label="Adjuntar fotos"
-            title="Adjuntar fotos (hasta 6, máx. 8 MB cada una)"
-            [disabled]="busy() || photos().length >= maxPhotos"
-            (click)="openPhotoPicker()"
-            data-testid="vex-design-attach"
-          >
-            <app-icon name="paperclip" [size]="16" />
-          </button>
+          @if (allowPhotos()) {
+            <button
+              type="button"
+              class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] disabled:opacity-40"
+              aria-label="Adjuntar fotos"
+              title="Adjuntar fotos (hasta 6, máx. 8 MB cada una)"
+              [disabled]="busy() || photos().length >= maxPhotos"
+              (click)="openPhotoPicker()"
+              data-testid="vex-design-attach"
+            >
+              <app-icon name="paperclip" [size]="16" />
+            </button>
+          }
           <textarea
             #promptInput
             id="vex-design-input"
             rows="2"
             maxlength="2000"
-            placeholder="Ej: Pon la portada con la foto de la galería y fondo oscuro…"
+            [attr.placeholder]="copy()?.placeholder ?? 'Ej: Pon la portada con la foto de la galería y fondo oscuro…'"
             class="min-h-[2.5rem] flex-1 resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1.5 text-xs text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)] focus:border-[var(--color-primary)] focus:outline-none"
             [value]="promptText()"
             [disabled]="busy()"
@@ -576,7 +595,7 @@ const SUGGESTIONS: Record<DesignChatAppKind, readonly string[]> = {
   `,
 })
 export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDocument> {
-  private readonly chatService = inject(VexDesignChatService);
+  private readonly appsChatService = inject(VexDesignChatService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly appMedia = inject(AppMediaService);
   private readonly vexApi = inject(VexApiService);
@@ -584,7 +603,14 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   private readonly vexPresence = inject(VexPanelPresenceService);
   readonly pipeline = inject(VexiVoicePipelineService);
 
-  readonly kind = input.required<DesignChatAppKind>();
+  /** Page kind for Apps; opaque for another transport (WhatsApp templates: `new` or the id). */
+  readonly kind = input.required<DesignChatAppKind | (string & {})>();
+  /** Backend of the chat. Default: the Apps design chat. */
+  readonly transport = input<VexDesignChatTransport | null>(null);
+  /** Copy overrides for hosts that are not an app page editor. */
+  readonly copy = input<VexDesignChatCopy | null>(null);
+  /** Photo attachments go to the Apps gallery; other hosts turn them off. */
+  readonly allowPhotos = input<boolean>(true);
   readonly draft = input.required<T>();
   readonly open = input<boolean>(false);
 
@@ -638,7 +664,14 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   private activeSub: Subscription | null = null;
   private messageSeq = 0;
 
-  readonly suggestions = computed(() => SUGGESTIONS[this.kind()] ?? SUGGESTIONS.product_page);
+  readonly suggestions = computed(
+    () => this.copy()?.ideas ?? SUGGESTIONS[this.kind() as DesignChatAppKind] ?? SUGGESTIONS.product_page,
+  );
+
+  /** Active backend: the host's transport or the Apps service. */
+  private get chatService(): VexDesignChatTransport {
+    return this.transport() ?? this.appsChatService;
+  }
   readonly hasAppliedChanges = computed(() =>
     this.messages().some((m) => m.proposal?.status === 'applied'),
   );
@@ -781,7 +814,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     this.uploading.set(true);
     this.liveStatus.set('Subiendo fotos a la galería…');
     const kind = this.kind();
-    this.activeSub = this.appMedia.upload(photos, kind === 'landing' ? null : kind).subscribe({
+    this.activeSub = this.appMedia.upload(photos, kind === 'landing' ? null : (kind as PageAppKind)).subscribe({
       next: (items) => {
         const ids = items.map((item) => item.id);
         this.uploading.set(false);
@@ -940,7 +973,7 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
     const setStatus = (status: VexDesignStoreLogoProposal['status']) =>
       this.updateMessage(messageId, (msg) => (msg.storeLogo ? { ...msg, storeLogo: { ...msg.storeLogo, status } } : msg));
     setStatus('applying');
-    this.chatService.confirmStoreLogo(this.kind(), conversationId, logo.proposalId).subscribe({
+    this.chatService.confirmStoreLogo?.(this.kind(), conversationId, logo.proposalId).subscribe({
       next: () => {
         setStatus('applied');
         this.liveStatus.set('Logo de la tienda en línea actualizado');
@@ -1278,6 +1311,8 @@ export class VexDesignChatPanelComponent<T extends VexDesignDocument = AppPageDo
   }
 
   private labelForTool(name?: string): string {
+    const custom = name ? this.copy()?.toolLabels?.[name] : undefined;
+    if (custom) return custom;
     switch (name) {
       case 'vex_design_read':
         return 'Leyendo el borrador actual…';

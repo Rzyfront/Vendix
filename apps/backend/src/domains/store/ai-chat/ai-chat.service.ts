@@ -119,6 +119,7 @@ import {
 import { VEX_DESIGN_TOOL_NAMES } from '../../../ai-engine/tools/domains/vex-design.tools';
 import { VEX_DESIGN_CONVERSATION_SURFACE } from '../apps/vex-design/vex-design.types';
 import { VEX_FLOW_DESIGN_TOOL_NAMES } from '../workflows/vex-design/workflow-vex-design.types';
+import { WA_TEMPLATE_DESIGN_TOOL_NAMES } from '../customers/crm/templates/vex-design/wa-template-design.types';
 import { vexLearningBlockKind } from '../../../ai-engine/tools/domains/vex-learning-blocks.kinds';
 import {
   ConversationTitleFrame,
@@ -2649,6 +2650,8 @@ export class AIChatService {
               ...VEX_DESIGN_TOOL_NAMES,
               // QUI-1094: las de «Diseñar con Vex» del editor de flujos, igual.
               ...VEX_FLOW_DESIGN_TOOL_NAMES,
+              // QUI-1132: las de «Diseñar con Vex» del editor de plantillas de WhatsApp, igual.
+              ...WA_TEMPLATE_DESIGN_TOOL_NAMES,
             ]),
           )
         : agent.denied_tools;
