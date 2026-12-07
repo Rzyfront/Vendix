@@ -203,6 +203,18 @@ export const FISCAL_ROUTES: Routes = [
   // tenants. Meterla dentro del shell la haría parecer una obligación fiscal
   // propia de Vendix.
   // -------------------------------------------------------------------
+  // -------------------------------------------------------------------
+  // QUI-1082 — onboarding fiscal de los tenants (estado derivado, plan y
+  // oportunidad de upgrade). Igual que la cola de certificados: es una
+  // bandeja de plataforma sobre los tenants, fuera del shell del Centro Fiscal.
+  // -------------------------------------------------------------------
+  {
+    path: 'onboarding',
+    loadComponent: () =>
+      import('./onboarding/fiscal-onboarding.component').then(
+        (m) => m.FiscalOnboardingComponent,
+      ),
+  },
   {
     path: 'certificates-pending',
     loadComponent: () =>
