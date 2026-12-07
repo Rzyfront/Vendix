@@ -3893,44 +3893,59 @@ export class CheckoutComponent implements OnInit {
         .getProducts(query)
         .pipe(map((response) => response.data ?? []));
 
-    const [explicit_products, category_products, cart_products] =
-      await firstValueFrom(
-        forkJoin([
-          config.product_ids.length > 0
-            ? fetchProducts({
-                ids: config.product_ids.join(','),
-                limit: config.product_ids.length,
-              })
-            : of([] as EcommerceProduct[]),
-          config.category_ids.length > 0
-            ? fetchProducts({
-                category_ids: config.category_ids.join(','),
-                limit: 50,
-              })
-            : of([] as EcommerceProduct[]),
-          // Categorías de lo que ya lleva: solo hacen falta si se sugieren categorías.
-          config.category_ids.length > 0 && cartProductIds.length > 0
-            ? fetchProducts({
-                ids: cartProductIds.slice(0, 100).join(','),
-                limit: 100,
-              })
-            : of([] as EcommerceProduct[]),
-        ]).pipe(timeout({ first: 8000 })),
-      );
+    // Primero las categorías de lo que ya lleva, para pedir al catálogo solo
+    // las categorías pendientes: si no, el corte de 50 podría llenarse con
+    // una categoría ya cubierta y dejar fuera las demás.
+    const [explicit_products, cart_products] = await firstValueFrom(
+      forkJoin([
+        config.product_ids.length > 0
+          ? fetchProducts({
+              ids: config.product_ids.join(','),
+              limit: config.product_ids.length,
+            })
+          : of([] as EcommerceProduct[]),
+        config.category_ids.length > 0 && cartProductIds.length > 0
+          ? fetchProducts({
+              ids: cartProductIds.slice(0, 100).join(','),
+              limit: 100,
+            })
+          : of([] as EcommerceProduct[]),
+      ]).pipe(timeout({ first: 8000 })),
+    );
+    const cart_category_ids = cart_products.flatMap((p) =>
+      (p.categories ?? []).map((c) => c.id),
+    );
+    const pending_category_ids = config.category_ids.filter(
+      (id) => !cart_category_ids.includes(id),
+    );
+    const category_products =
+      pending_category_ids.length > 0
+        ? await firstValueFrom(
+            fetchProducts({
+              category_ids: pending_category_ids.join(','),
+              limit: 50,
+            }).pipe(timeout({ first: 8000 })),
+          )
+        : [];
 
     return selectCrossSellSuggestions({
       config,
       explicit_products,
       category_products,
       cart_product_ids: cartProductIds,
-      cart_category_ids: cart_products.flatMap((p) =>
-        (p.categories ?? []).map((c) => c.id),
-      ),
+      cart_category_ids,
     });
   }
 
   /** «Agregar» del panel: con variantes o presentaciones abre su selector. */
   onCrossSellAdd(product: EcommerceProduct): void {
+    // Ya agregado o en vuelo: un segundo toque no suma otra unidad.
+    if (
+      this.crossSellAddedIds().includes(product.id) ||
+      this.crossSellAddingId() !== null
+    ) {
+      return;
+    }
     if (crossSellNeedsSelector(product)) {
       this.onQuickView(product);
       return;
@@ -3938,9 +3953,10 @@ export class CheckoutComponent implements OnInit {
     this.crossSellAddingId.set(product.id);
     const result = this.cart_service.addProduct(product.id, 1);
     if (!result) {
-      // Carrito de invitado: la adición es local e inmediata.
+      // Carrito de invitado: la línea ya quedó guardada (localStorage) aunque
+      // `cart()` se recargue después del catálogo por HTTP. Se marca ya.
       this.crossSellAddingId.set(null);
-      this.markCrossSellAddedIfInCart(product.id);
+      this.markCrossSellAdded(product.id);
       return;
     }
     result
@@ -3949,7 +3965,7 @@ export class CheckoutComponent implements OnInit {
         finalize(() => this.crossSellAddingId.set(null)),
       )
       .subscribe({
-        next: () => this.markCrossSellAddedIfInCart(product.id),
+        next: () => this.markCrossSellAdded(product.id),
         error: () =>
           this.toast.error('No pudimos agregar el producto. Intenta de nuevo.'),
       });
@@ -3957,14 +3973,16 @@ export class CheckoutComponent implements OnInit {
 
   /** El selector (vista rápida) ya agregó: solo se marca en el panel. */
   onQuickViewAddedToCart(product: { id: number }): void {
-    if (this.crossSellOpen()) this.markCrossSellAddedIfInCart(product.id);
+    if (this.crossSellOpen()) this.markCrossSellAdded(product.id);
   }
 
-  private markCrossSellAddedIfInCart(productId: number): void {
-    const inCart = (this.cart_service.cart()?.items ?? []).some(
-      (item) => item.product_id === productId,
-    );
-    if (!inCart || this.crossSellAddedIds().includes(productId)) return;
+  /**
+   * Marca «Agregado» en cuanto la adición se confirmó. No se consulta
+   * `cart()`: el carrito de invitado (y la vista rápida con sesión) se
+   * actualizan de forma asíncrona y la marca se perdería.
+   */
+  private markCrossSellAdded(productId: number): void {
+    if (this.crossSellAddedIds().includes(productId)) return;
     this.crossSellAddedIds.update((ids) => [...ids, productId]);
   }
 

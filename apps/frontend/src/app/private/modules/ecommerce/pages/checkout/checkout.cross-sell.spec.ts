@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { CheckoutComponent } from './checkout.component';
 
 /**
@@ -23,7 +23,12 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
     const getProducts = jasmine
       .createSpy('getProducts')
       .and.callFake((query: { ids?: string; category_ids?: string }) => {
-        if (query.category_ids) return of({ data: options.catalog['category'] });
+        if (query.category_ids)
+          return of({
+            data:
+              options.catalog['category:' + query.category_ids] ??
+              options.catalog['category'],
+          });
         return of({ data: options.catalog['ids:' + query.ids] ?? [] });
       });
     const host = Object.create(CheckoutComponent.prototype);
@@ -183,5 +188,119 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
       expect(refreshShippingQuote).not.toHaveBeenCalled();
       expect(host.step()).toBe(2);
     });
+  });
+
+  describe('«Agregar» desde el panel', () => {
+    async function openPanel(addProduct: jasmine.Spy) {
+      const { host } = buildHost({
+        crossSell: { enabled: true, category_ids: [DRINKS] },
+        cartProductIds: [burger.id],
+        catalog: { category: [cola, water], ['ids:' + burger.id]: [burger] },
+      });
+      const refreshShippingQuote = jasmine
+        .createSpy('refreshShippingQuote')
+        .and.returnValue(Promise.resolve());
+      Object.assign(host, {
+        // El carrito del servicio NO cambia en el acto: el de invitado se
+        // recarga del catálogo por HTTP y llega después.
+        cart_service: { addProduct, cart: signal({ items: [{ product_id: burger.id }] }) },
+        destroyRef: { onDestroy: () => () => undefined },
+        toast: jasmine.createSpyObj('toast', ['error']),
+        currentAddressKey: () => 'saved:7@4.6,-74.1',
+        refreshShippingQuote,
+        shippableOptions: signal([{ id: 1 }]),
+        error_message: signal(''),
+      });
+      await advance(host);
+      expect(host.crossSellOpen()).toBe(true);
+      return { host, refreshShippingQuote };
+    }
+
+    it('invitado: el botón pasa a «Agregado» al instante, un segundo toque no suma otra unidad y el envío se recotiza', async () => {
+      const addProduct = jasmine.createSpy('addProduct').and.returnValue(undefined);
+      const { host, refreshShippingQuote } = await openPanel(addProduct);
+
+      host.onCrossSellAdd(cola);
+      expect(addProduct).toHaveBeenCalledOnceWith(cola.id, 1);
+      expect(host.crossSellAddedIds()).toEqual([cola.id]);
+      expect(host.crossSellAddingId()).toBeNull();
+
+      host.onCrossSellAdd(cola);
+      expect(addProduct).toHaveBeenCalledTimes(1);
+
+      await host.onCrossSellContinue();
+      expect(refreshShippingQuote).toHaveBeenCalledOnceWith('saved:7@4.6,-74.1');
+      expect(host.step()).toBe(2);
+    });
+
+    it('con sesión: muestra «Agregando» mientras responde, luego «Agregado» y no repite la adición', async () => {
+      const response = new Subject<unknown>();
+      const addProduct = jasmine.createSpy('addProduct').and.returnValue(response);
+      const { host } = await openPanel(addProduct);
+
+      host.onCrossSellAdd(cola);
+      expect(host.crossSellAddingId()).toBe(cola.id);
+      host.onCrossSellAdd(cola);
+      expect(addProduct).toHaveBeenCalledTimes(1);
+
+      response.next({ success: true });
+      response.complete();
+      expect(host.crossSellAddingId()).toBeNull();
+      expect(host.crossSellAddedIds()).toEqual([cola.id]);
+      host.onCrossSellAdd(cola);
+      expect(addProduct).toHaveBeenCalledTimes(1);
+    });
+
+    it('con sesión: si falla, avisa y el botón sigue en «Agregar»', async () => {
+      const response = new Subject<unknown>();
+      const addProduct = jasmine.createSpy('addProduct').and.returnValue(response);
+      const { host } = await openPanel(addProduct);
+
+      host.onCrossSellAdd(cola);
+      response.error(new Error('500'));
+      expect(host.crossSellAddingId()).toBeNull();
+      expect(host.crossSellAddedIds()).toEqual([]);
+      expect(host.toast.error).toHaveBeenCalled();
+    });
+
+    it('el selector de variantes que ya agregó marca el producto aunque el carrito no se haya recargado', async () => {
+      const { host } = await openPanel(jasmine.createSpy('addProduct'));
+      host.onQuickViewAddedToCart({ id: water.id });
+      expect(host.crossSellAddedIds()).toEqual([water.id]);
+    });
+  });
+
+  it('solo pide al catálogo las categorías que el carrito todavía no tiene', async () => {
+    const DESSERTS = 20;
+    const cake = { id: 5, categories: [{ id: DESSERTS }], is_available: true };
+    const { host, getProducts } = buildHost({
+      crossSell: { enabled: true, category_ids: [DRINKS, DESSERTS] },
+      cartProductIds: [burger.id, cola.id],
+      catalog: {
+        ['category:' + DESSERTS]: [cake],
+        [`ids:${burger.id},${cola.id}`]: [burger, cola],
+      },
+    });
+    await advance(host);
+    const categoryQueries = getProducts.calls
+      .allArgs()
+      .map((args) => (args[0] as { category_ids?: string }).category_ids)
+      .filter(Boolean);
+    expect(categoryQueries).toEqual([String(DESSERTS)]);
+    expect(host.crossSellProducts().map((p: { id: number }) => p.id)).toEqual([cake.id]);
+  });
+
+  it('si el carrito ya cubre todas las categorías no las consulta y el paso se salta', async () => {
+    const { host, getProducts } = buildHost({
+      crossSell: { enabled: true, category_ids: [DRINKS] },
+      cartProductIds: [burger.id, cola.id],
+      catalog: { [`ids:${burger.id},${cola.id}`]: [burger, cola] },
+    });
+    await advance(host);
+    const categoryQueries = getProducts.calls
+      .allArgs()
+      .filter((args) => (args[0] as { category_ids?: string }).category_ids);
+    expect(categoryQueries).toEqual([]);
+    expect(host.step()).toBe(2);
   });
 });

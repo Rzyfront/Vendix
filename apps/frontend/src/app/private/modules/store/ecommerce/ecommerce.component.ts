@@ -1,10 +1,12 @@
 import { Component, DestroyRef, computed, signal, inject } from '@angular/core';
 
 import {
+  AbstractControl,
   FormBuilder,
   FormControl,
   FormGroup,
   FormsModule,
+  ValidationErrors,
   Validators,
   ReactiveFormsModule,
 } from '@angular/forms';
@@ -155,6 +157,21 @@ const HOME_SECTION_ITEMS: HomeSectionAdminItem[] = [
     limitMax: 1,
   },
 ];
+
+/**
+ * QUI-1138: «Máximo de productos» (1-12) solo se exige con el paso encendido.
+ * Apagado, el campo se oculta y no debe bloquear el guardado.
+ */
+export function crossSellMaxItemsValidator(
+  control: AbstractControl,
+): ValidationErrors | null {
+  if (control.parent?.get('enabled')?.value !== true) return null;
+  return Validators.compose([
+    Validators.required,
+    Validators.min(1),
+    Validators.max(12),
+  ])!(control);
+}
 
 @Component({
   selector: 'app-ecommerce',
@@ -672,9 +689,11 @@ export class EcommerceComponent {
           title: [DEFAULT_CROSS_SELL_TITLE, [Validators.maxLength(80)]],
           product_ids: [[] as number[]],
           category_ids: [[] as number[]],
+          // Solo se valida con el paso encendido: apagado, un valor vacío
+          // oculto no debe bloquear el guardado del resto de ajustes.
           max_items: [
             DEFAULT_CROSS_SELL_MAX_ITEMS,
-            [Validators.required, Validators.min(1), Validators.max(12)],
+            [crossSellMaxItemsValidator],
           ],
         }),
       }),
@@ -848,6 +867,11 @@ export class EcommerceComponent {
           }
         });
     });
+
+    // QUI-1138: al encender/apagar el paso se revalida «Máximo de productos».
+    this.crossSellEnabledControl.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.crossSellMaxItemsControl.updateValueAndValidity());
 
     // Handle the toggle: when enabled, initialize with +57 if empty
     this.whatsappCheckoutControl.valueChanges
@@ -1700,7 +1724,9 @@ export class EcommerceComponent {
     if (checkoutPayload.cross_sell) {
       checkoutPayload.cross_sell = {
         ...checkoutPayload.cross_sell,
-        max_items: Number(checkoutPayload.cross_sell.max_items),
+        max_items:
+          Number(checkoutPayload.cross_sell.max_items) ||
+          DEFAULT_CROSS_SELL_MAX_ITEMS,
       };
     }
     // F-012: si el footer ya se persistió vía saveFooterOnly(), se omite
