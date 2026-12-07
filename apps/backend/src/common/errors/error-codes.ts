@@ -19,6 +19,13 @@ export const ErrorCodes = {
   EMAIL_RECEPTION_VERSION_CONFLICT: { code: 'EMAIL_RECEPTION_VERSION_CONFLICT', httpStatus: 409, devMessage: 'La configuración cambió. Vuelve a cargarla antes de guardar.' },
   // QUI-1131 · Biblioteca de plantillas de correo de la tienda.
   EMAIL_TEMPLATE_NOT_FOUND: { code: 'EMAIL_TEMPLATE_NOT_FOUND', httpStatus: 404, devMessage: 'No se encontró la plantilla de correo.' },
+  EMAIL_TEMPLATE_INACTIVE: { code: 'EMAIL_TEMPLATE_INACTIVE', httpStatus: 409, devMessage: 'La plantilla de correo está inactiva.' },
+  EMAIL_TEMPLATE_DESIGN_INVALID: { code: 'EMAIL_TEMPLATE_DESIGN_INVALID', httpStatus: 400, devMessage: 'El diseño de la plantilla no es válido.' },
+  EMAIL_TEMPLATE_NO_TEST_RECIPIENT: { code: 'EMAIL_TEMPLATE_NO_TEST_RECIPIENT', httpStatus: 400, devMessage: 'Tu usuario no tiene un correo para recibir la prueba.' },
+  EMAIL_TEMPLATE_TEST_SEND_FAILED: { code: 'EMAIL_TEMPLATE_TEST_SEND_FAILED', httpStatus: 502, devMessage: 'No se pudo enviar el correo de prueba. Inténtalo de nuevo.' },
+  // QUI-1131 · Asignación de plantillas a flujos (producto, orden, campaña, workflow).
+  TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
+  CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID: { code: 'CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID', httpStatus: 400, devMessage: 'La plantilla de correo elegida no existe o está inactiva.' },
 
 
   // Pedidos programados (venta por encargo)

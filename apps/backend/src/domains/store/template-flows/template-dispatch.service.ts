@@ -1,0 +1,90 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { TemplateAssignmentsService } from './template-assignments.service';
+import {
+  TemplateAssignmentScope,
+  TemplateChannel,
+  TemplateContextRefs,
+  TemplateDispatchRequest,
+  TemplateDispatchResult,
+  TemplateRecipient,
+  TemplateSender,
+} from './template-flows.types';
+
+/**
+ * QUI-1131 · Sends a template through the sender of its channel. Each channel
+ * registers one {@link TemplateSender} (`EmailTemplateSender` here,
+ * `WhatsappTemplateSender` in QUI-1132). Dispatch never throws: a business
+ * flow (an order, a payment) must not fail because a message could not go out.
+ */
+@Injectable()
+export class TemplateDispatchService {
+  private readonly logger = new Logger(TemplateDispatchService.name);
+  private readonly senders = new Map<TemplateChannel, TemplateSender>();
+
+  constructor(private readonly assignments: TemplateAssignmentsService) {}
+
+  registerSender(sender: TemplateSender): void {
+    this.senders.set(sender.channel, sender);
+  }
+
+  hasSender(channel: TemplateChannel): boolean {
+    return this.senders.has(channel);
+  }
+
+  async dispatch(request: TemplateDispatchRequest): Promise<TemplateDispatchResult> {
+    const sender = this.senders.get(request.channel);
+    if (!sender) {
+      return { sent: false, channel: request.channel, reason: 'channel_unavailable' };
+    }
+    try {
+      const result = await sender.send(request);
+      if (!result.sent) {
+        this.logger.warn(
+          `Template ${request.templateId} (${request.channel}) not sent for store ${request.storeId}` +
+            ` [${request.source ?? 'manual'}]: ${result.reason ?? 'unknown'}`,
+        );
+      }
+      return result;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `Template ${request.templateId} (${request.channel}) failed for store ${request.storeId}: ${reason}`,
+      );
+      return { sent: false, channel: request.channel, reason };
+    }
+  }
+
+  /**
+   * Trigger helper: resolves every enabled assignment of a flow (one per
+   * channel) and dispatches it. No assignment → nothing happens (today's
+   * behaviour).
+   */
+  async dispatchAssigned(params: {
+    storeId: number;
+    scope: TemplateAssignmentScope;
+    scopeRef: string | number;
+    recipient: TemplateRecipient;
+    context?: TemplateContextRefs;
+  }): Promise<TemplateDispatchResult[]> {
+    const rows = await this.assignments
+      .resolveAll(params.storeId, params.scope, params.scopeRef)
+      .catch((error) => {
+        this.logger.error(`Could not resolve template assignments: ${error?.message ?? error}`);
+        return [];
+      });
+    const results: TemplateDispatchResult[] = [];
+    for (const row of rows) {
+      results.push(
+        await this.dispatch({
+          storeId: params.storeId,
+          channel: row.channel,
+          templateId: row.template_id,
+          recipient: params.recipient,
+          context: params.context,
+          source: `${params.scope}:${params.scopeRef}`,
+        }),
+      );
+    }
+    return results;
+  }
+}

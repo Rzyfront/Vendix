@@ -51,6 +51,8 @@ const REQUIRED_COLUMNS = [
   // pantalla de plantillas de correo da 500.
   'email_templates.kind',
   'email_templates.name',
+  'email_templates.design_json',
+  'template_assignments.enabled',
   // --- Contacto de la compra/reserva sin sesión (20270222090000) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // órdenes, la agenda y el checkout dan 500.

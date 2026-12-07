@@ -230,6 +230,19 @@ export class UploadController {
       ].includes(entityType);
 
     try {
+      // QUI-1131: email images keep a format Outlook shows (never WebP).
+      if (
+        file.mimetype.startsWith('image/') &&
+        entityType === UploadEntityType.EMAIL_TEMPLATES
+      ) {
+        const { key: uploadedKey } = await this.s3Service.uploadEmailImage(
+          file.buffer,
+          key,
+        );
+        const url = await this.s3Service.signUrl(uploadedKey);
+        return { key: uploadedKey, thumbKey: undefined, url, thumbUrl: url };
+      }
+
       if (file.mimetype.startsWith('image/')) {
         const context =
           this.ENTITY_TO_CONTEXT[entityType] ?? ImageContext.DEFAULT;

@@ -43,6 +43,7 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
         { key: 'customer.phone', label: 'Teléfono', fallback: 'tu teléfono', sample: '300 123 4567' },
         { key: 'customer.document_number', label: 'Documento', fallback: 'tu documento', sample: '1.020.304.050' },
         { key: 'customer.segment', label: 'Segmento', fallback: 'nuestros clientes', sample: 'Clientes frecuentes' },
+        { key: 'customer.balance', label: 'Saldo a favor', fallback: 'tu saldo', sample: '$ 25.000' },
       ],
     },
     {
@@ -87,6 +88,7 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
         { key: 'promotion.discount', label: 'Descuento', fallback: 'un descuento especial', sample: '20 %' },
         { key: 'promotion.code', label: 'Código', fallback: 'disponible en la tienda', sample: 'NAVIDAD20' },
         { key: 'promotion.valid_until', label: 'Vigencia', fallback: 'agotar existencias', sample: '31 de diciembre de 2026' },
+        { key: 'promotion.url', label: 'Enlace del cupón', fallback: '', sample: 'https://tiendademo.vendix.com/?cupon=NAVIDAD20' },
       ],
     },
     {
@@ -98,7 +100,8 @@ export const EMAIL_TEMPLATE_VARIABLE_GROUPS: readonly EmailTemplateVariableGroup
         { key: 'store.address', label: 'Dirección', fallback: 'nuestra tienda', sample: 'Calle 10 # 5-20, Riohacha' },
         { key: 'store.phone', label: 'Teléfono', fallback: 'nuestros canales de atención', sample: '605 727 0000' },
         { key: 'store.email', label: 'Correo', fallback: 'nuestros canales de atención', sample: 'hola@tiendademo.com' },
-        { key: 'store.website', label: 'Sitio web', fallback: '', sample: 'https://tiendademo.vendix.com' },
+        { key: 'store.url', label: 'Tienda en línea', fallback: '', sample: 'https://tiendademo.vendix.com' },
+        { key: 'store.website', label: 'Sitio web', fallback: '', sample: 'https://tiendademo.com' },
         { key: 'store.instagram', label: 'Instagram', fallback: '', sample: 'https://instagram.com/tiendademo' },
         { key: 'store.facebook', label: 'Facebook', fallback: '', sample: 'https://facebook.com/tiendademo' },
         { key: 'store.whatsapp', label: 'WhatsApp', fallback: '', sample: 'https://wa.me/573001234567' },
