@@ -86,7 +86,10 @@ function setup(options: {
       updateMany: jest.fn().mockResolvedValue({ count: 2 }),
       count: jest.fn().mockResolvedValue(0),
     },
-    crm_message_templates: { findMany: jest.fn().mockResolvedValue(options.templates ?? []) },
+    crm_message_templates: {
+      findMany: jest.fn().mockResolvedValue(options.templates ?? []),
+      findFirst: jest.fn(async () => (options.templates ?? [])[0] ?? null),
+    },
     store_users: { count: jest.fn().mockResolvedValue(0) },
     social_channels: {
       findFirst: jest.fn().mockResolvedValue(
@@ -121,6 +124,7 @@ function setup(options: {
     { platform_settings: { findUnique: jest.fn().mockResolvedValue(options.priceRow ?? null) } } as never,
     config as never,
   );
+  const assignments = { upsert: jest.fn().mockResolvedValue(null) };
   const service = new CrmCampaignsService(
     prisma as never,
     segments as never,
@@ -130,8 +134,9 @@ function setup(options: {
     audit as never,
     events as never,
     prices,
+    assignments as never,
   );
-  return { service, prisma, segments, audit, events, smsSpend };
+  return { service, prisma, segments, audit, events, smsSpend, assignments };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -264,14 +269,41 @@ describe('CrmCampaignsService', () => {
 
     it.each([
       ['a header variable', [{ type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}' }]],
-      ['a media header', [{ type: 'HEADER', format: 'IMAGE' }]],
       ['a dynamic link', [{ type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co/{{1}}' }] }]],
       ['a copy-code button', [{ type: 'BUTTONS', buttons: [{ type: 'COPY_CODE', example: 'DIC20' }] }]],
-    ])('rejects an approved template with %s (campaigns only send body variables)', async (_label, extra) => {
+    ])('accepts an approved template with %s (filled per recipient from its bindings)', async (_label, extra) => {
       const components = [...extra, { type: 'BODY', text: 'Hola {{1}}, tenemos ofertas.' }];
       const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });
+      const ok = await asStore(() =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+    });
+
+    it('needs the file Vendix keeps for a media header', async () => {
+      const components = [{ type: 'HEADER', format: 'IMAGE' }, { type: 'BODY', text: 'Hola {{1}}' }];
+      const without = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components, header_media: null }] });
       await expect(
-        errorCode(asStore(() => service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }))),
+        errorCode(asStore(() => without.service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+      const withFile = setup({
+        templates: [{ status: 'APPROVED', category: 'MARKETING', components, header_media: { format: 'IMAGE', s3_key: 'k.png' } }],
+      });
+      const ok = await asStore(() =>
+        withFile.service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+    });
+
+    it('accepts catalog tokens of the customer and the store, not data a campaign lacks', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{ 1 }}, te escribe {{2}}' }];
+      const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });
+      const ok = await asStore(() =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{customer.full_name}', '{store.name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+      await expect(
+        errorCode(asStore(() => service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{order.number}', 'x'] } }))),
       ).resolves.toBe('CRM_CAMPAIGN_004');
     });
 
@@ -304,6 +336,23 @@ describe('CrmCampaignsService', () => {
         }),
       );
       expect(created.estimate.recipients).toBe(2);
+    });
+
+    it('records the template of a WhatsApp campaign as its campaign assignment (contract)', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const { service, assignments } = setup({
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+      });
+      await asStore(() =>
+        service.create({ name: 'Promo', segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
+      );
+      expect(assignments.upsert).toHaveBeenCalledWith({
+        scope: 'campaign',
+        scope_ref: expect.any(String),
+        channel: 'whatsapp',
+        template_id: 31,
+        enabled: true,
+      });
     });
   });
 

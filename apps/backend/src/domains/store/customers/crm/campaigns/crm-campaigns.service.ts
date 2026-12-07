@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -12,7 +12,11 @@ import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.servic
 import { maskAddress } from '../../../../../messaging/utils/mask-address.util';
 import { resolveCrmViewer } from '../shared/crm-access';
 import { CrmSegmentQueryService } from '../segments/crm-segment-query.service';
-import { waTemplateCampaignBlocker } from '../templates/whatsapp-templates';
+import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
+import {
+  waTemplateBodyVariableCount,
+  waTemplateCampaignBlocker,
+} from '../templates/whatsapp-templates';
 import {
   CampaignAudience,
   CampaignChannel,
@@ -136,6 +140,8 @@ type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELE
  */
 @Injectable()
 export class CrmCampaignsService {
+  private readonly logger = new Logger(CrmCampaignsService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly segments: CrmSegmentQueryService,
@@ -145,6 +151,7 @@ export class CrmCampaignsService {
     private readonly audit: AuditService,
     private readonly events: EventEmitter2,
     private readonly prices: MessagingPricesService,
+    private readonly assignments: TemplateAssignmentsService,
   ) {}
 
   async estimate(dto: CrmCampaignContentDto): Promise<CampaignEstimate> {
@@ -196,6 +203,7 @@ export class CrmCampaignsService {
       },
       select: { id: true },
     });
+    await this.linkWhatsappTemplate(created.id, content);
     try {
       return await this.send(created.id, dto.confirm_estimated_cost);
     } catch (error) {
@@ -238,6 +246,7 @@ export class CrmCampaignsService {
       },
       select: CAMPAIGN_SELECT,
     });
+    await this.linkWhatsappTemplate(campaign.id, content);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
     return { ...presented, estimate };
   }
@@ -279,6 +288,7 @@ export class CrmCampaignsService {
       },
       select: CAMPAIGN_SELECT,
     });
+    await this.linkWhatsappTemplate(campaign.id, content);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
     return { ...presented, estimate: null };
   }
@@ -756,7 +766,7 @@ export class CrmCampaignsService {
     const unknown = texts.flatMap((text) => unknownPlaceholders(text));
     if (unknown.length) {
       throw invalid(
-        `Marcadores no permitidos: ${[...new Set(unknown)].join(', ')}. Usa {first_name}, {last_name} o {store_name}.`,
+        `Marcadores no permitidos: ${[...new Set(unknown)].join(', ')}. Usa datos del cliente o de la tienda, como {customer.first_name} o {store.name}.`,
       );
     }
 
@@ -777,7 +787,7 @@ export class CrmCampaignsService {
     }
     const cached = await this.prisma.crm_message_templates.findMany({
       where: { name: content.template_name, language: content.template_language },
-      select: { status: true, category: true, components: true },
+      select: { status: true, category: true, components: true, header_media: true },
     });
     if (!cached.length) return false;
     const usable = cached.find(
@@ -786,13 +796,46 @@ export class CrmCampaignsService {
     if (!usable) {
       throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
     }
-    const blocker = waTemplateCampaignBlocker(usable.components);
+    const media = (usable.header_media ?? null) as { s3_key?: string } | null;
+    const blocker = waTemplateCampaignBlocker(usable.components, {
+      hasMediaFile: !!media?.s3_key,
+    });
     if (blocker) throw invalid(`Esta plantilla no se puede usar en campañas. ${blocker}`);
     const expected = countTemplateVariables(usable.components);
     if (expected !== null && expected !== content.template_variables.length) {
       throw invalid(`La plantilla espera ${expected} variables.`);
     }
     return true;
+  }
+
+  /**
+   * QUI-1132 · Contract of templates in flows: a WhatsApp campaign records its
+   * template as the `campaign:<id>` assignment (always on: choosing it is the
+   * decision to send it). The campaign still sends by name and language, which
+   * is what Meta needs; the link is never a reason to fail the campaign.
+   */
+  private async linkWhatsappTemplate(campaignId: number, content: CampaignContent) {
+    if (content.channel !== 'whatsapp' || !content.template_name || !content.template_language) {
+      return;
+    }
+    try {
+      const template = await this.prisma.crm_message_templates.findFirst({
+        where: { name: content.template_name, language: content.template_language },
+        select: { id: true },
+      });
+      if (!template) return;
+      await this.assignments.upsert({
+        scope: 'campaign',
+        scope_ref: String(campaignId),
+        channel: 'whatsapp',
+        template_id: template.id,
+        enabled: true,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Campaign ${campaignId}: WhatsApp template link not saved (${(error as Error)?.message})`,
+      );
+    }
   }
 
   /** In dry-run nothing is sent, so no real channel is needed (same as `MessagingService`). */
@@ -897,7 +940,7 @@ function countTemplateVariables(components: unknown): number | null {
     (item) => item && typeof item === 'object' && (item as { type?: string }).type === 'BODY',
   ) as { text?: unknown } | undefined;
   if (!body || typeof body.text !== 'string') return null;
-  const indexes = [...body.text.matchAll(/\{\{(\d+)\}\}/g)].map((match) => Number(match[1]));
-  return indexes.length ? Math.max(...indexes) : 0;
+  // Same reading as the editor and the sender (`{{ 1 }}` counts too).
+  return waTemplateBodyVariableCount(body.text);
 }
 

@@ -37,6 +37,7 @@ function setup(options: {
   recipients?: typeof eligible;
   env?: Record<string, string>;
   lock?: string | null;
+  template?: Record<string, unknown> | null;
 } = {}) {
   const row = options.row === undefined ? campaign() : options.row;
   let nextMessage = 100;
@@ -64,9 +65,12 @@ function setup(options: {
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       groupBy: jest.fn().mockResolvedValue([]),
     },
+    crm_message_templates: {
+      findFirst: jest.fn().mockResolvedValue(options.template ?? null),
+    },
   };
   const realCampaigns = new CrmCampaignsService(
-    {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+    {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
   );
   const evaluate = jest.fn().mockResolvedValue({
     store_name: 'Tienda Sol',
@@ -91,6 +95,13 @@ function setup(options: {
     set: jest.fn().mockResolvedValue(options.lock === undefined ? 'OK' : options.lock),
     del: jest.fn().mockResolvedValue(1),
   };
+  const tokens = {
+    resolve: jest.fn().mockResolvedValue({
+      store: { name: 'Tienda Sol', phone: '605 111 2233' },
+      extra: { current_year: '2026' },
+    }),
+  };
+  const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://s3/promo.png') };
   const dispatcher = new CrmCampaignDispatcher(
     prisma as never,
     campaigns,
@@ -99,8 +110,10 @@ function setup(options: {
     config as never,
     audit as never,
     redis as never,
+    tokens as never,
+    s3 as never,
   );
-  return { dispatcher, prisma, outbound, evaluate, audit, redis };
+  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3 };
 }
 
 describe('CrmCampaignDispatcher', () => {
@@ -156,6 +169,63 @@ describe('CrmCampaignDispatcher', () => {
       [101, { delayMs: 0, source: 'system:crm-campanas' }],
       [102, { delayMs: 1000, source: 'system:crm-campanas' }],
     ]);
+  });
+
+  it('fills header text, header file and buttons of the template with each recipient\'s data', async () => {
+    const components = [
+      { type: 'HEADER', format: 'IMAGE', example: { header_handle: ['h'] } },
+      { type: 'BODY', text: 'Hola {{1}}, llama al {{2}}' },
+      {
+        type: 'BUTTONS',
+        buttons: [
+          { type: 'URL', text: 'Ver', url: 'https://tienda.co/{{1}}', example: ['https://tienda.co/ana'] },
+          { type: 'COPY_CODE', example: 'DIC20' },
+        ],
+      },
+    ];
+    const wa = setup({
+      row: campaign({
+        channel: 'whatsapp',
+        body: null,
+        template_name: 'promo',
+        template_language: 'es',
+        template_variables: ['{customer.full_name}', '{store.phone}'],
+      }),
+      recipients: [eligible[0]],
+      template: {
+        components,
+        variable_bindings: { header: '', body: [], buttons: ['customer.first_name', 'order.number'] },
+        header_media: { format: 'IMAGE', s3_key: 'stores/x/whatsapp-templates/p.png', filename: 'p.png' },
+      },
+    });
+    await wa.dispatcher.dispatch(30, NOW);
+    expect(wa.s3.getPresignedUrl).toHaveBeenCalledWith('stores/x/whatsapp-templates/p.png', 604800);
+    expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual({
+      variables: ['Ana Gil', '605 111 2233'],
+      header_media: { type: 'image', url: 'https://s3/promo.png', filename: 'p.png' },
+      buttons: [
+        { index: 0, sub_type: 'url', value: 'Ana' },
+        // A campaign has no order: the catalog fallback, never the raw token.
+        { index: 1, sub_type: 'copy_code', value: 'tu pedido' },
+      ],
+    });
+  });
+
+  it('does not start a campaign whose header file cannot be signed', async () => {
+    const wa = setup({
+      row: campaign({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['x'] }),
+      template: {
+        components: [{ type: 'HEADER', format: 'VIDEO' }, { type: 'BODY', text: 'Hola {{1}}' }],
+        variable_bindings: {},
+        header_media: { format: 'VIDEO', s3_key: 'v.mp4' },
+      },
+    });
+    wa.s3.getPresignedUrl.mockRejectedValue(new Error('s3 down'));
+    await wa.dispatcher.dispatch(30, NOW);
+    expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+    expect(wa.audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_media_unavailable' }) }),
+    );
   });
 
   it('renders WhatsApp template variables and email subject and unsubscribe footer per recipient', async () => {

@@ -45,6 +45,7 @@ import { WhatsappTemplatesGraphClient } from './templates/whatsapp-templates-gra
 import { WaTemplateDesignController } from './templates/vex-design/wa-template-design.controller';
 import { WaTemplateDesignService } from './templates/vex-design/wa-template-design.service';
 import { AIChatModule } from '../../ai-chat/ai-chat.module';
+import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 
 /**
@@ -64,6 +65,8 @@ import { PlanFeatureGateService } from '../../subscriptions/services/plan-featur
     DataCollectionModule,
     // QUI-1132 (S4): «Diseñar con Vex» reutiliza el SSE de Vex (AIChatService).
     AIChatModule,
+    // QUI-1132: datos de la tienda en las campañas (TemplateTokenResolver).
+    TemplateFlowsModule,
   ],
   controllers: [
     CustomerCrmController,

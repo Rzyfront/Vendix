@@ -14,7 +14,18 @@ import {
 } from '../../../../../../shared/components';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { waTemplateBodyVariableCount } from '../../../../../../shared/constants/whatsapp-templates';
+import {
+  WA_TEMPLATE_SCOPE_GROUPS,
+  WA_TEMPLATE_TOKENS,
+  normalizeWaTemplateBindings,
+  waTemplateBodyVariableCount,
+} from '../../../../../../shared/constants/whatsapp-templates';
+
+/** Dotted tokens a campaign knows (customer, store and extra data) with their labels. */
+const CAMPAIGN_TOKENS = WA_TEMPLATE_TOKENS.filter((t) =>
+  WA_TEMPLATE_SCOPE_GROUPS.campaign.includes(t.group),
+).map((t) => ({ token: `{${t.token}}`, label: t.label }));
+const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
 import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
@@ -162,7 +173,15 @@ const SMS_MAX = 1000;
                   @if (!templatesLoading() && blockedTemplates().length) {
                     <p class="text-xs text-[var(--color-text-secondary)]">
                       {{ blockedTemplates().length === 1 ? 'Una plantilla aprobada no aparece' : blockedTemplates().length + ' plantillas aprobadas no aparecen' }}
-                      porque usan variables en el encabezado, enlaces dinámicos, «Copiar código» o multimedia, que las campañas aún no envían.
+                      porque Vendix no puede enviarlas automáticamente (por ejemplo, usan datos que una campaña no tiene).
+                    </p>
+                  }
+                  @if (variables().length) {
+                    <p class="text-xs text-[var(--color-text-secondary)]">
+                      Cada variable acepta texto fijo o datos como
+                      @for (item of campaignTokens; track item.token; let last = $last) {
+                        <span [title]="item.label">{{ item.token }}</span>{{ last ? '.' : ', ' }}
+                      }
                     </p>
                   }
                   @for (variable of variables(); track $index) {
@@ -389,6 +408,7 @@ export class CampaignWizardModalComponent {
   protected readonly labels = CAMPAIGN_CHANNEL_LABELS;
   protected readonly icons = CAMPAIGN_CHANNEL_ICONS;
   protected readonly placeholders = CAMPAIGN_PLACEHOLDERS;
+  protected readonly campaignTokens = CAMPAIGN_TOKENS;
   protected readonly smsMax = SMS_MAX;
   protected readonly usd = formatUsd;
 
@@ -490,8 +510,9 @@ export class CampaignWizardModalComponent {
           rows = await firstValueFrom(this.templatesApi.list(query));
         }
       }
-      this.templates.set(rows.filter((row) => !row.campaign_blocker));
-      this.blockedTemplates.set(rows.filter((row) => !!row.campaign_blocker));
+      const blockerOf = (row: WaTemplateRow) => row.send_blocker ?? row.campaign_blocker ?? null;
+      this.templates.set(rows.filter((row) => !blockerOf(row)));
+      this.blockedTemplates.set(rows.filter((row) => !!blockerOf(row)));
     } catch (error) {
       this.templatesLoadedFor = false;
       this.templatesError.set(parseApiError(error).userMessage);
@@ -512,10 +533,13 @@ export class CampaignWizardModalComponent {
     this.templateLanguage.set(row?.language ?? 'es');
     // One field per `{{n}}` of the body: synced templates may come without examples.
     const count = row ? waTemplateBodyVariableCount(row.design.body.text) : 0;
+    const bound = normalizeWaTemplateBindings(row?.variable_bindings).body;
     this.variables.set(
-      Array.from(
-        { length: count },
-        (_, i) => row?.variable_bindings[i] || row?.design.body.examples[i] || '',
+      Array.from({ length: count }, (_, i) =>
+        // Data a campaign does not have (an order, a booking) starts as the example text.
+        bound[i] && CAMPAIGN_TOKEN_SET.has(`{${bound[i]}}`)
+          ? `{${bound[i]}}`
+          : (row?.design.body.examples[i] ?? ''),
       ),
     );
   }
