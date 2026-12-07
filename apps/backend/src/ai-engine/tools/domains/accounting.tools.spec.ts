@@ -830,6 +830,22 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       ).not.toHaveBeenCalled();
       expect(deps.journalEntriesService.create).not.toHaveBeenCalled();
     });
+
+    it('QUI-1112: sin concepto (nota de contabilidad) → preview error y handler sin crear', async () => {
+      const { deps, tools } = buildTools();
+      const { description: _omit, ...noConcept } = DRAFT_ARGS as any;
+
+      const previewResult = await preview(tools, 'create_journal_entry', noConcept);
+      expect(previewResult.status).toBe('error');
+      expect(previewResult.message).toContain('Falta el concepto');
+
+      const answer = await run(tools, 'create_journal_entry', {
+        ...noConcept,
+        description: '   ',
+      });
+      expect(answer.error).toContain('nota de contabilidad');
+      expect(deps.journalEntriesService.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('circuito de confirmación vía registry (F-2)', () => {

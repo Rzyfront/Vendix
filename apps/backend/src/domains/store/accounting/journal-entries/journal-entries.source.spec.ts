@@ -137,6 +137,61 @@ describe('JournalEntriesService · asiento manual con origen (FT1 RT1.5)', () =>
   });
 });
 
+describe('JournalEntriesService · nota de contabilidad (QUI-1112 FQ7)', () => {
+  it.each([
+    ['sin concepto', undefined],
+    ['concepto vacío', ''],
+    ['concepto en blanco', '   '],
+  ])('sin documento y %s → 400 ACC_NOTE_CONCEPT_REQUIRED, sin crear', async (_c, description) => {
+    const prisma = prismaMock();
+    const service = new JournalEntriesService(prisma, fiscalScope());
+    const error: any = await run(STORE_CTX, () =>
+      service.create(manualDto({ description })),
+    ).catch((e) => e);
+    expect(error.getStatus()).toBe(400);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_NOTE_CONCEPT_REQUIRED');
+    expect(error.message).toContain('nota de contabilidad');
+    expect(prisma.tx.accounting_entries.create).not.toHaveBeenCalled();
+  });
+
+  it('con documento origen el concepto sigue siendo opcional', async () => {
+    const prisma = prismaMock([invoiceRow(1045, 70)]);
+    const service = new JournalEntriesService(prisma, fiscalScope());
+    jest.spyOn(service, 'findOne').mockResolvedValue({ id: 900 } as any);
+    await run(STORE_CTX, () =>
+      service.create(
+        manualDto({ description: undefined, source_document_type: 'invoice', source_document_id: 1045 }),
+      ),
+    );
+    expect(prisma.tx.accounting_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ source_document_type: 'invoice', description: null }),
+    });
+  });
+
+  it('mensajes en español: cuenta de agrupación y asiento descuadrado', async () => {
+    const prisma = prismaMock();
+    prisma.chart_of_accounts.findMany.mockResolvedValue([
+      { id: 1, code: '1105', accepts_entries: true },
+      { id: 2, code: '41', accepts_entries: false },
+    ]);
+    const service = new JournalEntriesService(prisma, fiscalScope());
+    const grouping: any = await run(STORE_CTX, () => service.create(manualDto())).catch((e) => e);
+    expect(grouping.message).toContain('41 son de agrupación y no aceptan movimientos');
+
+    const unbalanced: any = await run(STORE_CTX, () =>
+      service.create(
+        manualDto({
+          lines: [
+            { account_id: 1, debit_amount: 100, credit_amount: 0 },
+            { account_id: 2, debit_amount: 0, credit_amount: 90 },
+          ],
+        }),
+      ),
+    ).catch((e) => e);
+    expect(unbalanced.message).toContain('El asiento no cuadra');
+  });
+});
+
 describe('JournalEntriesService · documento → asientos (FT1 RT1.3)', () => {
   it('documento de otra tienda → 404', async () => {
     const prisma = prismaMock([invoiceRow(1045, 80)]);

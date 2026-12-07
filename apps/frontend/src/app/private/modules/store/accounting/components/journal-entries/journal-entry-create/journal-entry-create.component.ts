@@ -29,6 +29,9 @@ import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
 // `!differsByAtLeastCents(a, b, 1)` (umbral por defecto), no `2`.
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
 
+/** QUI-1112: concepto obligatorio (no vale solo espacios). */
+const CONCEPT_REQUIRED = [Validators.required, Validators.pattern(/\S/)];
+
 @Component({
   selector: 'vendix-journal-entry-create',
   standalone: true,
@@ -84,7 +87,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
               label="Documento origen"
               [options]="source_type_options()"
               [value]="source_document_type()"
-              placeholder="Manual (sin documento)"
+              placeholder="Nota de contabilidad (sin documento)"
               (valueChange)="onSourceTypeChange($event)"
             ></app-selector>
             @if (source_document_type()) {
@@ -102,7 +105,7 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
                 ></app-selector>
                 @if (!source_document_id()) {
                   <p class="mt-1 text-xs text-text-secondary">
-                    Solo puedes elegir un documento existente; si no eliges ninguno, el asiento queda como «Manual».
+                    Solo puedes elegir un documento existente; si no eliges ninguno, el asiento queda como «Nota de contabilidad» y el concepto es obligatorio.
                   </p>
                 }
               </div>
@@ -110,11 +113,14 @@ import { differsByAtLeastCents } from '@money-kernel/money-compare';
           </div>
 
           <div class="mt-4">
+            <!-- QUI-1112: sin documento origen es una «Nota de contabilidad»; su soporte es el concepto -->
             <app-textarea
-              label="Descripción"
+              [label]="source_document_id() ? 'Concepto' : 'Concepto de la nota de contabilidad'"
               formControlName="description"
               [rows]="2"
-              placeholder="Descripción del asiento..."
+              [required]="!source_document_id()"
+              [helperText]="source_document_id() ? undefined : 'Explica el ajuste, saldo inicial o cierre que registra este asiento.'"
+              placeholder="Ej. Ajuste de caja de enero"
             ></app-textarea>
           </div>
 
@@ -292,7 +298,8 @@ export class JournalEntryCreateComponent {
     entry_type: ['manual', [Validators.required]],
     fiscal_period_id: [null as number | null, [Validators.required]],
     entry_date: ['', [Validators.required]],
-    description: [''],
+    // QUI-1112: obligatorio mientras no haya documento origen (nota de contabilidad).
+    description: ['', CONCEPT_REQUIRED],
     lines: this.fb.array([
       this.createLineGroup(),
       this.createLineGroup(),
@@ -376,6 +383,7 @@ export class JournalEntryCreateComponent {
   onSourceTypeChange(value: string | number | null): void {
     this.source_document_type.set(value ? String(value) : null);
     this.source_document_id.set(null);
+    this.syncConceptValidator();
     this.source_document_options.set([]);
     if (value) this.source_search$.next('');
   }
@@ -389,6 +397,14 @@ export class JournalEntryCreateComponent {
     const id = Number(value);
     const known = this.source_document_options().some((o) => o.value === id);
     this.source_document_id.set(known ? id : null);
+    this.syncConceptValidator();
+  }
+
+  /** QUI-1112: el concepto solo es opcional cuando hay documento origen. */
+  private syncConceptValidator(): void {
+    const control = this.form.controls.description;
+    control.setValidators(this.source_document_id() ? [] : CONCEPT_REQUIRED);
+    control.updateValueAndValidity();
   }
 
   createLineGroup() {

@@ -19,6 +19,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { OrgCarteraService } from '../../services/org-cartera.service';
+import { carteraOriginLabel } from '../../../../store/accounting/components/shared/cartera-origin.label';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   AccountPayable,
@@ -205,7 +206,7 @@ import type {
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Origen</p>
-                <p class="text-sm">{{ d.source_type }} #{{ d.source_id }}</p>
+                <p class="text-sm">{{ originLabel(d) }}</p>
               </div>
             </div>
 
@@ -421,6 +422,9 @@ import type {
   `,
 })
 export class OrgPayablesComponent {
+  /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
+  readonly originLabel = carteraOriginLabel;
+
   private readonly destroyRef = inject(DestroyRef);
   private readonly service = inject(OrgCarteraService);
   private readonly currencyService = inject(CurrencyFormatService);

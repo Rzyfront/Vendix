@@ -4,6 +4,7 @@ import { CommonModule } from '@angular/common';
 import { firstValueFrom } from 'rxjs';
 
 import { CarteraService } from '../../services/cartera.service';
+import { carteraOriginLabel } from '../shared/cartera-origin.label';
 import {
   AccountReceivable,
   ArPayment,
@@ -25,6 +26,9 @@ import {
   templateUrl: './receivable-detail-modal.component.html',
 })
 export class ReceivableDetailModalComponent {
+  /** QUI-1112: origen en lenguaje de negocio, sin ids internos. */
+  readonly originLabel = carteraOriginLabel;
+
   private destroyRef = inject(DestroyRef);
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
