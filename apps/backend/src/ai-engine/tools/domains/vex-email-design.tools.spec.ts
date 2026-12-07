@@ -29,7 +29,7 @@ async function setup() {
   const call = async (name: string, args: Record<string, unknown> = {}) =>
     JSON.parse(
       (await RequestContextService.run(ctx, () =>
-        byName[name].handler(args, { store_id: 22, conversation_id: 5 } as any),
+        byName[name].handler!(args, { store_id: 22, conversation_id: 5 } as any),
       )) as string,
     );
   return { service, byName, call };
@@ -114,7 +114,7 @@ describe('vex_email_* tools (diseñador de correos)', () => {
   it('exige la conversación del turno', async () => {
     const { byName } = await setup();
     const raw = await RequestContextService.run(ctx, () =>
-      byName['vex_email_read'].handler({ conversation_id: 5 }, { store_id: 22 } as any),
+      byName['vex_email_read'].handler!({ conversation_id: 5 }, { store_id: 22 } as any),
     );
     expect(JSON.parse(raw as string).error).toContain('conversación');
   });
@@ -132,7 +132,7 @@ describe('vex_email_* tools (diseñador de correos)', () => {
     )!;
     const out = JSON.parse(
       (await RequestContextService.run(ctx, () =>
-        tool.handler({ mjml: wrap('<mj-text>x</mj-text>'), summary: 'x' }, { store_id: 22, conversation_id: 5 } as any),
+        tool.handler!({ mjml: wrap('<mj-text>x</mj-text>'), summary: 'x' }, { store_id: 22, conversation_id: 5 } as any),
       )) as string,
     );
     expect(out.error_code).toBe('PLAN_MODULE_NOT_INCLUDED');
