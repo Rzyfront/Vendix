@@ -10,6 +10,7 @@ import {
   waTemplateRejectionLabel,
   toWaTemplateComponents,
   validateWaTemplate,
+  waTemplateUnsupportedFormat,
 } from './whatsapp-templates';
 
 // Three byte-identical copies (no executable shared package between runtimes).
@@ -307,6 +308,220 @@ describe('whatsapp-templates shared contract', () => {
       expect(waTemplateRejectionLabel('INVALID_FORMAT')).toContain('formato no es válido');
       expect(waTemplateRejectionLabel('NEW_CODE')).toBe('NEW_CODE');
       expect(waTemplateRejectionLabel(null)).toBe('');
+    });
+  });
+});
+
+describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {
+  const card = (n: number, format: 'IMAGE' | 'VIDEO' = 'IMAGE') => ({
+    header: { format, media_handle: `h${n}`, media_key: `org/stores/s/whatsapp-templates/c${n}.jpg` },
+    body: { text: `Tarjeta ${n} para {{1}} hoy`, examples: ['Ana'] },
+    buttons: [
+      { type: 'QUICK_REPLY' as const, text: 'Me interesa' },
+      { type: 'URL' as const, text: 'Ver', url: 'https://tienda.co/p/{{1}}', example: 'https://tienda.co/p/42' },
+    ],
+  });
+  const carousel = (): WaTemplateDesign => ({
+    ...valid(),
+    format: 'CAROUSEL',
+    carousel: { cards: [card(1), card(2)] },
+  });
+  const offer = (): WaTemplateDesign => ({
+    ...valid(),
+    header: { format: 'IMAGE', media_handle: 'h', media_key: 'org/stores/s/whatsapp-templates/o.jpg' },
+    format: 'LIMITED_TIME_OFFER',
+    limited_time_offer: { text: 'Solo hoy', has_expiration: true },
+    buttons: [
+      { type: 'COPY_CODE', example: 'NAVIDAD20' },
+      { type: 'URL', text: 'Comprar', url: 'https://tienda.co' },
+    ],
+  });
+
+  describe('carrusel', () => {
+    it('un carrusel de 2 tarjetas con imagen, texto y botones es válido', () => {
+      expect(validateWaTemplate(carousel())).toEqual([]);
+    });
+
+    it('se envía a Meta como cuerpo + CAROUSEL con HEADER, BODY y BUTTONS por tarjeta, y se relee igual', () => {
+      const components = toWaTemplateComponents(carousel());
+      expect(components).toEqual([
+        { type: 'BODY', text: 'Hola {{1}}, tienes una oferta en {{2}}.', example: { body_text: [['Ana', 'Vendix']] } },
+        {
+          type: 'CAROUSEL',
+          cards: [1, 2].map((n) => ({
+            components: [
+              { type: 'HEADER', format: 'IMAGE', example: { header_handle: [`h${n}`] } },
+              { type: 'BODY', text: `Tarjeta ${n} para {{1}} hoy`, example: { body_text: [['Ana']] } },
+              {
+                type: 'BUTTONS',
+                buttons: [
+                  { type: 'QUICK_REPLY', text: 'Me interesa' },
+                  { type: 'URL', text: 'Ver', url: 'https://tienda.co/p/{{1}}', example: ['https://tienda.co/p/42'] },
+                ],
+              },
+            ],
+          })),
+        },
+      ]);
+      const back = fromWaTemplateComponents({ name: 'promo_verano', language: 'es', category: 'MARKETING' }, components);
+      expect(back.format).toBe('CAROUSEL');
+      expect(back.header).toBeNull();
+      expect(back.carousel?.cards).toEqual([1, 2].map((n) => ({
+        header: { format: 'IMAGE', media_handle: `h${n}` },
+        body: { text: `Tarjeta ${n} para {{1}} hoy`, examples: ['Ana'] },
+        buttons: card(n).buttons,
+      })));
+      expect(waTemplateUnsupportedFormat(components)).toBeNull();
+    });
+
+    it.each([
+      ['una sola tarjeta', (d: WaTemplateDesign) => ({ ...d, carousel: { cards: [card(1)] } }), 'carousel.cards'],
+      ['tarjetas imagen y video', (d: WaTemplateDesign) => ({ ...d, carousel: { cards: [card(1), card(2, 'VIDEO')] } }), 'carousel.cards.1.header'],
+      [
+        'botones distintos entre tarjetas',
+        (d: WaTemplateDesign) => ({ ...d, carousel: { cards: [card(1), { ...card(2), buttons: [card(2).buttons[1], card(2).buttons[0]] }] } }),
+        'carousel.cards.1.buttons',
+      ],
+      [
+        'tarjeta sin archivo',
+        (d: WaTemplateDesign) => ({ ...d, carousel: { cards: [card(1), { ...card(2), header: { format: 'IMAGE' as const } }] } }),
+        'carousel.cards.1.header.media',
+      ],
+      [
+        'texto de tarjeta de más de 160',
+        (d: WaTemplateDesign) => ({ ...d, carousel: { cards: [card(1), { ...card(2), body: { text: 'x'.repeat(161), examples: [] } }] } }),
+        'carousel.cards.1.body.text',
+      ],
+      ['categoría utilidad', (d: WaTemplateDesign) => ({ ...d, category: 'UTILITY' as const }), 'format'],
+      ['con pie', (d: WaTemplateDesign) => ({ ...d, footer: { text: 'Gracias' } }), 'footer.text'],
+      ['con botones generales', (d: WaTemplateDesign) => ({ ...d, buttons: [{ type: 'QUICK_REPLY' as const, text: 'Sí' }] }), 'buttons'],
+    ])('rechaza %s', (_label, change, field) => {
+      expect(fields(change(carousel()))).toContain(field);
+    });
+
+    it('un carrusel de productos del catálogo sigue sin diseñarse ni enviarse', () => {
+      const product = [
+        { type: 'BODY', text: 'Mira' },
+        { type: 'CAROUSEL', cards: [{ components: [{ type: 'HEADER', format: 'PRODUCT' }] }] },
+      ];
+      expect(waTemplateUnsupportedFormat(product)).toContain('productos');
+      expect(waTemplateSendBlocker(product, { cardMediaFiles: 5 })).toContain('productos');
+    });
+
+    it('no se envía si alguna tarjeta no tiene su archivo en Vendix', () => {
+      const components = toWaTemplateComponents(carousel());
+      expect(waTemplateSendBlocker(components, { cardMediaFiles: 1 })).toContain('tarjetas del carrusel sin archivo');
+      expect(waTemplateSendBlocker(components, { cardMediaFiles: 2 })).toBeNull();
+    });
+
+    it('cada tarjeta recibe sus variables, la respuesta rápida su texto y el enlace su sufijo', () => {
+      const params = buildWaTemplateSendParameters(
+        toWaTemplateComponents(carousel()),
+        {
+          body: ['customer.first_name', ''],
+          cards: [
+            { body: ['customer.first_name'], buttons: ['', 'order.number'] },
+            { body: [''], buttons: [] },
+          ],
+        },
+        (token) => ({ 'customer.first_name': 'Luisa', 'order.number': 'A-77' })[token],
+      );
+      expect(params.body).toEqual(['Luisa', 'Vendix']);
+      expect(params.carousel).toEqual([
+        {
+          card_index: 0,
+          header_media: { type: 'image' },
+          body: ['Luisa'],
+          buttons: [
+            { index: 0, sub_type: 'quick_reply', value: 'Me interesa' },
+            { index: 1, sub_type: 'url', value: 'A-77' },
+          ],
+        },
+        {
+          card_index: 1,
+          header_media: { type: 'image' },
+          body: ['Ana'],
+          buttons: [
+            { index: 0, sub_type: 'quick_reply', value: 'Me interesa' },
+            { index: 1, sub_type: 'url', value: '42' },
+          ],
+        },
+      ]);
+    });
+  });
+
+  describe('oferta por tiempo limitado', () => {
+    it('una oferta con imagen, título, código y enlace es válida y va a Meta sin pie', () => {
+      expect(validateWaTemplate(offer())).toEqual([]);
+      const components = toWaTemplateComponents({ ...offer(), footer: { text: 'ignorado' } });
+      expect(components.map((c) => c['type'])).toEqual(['HEADER', 'LIMITED_TIME_OFFER', 'BODY', 'BUTTONS']);
+      expect(components[1]).toEqual({
+        type: 'LIMITED_TIME_OFFER',
+        limited_time_offer: { text: 'Solo hoy', has_expiration: true },
+      });
+      const back = fromWaTemplateComponents({ name: 'promo_verano', language: 'es', category: 'MARKETING' }, components);
+      expect(back.format).toBe('LIMITED_TIME_OFFER');
+      expect(back.limited_time_offer).toEqual({ text: 'Solo hoy', has_expiration: true });
+      expect(waTemplateUnsupportedFormat(components)).toBeNull();
+      expect(waTemplateSendBlocker(components, { hasMediaFile: true })).toBeNull();
+    });
+
+    it.each([
+      ['título de más de 16', (d: WaTemplateDesign) => ({ ...d, limited_time_offer: { text: 'x'.repeat(17), has_expiration: true } }), 'limited_time_offer.text'],
+      ['título con variable', (d: WaTemplateDesign) => ({ ...d, limited_time_offer: { text: 'Hoy {{1}}', has_expiration: true } }), 'limited_time_offer.text'],
+      ['cuerpo de más de 600', (d: WaTemplateDesign) => ({ ...d, body: { text: 'x'.repeat(601), examples: [] } }), 'body.text'],
+      ['encabezado de texto', (d: WaTemplateDesign) => ({ ...d, header: { format: 'TEXT' as const, text: 'Hola' } }), 'header'],
+      ['cuenta regresiva sin código', (d: WaTemplateDesign) => ({ ...d, buttons: [d.buttons[1]] }), 'buttons'],
+      ['código después del enlace', (d: WaTemplateDesign) => ({ ...d, buttons: [d.buttons[1], d.buttons[0]] }), 'buttons'],
+      ['sin enlace', (d: WaTemplateDesign) => ({ ...d, buttons: [d.buttons[0]] }), 'buttons'],
+      ['con pie', (d: WaTemplateDesign) => ({ ...d, footer: { text: 'Gracias' } }), 'footer.text'],
+    ])('rechaza %s', (_label, change, field) => {
+      expect(fields(change(offer()))).toContain(field);
+    });
+
+    it('sin cuenta regresiva el código es opcional', () => {
+      expect(
+        validateWaTemplate({
+          ...offer(),
+          limited_time_offer: { text: 'Solo hoy', has_expiration: false },
+          buttons: [{ type: 'URL', text: 'Comprar', url: 'https://tienda.co' }],
+        }),
+      ).toEqual([]);
+    });
+
+    it('la oferta vence las horas configuradas después de cada envío (24 h si no se configuró)', () => {
+      const components = toWaTemplateComponents(offer());
+      const now = Date.UTC(2026, 11, 7, 12);
+      expect(buildWaTemplateSendParameters(components, {}, () => '', { now }).limited_time_offer).toEqual({
+        expiration_time_ms: now + 24 * 3_600_000,
+      });
+      const params = buildWaTemplateSendParameters(
+        components,
+        { buttons: ['', ''], offer_expiration_hours: 48 },
+        () => '',
+        { now },
+      );
+      expect(params.limited_time_offer).toEqual({ expiration_time_ms: now + 48 * 3_600_000 });
+      expect(params.buttons).toEqual([{ index: 0, sub_type: 'copy_code', value: 'NAVIDAD20' }]);
+      const noCountdown = toWaTemplateComponents({ ...offer(), limited_time_offer: { text: 'Solo hoy', has_expiration: false } });
+      expect(buildWaTemplateSendParameters(noCountdown, {}, () => '', { now }).limited_time_offer).toBeUndefined();
+    });
+  });
+
+  it('las vinculaciones de una plantilla estándar conservan su forma; las del carrusel y la oferta se leen', () => {
+    expect(normalizeWaTemplateBindings({ header: '', body: ['customer.first_name'], buttons: [] })).toEqual({
+      header: '',
+      body: ['customer.first_name'],
+      buttons: [],
+    });
+    expect(
+      normalizeWaTemplateBindings({ cards: [{ body: ['customer.first_name'] }], offer_expiration_hours: 12 }),
+    ).toEqual({
+      header: '',
+      body: [],
+      buttons: [],
+      cards: [{ body: ['customer.first_name'], buttons: [] }],
+      offer_expiration_hours: 12,
     });
   });
 });

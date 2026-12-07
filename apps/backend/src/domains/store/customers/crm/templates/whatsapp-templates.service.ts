@@ -23,8 +23,10 @@ import {
   WA_TEMPLATE_EDITABLE_STATUSES,
   WA_TEMPLATE_LIMITS,
   WA_TEMPLATE_MEDIA_RULES,
+  WA_TEMPLATE_SPECIAL_LIMITS,
   WaTemplateBindings,
   WaTemplateButton,
+  WaTemplateCardButton,
   WaTemplateCategory,
   WaTemplateDesign,
   WaTemplateHeader,
@@ -36,6 +38,7 @@ import {
   normalizeWaTemplateStatus,
   toWaTemplateComponents,
   validateWaTemplate,
+  waTemplateFormat,
   waTemplateHeaderFormat,
   waTemplateSendBlocker,
   waTemplateToken,
@@ -64,7 +67,7 @@ type TemplateRecord = Prisma.crm_message_templatesGetPayload<{
 }>;
 
 /** Fields a draft save must get right; the rest is checked on submit. */
-const DRAFT_FIELDS = ['name', 'language', 'category'];
+const DRAFT_FIELDS = ['name', 'language', 'category', 'format'];
 const MAX_BINDINGS = 10;
 const STORED_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'];
 /** Preview link of a media header (the sender signs its own, longer one). */
@@ -80,6 +83,15 @@ interface StoredHeaderMedia {
   s3_key: string;
   filename: string | null;
 }
+
+/**
+ * Files Vendix keeps for the cards of a carousel, in card order (same
+ * column). `s3_key` is empty for a card whose file is not uploaded yet.
+ */
+type StoredCardsMedia = {
+  format: 'IMAGE' | 'VIDEO';
+  cards: { s3_key: string; filename: string | null }[];
+};
 
 export interface WaTemplateMetrics {
   sent: number;
@@ -604,16 +616,35 @@ export class WhatsappTemplatesService {
       rawBindings === null ||
       Array.isArray(rawBindings) ||
       typeof rawBindings === 'object';
-    const all = [bindings.header, ...bindings.body, ...bindings.buttons];
+    const S = WA_TEMPLATE_SPECIAL_LIMITS;
+    const cards = bindings.cards ?? [];
+    const all = [
+      bindings.header,
+      ...bindings.body,
+      ...bindings.buttons,
+      ...cards.flatMap((card) => [...card.body, ...card.buttons]),
+    ];
     if (
       !shapeOk ||
       bindings.body.length > MAX_BINDINGS ||
       bindings.buttons.length > WA_TEMPLATE_LIMITS.BUTTONS_MAX ||
+      cards.length > S.CAROUSEL_CARDS_MAX ||
+      cards.some((card) => card.body.length > MAX_BINDINGS || card.buttons.length > S.CARD_BUTTONS_MAX) ||
       all.some((token) => token !== '' && !waTemplateToken(token))
     ) {
       issues.push({
         field: 'variable_bindings',
         message: 'Una variable solo puede ser un dato del negocio o texto fijo.',
+      });
+    }
+    const hours = bindings.offer_expiration_hours;
+    if (
+      hours !== undefined &&
+      (!Number.isInteger(hours) || hours < S.OFFER_HOURS_MIN || hours > S.OFFER_HOURS_MAX)
+    ) {
+      issues.push({
+        field: 'variable_bindings.offer_expiration_hours',
+        message: `La oferta vence entre ${S.OFFER_HOURS_MIN} y ${S.OFFER_HOURS_MAX} horas (30 días) después de cada envío.`,
       });
     }
     if (issues.length) {
@@ -629,35 +660,6 @@ export class WhatsappTemplatesService {
   /** Coerces the loosely validated body into a design the helpers can read. */
   private normalizeDesign(raw: unknown): WaTemplateDesign {
     const d = (raw ?? {}) as Record<string, any>;
-    const examples = Array.isArray(d.body?.examples) ? d.body.examples : [];
-    const buttons: WaTemplateButton[] = (
-      Array.isArray(d.buttons) ? d.buttons : []
-    )
-      .slice(0, WA_TEMPLATE_LIMITS.BUTTONS_MAX + 1)
-      .map((b: Record<string, unknown>): WaTemplateButton | null => {
-        switch (b?.type) {
-          case 'QUICK_REPLY':
-            return { type: 'QUICK_REPLY', text: str(b.text) };
-          case 'URL':
-            return {
-              type: 'URL',
-              text: str(b.text),
-              url: str(b.url),
-              example: str(b.example),
-            };
-          case 'PHONE_NUMBER':
-            return {
-              type: 'PHONE_NUMBER',
-              text: str(b.text),
-              phone_number: str(b.phone_number),
-            };
-          case 'COPY_CODE':
-            return { type: 'COPY_CODE', example: str(b.example) };
-          default:
-            return null;
-        }
-      })
-      .filter((b: WaTemplateButton | null): b is WaTemplateButton => b !== null);
     const category = str(d.category) as WaTemplateCategory;
     if (category === 'AUTHENTICATION') {
       const auth = (d.authentication ?? {}) as Record<string, unknown>;
@@ -682,35 +684,46 @@ export class WhatsappTemplatesService {
         },
       };
     }
-    let header: WaTemplateHeader | null = null;
-    if (d.header) {
-      const format = waTemplateHeaderFormat(d.header as WaTemplateHeader) as WaTemplateHeaderFormat;
-      header =
-        format === 'TEXT'
-          ? { format, text: str(d.header.text), example: str(d.header.example) }
-          : {
-              format,
-              media_handle: str(d.header.media_handle),
-              media_key: str(d.header.media_key),
-              filename: str(d.header.filename),
-            };
-    }
-    return {
+    const design: WaTemplateDesign = {
       name: str(d.name),
       language: str(d.language),
       category,
-      header,
-      body: { text: str(d.body?.text), examples: examples.map(str) },
+      header: d.header ? normalizeHeader(d.header) : null,
+      body: normalizeBody(d.body),
       footer: d.footer ? { text: str(d.footer.text) } : null,
-      buttons,
+      buttons: normalizeButtons(d.buttons),
     };
+    const format = waTemplateFormat(d);
+    if (format === 'CAROUSEL') {
+      const cards = (Array.isArray(d.carousel?.cards) ? d.carousel.cards : [])
+        .slice(0, WA_TEMPLATE_SPECIAL_LIMITS.CAROUSEL_CARDS_MAX + 1)
+        .map((card: Record<string, any>) => ({
+          header: normalizeHeader(card?.header ?? { format: 'IMAGE' }),
+          body: normalizeBody(card?.body),
+          // A copy-code button left here is rejected by the validation, not dropped.
+          buttons: normalizeButtons(card?.buttons) as WaTemplateCardButton[],
+        }));
+      return { ...design, format, carousel: { cards } };
+    }
+    if (format === 'LIMITED_TIME_OFFER') {
+      const offer = (d.limited_time_offer ?? {}) as Record<string, unknown>;
+      return {
+        ...design,
+        format,
+        limited_time_offer: { text: str(offer.text), has_expiration: offer.has_expiration === true },
+      };
+    }
+    return design;
   }
 
   /**
    * File of a media header as stored, or `null`. The key must be one Vendix
    * gave this store (`uploadMedia`): another store's file is never sent.
    */
-  private async headerMediaOf(design: WaTemplateDesign): Promise<StoredHeaderMedia | null> {
+  private async headerMediaOf(
+    design: WaTemplateDesign,
+  ): Promise<StoredHeaderMedia | StoredCardsMedia | null> {
+    if (waTemplateFormat(design) === 'CAROUSEL') return this.cardsMediaOf(design);
     const format = waTemplateHeaderFormat(design.header);
     if (!design.header || !format || format === 'TEXT') return null;
     const key = str(design.header.media_key);
@@ -724,8 +737,46 @@ export class WhatsappTemplatesService {
     return { format: format as MediaFormat, s3_key: key, filename: str(design.header.filename) || null };
   }
 
-  /** Puts the stored file back into a design read from Meta components. */
+  /** Files of the carousel cards, with the same rule as a header file. */
+  private async cardsMediaOf(design: WaTemplateDesign): Promise<StoredCardsMedia | null> {
+    const cards = design.carousel?.cards ?? [];
+    const keys = cards.map((card) => str(card.header?.media_key));
+    if (!keys.some(Boolean)) return null;
+    const folder = await this.mediaFolder();
+    if (keys.some((key) => key && !key.startsWith(`${folder}/`))) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_WA_TEMPLATE_007,
+        'Sube de nuevo el archivo de la tarjeta.',
+      );
+    }
+    return {
+      format: waTemplateHeaderFormat(cards[0]?.header) === 'VIDEO' ? 'VIDEO' : 'IMAGE',
+      cards: cards.map((card, i) => ({
+        s3_key: keys[i],
+        filename: str(card.header?.filename) || null,
+      })),
+    };
+  }
+
+  /** Puts the stored files back into a design read from Meta components. */
   private withStoredMedia(design: WaTemplateDesign, raw: unknown): WaTemplateDesign {
+    const stored = storedCardsMedia(raw);
+    if (design.carousel && stored) {
+      design = {
+        ...design,
+        carousel: {
+          cards: design.carousel.cards.map((card, i) => {
+            const file = stored.cards[i];
+            return file?.s3_key
+              ? {
+                  ...card,
+                  header: { ...card.header, media_key: file.s3_key, filename: file.filename ?? undefined },
+                }
+              : card;
+          }),
+        },
+      };
+    }
     const media = storedMedia(raw);
     const format = waTemplateHeaderFormat(design.header);
     if (!design.header || !media || !format || format === 'TEXT') return design;
@@ -785,8 +836,28 @@ export class WhatsappTemplatesService {
     if (design.header && media) {
       design.header = { ...design.header, media_url: (await this.signedMediaUrl(media.s3_key)) ?? undefined };
     }
+    if (design.carousel) {
+      design.carousel = {
+        cards: await Promise.all(
+          design.carousel.cards.map(async (card) =>
+            card.header.media_key
+              ? {
+                  ...card,
+                  header: {
+                    ...card.header,
+                    media_url: (await this.signedMediaUrl(card.header.media_key)) ?? undefined,
+                  },
+                }
+              : card,
+          ),
+        ),
+      };
+    }
     /** Why Vendix cannot send it automatically (`null` = sendable once approved). */
-    const sendBlocker = waTemplateSendBlocker(components, { hasMediaFile: !!media });
+    const sendBlocker = waTemplateSendBlocker(components, {
+      hasMediaFile: !!media,
+      cardMediaFiles: storedCardsMedia(header_media)?.cards.filter((card) => card.s3_key).length ?? 0,
+    });
     return {
       ...rest,
       design,
@@ -805,6 +876,58 @@ export class WhatsappTemplatesService {
 
 function metricsKey(row: { name: string; language: string }): string {
   return `${row.name}|${row.language}`;
+}
+
+function storedCardsMedia(raw: unknown): StoredCardsMedia | null {
+  const value = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null;
+  if (!Array.isArray(value?.cards)) return null;
+  return {
+    format: str(value?.format).toUpperCase() === 'VIDEO' ? 'VIDEO' : 'IMAGE',
+    cards: value.cards.map((card: unknown) => {
+      const c = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
+      return { s3_key: str(c.s3_key), filename: str(c.filename) || null };
+    }),
+  };
+}
+
+function normalizeHeader(raw: Record<string, unknown>): WaTemplateHeader {
+  const format = waTemplateHeaderFormat(raw as WaTemplateHeader) as WaTemplateHeaderFormat;
+  return format === 'TEXT'
+    ? { format, text: str(raw.text), example: str(raw.example) }
+    : {
+        format,
+        media_handle: str(raw.media_handle),
+        media_key: str(raw.media_key),
+        filename: str(raw.filename),
+      };
+}
+
+function normalizeBody(raw: unknown): { text: string; examples: string[] } {
+  const body = (raw ?? {}) as Record<string, unknown>;
+  return {
+    text: str(body.text),
+    examples: (Array.isArray(body.examples) ? body.examples : []).map(str),
+  };
+}
+
+function normalizeButtons(raw: unknown): WaTemplateButton[] {
+  return (Array.isArray(raw) ? raw : [])
+    .slice(0, WA_TEMPLATE_LIMITS.BUTTONS_MAX + 1)
+    .map((b: Record<string, unknown>): WaTemplateButton | null => {
+      switch (b?.type) {
+        case 'QUICK_REPLY':
+          return { type: 'QUICK_REPLY', text: str(b.text) };
+        case 'URL':
+          return { type: 'URL', text: str(b.text), url: str(b.url), example: str(b.example) };
+        case 'PHONE_NUMBER':
+          return { type: 'PHONE_NUMBER', text: str(b.text), phone_number: str(b.phone_number) };
+        case 'COPY_CODE':
+          return { type: 'COPY_CODE', example: str(b.example) };
+        default:
+          return null;
+      }
+    })
+    .filter((b): b is WaTemplateButton => b !== null);
 }
 
 function storedMedia(raw: unknown): StoredHeaderMedia | null {

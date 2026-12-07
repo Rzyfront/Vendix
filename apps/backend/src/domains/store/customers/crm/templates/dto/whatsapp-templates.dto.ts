@@ -19,19 +19,40 @@ const isTokenList = (value: unknown): boolean =>
   value.length <= MAX_LIST &&
   value.every((item) => typeof item === 'string' && item.length <= MAX_TOKEN_LENGTH);
 
-/** Array (older shape) or `{ header?, body?, buttons? }` of short strings. */
+const isCardBindings = (value: unknown): boolean => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { body, buttons, ...rest } = value as Record<string, unknown>;
+  return (
+    Object.keys(rest).length === 0 &&
+    (body === undefined || isTokenList(body)) &&
+    (buttons === undefined || isTokenList(buttons))
+  );
+};
+
+/**
+ * Array (older shape) or `{ header?, body?, buttons?, cards?, offer_expiration_hours? }`
+ * of short strings; `cards` holds the bindings of each carousel card.
+ */
 @ValidatorConstraint({ name: 'waTemplateBindings', async: false })
 class BindingsShape implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
     if (isTokenList(value)) return true;
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const { header, body, buttons, ...rest } = value as Record<string, unknown>;
+    const { header, body, buttons, cards, offer_expiration_hours, ...rest } = value as Record<
+      string,
+      unknown
+    >;
     return (
       Object.keys(rest).length === 0 &&
       (header === undefined ||
         (typeof header === 'string' && header.length <= MAX_TOKEN_LENGTH)) &&
       (body === undefined || isTokenList(body)) &&
-      (buttons === undefined || isTokenList(buttons))
+      (buttons === undefined || isTokenList(buttons)) &&
+      (cards === undefined ||
+        (Array.isArray(cards) && cards.length <= MAX_LIST && cards.every(isCardBindings))) &&
+      (offer_expiration_hours === undefined ||
+        offer_expiration_hours === null ||
+        typeof offer_expiration_hours === 'number')
     );
   }
 

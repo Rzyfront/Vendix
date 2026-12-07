@@ -5,6 +5,7 @@ import Redis from 'ioredis';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { REDIS_CLIENT } from '../../../common/redis/redis.module';
 import { S3Service } from '../../../common/services/s3.service';
+import { OutboundCarouselCard } from '../../../messaging/interfaces/messaging.interface';
 import { CrmOutboundQueue } from '../../../messaging/queue/crm-outbound.queue';
 import { normalizeE164 } from '../../../messaging/utils/sms.util';
 import {
@@ -12,6 +13,7 @@ import {
   waTemplateSendBlocker,
 } from '../customers/crm/templates/whatsapp-templates';
 import { TemplateTokenResolver, readTemplateToken } from './template-token-resolver.service';
+import { signCarouselMedia, storedCardKeys } from './carousel-media';
 import {
   TemplateDispatchRequest,
   TemplateDispatchResult,
@@ -81,7 +83,10 @@ export class WhatsappTemplateSender implements TemplateSender {
     const media = (template.header_media ?? null) as HeaderMedia | null;
     if (
       template.status !== 'APPROVED' ||
-      waTemplateSendBlocker(template.components, { hasMediaFile: !!media?.s3_key })
+      waTemplateSendBlocker(template.components, {
+        hasMediaFile: !!media?.s3_key,
+        cardMediaFiles: storedCardKeys(template.header_media).filter(Boolean).length,
+      })
     ) {
       return fail('template_not_sendable');
     }
@@ -147,6 +152,20 @@ export class WhatsappTemplateSender implements TemplateSender {
       }
       headerMedia = { type: params.header_media.type, url, filename: media?.filename };
     }
+    let carousel: OutboundCarouselCard[] | undefined;
+    if (params.carousel) {
+      const files = await signCarouselMedia(
+        this.s3,
+        template.header_media,
+        params.carousel,
+        MEDIA_URL_TTL_SECONDS,
+      );
+      if (!files) {
+        await this.redis.del(dedupeKey).catch(() => undefined);
+        return fail('media_unavailable');
+      }
+      carousel = params.carousel.map((card, i) => ({ ...card, header_media: files[i] }));
+    }
 
     const conversation = await this.prisma.crm_conversations.upsert({
       where: {
@@ -184,6 +203,8 @@ export class WhatsappTemplateSender implements TemplateSender {
           ...(headerMedia ? { header_media: headerMedia } : {}),
           ...(params.header_text ? { header_text: params.header_text } : {}),
           ...(params.buttons.length ? { buttons: params.buttons } : {}),
+          ...(carousel ? { carousel } : {}),
+          ...(params.limited_time_offer ? { limited_time_offer: params.limited_time_offer } : {}),
         } as Prisma.InputJsonValue,
         provider: 'meta_cloud',
       },

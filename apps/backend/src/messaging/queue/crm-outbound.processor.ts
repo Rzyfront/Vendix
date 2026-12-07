@@ -7,6 +7,7 @@ import { MessagingService } from '../messaging.service';
 import {
   MessagingMediaType,
   OutboundMessage,
+  OutboundCarouselCard,
   OutboundTemplate,
   SendResult,
 } from '../interfaces/messaging.interface';
@@ -243,7 +244,7 @@ export class CrmOutboundProcessor extends WorkerHost {
 
   /**
    * `template_variables` is either `string[]` or
-   * `{ variables, header_media, header_text, buttons }`.
+   * `{ variables, header_media, header_text, buttons, carousel, limited_time_offer }`.
    */
   private toTemplate(
     name: string,
@@ -263,6 +264,8 @@ export class CrmOutboundProcessor extends WorkerHost {
         header_media?: OutboundTemplate['header_media'];
         header_text?: unknown;
         buttons?: unknown;
+        carousel?: unknown;
+        limited_time_offer?: { expiration_time_ms?: unknown } | null;
       };
       if (Array.isArray(value.variables))
         template.variables = value.variables.map(String);
@@ -281,6 +284,13 @@ export class CrmOutboundProcessor extends WorkerHost {
           )
           .map((b) => ({ index: b.index, sub_type: b.sub_type, value: b.value }));
       }
+      if (Array.isArray(value.carousel) && value.carousel.length) {
+        template.carousel = value.carousel.map((raw) => toCarouselCard(raw));
+      }
+      const expiration = Number(value.limited_time_offer?.expiration_time_ms);
+      if (Number.isFinite(expiration) && expiration > 0) {
+        template.limited_time_offer = { expiration_time_ms: expiration };
+      }
     }
     return template;
   }
@@ -291,4 +301,24 @@ export class CrmOutboundProcessor extends WorkerHost {
       : '';
     return `${prefix}${result.error_message ?? ''}`.trim();
   }
+}
+
+/** One stored carousel card, as queued by the template senders. */
+function toCarouselCard(raw: unknown): OutboundCarouselCard {
+  const card = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const media = (card.header_media ?? {}) as { type?: unknown; url?: unknown };
+  return {
+    card_index: Number(card.card_index) || 0,
+    header_media: { type: media.type === 'video' ? 'video' : 'image', url: String(media.url ?? '') },
+    body: (Array.isArray(card.body) ? card.body : []).map(String),
+    buttons: (Array.isArray(card.buttons) ? card.buttons : [])
+      .filter(
+        (b): b is { index: number; sub_type: 'quick_reply' | 'url'; value: string } =>
+          !!b &&
+          Number.isInteger((b as { index?: unknown }).index) &&
+          ['quick_reply', 'url'].includes(String((b as { sub_type?: unknown }).sub_type)) &&
+          typeof (b as { value?: unknown }).value === 'string',
+      )
+      .map((b) => ({ index: b.index, sub_type: b.sub_type, value: b.value })),
+  };
 }

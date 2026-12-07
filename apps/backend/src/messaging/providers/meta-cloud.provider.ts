@@ -234,8 +234,16 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
     };
 
     if (message.template) {
-      const { name, language, variables, header_media, header_text, buttons } =
-        message.template;
+      const {
+        name,
+        language,
+        variables,
+        header_media,
+        header_text,
+        buttons,
+        carousel,
+        limited_time_offer,
+      } = message.template;
       const components: Record<string, unknown>[] = [];
       if (header_media) {
         const media: Record<string, unknown> = { link: header_media.url };
@@ -258,6 +266,17 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
           parameters: variables.map((text) => ({ type: 'text', text })),
         });
       }
+      if (limited_time_offer) {
+        components.push({
+          type: 'limited_time_offer',
+          parameters: [
+            {
+              type: 'limited_time_offer',
+              limited_time_offer: { expiration_time_ms: limited_time_offer.expiration_time_ms },
+            },
+          ],
+        });
+      }
       for (const button of buttons ?? []) {
         components.push({
           type: 'button',
@@ -268,6 +287,35 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
               ? { type: 'coupon_code', coupon_code: button.value }
               : { type: 'text', text: button.value },
           ],
+        });
+      }
+      if (carousel?.length) {
+        components.push({
+          type: 'carousel',
+          cards: carousel.map((card) => ({
+            card_index: card.card_index,
+            components: [
+              {
+                type: 'header',
+                parameters: [
+                  { type: card.header_media.type, [card.header_media.type]: { link: card.header_media.url } },
+                ],
+              },
+              ...(card.body.length
+                ? [{ type: 'body', parameters: card.body.map((text) => ({ type: 'text', text })) }]
+                : []),
+              ...card.buttons.map((button) => ({
+                type: 'button',
+                sub_type: button.sub_type,
+                index: String(button.index),
+                parameters: [
+                  button.sub_type === 'quick_reply'
+                    ? { type: 'payload', payload: button.value }
+                    : { type: 'text', text: button.value },
+                ],
+              })),
+            ],
+          })),
         });
       }
       return {

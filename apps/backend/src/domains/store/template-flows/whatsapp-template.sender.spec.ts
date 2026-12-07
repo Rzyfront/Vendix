@@ -163,4 +163,106 @@ describe('WhatsappTemplateSender', () => {
       header_media: { type: 'document', url: 'https://s3/signed.png', filename: 'Factura.pdf' },
     });
   });
+
+  describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {
+    const folder = 'organizations/1/stores/5/whatsapp-templates';
+    const card = (n: number) => ({
+      header: { format: 'IMAGE' as const, media_handle: `h${n}` },
+      body: { text: `Hola {{1}}, mira la tarjeta ${n}`, examples: ['Ana'] },
+      buttons: [{ type: 'QUICK_REPLY' as const, text: 'Lo quiero' }],
+    });
+    const carouselComponents = toWaTemplateComponents({
+      name: 'catalogo',
+      language: 'es',
+      category: 'MARKETING',
+      header: null,
+      body: { text: 'Novedades de {{1}} para ti', examples: ['Tienda'] },
+      footer: null,
+      buttons: [],
+      format: 'CAROUSEL',
+      carousel: { cards: [card(1), card(2)] },
+    });
+    const carouselRow = (keys: string[]) =>
+      template({
+        category: 'MARKETING',
+        components: carouselComponents,
+        variable_bindings: {
+          header: '',
+          body: ['store.name'],
+          buttons: [],
+          cards: [{ body: ['customer.first_name'], buttons: [] }, { body: [''], buttons: [] }],
+        },
+        header_media: { format: 'IMAGE', cards: keys.map((key) => ({ s3_key: key, filename: null })) },
+      });
+
+    it('encola el carrusel con el archivo firmado y los datos de cada tarjeta', async () => {
+      const { sender, created, s3 } = setup({
+        row: carouselRow([`${folder}/c1.jpg`, `${folder}/c2.jpg`]),
+        consent: 'opted_in',
+      });
+      expect(await sender.send(request())).toMatchObject({ sent: true });
+      expect(s3.getPresignedUrl.mock.calls.map(([key]) => key)).toEqual([`${folder}/c1.jpg`, `${folder}/c2.jpg`]);
+      expect(created[0].template_variables).toEqual({
+        variables: ['Tienda Demo'],
+        carousel: [
+          {
+            card_index: 0,
+            header_media: { type: 'image', url: 'https://s3/signed.png' },
+            body: ['María'],
+            buttons: [{ index: 0, sub_type: 'quick_reply', value: 'Lo quiero' }],
+          },
+          {
+            card_index: 1,
+            header_media: { type: 'image', url: 'https://s3/signed.png' },
+            body: ['Ana'],
+            buttons: [{ index: 0, sub_type: 'quick_reply', value: 'Lo quiero' }],
+          },
+        ],
+      });
+    });
+
+    it('no envía un carrusel con una tarjeta sin archivo ni uno cuyo archivo no se puede firmar', async () => {
+      const missing = setup({ row: carouselRow([`${folder}/c1.jpg`, '']), consent: 'opted_in' });
+      expect(await missing.sender.send(request())).toMatchObject({ sent: false, reason: 'template_not_sendable' });
+
+      const unsigned = setup({ row: carouselRow([`${folder}/c1.jpg`, `${folder}/c2.jpg`]), consent: 'opted_in' });
+      unsigned.s3.getPresignedUrl.mockResolvedValueOnce('https://s3/1').mockRejectedValueOnce(new Error('s3'));
+      expect(await unsigned.sender.send(request())).toMatchObject({ sent: false, reason: 'media_unavailable' });
+      expect(unsigned.created).toHaveLength(0);
+      // The dedupe mark is released so a later event can retry.
+      expect(unsigned.redis.del).toHaveBeenCalled();
+    });
+
+    it('la oferta con cuenta regresiva vence las horas configuradas después del envío', async () => {
+      const offerComponents = toWaTemplateComponents({
+        name: 'oferta',
+        language: 'es',
+        category: 'MARKETING',
+        header: null,
+        body: { text: 'Hola {{1}}, tu descuento te espera.', examples: ['Ana'] },
+        footer: null,
+        buttons: [
+          { type: 'COPY_CODE', example: 'NAVIDAD20' },
+          { type: 'URL', text: 'Comprar', url: 'https://tienda.co' },
+        ],
+        format: 'LIMITED_TIME_OFFER',
+        limited_time_offer: { text: 'Solo hoy', has_expiration: true },
+      });
+      const { sender, created } = setup({
+        row: template({
+          category: 'MARKETING',
+          components: offerComponents,
+          variable_bindings: { body: ['customer.first_name'], buttons: ['', ''], offer_expiration_hours: 6 },
+        }),
+        consent: 'opted_in',
+      });
+      const before = Date.now();
+      expect(await sender.send(request())).toMatchObject({ sent: true });
+      const vars = created[0].template_variables;
+      expect(vars.variables).toEqual(['María']);
+      expect(vars.buttons).toEqual([{ index: 0, sub_type: 'copy_code', value: 'NAVIDAD20' }]);
+      expect(vars.limited_time_offer.expiration_time_ms).toBeGreaterThanOrEqual(before + 6 * 3_600_000);
+      expect(vars.limited_time_offer.expiration_time_ms).toBeLessThanOrEqual(Date.now() + 6 * 3_600_000);
+    });
+  });
 });

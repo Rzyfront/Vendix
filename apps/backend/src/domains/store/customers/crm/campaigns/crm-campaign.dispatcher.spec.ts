@@ -298,6 +298,99 @@ describe('CrmCampaignDispatcher', () => {
     });
   });
 
+  describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {
+    const waCampaign = () =>
+      campaign({ channel: 'whatsapp', body: null, template_name: 'catalogo', template_language: 'es', template_variables: ['{first_name}'] });
+    const cardParts = (n: number) => ({
+      components: [
+        { type: 'HEADER', format: 'IMAGE', example: { header_handle: [`h${n}`] } },
+        { type: 'BODY', text: `Hola {{1}}, tarjeta ${n}`, example: { body_text: [['Ana']] } },
+        { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Lo quiero' }] },
+      ],
+    });
+    const carouselTemplate = (keys: string[]) => ({
+      components: [
+        { type: 'BODY', text: 'Hola {{1}}, mira esto' },
+        { type: 'CAROUSEL', cards: [cardParts(1), cardParts(2)] },
+      ],
+      variable_bindings: { body: [], cards: [{ body: ['customer.first_name'] }, { body: [] }] },
+      header_media: { format: 'IMAGE', cards: keys.map((key) => ({ s3_key: key, filename: null })) },
+    });
+
+    it('envía el carrusel con el archivo de cada tarjeta firmado una vez y los datos de cada destinatario', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        recipients: [eligible[0]],
+        template: carouselTemplate(['stores/x/whatsapp-templates/c1.jpg', 'stores/x/whatsapp-templates/c2.jpg']),
+      });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      expect(wa.s3.getPresignedUrl.mock.calls.map(([key]) => key)).toEqual([
+        'stores/x/whatsapp-templates/c1.jpg',
+        'stores/x/whatsapp-templates/c2.jpg',
+      ]);
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual({
+        variables: ['Ana'],
+        carousel: [
+          {
+            card_index: 0,
+            header_media: { type: 'image', url: 'https://s3/promo.png' },
+            body: ['Ana'],
+            buttons: [{ index: 0, sub_type: 'quick_reply', value: 'Lo quiero' }],
+          },
+          {
+            card_index: 1,
+            header_media: { type: 'image', url: 'https://s3/promo.png' },
+            body: ['Ana'],
+            buttons: [{ index: 0, sub_type: 'quick_reply', value: 'Lo quiero' }],
+          },
+        ],
+      });
+    });
+
+    it('un carrusel asignado con una tarjeta sin archivo no inicia la campaña', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        template: carouselTemplate(['stores/x/whatsapp-templates/c1.jpg', '']),
+        assignment: { enabled: true },
+        active: { template_id: 31 },
+      });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(wa.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_unavailable' }) }),
+      );
+    });
+
+    it('la oferta con cuenta regresiva vence las horas configuradas después del envío', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        recipients: [eligible[0]],
+        template: {
+          components: [
+            { type: 'LIMITED_TIME_OFFER', limited_time_offer: { text: 'Solo hoy', has_expiration: true } },
+            { type: 'BODY', text: 'Hola {{1}}, aprovecha' },
+            {
+              type: 'BUTTONS',
+              buttons: [
+                { type: 'COPY_CODE', example: 'DIC20' },
+                { type: 'URL', text: 'Comprar', url: 'https://tienda.co' },
+              ],
+            },
+          ],
+          variable_bindings: { body: [], buttons: ['', ''], offer_expiration_hours: 12 },
+          header_media: null,
+        },
+      });
+      const before = Date.now();
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      const vars = wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables;
+      expect(vars.variables).toEqual(['Ana']);
+      expect(vars.buttons).toEqual([{ index: 0, sub_type: 'copy_code', value: 'DIC20' }]);
+      expect(vars.limited_time_offer.expiration_time_ms).toBeGreaterThanOrEqual(before + 12 * 3_600_000);
+      expect(vars.limited_time_offer.expiration_time_ms).toBeLessThanOrEqual(Date.now() + 12 * 3_600_000);
+    });
+  });
+
   it('renders WhatsApp template variables and email subject and unsubscribe footer per recipient', async () => {
     const wa = setup({
       row: campaign({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['{first_name}', '20%'] }),

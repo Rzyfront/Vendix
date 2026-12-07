@@ -12,6 +12,8 @@ import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.qu
 import { S3Service } from '../../../../../common/services/s3.service';
 import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
 import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
+import { signCarouselMedia, storedCardKeys } from '../../../template-flows/carousel-media';
+import { OutboundCarouselCard } from '../../../../../messaging/interfaces/messaging.interface';
 import {
   buildWaTemplateSendParameters,
   waTemplateSendBlocker,
@@ -59,6 +61,8 @@ interface CampaignTemplateParts {
   components: unknown;
   variable_bindings: unknown;
   header_media: { type: string; url: string; filename?: string } | null;
+  /** Carousel: the signed file of each card, by card. */
+  card_media: OutboundCarouselCard['header_media'][] | null;
 }
 
 /**
@@ -453,7 +457,15 @@ export class CrmCampaignDispatcher {
           ? renderPlaceholders(`{${token}}`, recipient, storeName, storeTokens)
           : '',
     );
-    if (!params.header_text && !parts.header_media && !params.buttons.length) {
+    const cardMedia = parts.card_media ?? [];
+    const carousel = params.carousel?.map((card, i) => ({ ...card, header_media: cardMedia[i] }));
+    if (
+      !params.header_text &&
+      !parts.header_media &&
+      !params.buttons.length &&
+      !carousel &&
+      !params.limited_time_offer
+    ) {
       return variables;
     }
     return {
@@ -461,6 +473,8 @@ export class CrmCampaignDispatcher {
       ...(parts.header_media ? { header_media: parts.header_media } : {}),
       ...(params.header_text ? { header_text: params.header_text } : {}),
       ...(params.buttons.length ? { buttons: params.buttons } : {}),
+      ...(carousel ? { carousel } : {}),
+      ...(params.limited_time_offer ? { limited_time_offer: params.limited_time_offer } : {}),
     } as Prisma.InputJsonValue;
   }
 
@@ -532,7 +546,12 @@ export class CrmCampaignDispatcher {
       if (!row) return null;
     }
     const media = (row.header_media ?? null) as { s3_key?: string; filename?: string } | null;
-    if (waTemplateSendBlocker(row.components, { hasMediaFile: !!media?.s3_key })) {
+    if (
+      waTemplateSendBlocker(row.components, {
+        hasMediaFile: !!media?.s3_key,
+        cardMediaFiles: storedCardKeys(row.header_media).filter(Boolean).length,
+      })
+    ) {
       return assigned ? 'template_unavailable' : null;
     }
     const params = buildWaTemplateSendParameters(row.components, row.variable_bindings, () => '');
@@ -548,7 +567,17 @@ export class CrmCampaignDispatcher {
         ...(media?.filename ? { filename: media.filename } : {}),
       };
     }
-    return { components: row.components, variable_bindings: row.variable_bindings, header_media: header };
+    let cardMedia: CampaignTemplateParts['card_media'] = null;
+    if (params.carousel) {
+      cardMedia = await signCarouselMedia(this.s3, row.header_media, params.carousel, MEDIA_URL_TTL_SECONDS);
+      if (!cardMedia) return 'media_unavailable';
+    }
+    return {
+      components: row.components,
+      variable_bindings: row.variable_bindings,
+      header_media: header,
+      card_media: cardMedia,
+    };
   }
 
   private ratePerStore(): number {

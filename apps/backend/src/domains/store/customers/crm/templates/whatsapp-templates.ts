@@ -198,6 +198,10 @@ export interface WaTemplateBindings {
   header: string;
   body: string[];
   buttons: string[];
+  /** CAROUSEL only: bindings of each card (body variables, link suffixes), by card. */
+  cards?: { body: string[]; buttons: string[] }[];
+  /** LIMITED_TIME_OFFER with countdown: the offer ends this many hours after each send. */
+  offer_expiration_hours?: number;
 }
 
 export function normalizeWaTemplateBindings(raw: unknown): WaTemplateBindings {
@@ -205,17 +209,29 @@ export function normalizeWaTemplateBindings(raw: unknown): WaTemplateBindings {
     return { header: '', body: raw.map(normalizeWaBindingToken), buttons: [] };
   }
   const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return {
+  const list = (item: unknown): string[] => (Array.isArray(item) ? item : []).map(normalizeWaBindingToken);
+  const result: WaTemplateBindings = {
     header: normalizeWaBindingToken(value['header']),
-    body: (Array.isArray(value['body']) ? value['body'] : []).map(normalizeWaBindingToken),
-    buttons: (Array.isArray(value['buttons']) ? value['buttons'] : []).map(normalizeWaBindingToken),
+    body: list(value['body']),
+    buttons: list(value['buttons']),
   };
+  // Optional keys only when present: standard templates keep their older shape.
+  if (Array.isArray(value['cards']) && value['cards'].length) {
+    result.cards = value['cards'].map((card) => {
+      const c = (card && typeof card === 'object' ? card : {}) as Record<string, unknown>;
+      return { body: list(c['body']), buttons: list(c['buttons']) };
+    });
+  }
+  const hours = Number(value['offer_expiration_hours']);
+  if (Number.isFinite(hours) && hours > 0) result.offer_expiration_hours = hours;
+  return result;
 }
 
 /** Every token a set of bindings uses, without repeats and without fixed texts. */
 export function waTemplateBindingTokens(bindings: WaTemplateBindings): string[] {
+  const cards = (bindings.cards ?? []).flatMap((card) => [...card.body, ...card.buttons]);
   return [
-    ...new Set([bindings.header, ...bindings.body, ...bindings.buttons].filter((t) => !!t)),
+    ...new Set([bindings.header, ...bindings.body, ...bindings.buttons, ...cards].filter((t) => !!t)),
   ];
 }
 
@@ -298,6 +314,48 @@ export interface WaTemplateAuthentication {
   button_text: string;
 }
 
+/** Layout of a template: standard, carousel of cards or limited-time offer (marketing only). */
+export type WaTemplateFormat = 'STANDARD' | 'CAROUSEL' | 'LIMITED_TIME_OFFER';
+
+export const WA_TEMPLATE_FORMAT_LABEL: Record<WaTemplateFormat, string> = {
+  STANDARD: 'Estándar',
+  CAROUSEL: 'Carrusel',
+  LIMITED_TIME_OFFER: 'Oferta por tiempo limitado',
+};
+
+/** Meta's limits for the carousel and the limited-time offer. */
+export const WA_TEMPLATE_SPECIAL_LIMITS = {
+  CAROUSEL_CARDS_MIN: 2,
+  CAROUSEL_CARDS_MAX: 10,
+  CARD_BODY_MAX: 160,
+  CARD_BUTTONS_MAX: 2,
+  OFFER_TEXT_MAX: 16,
+  OFFER_BODY_MAX: 600,
+  /** Vendix: the countdown ends 1 hour to 30 days after each send. */
+  OFFER_HOURS_MIN: 1,
+  OFFER_HOURS_MAX: 720,
+  OFFER_HOURS_DEFAULT: 24,
+} as const;
+
+/** Buttons a carousel card admits. */
+export type WaTemplateCardButton = Extract<WaTemplateButton, { type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER' }>;
+
+export interface WaTemplateCarouselCard {
+  /** IMAGE or VIDEO; every card uses the same format. */
+  header: WaTemplateHeader;
+  /** `examples[i]` is the sample value of `{{i+1}}`. */
+  body: { text: string; examples: string[] };
+  /** One or two; every card has the same types in the same order. */
+  buttons: WaTemplateCardButton[];
+}
+
+export interface WaTemplateLimitedTimeOffer {
+  /** Title of the offer (16 characters, no variables). */
+  text: string;
+  /** Shows a countdown; then a copy-code button is required. */
+  has_expiration: boolean;
+}
+
 export interface WaTemplateDesign {
   name: string;
   language: string;
@@ -310,6 +368,17 @@ export interface WaTemplateDesign {
   buttons: WaTemplateButton[];
   /** Only for AUTHENTICATION; body, footer and buttons are then Meta's preset. */
   authentication?: WaTemplateAuthentication | null;
+  /** Absent = STANDARD. */
+  format?: WaTemplateFormat;
+  /** CAROUSEL only: the general header, footer and buttons stay empty. */
+  carousel?: { cards: WaTemplateCarouselCard[] } | null;
+  /** LIMITED_TIME_OFFER only: no footer; buttons are a copy code and one link. */
+  limited_time_offer?: WaTemplateLimitedTimeOffer | null;
+}
+
+export function waTemplateFormat(design: { format?: unknown } | null | undefined): WaTemplateFormat {
+  const format = String(design?.format ?? '').toUpperCase();
+  return format === 'CAROUSEL' || format === 'LIMITED_TIME_OFFER' ? format : 'STANDARD';
 }
 
 export function waTemplateHeaderFormat(header: WaTemplateHeader | null | undefined): WaTemplateHeaderFormat | null {
@@ -502,60 +571,208 @@ export function validateWaTemplate(design: WaTemplateDesign): WaTemplateIssue[] 
       message: 'Agrupa las respuestas rápidas juntas, antes o después de los demás botones.',
     });
   }
-  buttons.forEach((button, i) => {
-    const field = `buttons.${i}`;
-    if (button.type !== 'COPY_CODE') {
-      const text = String(button.text ?? '');
-      if (!text.trim()) issues.push({ field: `${field}.text`, message: 'El botón necesita un texto.' });
-      if (text.length > L.BUTTON_TEXT_MAX) {
-        issues.push({
-          field: `${field}.text`,
-          message: `El texto del botón admite hasta ${L.BUTTON_TEXT_MAX} caracteres.`,
-        });
-      }
-    }
-    if (button.type === 'URL') {
-      const url = String(button.url ?? '');
-      if (!/^https?:\/\/\S+$/.test(url)) {
-        issues.push({ field: `${field}.url`, message: 'Escribe un enlace válido (https://...).' });
-      }
-      if (url.length > L.URL_MAX) {
-        issues.push({ field: `${field}.url`, message: `El enlace admite hasta ${L.URL_MAX} caracteres.` });
-      }
-      const vars = waTemplateVariables(url);
-      if (vars.length > 1 || (vars.length === 1 && !/\{\{\s*1\s*\}\}$/.test(url))) {
-        issues.push({
-          field: `${field}.url`,
-          message: 'El enlace admite una sola variable {{1}}, al final.',
-        });
-      } else if (vars.length === 1 && !String(button.example ?? '').trim()) {
-        issues.push({ field: `${field}.example`, message: 'Escribe un enlace de ejemplo completo.' });
-      }
-    }
-    if (button.type === 'PHONE_NUMBER') {
-      const phone = String(button.phone_number ?? '');
-      if (!/^\+\d{6,19}$/.test(phone)) {
-        issues.push({
-          field: `${field}.phone_number`,
-          message: 'Escribe el teléfono con indicativo, por ejemplo +573001234567.',
-        });
-      }
-    }
-    if (button.type === 'COPY_CODE') {
-      const example = String(button.example ?? '');
-      if (!example.trim()) {
-        issues.push({ field: `${field}.example`, message: 'Escribe un código de ejemplo.' });
-      }
-      if (example.length > L.COPY_CODE_MAX) {
-        issues.push({
-          field: `${field}.example`,
-          message: `El código admite hasta ${L.COPY_CODE_MAX} caracteres.`,
-        });
-      }
-    }
-  });
+  buttons.forEach((button, i) => checkButton(button, `buttons.${i}`, issues));
 
+  checkSpecialFormat(design, issues);
   return issues;
+}
+
+function checkButton(button: WaTemplateButton, field: string, issues: WaTemplateIssue[]) {
+  const L = WA_TEMPLATE_LIMITS;
+  if (button.type !== 'COPY_CODE') {
+    const text = String(button.text ?? '');
+    if (!text.trim()) issues.push({ field: `${field}.text`, message: 'El botón necesita un texto.' });
+    if (text.length > L.BUTTON_TEXT_MAX) {
+      issues.push({
+        field: `${field}.text`,
+        message: `El texto del botón admite hasta ${L.BUTTON_TEXT_MAX} caracteres.`,
+      });
+    }
+  }
+  if (button.type === 'URL') {
+    const url = String(button.url ?? '');
+    if (!/^https?:\/\/\S+$/.test(url)) {
+      issues.push({ field: `${field}.url`, message: 'Escribe un enlace válido (https://...).' });
+    }
+    if (url.length > L.URL_MAX) {
+      issues.push({ field: `${field}.url`, message: `El enlace admite hasta ${L.URL_MAX} caracteres.` });
+    }
+    const vars = waTemplateVariables(url);
+    if (vars.length > 1 || (vars.length === 1 && !/\{\{\s*1\s*\}\}$/.test(url))) {
+      issues.push({
+        field: `${field}.url`,
+        message: 'El enlace admite una sola variable {{1}}, al final.',
+      });
+    } else if (vars.length === 1 && !String(button.example ?? '').trim()) {
+      issues.push({ field: `${field}.example`, message: 'Escribe un enlace de ejemplo completo.' });
+    }
+  }
+  if (button.type === 'PHONE_NUMBER') {
+    const phone = String(button.phone_number ?? '');
+    if (!/^\+\d{6,19}$/.test(phone)) {
+      issues.push({
+        field: `${field}.phone_number`,
+        message: 'Escribe el teléfono con indicativo, por ejemplo +573001234567.',
+      });
+    }
+  }
+  if (button.type === 'COPY_CODE') {
+    const example = String(button.example ?? '');
+    if (!example.trim()) {
+      issues.push({ field: `${field}.example`, message: 'Escribe un código de ejemplo.' });
+    }
+    if (example.length > L.COPY_CODE_MAX) {
+      issues.push({
+        field: `${field}.example`,
+        message: `El código admite hasta ${L.COPY_CODE_MAX} caracteres.`,
+      });
+    }
+  }
+}
+
+/** Variables numbered in order, each with its example. */
+function checkVariables(
+  text: string,
+  examples: string[] | undefined,
+  field: string,
+  issues: WaTemplateIssue[],
+) {
+  checkSequential(text, `${field}.text`, issues);
+  const count = waTemplateBodyVariableCount(text);
+  for (let i = 0; i < count; i++) {
+    if (!String(examples?.[i] ?? '').trim()) {
+      issues.push({
+        field: `${field}.examples.${i}`,
+        message: `Escribe un ejemplo para la variable {{${i + 1}}}.`,
+      });
+    }
+  }
+}
+
+/** Rules of the carousel and the limited-time offer (Meta, marketing only). */
+function checkSpecialFormat(design: WaTemplateDesign, issues: WaTemplateIssue[]) {
+  const S = WA_TEMPLATE_SPECIAL_LIMITS;
+  const format = waTemplateFormat(design);
+  if (format === 'STANDARD') return;
+  const label = format === 'CAROUSEL' ? 'El carrusel' : 'La oferta por tiempo limitado';
+  if (design.category !== 'MARKETING') {
+    issues.push({ field: 'format', message: `${label} solo existe en plantillas de marketing.` });
+  }
+  if (design.footer) issues.push({ field: 'footer.text', message: `${label} no lleva pie.` });
+
+  if (format === 'CAROUSEL') {
+    if (design.header) {
+      issues.push({
+        field: 'header',
+        message: 'El carrusel no lleva encabezado general: cada tarjeta lleva su imagen o video.',
+      });
+    }
+    if (design.buttons?.length) {
+      issues.push({ field: 'buttons', message: 'En el carrusel los botones van en cada tarjeta.' });
+    }
+    const cards = design.carousel?.cards ?? [];
+    if (cards.length < S.CAROUSEL_CARDS_MIN || cards.length > S.CAROUSEL_CARDS_MAX) {
+      issues.push({
+        field: 'carousel.cards',
+        message: `El carrusel lleva entre ${S.CAROUSEL_CARDS_MIN} y ${S.CAROUSEL_CARDS_MAX} tarjetas.`,
+      });
+    }
+    const firstFormat = waTemplateHeaderFormat(cards[0]?.header);
+    const firstButtons = (cards[0]?.buttons ?? []).map((b) => b.type).join(',');
+    cards.forEach((card, i) => {
+      const field = `carousel.cards.${i}`;
+      const n = i + 1;
+      const format = waTemplateHeaderFormat(card?.header);
+      if (format !== 'IMAGE' && format !== 'VIDEO') {
+        issues.push({ field: `${field}.header`, message: `La tarjeta ${n} lleva una imagen o un video.` });
+      } else if (format !== firstFormat) {
+        issues.push({
+          field: `${field}.header`,
+          message: 'Todas las tarjetas llevan el mismo tipo de archivo: todas imagen o todas video.',
+        });
+      } else if (!String(card.header.media_handle ?? '').trim() || !String(card.header.media_key ?? '').trim()) {
+        issues.push({
+          field: `${field}.header.media`,
+          message: `Sube el archivo de la tarjeta ${n} (${WA_TEMPLATE_MEDIA_RULES[format].hint}).`,
+        });
+      }
+      const text = String(card?.body?.text ?? '');
+      if (!text.trim()) {
+        issues.push({ field: `${field}.body.text`, message: `Escribe el texto de la tarjeta ${n}.` });
+      } else if (text.length > S.CARD_BODY_MAX) {
+        issues.push({
+          field: `${field}.body.text`,
+          message: `El texto de una tarjeta admite hasta ${S.CARD_BODY_MAX} caracteres.`,
+        });
+      }
+      checkVariables(text, card?.body?.examples, `${field}.body`, issues);
+      const buttons = card?.buttons ?? [];
+      if (!buttons.length || buttons.length > S.CARD_BUTTONS_MAX) {
+        issues.push({
+          field: `${field}.buttons`,
+          message: `La tarjeta ${n} lleva uno o ${S.CARD_BUTTONS_MAX} botones.`,
+        });
+      } else if (buttons.some((b) => !['QUICK_REPLY', 'URL', 'PHONE_NUMBER'].includes(b.type))) {
+        issues.push({
+          field: `${field}.buttons`,
+          message: 'Una tarjeta admite respuestas rápidas, enlaces o llamadas.',
+        });
+      } else if (buttons.map((b) => b.type).join(',') !== firstButtons) {
+        issues.push({
+          field: `${field}.buttons`,
+          message: 'Todas las tarjetas llevan los mismos botones, en el mismo orden.',
+        });
+      }
+      buttons.forEach((button, j) => checkButton(button, `${field}.buttons.${j}`, issues));
+    });
+    return;
+  }
+
+  const offer = design.limited_time_offer;
+  const title = String(offer?.text ?? '');
+  if (!title.trim()) {
+    issues.push({ field: 'limited_time_offer.text', message: 'Escribe el título de la oferta.' });
+  } else if (title.length > S.OFFER_TEXT_MAX) {
+    issues.push({
+      field: 'limited_time_offer.text',
+      message: `El título de la oferta admite hasta ${S.OFFER_TEXT_MAX} caracteres.`,
+    });
+  }
+  if (waTemplateVariables(title).length) {
+    issues.push({ field: 'limited_time_offer.text', message: 'El título de la oferta no admite variables.' });
+  }
+  const headerFormat = waTemplateHeaderFormat(design.header);
+  if (headerFormat && headerFormat !== 'IMAGE' && headerFormat !== 'VIDEO') {
+    issues.push({
+      field: 'header',
+      message: 'La oferta por tiempo limitado solo admite una imagen o un video como encabezado.',
+    });
+  }
+  if (String(design.body?.text ?? '').length > S.OFFER_BODY_MAX) {
+    issues.push({
+      field: 'body.text',
+      message: `En una oferta por tiempo limitado el cuerpo admite hasta ${S.OFFER_BODY_MAX} caracteres.`,
+    });
+  }
+  const buttons = design.buttons ?? [];
+  const codes = buttons.filter((b) => b.type === 'COPY_CODE').length;
+  if (buttons.some((b) => b.type !== 'URL' && b.type !== 'COPY_CODE')) {
+    issues.push({
+      field: 'buttons',
+      message: 'La oferta solo admite un botón de copiar código y un botón de enlace.',
+    });
+  } else if (buttons.filter((b) => b.type === 'URL').length !== 1) {
+    issues.push({ field: 'buttons', message: 'La oferta lleva un botón de enlace.' });
+  }
+  if (offer?.has_expiration && !codes) {
+    issues.push({
+      field: 'buttons',
+      message: 'Con cuenta regresiva, la oferta necesita un botón de copiar código.',
+    });
+  }
+  if (codes && buttons[0]?.type !== 'COPY_CODE') {
+    issues.push({ field: 'buttons', message: 'El botón de copiar código va primero.' });
+  }
 }
 
 /** Graph API `components` for `POST /{waba_id}/message_templates`. */
@@ -578,14 +795,26 @@ export function toWaTemplateComponents(design: WaTemplateDesign): Record<string,
     });
     return components;
   }
+  const format = waTemplateFormat(design);
+  if (format === 'CAROUSEL') {
+    return [
+      bodyComponent(design.body),
+      {
+        type: 'CAROUSEL',
+        cards: (design.carousel?.cards ?? []).map((card) => ({
+          components: [
+            mediaHeaderComponent(card.header),
+            bodyComponent(card.body),
+            { type: 'BUTTONS', buttons: card.buttons.map(buttonComponent) },
+          ],
+        })),
+      },
+    ];
+  }
   const components: Record<string, unknown>[] = [];
   const headerFormat = waTemplateHeaderFormat(design.header);
   if (design.header && headerFormat && headerFormat !== 'TEXT') {
-    components.push({
-      type: 'HEADER',
-      format: headerFormat,
-      example: { header_handle: [String(design.header.media_handle ?? '')] },
-    });
+    components.push(mediaHeaderComponent(design.header));
   } else if (design.header) {
     const text = String(design.header.text ?? '');
     const header: Record<string, unknown> = { type: 'HEADER', format: 'TEXT', text };
@@ -594,31 +823,51 @@ export function toWaTemplateComponents(design: WaTemplateDesign): Record<string,
     }
     components.push(header);
   }
-  const body: Record<string, unknown> = { type: 'BODY', text: design.body.text };
-  const count = waTemplateBodyVariableCount(design.body.text);
-  if (count) body['example'] = { body_text: [design.body.examples.slice(0, count)] };
-  components.push(body);
-  if (design.footer) components.push({ type: 'FOOTER', text: design.footer.text });
-  if (design.buttons.length) {
+  if (format === 'LIMITED_TIME_OFFER') {
     components.push({
-      type: 'BUTTONS',
-      buttons: design.buttons.map((button) => {
-        if (button.type === 'URL') {
-          return waTemplateVariables(button.url).length && button.example
-            ? { type: 'URL', text: button.text, url: button.url, example: [button.example] }
-            : { type: 'URL', text: button.text, url: button.url };
-        }
-        return { ...button };
-      }),
+      type: 'LIMITED_TIME_OFFER',
+      limited_time_offer: {
+        text: String(design.limited_time_offer?.text ?? ''),
+        has_expiration: design.limited_time_offer?.has_expiration === true,
+      },
     });
+  }
+  components.push(bodyComponent(design.body));
+  if (design.footer && format === 'STANDARD') components.push({ type: 'FOOTER', text: design.footer.text });
+  if (design.buttons.length) {
+    components.push({ type: 'BUTTONS', buttons: design.buttons.map(buttonComponent) });
   }
   return components;
 }
 
+function mediaHeaderComponent(header: WaTemplateHeader): Record<string, unknown> {
+  return {
+    type: 'HEADER',
+    format: waTemplateHeaderFormat(header),
+    example: { header_handle: [String(header?.media_handle ?? '')] },
+  };
+}
+
+function bodyComponent(body: { text: string; examples: string[] }): Record<string, unknown> {
+  const component: Record<string, unknown> = { type: 'BODY', text: body.text };
+  const count = waTemplateBodyVariableCount(body.text);
+  if (count) component['example'] = { body_text: [(body.examples ?? []).slice(0, count)] };
+  return component;
+}
+
+function buttonComponent(button: WaTemplateButton): Record<string, unknown> {
+  if (button.type === 'URL') {
+    return waTemplateVariables(button.url).length && button.example
+      ? { type: 'URL', text: button.text, url: button.url, example: [button.example] }
+      : { type: 'URL', text: button.text, url: button.url };
+  }
+  return { ...button };
+}
+
 /**
  * Reads a stored/synced `components` array back into an editable design.
- * Unsupported pieces (carousels, limited-time offers...) are dropped from the
- * design; `waTemplateUnsupportedFormat` tells the editor to stay read-only.
+ * Unsupported pieces (product carousels, location headers...) are dropped from
+ * the design; `waTemplateUnsupportedFormat` tells the editor to stay read-only.
  */
 export function fromWaTemplateComponents(
   meta: { name: string; language: string; category: string },
@@ -631,7 +880,6 @@ export function fromWaTemplateComponents(
   const footer = find('FOOTER');
   const buttons = find('BUTTONS');
   const category = String(meta.category ?? '').toUpperCase();
-  const bodyExamples = body?.example?.body_text?.[0];
   const base = {
     name: meta.name,
     language: meta.language,
@@ -655,46 +903,91 @@ export function fromWaTemplateComponents(
       },
     };
   }
-  const headerFormat = String(header?.format ?? 'TEXT').toUpperCase();
-  let designHeader: WaTemplateHeader | null = null;
-  if (header && headerFormat === 'TEXT' && typeof header.text === 'string') {
-    designHeader = { format: 'TEXT', text: header.text, example: String(header.example?.header_text?.[0] ?? '') };
-  } else if (header && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(headerFormat)) {
-    designHeader = {
-      format: headerFormat as WaTemplateHeaderFormat,
+  const design: WaTemplateDesign = {
+    ...base,
+    header: readHeader(header),
+    body: readBody(body),
+    footer: footer && typeof footer.text === 'string' ? { text: footer.text } : null,
+    buttons: readButtons(buttons),
+  };
+  const carousel = find('CAROUSEL');
+  if (carousel) {
+    return {
+      ...design,
+      format: 'CAROUSEL',
+      carousel: {
+        cards: (Array.isArray(carousel.cards) ? carousel.cards : []).map((card) => {
+          const parts = (Array.isArray(card?.components) ? card.components : []) as MetaComponent[];
+          const part = (type: string) => parts.find((c) => String(c?.type ?? '').toUpperCase() === type);
+          return {
+            header: readHeader(part('HEADER')) ?? { format: 'IMAGE' },
+            body: readBody(part('BODY')),
+            buttons: readButtons(part('BUTTONS')).filter(
+              (b): b is WaTemplateCardButton => b.type !== 'COPY_CODE',
+            ),
+          };
+        }),
+      },
+    };
+  }
+  const offer = find('LIMITED_TIME_OFFER');
+  if (offer) {
+    return {
+      ...design,
+      format: 'LIMITED_TIME_OFFER',
+      limited_time_offer: {
+        text: String(offer.limited_time_offer?.text ?? ''),
+        has_expiration: offer.limited_time_offer?.has_expiration === true,
+      },
+    };
+  }
+  return design;
+}
+
+function readHeader(header: MetaComponent | undefined): WaTemplateHeader | null {
+  const format = String(header?.format ?? 'TEXT').toUpperCase();
+  if (header && format === 'TEXT' && typeof header.text === 'string') {
+    return { format: 'TEXT', text: header.text, example: String(header.example?.header_text?.[0] ?? '') };
+  }
+  if (header && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(format)) {
+    return {
+      format: format as WaTemplateHeaderFormat,
       media_handle: String(header.example?.header_handle?.[0] ?? ''),
     };
   }
+  return null;
+}
+
+function readBody(body: MetaComponent | undefined): { text: string; examples: string[] } {
+  const examples = body?.example?.body_text?.[0];
   return {
-    ...base,
-    header: designHeader,
-    body: {
-      text: typeof body?.text === 'string' ? body.text : '',
-      examples: Array.isArray(bodyExamples) ? bodyExamples.map((v) => String(v ?? '')) : [],
-    },
-    footer: footer && typeof footer.text === 'string' ? { text: footer.text } : null,
-    buttons: (Array.isArray(buttons?.buttons) ? buttons.buttons : [])
-      .map((b): WaTemplateButton | null => {
-        const type = String(b?.type ?? '').toUpperCase();
-        if (type === 'QUICK_REPLY') return { type, text: String(b.text ?? '') };
-        if (type === 'URL') {
-          return {
-            type,
-            text: String(b.text ?? ''),
-            url: String(b.url ?? ''),
-            example: String((Array.isArray(b.example) ? b.example[0] : '') ?? ''),
-          };
-        }
-        if (type === 'PHONE_NUMBER') {
-          return { type, text: String(b.text ?? ''), phone_number: String(b.phone_number ?? '') };
-        }
-        if (type === 'COPY_CODE') {
-          return { type, example: String((Array.isArray(b.example) ? b.example[0] : b.example) ?? '') };
-        }
-        return null;
-      })
-      .filter((b): b is WaTemplateButton => b !== null),
+    text: typeof body?.text === 'string' ? body.text : '',
+    examples: Array.isArray(examples) ? examples.map((v) => String(v ?? '')) : [],
   };
+}
+
+function readButtons(buttons: MetaComponent | undefined): WaTemplateButton[] {
+  return (Array.isArray(buttons?.buttons) ? buttons.buttons : [])
+    .map((b): WaTemplateButton | null => {
+      const type = String(b?.type ?? '').toUpperCase();
+      if (type === 'QUICK_REPLY') return { type, text: String(b.text ?? '') };
+      if (type === 'URL') {
+        return {
+          type,
+          text: String(b.text ?? ''),
+          url: String(b.url ?? ''),
+          example: String((Array.isArray(b.example) ? b.example[0] : '') ?? ''),
+        };
+      }
+      if (type === 'PHONE_NUMBER') {
+        return { type, text: String(b.text ?? ''), phone_number: String(b.phone_number ?? '') };
+      }
+      if (type === 'COPY_CODE') {
+        return { type, example: String((Array.isArray(b.example) ? b.example[0] : b.example) ?? '') };
+      }
+      return null;
+    })
+    .filter((b): b is WaTemplateButton => b !== null);
 }
 
 /** Loose shape of a Graph API component, as stored or synced. */
@@ -712,18 +1005,60 @@ interface MetaComponent {
     phone_number?: unknown;
     example?: unknown;
   }[];
+  /** CAROUSEL: each card has its own HEADER, BODY and BUTTONS. */
+  cards?: { components?: unknown }[];
+  /** LIMITED_TIME_OFFER. */
+  limited_time_offer?: { text?: unknown; has_expiration?: unknown };
+}
+
+/** Parts of each carousel card, in card order. */
+function carouselCards(item: MetaComponent): MetaComponent[][] {
+  return (Array.isArray(item.cards) ? item.cards : []).map(
+    (card) => (Array.isArray(card?.components) ? card.components : []) as MetaComponent[],
+  );
+}
+
+const CARD_BUTTON_TYPES = ['QUICK_REPLY', 'URL', 'PHONE_NUMBER'];
+
+/** Why a carousel is not one Vendix designs (product cards, other buttons), or `null`. */
+function unsupportedCarousel(item: MetaComponent): string | null {
+  for (const parts of carouselCards(item)) {
+    for (const part of parts) {
+      const kind = String(part?.type ?? '').toUpperCase();
+      if (kind === 'HEADER' && !['IMAGE', 'VIDEO'].includes(String(part.format ?? '').toUpperCase())) {
+        return 'Es un carrusel de productos del catálogo, que Vendix no diseña.';
+      }
+      if (
+        kind === 'BUTTONS' &&
+        (Array.isArray(part.buttons) ? part.buttons : []).some(
+          (b) => !CARD_BUTTON_TYPES.includes(String(b?.type ?? '').toUpperCase()),
+        )
+      ) {
+        return 'Tiene botones de un tipo que Vendix no diseña (catálogo, flujo o pedido).';
+      }
+    }
+  }
+  return null;
 }
 
 /**
- * Formats Vendix shows but does not design (carousel, limited-time offer...):
- * a template using them opens read-only so a resubmit never drops parts.
+ * Formats Vendix shows but does not design (product carousels, location
+ * headers, catalog buttons...): a template using them opens read-only so a
+ * resubmit never drops parts. Image/video carousels and limited-time offers
+ * are designed here.
  */
 export function waTemplateUnsupportedFormat(components: unknown): string | null {
   const list = (Array.isArray(components) ? components : []) as MetaComponent[];
   for (const item of list) {
     const type = String(item?.type ?? '').toUpperCase();
+    if (type === 'CAROUSEL') {
+      const reason = unsupportedCarousel(item);
+      if (reason) return reason;
+      continue;
+    }
+    if (type === 'LIMITED_TIME_OFFER') continue;
     if (!['HEADER', 'BODY', 'FOOTER', 'BUTTONS'].includes(type)) {
-      return 'Usa un formato especial de Meta (carrusel u oferta por tiempo limitado).';
+      return 'Usa un formato especial de Meta que Vendix no diseña.';
     }
     if (type === 'HEADER' && !['TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT'].includes(String(item.format ?? 'TEXT').toUpperCase())) {
       return 'Tiene un encabezado de ubicación o de producto.';
@@ -746,15 +1081,28 @@ export function waTemplateUnsupportedFormat(components: unknown): string | null 
  * a coupon code; anything else would make Meta reject every message.
  * `hasMediaFile`: Vendix keeps the header file (templates synced from Meta
  * with a media header have none until it is uploaded here).
+ * `cardMediaFiles`: how many carousel cards have their file in Vendix.
  */
 export function waTemplateSendBlocker(
   components: unknown,
-  options: { hasMediaFile?: boolean } = {},
+  options: { hasMediaFile?: boolean; cardMediaFiles?: number } = {},
 ): string | null {
   const list = (Array.isArray(components) ? components : []) as MetaComponent[];
   for (const item of list) {
     const type = String(item?.type ?? '').toUpperCase();
-    if (type === 'HEADER') {
+    if (type === 'CAROUSEL') {
+      const unsupported = unsupportedCarousel(item);
+      if (unsupported) return unsupported;
+      const cards = carouselCards(item).length;
+      if (cards < WA_TEMPLATE_SPECIAL_LIMITS.CAROUSEL_CARDS_MIN) {
+        return 'El carrusel no tiene tarjetas suficientes.';
+      }
+      if ((options.cardMediaFiles ?? 0) < cards) {
+        return 'Tiene tarjetas del carrusel sin archivo en Vendix: ábrela y sube la imagen o el video de cada tarjeta.';
+      }
+    } else if (type === 'LIMITED_TIME_OFFER') {
+      continue;
+    } else if (type === 'HEADER') {
       const format = String(item.format ?? 'TEXT').toUpperCase();
       if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(format)) {
         if (!options.hasMediaFile) {
@@ -774,7 +1122,7 @@ export function waTemplateSendBlocker(
         }
       }
     } else if (type !== 'BODY' && type !== 'FOOTER') {
-      return 'Usa un formato que Vendix no envía (carrusel u oferta por tiempo limitado).';
+      return 'Usa un formato de Meta que Vendix no envía.';
     }
   }
   return null;
@@ -795,17 +1143,31 @@ export interface WaTemplateSendParameters {
   body: string[];
   /** Dynamic part of the buttons that need one, by button index. */
   buttons: { index: number; sub_type: 'url' | 'copy_code'; value: string }[];
+  /** CAROUSEL only: what each card needs; the sender signs each card's file. */
+  carousel?: WaTemplateCardSendParameters[];
+  /** LIMITED_TIME_OFFER with countdown only: when the offer ends. */
+  limited_time_offer?: { expiration_time_ms: number };
+}
+
+export interface WaTemplateCardSendParameters {
+  card_index: number;
+  header_media: { type: 'image' | 'video' };
+  body: string[];
+  /** Quick replies carry their text as payload; links their `{{1}}` suffix. */
+  buttons: { index: number; sub_type: 'quick_reply' | 'url'; value: string }[];
 }
 
 /**
  * Builds what Meta needs for one recipient: each bound variable gets the
  * recipient's value from `resolve(token)`, then the token's fallback, then
  * the example. Meta rejects empty parameters, so none is ever empty.
+ * `now` (ms) dates the countdown of a limited-time offer.
  */
 export function buildWaTemplateSendParameters(
   components: unknown,
   rawBindings: unknown,
   resolve: (token: string) => string | null | undefined,
+  options: { now?: number } = {},
 ): WaTemplateSendParameters {
   const list = (Array.isArray(components) ? components : []) as MetaComponent[];
   const bindings = normalizeWaTemplateBindings(rawBindings);
@@ -841,17 +1203,64 @@ export function buildWaTemplateSendParameters(
         const kind = String(button?.type ?? '').toUpperCase();
         const example = String((Array.isArray(button.example) ? button.example[0] : button.example) ?? '');
         if (kind === 'URL' && waTemplateVariables(String(button.url ?? '')).length) {
-          // Meta's example is the full URL; the parameter is only the `{{1}}` suffix.
-          const prefix = String(button.url ?? '').replace(/\{\{\s*1\s*\}\}$/, '');
-          const suffix = example.startsWith(prefix) ? example.slice(prefix.length) : example;
-          result.buttons.push({ index, sub_type: 'url', value: valueOf(bindings.buttons[index] ?? '', suffix) });
+          result.buttons.push({
+            index,
+            sub_type: 'url',
+            value: valueOf(bindings.buttons[index] ?? '', urlSuffixExample(button)),
+          });
         } else if (kind === 'COPY_CODE') {
           result.buttons.push({ index, sub_type: 'copy_code', value: valueOf(bindings.buttons[index] ?? '', example) });
         }
       });
+    } else if (type === 'CAROUSEL') {
+      result.carousel = carouselCards(item).map((parts, cardIndex) => {
+        const part = (kind: string) => parts.find((c) => String(c?.type ?? '').toUpperCase() === kind);
+        const cardBindings = bindings.cards?.[cardIndex] ?? { body: [], buttons: [] };
+        const body = part('BODY');
+        const count = waTemplateBodyVariableCount(String(body?.text ?? ''));
+        const examples = body?.example?.body_text?.[0] ?? [];
+        const card: WaTemplateCardSendParameters = {
+          card_index: cardIndex,
+          header_media: {
+            type: String(part('HEADER')?.format ?? 'IMAGE').toUpperCase() === 'VIDEO' ? 'video' : 'image',
+          },
+          body: Array.from({ length: count }, (_, i) =>
+            valueOf(cardBindings.body[i] ?? '', String(examples[i] ?? '')),
+          ),
+          buttons: [],
+        };
+        const cardButtons = part('BUTTONS')?.buttons;
+        (Array.isArray(cardButtons) ? cardButtons : []).forEach((button, index) => {
+          const kind = String(button?.type ?? '').toUpperCase();
+          if (kind === 'QUICK_REPLY') {
+            card.buttons.push({ index, sub_type: 'quick_reply', value: String(button.text ?? '').trim() || '-' });
+          } else if (kind === 'URL' && waTemplateVariables(String(button.url ?? '')).length) {
+            card.buttons.push({
+              index,
+              sub_type: 'url',
+              value: valueOf(cardBindings.buttons[index] ?? '', urlSuffixExample(button)),
+            });
+          }
+        });
+        return card;
+      });
+    } else if (type === 'LIMITED_TIME_OFFER' && item.limited_time_offer?.has_expiration === true) {
+      const S = WA_TEMPLATE_SPECIAL_LIMITS;
+      const raw = bindings.offer_expiration_hours ?? S.OFFER_HOURS_DEFAULT;
+      const hours = Math.min(S.OFFER_HOURS_MAX, Math.max(S.OFFER_HOURS_MIN, Math.round(raw)));
+      result.limited_time_offer = {
+        expiration_time_ms: (options.now ?? Date.now()) + hours * 3_600_000,
+      };
     }
   }
   return result;
+}
+
+/** Meta's example of a dynamic link is the full URL; the parameter is only the `{{1}}` suffix. */
+function urlSuffixExample(button: { url?: unknown; example?: unknown }): string {
+  const example = String((Array.isArray(button.example) ? button.example[0] : button.example) ?? '');
+  const prefix = String(button.url ?? '').replace(/\{\{\s*1\s*\}\}$/, '');
+  return example.startsWith(prefix) ? example.slice(prefix.length) : example;
 }
 
 /** Meta rejection codes in plain Spanish; unknown codes are shown as they come. */

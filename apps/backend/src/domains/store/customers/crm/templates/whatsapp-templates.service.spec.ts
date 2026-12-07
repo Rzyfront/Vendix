@@ -270,14 +270,14 @@ describe('WhatsappTemplatesService', () => {
   });
 
   describe('unsupported Meta formats', () => {
-    it('refuses to edit or submit a synced template with a carousel', async () => {
+    it('refuses to edit or submit a synced template with a product carousel', async () => {
       const { service, templates, graph } = setup();
       templates.findFirst.mockResolvedValue(
         row({
           status: 'REJECTED',
           components: [
             { type: 'BODY', text: 'Hola' },
-            { type: 'CAROUSEL', cards: [] },
+            { type: 'CAROUSEL', cards: [{ components: [{ type: 'HEADER', format: 'PRODUCT' }] }] },
           ],
         }),
       );
@@ -289,6 +289,152 @@ describe('WhatsappTemplatesService', () => {
       expect(onSubmit.message).toContain('Edítala en Meta');
       expect(templates.update).not.toHaveBeenCalled();
       expect(graph.edit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {
+    const folder = 'organizations/org-2/stores/tienda-10/whatsapp-templates';
+    const card = (n: number, key = `${folder}/c${n}.jpg`) => ({
+      header: { format: 'IMAGE' as const, media_handle: `4::c${n}`, media_key: key, filename: `c${n}.jpg` },
+      body: { text: `Tarjeta ${n}`, examples: [] },
+      buttons: [{ type: 'URL' as const, text: 'Ver', url: 'https://tienda.co' }],
+    });
+    const carousel = (cards = [card(1), card(2)]) =>
+      design({ format: 'CAROUSEL', carousel: { cards } });
+    const offer = () =>
+      design({
+        format: 'LIMITED_TIME_OFFER',
+        limited_time_offer: { text: 'Solo hoy', has_expiration: true },
+        buttons: [
+          { type: 'COPY_CODE', example: 'NAVIDAD20' },
+          { type: 'URL', text: 'Comprar', url: 'https://tienda.co' },
+        ],
+      });
+
+    it('guarda un carrusel con el archivo de cada tarjeta y lo manda a Meta con el handle de cada una', async () => {
+      const { service, templates, graph } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      await asStore(() =>
+        service.create({
+          design: carousel(),
+          variable_bindings: {
+            header: '',
+            body: ['customer.first_name'],
+            buttons: [],
+            cards: [
+              { body: [], buttons: [] },
+              { body: [], buttons: [] },
+            ],
+          },
+        }),
+      );
+      const data = templates.create.mock.calls[0][0].data;
+      expect(data.components).toEqual(toWaTemplateComponents(carousel()));
+      expect(data.header_media).toEqual({
+        format: 'IMAGE',
+        cards: [
+          { s3_key: `${folder}/c1.jpg`, filename: 'c1.jpg' },
+          { s3_key: `${folder}/c2.jpg`, filename: 'c2.jpg' },
+        ],
+      });
+      expect(data.variable_bindings).toEqual({
+        header: '',
+        body: ['customer.first_name'],
+        buttons: [],
+        cards: [
+          { body: [], buttons: [] },
+          { body: [], buttons: [] },
+        ],
+      });
+
+      templates.findFirst.mockResolvedValue(
+        row({ components: data.components, header_media: data.header_media }),
+      );
+      await asStore(() => service.submit(1));
+      const sent = graph.create.mock.calls[0][1].components;
+      expect(sent[1].cards.map((c: any) => c.components[0].example.header_handle[0])).toEqual(['4::c1', '4::c2']);
+    });
+
+    it('al leerla devuelve cada tarjeta con su archivo firmado y se puede enviar', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(
+        row({
+          status: 'APPROVED',
+          components: toWaTemplateComponents(carousel()),
+          header_media: {
+            format: 'IMAGE',
+            cards: [
+              { s3_key: `${folder}/c1.jpg`, filename: 'c1.jpg' },
+              { s3_key: `${folder}/c2.jpg`, filename: 'c2.jpg' },
+            ],
+          },
+        }),
+      );
+      const read = await asStore(() => service.get(1));
+      expect(read.editable_in_vendix).toBe(true);
+      expect(read.send_blocker).toBeNull();
+      expect(read.design.format).toBe('CAROUSEL');
+      expect(read.design.carousel?.cards[1].header).toMatchObject({
+        media_key: `${folder}/c2.jpg`,
+        media_url: 'https://s3/signed',
+      });
+
+      templates.findFirst.mockResolvedValueOnce(
+        row({
+          status: 'APPROVED',
+          components: toWaTemplateComponents(carousel()),
+          header_media: { format: 'IMAGE', cards: [{ s3_key: `${folder}/c1.jpg`, filename: 'c1.jpg' }, { s3_key: '', filename: null }] },
+        }),
+      );
+      expect((await asStore(() => service.get(1))).send_blocker).toContain('tarjetas del carrusel sin archivo');
+    });
+
+    it('rechaza el archivo de una tarjeta que no es de esta tienda', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      const foreign = await failure(
+        asStore(() =>
+          service.create({ design: carousel([card(1), card(2, 'organizations/x-1/stores/y-3/whatsapp-templates/c.jpg')]) }),
+        ),
+      );
+      expect(foreign.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      expect(templates.create).not.toHaveBeenCalled();
+    });
+
+    it('un carrusel en una plantilla de utilidad no se guarda ni como borrador', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      const error = await failure(
+        asStore(() => service.create({ design: { ...carousel(), category: 'UTILITY' } })),
+      );
+      expect(error.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      expect(error.message).toContain('solo existe en plantillas de marketing');
+    });
+
+    it('guarda una oferta con título, cuenta regresiva y las horas de vencimiento', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      await asStore(() =>
+        service.create({ design: offer(), variable_bindings: { header: '', body: [], buttons: ['', ''], offer_expiration_hours: 48 } }),
+      );
+      const data = templates.create.mock.calls[0][0].data;
+      expect(data.components).toEqual(toWaTemplateComponents(offer()));
+      expect(data.components[0]).toEqual({
+        type: 'LIMITED_TIME_OFFER',
+        limited_time_offer: { text: 'Solo hoy', has_expiration: true },
+      });
+      expect(data.variable_bindings.offer_expiration_hours).toBe(48);
+    });
+
+    it('rechaza unas horas de vencimiento fuera de 1 a 720', async () => {
+      const { service, templates } = setup();
+      templates.findFirst.mockResolvedValueOnce(null);
+      const error = await failure(
+        asStore(() => service.create({ design: offer(), variable_bindings: { header: '', body: [], buttons: [], offer_expiration_hours: 721 } })),
+      );
+      expect(error.errorCode).toBe('CRM_WA_TEMPLATE_007');
+      expect(error.message).toContain('entre 1 y 720 horas');
+      expect(templates.create).not.toHaveBeenCalled();
     });
   });
 
@@ -572,7 +718,12 @@ describe('WhatsappTemplatesService', () => {
       expect(withFile.design.header).toMatchObject({ format: 'IMAGE', media_key: 'k/p.png', media_url: 'https://s3/signed' });
 
       templates.findFirst.mockResolvedValueOnce(
-        row({ components: [{ type: 'BODY', text: 'Hola' }, { type: 'CAROUSEL', cards: [] }] }),
+        row({
+          components: [
+            { type: 'BODY', text: 'Hola' },
+            { type: 'CAROUSEL', cards: [{ components: [{ type: 'HEADER', format: 'PRODUCT' }] }] },
+          ],
+        }),
       );
       expect((await asStore(() => service.get(1))).editable_in_vendix).toBe(false);
 
