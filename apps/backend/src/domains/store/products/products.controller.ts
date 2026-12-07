@@ -56,24 +56,33 @@ export class ProductsController {
   ) {}
 
   /**
-   * QUI-432: after the product is saved, its combo components (when sent and
-   * the product is a combo) replace the items of its base recipe. Returned
-   * with the product so the form shows exactly what was stored.
-   */
-  /**
    * QUI-432: validates the combo components BEFORE the product is persisted,
    * so a bad list (repeated product, missing component, variants…) rejects
-   * the whole save instead of leaving a half-saved combo behind.
+   * the whole save instead of leaving a half-saved combo behind. A request
+   * that also adds variants is rejected too: a combo with variants is armed
+   * per variant from Recetas.
    */
   private async assertComboItems(
     isComboRequested: boolean | undefined,
     items: ComboItemDto[] | undefined,
+    variants: unknown[] | undefined,
     productId?: number,
   ): Promise<void> {
     if (!items || isComboRequested === false) return;
+    if (variants?.length) {
+      throw new VendixHttpException(
+        ErrorCodes.RECIPE_VARIANT_REQUIRED,
+        'Este producto tiene variantes: arma los productos incluidos de cada variante desde Recetas.',
+      );
+    }
     await this.comboComponents.assertComponentsValid(items, productId);
   }
 
+  /**
+   * QUI-432: after the product is saved, its combo components (when sent and
+   * the product is a combo) replace the items of its base recipe. Returned
+   * with the product so the form shows exactly what was stored.
+   */
   private async applyComboItems(
     product: any,
     isComboRequested: boolean | undefined,
@@ -211,7 +220,11 @@ export class ProductsController {
   ) {
     try {
       const { combo_items, ...productDto } = createProductDto;
-      await this.assertComboItems(productDto.is_combo, combo_items);
+      await this.assertComboItems(
+        productDto.is_combo,
+        combo_items,
+        productDto.variants,
+      );
       const result = await this.applyComboItems(
         await this.productsService.create(productDto as CreateProductDto),
         productDto.is_combo,
@@ -475,7 +488,12 @@ export class ProductsController {
   ) {
     try {
       const { combo_items, ...productDto } = updateProductDto;
-      await this.assertComboItems(productDto.is_combo, combo_items, id);
+      await this.assertComboItems(
+        productDto.is_combo,
+        combo_items,
+        productDto.variants,
+        id,
+      );
       const result = await this.applyComboItems(
         await this.productsService.update(id, productDto as UpdateProductDto),
         productDto.is_combo,

@@ -31,17 +31,18 @@ describe('ComboItemsEditorComponent', () => {
 
   afterEach(() => http.verify());
 
-  it('offers only simple products: no services, no products with variants, never the combo itself', () => {
+  it('offers only simple active products: no services, no variants, no serials, never the combo itself', () => {
     const fixture = create();
-    http
-      .expectOne((req) => req.url.endsWith('/store/products'))
-      .flush({
+    const req = http.expectOne((r) => r.url.endsWith('/store/products'));
+    expect(req.request.params.get('state')).toBe('active');
+    req.flush({
         data: [
           { id: 5, name: 'El combo', product_type: 'physical' },
           { id: 201, name: 'Hamburguesa', sku: 'HAM', product_type: 'physical' },
           { id: 202, name: 'Corte', product_type: 'service' },
           { id: 203, name: 'Camiseta', product_type: 'physical', variant_count: 3 },
           { id: 204, name: 'Gaseosa', product_type: 'physical', has_variants: false },
+          { id: 205, name: 'Celular', product_type: 'physical', requires_serial_numbers: true },
         ],
       });
 

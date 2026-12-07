@@ -636,7 +636,6 @@ export class OrderStockCommitService {
       { decrementOnHand: false },
     );
 
-
     const components: Array<{
       id: number;
       name: string | null;

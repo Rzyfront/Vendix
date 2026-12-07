@@ -16,10 +16,15 @@ interface ComboRules {
   comboItemsPayload(formValue: { is_combo?: boolean; is_ingredient?: boolean }): {
     combo_items?: Array<{ product_id: number; quantity: number }>;
   };
+  isUntouchedLegacyCombo(): boolean;
 }
 
 describe('ProductCreatePageComponent · combos (QUI-432)', () => {
-  const build = (opts: { restaurant: boolean; rows?: ComboItemRow[] }): ComboRules => {
+  const build = (opts: {
+    restaurant: boolean;
+    rows?: ComboItemRow[];
+    comboDirty?: boolean;
+  }): ComboRules => {
     const page = Object.create(ProductCreatePageComponent.prototype) as object;
     Object.assign(page, {
       isRestaurant: () => opts.restaurant,
@@ -27,6 +32,7 @@ describe('ProductCreatePageComponent · combos (QUI-432)', () => {
       isEditMode: signal(true),
       comboItems: signal(opts.rows ?? []),
       comboItemsSnapshot: '[]',
+      productForm: { get: () => ({ dirty: !!opts.comboDirty }) },
     });
     return page as unknown as ComboRules;
   };
@@ -47,5 +53,15 @@ describe('ProductCreatePageComponent · combos (QUI-432)', () => {
 
   it('an ingredient is never a combo', () => {
     expect(build({ restaurant: false }).usesComboEditor({ is_combo: true, is_ingredient: true })).toBe(false);
+  });
+
+  it('a combo stored without products saves another field as before until the user touches the combo', () => {
+    expect(build({ restaurant: false }).isUntouchedLegacyCombo()).toBe(true);
+    // Activated by the user in this session: products are required.
+    expect(build({ restaurant: false, comboDirty: true }).isUntouchedLegacyCombo()).toBe(false);
+    // Rows edited in this session: the usual combo rules apply.
+    expect(
+      build({ restaurant: false, rows: [{ product_id: null, quantity: 1 }] }).isUntouchedLegacyCombo(),
+    ).toBe(false);
   });
 });

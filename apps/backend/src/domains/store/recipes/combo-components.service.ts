@@ -3,6 +3,8 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { RecipesService } from './recipes.service';
 import { RecipeItemInputDto } from './dto/replace-recipe-items.dto';
+import { RequestContextService } from '@common/context/request-context.service';
+import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 
 /** One product included in a combo, as the product form edits it. */
 export interface ComboComponentInput {
@@ -73,14 +75,17 @@ export class ComboComponentsService {
   /**
    * Validates the components a combo will include WITHOUT writing anything, so
    * the product form can reject a bad list before the product itself is
-   * persisted: at least one, quantity > 0, no repeated product, not the combo
-   * itself, and each one an existing, non-archived product of this store
-   * without variants. `productId` is omitted while creating.
+   * persisted: never in a restaurant (there the recipes screen owns them), at
+   * least one, quantity > 0, no repeated product, not the combo itself, and
+   * each one an existing, active product of this store without variants nor
+   * serial numbers. `productId` is omitted while creating; when given, the
+   * combo itself must not have variants either.
    */
   async assertComponentsValid(
     items: ComboComponentInput[],
     productId?: number,
   ): Promise<void> {
+    await this.assertNotRestaurant();
     if (!items.length) {
       throw new VendixHttpException(
         ErrorCodes.RECIPE_ITEMS_REQUIRED,
@@ -115,6 +120,7 @@ export class ComboComponentsService {
       id: number;
       name: string;
       state: string;
+      requires_serial_numbers: boolean;
       _count: { product_variants: number };
     }> = await this.prisma.products.findMany({
       where: { id: { in: ids } },
@@ -122,6 +128,7 @@ export class ComboComponentsService {
         id: true,
         name: true,
         state: true,
+        requires_serial_numbers: true,
         _count: { select: { product_variants: true } },
       },
     });
@@ -134,12 +141,56 @@ export class ComboComponentsService {
           `El producto ${id} del combo no existe o está archivado.`,
         );
       }
+      if (component.state !== 'active') {
+        throw new VendixHttpException(
+          ErrorCodes.COMBO_COMPONENT_INACTIVE,
+          `«${component.name}» está inactivo: actívalo o quítalo del combo.`,
+        );
+      }
+      if (component.requires_serial_numbers) {
+        throw new VendixHttpException(
+          ErrorCodes.COMBO_COMPONENT_REQUIRES_SERIAL,
+          `«${component.name}» exige número de serie y no puede incluirse en un combo.`,
+        );
+      }
       if (component._count.product_variants > 0) {
         throw new VendixHttpException(
           ErrorCodes.RECIPE_COMPONENT_HAS_VARIANTS,
           `«${component.name}» tiene variantes y no puede incluirse en un combo. Usa un producto simple por cada presentación.`,
         );
       }
+    }
+    if (productId != null) await this.assertComboWithoutVariants(productId);
+  }
+
+  /**
+   * Restaurants keep their combos in Recetas (recipes permissions and the
+   * restaurant gate): the product endpoints must not rewrite a kitchen recipe.
+   */
+  private async assertNotRestaurant(): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return;
+    const store = await this.prisma.stores.findUnique({
+      where: { id: storeId },
+      select: { industries: true },
+    });
+    if (storeIsRestaurant(store?.industries)) {
+      throw new VendixHttpException(
+        ErrorCodes.COMBO_ITEMS_MANAGED_BY_RECIPES,
+        'En restaurante los productos de un combo se arman desde Recetas.',
+      );
+    }
+  }
+
+  private async assertComboWithoutVariants(productId: number): Promise<void> {
+    const variantCount = await this.prisma.product_variants.count({
+      where: { product_id: productId },
+    });
+    if (variantCount > 0) {
+      throw new VendixHttpException(
+        ErrorCodes.RECIPE_VARIANT_REQUIRED,
+        'Este producto tiene variantes: arma los productos incluidos de cada variante desde Recetas.',
+      );
     }
   }
 
@@ -154,15 +205,6 @@ export class ComboComponentsService {
     items: ComboComponentInput[],
   ): Promise<ComboComponentView[]> {
     await this.assertComponentsValid(items, productId);
-    const variantCount = await this.prisma.product_variants.count({
-      where: { product_id: productId },
-    });
-    if (variantCount > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.RECIPE_VARIANT_REQUIRED,
-        'Este producto tiene variantes: arma los productos incluidos de cada variante desde Recetas.',
-      );
-    }
 
     const recipe: BaseRecipeRow | null = await this.prisma.recipes.findFirst({
       where: { product_id: productId, product_variant_id: null },

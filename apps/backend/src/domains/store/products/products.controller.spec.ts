@@ -416,6 +416,18 @@ describe('ProductsController', () => {
       expect(service.update).not.toHaveBeenCalled();
     });
 
+    it('a combo edit that also adds variants is rejected before the product is updated', async () => {
+      await expect(
+        controller.update(5, {
+          is_combo: true,
+          combo_items: comboItems,
+          variants: [{ sku: 'V1' }],
+        } as unknown as UpdateProductDto),
+      ).rejects.toMatchObject({ errorCode: 'RECIPE_VARIANT_REQUIRED' });
+      expect(service.update).not.toHaveBeenCalled();
+      expect(mockComboComponents.syncComponents).not.toHaveBeenCalled();
+    });
+
     it('update stores the components of a combo', async () => {
       mockProductsService.update.mockResolvedValue({ id: 5, is_combo: true });
       mockComboComponents.syncComponents.mockResolvedValue(stored);

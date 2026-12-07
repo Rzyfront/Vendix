@@ -5212,6 +5212,19 @@ export class ProductCreatePageComponent {
     );
   }
 
+  /**
+   * QUI-432: combo guardado sin productos incluidos que el usuario no activó
+   * ni editó en esta sesión. Guardar otro campo no debe obligar a armarlo.
+   */
+  private isUntouchedLegacyCombo(): boolean {
+    return (
+      this.isEditMode() &&
+      this.comboItemsSnapshot === '[]' &&
+      this.comboItems().length === 0 &&
+      !this.productForm.get('is_combo')?.dirty
+    );
+  }
+
   private comboItemsKey(rows: ComboItemRow[]): string {
     return JSON.stringify(rows.map((row) => [row.product_id, Number(row.quantity)]));
   }
@@ -5568,7 +5581,10 @@ export class ProductCreatePageComponent {
     }
 
     // (b2) Combo sin productos incluidos (QUI-432) -----------------------
-    if (this.usesComboEditor(form.getRawValue())) {
+    // Un combo que ya existía sin productos (creado por API, IA o antes de un
+    // cambio de industria) se sigue guardando como antes mientras nadie toque
+    // el combo: solo se exigen productos si el usuario lo activó o los editó.
+    if (this.usesComboEditor(form.getRawValue()) && !this.isUntouchedLegacyCombo()) {
       const rows = this.comboItems();
       const valid = rows.filter((row) => row.product_id != null && row.quantity > 0);
       const repeated =

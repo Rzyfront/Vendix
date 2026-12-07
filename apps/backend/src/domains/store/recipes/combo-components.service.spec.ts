@@ -1,4 +1,5 @@
 import { ComboComponentsService } from './combo-components.service';
+import { RequestContextService } from '@common/context/request-context.service';
 
 /**
  * QUI-432 — the combo components edited from the product form live in the
@@ -23,6 +24,9 @@ describe('ComboComponentsService (QUI-432)', () => {
     prisma = {
       product_variants: { count: jest.fn().mockResolvedValue(0) },
       recipes: { findFirst: jest.fn() },
+      stores: {
+        findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }),
+      },
       products: {
         findMany: jest.fn(async ({ where }: any) =>
           where.id.in.map((id: number) => ({
@@ -203,6 +207,59 @@ describe('ComboComponentsService (QUI-432)', () => {
     await expect(
       service.assertComponentsValid([{ product_id: 201, quantity: 0 }]),
     ).rejects.toMatchObject({ errorCode: 'RECIPE_ITEM_INVALID_QUANTITY' });
+  });
+
+  it('an inactive or serialized component is rejected', async () => {
+    prisma.products.findMany.mockResolvedValue([
+      { id: 201, name: 'Pausado', state: 'inactive', requires_serial_numbers: false, _count: { product_variants: 0 } },
+    ]);
+    await expect(
+      service.assertComponentsValid([{ product_id: 201, quantity: 1 }]),
+    ).rejects.toMatchObject({ errorCode: 'COMBO_COMPONENT_INACTIVE' });
+    prisma.products.findMany.mockResolvedValue([
+      { id: 201, name: 'Celular', state: 'active', requires_serial_numbers: true, _count: { product_variants: 0 } },
+    ]);
+    await expect(
+      service.assertComponentsValid([{ product_id: 201, quantity: 1 }]),
+    ).rejects.toMatchObject({ errorCode: 'COMBO_COMPONENT_REQUIRES_SERIAL' });
+  });
+
+  it('a combo with variants is rejected before its product is saved', async () => {
+    prisma.product_variants.count.mockResolvedValue(1);
+    await expect(
+      service.assertComponentsValid([{ product_id: 201, quantity: 1 }], 5),
+    ).rejects.toMatchObject({ errorCode: 'RECIPE_VARIANT_REQUIRED' });
+  });
+
+  it('a restaurant cannot rewrite its kitchen recipe through combo_items', async () => {
+    prisma.stores.findUnique.mockResolvedValue({ industries: ['restaurant'] });
+    const inStore = (fn: () => Promise<unknown>) =>
+      RequestContextService.runIsolated(
+        { store_id: 9, is_super_admin: false, is_owner: true },
+        fn,
+      ) as Promise<unknown>;
+
+    await expect(
+      inStore(() => service.syncComponents(5, [{ product_id: 201, quantity: 1 }])),
+    ).rejects.toMatchObject({ errorCode: 'COMBO_ITEMS_MANAGED_BY_RECIPES' });
+    expect(prisma.stores.findUnique).toHaveBeenCalledWith({
+      where: { id: 9 },
+      select: { industries: true },
+    });
+    expect(recipes.create).not.toHaveBeenCalled();
+    expect(recipes.replaceItems).not.toHaveBeenCalled();
+    expect(recipes.restore).not.toHaveBeenCalled();
+  });
+
+  it('a retail store in context saves its combo as before', async () => {
+    prisma.recipes.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(storedRecipe);
+    await RequestContextService.runIsolated(
+      { store_id: 9, is_super_admin: false, is_owner: true },
+      () => service.syncComponents(5, [{ product_id: 201, quantity: 1 }]),
+    );
+    expect(recipes.replaceItems).toHaveBeenCalled();
   });
 
   it('an empty list is rejected', async () => {

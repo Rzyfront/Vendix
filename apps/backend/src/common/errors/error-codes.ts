@@ -8308,6 +8308,33 @@ export const ErrorCodes = {
    * la receta EXIGE variante — nunca se crea sobre la base. Molde:
    * `RECIPE_COMPONENT_HAS_VARIANTS` (misma mitad del invariante, lado yield).
    */
+  /**
+   * QUI-432: in restaurants a combo's components are its kitchen recipe and
+   * are edited only from Recetas (recipes permissions + restaurant gate), never
+   * through `combo_items` on the product endpoints.
+   */
+  COMBO_ITEMS_MANAGED_BY_RECIPES: {
+    code: 'COMBO_ITEMS_MANAGED_BY_RECIPES',
+    httpStatus: 422,
+    devMessage:
+      'En restaurante los productos de un combo se arman desde Recetas: combo_items no se acepta en el producto.',
+  },
+  /** QUI-432: a combo can only include active products. */
+  COMBO_COMPONENT_INACTIVE: {
+    code: 'COMBO_COMPONENT_INACTIVE',
+    httpStatus: 422,
+    devMessage: 'Un producto incluido en el combo no está activo.',
+  },
+  /**
+   * QUI-432: a component that requires serial numbers would be consumed by
+   * automatic FIFO when the combo is sold, so it cannot be part of a combo.
+   */
+  COMBO_COMPONENT_REQUIRES_SERIAL: {
+    code: 'COMBO_COMPONENT_REQUIRES_SERIAL',
+    httpStatus: 422,
+    devMessage:
+      'Un producto que exige número de serie no puede incluirse en un combo.',
+  },
   RECIPE_VARIANT_REQUIRED: {
     code: 'RECIPE_VARIANT_REQUIRED',
     httpStatus: 422,

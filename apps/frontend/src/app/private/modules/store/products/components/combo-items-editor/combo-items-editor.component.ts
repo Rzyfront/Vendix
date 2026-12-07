@@ -193,7 +193,8 @@ export class ComboItemsEditorComponent {
   }
 
   private fetchCandidates(term: string) {
-    let params = new HttpParams().set('limit', '50');
+    // Only active products: the API rejects inactive components.
+    let params = new HttpParams().set('limit', '50').set('state', 'active');
     if (term?.trim()) params = params.set('search', term.trim());
     return this.http
       .get<{ data?: any[] }>(`${environment.apiUrl}/store/products`, { params })
@@ -203,6 +204,7 @@ export class ComboItemsEditorComponent {
             .filter(
               (p: any) =>
                 p.product_type !== 'service' &&
+                !p.requires_serial_numbers &&
                 !p.has_variants &&
                 !(Number(p.variant_count) > 0) &&
                 !(p.product_variants?.length > 0),
