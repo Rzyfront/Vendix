@@ -137,6 +137,25 @@ describe('ExogenousConfigEditorComponent (FF3)', () => {
     expect(api.getConfig).toHaveBeenCalledTimes(2);
   });
 
+  it('guardar un concepto conserva lo editado y sin guardar en los demás', () => {
+    permissions = ['store:exogenous:config:read', 'store:exogenous:config:write'];
+    const fixture = setup();
+    const cmp = fixture.componentInstance;
+
+    cmp.addRule(CONFIG.template.concepts[0]);
+    cmp.updateRule('5001', 0, { account_pattern: '510506' });
+    cmp.updateRule('5002', 0, { account_pattern: '511025' });
+    cmp.saveConcept('5002');
+    fixture.detectChanges();
+
+    expect(api.getConfig).toHaveBeenCalledTimes(2);
+    expect(cmp.isDirty('5002')).toBeFalse();
+    expect(cmp.rulesOf('5002')[0].account_pattern).toBe('5110');
+    expect(cmp.isDirty('5001')).toBeTrue();
+    expect(cmp.rulesOf('5001')).toEqual([jasmine.objectContaining({ account_pattern: '510506' })]);
+    expect(byId(fixture.nativeElement, 'save-concept-5001')).not.toBeNull();
+  });
+
   it('cambiar la fuente a nómina limpia cuenta y movimiento', () => {
     permissions = ['store:exogenous:config:read', 'store:exogenous:config:write'];
     const fixture = setup();

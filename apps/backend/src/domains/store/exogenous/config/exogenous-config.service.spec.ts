@@ -511,6 +511,19 @@ describe('ExogenousConfigService (FF1 · TF1.3)', () => {
       expect(audit.before.rules.map((r: Row) => r.account_pattern)).toEqual(['5105', '5110', '236515', '5115']);
     });
 
+    it('copiar sobre una configuración anclada a una plantilla anterior la mueve a la última publicada', async () => {
+      await service.createFromTemplate(ORG_A, 2028, '1001');
+      const target = db.configs.find((c) => c.fiscal_year === 2028)!;
+      expect(target.template_id).toBe(601);
+      db.templates.push({ ...TEMPLATE_2028, id: 602, version: 2, format_version: '11' });
+
+      await service.copyFromYear(ORG_A, 2028, 2027);
+
+      expect(target.template_id).toBe(602);
+      const audit = db.audit.find((a) => a.action === 'COPY_FROM_YEAR')!;
+      expect(audit.after.template).toMatchObject({ version: 2, format_version: '11' });
+    });
+
     it('año destino sin plantilla publicada → bloquea con mensaje claro y no escribe', async () => {
       const writes = db.audit.length;
       await expectError(service.copyFromYear(ORG_A, 2031, 2027), 'EXOGENOUS_TEMPLATE_NOT_FOUND');

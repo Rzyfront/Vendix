@@ -418,7 +418,13 @@ export class ExogenousConfigEditorComponent {
       });
   }
 
-  loadConfig(): void {
+  /**
+   * Reloads the selected format. `keepPendingExcept` keeps the unsaved drafts
+   * of every other concept, so saving or restoring one concept does not
+   * discard what the user edited in the rest.
+   */
+  loadConfig(keepPendingExcept: string | null = null): void {
+    const pending = keepPendingExcept === null ? {} : this.pendingDrafts(keepPendingExcept);
     this.clearConfig();
     if (!this.selectedConfigured()) return;
     const scope = this.scope();
@@ -435,6 +441,7 @@ export class ExogenousConfigEditorComponent {
         next: ({ config, history }) => {
           this.loadingConfig.set(false);
           this.setConfig(config.data ?? null);
+          this.restorePending(pending);
           this.history.set(history.data ?? []);
         },
         error: (err) => {
@@ -511,7 +518,7 @@ export class ExogenousConfigEditorComponent {
       this.api.restoreConcept(this.scope(), this.year(), this.formatCode(), concept.concept_code, this.storeId()),
       this.t.success.restoredConcept,
       this.t.errors.restore,
-      () => this.loadConfig(),
+      () => this.loadConfig(concept.concept_code),
     );
   }
 
@@ -530,7 +537,7 @@ export class ExogenousConfigEditorComponent {
       this.t.errors.save,
       () => {
         this.savingConcept.set(null);
-        this.loadConfig();
+        this.loadConfig(concept_code);
       },
       () => this.savingConcept.set(null),
     );
@@ -644,6 +651,22 @@ export class ExogenousConfigEditorComponent {
     this.config.set(config);
     this.drafts.set(this.groupRules(config));
     this.dirty.set({});
+  }
+
+  private pendingDrafts(except: string): Record<string, ExogenousRule[]> {
+    const drafts = this.drafts();
+    const pending: Record<string, ExogenousRule[]> = {};
+    for (const [code, isDirty] of Object.entries(this.dirty())) {
+      if (isDirty && code !== except && drafts[code]) pending[code] = drafts[code];
+    }
+    return pending;
+  }
+
+  private restorePending(pending: Record<string, ExogenousRule[]>): void {
+    const codes = Object.keys(pending);
+    if (!codes.length) return;
+    this.drafts.update((d) => ({ ...d, ...pending }));
+    this.dirty.update((d) => ({ ...d, ...Object.fromEntries(codes.map((c) => [c, true])) }));
   }
 
   private clearConfig(): void {

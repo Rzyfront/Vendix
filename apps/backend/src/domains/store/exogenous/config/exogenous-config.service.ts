@@ -490,6 +490,7 @@ export class ExogenousConfigService {
               where: { id: existing.id },
               data: {
                 version: { increment: 1 },
+                template_id: plan.template.id,
                 ...(plan.minor_amount_basis
                   ? { minor_amount_basis: plan.minor_amount_basis }
                   : {}),

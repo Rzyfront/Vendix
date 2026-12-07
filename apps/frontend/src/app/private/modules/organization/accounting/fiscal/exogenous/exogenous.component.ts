@@ -167,7 +167,7 @@ interface ExogenousFormat {
       <!-- FF2 (RF3.1): vista previa del motor nuevo desde el libro -->
       <!-- FF3 (QUI-1110): configurador por año -->
       <app-exogenous-config-editor scope="organization" [storeId]="storeId()"
-        (changed)="configChanges.update(n => n + 1)" />
+        (changed)="onConfigChanged()" />
 
       <app-exogenous-preview scope="organization" [storeId]="storeId()" [reloadToken]="configChanges()" />
 
@@ -209,6 +209,10 @@ interface ExogenousFormat {
 export class OrgExogenousComponent {
   /** FF3: sube cuando el configurador guarda; la vista previa recarga sus formatos. */
   readonly configChanges = signal(0);
+
+  onConfigChanged(): void {
+    this.configChanges.update((n) => n + 1);
+  }
   private readonly service = inject(OrgExogenousService);
   private readonly errors = inject(ApiErrorService);
   private readonly currencyService = inject(CurrencyFormatService);
