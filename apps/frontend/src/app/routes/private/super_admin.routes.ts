@@ -205,6 +205,13 @@ export const superAdminRoutes: Routes = [
           ).then((c) => c.PayrollDefaultsComponent),
       },
       {
+        path: 'system/payroll-settlement-differences',
+        loadComponent: () =>
+          import(
+            '../../private/modules/super-admin/payroll-settlement-audit/payroll-settlement-audit.component'
+          ).then((c) => c.PayrollSettlementAuditComponent),
+      },
+      {
         path: 'system/settings-sync',
         loadComponent: () =>
           import(

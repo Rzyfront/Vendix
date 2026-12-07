@@ -267,6 +267,8 @@ export class SuperAdminLayoutComponent {
     '/super-admin/system/templates': 'Plantillas',
     '/super-admin/system/backups': 'Copias de Seguridad',
     '/super-admin/system/payroll-defaults': 'Parámetros de Nómina',
+    '/super-admin/system/payroll-settlement-differences':
+      'Diferencias en liquidaciones',
     '/super-admin/system/settings-sync': 'Sincronización de Settings',
     '/super-admin/system/notification-sounds': 'Sonidos de notificación',
   };
@@ -452,6 +454,11 @@ export class SuperAdminLayoutComponent {
             label: 'Parámetros de Nómina',
             icon: 'circle',
             route: '/super-admin/system/payroll-defaults',
+          },
+          {
+            label: 'Diferencias en liquidaciones',
+            icon: 'circle',
+            route: '/super-admin/system/payroll-settlement-differences',
           },
           {
             label: 'Sincronización de Settings',

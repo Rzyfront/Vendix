@@ -494,6 +494,12 @@ export class BreadcrumbService {
       icon: 'calculator',
     },
     {
+      path: '/super-admin/system/payroll-settlement-differences',
+      title: 'Diferencias en liquidaciones',
+      parent: 'Super Admin',
+      icon: 'calculator',
+    },
+    {
       path: '/super-admin/system/settings-sync',
       title: 'Sincronización de Settings',
       parent: 'Super Admin',

@@ -37,6 +37,7 @@ describe('BreadcrumbService · Super Admin system pages', () => {
     ['/super-admin/system/templates', 'Plantillas del sistema'],
     ['/super-admin/system/backups', 'Copias de Seguridad'],
     ['/super-admin/system/payroll-defaults', 'Parámetros de Nómina'],
+    ['/super-admin/system/payroll-settlement-differences', 'Diferencias en liquidaciones'],
     ['/super-admin/system/settings-sync', 'Sincronización de Settings'],
     ['/super-admin/system/notification-sounds', 'Sonidos de notificación'],
     ['/super-admin/legal-documents', 'Documentos Legales'],
