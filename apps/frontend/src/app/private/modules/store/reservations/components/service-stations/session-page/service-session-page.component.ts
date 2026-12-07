@@ -52,6 +52,8 @@ import {
   StationServiceOption,
 } from '../service-stations.service';
 import { DepositPanelComponent } from './components/deposit-panel/deposit-panel.component';
+import { SessionCancelModalComponent } from './components/session-cancel-modal/session-cancel-modal.component';
+import { SessionDepositCoversModalComponent } from './components/session-deposit-covers-modal/session-deposit-covers-modal.component';
 import { storePaymentMethodRows } from '../open-session-deposit/deposit-payment-methods.util';
 import {
   addMinutesIso,
@@ -162,6 +164,13 @@ interface SellableProduct {
 
 const STATIONS_ROUTE = '/admin/services/stations';
 const CLOSE_WITH_BALANCE_PERMISSION = 'store:reservations:close_with_balance';
+const CANCEL_SESSION_PERMISSION = 'store:reservations:cancel_session';
+const CANCEL_SESSION_ACTION: StickyHeaderActionButton = {
+  id: 'cancel-session',
+  label: 'Cancelar atención',
+  variant: 'outline-danger',
+  icon: 'x-circle',
+};
 const CLOSED_STATUSES = ['closed', 'cancelled', 'no_show'];
 const DEFAULT_WHATSAPP_COUNTRY_PREFIX = '57';
 
@@ -194,6 +203,8 @@ function toCents(value: number | string | null | undefined): number {
     CustomerSelectComponent,
     OrderPaymentModalComponent,
     DepositPanelComponent,
+    SessionCancelModalComponent,
+    SessionDepositCoversModalComponent,
     AddItemsModalComponent,
     TooltipComponent,
   ],
@@ -275,6 +286,10 @@ export class ServiceSessionPageComponent {
   readonly payMethods = signal<StorePaymentMethod[]>([]);
   readonly paying = signal(false);
   readonly preparingCharge = signal(false);
+  /** S4: the deposit covers the whole account, so «Cobrar» confirms the close instead of collecting. */
+  readonly showDepositCoversModal = signal(false);
+  /** S5: «Cancelar atención» dialog. */
+  readonly showCancelModal = signal(false);
   /** S11: set while the pay modal collects the rental order instead of the consumption order. */
   readonly rentalPayOrder = signal<SessionOrder | null>(null);
   readonly preparingRental = signal(false);
@@ -393,6 +408,22 @@ export class ServiceSessionPageComponent {
     );
   });
 
+  readonly canCancelSession = computed(() => {
+    const permissions = this.authFacade.userPermissions();
+    const roles = this.authFacade.userRoles();
+    return (
+      permissions.includes(CANCEL_SESSION_PERMISSION) ||
+      roles.includes('super_admin') ||
+      roles.includes('SUPER_ADMIN')
+    );
+  });
+
+  /** Deposit still held by the session: what the cancel dialog asks the cashier to decide about. */
+  readonly heldDepositBalance = computed(() => {
+    const deposit = this.session()?.deposit;
+    return deposit && !deposit.settled_at ? Number(deposit.balance) || 0 : 0;
+  });
+
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     if (!this.session() || this.isClosed()) return [];
     return [
@@ -402,6 +433,7 @@ export class ServiceSessionPageComponent {
         : { id: 'pause', label: 'Pausar', variant: 'outline', icon: 'pause', loading: this.saving() },
       { id: 'precuenta', label: 'Imprimir precuenta', variant: 'outline', icon: 'printer' },
       { id: 'charge', label: 'Cobrar', variant: 'primary', icon: 'credit-card', loading: this.preparingCharge() },
+      ...(this.canCancelSession() ? [CANCEL_SESSION_ACTION] : []),
       { id: 'close', label: 'Cerrar', variant: 'danger', icon: 'check-circle', loading: this.saving() },
     ];
   });
@@ -676,6 +708,9 @@ export class ServiceSessionPageComponent {
         break;
       case 'precuenta':
         this.printPreCuenta();
+        break;
+      case 'cancel-session':
+        this.showCancelModal.set(true);
         break;
       case 'close':
         void this.requestClose();
@@ -1070,6 +1105,17 @@ export class ServiceSessionPageComponent {
       });
   }
 
+  /** S4: the deposit settled the account and the session was closed: same ending as a normal close. */
+  onDepositCoveredClose(): void {
+    this.toast.success('Atención finalizada con éxito.');
+    void this.router.navigate([STATIONS_ROUTE]);
+  }
+
+  /** S5: the session was cancelled: back to the stations page. */
+  onSessionCancelled(): void {
+    void this.router.navigate([STATIONS_ROUTE]);
+  }
+
   closeLeavingBalance(): void {
     const current = this.session();
     if (!current) return;
@@ -1103,7 +1149,13 @@ export class ServiceSessionPageComponent {
       .prepareCharge(current.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (prepared) => {
+          if (prepared?.deposit_covers_all) {
+            // Nothing to collect: confirm closing the account with the deposit.
+            this.preparingCharge.set(false);
+            this.showDepositCoversModal.set(true);
+            return;
+          }
           // The prepared order replaces the draft: reload it before collecting.
           this.api
             .getSession(current.id)

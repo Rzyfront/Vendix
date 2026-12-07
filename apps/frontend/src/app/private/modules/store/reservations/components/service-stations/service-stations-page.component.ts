@@ -60,6 +60,7 @@ import {
   StationClock,
 } from './station-clock.util';
 import { stationTypeLabel } from './station-type-labels';
+import { StationTypeRulesModalComponent } from './station-type-rules-modal/station-type-rules-modal.component';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from './catalog-search.util';
 import { CheckinDefaults, hasCheckinCapturedData } from './checkin-draft.util';
 
@@ -325,6 +326,7 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
     StationRateWindowsComponent,
     WeeklyScheduleEditorComponent,
     OpenSessionDepositComponent,
+    StationTypeRulesModalComponent,
   ],
   templateUrl: './service-stations-page.component.html',
   styleUrls: ['./service-stations-page.component.scss', './station-form-section.scss'],
@@ -418,6 +420,12 @@ export class ServiceStationsPageComponent implements OnInit {
       loading: this.designingTemplate(),
     },
     {
+      id: 'type-rules',
+      label: 'Reglas por tipo',
+      variant: 'outline',
+      icon: 'sliders-horizontal',
+    },
+    {
       id: 'create-station',
       label: 'Nueva Estación',
       variant: 'outline',
@@ -437,6 +445,8 @@ export class ServiceStationsPageComponent implements OnInit {
       this.router.navigate(['/admin/data-collection/templates']);
     } else if (id === 'design-template') {
       this.designNewStationTemplate();
+    } else if (id === 'type-rules') {
+      this.showTypeRulesModal.set(true);
     } else if (id === 'create-station') {
       this.openCreateModal();
     } else if (id === 'new-checkin') {
@@ -453,6 +463,7 @@ export class ServiceStationsPageComponent implements OnInit {
 
   // Modals state
   readonly showCreateModal = signal(false);
+  readonly showTypeRulesModal = signal(false);
   readonly showCheckinModal = signal(false);
   readonly showConfigModal = signal(false);
   readonly showDeactivateConfirm = signal(false);
@@ -528,6 +539,8 @@ export class ServiceStationsPageComponent implements OnInit {
   readonly checkinLines = signal<CheckinLine[]>([]);
   /** Anticipo del ingreso (S4): monto, medio y request_id; null mientras la estación no lo pide. */
   readonly checkinDeposit = signal<OpenSessionDepositValue | null>(null);
+  /** Minimum of the deposit quote for the chosen station and service. */
+  readonly checkinDepositMinimum = signal<number | null>(null);
   private checkinLineSeq = 0;
   /** Estación, servicio y minutos con los que abrió el ingreso: cambiarlos cuenta como dato capturado. */
   private checkinOpenedDefaults: CheckinDefaults | null = null;
@@ -593,6 +606,11 @@ export class ServiceStationsPageComponent implements OnInit {
     { value: '', label: 'Según la plantilla', description: 'Usa el tipo de la plantilla elegida' },
     ...STATION_TYPE_SELECTOR_OPTIONS,
   ];
+
+  /** Spanish label of a station type, for the "viene del tipo" note of the rules form. */
+  typeLabelOf(type: string | null | undefined): string {
+    return stationTypeLabel(type);
+  }
 
   readonly selectedCheckinStation = computed(() => {
     const id = this.checkinStationId();
@@ -1864,6 +1882,10 @@ export class ServiceStationsPageComponent implements OnInit {
       this.toastService.error('Debes seleccionar una estación libre.');
       return;
     }
+    if (this.selectedCheckinStation()?.booking_only) {
+      this.toastService.error('Esta estación solo se usa con reserva. Agéndala desde Reservas.');
+      return;
+    }
     if (!customerName) {
       this.toastService.error('El nombre del cliente es obligatorio.');
       return;
@@ -2023,7 +2045,7 @@ export class ServiceStationsPageComponent implements OnInit {
     const deposit = station && station.deposit_policy && station.deposit_policy !== 'none' ? this.checkinDeposit() : null;
     const depositError =
       openCustomerError(this.checkinAllowsAnonymous(), this.checkinCustomer()?.id) ??
-      openDepositError(station, this.checkinCustomer()?.id, deposit);
+      openDepositError(station, this.checkinCustomer()?.id, deposit, this.checkinDepositMinimum(), (n) => this.currencyService.format(n));
     if (depositError) {
       this.saving.set(false);
       this.toastService.error(depositError);

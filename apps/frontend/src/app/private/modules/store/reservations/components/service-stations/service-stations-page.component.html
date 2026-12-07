@@ -398,8 +398,16 @@
                     </div>
 
                     <div class="mt-4 pt-3 border-t border-[var(--color-border)]/60 flex items-center gap-2">
-                      <app-button variant="primary" size="sm" class="flex-1" (clicked)="openCheckinModal(station)">
-                        <app-icon name="plus" [size]="14" slot="icon" /> Asignar
+                      <app-button
+                        variant="primary"
+                        size="sm"
+                        class="flex-1"
+                        [disabled]="!!station.booking_only"
+                        [title]="station.booking_only ? 'Solo con reserva' : ''"
+                        (clicked)="openCheckinModal(station)"
+                      >
+                        <app-icon name="plus" [size]="14" slot="icon" />
+                        {{ station.booking_only ? 'Solo con reserva' : 'Asignar' }}
                       </app-button>
                       <app-button variant="outline" size="sm" (clicked)="openQrModal(station)" ariaLabel="Ver QR" title="Ver e imprimir QR">
                         <app-icon name="qr-code" [size]="14" slot="icon" />
@@ -594,11 +602,13 @@
         [(value)]="newRules"
         [taxOptions]="newRulesTaxOptions()"
         [taxLoading]="loadingTaxOptions()"
+        [typeLabel]="newStationType() ? typeLabelOf(newStationType()) : null"
       />
 
       <app-station-rental-form
         [(value)]="newRental"
         [bookingDurationMode]="newRules().booking_duration_mode"
+        [locked]="newRules().inherits_type_rules"
       />
     </div>
 
@@ -831,7 +841,9 @@
       <app-open-session-deposit
         [station]="selectedCheckinStation()"
         [customerIdentified]="!!checkinCustomer()?.id"
+        [productId]="checkinProductId() || null"
         [(value)]="checkinDeposit"
+        [(minimum)]="checkinDepositMinimum"
       />
 
       <!-- Servicio inicial: sus datos y campos de recepción quedan guardados en esta atención -->
@@ -984,9 +996,18 @@
 
     <div slot="footer" class="flex items-center justify-end gap-2.5">
       <app-button variant="secondary" (clicked)="checkinModal.close()">Cancelar</app-button>
-      <app-button variant="primary" [loading]="saving()" (clicked)="submitCheckin()">
+      <app-button
+        variant="primary"
+        [loading]="saving()"
+        [disabled]="!!selectedCheckinStation()?.booking_only"
+        [title]="selectedCheckinStation()?.booking_only ? 'Solo con reserva' : ''"
+        (clicked)="submitCheckin()"
+      >
         <app-icon name="play" [size]="14" slot="icon" /> Iniciar Atención & Abrir Cuenta
       </app-button>
+      @if (selectedCheckinStation()?.booking_only) {
+        <span class="text-xs text-[var(--color-error)]">Solo con reserva</span>
+      }
     </div>
   </app-modal>
 
@@ -1163,11 +1184,13 @@
               [(value)]="editRules"
               [taxOptions]="editRulesTaxOptions()"
               [taxLoading]="loadingTaxOptions()"
+              [typeLabel]="typeLabelOf(editStationType())"
             />
 
             <app-station-rental-form
               [(value)]="editRental"
               [bookingDurationMode]="editRules().booking_duration_mode"
+              [locked]="editRules().inherits_type_rules"
             />
 
             <!-- Tarifa por franja: solo con una tarifa de bloque ya guardada -->
@@ -1380,4 +1403,6 @@
       </app-button>
     </div>
   </app-modal>
+
+  <app-station-type-rules-modal [(isOpen)]="showTypeRulesModal" (saved)="loadStations()" />
 </div>

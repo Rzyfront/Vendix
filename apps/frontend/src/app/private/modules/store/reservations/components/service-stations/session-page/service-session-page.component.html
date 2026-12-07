@@ -504,6 +504,24 @@
     </div>
   </app-modal>
 
+  <!-- S4: the deposit covers the whole account -->
+  @if (session(); as current) {
+    <app-session-deposit-covers-modal
+      [(isOpen)]="showDepositCoversModal"
+      [sessionId]="current.id"
+      [stationName]="stationName()"
+      (closed)="onDepositCoveredClose()"
+    />
+    <!-- S5: cancel the attention -->
+    <app-session-cancel-modal
+      [(isOpen)]="showCancelModal"
+      [sessionId]="current.id"
+      [stationName]="stationName()"
+      [depositBalance]="heldDepositBalance()"
+      (cancelled)="onSessionCancelled()"
+    />
+  }
+
   <!-- Charge in place -->
   @if (showPayModal()) {
     <app-order-payment-modal

@@ -20,6 +20,7 @@ const MAX_BLOCK_MINUTES = 1440;
 
 /** Defaults of a new station: no rental rate, charge the time used at the end, no prepay. */
 export const DEFAULT_RENTAL_RULES: StationRentalRules = {
+  pricing_mode: 'time',
   rental_block_minutes: null,
   rental_block_price: null,
   rental_block_unit: 'hour',
@@ -51,6 +52,7 @@ export function stationRentalFrom(station: StationRentalSource | null | undefine
     rental_block_minutes: minutes,
     rental_block_price: toNullableNumber(station?.rental_block_price),
     rental_block_unit: station?.rental_block_unit ?? DEFAULT_RENTAL_RULES.rental_block_unit,
+    pricing_mode: station?.pricing_mode ?? DEFAULT_RENTAL_RULES.pricing_mode,
     rental_billing_mode: station?.rental_billing_mode ?? DEFAULT_RENTAL_RULES.rental_billing_mode,
     rental_charge_timing: station?.rental_charge_timing ?? DEFAULT_RENTAL_RULES.rental_charge_timing,
     booking_prepay_mode: station?.booking_prepay_mode ?? DEFAULT_RENTAL_RULES.booking_prepay_mode,
@@ -147,6 +149,7 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
         </p>
       </div>
 
+      @if (!templateMode()) {
       <div class="station-section__grid station-section__grid--3">
         <app-input
           label="Duración del bloque"
@@ -171,18 +174,29 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
           placeholder="Ej. 80000"
         />
       </div>
+      }
 
-      @if (hasBlock()) {
+      @if (hasBlock() || templateMode()) {
+        <app-selector
+          label="Tarifa"
+          [options]="pricingOptions"
+          [disabled]="locked()"
+          [ngModel]="value().pricing_mode"
+          (ngModelChange)="patch({ pricing_mode: $event })"
+          [helpText]="value().pricing_mode === 'fixed' ? 'Se cobra una sola vez el precio del bloque, sin importar el tiempo.' : ''"
+        />
         <div class="station-section__grid">
           <app-selector
             label="Qué se cobra"
             [options]="billingOptions"
+            [disabled]="locked()"
             [ngModel]="value().rental_billing_mode"
             (ngModelChange)="patch({ rental_billing_mode: $event })"
           />
           <app-selector
             label="Cuándo se cobra"
             [options]="timingOptions"
+            [disabled]="locked()"
             [ngModel]="value().rental_charge_timing"
             (ngModelChange)="patch({ rental_charge_timing: $event })"
           />
@@ -212,6 +226,7 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
         <app-selector
           label="Para reservar se cobra"
           [options]="prepayOptions"
+          [disabled]="locked()"
           [ngModel]="value().booking_prepay_mode"
           (ngModelChange)="setPrepayMode($event)"
         />
@@ -221,6 +236,7 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
             <app-selector
               label="El abono se define como"
               [options]="basisOptions"
+              [disabled]="locked()"
               [ngModel]="prepayBasis()"
               (ngModelChange)="setPrepayBasis($event)"
             />
@@ -231,6 +247,7 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
                 min="0.01"
                 max="99.99"
                 step="0.01"
+                [disabled]="locked()"
                 [ngModel]="value().booking_prepay_percent"
                 (ngModelChange)="patch({ booking_prepay_percent: toNullableNumber($event) })"
                 placeholder="Ej. 30"
@@ -239,6 +256,7 @@ export function formatBlock(minutes: number, unit: RentalBlockUnit): string {
               <app-input
                 label="Monto del abono"
                 [currency]="true"
+                [disabled]="locked()"
                 [ngModel]="value().booking_prepay_amount"
                 (ngModelChange)="patch({ booking_prepay_amount: toNullableNumber($event) })"
                 placeholder="Ej. 50000"
@@ -255,7 +273,15 @@ export class StationRentalFormComponent {
   readonly value = model.required<StationRentalRules>();
   /** Booking duration mode of the station rules form; `fixed` nudges "planned" billing; a new station starts `free`. */
   readonly bookingDurationMode = input<StationBookingDurationMode>('free');
+  /** The station follows its type template: the fields the template covers are read-only. */
+  readonly locked = input(false);
+  /** Template editor (S2): no block duration/price, those belong to each station. */
+  readonly templateMode = input(false);
 
+  readonly pricingOptions: SelectorOption[] = [
+    { value: 'time', label: 'Tarifa por tiempo' },
+    { value: 'fixed', label: 'Tarifa fija' },
+  ];
   readonly unitOptions: SelectorOption[] = [
     { value: 'minute', label: 'Minutos' },
     { value: 'hour', label: 'Horas' },
