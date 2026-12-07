@@ -101,6 +101,44 @@ export class DispatchNoteDetailComponent {
   readonly editCourierAction = output<DispatchNote>();
   /** Emite cuando el editor de dirección guarda — el parent debe refrescar la nota. */
   readonly addressSaved = output<void>();
+  /** QUI-1127 fase 2: crear el envío de reposición sin cobro desde la devolución. */
+  readonly createReplacementAction = output<DispatchNote>();
+  /** QUI-1127 fase 2: abrir otra remisión de la cadena original → devolución → reposición. */
+  readonly openDispatchNoteAction = output<number>();
+
+  // ── Reposición sin cobro (QUI-1127 fase 2) ──────────
+  readonly returnReplacement = computed(() => this.dispatch_note().return_replacement ?? null);
+  /** El botón se ofrece en la original y en la devolución mientras no exista una reposición. */
+  readonly showReplacementAction = computed(() => {
+    const rr = this.returnReplacement();
+    return !!rr && rr.role !== 'replacement' && !this.hasActiveReplacement();
+  });
+  /** Cadena visible en el detalle, en orden. */
+  readonly replacementLinks = computed(() => {
+    const rr = this.returnReplacement();
+    if (!rr) return [];
+    return [
+      { label: 'Remisión original', note: rr.original },
+      { label: 'Devolución', note: rr.return_note },
+      { label: 'Reposición', note: rr.replacement },
+    ];
+  });
+  /** Orden a la que quedó anexada la reposición (la original o una orden de venta nueva). */
+  readonly replacementOrder = computed(() => this.returnReplacement()?.replacement_order ?? null);
+  /** Ya existe una reposición activa: remisión suelta/anexada u orden de venta nueva. */
+  readonly hasActiveReplacement = computed(() => {
+    const rr = this.returnReplacement();
+    return !!rr && (!!rr.replacement || !!rr.replacement_order);
+  });
+  /**
+   * Motivo visible cuando la reposición sin cobro no es posible (p. ej. se
+   * recaudó solo lo entregado: queda solo la orden de venta nueva, cobrada).
+   */
+  readonly replacementBlockedMessage = computed(() => {
+    const rr = this.returnReplacement();
+    if (!rr || rr.role === 'replacement' || this.hasActiveReplacement()) return null;
+    return rr.message;
+  });
 
   // ── Envío (QUI-718) ─────────────────────────────────
   readonly shippingCost = computed(() => Number(this.dispatch_note().shipping_cost) || 0);
@@ -126,6 +164,17 @@ export class DispatchNoteDetailComponent {
       { id: 'close', label: CLOSE_LABEL, variant: 'primary', icon: 'circle-check', visible: canCloseWithoutCollection(this.dispatch_note()) },
       { id: 'print', label: 'Imprimir', variant: 'outline', icon: 'printer', visible: ['confirmed', 'delivered', 'invoiced'].includes(status) },
       { id: 'void', label: 'Anular', variant: 'outline-danger', icon: 'x-circle', visible: status === 'confirmed' },
+      {
+        id: 'replacement',
+        label: 'Enviar reposición',
+        variant: 'outline',
+        icon: 'repeat',
+        visible: this.showReplacementAction(),
+        disabled: !this.returnReplacement()?.can_create,
+        title: this.returnReplacement()?.can_create
+          ? 'Elegir el destino de la reposición'
+          : (this.returnReplacement()?.message ?? 'Enviar reposición'),
+      },
     ];
   });
 
@@ -361,6 +410,9 @@ export class DispatchNoteDetailComponent {
       case 'close': this.invoiceAction.emit(dn); break;
       case 'print': this.printAction.emit(dn); break;
       case 'void': this.voidAction.emit(dn); break;
+      case 'replacement':
+        if (this.returnReplacement()?.can_create) this.createReplacementAction.emit(dn);
+        break;
     }
   }
 
@@ -376,6 +428,15 @@ export class DispatchNoteDetailComponent {
   // ── Navigation ──────────────────────────────────────
   goToOrder(orderId: number): void {
     this.router.navigate(['/admin/orders', orderId]);
+  }
+
+  /** QUI-1127 fase 2: abrir una remisión de la cadena (la página recarga el detalle). */
+  openDispatchNote(id: number): void {
+    if (id !== this.dispatch_note().id) this.openDispatchNoteAction.emit(id);
+  }
+
+  replacementStatusLabel(status: string | null | undefined): string {
+    return status ? STATUS_LABELS[status as DispatchNoteStatus] || status : '';
   }
 
   /** Navega al detalle de la planilla (ruta) asignada a la remisión. */

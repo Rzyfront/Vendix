@@ -1,4 +1,5 @@
 import { isActiveStop } from '../../dispatch-routes/utils/active-stop';
+import { looksLikeAnnexedReplacement } from './return-replacement.util';
 
 /**
  * Read-only projection of what «Cobrar y cerrar» (POST /dispatch-notes/:id/invoice)
@@ -16,6 +17,10 @@ import { isActiveStop } from '../../dispatch-routes/utils/active-stop';
  */
 export interface CodPendingCollectionInput {
   status: string;
+  subtype?: string | null;
+  reason?: string | null;
+  related_dispatch_id?: number | null;
+  dispatch_note_items?: ReadonlyArray<{ sales_order_item_id?: number | null }> | null;
   direction?: string | null;
   order_id: number | null;
   sales_order_id: number | null;
@@ -35,6 +40,9 @@ export function resolveCodPendingCollection(
   if (note.status !== 'delivered') return 0;
   if (note.direction && note.direction !== 'outbound') return 0;
   if (note.order_id == null || note.sales_order_id != null) return 0;
+  // QUI-1127 fase 2 — a $0 replacement annexed to the original order never
+  // collects that order's balance.
+  if (looksLikeAnnexedReplacement(note)) return 0;
   if (!note.order) return 0;
   if (note.order.active_financial_split_id) return 0;
   // QUI-1130: a released or rejected stop no longer holds the remisión.

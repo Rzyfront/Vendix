@@ -144,7 +144,7 @@ import {
           <app-partial-delivery-editor
             [items]="noteItems()"
             [pendingAmount]="pending()"
-            [isPrepaid]="isPrepaid()"
+            [isPrepaid]="alreadyPaid()"
             [isCredit]="isCredit()"
             (valueChange)="partialValue.set($event)"
           ></app-partial-delivery-editor>

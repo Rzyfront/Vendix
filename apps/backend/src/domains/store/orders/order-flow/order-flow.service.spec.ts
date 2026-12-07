@@ -1741,6 +1741,39 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
     expect(targets(updateSpy)).toEqual(['shipped', 'delivered', 'finished']);
   });
 
+  it('QUI-1127 fase 2 — una reposición a $0 anexada a la orden no cuenta: la consulta la excluye', async () => {
+    const { service, prismaMock } = buildService({
+      order: {
+        state: 'delivered',
+        delivery_type: 'home_delivery',
+        remaining_balance: 0,
+      },
+      notes: [{ id: 1, status: 'delivered' }],
+    });
+
+    await service.reconcileOrderFromDispatch(ORDER_ID, STORE_ID);
+
+    expect(prismaMock.dispatch_notes.findMany).toHaveBeenCalledWith({
+      where: {
+        order_id: ORDER_ID,
+        store_id: STORE_ID,
+        status: { not: 'voided' },
+        OR: [
+          { reason: null },
+          {
+            NOT: {
+              subtype: 'customer_delivery',
+              reason: 'replacement_shipment',
+              related_dispatch: { is: { subtype: 'customer_return' } },
+              dispatch_note_items: { none: { sales_order_item_id: { not: null } } },
+            },
+          },
+        ],
+      },
+      select: { id: true, status: true },
+    });
+  });
+
   it('COD (balance > 0) + allFulfilled → delivered', async () => {
     const { service, updateSpy } = buildService({
       order: {

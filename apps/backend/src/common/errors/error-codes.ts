@@ -6142,6 +6142,15 @@ export const ErrorCodes = {
     devMessage:
       'A customer return dispatch note requires related_dispatch_id pointing to the original outbound dispatch',
   },
+  // QUI-1127 fase 2 — the return cannot be reused for a free replacement
+  // (not from a partial stop, collected only the delivered part, voided, or
+  // already replaced) or a replacement draft edit tried to charge money.
+  DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED: {
+    code: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED',
+    httpStatus: 400,
+    devMessage:
+      'The customer return cannot be reused for a no-charge replacement shipment',
+  },
   DISPATCH_NOTE_RECEIPT_REQUIRES_SUPPLIER: {
     code: 'DISPATCH_NOTE_RECEIPT_REQUIRES_SUPPLIER',
     httpStatus: 400,

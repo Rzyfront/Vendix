@@ -344,6 +344,90 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
       expect(capturedUpdateData.shipping_cost).toBe(PERSISTED_SHIPPING);
       expect(capturedUpdateData.grand_total).toBe(2880);
     });
+
+    // QUI-1127 fase 2 — la reposición de una devolución va en $0.
+    const replacementDraft = {
+      id: 901,
+      status: 'draft',
+      reason: 'replacement_shipment',
+      related_dispatch_id: 77,
+      customer_id: 42,
+      shipping_cost: 0,
+    };
+    const pricedLine = {
+      product_id: 1,
+      location_id: 10,
+      ordered_quantity: 1,
+      dispatched_quantity: 1,
+      unit_price: 2000,
+    };
+
+    it('rechaza cobrar en el borrador de reposición de una devolución (400, sin escribir)', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue(replacementDraft as any);
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue({
+        subtype: 'customer_return',
+      });
+
+      await expect(
+        service.update(901, { items: [pricedLine] } as any),
+      ).rejects.toMatchObject({
+        response: { error_code: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED' },
+      });
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('permite editar la reposición si sus líneas siguen en $0', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue(replacementDraft as any);
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue({ subtype: 'customer_return' });
+      const txMock = {
+        dispatch_note_items: { deleteMany: jest.fn().mockResolvedValue({}) },
+        dispatch_notes: { update: jest.fn(async ({ data }: any) => data) },
+      };
+      prismaMock.$transaction.mockImplementation(async (cb: any) => cb(txMock));
+
+      const out: any = await service.update(901, {
+        items: [{ ...pricedLine, unit_price: 0, dispatched_quantity: 2 }],
+      } as any);
+
+      expect(out.grand_total).toBe(0);
+    });
+
+    it.each([
+      ['reason', { reason: 'other' }],
+      ['subtype', { subtype: 'sample' }],
+      ['related_dispatch_id', { related_dispatch_id: 5 }],
+      ['order_id', { order_id: 9 }],
+    ])(
+      'rechaza cambiar %s de la reposición de una devolución (P2-1: no se evade el $0 ni la unicidad)',
+      async (_field, patch) => {
+        jest.spyOn(service, 'findOne').mockResolvedValue(replacementDraft as any);
+        prismaMock.dispatch_notes.findFirst.mockResolvedValue({ subtype: 'customer_return' });
+        prismaMock.dispatch_notes.update = jest.fn();
+
+        await expect(service.update(901, patch as any)).rejects.toMatchObject({
+          response: { error_code: 'DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED' },
+        });
+        expect(prismaMock.dispatch_notes.update).not.toHaveBeenCalled();
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      },
+    );
+
+    it('una remisión de venta normal con precio se sigue editando igual', async () => {
+      jest.spyOn(service, 'findOne').mockResolvedValue({
+        ...replacementDraft,
+        reason: 'sale',
+        related_dispatch_id: null,
+      } as any);
+      const txMock = {
+        dispatch_note_items: { deleteMany: jest.fn().mockResolvedValue({}) },
+        dispatch_notes: { update: jest.fn(async ({ data }: any) => data) },
+      };
+      prismaMock.$transaction.mockImplementation(async (cb: any) => cb(txMock));
+
+      const out: any = await service.update(901, { items: [pricedLine] } as any);
+
+      expect(out.grand_total).toBe(2000);
+    });
   });
 
   /**

@@ -34,6 +34,7 @@ describe('DispatchNotesController — POST :id/pdf (unificación remisión-gatew
     const controller = new DispatchNotesController(
       dispatchNotesService,
       {} as any, // dispatchNoteFlowService — no lo usa este endpoint
+      {} as any, // returnReplacementService — no lo usa este endpoint
       printGatewayService,
       {} as any, // responseService — no lo usa este endpoint (usa `res` directo)
     );

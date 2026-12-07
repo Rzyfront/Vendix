@@ -114,4 +114,21 @@ describe('resolveCodPendingCollection', () => {
   it('returns 0 for an inbound remisión', () => {
     expect(resolveCodPendingCollection(base({ direction: 'inbound' }))).toBe(0);
   });
+
+  it('QUI-1127 fase 2 — a $0 replacement annexed to the order never collects its balance', () => {
+    const replacement = base({
+      subtype: 'customer_delivery',
+      reason: 'replacement_shipment',
+      related_dispatch_id: 920,
+      dispatch_note_items: [{ sales_order_item_id: null }],
+    });
+    expect(resolveCodPendingCollection(replacement)).toBe(0);
+    // a from-order remisión with that reason (order lines) still collects
+    expect(
+      resolveCodPendingCollection({
+        ...replacement,
+        dispatch_note_items: [{ sales_order_item_id: 5 }],
+      }),
+    ).toBe(50000);
+  });
 });

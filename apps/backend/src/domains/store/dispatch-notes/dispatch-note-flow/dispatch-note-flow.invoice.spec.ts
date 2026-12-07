@@ -108,4 +108,28 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
       expect.objectContaining({ cod_cash_collection: false }),
     );
   });
+
+  it('QUI-1127 fase 2 — $0 replacement annexed to the original order: no drawer gate, nothing to collect', async () => {
+    const { service, prisma, orderFlow, eventEmitter } = build({
+      reason: 'replacement_shipment',
+      related_dispatch_id: 920,
+    } as never);
+    (prisma.dispatch_notes as any).count = jest.fn().mockResolvedValue(1);
+    await service.invoice(900);
+    expect(orderFlow.assertStandaloneCodInvoiceCashSession).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'dispatch_note.invoiced',
+      expect.objectContaining({ cod_cash_collection: false }),
+    );
+  });
+
+  it('QUI-1127 fase 2 — a replacement created from the order keeps the gate', async () => {
+    const { service, prisma, orderFlow } = build({
+      reason: 'replacement_shipment',
+      related_dispatch_id: 920,
+    } as never);
+    (prisma.dispatch_notes as any).count = jest.fn().mockResolvedValue(0);
+    await service.invoice(900);
+    expect(orderFlow.assertStandaloneCodInvoiceCashSession).toHaveBeenCalled();
+  });
 });

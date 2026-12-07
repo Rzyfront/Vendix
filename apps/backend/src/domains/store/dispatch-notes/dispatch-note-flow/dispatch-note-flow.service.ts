@@ -1,3 +1,4 @@
+import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import {
   Injectable,
   BadRequestException,
@@ -529,8 +530,16 @@ export class DispatchNoteFlowService {
     // enters the invoicer's drawer, so it must be open before anything moves.
     // Route remisiones are unchanged (their cash enters at planilla close).
     const user_id = RequestContextService.getUserId() ?? undefined;
+    // QUI-1127 fase 2 — a $0 replacement annexed to the original order
+    // collects nothing: no drawer is required for it.
     const cod_cash_collection =
-      dispatch_note.order_id != null && dispatch_note.sales_order_id == null
+      dispatch_note.order_id != null &&
+      dispatch_note.sales_order_id == null &&
+      !(
+        dispatch_note.reason === 'replacement_shipment' &&
+        dispatch_note.related_dispatch_id != null &&
+        (await isAnnexedReplacementNote(this.prisma, id))
+      )
         ? ((await this.orderFlowService?.assertStandaloneCodInvoiceCashSession({
             storeId: dispatch_note.store_id,
             dispatchNoteId: id,
