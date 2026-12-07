@@ -419,7 +419,8 @@ export class StorePrismaService extends BasePrismaService {
     fixed_assets: [],
     budgets: [],
     // R9 · DT-76 — la retención tardía es de la compra de UNA tienda: otra
-    // tienda de la organización no la ve ni la decide.
+    // tienda de la organización no la ve ni la decide. QUI-1142: el filtro
+    // vive en `storeVisibilityWhere` (antes no tenía caso y devolvía `{}`).
     late_withholdings: [],
   };
 
