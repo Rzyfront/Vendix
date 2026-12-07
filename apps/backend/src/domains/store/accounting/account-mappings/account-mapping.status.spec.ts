@@ -1,0 +1,133 @@
+import {
+  AccountMappingService,
+  mappingAccountStatus,
+} from './account-mapping.service';
+
+/**
+ * Mapeos y buscador de Contabilidad: cada fila trae de entrada el estado de la
+ * cuenta a la que apunta, para marcar las inválidas sin esperar a editarlas.
+ * Mismas reglas que la validación previa al guardar (QUI-1112).
+ */
+const account = (
+  id: number,
+  code: string,
+  is_active: boolean,
+  accepts_entries: boolean,
+) => ({ id, code, name: `Cuenta ${code}`, is_active, accepts_entries });
+
+function build(opts: {
+  org_mappings: Array<{ mapping_key: string; account: ReturnType<typeof account> }>;
+  default_accounts: Array<ReturnType<typeof account>>;
+}) {
+  const base = {
+    accounting_account_mappings: {
+      findMany: jest.fn().mockResolvedValue(opts.org_mappings),
+    },
+    chart_of_accounts: {
+      findMany: jest.fn().mockResolvedValue(opts.default_accounts),
+    },
+  };
+  const prisma: any = { withoutScope: jest.fn().mockReturnValue(base) };
+  const fiscalScope: any = {
+    requireFiscalScope: jest.fn().mockResolvedValue('ORGANIZATION'),
+    resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
+  };
+  const service = new AccountMappingService(
+    prisma,
+    {} as any,
+    { keys: jest.fn(), del: jest.fn() } as any,
+    fiscalScope,
+  );
+  return { service, base };
+}
+
+describe('mappingAccountStatus', () => {
+  it.each([
+    ['inexistente', 'missing', null],
+    ['inactiva', 'inactive', { is_active: false, accepts_entries: true }],
+    ['de agrupación', 'not_postable', { is_active: true, accepts_entries: false }],
+    ['inactiva y de agrupación', 'inactive', { is_active: false, accepts_entries: false }],
+    ['auxiliar activa', 'ok', { is_active: true, accepts_entries: true }],
+  ])('cuenta %s → %s', (_c, expected, acc) => {
+    expect(mappingAccountStatus(acc as any)).toBe(expected);
+  });
+});
+
+describe('AccountMappingService.getMappings · estado de la cuenta', () => {
+  it('marca cada fila según la cuenta que resuelve la cascada', async () => {
+    const { service, base } = build({
+      org_mappings: [
+        {
+          mapping_key: 'invoice.validated.accounts_receivable',
+          account: account(1, '130505', true, true),
+        },
+        {
+          mapping_key: 'invoice.validated.revenue',
+          account: account(2, '4135', false, true),
+        },
+      ],
+      // Default PUC: 414505 exists as an active auxiliary; 2408 is a grouping.
+      default_accounts: [
+        account(3, '414505', true, true),
+        account(4, '2408', true, false),
+      ],
+    });
+
+    const rows = await service.getMappings(1, 'invoice.validated.');
+    const by_key = new Map(rows.map((r) => [r.mapping_key, r]));
+
+    expect(by_key.get('invoice.validated.accounts_receivable')).toMatchObject({
+      source: 'organization',
+      account_id: 1,
+      account_status: 'ok',
+    });
+    expect(by_key.get('invoice.validated.revenue')).toMatchObject({
+      source: 'organization',
+      account_status: 'inactive',
+    });
+    expect(by_key.get('invoice.validated.shipping_income')).toMatchObject({
+      source: 'default',
+      account_id: 3,
+      account_status: 'ok',
+    });
+    expect(by_key.get('invoice.validated.vat_payable')).toMatchObject({
+      source: 'default',
+      account_code: '2408',
+      account_status: 'not_postable',
+    });
+    // Every row carries a status, and nothing else in the contract changed.
+    for (const row of rows) {
+      expect(['ok', 'missing', 'inactive', 'not_postable']).toContain(
+        row.account_status,
+      );
+    }
+    // The account reads ask for exactly the two flags the status needs.
+    expect(base.accounting_account_mappings.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: {
+          account: {
+            select: expect.objectContaining({
+              is_active: true,
+              accepts_entries: true,
+            }),
+          },
+        },
+      }),
+    );
+  });
+
+  it('default cuyo código no está en el PUC → missing, sin account_id', async () => {
+    const { service } = build({ org_mappings: [], default_accounts: [] });
+    const rows = await service.getMappings(1, 'invoice.validated.revenue');
+    expect(rows).toEqual([
+      {
+        mapping_key: 'invoice.validated.revenue',
+        account_code: '4135',
+        account_id: undefined,
+        description: 'Ingresos',
+        source: 'default',
+        account_status: 'missing',
+      },
+    ]);
+  });
+});

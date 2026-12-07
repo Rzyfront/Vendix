@@ -95,6 +95,16 @@ export class QueryAccountDto {
   @IsBoolean()
   tree?: boolean;
 
+  /**
+   * Opt-in: tag each returned row with `has_movements` (it has at least one
+   * posted journal line). Only the chart-of-accounts screen asks for it, so
+   * the account selectors keep their single query.
+   */
+  @IsOptional()
+  @QueryBoolean()
+  @IsBoolean()
+  with_movements?: boolean;
+
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
