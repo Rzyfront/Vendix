@@ -256,7 +256,7 @@ interface NormalizedWithholding {
                 variant="outline"
                 size="sm"
                 (clicked)="openDeliverModal()"
-                [disabled]="!canUsePlatformActions()"
+                [disabled]="!canResendEmail()"
               >
                 <app-icon slot="icon" name="mail" [size]="14"></app-icon>
                 Reenviar Correo
@@ -671,6 +671,17 @@ export class PlatformInvoiceDetailModalComponent {
       !!t?.cufe
     );
   });
+
+  /**
+   * The backend only emails documents the DIAN accepted
+   * (`PlatformDeliveryService`, INVOICING_DELIVERY_002), so the button stays
+   * disabled until then instead of failing after the user types an address.
+   */
+  readonly canResendEmail = computed<boolean>(
+    () =>
+      this.canUsePlatformActions() &&
+      this.transmission()?.dian_status === 'accepted',
+  );
 
   readonly documentNumber = computed<string | null>(
     () =>
