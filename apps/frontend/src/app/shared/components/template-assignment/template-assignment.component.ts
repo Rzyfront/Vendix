@@ -232,7 +232,7 @@ export class TemplateAssignmentComponent {
     for (const channel of available) {
       this.service
         .source(channel)!
-        .list()
+        .list(scope)
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (options) => {

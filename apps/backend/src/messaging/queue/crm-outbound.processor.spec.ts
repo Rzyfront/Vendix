@@ -215,6 +215,47 @@ describe('CrmOutboundProcessor', () => {
     });
   });
 
+  it('QUI-1132 · P2-3 · lleva al proveedor el carrusel y el vencimiento de la oferta guardados', async () => {
+    const card = {
+      card_index: 1,
+      header_media: { type: 'video', url: 'https://s3/c.mp4' },
+      body: ['Ana'],
+      buttons: [
+        { index: 0, sub_type: 'quick_reply', value: 'Lo quiero' },
+        { index: 1, sub_type: 'otro', value: 'x' },
+      ],
+    };
+    const { processor, messaging } = setup(
+      row({
+        body: null,
+        template_name: 'catalogo',
+        template_language: 'es',
+        template_variables: {
+          variables: ['Ana'],
+          carousel: [card],
+          limited_time_offer: { expiration_time_ms: 1_800_000_000_000 },
+        },
+      }),
+    );
+
+    await processor.process(job());
+
+    expect((messaging.send as jest.Mock).mock.calls[0][0].template).toEqual({
+      name: 'catalogo',
+      language: 'es',
+      variables: ['Ana'],
+      carousel: [
+        {
+          card_index: 1,
+          header_media: { type: 'video', url: 'https://s3/c.mp4' },
+          body: ['Ana'],
+          buttons: [{ index: 0, sub_type: 'quick_reply', value: 'Lo quiero' }],
+        },
+      ],
+      limited_time_offer: { expiration_time_ms: 1_800_000_000_000 },
+    });
+  });
+
   it.each([
     ['already sent', row({ status: 'sent' })],
     ['inbound', row({ direction: 'inbound' })],

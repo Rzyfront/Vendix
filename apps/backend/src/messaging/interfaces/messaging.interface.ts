@@ -28,8 +28,25 @@ export interface OutboundTemplate {
   language: string;
   /** Positional body variables (`{{1}}`, `{{2}}`…), in order. */
   variables: string[];
-  header_media?: { type: 'image' | 'document' | 'video'; url: string };
+  header_media?: { type: 'image' | 'document' | 'video'; url: string; filename?: string };
+  /** Value of the header text `{{1}}`, when the template has one. */
+  header_text?: string;
+  /** Dynamic part of a button: URL suffix or coupon code, by button index. */
+  buttons?: { index: number; sub_type: 'url' | 'copy_code'; value: string }[];
+  /** Carousel template: the file, variables and buttons of every card. */
+  carousel?: OutboundCarouselCard[];
+  /** Limited-time offer with countdown: when the offer ends (ms since epoch). */
+  limited_time_offer?: { expiration_time_ms: number };
 }
+
+/** A type alias (not an interface) so it can be stored as Prisma JSON. */
+export type OutboundCarouselCard = {
+  card_index: number;
+  header_media: { type: 'image' | 'video'; url: string };
+  body: string[];
+  /** Quick replies carry their payload; links their `{{1}}` suffix. */
+  buttons: { index: number; sub_type: 'quick_reply' | 'url'; value: string }[];
+};
 
 export interface OutboundMessage {
   store_id: number;

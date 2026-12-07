@@ -14,7 +14,14 @@ import {
   WorkflowVendixActionName,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
+import type { TemplateChannel } from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import { actionTokenOptions } from '../workflow-editor-triggers.utils';
+import {
+  NODE_KEY_PATTERN,
+  TEMPLATE_NODE_ACTIONS,
+  WHATSAPP_TEMPLATE_ACTION,
+  newNodeKey,
+} from '../workflow-editor.utils';
 import { AssigneeEditorComponent } from './assignee-editor.component';
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
 
@@ -80,7 +87,8 @@ interface MapKey {
               <app-template-assignment
                 scope="workflow_node"
                 [scopeRef]="ref"
-                label="Plantilla del correo"
+                [channels]="templateChannels()"
+                [label]="isWhatsappTemplate() ? 'Plantilla de WhatsApp' : 'Plantilla del correo'"
                 description="Se envía con los datos reales del destinatario solo con el interruptor encendido."
               />
             } @else {
@@ -136,7 +144,8 @@ export class ActionMapEditorComponent {
   /**
    * QUI-1131 · Workflow definition being edited: with the node's `node_key`
    * it forms the `workflow_node` scope_ref (`<definition_id>:<node_key>`) of
-   * the shared template assignment (template + «Enviar este correo» switch).
+   * the shared template assignment (template + «Enviar este correo/WhatsApp»
+   * switch). Same identity for the email and the WhatsApp (QUI-1132) node.
    */
   readonly definitionId = input<number | null>(null);
 
@@ -146,19 +155,27 @@ export class ActionMapEditorComponent {
     return definitionId && typeof nodeKey === 'string' && nodeKey ? `${definitionId}:${nodeKey}` : null;
   });
 
+  readonly isWhatsappTemplate = computed(() => this.action() === WHATSAPP_TEMPLATE_ACTION);
+
+  /** Channel the template node sends by. */
+  readonly templateChannels = computed<TemplateChannel[]>(() =>
+    this.isWhatsappTemplate() ? ['whatsapp'] : ['email'],
+  );
+
   constructor() {
-    // A «Enviar correo con plantilla» node gets a stable key once, so its
-    // template assignment survives edits, reordering and new versions.
+    // A template node («Enviar correo/WhatsApp con plantilla») gets a stable
+    // key once, so its template assignment survives edits, reordering and new
+    // versions.
     effect(() => {
-      if (this.action() !== 'vendix.email.send_template') return;
+      if (!TEMPLATE_NODE_ACTIONS.has(this.action())) return;
       const current = this.map()['node_key'];
-      if (typeof current === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(current)) return;
+      if (typeof current === 'string' && NODE_KEY_PATTERN.test(current)) return;
       untracked(() => this.setValue('node_key', newNodeKey()));
     });
   }
 
   isTemplateNode(key: MapKey): boolean {
-    return this.action() === 'vendix.email.send_template' && key.name === 'node_key';
+    return TEMPLATE_NODE_ACTIONS.has(this.action()) && key.name === 'node_key';
   }
 
   /** Keys the user switched to "Texto fijo" but has not typed yet. */
@@ -244,10 +261,4 @@ export class ActionMapEditorComponent {
     const { [name]: _old, ...rest } = this.map();
     this.mapChange.emit(value === undefined ? rest : { ...rest, [name]: value });
   }
-}
-
-function newNodeKey(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return `n_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }

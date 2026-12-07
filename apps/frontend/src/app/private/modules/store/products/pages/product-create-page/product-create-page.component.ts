@@ -3108,7 +3108,7 @@ export class ProductCreatePageComponent {
       await this.templateAssignment()?.saveFor(productId);
     } catch {
       this.toastService.warning(
-        'Producto guardado, pero no se pudo guardar la plantilla de correo. Elígela de nuevo desde el producto.',
+        'Producto guardado, pero no se pudo guardar la plantilla del mensaje. Elígela de nuevo desde el producto.',
       );
     }
   }

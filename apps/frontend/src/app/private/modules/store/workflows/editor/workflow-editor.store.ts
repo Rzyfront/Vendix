@@ -24,7 +24,9 @@ import {
   moveItem,
   tabForIssue,
   uniqueKey,
+  withFreshTemplateNodeKeys,
   withStagePositions,
+  withUniqueTemplateNodeKeys,
 } from './workflow-editor.utils';
 
 /**
@@ -203,7 +205,8 @@ export class WorkflowEditorStore {
 
   /** Replaces the whole draft (advanced JSON panel). */
   replaceDraft(definition: WorkflowDefinitionV1): void {
-    this.commit(() => definition);
+    // QUI-1132: two WhatsApp template nodes never share one template assignment.
+    this.commit(() => withUniqueTemplateNodeKeys(definition));
     const keys = definition.stages.map((s) => s.key);
     if (!keys.includes(this.selectedKey() ?? '')) this.selectedKey.set(keys[0] ?? null);
   }
@@ -334,8 +337,9 @@ export class WorkflowEditorStore {
     const source = draft?.stages.find((s) => s.key === key);
     if (!draft || !source) return;
     const copyKey = uniqueKey(`${source.key}_copia`, draft.stages.map((s) => s.key), 'etapa');
+    // QUI-1132: the copy's WhatsApp template nodes get their own assignment.
     const copy: WorkflowStageDef = {
-      ...JSON.parse(JSON.stringify(source)),
+      ...withFreshTemplateNodeKeys(JSON.parse(JSON.stringify(source)) as WorkflowStageDef),
       key: copyKey,
       name: `${source.name} (copia)`,
     };

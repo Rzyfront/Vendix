@@ -176,7 +176,7 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     InvoiceDeliveryModule,
     OrderFlowModule,
     OrdersModule,
-    // QUI-1131: nodo «Enviar correo con plantilla» (TemplateDispatchService).
+    // QUI-1131/QUI-1132: nodos «Enviar correo/WhatsApp con plantilla» (TemplateDispatchService).
     TemplateFlowsModule,
     // P7.1 / P7.2: shared with DocumentsModule (storage limit, download audit).
     WorkflowLimitsModule,

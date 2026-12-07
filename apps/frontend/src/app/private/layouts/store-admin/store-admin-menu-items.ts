@@ -496,6 +496,12 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'customers_segments',
       },
       {
+        label: 'Plantillas WhatsApp',
+        icon: 'message-circle',
+        route: '/admin/customers/whatsapp-templates',
+        panelUiKey: 'customers_segments',
+      },
+      {
         label: 'Reseñas',
         icon: 'star',
         route: '/admin/customers/reviews',

@@ -6,6 +6,7 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
   let globalPrisma: {
     template_assignments: Record<string, jest.Mock>;
     email_templates: { findFirst: jest.Mock };
+    crm_message_templates: { findFirst: jest.Mock };
   };
   let service: TemplateAssignmentsService;
 
@@ -25,6 +26,7 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       email_templates: { findFirst: jest.fn().mockResolvedValue({ id: 9 }) },
+      crm_message_templates: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     jest
       .spyOn(RequestContextService, 'getContext')
@@ -144,13 +146,33 @@ describe('TemplateAssignmentsService (QUI-1131)', () => {
       await expect(service.resolve(2, 'product', '15', 'email')).resolves.toBe(row);
     });
 
-    it('never resolves a channel without template table yet (whatsapp before QUI-1132)', async () => {
+    it('QUI-1132 · resolves WhatsApp only with an approved template of the store that Vendix can send', async () => {
       globalPrisma.template_assignments.findMany.mockResolvedValue([
         { id: 1, store_id: 2, channel: 'whatsapp', template_id: 3, enabled: true },
         { id: 2, store_id: 2, channel: 'email', template_id: 9, enabled: true },
       ]);
-      const rows = await service.resolveAll(2, 'order_event', 'paid');
-      expect(rows.map((r) => r.channel)).toEqual(['email']);
+      // Missing (or of another store): only email goes out.
+      expect((await service.resolveAll(2, 'order_event', 'paid')).map((r) => r.channel)).toEqual(['email']);
+      expect(globalPrisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 3, store_id: 2 } }),
+      );
+
+      globalPrisma.crm_message_templates.findFirst.mockResolvedValue({
+        status: 'PENDING',
+        components: [{ type: 'BODY', text: 'Hola' }],
+        header_media: null,
+      });
+      expect((await service.resolveAll(2, 'order_event', 'paid')).map((r) => r.channel)).toEqual(['email']);
+
+      globalPrisma.crm_message_templates.findFirst.mockResolvedValue({
+        status: 'APPROVED',
+        components: [{ type: 'BODY', text: 'Hola' }],
+        header_media: null,
+      });
+      expect((await service.resolveAll(2, 'order_event', 'paid')).map((r) => r.channel)).toEqual([
+        'whatsapp',
+        'email',
+      ]);
     });
   });
 });

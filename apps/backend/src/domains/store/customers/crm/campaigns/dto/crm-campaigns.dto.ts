@@ -91,6 +91,16 @@ export class CrmCampaignContentDto {
   subject?: string;
 
   /**
+   * QUI-1132 · «Enviar este WhatsApp» switch of the campaign template (shared
+   * `<app-template-assignment>`, contract of templates in flows). Off by
+   * default: a WhatsApp campaign with it off is rejected (`CRM_CAMPAIGN_004`)
+   * on create and on send.
+   */
+  @IsOptional()
+  @IsBoolean()
+  whatsapp_template_enabled?: boolean;
+
+  /**
    * Email only (QUI-1131): library template to send. The subject defaults to
    * the template's and `body` becomes optional.
    */

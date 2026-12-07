@@ -119,12 +119,12 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
           (posAutoPrintChange)="store.onPosAutoPrintChange($event)" />
       </app-settings-section>
 
-      <!-- QUI-1131: correos de la orden con plantilla (asignaciones, no store_settings) -->
+      <!-- QUI-1131/QUI-1132: correo y WhatsApp de la orden con plantilla (asignaciones, no store_settings) -->
       <app-settings-section
         anchorId="correos-orden"
         icon="mail"
-        title="Correos de la orden"
-        hint="Elige qué plantilla recibe el cliente en cada momento de su orden.">
+        title="Mensajes de la orden"
+        hint="Elige qué correo y qué WhatsApp recibe el cliente en cada momento de su orden. Cada mensaje está apagado hasta que lo actives.">
         <app-order-email-templates-settings />
       </app-settings-section>
 

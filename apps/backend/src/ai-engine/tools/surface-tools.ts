@@ -58,6 +58,10 @@ export const TURN_BOUND_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([
   'vex_email_read',
   'vex_email_apply',
   'vex_email_discard',
+  // QUI-1132: el borrador de «Diseñar con Vex» del editor de plantillas de WhatsApp, igual.
+  'vex_wa_template_read',
+  'vex_wa_template_apply',
+  'vex_wa_template_discard',
 ]);
 
 /**

@@ -5,6 +5,7 @@ import { environment } from '../../../../../../environments/environment';
 import { StreamTicketService } from '../../../../../core/services/stream-ticket.service';
 import type { CrmLandingDocument } from '../../../../../public/dynamic-landing/blocks/landing-blocks.types';
 import type { AppPageDocument, PageAppKind } from '../templates';
+import type { WaTemplateBindings, WaTemplateDesign } from '../../../../../shared/constants/whatsapp-templates';
 
 /** Every app the configurator knows, whether or not Vex can design it. */
 export type DesignableAppKind = PageAppKind | 'landing' | 'ecommerce';
@@ -12,8 +13,17 @@ export type DesignableAppKind = PageAppKind | 'landing' | 'ecommerce';
 /** Apps que admiten el chat lateral de diseño con Vex (QUI-1091: también `store_home` y `landing`; nunca `ecommerce`). */
 export type DesignChatAppKind = PageAppKind | 'landing';
 
-/** The draft Vex edits: a page document, or the landing document for `landing`. */
-export type VexDesignDocument = AppPageDocument | CrmLandingDocument;
+/**
+ * QUI-1132 (S4): the draft Vex edits in the WhatsApp template designer
+ * (design + the business data each variable is bound to).
+ */
+export interface WaTemplateDraftDocument {
+  design: WaTemplateDesign;
+  variable_bindings: WaTemplateBindings;
+}
+
+/** The draft Vex edits: a page document, the landing document or a WhatsApp template. */
+export type VexDesignDocument = AppPageDocument | CrmLandingDocument | WaTemplateDraftDocument;
 
 export function supportsVexDesignChat(kind: DesignableAppKind): kind is DesignChatAppKind {
   return (['product_page', 'service_page', 'booking', 'store_home', 'landing'] as readonly string[]).includes(kind);
@@ -42,7 +52,7 @@ export interface VexDesignStreamIntentResponse {
 
 export interface VexDesignDraftFrame {
   type: 'design_draft';
-  app_kind: DesignChatAppKind;
+  app_kind: string;
   op: string;
   document: VexDesignDocument;
   summary: string;
@@ -61,7 +71,7 @@ export interface VexDesignStreamChunk {
     summary?: string;
     failed?: boolean;
   };
-  app_kind?: DesignChatAppKind;
+  app_kind?: string;
   op?: string;
   document?: VexDesignDocument;
   summary?: string;
@@ -76,7 +86,7 @@ export interface VexDesignStreamChunk {
 
 export interface VexDesignDiscardResponse {
   ok: true;
-  app_kind: DesignChatAppKind;
+  app_kind: string;
   document: VexDesignDocument;
   discarded_summary: string;
   touched_block_id: string | null;
@@ -86,25 +96,57 @@ export interface VexDesignDiscardResponse {
 
 export interface VexDesignResetResponse {
   ok: true;
-  app_kind: DesignChatAppKind;
+  app_kind: string;
   document: VexDesignDocument;
   history_depth: 0;
   can_discard: false;
 }
 
 /**
- * Cliente HTTP + SSE del chat lateral de diseño con Vex en el constructor de
- * apps (F4). Reutiliza el handshake de dos pasos (`stream-intent` → `EventSource`)
- * para que el prompt y el borrador nunca viajen en la URL.
+ * What the design chat panel needs from a backend. `kind` is opaque to the
+ * panel (a page kind for Apps, `new`/the template id for WhatsApp templates).
  */
-@Injectable({ providedIn: 'root' })
-export class VexDesignChatService {
-  private readonly http = inject(HttpClient);
-  private readonly streamTicket = inject(StreamTicketService);
-  private readonly baseUrl = `${environment.apiUrl}/store/apps/design-chat`;
+export interface VexDesignChatTransport {
+  createStreamIntent(
+    kind: string,
+    payload: {
+      content: string;
+      draft: VexDesignDocument;
+      conversationId?: number | null;
+      mediaIds?: number[];
+    },
+  ): Observable<VexDesignStreamIntentResponse>;
+  streamDesign(
+    kind: string,
+    conversationId: number,
+    streamId: string,
+    createSource?: (url: string) => EventSource,
+  ): Observable<VexDesignStreamChunk>;
+  discardLast(kind: string, conversationId: number): Observable<VexDesignDiscardResponse>;
+  resetConversation(kind: string, conversationId: number): Observable<VexDesignResetResponse>;
+  /** Only the Apps backend proposes the online-store logo. */
+  confirmStoreLogo?(
+    kind: string,
+    conversationId: number,
+    proposalId: string,
+  ): Observable<VexDesignStoreLogoConfirmResponse>;
+}
+
+/**
+ * HTTP + SSE client of a design chat backend (`<baseUrl>/:kind/stream-intent`,
+ * SSE `/:kind/stream`, `/:kind/conversations/:id/discard|reset`). Reuses the
+ * two-step handshake (`stream-intent` → `EventSource`) so the prompt and the
+ * draft never travel in the URL. Apps and WhatsApp templates share it.
+ */
+export class VexDesignChatHttpTransport implements VexDesignChatTransport {
+  constructor(
+    protected readonly http: HttpClient,
+    protected readonly streamTicket: StreamTicketService,
+    protected readonly baseUrl: string,
+  ) {}
 
   createStreamIntent(
-    kind: DesignChatAppKind,
+    kind: string,
     payload: {
       content: string;
       draft: VexDesignDocument;
@@ -128,7 +170,7 @@ export class VexDesignChatService {
    * o desuscribirse (botón «Detener» o destrucción del componente).
    */
   streamDesign(
-    kind: DesignChatAppKind,
+    kind: string,
     conversationId: number,
     streamId: string,
     createSource: (url: string) => EventSource = (url) => new EventSource(url),
@@ -200,7 +242,7 @@ export class VexDesignChatService {
     });
   }
 
-  discardLast(kind: DesignChatAppKind, conversationId: number): Observable<VexDesignDiscardResponse> {
+  discardLast(kind: string, conversationId: number): Observable<VexDesignDiscardResponse> {
     return this.http
       .post<{ data: VexDesignDiscardResponse }>(
         `${this.baseUrl}/${kind}/conversations/${conversationId}/discard`,
@@ -209,13 +251,38 @@ export class VexDesignChatService {
       .pipe(map((res) => res.data));
   }
 
-  resetConversation(kind: DesignChatAppKind, conversationId: number): Observable<VexDesignResetResponse> {
+  resetConversation(kind: string, conversationId: number): Observable<VexDesignResetResponse> {
     return this.http
       .post<{ data: VexDesignResetResponse }>(
         `${this.baseUrl}/${kind}/conversations/${conversationId}/reset`,
         {},
       )
       .pipe(map((res) => res.data));
+  }
+
+  getStreamUrl(
+    kind: string,
+    conversationId: number,
+    streamId: string,
+  ): Promise<string> {
+    return this.streamTicket.streamUrl(`${this.baseUrl}/${kind}/stream`, {
+      conversation_id: conversationId,
+      stream_id: streamId,
+    });
+  }
+}
+
+/**
+ * Cliente del chat lateral de diseño con Vex en el constructor de apps (F4).
+ */
+@Injectable({ providedIn: 'root' })
+export class VexDesignChatService extends VexDesignChatHttpTransport {
+  constructor() {
+    super(
+      inject(HttpClient),
+      inject(StreamTicketService),
+      `${environment.apiUrl}/store/apps/design-chat`,
+    );
   }
 
   /** QUI-1091: confirma el logo de la tienda en línea que Vex propuso en esta conversación. */
@@ -230,16 +297,5 @@ export class VexDesignChatService {
         { proposal_id: proposalId },
       )
       .pipe(map((res) => res.data));
-  }
-
-  getStreamUrl(
-    kind: DesignChatAppKind,
-    conversationId: number,
-    streamId: string,
-  ): Promise<string> {
-    return this.streamTicket.streamUrl(`${this.baseUrl}/${kind}/stream`, {
-      conversation_id: conversationId,
-      stream_id: streamId,
-    });
   }
 }

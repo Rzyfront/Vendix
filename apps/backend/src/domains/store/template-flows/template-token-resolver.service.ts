@@ -84,6 +84,8 @@ export class TemplateTokenResolver {
     const customer = customerId ? await this.customerGroup(storeId, Number(customerId), currency) : {};
     if (order) delete order.__customer_id;
     if (order && !customer.email && order.__contact_email) customer.email = order.__contact_email;
+    // QUI-1132: a guest checkout is reachable on WhatsApp by the order's phone.
+    if (order && !customer.phone && order.__contact_phone) customer.phone = order.__contact_phone;
     if (order && !customer.first_name && order.__contact_name) {
       customer.full_name = order.__contact_name;
       customer.first_name = order.__contact_name.split(/\s+/)[0];
@@ -91,6 +93,7 @@ export class TemplateTokenResolver {
     if (order) {
       delete order.__contact_email;
       delete order.__contact_name;
+      delete order.__contact_phone;
     }
 
     const booking = refs.booking_id
@@ -102,6 +105,11 @@ export class TemplateTokenResolver {
     const product = refs.product_id
       ? await this.productGroup(storeId, refs.product_id, currency, store.url)
       : {};
+    // QUI-1132: «product acquired» in an order tells how many units were bought.
+    if (refs.product_id && refs.order_id && product.name) {
+      const quantity = await this.orderedQuantity(storeId, refs.order_id, refs.product_id);
+      if (quantity > 0) product.quantity = String(quantity);
+    }
 
     const promotion = refs.coupon_id
       ? await this.couponGroup(storeId, refs.coupon_id, currency, store.url)
@@ -211,6 +219,7 @@ export class TemplateTokenResolver {
         customer_id: true,
         contact_name: true,
         contact_email: true,
+        contact_phone: true,
         order_items: { select: { product_name: true, quantity: true } },
         shipping_address_snapshot: true,
         addresses_orders_shipping_address_idToaddresses: {
@@ -305,6 +314,7 @@ export class TemplateTokenResolver {
       __customer_id: order.customer_id ? String(order.customer_id) : '',
       __contact_name: order.contact_name ?? '',
       __contact_email: order.contact_email ?? '',
+      __contact_phone: order.contact_phone ?? '',
     };
   }
 
@@ -468,6 +478,23 @@ export class TemplateTokenResolver {
   }
 
   /**
+   * Units of one product in an order of the same store (0 when none). Never
+   * blocks a message: on error the token falls back to its default.
+   */
+  private async orderedQuantity(storeId: number, orderId: number, productId: number): Promise<number> {
+    try {
+      const items = await this.prisma.order_items.findMany({
+        where: { order_id: orderId, product_id: productId, orders: { store_id: storeId } },
+        select: { quantity: true },
+      });
+      return items.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0);
+    } catch (error) {
+      this.logger.warn(`Ordered quantity unavailable (order ${orderId}): ${(error as Error)?.message}`);
+      return 0;
+    }
+  }
+
+  /**
    * A real coupon of the store: `{{promotion.code}}`, discount, validity and a
    * link to the online store where it is redeemed. Inactive or expired coupons
    * still fill the tokens (the campaign was sent with it).
@@ -624,4 +651,20 @@ function mergeData(base: EmailTemplateData, extra: EmailTemplateData): EmailTemp
         : value;
   }
   return out;
+}
+
+/**
+ * QUI-1132 · Reads one token (`customer.first_name`) from the resolved data as
+ * plain text (`''` when absent). WhatsApp fills Meta's positional parameters
+ * with it.
+ */
+export function readTemplateToken(data: EmailTemplateData, token: string): string {
+  let current: unknown = data;
+  for (const segment of String(token ?? '').split('.')) {
+    if (current === null || typeof current !== 'object') return '';
+    current = (current as Record<string, unknown>)[segment];
+  }
+  if (typeof current === 'string') return current;
+  if (typeof current === 'number' || typeof current === 'boolean') return String(current);
+  return '';
 }

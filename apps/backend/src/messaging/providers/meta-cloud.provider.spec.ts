@@ -162,6 +162,93 @@ describe('MetaCloudMessagingProvider', () => {
     });
   });
 
+  it('QUI-1132 · P2-3 · arma el carrusel con archivo, variables y botones de cada tarjeta', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.C' }] }));
+
+    await createProvider().send(
+      message({
+        body: undefined,
+        template: {
+          name: 'catalogo',
+          language: 'es',
+          variables: ['Ana'],
+          carousel: [0, 1].map((card_index) => ({
+            card_index,
+            header_media: { type: 'video' as const, url: `https://cdn.test/${card_index}.mp4` },
+            body: card_index === 0 ? ['Luisa'] : [],
+            buttons: [
+              { index: 0, sub_type: 'quick_reply' as const, value: 'Lo quiero' },
+              { index: 1, sub_type: 'url' as const, value: `p/${card_index}` },
+            ],
+          })),
+        },
+      }),
+      channel,
+    );
+
+    const components = JSON.parse(fetchSpy.mock.calls[0][1].body).template.components;
+    expect(components).toEqual([
+      { type: 'body', parameters: [{ type: 'text', text: 'Ana' }] },
+      {
+        type: 'carousel',
+        cards: [0, 1].map((card_index) => ({
+          card_index,
+          components: [
+            {
+              type: 'header',
+              parameters: [{ type: 'video', video: { link: `https://cdn.test/${card_index}.mp4` } }],
+            },
+            ...(card_index === 0 ? [{ type: 'body', parameters: [{ type: 'text', text: 'Luisa' }] }] : []),
+            {
+              type: 'button',
+              sub_type: 'quick_reply',
+              index: '0',
+              parameters: [{ type: 'payload', payload: 'Lo quiero' }],
+            },
+            { type: 'button', sub_type: 'url', index: '1', parameters: [{ type: 'text', text: `p/${card_index}` }] },
+          ],
+        })),
+      },
+    ]);
+  });
+
+  it('QUI-1132 · P2-3 · manda el vencimiento de la oferta por tiempo limitado con su cupón', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.O' }] }));
+
+    await createProvider().send(
+      message({
+        body: undefined,
+        template: {
+          name: 'oferta',
+          language: 'es',
+          variables: ['Ana'],
+          header_media: { type: 'image', url: 'https://cdn.test/o.png' },
+          buttons: [{ index: 0, sub_type: 'copy_code', value: 'DIC20' }],
+          limited_time_offer: { expiration_time_ms: 1_800_000_000_000 },
+        },
+      }),
+      channel,
+    );
+
+    const components = JSON.parse(fetchSpy.mock.calls[0][1].body).template.components;
+    expect(components.map((c: { type: string }) => c.type)).toEqual([
+      'header',
+      'body',
+      'limited_time_offer',
+      'button',
+    ]);
+    expect(components[2]).toEqual({
+      type: 'limited_time_offer',
+      parameters: [{ type: 'limited_time_offer', limited_time_offer: { expiration_time_ms: 1_800_000_000_000 } }],
+    });
+    expect(components[3]).toEqual({
+      type: 'button',
+      sub_type: 'copy_code',
+      index: '0',
+      parameters: [{ type: 'coupon_code', coupon_code: 'DIC20' }],
+    });
+  });
+
   it('sends a document with caption and filename', async () => {
     fetchSpy.mockResolvedValue(
       jsonResponse(200, { messages: [{ id: 'wamid.D' }] }),

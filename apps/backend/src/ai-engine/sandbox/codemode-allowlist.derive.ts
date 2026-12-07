@@ -77,6 +77,8 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
     'getSettings() calls ensureDefaults() and lazily updates store_settings JSON in the database',
   vex_design_read:
     'reads the ephemeral app-builder draft bound to an active design-chat conversation',
+  vex_wa_template_read:
+    'reads the ephemeral WhatsApp-template draft bound to an active «Diseñar con Vex» conversation',
   vex_flow_read:
     'reads the ephemeral flow-editor draft bound to an active «Diseñar con Vex» conversation',
   vex_email_read:

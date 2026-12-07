@@ -24,13 +24,13 @@ export class TemplateAssignmentsController {
   ) {}
 
   @Get()
-  @Permissions('store:email_templates:read')
+  @Permissions('store:email_templates:read', 'store:social_sales:read', 'store:crm_campaigns:send')
   async list(@Query() query: QueryTemplateAssignmentsDto) {
     return this.responseService.success(await this.assignments.list(query));
   }
 
   @Put()
-  @Permissions('store:email_templates:write')
+  @Permissions('store:email_templates:write', 'store:social_sales:manage')
   async upsert(@Body() dto: UpsertTemplateAssignmentDto) {
     // A campaign's template and switch are saved with the campaign itself
     // (`POST /store/crm/campaigns`), and are fixed once it is sent: changing

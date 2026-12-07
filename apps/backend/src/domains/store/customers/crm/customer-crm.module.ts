@@ -1,4 +1,4 @@
-import { forwardRef, Module, OnModuleInit } from '@nestjs/common';
+import { forwardRef, Module, OnModuleInit, Optional } from '@nestjs/common';
 import { AuditService } from '../../../../common/audit/audit.service';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { createCrmCustomerTools } from '../../../../ai-engine/tools/domains/crm-customers.tools';
@@ -7,6 +7,7 @@ import { createCrmSegmentTools } from '../../../../ai-engine/tools/domains/crm-s
 import { createCrmPipelineTools } from '../../../../ai-engine/tools/domains/crm-pipeline.tools';
 import { createCrmTaskCampaignTools } from '../../../../ai-engine/tools/domains/crm-tasks-campaigns.tools';
 import { createCrmInsightTools } from '../../../../ai-engine/tools/domains/crm-insights.tools';
+import { createVexWaTemplateDesignTools } from '../../../../ai-engine/tools/domains/vex-wa-template-design.tools';
 import { CustomersService } from '../customers.service';
 import { ResponseModule } from '../../../../common/responses/response.module';
 import { StoreBootstrapHelper } from '../../../../common/helpers/store-bootstrap.helper';
@@ -38,10 +39,17 @@ import { CrmCampaignsService } from './campaigns/crm-campaigns.service';
 import { CrmCampaignDispatcher } from './campaigns/crm-campaign.dispatcher';
 import { CrmUnsubscribeController } from './campaigns/crm-unsubscribe.controller';
 import { CrmUnsubscribeService } from './campaigns/crm-unsubscribe.service';
+import { WhatsappTemplatesController } from './templates/whatsapp-templates.controller';
+import { WhatsappTemplatesService } from './templates/whatsapp-templates.service';
+import { WhatsappTemplatesGraphClient } from './templates/whatsapp-templates-graph.client';
+import { WaTemplateDesignController } from './templates/vex-design/wa-template-design.controller';
+import { WaTemplateDesignService } from './templates/vex-design/wa-template-design.service';
+import { AIChatModule } from '../../ai-chat/ai-chat.module';
+import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { CrmOpenTrackingController } from './campaigns/crm-open-tracking.controller';
 import { CrmCampaignEmailService } from './campaigns/crm-campaign-email.service';
 import { EmailModule } from '../../../../email/email.module';
-import { TemplateFlowsModule } from '../../template-flows/template-flows.module';
 
 /**
  * Customer 360, tags, tasks, sales pipeline, segments and campaigns of the
@@ -58,6 +66,9 @@ import { TemplateFlowsModule } from '../../template-flows/template-flows.module'
     NotificationsModule,
     S3Module,
     DataCollectionModule,
+    // QUI-1132 (S4): «Diseñar con Vex» reutiliza el SSE de Vex (AIChatService).
+    AIChatModule,
+    // QUI-1132: datos de la tienda en las campañas (TemplateTokenResolver).
     TemplateFlowsModule,
     EmailModule,
   ],
@@ -71,6 +82,8 @@ import { TemplateFlowsModule } from '../../template-flows/template-flows.module'
     CrmMembershipsController,
     CrmCampaignsController,
     CrmUnsubscribeController,
+    WhatsappTemplatesController,
+    WaTemplateDesignController,
     CrmOpenTrackingController,
   ],
   providers: [
@@ -90,6 +103,9 @@ import { TemplateFlowsModule } from '../../template-flows/template-flows.module'
     CrmCampaignsService,
     CrmCampaignDispatcher,
     CrmUnsubscribeService,
+    WhatsappTemplatesService,
+    WhatsappTemplatesGraphClient,
+    WaTemplateDesignService,
     CrmCampaignEmailService,
     StoreBootstrapHelper,
   ],
@@ -114,6 +130,8 @@ export class CustomerCrmModule implements OnModuleInit {
     private readonly crmCampaignsService: CrmCampaignsService,
     private readonly reminderSources: ReminderSourceRegistry,
     private readonly crmTaskReminderSource: CrmTaskReminderSource,
+    private readonly waTemplateDesign: WaTemplateDesignService,
+    @Optional() private readonly planFeatures?: PlanFeatureGateService,
   ) {}
 
   /**
@@ -163,6 +181,11 @@ export class CustomerCrmModule implements OnModuleInit {
         segmentQueryService: this.segmentQueryService,
         customersService,
         crmPipelineService: this.crmPipelineService,
+      }),
+      // QUI-1132 (S4): herramientas de «Diseñar con Vex» (solo en el chat del editor).
+      ...createVexWaTemplateDesignTools({
+        design: this.waTemplateDesign,
+        planFeatures: this.planFeatures,
       }),
     ]);
   }

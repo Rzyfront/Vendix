@@ -10,6 +10,11 @@ import {
   WHATSAPP_FALLBACK_PRICE_USD as WHATSAPP_FALLBACK,
 } from '../../../../../messaging/pricing/messaging-prices.constants';
 import type { SegmentRecipientRow } from '../segments/crm-segment-query.service';
+import {
+  WA_TEMPLATE_SCOPE_GROUPS,
+  WA_TEMPLATE_TOKENS,
+  waTemplateToken,
+} from '../templates/whatsapp-templates';
 
 export const CAMPAIGN_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
 export type CampaignChannel = (typeof CAMPAIGN_CHANNELS)[number];
@@ -25,7 +30,14 @@ export const PROVIDER_BY_CAMPAIGN_CHANNEL: Record<CampaignChannel, string> = {
  * variables. Any other `{…}` token is rejected, never sent literally.
  */
 export const CAMPAIGN_PLACEHOLDERS = ['first_name', 'last_name', 'store_name'] as const;
-const PLACEHOLDER_PATTERN = /\{([a-z_]+)\}/g;
+/**
+ * QUI-1132: the business data a campaign knows (customer, store, send date)
+ * from the shared token catalog, written `{customer.full_name}`.
+ */
+export const CAMPAIGN_TOKENS: readonly string[] = WA_TEMPLATE_TOKENS.filter((t) =>
+  WA_TEMPLATE_SCOPE_GROUPS.campaign.includes(t.group),
+).map((t) => t.token);
+const PLACEHOLDER_PATTERN = /\{([a-z_]+(?:\.[a-z_]+)?)\}/g;
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -140,26 +152,50 @@ export function unknownPlaceholders(text: string | null | undefined): string[] {
   if (!text) return [];
   const unknown = new Set<string>();
   for (const match of text.matchAll(PLACEHOLDER_PATTERN)) {
-    if (!(CAMPAIGN_PLACEHOLDERS as readonly string[]).includes(match[1])) {
+    if (
+      !(CAMPAIGN_PLACEHOLDERS as readonly string[]).includes(match[1]) &&
+      !CAMPAIGN_TOKENS.includes(match[1])
+    ) {
       unknown.add(match[0]);
     }
   }
   return [...unknown];
 }
 
+/**
+ * `{first_name}`-style placeholders keep rendering as before (empty when the
+ * customer has no value). Catalog tokens (`{customer.full_name}`) take the
+ * recipient's value, then `tokens` (store data and send date the dispatcher
+ * resolved once per campaign), then the catalog fallback, so a WhatsApp
+ * parameter is never empty.
+ */
 export function renderPlaceholders(
   text: string,
-  recipient: Pick<CampaignRecipient, 'first_name' | 'last_name'>,
+  recipient: Pick<CampaignRecipient, 'first_name' | 'last_name'> & { address?: string },
   storeName: string,
+  tokens: Record<string, string> = {},
 ): string {
+  const first = recipient.first_name?.trim() ?? '';
+  const last = recipient.last_name?.trim() ?? '';
   const values: Record<string, string> = {
-    first_name: recipient.first_name?.trim() ?? '',
-    last_name: recipient.last_name?.trim() ?? '',
+    first_name: first,
+    last_name: last,
     store_name: storeName,
   };
-  return text.replace(PLACEHOLDER_PATTERN, (token, key: string) =>
-    key in values ? values[key] : token,
-  );
+  const address = recipient.address ?? '';
+  const dotted: Record<string, string> = {
+    ...tokens,
+    'customer.first_name': first,
+    'customer.last_name': last,
+    'customer.full_name': [first, last].filter(Boolean).join(' '),
+    ...(address.includes('@') ? { 'customer.email': address } : { 'customer.phone': address }),
+    'store.name': storeName || tokens['store.name'] || '',
+  };
+  return text.replace(PLACEHOLDER_PATTERN, (token, key: string) => {
+    if (key in values) return values[key];
+    if (!CAMPAIGN_TOKENS.includes(key)) return token;
+    return dotted[key]?.trim() || waTemplateToken(key)?.fallback || '';
+  });
 }
 
 /** Already-parsed prices (see `MessagingPricesService.resolve()`). */

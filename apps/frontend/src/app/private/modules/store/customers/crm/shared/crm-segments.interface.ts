@@ -132,6 +132,8 @@ export interface CampaignContentInput {
   template?: CampaignTemplateInput;
   body?: string;
   subject?: string;
+  /** QUI-1132 · «Enviar este WhatsApp» of the campaign template (off by default). */
+  whatsapp_template_enabled?: boolean;
   /** Email only: library template of the campaign (QUI-1131). */
   email_template_id?: number;
   /** «Enviar este correo» switch: only on does the template replace `body`. */

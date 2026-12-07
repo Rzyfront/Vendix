@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import { TemplateAssignmentComponent } from '../../../../../../../shared/components/template-assignment/template-assignment.component';
+import type { TemplateChannel } from '../../../../../../../shared/components/template-assignment/template-assignment.service';
 
 /** Momentos de la orden que pueden enviar una plantilla (`ORDER_TEMPLATE_EVENTS` del backend). */
 export const ORDER_EMAIL_EVENTS: ReadonlyArray<{
@@ -16,9 +17,10 @@ export const ORDER_EMAIL_EVENTS: ReadonlyArray<{
 ];
 
 /**
- * QUI-1131: plantilla de correo por momento de la orden. Se guarda al instante
- * por la API de asignaciones (no forma parte de `store_settings`). Sin
- * plantilla asignada y encendida, el cliente no recibe correo (como hoy).
+ * QUI-1131: plantilla de correo por momento de la orden; QUI-1132 suma la de
+ * WhatsApp en la misma fila. Se guarda al instante por la API de asignaciones
+ * (no forma parte de `store_settings`). Sin plantilla asignada y encendida, el
+ * cliente no recibe ese mensaje (como hoy).
  */
 @Component({
   selector: 'app-order-email-templates-settings',
@@ -31,6 +33,7 @@ export const ORDER_EMAIL_EVENTS: ReadonlyArray<{
         <app-template-assignment
           scope="order_event"
           [scopeRef]="row.event"
+          [channels]="channels"
           [label]="row.label"
           [description]="row.description"
         />
@@ -40,4 +43,5 @@ export const ORDER_EMAIL_EVENTS: ReadonlyArray<{
 })
 export class OrderEmailTemplatesSettingsComponent {
   readonly events = ORDER_EMAIL_EVENTS;
+  readonly channels: TemplateChannel[] = ['email', 'whatsapp'];
 }

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -13,6 +13,10 @@ import { maskAddress } from '../../../../../messaging/utils/mask-address.util';
 import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
 import { resolveCrmViewer } from '../shared/crm-access';
 import { CrmSegmentQueryService } from '../segments/crm-segment-query.service';
+import {
+  waTemplateBodyVariableCount,
+  waTemplateCampaignBlocker,
+} from '../templates/whatsapp-templates';
 import {
   CampaignAudience,
   CampaignChannel,
@@ -135,8 +139,16 @@ type CampaignRow = Prisma.crm_campaignsGetPayload<{ select: typeof CAMPAIGN_SELE
  * `crm-outbound` queue, so the SMS spend cap, opt-out checks, dry-run and
  * delivery/read statuses are the same as the inbox.
  */
+/** QUI-1132 · Refusal of a WhatsApp campaign whose template switch is off. */
+const WHATSAPP_SWITCH_OFF =
+  'Enciende «Enviar este WhatsApp» para enviar la campaña: con el interruptor apagado no se envía nada.';
+const WHATSAPP_TEMPLATE_UNSENDABLE =
+  'La plantilla de WhatsApp de la campaña ya no se puede enviar (no está aprobada o le falta un archivo, por ejemplo el de una tarjeta del carrusel). Ábrela, corrígela y vuelve a intentarlo.';
+
 @Injectable()
 export class CrmCampaignsService {
+  private readonly logger = new Logger(CrmCampaignsService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly segments: CrmSegmentQueryService,
@@ -202,6 +214,8 @@ export class CrmCampaignsService {
     // A launch sends the same email template (and switch) as its prepared campaign.
     const sourceTemplate = (await this.emailTemplatesOf([source.id]))(source.id);
     try {
+      // QUI-1132: a launch sends the same WhatsApp template (and switch) as its prepared campaign.
+      await this.copyWhatsappAssignment(source.id, created.id);
       if (sourceTemplate.email_template_id) {
         await this.assignTemplate(
           created.id,
@@ -232,6 +246,7 @@ export class CrmCampaignsService {
     const template = await this.resolveEmailTemplate(dto);
     const enabled = !!this.activeTemplate(dto, template);
     const content = this.contentFromDto(dto, this.activeTemplate(dto, template));
+    this.assertWhatsappSwitch(content, dto);
     const couponId = await this.resolveCoupon(dto, content);
     const { estimate } = await this.evaluate(content);
 
@@ -257,6 +272,7 @@ export class CrmCampaignsService {
       },
       select: CAMPAIGN_SELECT,
     });
+    await this.linkWhatsappTemplate(campaign.id, content, dto.whatsapp_template_enabled === true);
     if (template) await this.assignTemplate(campaign.id, template.id, enabled);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
     return {
@@ -285,6 +301,7 @@ export class CrmCampaignsService {
     const template = await this.resolveEmailTemplate(dto);
     const enabled = !!this.activeTemplate(dto, template);
     const content = this.contentFromDto(dto, this.activeTemplate(dto, template));
+    this.assertWhatsappSwitch(content, dto);
     const couponId = await this.resolveCoupon(dto, content);
     await this.validateContent(content);
 
@@ -309,6 +326,7 @@ export class CrmCampaignsService {
       },
       select: CAMPAIGN_SELECT,
     });
+    await this.linkWhatsappTemplate(campaign.id, content, dto.whatsapp_template_enabled === true);
     if (template) await this.assignTemplate(campaign.id, template.id, enabled);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
     return {
@@ -339,6 +357,7 @@ export class CrmCampaignsService {
     }
 
     const content = this.contentFromCampaign(campaign);
+    if (content.channel === 'whatsapp') await this.assertWhatsappSwitchOn(campaign.id);
     const { estimate } = await this.evaluate(content);
     if (Math.abs(estimate.estimated_cost - confirmedCost) > COST_TOLERANCE) {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_003, undefined, {
@@ -807,16 +826,21 @@ export class CrmCampaignsService {
   }
 
   /**
-   * Coupon of the `{{promotion.*}}` tokens: only for an email campaign sent
-   * with an active template, and it must be a coupon of this store (the
-   * scoped client enforces the store).
+   * Coupon of the `{{promotion.*}}` tokens: only for a campaign sent with an
+   * active template (email library template, or the WhatsApp template with
+   * «Enviar este WhatsApp» on, QUI-1132), and it must be a coupon of this
+   * store (the scoped client enforces the store).
    */
   private async resolveCoupon(
     dto: CrmCampaignContentDto,
     content: CampaignContent,
   ): Promise<number | null> {
     if (dto.coupon_id === undefined || dto.coupon_id === null) return null;
-    if (content.channel !== 'email' || !dto.email_template_enabled) return null;
+    const templated =
+      content.channel === 'whatsapp'
+        ? dto.whatsapp_template_enabled === true
+        : content.channel === 'email' && !!dto.email_template_enabled;
+    if (!templated) return null;
     const coupon = await this.prisma.coupons.findFirst({
       where: { id: dto.coupon_id },
       select: { id: true },
@@ -929,7 +953,7 @@ export class CrmCampaignsService {
     const unknown = texts.flatMap((text) => unknownPlaceholders(text));
     if (unknown.length) {
       throw invalid(
-        `Marcadores no permitidos: ${[...new Set(unknown)].join(', ')}. Usa {first_name}, {last_name} o {store_name}.`,
+        `Marcadores no permitidos: ${[...new Set(unknown)].join(', ')}. Usa datos del cliente o de la tienda, como {customer.first_name} o {store.name}.`,
       );
     }
 
@@ -950,7 +974,7 @@ export class CrmCampaignsService {
     }
     const cached = await this.prisma.crm_message_templates.findMany({
       where: { name: content.template_name, language: content.template_language },
-      select: { status: true, category: true, components: true },
+      select: { status: true, category: true, components: true, header_media: true },
     });
     if (!cached.length) return false;
     const usable = cached.find(
@@ -959,11 +983,100 @@ export class CrmCampaignsService {
     if (!usable) {
       throw invalid('La plantilla debe estar aprobada en Meta y ser de categoría MARKETING.');
     }
+    const media = (usable.header_media ?? null) as { s3_key?: string } | null;
+    const blocker = waTemplateCampaignBlocker(usable.components, {
+      hasMediaFile: !!media?.s3_key,
+    });
+    if (blocker) throw invalid(`Esta plantilla no se puede usar en campañas. ${blocker}`);
     const expected = countTemplateVariables(usable.components);
     if (expected !== null && expected !== content.template_variables.length) {
       throw invalid(`La plantilla espera ${expected} variables.`);
     }
     return true;
+  }
+
+  /**
+   * QUI-1132 · Contract of templates in flows: the template of a WhatsApp
+   * campaign is its `campaign:<id>` assignment, with the «Enviar este WhatsApp»
+   * switch the owner turned on in the wizard; the dispatcher reads it back with
+   * `resolve`. Saved with the campaign, never apart: if it cannot be saved the
+   * campaign is not created either.
+   */
+  private async linkWhatsappTemplate(
+    campaignId: number,
+    content: CampaignContent,
+    enabled: boolean,
+  ): Promise<void> {
+    if (content.channel !== 'whatsapp' || !content.template_name || !content.template_language) {
+      return;
+    }
+    try {
+      const template = await this.prisma.crm_message_templates.findFirst({
+        where: { name: content.template_name, language: content.template_language },
+        select: { id: true },
+      });
+      // A template Vendix does not keep yet (typed by name) is sent by name, as before.
+      if (!template) return;
+      await this.assignments.upsert({
+        scope: 'campaign',
+        scope_ref: String(campaignId),
+        channel: 'whatsapp',
+        template_id: template.id,
+        enabled,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Campaign ${campaignId}: WhatsApp template link not saved (${(error as Error)?.message})`,
+      );
+      await this.prisma.crm_campaigns.deleteMany({ where: { id: campaignId, status: 'draft' } });
+      throw error;
+    }
+  }
+
+  /** A launch keeps the template and switch of its prepared campaign. */
+  private async copyWhatsappAssignment(sourceId: number, campaignId: number): Promise<void> {
+    const source = await this.prisma.template_assignments.findFirst({
+      where: { scope: 'campaign', scope_ref: String(sourceId), channel: 'whatsapp' },
+      select: { template_id: true, enabled: true },
+    });
+    if (!source) return;
+    await this.assignments.upsert({
+      scope: 'campaign',
+      scope_ref: String(campaignId),
+      channel: 'whatsapp',
+      template_id: source.template_id,
+      enabled: source.enabled,
+    });
+  }
+
+  /**
+   * A WhatsApp campaign only sends approved templates: with «Enviar este
+   * WhatsApp» off it would never send anything, so it is not saved.
+   */
+  private assertWhatsappSwitch(content: CampaignContent, dto: CrmCampaignContentDto): void {
+    if (content.channel === 'whatsapp' && dto.whatsapp_template_enabled !== true) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, WHATSAPP_SWITCH_OFF);
+    }
+  }
+
+  /** Same rule when sending: an assignment with the switch off never goes out. */
+  private async assertWhatsappSwitchOn(campaignId: number): Promise<void> {
+    const assigned = await this.prisma.template_assignments.findFirst({
+      where: { scope: 'campaign', scope_ref: String(campaignId), channel: 'whatsapp' },
+      select: { enabled: true },
+    });
+    if (!assigned) return;
+    if (!assigned.enabled) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, WHATSAPP_SWITCH_OFF);
+    }
+    // P3-4: the assigned template must still be sendable (approved, every
+    // file in Vendix) before the cost is confirmed, not only at dispatch.
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!storeId) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_001);
+    const active = await this.assignments.resolve(storeId, 'campaign', campaignId, 'whatsapp');
+    if (!active) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004, WHATSAPP_TEMPLATE_UNSENDABLE);
+    }
   }
 
   /** In dry-run nothing is sent, so no real channel is needed (same as `MessagingService`). */
@@ -1068,7 +1181,7 @@ function countTemplateVariables(components: unknown): number | null {
     (item) => item && typeof item === 'object' && (item as { type?: string }).type === 'BODY',
   ) as { text?: unknown } | undefined;
   if (!body || typeof body.text !== 'string') return null;
-  const indexes = [...body.text.matchAll(/\{\{(\d+)\}\}/g)].map((match) => Number(match[1]));
-  return indexes.length ? Math.max(...indexes) : 0;
+  // Same reading as the editor and the sender (`{{ 1 }}` counts too).
+  return waTemplateBodyVariableCount(body.text);
 }
 

@@ -591,6 +591,9 @@ export function createCrmTaskCampaignTools(
     if (!segmentId) {
       return { ok: false, message: 'segment_id es obligatorio. Obtén el id con list_crm_segments.' };
     }
+    // QUI-1132: asking Vex for a WhatsApp campaign is turning on «Enviar este
+    // WhatsApp»; nothing goes out until the owner approves send_crm_campaign.
+    if (checked.dto.channel === 'whatsapp') checked.dto.whatsapp_template_enabled = true;
     return { ok: true, dto: Object.assign(checked.dto, { segment_id: segmentId }) };
   }
 
@@ -669,6 +672,15 @@ export function createCrmTaskCampaignTools(
             to: money(estimate.estimated_cost),
           },
         ];
+        if (dto.channel === 'whatsapp') {
+          // QUI-1132 · P3-5: the owner sees that the draft turns the switch on.
+          changes.push({
+            field: 'whatsapp_template_enabled',
+            label: 'Enviar este WhatsApp',
+            from: null,
+            to: 'Encendido',
+          });
+        }
         if (dto.scheduled_at) {
           changes.push({
             field: 'scheduled_at',

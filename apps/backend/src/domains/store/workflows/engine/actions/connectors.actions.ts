@@ -40,6 +40,17 @@ function permanent<T>(fn: () => T): T {
   }
 }
 
+/** QUI-1132: outcomes of an assigned template that are not a failure of the flow. */
+const TEMPLATE_SKIP_REASONS = new Set(['duplicate', 'opted_out', 'no_marketing_consent']);
+
+/** QUI-1132: outcomes a retry cannot fix (the owner must change the template or the data). */
+const TEMPLATE_PERMANENT_REASONS: Record<string, string> = {
+  template_not_found: 'La plantilla de WhatsApp asignada ya no existe.',
+  template_not_sendable: 'La plantilla de WhatsApp asignada no está aprobada o Vendix no puede llenarla.',
+  no_address: 'El cliente no tiene un teléfono para WhatsApp.',
+  channel_unavailable: 'WhatsApp no está disponible para enviar plantillas.',
+};
+
 /**
  * Vendix actions of the connectors (P3.3): outbound email with the store's
  * layout, WhatsApp template through the store's own channel, and DIAN
@@ -61,6 +72,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     'vendix.email.send': (ctx) => this.sendEmail(ctx),
     'vendix.email.send_template': (ctx) => this.sendTemplateEmail(ctx),
     'vendix.whatsapp.send': (ctx) => this.sendWhatsapp(ctx),
+    'vendix.whatsapp.send_template': (ctx) => this.sendWhatsappTemplate(ctx),
     'vendix.invoice.emit_order': (ctx) => this.emitOrder(ctx),
   };
 
@@ -210,6 +222,68 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
       throw new Error(`WhatsApp no pudo enviar el mensaje (${reason}).`);
     }
     return { record_id: null };
+  }
+
+  /**
+   * QUI-1132: WhatsApp with the template assigned to this node. Same identity
+   * as the QUI-1131 email node: scope `workflow_node`, scope_ref
+   * `<definition_id>:<node_key>`. No assignment or switch off is a successful
+   * no-op (today's behaviour); a send that the dispatcher reports as failed
+   * fails the action like `sendWhatsapp` does.
+   */
+  private async sendWhatsappTemplate(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.whatsapp.send_template', ctx.map);
+    const input = permanent(() => ({
+      nodeKey: i.text('node_key', 60),
+      to: i.text('to', 40),
+      customerId: i.id('customer_id'),
+      orderId: i.id('order_id'),
+      bookingId: i.id('booking_id'),
+      lodgingReservationId: i.id('lodging_reservation_id'),
+      productId: i.id('product_id'),
+    }));
+    if (!input.nodeKey) {
+      throw new WorkflowActionInputError(
+        'El nodo «Enviar WhatsApp con plantilla» no tiene plantilla configurada: ábrelo en el editor de Flujos y elige la plantilla.',
+      );
+    }
+    const phone = input.to ? permanent(() => normalizePhone(input.to as string)) : undefined;
+
+    const scopeRef = `${ctx.instance.definition_id}:${input.nodeKey}`;
+    const assignment = await this.templates.resolve(
+      ctx.instance.store_id,
+      'workflow_node',
+      scopeRef,
+      'whatsapp',
+    );
+    if (!assignment || assignment.template_id === null) return { record_id: null };
+
+    const result = await this.templates.dispatch({
+      storeId: ctx.instance.store_id,
+      channel: 'whatsapp',
+      templateId: assignment.template_id,
+      recipient: { customer_id: input.customerId ?? null, phone: phone ?? null },
+      context: {
+        customer_id: input.customerId ?? null,
+        order_id: input.orderId ?? null,
+        booking_id: input.bookingId ?? null,
+        lodging_reservation_id: input.lodgingReservationId ?? null,
+        product_id: input.productId ?? null,
+      },
+      // Per instance: the same node in two runs of the flow sends twice, a
+      // retry of the same run does not.
+      source: `workflow:${ctx.instance.id}:${input.nodeKey}`,
+    });
+    if (result.sent) return { record_id: null };
+    const reason = result.reason ?? 'sin detalle';
+    // Respecting the customer's choice, or a message already sent, is the
+    // expected outcome: the flow goes on.
+    if (TEMPLATE_SKIP_REASONS.has(reason)) return { record_id: null };
+    // Retrying cannot fix these: the owner has to change the template or the data.
+    if (TEMPLATE_PERMANENT_REASONS[reason]) {
+      throw new WorkflowActionInputError(TEMPLATE_PERMANENT_REASONS[reason]);
+    }
+    throw new Error(`WhatsApp no pudo enviar la plantilla (${reason}).`);
   }
 
   private async emitOrder(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {

@@ -5,6 +5,8 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignChannel, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
@@ -82,6 +84,9 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
+        // QUI-1132: the WhatsApp channel of the same wizard (not under test here).
+        { provide: WhatsappTemplatesService, useValue: { list: () => of([]), sync: () => of({ created: 0, updated: 0 }) } },
+        { provide: AuthFacade, useValue: { isOwner: () => true, hasPermission: () => true } },
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
         provideRouter([]),
         { provide: CrmSegmentsService, useValue: api },

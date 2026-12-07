@@ -11,6 +11,8 @@ import {
   TemplateAssignmentScope,
   TemplateChannel,
 } from './template-flows.types';
+import { waTemplateSendBlocker } from '../customers/crm/templates/whatsapp-templates';
+import { waTemplateStoredFiles } from './carousel-media';
 
 /** `scope_ref` of a workflow node: `<definition_id>:<node_key>`. */
 export const WORKFLOW_NODE_REF = /^\d{1,10}:[A-Za-z0-9_-]{1,60}$/;
@@ -173,7 +175,11 @@ export class TemplateAssignmentsService {
     }
     const exists = await this.templateExists(storeId, channel, templateId, false);
     if (!exists) {
-      throw new VendixHttpException(ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND);
+      throw new VendixHttpException(
+        channel === 'whatsapp'
+          ? ErrorCodes.CRM_WA_TEMPLATE_001
+          : ErrorCodes.EMAIL_TEMPLATE_NOT_FOUND,
+      );
     }
   }
 
@@ -181,10 +187,7 @@ export class TemplateAssignmentsService {
     return this.templateExists(storeId, channel, templateId, true);
   }
 
-  /**
-   * Channel template tables. WhatsApp (QUI-1132) adds its own lookup here;
-   * until then an unknown channel never resolves.
-   */
+  /** Channel template tables: email library templates and WhatsApp (QUI-1132). */
   private async templateExists(
     storeId: number,
     channel: TemplateChannel,
@@ -202,6 +205,20 @@ export class TemplateAssignmentsService {
         select: { id: true },
       });
       return !!row;
+    }
+    if (channel === 'whatsapp') {
+      // QUI-1132: any template of the store can be chosen; only an approved
+      // one that Vendix knows how to send (`waTemplateSendBlocker`) resolves.
+      const row = await this.globalPrisma.crm_message_templates.findFirst({
+        where: { id: templateId, store_id: storeId },
+        select: { status: true, components: true, header_media: true },
+      });
+      if (!row) return false;
+      if (!activeOnly) return true;
+      return (
+        row.status === 'APPROVED' &&
+        waTemplateSendBlocker(row.components, waTemplateStoredFiles(row.header_media)) === null
+      );
     }
     return false;
   }

@@ -54,6 +54,7 @@ function setup(options: {
   priceRow?: { value: unknown } | null;
   smsChannel?: Record<string, unknown> | null;
   templates?: Array<Record<string, unknown>>;
+  assignment?: { template_id: number; enabled: boolean } | null;
   libraryTemplate?: Record<string, unknown> | null;
   coupon?: Record<string, unknown> | null;
 } = {}) {
@@ -88,6 +89,10 @@ function setup(options: {
       updateMany: jest.fn().mockResolvedValue({ count: 2 }),
       count: jest.fn().mockResolvedValue(0),
     },
+    crm_message_templates: {
+      findMany: jest.fn().mockResolvedValue(options.templates ?? []),
+      findFirst: jest.fn(async () => (options.templates ?? [])[0] ?? null),
+    },
     email_templates: {
       findFirst: jest.fn().mockResolvedValue(
         options.libraryTemplate === undefined ? null : options.libraryTemplate,
@@ -95,6 +100,7 @@ function setup(options: {
       findMany: jest.fn().mockResolvedValue([{ id: 8, name: 'Plantilla Octubre' }]),
     },
     template_assignments: {
+      findFirst: jest.fn().mockResolvedValue(options.assignment ?? null),
       findMany: jest.fn().mockResolvedValue([]),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
@@ -103,7 +109,6 @@ function setup(options: {
         options.coupon === undefined ? { id: 77 } : options.coupon,
       ),
     },
-    crm_message_templates: { findMany: jest.fn().mockResolvedValue(options.templates ?? []) },
     store_users: { count: jest.fn().mockResolvedValue(0) },
     social_channels: {
       findFirst: jest.fn().mockResolvedValue(
@@ -138,7 +143,10 @@ function setup(options: {
     { platform_settings: { findUnique: jest.fn().mockResolvedValue(options.priceRow ?? null) } } as never,
     config as never,
   );
-  const assignments = { upsert: jest.fn().mockResolvedValue({ id: 1 }) };
+  const assignments = {
+    upsert: jest.fn().mockResolvedValue({ id: 1 }),
+    resolve: jest.fn().mockResolvedValue({ template_id: 31, enabled: true }),
+  };
   const service = new CrmCampaignsService(
     prisma as never,
     segments as never,
@@ -281,6 +289,59 @@ describe('CrmCampaignsService', () => {
       expect(ok.template_verified).toBe(true);
     });
 
+    it.each([
+      ['a header variable', [{ type: 'HEADER', format: 'TEXT', text: 'Hola {{1}}' }]],
+      ['a dynamic link', [{ type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co/{{1}}' }] }]],
+      ['a copy-code button', [{ type: 'BUTTONS', buttons: [{ type: 'COPY_CODE', example: 'DIC20' }] }]],
+    ])('accepts an approved template with %s (filled per recipient from its bindings)', async (_label, extra) => {
+      const components = [...extra, { type: 'BODY', text: 'Hola {{1}}, tenemos ofertas.' }];
+      const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });
+      const ok = await asStore(() =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+    });
+
+    it('needs the file Vendix keeps for a media header', async () => {
+      const components = [{ type: 'HEADER', format: 'IMAGE' }, { type: 'BODY', text: 'Hola {{1}}' }];
+      const without = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components, header_media: null }] });
+      await expect(
+        errorCode(asStore(() => without.service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+      const withFile = setup({
+        templates: [{ status: 'APPROVED', category: 'MARKETING', components, header_media: { format: 'IMAGE', s3_key: 'k.png' } }],
+      });
+      const ok = await asStore(() =>
+        withFile.service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+    });
+
+    it('accepts catalog tokens of the customer and the store, not data a campaign lacks', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{ 1 }}, te escribe {{2}}' }];
+      const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });
+      const ok = await asStore(() =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{customer.full_name}', '{store.name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+      await expect(
+        errorCode(asStore(() => service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{order.number}', 'x'] } }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
+    it('accepts static links, calls and quick replies', async () => {
+      const components = [
+        { type: 'HEADER', format: 'TEXT', text: 'Ofertas' },
+        { type: 'BODY', text: 'Hola {{1}}, tenemos ofertas.' },
+        { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Ver', url: 'https://x.co' }, { type: 'PHONE_NUMBER', text: 'Llamar', phone_number: '+573001234567' }] },
+      ];
+      const { service } = setup({ templates: [{ status: 'APPROVED', category: 'MARKETING', components }] });
+      const ok = await asStore(() =>
+        service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es', variables: ['{first_name}'] } }),
+      );
+      expect(ok.template_verified).toBe(true);
+    });
+
     it('rejects a schedule in the past', async () => {
       const { service } = setup();
       await expect(
@@ -297,6 +358,105 @@ describe('CrmCampaignsService', () => {
         }),
       );
       expect(created.estimate.recipients).toBe(2);
+    });
+
+    it('records the template of a WhatsApp campaign as its campaign assignment (contract)', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const { service, assignments } = setup({
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+      });
+      await asStore(() =>
+        service.create({
+          name: 'Promo',
+          segment_id: 4,
+          channel: 'whatsapp',
+          template: { name: 'promo', language: 'es', variables: ['{first_name}'] },
+          whatsapp_template_enabled: true,
+        }),
+      );
+      expect(assignments.upsert).toHaveBeenCalledWith({
+        scope: 'campaign',
+        scope_ref: '30',
+        channel: 'whatsapp',
+        template_id: 31,
+        enabled: true,
+      });
+    });
+
+    it('QUI-1132 · P2-1 · no guarda una campaña de WhatsApp con «Enviar este WhatsApp» apagado', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const { service, prisma, assignments } = setup({
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+      });
+      const content = {
+        name: 'Promo',
+        segment_id: 4,
+        channel: 'whatsapp' as const,
+        template: { name: 'promo', language: 'es', variables: ['{first_name}'] },
+      };
+      for (const dto of [content, { ...content, whatsapp_template_enabled: false }]) {
+        const error = await asStore(() => service.create(dto)).catch((e: VendixHttpException) => e);
+        expect(error).toBeInstanceOf(VendixHttpException);
+        expect((error as VendixHttpException).errorCode).toBe('CRM_CAMPAIGN_004');
+        expect(JSON.stringify((error as VendixHttpException).getResponse())).toContain('Enviar este WhatsApp');
+        await expect(
+          errorCode(asStore(() => service.createPrepared(dto))),
+        ).resolves.toBe('CRM_CAMPAIGN_004');
+      }
+      expect(prisma.crm_campaigns.create).not.toHaveBeenCalled();
+      expect(assignments.upsert).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1132 · P2-1 · si la asignación no se puede guardar, la campaña tampoco queda', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const { service, prisma, assignments } = setup({
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+      });
+      assignments.upsert.mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        asStore(() =>
+          service.create({
+            name: 'Promo',
+            segment_id: 4,
+            channel: 'whatsapp',
+            template: { name: 'promo', language: 'es', variables: ['{first_name}'] },
+            whatsapp_template_enabled: true,
+          }),
+        ),
+      ).rejects.toThrow('db down');
+      expect(prisma.crm_campaigns.deleteMany).toHaveBeenCalledWith({ where: { id: 30, status: 'draft' } });
+    });
+
+    it('QUI-1132 · una campaña de WhatsApp con el interruptor encendido guarda el cupón de las variables promotion.*', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}, usa {{2}}' }];
+      const dto = {
+        name: 'Promo',
+        segment_id: 4,
+        channel: 'whatsapp' as const,
+        template: { name: 'promo', language: 'es', variables: ['{customer.first_name}', '{promotion.code}'] },
+        whatsapp_template_enabled: true,
+        coupon_id: 77,
+      };
+      const on = setup({ templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }] });
+      await asStore(() => on.service.create(dto));
+      expect(on.prisma.coupons.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77 } }));
+      expect(on.prisma.crm_campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ coupon_id: 77 }) }),
+      );
+
+      // A coupon of another store is refused, as in email.
+      const foreign = setup({
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+        coupon: null,
+      });
+      await expect(errorCode(asStore(() => foreign.service.create(dto)))).resolves.toBe('CRM_CAMPAIGN_004');
+      expect(foreign.prisma.crm_campaigns.create).not.toHaveBeenCalled();
+    });
+
+    it('SMS y correo no cambian: no piden el interruptor ni graban asignación', async () => {
+      const { service, assignments } = setup();
+      await asStore(() => service.create({ name: 'Octubre', segment_id: 4, channel: 'sms', body: 'Hola' }));
+      expect(assignments.upsert).not.toHaveBeenCalled();
     });
 
     it('without an email template it behaves as before: plain body, no assignment', async () => {
@@ -499,6 +659,36 @@ describe('CrmCampaignsService', () => {
     it('refuses a campaign whose whole segment opted out', async () => {
       const { service } = setup({ rows: [recipient(1, { sms_consent: 'opted_out' })] });
       await expect(errorCode(asStore(() => service.send(30, 0)))).resolves.toBe('CRM_CAMPAIGN_005');
+    });
+
+    it('QUI-1132 · P2-1 · no envía una campaña de WhatsApp cuya plantilla tiene el interruptor apagado', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const { service, prisma, events } = setup({
+        campaign: draft({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['{first_name}'] }),
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+        assignment: { template_id: 31, enabled: false },
+      });
+      await expect(errorCode(asStore(() => service.send(30, 0)))).resolves.toBe('CRM_CAMPAIGN_004');
+      expect(prisma.template_assignments.findFirst).toHaveBeenCalledWith({
+        where: { scope: 'campaign', scope_ref: '30', channel: 'whatsapp' },
+        select: { enabled: true },
+      });
+      expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1132 · P3-4 · no confirma el costo si la plantilla asignada ya no se puede enviar (p. ej. tarjeta sin archivo)', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}' }];
+      const { service, prisma, events, assignments } = setup({
+        campaign: draft({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['{first_name}'] }),
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+        assignment: { template_id: 31, enabled: true },
+      });
+      assignments.resolve.mockResolvedValueOnce(null);
+      await expect(errorCode(asStore(() => service.send(30, 0)))).resolves.toBe('CRM_CAMPAIGN_004');
+      expect(assignments.resolve).toHaveBeenCalledWith(STORE, 'campaign', 30, 'whatsapp');
+      expect(prisma.crm_campaigns.updateMany).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
     });
 
     it('only sends drafts', async () => {
@@ -719,6 +909,28 @@ describe('CrmCampaignsService', () => {
       expect(events.emit).not.toHaveBeenCalled();
     });
 
+    it('QUI-1132 · P2-1 · un lanzamiento usa la plantilla y el interruptor de la campaña prediseñada', async () => {
+      const { service, prisma, assignments } = setup({ assignment: { template_id: 31, enabled: true } });
+      prisma.crm_campaigns.create.mockResolvedValueOnce({ id: 64 });
+      prisma.crm_campaigns.findFirst
+        .mockResolvedValueOnce(prepared())
+        .mockResolvedValue(draft({ id: 64, launched_from_id: 50 }));
+
+      await asStore(() => service.launch(50, { segment_ids: [4], confirm_estimated_cost: 0.015 }));
+
+      expect(prisma.template_assignments.findFirst).toHaveBeenCalledWith({
+        where: { scope: 'campaign', scope_ref: '50', channel: 'whatsapp' },
+        select: { template_id: true, enabled: true },
+      });
+      expect(assignments.upsert).toHaveBeenCalledWith({
+        scope: 'campaign',
+        scope_ref: '64',
+        channel: 'whatsapp',
+        template_id: 31,
+        enabled: true,
+      });
+    });
+
     it('a refused launch (cost changed) leaves no draft behind', async () => {
       const { service, prisma } = setup();
       prisma.crm_campaigns.create.mockResolvedValueOnce({ id: 63 });
@@ -730,6 +942,10 @@ describe('CrmCampaignsService', () => {
         errorCode(asStore(() => service.launch(50, { segment_ids: [4], confirm_estimated_cost: 0.0075 }))),
       ).resolves.toBe('CRM_CAMPAIGN_003');
       expect(prisma.crm_campaigns.deleteMany).toHaveBeenCalledWith({ where: { id: 63, status: 'draft' } });
+      // Nor its template assignments, email or WhatsApp (QUI-1131/QUI-1132).
+      expect(prisma.template_assignments.deleteMany).toHaveBeenCalledWith({
+        where: { scope: 'campaign', scope_ref: '63' },
+      });
     });
 
     it('only launches prepared campaigns that are not archived', async () => {
