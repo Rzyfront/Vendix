@@ -46,6 +46,8 @@ export interface StockLevelReport {
   reorder_point: number;
   cost_per_unit: number;
   total_value: number;
+  /** QUI-1086: `false` = part of the stock has no recorded cost (valued at 0). */
+  has_cost?: boolean;
   status: 'in_stock' | 'low_stock' | 'out_of_stock' | 'overstock';
   days_of_stock?: number;
 }

@@ -57,6 +57,9 @@ import {
 } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 
+/** QUI-1086: warning shown (screen and XLSX) for stock without a recorded cost. */
+const STOCK_WITHOUT_COST_WARNING = 'Sin costo registrado';
+
 @Controller('store/analytics')
 @UseGuards(PermissionsGuard)
 export class AnalyticsController {
@@ -728,10 +731,13 @@ export class AnalyticsController {
       { key: 'reorder_point', header: 'Punto de Reorden', type: 'number' },
       { key: 'status', header: 'Estado', type: 'text' },
       { key: 'stock_value_at_risk', header: 'Valor en Riesgo', type: 'currency' },
+      // QUI-1086: same warning as the screen for units without a recorded cost.
+      { key: 'cost_warning', header: 'Aviso', type: 'text', width: 24 },
     ];
     const displayRows = rows.map((row) => ({
       ...row,
       status: row.status === 'out_of_stock' ? 'Agotado' : 'Stock bajo',
+      cost_warning: row.has_cost ? null : STOCK_WITHOUT_COST_WARNING,
     }));
     await this.emitReport(res, 'stock_bajo', tz, [
       this.toSheet('Stock Bajo', columns, displayRows, tz, {
@@ -978,10 +984,16 @@ export class AnalyticsController {
       { key: 'cost_per_unit', header: 'Costo Unitario', type: 'currency' },
       { key: 'total_value', header: 'Valor Total', type: 'currency' },
       { key: 'status', header: 'Estado', type: 'text' },
+      // QUI-1086: same warning as the screen for products without a recorded cost.
+      { key: 'cost_warning', header: 'Aviso', type: 'text', width: 24 },
     ];
+    const displayRows = rows.map((row) => ({
+      ...row,
+      cost_warning: row.has_cost ? null : STOCK_WITHOUT_COST_WARNING,
+    }));
 
     await this.emitReport(res, 'inventario', tz, [
-      this.toSheet('Inventario', columns, rows, tz),
+      this.toSheet('Inventario', columns, displayRows, tz),
     ]);
   }
 
