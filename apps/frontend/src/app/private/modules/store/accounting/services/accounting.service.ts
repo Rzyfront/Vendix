@@ -54,9 +54,19 @@ export class AccountingService {
   }
 
   // ── Chart of Accounts ────────────────────────────────────────────
-  getChartOfAccounts(): Observable<ApiResponse<ChartAccount[]>> {
+  /**
+   * `query` is optional: without it the request is the same as always. The
+   * accounting shell asks for the whole chart (`limit: 1000`; the endpoint
+   * defaults to 100 rows, which cut the PUC screen short) plus
+   * `with_movements`, so the PUC search and filters run over every account.
+   */
+  getChartOfAccounts(query?: {
+    limit?: number;
+    with_movements?: boolean;
+  }): Observable<ApiResponse<ChartAccount[]>> {
     return this.http.get<ApiResponse<ChartAccount[]>>(
       this.getApiUrl('chart-of-accounts'),
+      query ? { params: { ...query } } : undefined,
     );
   }
 

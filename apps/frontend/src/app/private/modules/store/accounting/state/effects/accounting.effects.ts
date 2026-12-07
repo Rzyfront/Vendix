@@ -24,6 +24,9 @@ function mapEntry(raw: any): any {
   };
 }
 
+/** Whole PUC with the movements flag, for the chart-of-accounts screen. */
+const FULL_CHART_QUERY = { limit: 1000, with_movements: true } as const;
+
 @Injectable()
 export class AccountingEffects {
   private actions$ = inject(Actions);
@@ -36,7 +39,7 @@ export class AccountingEffects {
     this.actions$.pipe(
       ofType(AccountingActions.loadAccounts),
       switchMap(() =>
-        this.accounting_service.getChartOfAccounts().pipe(
+        this.accounting_service.getChartOfAccounts(FULL_CHART_QUERY).pipe(
           map((response) =>
             AccountingActions.loadAccountsSuccess({ accounts: response.data }),
           ),

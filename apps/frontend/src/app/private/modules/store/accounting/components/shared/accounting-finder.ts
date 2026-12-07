@@ -1,0 +1,293 @@
+/**
+ * Search and filter rules shared by the chart of accounts (PUC) and the
+ * account mappings screens, in store and organization. Pure functions: the
+ * whole PUC fits in memory, so everything runs on the client.
+ */
+
+// ── Text matching ────────────────────────────────────────────────────
+
+/** Lowercase without accents, so «nomina» finds «Nómina». */
+export function normalizeText(value: string | null | undefined): string {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export interface HighlightPart {
+  text: string;
+  hit: boolean;
+}
+
+/** Splits `text` around every accent-insensitive occurrence of `term`. */
+export function highlightParts(text: string, term: string): HighlightPart[] {
+  const needle = normalizeText(term);
+  if (!text || !needle) return [{ text: text ?? '', hit: false }];
+  // NFD can change the string length (accents become separate code points), so
+  // match on a per-character normalized copy that keeps the original indexes.
+  const folded = Array.from(text)
+    .map((ch) => normalizeText(ch) || ch.toLowerCase())
+    .join('');
+  if (folded.length !== text.length) return [{ text, hit: false }];
+  const parts: HighlightPart[] = [];
+  let cursor = 0;
+  let index = folded.indexOf(needle);
+  while (index !== -1) {
+    if (index > cursor) parts.push({ text: text.slice(cursor, index), hit: false });
+    parts.push({ text: text.slice(index, index + needle.length), hit: true });
+    cursor = index + needle.length;
+    index = folded.indexOf(needle, cursor);
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), hit: false });
+  return parts;
+}
+
+// ── PUC classes ──────────────────────────────────────────────────────
+
+/** Colombian PUC classes (first digit of the code). */
+export const PUC_CLASS_LABELS: Record<string, string> = {
+  '1': 'Activo',
+  '2': 'Pasivo',
+  '3': 'Patrimonio',
+  '4': 'Ingresos',
+  '5': 'Gastos',
+  '6': 'Costos de ventas',
+  '7': 'Costos de producción',
+  '8': 'Cuentas de orden deudoras',
+  '9': 'Cuentas de orden acreedoras',
+};
+
+export function pucClassOf(code: string | null | undefined): string {
+  const first = String(code ?? '').trim().charAt(0);
+  return /\d/.test(first) ? first : '';
+}
+
+export function pucClassLabel(digit: string): string {
+  return PUC_CLASS_LABELS[digit] ? `${digit} · ${PUC_CLASS_LABELS[digit]}` : digit;
+}
+
+// ── Chart of accounts tree ──────────────────────────────────────────
+
+export interface PucAccountLike {
+  id: number;
+  code: string;
+  name: string;
+  parent_id?: number | null;
+  nature?: string | null;
+  is_active?: boolean;
+  accepts_entries?: boolean;
+  has_movements?: boolean;
+}
+
+export type PucNode<T extends PucAccountLike> = T & { children: PucNode<T>[] };
+
+/**
+ * Builds the hierarchy from the flat list (`parent_id`). An account whose
+ * parent is not in the list becomes a root, so a partial list still renders.
+ */
+export function buildAccountTree<T extends PucAccountLike>(rows: T[]): PucNode<T>[] {
+  const nodes = new Map<number, PucNode<T>>();
+  for (const row of rows) nodes.set(row.id, { ...row, children: [] });
+  const roots: PucNode<T>[] = [];
+  for (const node of nodes.values()) {
+    const parent = node.parent_id != null ? nodes.get(node.parent_id) : undefined;
+    if (parent && parent !== node) parent.children.push(node);
+    else roots.push(node);
+  }
+  const byCode = (a: PucNode<T>, b: PucNode<T>) =>
+    a.code.localeCompare(b.code, 'es', { numeric: true });
+  const sort = (list: PucNode<T>[]) => {
+    list.sort(byCode);
+    for (const node of list) sort(node.children);
+  };
+  sort(roots);
+  return roots;
+}
+
+export interface PucCriteria {
+  search?: string;
+  /** PUC class, one digit. */
+  class_code?: string;
+  /** PUC group, two digits. */
+  group_code?: string;
+  nature?: '' | 'debit' | 'credit';
+  status?: '' | 'active' | 'inactive';
+  accepts_entries?: '' | 'yes' | 'no';
+  movements?: '' | 'with' | 'without';
+}
+
+export function hasPucCriteria(criteria: PucCriteria): boolean {
+  return Object.values(criteria).some((value) => !!String(value ?? '').trim());
+}
+
+function hasPucAttributeFilters(criteria: PucCriteria): boolean {
+  const { search: _search, ...rest } = criteria;
+  return hasPucCriteria(rest);
+}
+
+export function accountMatchesPuc(account: PucAccountLike, criteria: PucCriteria): boolean {
+  const code = String(account.code ?? '');
+  if (criteria.class_code && !code.startsWith(criteria.class_code)) return false;
+  if (criteria.group_code && !code.startsWith(criteria.group_code)) return false;
+  if (criteria.nature && account.nature !== criteria.nature) return false;
+  if (criteria.status === 'active' && account.is_active === false) return false;
+  if (criteria.status === 'inactive' && account.is_active !== false) return false;
+  if (criteria.accepts_entries === 'yes' && !account.accepts_entries) return false;
+  if (criteria.accepts_entries === 'no' && account.accepts_entries) return false;
+  if (criteria.movements === 'with' && !account.has_movements) return false;
+  if (criteria.movements === 'without' && account.has_movements) return false;
+  const search = normalizeText(criteria.search);
+  if (search) {
+    return normalizeText(code).includes(search) || normalizeText(account.name).includes(search);
+  }
+  return true;
+}
+
+export interface PucFilterResult<T extends PucAccountLike> {
+  nodes: PucNode<T>[];
+  /** Ancestors to open so every match is visible. */
+  expand_ids: Set<number>;
+  match_count: number;
+}
+
+/**
+ * Keeps every matching account plus the ancestors needed to reach it, and
+ * reports which ancestors to open. With only a text search, an account that
+ * matches keeps its whole branch (collapsed) so it can still be explored; with
+ * attribute filters only matching descendants stay.
+ */
+export function filterAccountTree<T extends PucAccountLike>(
+  tree: PucNode<T>[],
+  criteria: PucCriteria,
+): PucFilterResult<T> {
+  const expand_ids = new Set<number>();
+  if (!hasPucCriteria(criteria)) {
+    return { nodes: tree, expand_ids, match_count: countNodes(tree) };
+  }
+  const strict = hasPucAttributeFilters(criteria);
+  let match_count = 0;
+
+  const walk = (nodes: PucNode<T>[]): PucNode<T>[] => {
+    const kept: PucNode<T>[] = [];
+    for (const node of nodes) {
+      const children = walk(node.children);
+      const matches = accountMatchesPuc(node, criteria);
+      if (matches) match_count++;
+      if (children.length > 0) {
+        expand_ids.add(node.id);
+        kept.push({ ...node, children });
+      } else if (matches) {
+        kept.push({ ...node, children: strict ? [] : node.children });
+      }
+    }
+    return kept;
+  };
+
+  return { nodes: walk(tree), expand_ids, match_count };
+}
+
+export function countNodes<T extends PucAccountLike>(tree: PucNode<T>[]): number {
+  return tree.reduce((total, node) => total + 1 + countNodes(node.children), 0);
+}
+
+export function collectParentIds<T extends PucAccountLike>(tree: PucNode<T>[]): Set<number> {
+  const ids = new Set<number>();
+  const walk = (nodes: PucNode<T>[]) => {
+    for (const node of nodes) {
+      if (node.children.length > 0) {
+        ids.add(node.id);
+        walk(node.children);
+      }
+    }
+  };
+  walk(tree);
+  return ids;
+}
+
+// ── Account mappings ─────────────────────────────────────────────────
+
+/** Same values as the backend `MappingAccountStatus`. */
+export type MappingAccountStatus = 'ok' | 'missing' | 'inactive' | 'not_postable';
+
+export interface MappingLike {
+  mapping_key: string;
+  account_code?: string | null;
+  account_id?: number | null;
+  description?: string | null;
+  account_status?: MappingAccountStatus;
+}
+
+/** What the person sees per row. */
+export type MappingRowState = 'unassigned' | 'invalid' | 'ok';
+
+export function mappingRowState(row: MappingLike): MappingRowState {
+  if (row.account_id == null) return 'unassigned';
+  if (row.account_status && row.account_status !== 'ok') return 'invalid';
+  return 'ok';
+}
+
+/** Short reason shown on an invalid row. */
+export function mappingProblemLabel(row: MappingLike): string | null {
+  if (row.account_id == null) return 'Sin cuenta en el plan de cuentas';
+  switch (row.account_status) {
+    case 'inactive':
+      return 'La cuenta está inactiva';
+    case 'not_postable':
+      return 'Cuenta de agrupación: no acepta movimientos';
+    case 'missing':
+      return 'La cuenta no existe en el plan de cuentas';
+    default:
+      return null;
+  }
+}
+
+export interface MappingCriteria {
+  search?: string;
+  group?: string;
+  state?: '' | MappingRowState;
+  class_code?: string;
+}
+
+export function hasMappingCriteria(criteria: MappingCriteria): boolean {
+  return Object.values(criteria).some((value) => !!String(value ?? '').trim());
+}
+
+export function mappingMatches(
+  row: MappingLike,
+  criteria: MappingCriteria,
+  texts: { concept: string; group_label: string; group_key: string },
+): boolean {
+  if (criteria.group && texts.group_key !== criteria.group) return false;
+  if (criteria.state && mappingRowState(row) !== criteria.state) return false;
+  if (criteria.class_code && pucClassOf(row.account_code) !== criteria.class_code) return false;
+  const search = normalizeText(criteria.search);
+  if (!search) return true;
+  return [texts.concept, texts.group_label, row.account_code, row.description].some((value) =>
+    normalizeText(value).includes(search),
+  );
+}
+
+// ── Session memory ───────────────────────────────────────────────────
+
+const SESSION_PREFIX = 'vendix:accounting-finder:';
+
+/** Filters survive leaving and coming back to the screen within the session. */
+export function readSessionFilters<T extends object>(key: string, fallback: T): T {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(SESSION_PREFIX + key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? { ...fallback, ...parsed } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeSessionFilters(key: string, value: object): void {
+  try {
+    globalThis.sessionStorage?.setItem(SESSION_PREFIX + key, JSON.stringify(value));
+  } catch {
+    // Storage full or blocked: filters just won't be remembered.
+  }
+}
