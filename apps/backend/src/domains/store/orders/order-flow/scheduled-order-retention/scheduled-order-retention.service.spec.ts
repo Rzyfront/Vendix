@@ -28,10 +28,11 @@ const OVERRIDE = 'store:scheduled_orders:override_retention';
 const ownerUser = { id: 7, roles: ['owner'], permissions: [{ name: OVERRIDE, status: 'active' }] };
 const cashierUser = { id: 8, roles: ['cashier'], permissions: [] };
 
-const cashLeg = (id: number, amount: number, state = 'succeeded') => ({
+const cashLeg = (id: number, amount: number, state = 'succeeded', bank_account_id: number | null = null) => ({
   id,
   amount,
   state,
+  bank_account_id,
   store_payment_method_id: 40 + id,
   store_payment_method: { system_payment_method: { type: 'cash', display_name: 'Efectivo', processing_mode: 'DIRECT' } },
 });
@@ -84,6 +85,10 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
       },
       order_items: { create: jest.fn().mockResolvedValue({ id: 1 }) },
       payments: { create: jest.fn().mockImplementation(async () => ({ id: 900 + tx.payments.create.mock.calls.length })) },
+      refunds: {
+        findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn().mockResolvedValue({}),
+      },
     };
     prisma = {
       orders: {
@@ -143,6 +148,17 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(tx.orders.create).not.toHaveBeenCalled();
   });
 
+  it('P1-2: an applicable order cancelled WITHOUT retention_amount (POS, mobile, list) refunds everything as today', async () => {
+    const result = await service.cancel(10, { reason: 'cliente canceló' } as any, cashierUser);
+    expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(1);
+    expect(orderFlow.cancelOrder.mock.calls[0]).toEqual([10, { reason: 'cliente canceló' }]);
+    expect(result).toEqual({ id: 10, state: 'cancelled' });
+    expect(sessions.getActiveSession).not.toHaveBeenCalled();
+    expect(tx.orders.create).not.toHaveBeenCalled();
+    expect(tx.payments.create).not.toHaveBeenCalled();
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
   it('(b) refund_all with retention_amount > 0 is rejected', async () => {
     policy = { mode: 'refund_all', percent: null, fixed_amount: null, tax_category_id: null };
     const res = await code(service.cancel(10, { reason: 'abc', retention_amount: 5 } as any, ownerUser));
@@ -182,7 +198,9 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
   });
 
   it('(f) 30 % of a 100000 cash advance that entered the drawer creates the GR order, payment, drawer row and events', async () => {
-    const result: any = await service.cancel(10, { reason: 'cliente canceló' } as any, cashierUser);
+    payments = [cashLeg(21, 100000, 'succeeded', 12)];
+    // The detail sends the previewed suggestion: no permission needed.
+    const result: any = await service.cancel(10, { reason: 'cliente canceló', retention_amount: 30000 } as any, cashierUser);
 
     expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(1);
     const call = orderFlow.cancelOrder.mock.calls[0];
@@ -203,6 +221,8 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(tx.payments.create).toHaveBeenCalledTimes(1);
     expect(tx.payments.create.mock.calls[0][0].data).toMatchObject({
       order_id: 500, amount: 30000, state: 'succeeded', store_payment_method_id: 61, transaction_id: 'GR-10-21',
+      // P2-1 — debited to the same bank account as the advance.
+      bank_account_id: 12,
     });
     expect(resolvePaymentReceivedSaleFields).toHaveBeenCalledTimes(1);
     expect(movements.recordSaleMovement).toHaveBeenCalledTimes(1);
@@ -234,11 +254,33 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
   it('(g) a cash leg that never entered the drawer needs no session and records no movement', async () => {
     drawerPaymentIds = [];
     sessions.getActiveSession.mockResolvedValue(null);
-    const result: any = await service.cancel(10, { reason: 'abc' } as any, cashierUser);
+    const result: any = await service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser);
     expect(sessions.getActiveSession).not.toHaveBeenCalled();
     expect(movements.recordSaleMovement).not.toHaveBeenCalled();
     expect(tx.payments.create).toHaveBeenCalledTimes(1);
     expect(result.retention.amount).toBe(30000);
+  });
+
+  it('P2-1: a retained non-cash leg annotates its pending refund with the net to return, amounts untouched', async () => {
+    drawerPaymentIds = []; // transfer: never entered the drawer
+    tx.refunds.findMany.mockResolvedValue([{ id: 70, amount: 100000, notes: 'Cancelación' }]);
+    await service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser);
+    expect(tx.refunds.findMany).toHaveBeenCalledWith({
+      where: { order_id: 10, payment_id: 21, state: { in: ['requested', 'processing'] } },
+      select: { id: true, amount: true, notes: true },
+    });
+    const data = tx.refunds.update.mock.calls[0][0].data;
+    expect(tx.refunds.update.mock.calls[0][0].where).toEqual({ id: 70 });
+    expect(data.amount).toBeUndefined();
+    expect(data.notes).toBe(
+      'Cancelación\nRetención del anticipo: 30000 de este pago se cobró como gastos de reserva (orden GR-10). Devolver al cliente 70000.',
+    );
+  });
+
+  it('a drawer (cash) portion leaves refunds alone: the cash refund already left the drawer', async () => {
+    await service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser);
+    expect(tx.refunds.findMany).not.toHaveBeenCalled();
+    expect(tx.refunds.update).not.toHaveBeenCalled();
   });
 
   it('(h) a wallet leg is excluded from the retainable base', async () => {
@@ -247,7 +289,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(preview).toMatchObject({
       applies: true, paid_amount: 150000, retainable_amount: 100000, suggested_retention: 30000, refund_amount: 120000, can_override: true,
     });
-    await service.cancel(10, { reason: 'abc' } as any, cashierUser);
+    await service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser);
     expect(tx.payments.create).toHaveBeenCalledTimes(1);
     expect(tx.payments.create.mock.calls[0][0].data.transaction_id).toBe('GR-10-21');
   });
@@ -258,7 +300,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
     expect(preview).toMatchObject({
       applies: true, paid_amount: 140000, retainable_amount: 100000, suggested_retention: 30000, refund_amount: 110000,
     });
-    await service.cancel(10, { reason: 'abc' } as any, cashierUser);
+    await service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser);
     expect(tx.payments.create).toHaveBeenCalledTimes(1);
     expect(tx.payments.create.mock.calls[0][0].data.transaction_id).toBe('GR-10-21');
   });
@@ -274,7 +316,7 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
 
   it('a second cancellation after a reactivation numbers the fee order GR-<id>-2 (exact prefix match)', async () => {
     tx.orders.count.mockResolvedValue(1);
-    await service.cancel(10, { reason: 'abc' } as any, cashierUser);
+    await service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser);
     expect(tx.orders.count.mock.calls[0][0].where.OR).toEqual([
       { order_number: 'GR-10' },
       { order_number: { startsWith: 'GR-10-' } },
@@ -285,8 +327,15 @@ describe('ScheduledOrderRetentionService (QUI-1015)', () => {
 
   it('(i) a drawer portion without an active session throws CASH_SESSION_REQUIRED_001 and nothing is cancelled', async () => {
     sessions.getActiveSession.mockResolvedValue(null);
-    const res = await code(service.cancel(10, { reason: 'abc' } as any, cashierUser));
+    const res = await code(service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, cashierUser));
     expect(res?.error_code ?? res?.code).toBe('CASH_SESSION_REQUIRED_001');
+    expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
+  });
+
+  it('a drawer portion without an acting user never borrows another open session', async () => {
+    const res = await code(service.cancel(10, { reason: 'abc', retention_amount: 30000 } as any, { roles: ['cashier'], permissions: [] }));
+    expect(res?.error_code ?? res?.code).toBe('CASH_SESSION_REQUIRED_001');
+    expect(sessions.getActiveSession).not.toHaveBeenCalled();
     expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
   });
 

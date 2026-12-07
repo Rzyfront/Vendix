@@ -56,6 +56,8 @@ interface ReceivedLeg {
   payment_id: number;
   cents: number;
   store_payment_method_id: number | null;
+  /** Bank account of the advance: the retained portion is debited to the same one. */
+  bank_account_id: number | null;
   method_type: string | null;
   accounting_method: string | null;
   /**
@@ -161,7 +163,18 @@ export class ScheduledOrderRetentionService {
       return this.orderFlowService.cancelOrder(orderId, cancelDto as CancelOrderDto);
     }
 
-    const retained = retention_amount === undefined ? ctx.suggested_cents : toCents(retention_amount);
+    // P1-2 — retention needs the client's explicit confirmation: only the order
+    // detail shows the preview and sends `retention_amount`. Every other caller
+    // (POS, mobile app, list with credit note) sends `{ reason }` and its
+    // operator hands back the whole advance, so it stays today's cancellation.
+    if (retention_amount === undefined) {
+      this.logger.log(
+        `Order ${orderId}: retention policy "${ctx.policy.mode}" applies but no retention_amount was sent; refunding everything.`,
+      );
+      return this.orderFlowService.cancelOrder(orderId, cancelDto as CancelOrderDto);
+    }
+
+    const retained = toCents(retention_amount);
     if (retained > ctx.retainable_cents) {
       throw new VendixHttpException(ErrorCodes.SCHED_RETENTION_EXCEEDS);
     }
@@ -196,7 +209,10 @@ export class ScheduledOrderRetentionService {
     // Cash gate: a portion that re-enters the drawer needs the acting user's open session.
     let session: { id: number } | null = null;
     if (portions.some((p) => legById.get(p.payment_id)?.entered_drawer)) {
-      session = (await this.sessionsService.getActiveSession(userId ?? undefined)) as { id: number } | null;
+      // Without an acting user `getActiveSession` would pick any open session of the store.
+      session = userId
+        ? ((await this.sessionsService.getActiveSession(userId)) as { id: number } | null)
+        : null;
       if (!session) throw new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001);
     }
 
@@ -215,6 +231,9 @@ export class ScheduledOrderRetentionService {
           user_id: userId,
           now,
         });
+      }
+      if (fee) {
+        await this.annotatePendingRefunds(tx, orderId, portions, legById, fee.order_number);
       }
       await this.writeRetentionMetadata(tx, orderId, {
         ...base,
@@ -274,6 +293,7 @@ export class ScheduledOrderRetentionService {
         id: true,
         amount: true,
         state: true,
+        bank_account_id: true,
         store_payment_method_id: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true, display_name: true, processing_mode: true } } },
@@ -296,6 +316,7 @@ export class ScheduledOrderRetentionService {
         payment_id: p.id,
         cents: toCents(p.amount),
         store_payment_method_id: p.store_payment_method_id ?? null,
+        bank_account_id: p.bank_account_id ?? null,
         method_type: type,
         accounting_method: system?.display_name ?? null,
         not_retainable: this.isExcludedFromRetention(p.state, type, system?.processing_mode),
@@ -337,6 +358,39 @@ export class ScheduledOrderRetentionService {
       return shouldRecordCashMovement(type, mode);
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * P2-1 — the cancellation documents a pending refund for each non-cash leg by
+   * its gross amount (the GR order nets it). The operator who processes it from
+   * the refunds list must know how much actually goes back: say it in the notes.
+   * Amounts are untouched, so the accounting stays as the cancellation wrote it.
+   */
+  private async annotatePendingRefunds(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    portions: RetentionLeg[],
+    legById: Map<number, ReceivedLeg>,
+    feeOrderNumber: string,
+  ): Promise<void> {
+    for (const portion of portions) {
+      const leg = legById.get(portion.payment_id);
+      if (!leg || leg.entered_drawer || portion.cents <= 0) continue;
+      const refunds = await tx.refunds.findMany({
+        where: { order_id: orderId, payment_id: portion.payment_id, state: { in: ['requested', 'processing'] } },
+        select: { id: true, amount: true, notes: true },
+      });
+      for (const refund of refunds) {
+        const net = Math.max(0, toCents(refund.amount) - portion.cents);
+        const note =
+          `Retención del anticipo: ${amount(portion.cents)} de este pago se cobró como gastos de reserva ` +
+          `(orden ${feeOrderNumber}). Devolver al cliente ${amount(net)}.`;
+        await tx.refunds.update({
+          where: { id: refund.id },
+          data: { notes: refund.notes ? `${refund.notes}\n${note}` : note, updated_at: new Date() },
+        });
+      }
     }
   }
 
@@ -427,6 +481,7 @@ export class ScheduledOrderRetentionService {
           state: 'succeeded',
           paid_at: now,
           store_payment_method_id: leg.store_payment_method_id,
+          bank_account_id: leg.bank_account_id,
           transaction_id: `GR-${source.id}-${portion.payment_id}${suffix}`,
           gateway_response: {
             scheduled_order_retention: {

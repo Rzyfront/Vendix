@@ -41,6 +41,7 @@ export const ErrorCodes = {
   SCHED_RETENTION_REASON_REQUIRED: { code: 'SCHED_RETENTION_REASON_REQUIRED', httpStatus: 400, devMessage: 'Cambiar la retención sugerida exige indicar el motivo.' },
   SCHED_RETENTION_OVERRIDE_FORBIDDEN: { code: 'SCHED_RETENTION_OVERRIDE_FORBIDDEN', httpStatus: 403, devMessage: 'No tienes permiso para cambiar la retención sugerida del anticipo.' },
   SCHED_RETENTION_POLICY_INVALID: { code: 'SCHED_RETENTION_POLICY_INVALID', httpStatus: 400, devMessage: 'La política de cancelación no es válida: falta el porcentaje o el valor fijo a retener.' },
+  SCHED_RETENTION_REACTIVATE_BLOCKED: { code: 'SCHED_RETENTION_REACTIVATE_BLOCKED', httpStatus: 409, devMessage: 'Esta cancelación retuvo parte del anticipo en una orden de gastos de reserva: anúlala o reembólsala antes de reactivar el pedido.' },
 
   // Adiciones de producto
   OPT_DISABLED: { code: 'OPT_DISABLED', httpStatus: 400, devMessage: 'Las adiciones no están activas en esta tienda.' },

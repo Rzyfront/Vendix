@@ -154,4 +154,44 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect(tx.orders.update).not.toHaveBeenCalled();
     expect(emitter.emit).not.toHaveBeenCalled();
   });
+
+  // QUI-1015 — una cancelación que retuvo parte del anticipo dejó una orden
+  // `GR-<id>` cobrada y facturada. Reactivar el pedido sin reversarla cobraría
+  // al cliente la reserva y el pedido a la vez.
+  it('rechaza con SCHED_RETENTION_REACTIVATE_BLOCKED si la cancelación retuvo anticipo y la GR sigue viva', async () => {
+    const { service, tx, stock } = build();
+    const retainedNotes = JSON.stringify({
+      _flow_metadata: { previous_state: 'processing', retention: { amount: 30000, fee_order_id: 500, fee_order_number: 'GR-300' } },
+    });
+    tx.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.id === 500
+        ? { id: 500, state: 'finished' }
+        : { ...(await build().tx.orders.findFirst()), internal_notes: retainedNotes },
+    );
+
+    const error: any = await service
+      .reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)
+      .catch((e: unknown) => e);
+    expect(error.getResponse()).toMatchObject({
+      error_code: 'SCHED_RETENTION_REACTIVATE_BLOCKED',
+      details: { fee_order_id: 500, fee_order_number: 'GR-300' },
+    });
+    expect(stock.reserveStock).not.toHaveBeenCalled();
+    expect(tx.orders.update).not.toHaveBeenCalled();
+  });
+
+  it('reactiva como siempre si la orden GR de la retención ya fue anulada', async () => {
+    const { service, tx, stock } = build();
+    const retainedNotes = JSON.stringify({
+      _flow_metadata: { previous_state: 'processing', retention: { amount: 30000, fee_order_id: 500, fee_order_number: 'GR-300' } },
+    });
+    tx.orders.findFirst.mockImplementation(async (args: any) =>
+      args?.where?.id === 500
+        ? { id: 500, state: 'cancelled' }
+        : { ...(await build().tx.orders.findFirst()), internal_notes: retainedNotes },
+    );
+
+    await expect(service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)).resolves.toMatchObject({ state: 'processing' });
+    expect(stock.reserveStock).toHaveBeenCalled();
+  });
 });
