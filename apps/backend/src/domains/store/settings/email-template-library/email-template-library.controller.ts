@@ -18,6 +18,7 @@ import {
   CreateEmailTemplateDto,
   PreviewEmailTemplateDto,
   QueryEmailTemplatesDto,
+  TestSendEmailTemplateDto,
   UpdateEmailTemplateDto,
 } from './email-template-library.dto';
 
@@ -76,6 +77,19 @@ export class EmailTemplateLibraryController {
     return this.responseService.success(
       await this.library.update(id, dto),
       'Plantilla guardada',
+    );
+  }
+
+  @Post(':id/test-send')
+  @Permissions('store:email_templates:write')
+  async testSend(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: TestSendEmailTemplateDto,
+  ) {
+    const result = await this.library.testSend(id, dto.customer_id);
+    return this.responseService.success(
+      result,
+      `Te enviamos la prueba a ${result.sent_to}`,
     );
   }
 

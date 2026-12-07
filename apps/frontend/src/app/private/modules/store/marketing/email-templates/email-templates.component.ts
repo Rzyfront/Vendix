@@ -157,6 +157,20 @@ export class EmailTemplatesComponent {
     },
     { key: 'subject', label: 'Asunto', sortable: true, priority: 2 },
     {
+      key: 'has_design',
+      label: 'Tipo',
+      sortable: false,
+      priority: 2,
+      align: 'center',
+      badge: true,
+      badgeConfig: {
+        type: 'custom',
+        size: 'sm',
+        colorFn: (value: boolean) => (value ? '#1e8e4e' : '#6b7280'),
+      },
+      badgeTransform: (value: boolean) => (value ? 'Diseño visual' : 'HTML'),
+    },
+    {
       key: 'variables',
       label: 'Variables',
       sortable: false,
@@ -200,6 +214,12 @@ export class EmailTemplatesComponent {
     avatarFallbackIcon: 'mail',
     avatarShape: 'square',
     detailKeys: [
+      {
+        key: 'has_design',
+        label: 'Tipo',
+        icon: 'palette',
+        transform: (value: boolean) => (value ? 'Diseño visual' : 'HTML'),
+      },
       {
         key: 'variables',
         label: 'Variables',

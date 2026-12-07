@@ -6,6 +6,8 @@ import {
   EmailTemplateDetail,
   EmailTemplatePayload,
   EmailTemplatePreview,
+  EmailTemplatePreviewRequest,
+  EmailTemplateTestSendResult,
   EmailTemplateSummary,
   EmailTemplateVariableGroup,
 } from './email-templates.interface';
@@ -60,10 +62,18 @@ export class EmailTemplatesService {
     );
   }
 
-  preview(payload: { subject: string; body_html: string }) {
+  preview(payload: EmailTemplatePreviewRequest) {
     return this.http.post<ApiResponse<EmailTemplatePreview>>(
       `${this.apiUrl}/preview`,
       payload,
+    );
+  }
+
+  /** Sends the saved template to the current user (optionally with a real customer's data). */
+  testSend(id: number, customerId?: number) {
+    return this.http.post<ApiResponse<EmailTemplateTestSendResult>>(
+      `${this.apiUrl}/${id}/test-send`,
+      customerId ? { customer_id: customerId } : {},
     );
   }
 }

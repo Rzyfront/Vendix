@@ -22,6 +22,7 @@ export const ErrorCodes = {
   EMAIL_TEMPLATE_INACTIVE: { code: 'EMAIL_TEMPLATE_INACTIVE', httpStatus: 409, devMessage: 'La plantilla de correo está inactiva.' },
   EMAIL_TEMPLATE_DESIGN_INVALID: { code: 'EMAIL_TEMPLATE_DESIGN_INVALID', httpStatus: 400, devMessage: 'El diseño de la plantilla no es válido.' },
   EMAIL_TEMPLATE_NO_TEST_RECIPIENT: { code: 'EMAIL_TEMPLATE_NO_TEST_RECIPIENT', httpStatus: 400, devMessage: 'Tu usuario no tiene un correo para recibir la prueba.' },
+  EMAIL_TEMPLATE_TEST_RATE_LIMITED: { code: 'EMAIL_TEMPLATE_TEST_RATE_LIMITED', httpStatus: 429, devMessage: 'Alcanzaste el límite de 10 correos de prueba por hora. Inténtalo más tarde.' },
   EMAIL_TEMPLATE_TEST_SEND_FAILED: { code: 'EMAIL_TEMPLATE_TEST_SEND_FAILED', httpStatus: 502, devMessage: 'No se pudo enviar el correo de prueba. Inténtalo de nuevo.' },
   // QUI-1131 · Asignación de plantillas a flujos (producto, orden, campaña, workflow).
   TEMPLATE_ASSIGNMENT_INVALID: { code: 'TEMPLATE_ASSIGNMENT_INVALID', httpStatus: 400, devMessage: 'La asignación de plantilla no es válida.' },
