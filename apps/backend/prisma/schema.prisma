@@ -912,6 +912,44 @@ model fiscal_scope_audit_log {
   @@map("fiscal_scope_audit_log")
 }
 
+/// Historial append-only del onboarding fiscal (QUI-1081, hijo de QUI-680).
+/// Cada fila es UNA transición ocurrida (configuración iniciada, certificado
+/// cargado, set de pruebas aprobado, habilitado en producción, resolución de
+/// producción cargada). NO es estado: el estado actual se deriva SIEMPRE de
+/// `FiscalConfigChecklistService` + `FiscalProductionReadinessService`.
+/// Triggers de la migración bloquean UPDATE/DELETE/TRUNCATE.
+/// Sin FKs a propósito (dato de correlación): el historial sobrevive al borrado
+/// de la configuración DIAN o de la resolución que lo originó, y nunca bloquea
+/// esos borrados.
+model fiscal_onboarding_events {
+  id                    Int               @id @default(autoincrement())
+  organization_id       Int
+  /// NULL cuando la transición es de una configuración de organización
+  /// (`fiscal_scope = ORGANIZATION` sin tienda asociada).
+  store_id              Int?
+  /// Alcance fiscal de la organización AL MOMENTO del evento.
+  fiscal_scope          fiscal_scope_enum
+  accounting_entity_id  Int?
+  /// Unión cerrada en TypeScript (`FiscalOnboardingEventType`):
+  /// configuration_started | certificate_uploaded | test_set_passed |
+  /// production_enabled | production_resolution_loaded.
+  event_type            String            @db.VarChar(50)
+  dian_configuration_id Int?
+  /// invoicing | support_document | payroll | equivalent_document ...
+  configuration_type    String?           @db.VarChar(50)
+  invoice_resolution_id Int?
+  actor_user_id         Int?
+  /// 'http' | 'job' | 'system' (`FiscalOnboardingEventSource`).
+  actor_source          String            @db.VarChar(20)
+  payload               Json?
+  created_at            DateTime          @default(now()) @db.Timestamp(6)
+
+  @@index([organization_id, created_at(sort: Desc)])
+  @@index([store_id, created_at(sort: Desc)])
+  @@index([dian_configuration_id])
+  @@index([event_type])
+}
+
 model fiscal_status_audit_log {
   id                 Int                        @id @default(autoincrement())
   organization_id    Int

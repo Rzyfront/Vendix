@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { emitProductionResolutionLoaded } from '@common/constants/fiscal-onboarding-events';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
@@ -103,6 +105,9 @@ export class ResolutionsService {
     private readonly prisma: StorePrismaService,
     private readonly fiscalScope: FiscalScopeService,
     private readonly technicalKeyVault: TechnicalKeyVaultService,
+    // QUI-1081: historial del onboarding fiscal. Opcional para no romper a
+    // quien construye el servicio a mano (specs).
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   private getContext() {
@@ -376,6 +381,7 @@ export class ResolutionsService {
     this.logger.log(
       `Resolution ${resolution.resolution_number} created (prefix: ${resolution.prefix}, range: ${resolution.range_from}-${resolution.range_to})`,
     );
+    emitProductionResolutionLoaded(this.events, resolution, 'manual');
     if (deactivated_resolution_ids.length > 0) {
       this.logger.log(
         `Resolution #${resolution.id} (${document_type}) activated: deactivated previous active series ${deactivated_resolution_ids.join(', ')}`,

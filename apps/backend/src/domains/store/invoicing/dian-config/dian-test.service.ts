@@ -1,5 +1,7 @@
 import { withJobOrigin } from '../../../../common/queue/job-origin';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { emitFiscalOnboardingTransition } from '@common/constants/fiscal-onboarding-events';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
@@ -228,7 +230,48 @@ export class DianTestService {
     // organización y plataforma) porque las tres superficies comparten ESTE
     // servicio, no una copia por dominio.
     @InjectQueue('dian-test-set') private readonly testSetQueue: Queue,
+    // QUI-1081: historial del onboarding fiscal. Opcional para no romper a
+    // quien construye el servicio a mano (specs).
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
+
+  /**
+   * QUI-1081: registra «set de pruebas aprobado» solo cuando la DIAN acaba de
+   * aprobarlo y la configuración no lo tenía ya (ni estaba habilitada). Los
+   * reenvíos y sondeos posteriores no duplican el evento.
+   */
+  private recordTestSetPassed(
+    config: {
+      id: number;
+      organization_id: number;
+      store_id: number | null;
+      accounting_entity_id: number | null;
+      configuration_type: string | null;
+      enablement_status: string | null;
+      environment: string | null;
+    },
+    via: 'run_test_set' | 'check_test_set_status',
+  ): void {
+    if (
+      config.enablement_status === 'test_set_passed' ||
+      config.enablement_status === 'enabled'
+    ) {
+      return;
+    }
+    emitFiscalOnboardingTransition(this.events, {
+      event_type: 'test_set_passed',
+      organization_id: config.organization_id,
+      store_id: config.store_id,
+      accounting_entity_id: config.accounting_entity_id,
+      dian_configuration_id: config.id,
+      configuration_type: config.configuration_type,
+      payload: {
+        previous_status: config.enablement_status,
+        environment: config.environment,
+        via,
+      },
+    });
+  }
 
   /**
    * Devuelve el event loop al resto del proceso durante UN turno de macrotarea.
@@ -2324,6 +2367,10 @@ export class DianTestService {
       },
     });
 
+    if (!diagnostic && may_write_enablement && success) {
+      this.recordTestSetPassed(config, 'run_test_set');
+    }
+
     await this.createAuditLog(config.id, {
       // Acción propia: en la historia de auditoría una validación sincrónica no
       // debe leerse como un intento de habilitación.
@@ -2617,6 +2664,10 @@ export class DianTestService {
         ...(success && { enablement_evidence: result_data }),
       },
     });
+
+    if (success) {
+      this.recordTestSetPassed(config, 'check_test_set_status');
+    }
 
     // Sobre la prueba DURABLE, con los valores que ACABAN de escribirse.
     //

@@ -1,4 +1,6 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { emitFiscalOnboardingTransition } from '@common/constants/fiscal-onboarding-events';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { EncryptionService } from '../../../../common/services/encryption.service';
@@ -35,6 +37,9 @@ export class OrgDianConfigService {
     private readonly prisma: OrganizationPrismaService,
     private readonly encryption: EncryptionService,
     private readonly fiscalScope: FiscalScopeService,
+    // QUI-1081: historial del onboarding fiscal. Opcional para no romper a
+    // quien construye el servicio a mano (specs).
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   private requireOrganizationId(): number {
@@ -300,6 +305,33 @@ export class OrgDianConfigService {
       );
     }
 
+    emitFiscalOnboardingTransition(this.events, {
+      event_type: 'configuration_started',
+      organization_id: config.organization_id,
+      store_id: config.store_id,
+      accounting_entity_id: config.accounting_entity_id,
+      dian_configuration_id: config.id,
+      configuration_type: config.configuration_type,
+      payload: {
+        environment: config.environment,
+        operation_mode: config.operation_mode,
+      },
+    });
+    if (inheritable) {
+      emitFiscalOnboardingTransition(this.events, {
+        event_type: 'certificate_uploaded',
+        organization_id: config.organization_id,
+        store_id: config.store_id,
+        accounting_entity_id: config.accounting_entity_id,
+        dian_configuration_id: config.id,
+        configuration_type: config.configuration_type,
+        payload: {
+          certificate_source: 'inherited',
+          inherited_from_dian_configuration_id: inheritable.source.id,
+        },
+      });
+    }
+
     this.logger.log(
       `DIAN config "${dto.name}" created for org ${organization_id}` +
         (resolved_store_id === null
@@ -465,6 +497,18 @@ export class OrgDianConfigService {
       });
 
     this.logger.log(`Certificate updated for DIAN config ${id} (org ${organization_id})`);
+    emitFiscalOnboardingTransition(this.events, {
+      event_type: 'certificate_uploaded',
+      organization_id: updated.organization_id,
+      store_id: updated.store_id,
+      accounting_entity_id: updated.accounting_entity_id,
+      dian_configuration_id: updated.id,
+      configuration_type: updated.configuration_type,
+      payload: {
+        certificate_source: 'manual_upload_validated',
+        replaced_previous: Boolean(config.certificate_s3_key),
+      },
+    });
 
     return this.maskSensitiveFields(updated);
   }

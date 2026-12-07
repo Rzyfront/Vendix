@@ -1,4 +1,6 @@
-import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { emitProductionResolutionLoaded } from '@common/constants/fiscal-onboarding-events';
 
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -297,6 +299,9 @@ export class DianNumberingRangeService {
     private readonly prisma: StorePrismaService,
     private readonly dian_test_service: DianTestService,
     private readonly technicalKeyVault: TechnicalKeyVaultService,
+    // QUI-1081: historial del onboarding fiscal. Opcional para no romper a
+    // quien construye el servicio a mano (specs).
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   /**
@@ -1099,6 +1104,7 @@ export class DianNumberingRangeService {
     this.logger.log(
       `Resolución ${created.resolution_number} (prefijo ${created.prefix}) creada desde GetNumberingRange, config ${config_id}`,
     );
+    emitProductionResolutionLoaded(this.events, created, 'dian_numbering_sync');
 
     return {
       resolution_id: created.id,
