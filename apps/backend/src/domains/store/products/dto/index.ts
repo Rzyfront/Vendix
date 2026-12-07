@@ -24,6 +24,7 @@ import {
   ValidateNested,
   IsNotEmpty,
   Matches,
+  ArrayMinSize,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -251,6 +252,24 @@ export class SaleUomDto {
 }
 
 
+/**
+ * QUI-432 — one product included in a combo, edited from the product form.
+ * Saved as an item of the product's base recipe (see ComboComponentsService).
+ */
+export class ComboItemDto {
+  @ApiPropertyOptional({ description: 'Producto incluido en el combo.', example: 45 })
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  product_id: number;
+
+  @ApiPropertyOptional({ description: 'Cantidad de ese producto por cada combo.', example: 2 })
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001)
+  @Type(() => Number)
+  quantity: number;
+}
+
 export class CreateProductDto {
   /**
    * Subcuenta PUC de ingreso propia del producto. `null`/ausente ⇒ el asiento
@@ -448,6 +467,19 @@ export class CreateProductDto {
   @IsBoolean()
   @Type(() => Boolean)
   is_combo?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'QUI-432: productos que incluye el combo (con cantidades). Solo aplica con is_combo=true; reemplaza los productos incluidos actuales.',
+    type: [ComboItemDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => ComboItemDto)
+  combo_items?: ComboItemDto[];
 
   @ApiPropertyOptional({
     description:
@@ -1151,6 +1183,19 @@ export class UpdateProductDto {
   @IsBoolean()
   @Type(() => Boolean)
   is_combo?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'QUI-432: productos que incluye el combo (con cantidades). Solo aplica con is_combo=true; reemplaza los productos incluidos actuales.',
+    type: [ComboItemDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => ComboItemDto)
+  combo_items?: ComboItemDto[];
 
   @ApiPropertyOptional({
     description:

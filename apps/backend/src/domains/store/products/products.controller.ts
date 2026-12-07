@@ -21,6 +21,7 @@ import { ProductVariantService } from './services/product-variant.service';
 import {
   CreateProductDto,
   UpdateProductDto,
+  ComboItemDto,
   CreateProductVariantDto,
   UpdateProductVariantDto,
   ProductImageDto,
@@ -31,6 +32,7 @@ import {
   UpdateProductPromotionsDto,
   LogSearchSelectionDto,
 } from './dto';
+import { ComboComponentsService } from '../recipes/combo-components.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { Req } from '@nestjs/common';
@@ -50,7 +52,27 @@ export class ProductsController {
     private readonly productVariantService: ProductVariantService,
     private readonly responseService: ResponseService,
     private readonly aiScanJobService: AiScanJobService,
+    private readonly comboComponents: ComboComponentsService,
   ) {}
+
+  /**
+   * QUI-432: after the product is saved, its combo components (when sent and
+   * the product is a combo) replace the items of its base recipe. Returned
+   * with the product so the form shows exactly what was stored.
+   */
+  private async applyComboItems(
+    product: any,
+    isComboRequested: boolean | undefined,
+    items: ComboItemDto[] | undefined,
+  ) {
+    const isCombo = product?.is_combo ?? isComboRequested;
+    if (!items || !product?.id || isCombo !== true) return product;
+    const combo_items = await this.comboComponents.syncComponents(
+      product.id,
+      items,
+    );
+    return { ...product, combo_items };
+  }
   @ApiOperation({
     summary:
       'Redactar con IA la descripción comercial de un producto a partir de su nombre y sus datos',
@@ -174,7 +196,12 @@ export class ProductsController {
     @Req() req: AuthenticatedRequest,
   ) {
     try {
-      const result = await this.productsService.create(createProductDto);
+      const { combo_items, ...productDto } = createProductDto;
+      const result = await this.applyComboItems(
+        await this.productsService.create(productDto as CreateProductDto),
+        productDto.is_combo,
+        combo_items,
+      );
       return this.responseService.created(
         result,
         'Producto creado exitosamente',
@@ -352,7 +379,15 @@ export class ProductsController {
   @Permissions('store:products:read')
   async findOne(@Param('id', ParseIntPipe) id: number) {
     try {
-      const result = await this.productsService.findOne(id);
+      const product = await this.productsService.findOne(id);
+      // QUI-432: the combo form reopens with the products it includes.
+      const result =
+        product?.is_combo === true
+          ? {
+              ...product,
+              combo_items: await this.comboComponents.getComponents(id),
+            }
+          : product;
       return this.responseService.success(
         result,
         'Producto obtenido exitosamente',
@@ -424,7 +459,12 @@ export class ProductsController {
     @Body() updateProductDto: UpdateProductDto,
   ) {
     try {
-      const result = await this.productsService.update(id, updateProductDto);
+      const { combo_items, ...productDto } = updateProductDto;
+      const result = await this.applyComboItems(
+        await this.productsService.update(id, productDto as UpdateProductDto),
+        productDto.is_combo,
+        combo_items,
+      );
       return this.responseService.updated(
         result,
         'Producto actualizado exitosamente',

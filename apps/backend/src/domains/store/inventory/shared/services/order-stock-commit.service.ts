@@ -142,6 +142,12 @@ interface CommitLine {
   location_id_override?: number | null;
   /** Resolved manual serial selection for this line (POS). */
   posSelection?: PosSelection;
+  /**
+   * QUI-432: a combo component line. Its combo line was already claimed
+   * (`inventory_committed`), so the per-line claim is skipped while the
+   * movement still points at the combo's `order_item_id`.
+   */
+  skip_claim?: boolean;
 }
 
 /**
@@ -335,6 +341,7 @@ export class OrderStockCommitService {
                 product_type: true,
                 requires_serial_numbers: true,
                 name: true,
+                is_combo: true,
               },
             },
             product_variants: {
@@ -441,6 +448,26 @@ export class OrderStockCommitService {
         addonToStock,
       );
 
+      // QUI-432: outside restaurants a combo (`is_combo` + active recipe)
+      // deducts the stock of each included product, never its own.
+      // Restaurants keep their kitchen flow untouched.
+      if (!isRestaurant && item.products?.is_combo === true) {
+        const combo = await this.commitComboComponents(
+          item,
+          opts,
+          orderId,
+          (order as any).store_id,
+          addonPool,
+          addonToStock,
+          tx,
+        );
+        if (combo.handled) {
+          totalCost += combo.cost;
+          if (combo.committed) committedItemCount++;
+          continue;
+        }
+      }
+
       const effectiveTracking =
         item.product_variants?.track_inventory_override ??
         item.products?.track_inventory ??
@@ -519,6 +546,129 @@ export class OrderStockCommitService {
           }
         : {}),
     };
+  }
+
+  /**
+   * QUI-432 — a combo sold outside a restaurant deducts the products it
+   * includes (its active recipe, exploded with the same batch-aware BOM the
+   * kitchen and the add-ons use), never its own stock. Each component goes
+   * through {@link processLine}, so allocation across sellable locations, the
+   * oversell policy (`INV_STOCK_002` naming the missing component), serials and
+   * costing are exactly those of a normal line. The combo line is claimed once
+   * (`inventory_committed`) before any component moves, so a repeat commit is a
+   * no-op. Returns `handled: false` when the combo has no active recipe (or
+   * goes to production): the caller then keeps today's own-stock behavior.
+   */
+  private async commitComboComponents(
+    item: any,
+    opts: CommitOpts,
+    orderId: number,
+    storeId: number,
+    pool: Map<any, any>,
+    addonToStock: AddonToStock,
+    tx: Prisma.TransactionClient,
+  ): Promise<{ handled: boolean; cost: number; committed: boolean }> {
+    const notHandled = { handled: false, cost: 0, committed: false };
+    if (
+      !this.recipes ||
+      !this.stockValidator ||
+      item.fulfillment_destination === 'production'
+    ) {
+      return notHandled;
+    }
+    const resolvers = createBatchAwareExploders({
+      recipes: this.recipes,
+      stockValidator: this.stockValidator,
+      stockLevelManager: this.stockLevelManager,
+      client: tx,
+      pool,
+      addonToStock,
+    });
+    const recipeId = await resolvers.findRecipe(
+      item.product_id,
+      item.product_variant_id ?? null,
+    );
+    if (!recipeId) return notHandled;
+
+    const done = { handled: true, cost: 0, committed: false };
+    if (
+      item.cancelled_at != null ||
+      item.inventory_committed === true ||
+      item.inventory_consumed_at_fire === true
+    ) {
+      return done;
+    }
+    const units = Number(item.stock_units_consumed ?? item.quantity);
+    if (!Number.isFinite(units) || units <= 0) return done;
+
+    const db: any = tx;
+    const claimed = await db.order_items.updateMany({
+      where: { id: item.id, inventory_committed: false },
+      data: { inventory_committed: true, inventory_committed_at: new Date() },
+    });
+    if (claimed.count === 0) return done;
+
+    // A combo line may hold a reservation of its own (tracked combo reserved
+    // at checkout): consume it without touching on_hand — the combo itself
+    // never leaves the shelf, its components do.
+    await this.stockLevelManager.releaseReservationQuantity(
+      'order',
+      orderId,
+      item.product_id,
+      item.product_variant_id ?? null,
+      units,
+      'consumed',
+      tx,
+      { decrementOnHand: false },
+    );
+
+    const totals = new Map<number, number>();
+    for (const leaf of await resolvers.explode(recipeId, units)) {
+      const qty = Number(leaf.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      totals.set(
+        leaf.component_product_id,
+        (totals.get(leaf.component_product_id) ?? 0) + qty,
+      );
+    }
+    if (totals.size === 0) return { handled: true, cost: 0, committed: true };
+
+    const components: Array<{
+      id: number;
+      name: string | null;
+      track_inventory: boolean | null;
+      product_type: string | null;
+    }> = await db.products.findMany({
+      where: { id: { in: [...totals.keys()] } },
+      select: { id: true, name: true, track_inventory: true, product_type: true },
+    });
+    const byId = new Map(components.map((c) => [c.id, c]));
+
+    let cost = 0;
+    for (const [componentId, quantity] of totals) {
+      const component = byId.get(componentId);
+      const res = await this.processLine(
+        {
+          product_id: componentId,
+          product_variant_id: null,
+          quantity,
+          track_inventory: component?.track_inventory === true,
+          product_type: component?.product_type ?? null,
+          product_name: component?.name ?? null,
+          // The movement points at the combo line; the claim already happened.
+          order_item_id: item.id,
+          skip_claim: true,
+        },
+        { ...opts, reason: `${opts.reason} · combo ${item.products?.name ?? item.product_id}` },
+        'order',
+        orderId,
+        false,
+        storeId,
+        tx,
+      );
+      cost += res.cost;
+    }
+    return { handled: true, cost, committed: true };
   }
 
   /**
@@ -871,7 +1021,7 @@ export class OrderStockCommitService {
     //    non-blocking, no serials) the conditional UPDATE serializes on its own
     //    and there is no post-claim throw to undo. Lines with no order_item_id
     //    (pure standalone remisión) keep their listener-side idempotency guard.
-    if (line.order_item_id != null) {
+    if (line.order_item_id != null && !line.skip_claim) {
       const claimed = await db.order_items.updateMany({
         where: { id: line.order_item_id, inventory_committed: false },
         data: {

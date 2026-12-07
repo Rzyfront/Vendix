@@ -1420,6 +1420,9 @@ export class ProductsService {
         variants,
         enabled_price_tier_ids,
         sale_uoms,
+        // QUI-432: los productos del combo no son columnas de `products`; los
+        // guarda ComboComponentsService desde el controlador.
+        combo_items: _comboItems,
         ...productData
         // Igual que `update()`: se destructura `sanitizedDto`, no el DTO
         // original; si no, las neutralizaciones de insumo y de naturaleza de
@@ -4834,6 +4837,8 @@ export class ProductsService {
         enabled_price_tier_ids,
         sale_uoms,
         price, // Exclude as it's not in DB
+        // QUI-432: igual que en create, no es columna de `products`.
+        combo_items: _comboItems,
         ...productData
       } = sanitizedDto as UpdateProductDto & { price?: number };
 

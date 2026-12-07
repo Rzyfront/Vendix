@@ -17,6 +17,7 @@ import {
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { AiScanJobService } from '@common/ai-scan-jobs';
+import { ComboComponentsService } from '../recipes/combo-components.service';
 
 describe('ProductsController', () => {
   let controller: ProductsController;
@@ -47,6 +48,11 @@ describe('ProductsController', () => {
     createVariant: jest.fn(),
     updateVariant: jest.fn(),
     removeVariant: jest.fn(),
+  };
+
+  const mockComboComponents = {
+    getComponents: jest.fn(),
+    syncComponents: jest.fn(),
   };
 
   const mockResponseService = {
@@ -87,6 +93,7 @@ describe('ProductsController', () => {
           provide: ResponseService,
           useValue: mockResponseService,
         },
+        { provide: ComboComponentsService, useValue: mockComboComponents },
       ],
     })
       .overrideGuard(PermissionsGuard)
@@ -345,6 +352,74 @@ describe('ProductsController', () => {
         updatedProduct,
         'Producto actualizado exitosamente',
       );
+    });
+  });
+
+  describe('COMBO COMPONENTS (QUI-432)', () => {
+    const comboItems = [
+      { product_id: 201, quantity: 1 },
+      { product_id: 202, quantity: 2 },
+    ];
+    const stored = [
+      { product_id: 201, quantity: 1, name: 'Hamburguesa', sku: null },
+      { product_id: 202, quantity: 2, name: 'Gaseosa', sku: null },
+    ];
+
+    it('create saves the product without combo_items, then stores its components', async () => {
+      mockProductsService.create.mockResolvedValue({ id: 5, name: 'Combo', is_combo: true });
+      mockComboComponents.syncComponents.mockResolvedValue(stored);
+
+      await controller.create(
+        { name: 'Combo', base_price: 20000, is_combo: true, combo_items: comboItems } as CreateProductDto,
+        mockRequest,
+      );
+
+      expect(service.create).toHaveBeenCalledWith({ name: 'Combo', base_price: 20000, is_combo: true });
+      expect(mockComboComponents.syncComponents).toHaveBeenCalledWith(5, comboItems);
+      expect(responseService.created).toHaveBeenCalledWith(
+        { id: 5, name: 'Combo', is_combo: true, combo_items: stored },
+        'Producto creado exitosamente',
+      );
+    });
+
+    it('update stores the components of a combo', async () => {
+      mockProductsService.update.mockResolvedValue({ id: 5, is_combo: true });
+      mockComboComponents.syncComponents.mockResolvedValue(stored);
+
+      await controller.update(5, { combo_items: comboItems } as UpdateProductDto);
+
+      expect(service.update).toHaveBeenCalledWith(5, {});
+      expect(mockComboComponents.syncComponents).toHaveBeenCalledWith(5, comboItems);
+    });
+
+    it('components are ignored when the saved product is not a combo', async () => {
+      mockProductsService.update.mockResolvedValue({ id: 5, is_combo: false });
+
+      await controller.update(5, { is_combo: false, combo_items: comboItems } as UpdateProductDto);
+
+      expect(mockComboComponents.syncComponents).not.toHaveBeenCalled();
+    });
+
+    it('an update without combo_items never touches the components', async () => {
+      mockProductsService.update.mockResolvedValue({ id: 5, is_combo: true });
+
+      await controller.update(5, { name: 'Combo grande' } as UpdateProductDto);
+
+      expect(mockComboComponents.syncComponents).not.toHaveBeenCalled();
+    });
+
+    it('the detail of a combo includes its components; other products do not', async () => {
+      mockProductsService.findOne.mockResolvedValueOnce({ id: 5, is_combo: true });
+      mockComboComponents.getComponents.mockResolvedValue(stored);
+      await controller.findOne(5);
+      expect(responseService.success).toHaveBeenCalledWith(
+        { id: 5, is_combo: true, combo_items: stored },
+        'Producto obtenido exitosamente',
+      );
+
+      mockProductsService.findOne.mockResolvedValueOnce({ id: 6, is_combo: false });
+      await controller.findOne(6);
+      expect(mockComboComponents.getComponents).toHaveBeenCalledTimes(1);
     });
   });
 
