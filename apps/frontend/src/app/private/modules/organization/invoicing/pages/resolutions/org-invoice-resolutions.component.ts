@@ -60,6 +60,11 @@ import {
   OrgResolutionPayload,
   OrgResolutionRow,
 } from '../../services/org-invoicing.service';
+import {
+  renewalCandidates,
+  renewalOptionLabel,
+  suggestedPredecessor,
+} from './resolution-renewal.util';
 
 @Component({
   selector: 'vendix-org-invoice-resolutions',
@@ -290,6 +295,15 @@ import {
             />
           </div>
 
+          @if (showRenewalField()) {
+            <app-selector
+              label="Reemplaza a la resolución"
+              helpText="Se proponen las tiendas de la resolución que reemplaza. Revísalas y guarda; puedes cambiarlas."
+              [options]="renewalOptions()"
+              [formControl]="replacesControl"
+            />
+          }
+
           @if (showEstablishmentField()) {
             <app-multi-selector
               label="Establecimiento"
@@ -418,11 +432,32 @@ export class OrgInvoiceResolutionsComponent {
     this.orgStores().map((store) => ({ value: store.id, label: store.name })),
   );
   readonly establishmentControl = new FormControl<number[]>([], { nonNullable: true });
+  /**
+   * QUI-1141 · Resolución que la nueva reemplaza (renovación). Elegirla copia
+   * sus tiendas al establecimiento; `0` = ninguna (resolución nueva).
+   */
+  readonly replacesControl = new FormControl<number>(0, { nonNullable: true });
+  private readonly renewalRows = computed(() =>
+    renewalCandidates(this.rows(), this.selectedType(), new Date()),
+  );
+  readonly renewalOptions = computed(() => [
+    { value: 0, label: 'Ninguna (resolución nueva)' },
+    ...this.renewalRows().map((row) => ({
+      value: row.id,
+      label: renewalOptionLabel(row, new Date()),
+    })),
+  ]);
   readonly showEstablishmentField = computed(
     () =>
       this.isOrgScope() &&
       isFiscalDocumentType(this.selectedType()) &&
       requirementsFor(this.selectedType() as FiscalDocumentType).requires_authorized_range,
+  );
+  readonly showRenewalField = computed(
+    () =>
+      !this.editingResolution() &&
+      this.showEstablishmentField() &&
+      this.renewalRows().length > 0,
   );
   readonly canCreate = computed(
     () => !this.requiresStoreSelector() || !!this.selectedStoreId(),
@@ -672,6 +707,14 @@ export class OrgInvoiceResolutionsComponent {
         this.applyTypeRules();
       });
 
+    // QUI-1141 · Elegir la resolución reemplazada propone sus mismas tiendas.
+    this.replacesControl.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((id) => {
+        const row = this.renewalRows().find((candidate) => candidate.id === id);
+        this.establishmentControl.setValue(row ? [...(row.establishment_store_ids ?? [])] : []);
+      });
+
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((params) => {
@@ -698,7 +741,11 @@ export class OrgInvoiceResolutionsComponent {
     if (!this.resolutionModalOpen() || !this.showEstablishmentField()) return;
     const storeId = Number(establishmentStoreId);
     if (Number.isInteger(storeId) && storeId > 0) {
+      // El enlace trae la tienda exacta: manda sobre la renovación propuesta.
+      this.replacesControl.setValue(0, { emitEvent: false });
       this.establishmentControl.setValue([storeId]);
+      // Treated as a manual pick: changing the type keeps it.
+      this.establishmentControl.markAsDirty();
     }
   }
 
@@ -761,6 +808,7 @@ export class OrgInvoiceResolutionsComponent {
     );
     this.selectedType.set(docType);
     this.establishmentControl.setValue([]);
+    this.establishmentControl.markAsPristine();
     this.applyTypeRules();
     this.resolutionModalOpen.set(true);
   }
@@ -858,8 +906,27 @@ export class OrgInvoiceResolutionsComponent {
         clearIfSeeded(c.resolution_date, prev.resolution_date, '');
         this.seededInternal = null;
       }
+      this.proposeRenewal();
     }
     this.resolutionForm.updateValueAndValidity();
+  }
+
+  /**
+   * QUI-1141 · En un alta propone la resolución que la nueva reemplaza (la
+   * vencida, agotada, inactiva o por vencer del mismo tipo) y,
+   * con ella, sus mismas tiendas. Sin candidata clara no propone nada.
+   */
+  private proposeRenewal(): void {
+    // Stores the user already picked by hand win: changing the type must not
+    // wipe them. The proposal only fills an untouched field.
+    if (this.establishmentControl.dirty) {
+      this.replacesControl.setValue(0, { emitEvent: false });
+      return;
+    }
+    const predecessor = this.showEstablishmentField()
+      ? suggestedPredecessor(this.rows(), this.selectedType(), new Date())
+      : null;
+    this.replacesControl.setValue(predecessor?.id ?? 0);
   }
 
   submitResolution(): void {
