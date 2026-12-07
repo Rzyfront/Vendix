@@ -14,6 +14,7 @@ import {
   CarteraDashboard,
   AgingReport,
   PaginatedResponse,
+  ApBankExportResult,
 } from '../../../store/accounting/interfaces/cartera.interface';
 
 /**
@@ -193,10 +194,9 @@ export class OrgCarteraService {
   batchExportAp(
     filters?: { supplier_ids?: number[]; date_from?: string; date_to?: string },
     storeId?: number | string | null,
-  ): Observable<Blob> {
-    return this.http.post(`${this.ap_url}/batch-export`, filters || {}, {
+  ): Observable<{ data: ApBankExportResult }> {
+    return this.http.post<{ data: ApBankExportResult }>(`${this.ap_url}/batch-export`, filters || {}, {
       params: this.toParams({ store_id: storeId }),
-      responseType: 'blob',
     });
   }
 
