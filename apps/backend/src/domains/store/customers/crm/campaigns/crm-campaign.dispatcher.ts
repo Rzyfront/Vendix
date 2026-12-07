@@ -260,7 +260,7 @@ export class CrmCampaignDispatcher {
         return 0;
       }
     }
-    const storeTokens = await this.storeTokens(campaign.store_id);
+    const storeTokens = await this.storeTokens(campaign.store_id, campaign.coupon_id);
     let parts: CampaignTemplateParts | null = null;
     if (channel === 'whatsapp' && content.template_name) {
       const loaded = await this.templateParts(campaign, content);
@@ -512,12 +512,18 @@ export class CrmCampaignDispatcher {
     } as Prisma.InputJsonValue;
   }
 
-  /** Store data and send date of the catalog (`{store.phone}`), once per campaign. */
-  private async storeTokens(storeId: number): Promise<Record<string, string>> {
+  /**
+   * Store data, send date and (QUI-1132) the campaign coupon of the catalog
+   * (`{store.phone}`, `{promotion.code}`), once per campaign.
+   */
+  private async storeTokens(
+    storeId: number,
+    couponId?: number | null,
+  ): Promise<Record<string, string>> {
     try {
-      const data = await this.tokens.resolve(storeId, {});
+      const data = await this.tokens.resolve(storeId, couponId ? { coupon_id: couponId } : {});
       const flat: Record<string, string> = {};
-      for (const group of ['store', 'extra'] as const) {
+      for (const group of ['store', 'promotion', 'extra'] as const) {
         const values = (data[group] ?? {}) as Record<string, unknown>;
         for (const [key, value] of Object.entries(values)) {
           if (typeof value === 'string' && value) flat[`${group}.${key}`] = value;

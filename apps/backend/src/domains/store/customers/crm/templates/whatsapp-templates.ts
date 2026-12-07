@@ -86,13 +86,15 @@ export function normalizeWaTemplateStatus(value: unknown): WaTemplateStatus {
 
 /**
  * Where a message is sent from decides which business data exists:
- * a campaign only knows the customer and the store; an order event also the
- * order; "product acquired" also the product; a booking the booking.
+ * a campaign knows the customer, the store and its coupon; an order event
+ * also the order and its booking; "product acquired" also the product; a
+ * Flujos node whatever its trigger passes, a hotel stay (`stay.*`) included.
  */
 export type WaTemplateTokenGroup =
   | 'customer'
   | 'order'
   | 'booking'
+  | 'stay'
   | 'product'
   | 'promotion'
   | 'store'
@@ -113,13 +115,18 @@ export const WA_TEMPLATE_TOKEN_GROUP_LABEL: Record<WaTemplateTokenGroup, string>
   customer: 'Cliente',
   order: 'Orden',
   booking: 'Reserva',
+  stay: 'Estadía (hotel)',
   product: 'Producto',
   promotion: 'Promoción',
   store: 'Tienda',
   extra: 'Otros',
 };
 
-/** Closed catalog of business data a variable can be bound to. */
+/**
+ * Closed catalog of business data a variable can be bound to. Same keys as the
+ * shared `TemplateTokenResolver` and the email variables (QUI-1131); the
+ * fallbacks are never empty because Meta rejects empty parameters.
+ */
 export const WA_TEMPLATE_TOKENS: readonly WaTemplateToken[] = [
   { token: 'customer.first_name', label: 'Nombre', group: 'customer', sample: 'María', fallback: 'cliente' },
   { token: 'customer.last_name', label: 'Apellido', group: 'customer', sample: 'García', fallback: '-' },
@@ -127,28 +134,66 @@ export const WA_TEMPLATE_TOKENS: readonly WaTemplateToken[] = [
   { token: 'customer.email', label: 'Correo', group: 'customer', sample: 'maria@correo.com', fallback: 'tu correo' },
   { token: 'customer.phone', label: 'Teléfono', group: 'customer', sample: '300 123 4567', fallback: 'tu teléfono' },
   { token: 'customer.document_number', label: 'Documento', group: 'customer', sample: '1020304050', fallback: 'tu documento' },
+  { token: 'customer.segment', label: 'Segmento', group: 'customer', sample: 'Clientes frecuentes', fallback: 'nuestros clientes' },
+  { token: 'customer.balance', label: 'Saldo a favor', group: 'customer', sample: '$ 25.000', fallback: 'tu saldo' },
   { token: 'order.number', label: 'Número', group: 'order', sample: 'ORD-001245', fallback: 'tu pedido' },
   { token: 'order.total', label: 'Total', group: 'order', sample: '$ 185.900', fallback: 'el total de tu compra' },
   { token: 'order.status', label: 'Estado', group: 'order', sample: 'Entregada', fallback: 'en proceso' },
   { token: 'order.date', label: 'Fecha', group: 'order', sample: '6 de diciembre de 2026', fallback: 'la fecha de tu compra' },
   { token: 'order.items_count', label: 'Cantidad de ítems', group: 'order', sample: '3', fallback: 'varios' },
   { token: 'order.items_summary', label: 'Resumen de ítems', group: 'order', sample: '2 × Camiseta, 1 × Gorra', fallback: 'tus productos' },
+  { token: 'order.url', label: 'Enlace a la orden', group: 'order', sample: 'https://tiendademo.vendix.com/orden/ORD-001245', fallback: 'tu cuenta en nuestra tienda' },
+  { token: 'order.payment_method', label: 'Método de pago', group: 'order', sample: 'Tarjeta de crédito', fallback: 'el método elegido' },
+  { token: 'order.balance_due', label: 'Saldo pendiente', group: 'order', sample: '$ 35.900', fallback: '$ 0' },
+  { token: 'order.shipping_address', label: 'Dirección de envío', group: 'order', sample: 'Carrera 7 # 12-40, Riohacha', fallback: 'la dirección acordada' },
+  { token: 'order.shipping_method', label: 'Método de envío', group: 'order', sample: 'Envío nacional', fallback: 'el envío elegido' },
+  { token: 'order.carrier', label: 'Transportadora', group: 'order', sample: 'Servientrega', fallback: 'nuestra transportadora' },
+  { token: 'order.scheduled_date', label: 'Fecha de entrega programada', group: 'order', sample: '24 de diciembre de 2026', fallback: 'la fecha acordada' },
+  { token: 'order.scheduled_slot', label: 'Franja de entrega', group: 'order', sample: '10:00 – 12:00', fallback: 'la franja acordada' },
   { token: 'booking.service', label: 'Servicio', group: 'booking', sample: 'Limpieza facial', fallback: 'tu servicio' },
   { token: 'booking.date', label: 'Fecha', group: 'booking', sample: '15 de diciembre de 2026', fallback: 'la fecha acordada' },
   { token: 'booking.time', label: 'Hora', group: 'booking', sample: '10:00 a. m.', fallback: 'la hora acordada' },
+  { token: 'booking.provider', label: 'Profesional', group: 'booking', sample: 'Ana López', fallback: 'nuestro equipo' },
   { token: 'booking.number', label: 'Número', group: 'booking', sample: 'BK-001234', fallback: 'tu reserva' },
+  { token: 'booking.duration', label: 'Duración', group: 'booking', sample: '90 minutos', fallback: 'la duración acordada' },
+  { token: 'booking.location', label: 'Lugar del servicio', group: 'booking', sample: 'Calle 10 # 5-20, Riohacha', fallback: 'el lugar acordado' },
+  { token: 'booking.status', label: 'Estado', group: 'booking', sample: 'Confirmada', fallback: 'en proceso' },
+  { token: 'booking.price', label: 'Precio', group: 'booking', sample: '$ 120.000', fallback: 'el valor acordado' },
+  { token: 'booking.deposit_paid', label: 'Anticipo pagado', group: 'booking', sample: '$ 40.000', fallback: '$ 0' },
+  { token: 'booking.balance_due', label: 'Saldo pendiente', group: 'booking', sample: '$ 80.000', fallback: '$ 0' },
+  { token: 'booking.notes', label: 'Notas del cliente', group: 'booking', sample: 'Prefiero productos sin fragancia', fallback: 'sin notas' },
+  { token: 'booking.manage_url', label: 'Enlace para reprogramar o cancelar', group: 'booking', sample: 'https://tiendademo.vendix.com/account/reservations', fallback: 'tu cuenta en nuestra tienda' },
+  { token: 'stay.number', label: 'Número de reserva', group: 'stay', sample: 'H-000123', fallback: 'tu reserva' },
+  { token: 'stay.room_type', label: 'Tipo de habitación', group: 'stay', sample: 'Habitación doble', fallback: 'tu habitación' },
+  { token: 'stay.room', label: 'Habitación', group: 'stay', sample: '201', fallback: 'por asignar' },
+  { token: 'stay.arrival_date', label: 'Fecha de entrada', group: 'stay', sample: '20 de diciembre de 2026', fallback: 'la fecha de entrada' },
+  { token: 'stay.departure_date', label: 'Fecha de salida', group: 'stay', sample: '23 de diciembre de 2026', fallback: 'la fecha de salida' },
+  { token: 'stay.nights', label: 'Noches', group: 'stay', sample: '3', fallback: 'las noches reservadas' },
+  { token: 'stay.guests', label: 'Huéspedes', group: 'stay', sample: '2', fallback: 'los huéspedes' },
+  { token: 'stay.precheckin_url', label: 'Enlace de check-in en línea', group: 'stay', sample: 'https://tiendademo.vendix.com/pre-registro/abc123', fallback: 'en recepción' },
+  { token: 'stay.review_url', label: 'Enlace para calificar la estadía', group: 'stay', sample: 'https://tiendademo.vendix.com/calificar-estadia/abc123', fallback: 'nuestros canales' },
   { token: 'product.name', label: 'Nombre', group: 'product', sample: 'Camiseta básica', fallback: 'tu producto' },
   { token: 'product.price', label: 'Precio', group: 'product', sample: '$ 59.900', fallback: 'precio especial' },
   { token: 'product.quantity', label: 'Cantidad comprada', group: 'product', sample: '2', fallback: '1' },
+  { token: 'product.image_url', label: 'Imagen (URL)', group: 'product', sample: 'https://tiendademo.vendix.com/img/camiseta.png', fallback: 'nuestra tienda en línea' },
+  { token: 'product.url', label: 'Enlace', group: 'product', sample: 'https://tiendademo.vendix.com/producto/camiseta-basica', fallback: 'nuestra tienda en línea' },
+  { token: 'product.duration', label: 'Duración (servicio)', group: 'product', sample: '90 minutos', fallback: 'la duración del servicio' },
+  { token: 'product.short_description', label: 'Descripción corta', group: 'product', sample: 'Limpieza profunda con extracción e hidratación.', fallback: 'tu producto' },
   { token: 'promotion.name', label: 'Nombre', group: 'promotion', sample: 'Temporada navideña', fallback: 'nuestra promoción' },
   { token: 'promotion.discount', label: 'Descuento', group: 'promotion', sample: '20 %', fallback: 'un descuento especial' },
   { token: 'promotion.code', label: 'Código', group: 'promotion', sample: 'NAVIDAD20', fallback: 'TIENDA' },
   { token: 'promotion.valid_until', label: 'Vigencia', group: 'promotion', sample: '31 de diciembre de 2026', fallback: 'agotar existencias' },
+  { token: 'promotion.url', label: 'Enlace del cupón', group: 'promotion', sample: 'https://tiendademo.vendix.com/?cupon=NAVIDAD20', fallback: 'nuestra tienda en línea' },
   { token: 'store.name', label: 'Nombre', group: 'store', sample: 'Tienda Demo', fallback: 'nuestra tienda' },
   { token: 'store.phone', label: 'Teléfono', group: 'store', sample: '605 727 0000', fallback: 'nuestros canales' },
   { token: 'store.email', label: 'Correo', group: 'store', sample: 'hola@tiendademo.com', fallback: 'nuestros canales' },
   { token: 'store.address', label: 'Dirección', group: 'store', sample: 'Calle 10 # 5-20', fallback: 'nuestra tienda' },
+  { token: 'store.url', label: 'Tienda en línea', group: 'store', sample: 'https://tiendademo.vendix.com', fallback: 'nuestra tienda en línea' },
   { token: 'store.website', label: 'Sitio web', group: 'store', sample: 'tiendademo.vendix.com', fallback: 'nuestra tienda en línea' },
+  { token: 'store.logo_url', label: 'Logo (URL)', group: 'store', sample: 'https://tiendademo.vendix.com/logo.png', fallback: 'nuestra tienda' },
+  { token: 'store.instagram', label: 'Instagram', group: 'store', sample: 'https://instagram.com/tiendademo', fallback: 'nuestras redes' },
+  { token: 'store.facebook', label: 'Facebook', group: 'store', sample: 'https://facebook.com/tiendademo', fallback: 'nuestras redes' },
+  { token: 'store.whatsapp', label: 'WhatsApp', group: 'store', sample: 'https://wa.me/573001234567', fallback: 'este chat' },
   { token: 'extra.current_date', label: 'Fecha de envío', group: 'extra', sample: '6 de diciembre de 2026', fallback: 'hoy' },
   { token: 'extra.current_year', label: 'Año en curso', group: 'extra', sample: '2026', fallback: '2026' },
 ];
@@ -182,10 +227,12 @@ export const WA_TEMPLATE_SCOPE_GROUPS: Record<
   'campaign' | 'order_event' | 'product' | 'workflow_node',
   WaTemplateTokenGroup[]
 > = {
-  campaign: ['customer', 'store', 'extra'],
-  order_event: ['customer', 'order', 'store', 'extra'],
+  // QUI-1132: a campaign with a coupon fills `promotion.*` (same as email).
+  campaign: ['customer', 'promotion', 'store', 'extra'],
+  // Order events send the booking of a service order too (QUI-1131).
+  order_event: ['customer', 'order', 'booking', 'store', 'extra'],
   product: ['customer', 'order', 'product', 'booking', 'store', 'extra'],
-  workflow_node: ['customer', 'order', 'booking', 'product', 'promotion', 'store', 'extra'],
+  workflow_node: ['customer', 'order', 'booking', 'stay', 'product', 'promotion', 'store', 'extra'],
 };
 
 /**

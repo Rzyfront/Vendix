@@ -30,4 +30,9 @@ describe('OrderEmailTemplatesSettingsComponent', () => {
     }
     TestBed.inject(HttpTestingController);
   });
+
+  it('QUI-1132 · each order event offers the email and the WhatsApp template in the same row', () => {
+    const fixture = TestBed.createComponent(OrderEmailTemplatesSettingsComponent);
+    expect(fixture.componentInstance.channels).toEqual(['email', 'whatsapp']);
+  });
 });

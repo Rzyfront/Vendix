@@ -239,6 +239,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
       customerId: i.id('customer_id'),
       orderId: i.id('order_id'),
       bookingId: i.id('booking_id'),
+      lodgingReservationId: i.id('lodging_reservation_id'),
       productId: i.id('product_id'),
     }));
     if (!input.nodeKey) {
@@ -266,6 +267,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
         customer_id: input.customerId ?? null,
         order_id: input.orderId ?? null,
         booking_id: input.bookingId ?? null,
+        lodging_reservation_id: input.lodgingReservationId ?? null,
         product_id: input.productId ?? null,
       },
       // Per instance: the same node in two runs of the flow sends twice, a

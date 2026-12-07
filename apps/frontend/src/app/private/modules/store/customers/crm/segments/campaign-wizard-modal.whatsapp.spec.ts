@@ -66,6 +66,8 @@ interface WizardInternals {
   whatsappEnabled: Signal<boolean>;
   contentValid: Signal<boolean>;
   variables: Signal<string[]>;
+  couponId: WritableSignal<number | null>;
+  coupons: Signal<Array<{ id: number; code: string; name: string }>>;
   onWhatsappAssignment(values: Array<{ channel: 'whatsapp'; template_id: number | null; enabled: boolean }>): void;
   goToReview(): Promise<void>;
 }
@@ -83,8 +85,9 @@ describe('QUI-1132 · P2-1 · campaña de WhatsApp con «Enviar este WhatsApp» 
   };
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['estimateCampaign']);
+    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['estimateCampaign', 'activeCoupons']);
     api.estimateCampaign.and.returnValue(of(ESTIMATE));
+    api.activeCoupons.and.returnValue(of([{ id: 77, code: 'NAVIDAD20', name: 'Navidad' }]));
     const templates = jasmine.createSpyObj<WhatsappTemplatesService>('WhatsappTemplatesService', ['list', 'sync']);
     templates.list.and.returnValue(of([PROMO]));
     await TestBed.configureTestingModule({
@@ -151,5 +154,18 @@ describe('QUI-1132 · P2-1 · campaña de WhatsApp con «Enviar este WhatsApp» 
 
     expect(wizard().whatsappEnabled()).toBeFalse();
     expect(wizard().contentValid()).toBeFalse();
+  });
+
+  it('QUI-1132 · con el interruptor encendido ofrece el cupón y lo manda para las variables de promoción', async () => {
+    wizard().onWhatsappAssignment([{ channel: 'whatsapp', template_id: 31, enabled: true }]);
+    await settle();
+
+    expect(api.activeCoupons).toHaveBeenCalled();
+    expect(wizard().coupons().map((coupon) => coupon.code)).toEqual(['NAVIDAD20']);
+    expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="campaign-whatsapp-coupon"]')).not.toBeNull();
+    wizard().couponId.set(77);
+    await wizard().goToReview();
+    const content = api.estimateCampaign.calls.mostRecent().args[0] as CampaignContentInput;
+    expect(content).toEqual(jasmine.objectContaining({ whatsapp_template_enabled: true, coupon_id: 77 }));
   });
 });

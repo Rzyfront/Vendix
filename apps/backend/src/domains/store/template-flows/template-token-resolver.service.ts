@@ -105,6 +105,11 @@ export class TemplateTokenResolver {
     const product = refs.product_id
       ? await this.productGroup(storeId, refs.product_id, currency, store.url)
       : {};
+    // QUI-1132: «product acquired» in an order tells how many units were bought.
+    if (refs.product_id && refs.order_id && product.name) {
+      const quantity = await this.orderedQuantity(storeId, refs.order_id, refs.product_id);
+      if (quantity > 0) product.quantity = String(quantity);
+    }
 
     const promotion = refs.coupon_id
       ? await this.couponGroup(storeId, refs.coupon_id, currency, store.url)
@@ -470,6 +475,23 @@ export class TemplateTokenResolver {
       duration: formatServiceDuration(product.service_duration_minutes, product.service_duration_unit),
       short_description: shortText(product.description ?? ''),
     };
+  }
+
+  /**
+   * Units of one product in an order of the same store (0 when none). Never
+   * blocks a message: on error the token falls back to its default.
+   */
+  private async orderedQuantity(storeId: number, orderId: number, productId: number): Promise<number> {
+    try {
+      const items = await this.prisma.order_items.findMany({
+        where: { order_id: orderId, product_id: productId, orders: { store_id: storeId } },
+        select: { quantity: true },
+      });
+      return items.reduce((sum, item) => sum + Number(item.quantity ?? 0), 0);
+    } catch (error) {
+      this.logger.warn(`Ordered quantity unavailable (order ${orderId}): ${(error as Error)?.message}`);
+      return 0;
+    }
   }
 
   /**

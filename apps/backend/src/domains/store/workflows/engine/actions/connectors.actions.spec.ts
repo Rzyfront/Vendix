@@ -220,8 +220,19 @@ describe('WorkflowConnectorsActions', () => {
           channel: 'whatsapp',
           templateId: 12,
           recipient: { customer_id: 4, phone: '+573001234567' },
-          context: { customer_id: 4, order_id: 40, booking_id: null, product_id: null },
+          context: { customer_id: 4, order_id: 40, booking_id: null, lodging_reservation_id: null, product_id: null },
           source: 'workflow:70:n_ab12',
+        }),
+      );
+    });
+
+    it('QUI-1132 · passes the booking and hotel stay of the trigger, like the email node, so booking.* and stay.* fill', async () => {
+      const k = build();
+      await run(k, { node_key: 'n_ab12', customer_id: '4', booking_id: '9', lodging_reservation_id: '3', product_id: '15' });
+      expect(k.templates.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipient: { customer_id: 4, phone: null },
+          context: { customer_id: 4, order_id: null, booking_id: 9, lodging_reservation_id: 3, product_id: 15 },
         }),
       );
     });

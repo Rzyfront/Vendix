@@ -147,7 +147,40 @@ describe('WhatsappTemplateSender', () => {
     const { sender, created, redis } = setup({ redisSet: null });
     expect(await sender.send(request())).toMatchObject({ sent: false, reason: 'duplicate' });
     expect(created).toHaveLength(0);
-    expect(redis.set.mock.calls[0][0]).toBe('tpl:wa:5:12:order_event:paid:40:::+573001234567');
+    expect(redis.set.mock.calls[0][0]).toBe('tpl:wa:5:12:order_event:paid:40::::+573001234567');
+  });
+
+  it('QUI-1132 · contract required_tokens: only sends a template that uses them', async () => {
+    const without = setup();
+    expect(await without.sender.send(request({ required_tokens: ['stay.precheckin_url'] }))).toEqual({
+      sent: false,
+      channel: 'whatsapp',
+      reason: 'missing_required_token',
+    });
+    expect(without.created).toHaveLength(0);
+    expect(without.redis.set).not.toHaveBeenCalled();
+
+    const using = setup();
+    expect(await using.sender.send(request({ required_tokens: ['order.number'] }))).toMatchObject({ sent: true });
+  });
+
+  it('QUI-1132 · fills the new shared tokens (booking, stay) and keeps each record in the dedupe key', async () => {
+    const { sender, created, tokens, redis } = setup({
+      row: template({
+        variable_bindings: { header: '', body: ['booking.provider', 'stay.room'], buttons: [] },
+      }),
+    });
+    tokens.resolve.mockResolvedValue({
+      customer: { first_name: 'María', phone: '300 123 4567' },
+      booking: { provider: 'Ana López' },
+      stay: { room: '' },
+    });
+    const context = { customer_id: 7, booking_id: 9, lodging_reservation_id: 3 };
+    expect(await sender.send(request({ context, source: 'workflow:70:n_ab12' }))).toMatchObject({ sent: true });
+    expect(tokens.resolve).toHaveBeenCalledWith(5, { ...context, customer_id: 7 });
+    // An empty value goes out as the catalog fallback (Meta rejects empty parameters).
+    expect(created[0].template_variables).toMatchObject({ variables: ['Ana López', 'por asignar'] });
+    expect(redis.set.mock.calls[0][0]).toBe('tpl:wa:5:12:workflow:70:n_ab12::9:3::+573001234567');
   });
 
   it('sends the media header file kept by Vendix', async () => {

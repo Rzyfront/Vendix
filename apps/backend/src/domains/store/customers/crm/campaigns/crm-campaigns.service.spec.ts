@@ -427,6 +427,32 @@ describe('CrmCampaignsService', () => {
       expect(prisma.crm_campaigns.deleteMany).toHaveBeenCalledWith({ where: { id: 30, status: 'draft' } });
     });
 
+    it('QUI-1132 · una campaña de WhatsApp con el interruptor encendido guarda el cupón de las variables promotion.*', async () => {
+      const components = [{ type: 'BODY', text: 'Hola {{1}}, usa {{2}}' }];
+      const dto = {
+        name: 'Promo',
+        segment_id: 4,
+        channel: 'whatsapp' as const,
+        template: { name: 'promo', language: 'es', variables: ['{customer.first_name}', '{promotion.code}'] },
+        whatsapp_template_enabled: true,
+        coupon_id: 77,
+      };
+      const on = setup({ templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }] });
+      await asStore(() => on.service.create(dto));
+      expect(on.prisma.coupons.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 77 } }));
+      expect(on.prisma.crm_campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ coupon_id: 77 }) }),
+      );
+
+      // A coupon of another store is refused, as in email.
+      const foreign = setup({
+        templates: [{ id: 31, status: 'APPROVED', category: 'MARKETING', components }],
+        coupon: null,
+      });
+      await expect(errorCode(asStore(() => foreign.service.create(dto)))).resolves.toBe('CRM_CAMPAIGN_004');
+      expect(foreign.prisma.crm_campaigns.create).not.toHaveBeenCalled();
+    });
+
     it('SMS y correo no cambian: no piden el interruptor ni graban asignación', async () => {
       const { service, assignments } = setup();
       await asStore(() => service.create({ name: 'Octubre', segment_id: 4, channel: 'sms', body: 'Hola' }));
@@ -916,9 +942,9 @@ describe('CrmCampaignsService', () => {
         errorCode(asStore(() => service.launch(50, { segment_ids: [4], confirm_estimated_cost: 0.0075 }))),
       ).resolves.toBe('CRM_CAMPAIGN_003');
       expect(prisma.crm_campaigns.deleteMany).toHaveBeenCalledWith({ where: { id: 63, status: 'draft' } });
-      // Nor its WhatsApp template assignment (QUI-1132).
+      // Nor its template assignments, email or WhatsApp (QUI-1131/QUI-1132).
       expect(prisma.template_assignments.deleteMany).toHaveBeenCalledWith({
-        where: { scope: 'campaign', scope_ref: '63', channel: 'whatsapp' },
+        where: { scope: 'campaign', scope_ref: '63' },
       });
     });
 

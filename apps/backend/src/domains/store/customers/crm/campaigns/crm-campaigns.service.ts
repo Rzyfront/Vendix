@@ -13,7 +13,6 @@ import { maskAddress } from '../../../../../messaging/utils/mask-address.util';
 import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
 import { resolveCrmViewer } from '../shared/crm-access';
 import { CrmSegmentQueryService } from '../segments/crm-segment-query.service';
-import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
 import {
   waTemplateBodyVariableCount,
   waTemplateCampaignBlocker,

@@ -134,7 +134,7 @@ function setup(options: {
     s3 as never,
     assignments as never,
   );
-  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3, assignments };
+  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3, assignments, tokens };
 }
 
 describe('CrmCampaignDispatcher', () => {
@@ -230,6 +230,33 @@ describe('CrmCampaignDispatcher', () => {
         { index: 1, sub_type: 'copy_code', value: 'tu pedido' },
       ],
     });
+  });
+
+  it('QUI-1132 · fills the promotion.* variables of a WhatsApp campaign with its coupon', async () => {
+    const wa = setup({
+      row: campaign({
+        channel: 'whatsapp',
+        body: null,
+        template_name: 'promo',
+        template_language: 'es',
+        template_variables: ['{customer.first_name}', '{promotion.code}', '{promotion.discount}'],
+        coupon_id: 77,
+      }),
+      recipients: [eligible[0]],
+    });
+    wa.tokens.resolve.mockResolvedValue({
+      store: { name: 'Tienda Sol' },
+      promotion: { code: 'NAVIDAD20', discount: '' },
+      extra: { current_year: '2026' },
+    });
+    await wa.dispatcher.dispatch(30, NOW);
+    expect(wa.tokens.resolve).toHaveBeenCalledWith(1, { coupon_id: 77 });
+    // An empty coupon value goes out as the catalog fallback, never empty.
+    expect(wa.prisma.crm_messages.create.mock.calls[0][0].data.template_variables).toEqual([
+      'Ana',
+      'NAVIDAD20',
+      'un descuento especial',
+    ]);
   });
 
   it('does not start a campaign whose header file cannot be signed', async () => {

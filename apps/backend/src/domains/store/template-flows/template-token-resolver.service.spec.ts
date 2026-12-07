@@ -345,3 +345,80 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
     expect(money(order.balance_due)).toMatch(/5\.000/);
   });
 });
+
+// QUI-1132 · WhatsApp reads the same data: the guest's phone of the order and
+// how many units of the acquired product were bought.
+describe('TemplateTokenResolver · WhatsApp (QUI-1132)', () => {
+  const guestOrder = {
+    order_number: 'ORD-12',
+    grand_total: '5000',
+    remaining_balance: '0',
+    currency: 'COP',
+    state: 'finished',
+    created_at: new Date('2026-12-01T15:00:00Z'),
+    customer_id: null,
+    contact_name: 'Luisa Paz',
+    contact_email: null,
+    contact_phone: '+57 300 555 0101',
+    order_items: [],
+    shipping_address_snapshot: null,
+    addresses_orders_shipping_address_idToaddresses: null,
+    shipping_method: null,
+    payments: [],
+    fulfillment_schedule: null,
+  };
+  function build(product: Record<string, unknown> | null, items: Array<{ quantity: number }>) {
+    const prisma = {
+      stores: {
+        findFirst: jest.fn().mockResolvedValue({
+          name: 'Tienda Sol',
+          logo_url: null,
+          timezone: 'America/Bogota',
+          organizations: { email: 'hola@sol.co', phone: '300', website: null },
+          addresses: [],
+          store_settings: { settings: { general: { currency: 'COP' } } },
+        }),
+      },
+      orders: { findFirst: jest.fn().mockResolvedValue(guestOrder) },
+      products: { findFirst: jest.fn().mockResolvedValue(product) },
+      order_items: { findMany: jest.fn().mockResolvedValue(items) },
+    };
+    const branding = { getStoreEcommerceUrl: jest.fn().mockResolvedValue('https://sol.vendix.com') };
+    const assets = { urlFor: jest.fn((key: string) => `https://x/${key}`) };
+    return {
+      resolver: new TemplateTokenResolver(prisma as never, branding as never, assets as never),
+      prisma,
+    };
+  }
+  const camiseta = { name: 'Camiseta', slug: 'camiseta', base_price: '50000', description: null, product_images: [] };
+
+  it('a guest checkout is reachable by the phone of the order; the internal field never leaks', async () => {
+    const { resolver } = build(null, []);
+    const data = await resolver.resolve(3, { order_id: 8 });
+    expect((data.customer as Record<string, string>).phone).toBe('+57 300 555 0101');
+    expect((data.customer as Record<string, string>).first_name).toBe('Luisa');
+    expect(data.order).not.toHaveProperty('__contact_phone');
+  });
+
+  it('«product acquired» fills product.quantity with the units of that product in the same order and store', async () => {
+    const { resolver, prisma } = build(camiseta, [{ quantity: 2 }, { quantity: 1 }]);
+    const data = await resolver.resolve(3, { order_id: 8, product_id: 4 });
+    expect(prisma.order_items.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { order_id: 8, product_id: 4, orders: { store_id: 3 } } }),
+    );
+    expect((data.product as Record<string, string>).quantity).toBe('3');
+  });
+
+  it('without an order, or with a product of another store, there is no quantity (the token falls back)', async () => {
+    const alone = build(camiseta, []);
+    const data = await alone.resolver.resolve(3, { product_id: 4 });
+    expect(data.product).not.toHaveProperty('quantity');
+    expect(alone.prisma.order_items.findMany).not.toHaveBeenCalled();
+
+    const foreign = build(null, [{ quantity: 5 }]);
+    await expect(foreign.resolver.resolve(3, { order_id: 8, product_id: 4 })).resolves.toMatchObject({
+      product: {},
+    });
+    expect(foreign.prisma.order_items.findMany).not.toHaveBeenCalled();
+  });
+});

@@ -1,6 +1,8 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
+  WA_TEMPLATE_SCOPE_GROUPS,
+  WA_TEMPLATE_TOKENS,
   WaTemplateDesign,
   buildWaTemplateSendParameters,
   fromWaTemplateComponents,
@@ -12,6 +14,7 @@ import {
   validateWaTemplate,
   waTemplateUnsupportedFormat,
 } from './whatsapp-templates';
+import { EMAIL_TEMPLATE_VARIABLE_GROUPS } from '../../../../../email/services/email-template-variables';
 
 // Three byte-identical copies (no executable shared package between runtimes).
 const REPO_ROOT = join(__dirname, '../../../../../../../..');
@@ -523,5 +526,38 @@ describe('QUI-1132 · P2-3 · carrusel y oferta por tiempo limitado', () => {
       cards: [{ body: ['customer.first_name'], buttons: [] }],
       offer_expiration_hours: 12,
     });
+  });
+});
+
+describe('QUI-1132 · catálogo de variables igual al resolver compartido (QUI-1131)', () => {
+  const waKeys = new Set(WA_TEMPLATE_TOKENS.map((t) => t.token));
+
+  it('ofrece en WhatsApp cada variable del correo, con ejemplo y respaldo no vacíos', () => {
+    const emailKeys = EMAIL_TEMPLATE_VARIABLE_GROUPS.flatMap((g) => g.variables.map((v) => v.key));
+    expect(emailKeys.filter((key) => !waKeys.has(key))).toEqual([]);
+    for (const token of WA_TEMPLATE_TOKENS) {
+      // Meta rejects empty parameters: every token falls back to readable text.
+      expect(token.sample.trim()).not.toBe('');
+      expect(token.fallback.trim()).not.toBe('');
+      expect(token.token).toMatch(/^[a-z]+\.[a-z_]+$/);
+    }
+    expect(waKeys.size).toBe(WA_TEMPLATE_TOKENS.length);
+  });
+
+  it('cada lugar que envía ofrece los grupos de datos que el resolver le llena', () => {
+    expect(WA_TEMPLATE_SCOPE_GROUPS.campaign).toEqual(['customer', 'promotion', 'store', 'extra']);
+    expect(WA_TEMPLATE_SCOPE_GROUPS.order_event).toContain('booking');
+    expect(WA_TEMPLATE_SCOPE_GROUPS.workflow_node).toContain('stay');
+  });
+
+  it('llena los parámetros de Meta con las variables nuevas y su respaldo cuando falta el dato', () => {
+    const components = toWaTemplateComponents({
+      ...valid(),
+      body: { text: 'Hola {{1}}, tu entrega es el {{2}} en {{3}}', examples: ['Ana', 'lunes', 'la tarde'] },
+    });
+    const bindings = { header: '', body: ['booking.provider', 'order.scheduled_date', 'stay.room'], buttons: [] };
+    const data: Record<string, string> = { 'booking.provider': 'Ana López', 'order.scheduled_date': '24 de diciembre' };
+    const params = buildWaTemplateSendParameters(components, bindings, (token) => data[token] ?? '');
+    expect(params.body).toEqual(['Ana López', '24 de diciembre', 'por asignar']);
   });
 });

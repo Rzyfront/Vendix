@@ -122,6 +122,9 @@ describe('ActionMapEditorComponent', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('app-template-assignment')).not.toBeNull();
     expect(fixture.componentInstance.templateScopeRef()).toBe(`31:${nodeKey}`);
+    // One picker for both template nodes; this one only offers WhatsApp.
+    expect(el.querySelector('[data-testid="template-picker"]')).not.toBeNull();
+    expect(fixture.componentInstance.templateChannels()).toEqual(['whatsapp']);
     expect(emitted.length).toBe(1);
   });
 

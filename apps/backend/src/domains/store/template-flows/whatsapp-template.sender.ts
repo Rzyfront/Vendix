@@ -10,6 +10,8 @@ import { CrmOutboundQueue } from '../../../messaging/queue/crm-outbound.queue';
 import { normalizeE164 } from '../../../messaging/utils/sms.util';
 import {
   buildWaTemplateSendParameters,
+  normalizeWaTemplateBindings,
+  waTemplateBindingTokens,
   waTemplateSendBlocker,
 } from '../customers/crm/templates/whatsapp-templates';
 import { TemplateTokenResolver, readTemplateToken } from './template-token-resolver.service';
@@ -87,6 +89,14 @@ export class WhatsappTemplateSender implements TemplateSender {
     ) {
       return fail('template_not_sendable');
     }
+    // Contract (QUI-1131): a send that needs some data (e.g. the check-in
+    // link) only goes out with a template that actually uses it.
+    if (request.required_tokens?.length) {
+      const bound = waTemplateBindingTokens(normalizeWaTemplateBindings(template.variable_bindings));
+      if (request.required_tokens.some((token) => !bound.includes(token))) {
+        return fail('missing_required_token');
+      }
+    }
 
     let resolvedCustomerId =
       request.recipient.customer_id ?? request.context?.customer_id ?? null;
@@ -127,6 +137,7 @@ export class WhatsappTemplateSender implements TemplateSender {
       request.source ?? 'manual',
       refs.order_id ?? '',
       refs.booking_id ?? '',
+      refs.lodging_reservation_id ?? '',
       refs.product_id ?? '',
       phone,
     ].join(':');
