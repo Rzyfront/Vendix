@@ -103,6 +103,22 @@ describe('RentalQuoteService', () => {
     expect(q).toMatchObject({ blocks: 3, cents: 30000000, amount: 300000 });
   });
 
+  it('paquete estaciones (P2-1): a fixed-price station quotes one block whatever the booked time, like a walk-in', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 5, rental_block_minutes: 60, rental_block_price: 80000, pricing_mode: 'fixed' });
+    const q = await run(() => service.quote({ productId: 1, stationId: 5, startAt, minutes: 180 }));
+    expect(q).toMatchObject({ blocks: 1, cents: 10000000, amount: 100000, pricing_mode: 'station_rate' });
+    expect(prisma.service_stations.findFirst.mock.calls[0][0].select).toEqual(expect.objectContaining({ pricing_mode: true }));
+    // A duration that is not a multiple of the block does not matter on a fixed price.
+    prisma.products.findFirst.mockResolvedValue(product({ service_duration_minutes: 90 }));
+    await expect(run(() => service.quote({ productId: 1, stationId: 5, startAt }))).resolves.toMatchObject({ blocks: 1 });
+  });
+
+  it('paquete estaciones: a time-priced station keeps pricing by blocks (no regression)', async () => {
+    prisma.service_stations.findFirst.mockResolvedValue({ id: 5, rental_block_minutes: 60, rental_block_price: 80000, pricing_mode: 'time' });
+    const q = await run(() => service.quote({ productId: 1, stationId: 5, startAt, minutes: 180 }));
+    expect(q).toMatchObject({ blocks: 3, cents: 30000000 });
+  });
+
   it('prices the blocks outside windows at the station base price', async () => {
     const q = await run(() => service.quote({ productId: 1, stationId: 5, startAt: new Date('2026-11-07T10:00:00-05:00') }));
     expect(q.cents).toBe(16000000);

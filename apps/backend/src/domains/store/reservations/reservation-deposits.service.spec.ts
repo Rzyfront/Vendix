@@ -169,6 +169,32 @@ describe('ReservationDepositsService', () => {
       await expect(low.service.startInTx(low.tx, { ...startArgs, deposit: { ...link, amount: 399999.99 } })).rejects.toMatchObject(code('STATION_BOOKING_003'));
     });
 
+    it('paquete estaciones (P1-1): a percent deposit on a quoted booking is the rental minimum («Cobrar ahora»), not a desk deposit', async () => {
+      const { service, tx, deposits } = build({ booking: { id: 77, status: 'pending', customer_id: 1, quoted_amount: 200000 } });
+      tx.service_stations.findFirst.mockResolvedValue(
+        station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: null }),
+      );
+      await expect(service.startInTx(tx, { ...startArgs, deposit: { ...link, amount: 1 } })).rejects.toMatchObject(code('STATION_BOOKING_022'));
+      expect(tx.service_stations.findFirst.mock.calls[0][0].select).toEqual(
+        expect.objectContaining({ deposit_amount_mode: true, deposit_percent: true }),
+      );
+      expect(deposits.receiveInTx).not.toHaveBeenCalled();
+    });
+
+    it('paquete estaciones: a percent deposit keeps its floor as the least the desk can take', async () => {
+      const percent = station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: 50000 });
+      const low = build();
+      low.tx.service_stations.findFirst.mockResolvedValue(percent);
+      await expect(low.service.startInTx(low.tx, { ...startArgs, deposit: { ...link, mode: 'desk', amount: 49999 } })).rejects.toMatchObject(
+        code('STATION_BOOKING_003'),
+      );
+      const ok = build();
+      ok.tx.service_stations.findFirst.mockResolvedValue(percent);
+      await expect(ok.service.startInTx(ok.tx, { ...startArgs, deposit: { ...link, mode: 'desk', amount: 50000 } })).resolves.toMatchObject({
+        mode: 'desk',
+      });
+    });
+
     it('S15 desk: receives the money with the idempotency key, defaults to cash and confirms the booking', async () => {
       const { service, tx, deposits } = build();
       const result = await service.startInTx(tx, { ...startArgs, deposit: { ...link, mode: 'desk' } });
@@ -247,6 +273,28 @@ describe('ReservationDepositsService', () => {
         required.tx,
         expect.objectContaining({ request_id: 'hold:77', method: 'wompi' }),
       );
+    });
+
+    it('paquete estaciones (P1-1): a percent deposit reads its columns and holds for the minimum (floor when nothing is quoted)', async () => {
+      const { service, tx, paymentRequests } = build();
+      tx.service_stations.findFirst.mockResolvedValue(
+        station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: 50000 }),
+      );
+      const hold = await service.startHoldInTx(tx, args);
+      expect(tx.service_stations.findFirst.mock.calls[0][0].select).toEqual(
+        expect.objectContaining({ deposit_amount_mode: true, deposit_percent: true }),
+      );
+      expect(hold).toMatchObject({ amount: 50000 });
+      expect(paymentRequests.createInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ amount: 50000 }));
+    });
+
+    it('paquete estaciones: a required percent deposit with nothing to take it from and no floor keeps the plain hold', async () => {
+      const { service, tx, paymentRequests } = build();
+      tx.service_stations.findFirst.mockResolvedValue(
+        station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: null }),
+      );
+      await expect(service.startHoldInTx(tx, args)).resolves.toBeNull();
+      expect(paymentRequests.createInTx).not.toHaveBeenCalled();
     });
   });
 
@@ -1073,6 +1121,21 @@ describe('ReservationDepositsService', () => {
         decision_due_at: due,
       });
       expect(tx.service_deposits.findMany).toHaveBeenCalled();
+    });
+
+    it('paquete estaciones (P1-1): the required amount of a percent deposit is the percent of the booking quote', async () => {
+      const { service, deposits } = build({
+        booking: { id: 77, status: 'confirmed', customer_id: 1, quoted_amount: 2000000 },
+        allocation: {
+          id: 1,
+          state: 'confirmed',
+          start_at: new Date(),
+          expires_at: null,
+          station: station({ deposit_amount_mode: 'percent', deposit_percent: '30', deposit_amount: null }),
+        },
+      });
+      deposits.balanceOf.mockResolvedValue({ received: 600000, balance: 600000 });
+      await expect(service.summary(77, null)).resolves.toMatchObject({ required: 600000, received: 600000 });
     });
 
     it('is null for a booking that never had a deposit on a free station', async () => {

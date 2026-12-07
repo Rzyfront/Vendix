@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolveStationUsageRules } from './station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -475,6 +476,7 @@ export class ServiceStationsService {
     const storeId = this.storeId;
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
+      await this.assertTemplateFitsHeirs(tx, storeId, stationType, rules);
       const saved = await tx.service_station_type_rules.upsert({
         where: { store_id_station_type: { store_id: storeId, station_type: stationType } },
         create: { store_id: storeId, station_type: stationType, rules: rules as object, updated_at: now },
@@ -490,10 +492,49 @@ export class ServiceStationsService {
     return result;
   }
 
-  /** A template carries a complete charge-to-book rule (the DTO already checks the pair). */
+  /**
+   * A template carries a complete charge-to-book rule (the DTO already checks the pair). A loose percent or
+   * amount without its mode would be read against each station's stored mode, so the template must name it.
+   */
   private assertPrepayTemplateCoherent(rules: Partial<StationDepositRulesDto>): void {
+    if (
+      rules.booking_prepay_mode === undefined &&
+      (rules.booking_prepay_percent !== undefined || rules.booking_prepay_amount !== undefined)
+    ) {
+      throw new BadRequestException('Indica el tipo de cobro para reservar junto con su porcentaje o monto.');
+    }
     if (rules.booking_prepay_mode === 'partial' && (rules.booking_prepay_percent == null) === (rules.booking_prepay_amount == null)) {
       throw new BadRequestException('El cobro parcial lleva un porcentaje o un monto (solo uno).');
+    }
+  }
+
+  /**
+   * Paquete estaciones (P2-2): a template that turns on time billing is applied to every station that inherits
+   * it, so each of them needs its own time rate; otherwise it would bill time with no price.
+   */
+  private async assertTemplateFitsHeirs(
+    tx: Pick<Prisma.TransactionClient, 'service_stations'>,
+    storeId: number,
+    stationType: string,
+    rules: Partial<StationDepositRulesDto>,
+  ): Promise<void> {
+    if (rules.rental_billing_mode == null) return;
+    const withoutRate = await tx.service_stations.findMany({
+      where: {
+        store_id: storeId,
+        station_type: stationType,
+        inherits_type_rules: true,
+        OR: [{ rental_block_minutes: null }, { rental_block_price: null }],
+      },
+      select: { name: true },
+      take: 5,
+    });
+    if (withoutRate.length) {
+      throw new BadRequestException(
+        `La plantilla cobra por tiempo, pero estas estaciones que la heredan no tienen tarifa por tiempo: ${withoutRate
+          .map((s) => s.name)
+          .join(', ')}.`,
+      );
     }
   }
 

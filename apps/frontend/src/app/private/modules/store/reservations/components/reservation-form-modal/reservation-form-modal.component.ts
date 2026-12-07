@@ -200,7 +200,12 @@ export class ReservationFormModalComponent {
 
   // Deposit of the chosen station (S15): `desk` = received now, `link` = payment page + held slot.
   readonly depositPolicy = computed(() => this.selectedStation()?.deposit_policy ?? 'none');
-  readonly depositMinimum = computed(() => Number(this.selectedStation()?.deposit_amount ?? 0));
+  // Paquete estaciones: the quote's consumable minimum already applies a percent deposit; fixed amount otherwise.
+  readonly depositMinimum = computed(() => {
+    const charge = this.stationQuote()?.charge;
+    if (charge?.mode === 'consumable') return Number(charge.min_amount ?? 0);
+    return Number(this.selectedStation()?.deposit_amount ?? 0);
+  });
   readonly depositMode = signal<'none' | 'desk' | 'link'>('none');
   readonly depositAmount = signal(0);
   readonly depositMethod = signal<'cash' | 'bank_transfer' | 'card'>('cash');
@@ -277,6 +282,9 @@ export class ReservationFormModalComponent {
         next: (quote) => {
           this.stationQuote.set(quote);
           if (quote.charge.mode === 'rental') this.prepayAmount.set(quote.charge.min_amount);
+          if (quote.charge.mode === 'consumable' && this.depositAmount() < quote.charge.min_amount) {
+            this.depositAmount.set(quote.charge.min_amount);
+          }
         },
         error: () => this.stationQuote.set(null),
       });

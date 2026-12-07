@@ -658,6 +658,34 @@ describe('ServiceStationsService — paquete estaciones: reglas por tipo y campo
     expect(tx.service_stations.updateMany).not.toHaveBeenCalled();
   });
 
+  it('P2-2: una plantilla que cobra por tiempo se rechaza si una estación que la hereda no tiene tarifa por tiempo', async () => {
+    tx.service_stations.findMany = jest.fn().mockResolvedValue([{ name: 'Cava sin tarifa' }]);
+    await expect(
+      run(() => service.saveTypeRules('cava', { rules: { rental_billing_mode: 'elapsed', rental_charge_timing: 'at_end' } } as any)),
+    ).rejects.toThrow('La plantilla cobra por tiempo, pero estas estaciones que la heredan no tienen tarifa por tiempo: Cava sin tarifa.');
+    expect(tx.service_stations.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ store_id: 10, station_type: 'cava', inherits_type_rules: true }),
+      }),
+    );
+    expect(tx.service_station_type_rules.upsert).not.toHaveBeenCalled();
+    expect(tx.service_stations.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('P2-2: con tarifa en todas las herederas la plantilla de cobro por tiempo se aplica', async () => {
+    tx.service_stations.findMany = jest.fn().mockResolvedValue([]);
+    const saved: any = await run(() => service.saveTypeRules('cava', { rules: { rental_billing_mode: 'elapsed' } } as any));
+    expect(saved.applied_to).toBe(3);
+    expect(tx.service_stations.updateMany.mock.calls[0][0].data).toMatchObject({ rental_billing_mode: 'elapsed' });
+  });
+
+  it('P2-2: un porcentaje o monto de cobro para reservar sin su tipo de cobro se rechaza', async () => {
+    await expect(run(() => service.saveTypeRules('cava', { rules: { booking_prepay_percent: 50 } } as any))).rejects.toThrow(
+      'Indica el tipo de cobro para reservar junto con su porcentaje o monto.',
+    );
+    expect(tx.service_stations.updateMany).not.toHaveBeenCalled();
+  });
+
   it('S2: un tipo que no existe se rechaza', async () => {
     await expect(run(() => service.saveTypeRules('nave', { rules: {} } as any))).rejects.toThrow('El tipo de estación no es válido.');
   });

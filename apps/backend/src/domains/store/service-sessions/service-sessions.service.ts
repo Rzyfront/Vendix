@@ -472,10 +472,13 @@ export class ServiceSessionsService {
         const quoteMinutes = booking
           ? Math.round((plannedEnd.getTime() - quoteStart.getTime()) / 60_000)
           : (variant?.service_duration_minutes ?? product?.service_duration_minutes ?? 0);
-        if (!quoteMinutes || quoteMinutes <= 0 || quoteMinutes % rentalSnapshot.block_minutes !== 0) {
+        // Paquete estaciones: a fixed-price station charges one block, whatever the time (same as its quote).
+        const fixedPrice = station.pricing_mode === 'fixed';
+        if (!fixedPrice && (!quoteMinutes || quoteMinutes <= 0 || quoteMinutes % rentalSnapshot.block_minutes !== 0)) {
           throw new VendixHttpException(ErrorCodes.STATION_009, 'La duración debe ser un múltiplo del bloque de tarifa de la estación.');
         }
-        productUnitPrice = priceRentalBlocks(rentalSnapshot, quoteStart, quoteMinutes / rentalSnapshot.block_minutes, tz).totalCents / 100;
+        const quoteBlocks = fixedPrice ? 1 : quoteMinutes / rentalSnapshot.block_minutes;
+        productUnitPrice = priceRentalBlocks(rentalSnapshot, quoteStart, quoteBlocks, tz).totalCents / 100;
       }
     }
     const productLineName = !product ? '' : variant ? `${product.name} - ${variant.name || variant.sku}` : product.name;
@@ -2949,6 +2952,10 @@ export class ServiceSessionsService {
       }
       await tx.service_sessions.updateMany({ where: { id: sessionId, store_id: storeId, settled_at: null }, data: { settled_at: now, updated_at: now } });
       return { orderId: order.id, paymentReceived: applied.payment_received };
+    }).catch((error: unknown) => {
+      // A concurrent «Retener» created SVC-<id>-G first (unique order number): same as a retry, the money moved once.
+      if (this.isUniqueConflict(error)) return null;
+      throw error;
     });
     if (!outcome) return;
     await this.emitDepositPaymentReceived(outcome.orderId, outcome.paymentReceived, currency, move.user_id);
@@ -2988,7 +2995,7 @@ export class ServiceSessionsService {
         : null,
       query.product_variant_id && query.product_id
         ? this.prisma.product_variants.findFirst({
-            where: { id: query.product_variant_id, product_id: query.product_id },
+            where: { id: query.product_variant_id, product_id: query.product_id, product: { store_id: storeId } },
             select: { price_override: true, sale_price: true, is_on_sale: true, service_duration_minutes: true, service_pricing_type: true },
           })
         : null,
@@ -3006,9 +3013,11 @@ export class ServiceSessionsService {
     });
     let productCents = 0;
     if (product?.rental_pricing_mode === 'station_rate') {
-      productCents = snapshotHasTimeRate(snapshot) && durationMinutes
-        ? priceRentalBlocks(snapshot, now, Math.max(1, Math.ceil(durationMinutes / snapshot.block_minutes)), null).totalCents
-        : 0;
+      if (snapshotHasTimeRate(snapshot)) {
+        // Paquete estaciones: a fixed-price station charges one block whatever the duration (same as the opening).
+        const blocks = station.pricing_mode === 'fixed' ? 1 : durationMinutes ? Math.max(1, Math.ceil(durationMinutes / snapshot.block_minutes)) : 0;
+        productCents = blocks > 0 ? priceRentalBlocks(snapshot, now, blocks, null).totalCents : 0;
+      }
     } else if (product) {
       productCents = toCents(catalogUnitPrice(product as CatalogPriceProduct, variant as CatalogPriceVariant | null));
     }

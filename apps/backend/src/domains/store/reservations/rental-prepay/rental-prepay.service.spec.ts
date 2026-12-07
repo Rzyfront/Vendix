@@ -397,6 +397,27 @@ describe('RentalPrepayService', () => {
         expect.objectContaining({ data: expect.objectContaining({ state: 'payment_pending' }) }),
       );
     });
+
+    it('paquete estaciones (P1-1): un anticipo obligatorio del 30 % sin piso cobra el 30 % de la cotización en línea', async () => {
+      const percentStation = {
+        ...stationRow,
+        booking_prepay_mode: 'none',
+        booking_prepay_percent: null,
+        deposit_policy: 'required',
+        deposit_amount: null,
+        deposit_amount_mode: 'percent',
+        deposit_percent: '30',
+      };
+      const { service, tx, paymentRequests } = build();
+      tx.service_stations = { findFirst: jest.fn().mockResolvedValue(percentStation) };
+      const hold = await service.startHoldInTx(tx, args(tx));
+      // The station columns the percent rule needs are read (without them the deposit read as $0).
+      expect(tx.service_stations.findFirst.mock.calls[0][0].select).toEqual(
+        expect.objectContaining({ deposit_amount_mode: true, deposit_percent: true }),
+      );
+      expect(paymentRequests.createInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ amount: 45000 }));
+      expect(hold).toEqual(expect.objectContaining({ amount: 45000 }));
+    });
   });
 
   describe('settlePaidRequest (payment_request.paid)', () => {

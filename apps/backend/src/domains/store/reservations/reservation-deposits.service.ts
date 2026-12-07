@@ -31,7 +31,9 @@ import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-sea
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import {
   formatMoneyEs,
+  STATION_CHARGE_SELECT,
   stationBookingCharge,
+  stationDepositMinimumCents,
   type StationBookingCharge,
 } from '../service-stations/station-booking-charge.util';
 
@@ -214,10 +216,7 @@ export class ReservationDepositsService {
         })
       : null;
     return {
-      required:
-        policy !== 'none' && allocation?.station.deposit_amount != null
-          ? Number(allocation.station.deposit_amount)
-          : null,
+      required: policy !== 'none' ? await this.requiredDepositOf(store_id, bookingId, allocation?.station ?? null) : null,
       received: balance.received,
       balance: balance.balance,
       pending_request:
@@ -234,6 +233,24 @@ export class ReservationDepositsService {
   }
 
   // ------------------------------------------------ charge to reserve
+
+  /**
+   * Paquete estaciones: least consumable deposit the booking asks (fixed, or a percent of its frozen quote).
+   * Null when the station sets no minimum (no fixed amount and nothing to take a percent of).
+   */
+  private async requiredDepositOf(
+    storeId: number,
+    bookingId: number,
+    station: Parameters<typeof stationDepositMinimumCents>[0],
+  ): Promise<number | null> {
+    if (!station) return null;
+    const booking = await this.prisma.bookings.findFirst({
+      where: { id: bookingId, store_id: storeId },
+      select: { quoted_amount: true },
+    });
+    const cents = stationDepositMinimumCents(station, booking?.quoted_amount ?? null);
+    return cents > 0 || station.deposit_amount != null ? cents / 100 : null;
+  }
 
   /** QUI-1166: the station rule applied to the booking's frozen quote. */
   private async chargeOf(
@@ -377,15 +394,7 @@ export class ReservationDepositsService {
   } | null> {
     const station = await tx.service_stations.findFirst({
       where: { id: args.stationId, store_id: args.storeId },
-      select: {
-        deposit_policy: true,
-        deposit_amount: true,
-        hold_minutes: true,
-        name: true,
-        booking_prepay_mode: true,
-        booking_prepay_percent: true,
-        booking_prepay_amount: true,
-      },
+      select: { ...STATION_CHARGE_SELECT, hold_minutes: true, name: true },
     });
     const policy = station?.deposit_policy ?? 'none';
     const deposit = args.deposit;
@@ -408,7 +417,8 @@ export class ReservationDepositsService {
     }
     if (policy === 'none') throw new VendixHttpException(ErrorCodes.STATION_BOOKING_002);
     if (!args.customerId) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_008);
-    if (toCents(deposit.amount) < toCents(station?.deposit_amount)) {
+    // The configured value is the MINIMUM: a fixed amount or a percent of the booking quote (paquete estaciones).
+    if (toCents(deposit.amount) < stationDepositMinimumCents(station, quoted?.quoted_amount ?? null)) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_003);
     }
 
@@ -512,10 +522,14 @@ export class ReservationDepositsService {
   ): Promise<{ publicToken: string; expiresAt: Date; amount: number } | null> {
     const station = await tx.service_stations.findFirst({
       where: { id: args.stationId, store_id: args.storeId },
-      select: { deposit_policy: true, deposit_amount: true, hold_minutes: true, name: true },
+      select: { ...STATION_CHARGE_SELECT, hold_minutes: true, name: true },
     });
-    if (station?.deposit_policy !== 'required' || station.deposit_amount == null) return null;
-    const amount = Number(station.deposit_amount);
+    if (station?.deposit_policy !== 'required') return null;
+    // Paquete estaciones: the minimum, fixed or a percent of the booking quote; nothing to collect → plain hold.
+    const booking = await tx.bookings.findFirst({ where: { id: args.bookingId, store_id: args.storeId }, select: { quoted_amount: true } });
+    const minimumCents = stationDepositMinimumCents(station, booking?.quoted_amount ?? null);
+    if (minimumCents <= 0) return null;
+    const amount = minimumCents / 100;
     const link = await this.openLinkInTx(tx, {
       storeId: args.storeId,
       bookingId: args.bookingId,

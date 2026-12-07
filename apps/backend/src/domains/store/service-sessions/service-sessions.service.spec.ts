@@ -2499,6 +2499,20 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ rental_billing_mode: 'planned', rental_flat: true });
     });
 
+    it('P2-1 · tarifa fija con un servicio station_rate: el walk-in cobra un bloque, sin exigir múltiplo del bloque', async () => {
+      stub({ ...STATION, pricing_mode: 'fixed' }, { ...RENTAL_PRODUCT, rental_pricing_mode: 'station_rate', service_duration_minutes: 45 });
+      prisma.product_variants.findFirst.mockResolvedValue(null);
+      await service.open({ station_id: 3, product_id: 10 } as any);
+      const line = itemsFor(200).find((l: any) => l.product_id === 10);
+      expect(Number(line.total_price)).toBe(20000);
+    });
+
+    it('P2-1 · tarifa por tiempo con un servicio station_rate sigue exigiendo un múltiplo del bloque (sin regresión)', async () => {
+      stub({ ...STATION, pricing_mode: 'time' }, { ...RENTAL_PRODUCT, rental_pricing_mode: 'station_rate', service_duration_minutes: 45 });
+      prisma.product_variants.findFirst.mockResolvedValue(null);
+      await expect(service.open({ station_id: 3, product_id: 10 } as any)).rejects.toMatchObject({ errorCode: 'STATION_009' });
+    });
+
     it('paquete S1 · solo con reserva: un walk-in se rechaza con el mensaje de la estación', async () => {
       stub({ ...STATION, booking_only: true });
       await expect(service.open({ station_id: 3, product_id: 10, product_variant_id: 77 } as any)).rejects.toThrow('Esta estación solo se usa con reserva. Agéndala desde Reservas.');
@@ -3458,6 +3472,15 @@ describe('ServiceSessionsService — paquete estaciones: cancelar atención (S5)
     await service.cancelSession(77, { request_id: 'cancel-0001', deposit_action: 'retain', retain_amount: 100000 });
     expect(retain).toHaveBeenCalledWith(1, 77, expect.objectContaining({ customer_id: 5 }), 30_000_000, expect.objectContaining({ retain_amount: 100000 }));
     expect(retain.mock.invocationCallOrder[0]).toBeLessThan(service.runTransition.mock.invocationCallOrder[0]);
+  });
+
+  it('P3-2: un «Retener» concurrente que choca con SVC-<id>-G responde como un reintento (no 500)', async () => {
+    service.settings = { getStoreCurrency: jest.fn().mockResolvedValue('COP') };
+    service.prisma.$transaction = jest.fn().mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
+    const emit = jest.spyOn(service, 'emitDepositPaymentReceived').mockResolvedValue(undefined);
+    const move = { store_id: 1, customer_id: 5, booking_id: null, session_id: 77, user_id: 9 };
+    await expect(service.retainDepositOnCancel(1, 77, move, 30_000_000, { request_id: 'cancel-0001' })).resolves.toBeUndefined();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('sin anticipo retenido cancela directo (no pide decisión)', async () => {

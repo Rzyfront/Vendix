@@ -190,6 +190,9 @@ const STATION_SELECT = {
   // QUI-1166: with a rental price, the station's deposit is the minimum payment of the rental.
   deposit_policy: true,
   deposit_amount: true,
+  // Paquete estaciones: a percent deposit is the minimum too; without these columns it would read as $0.
+  deposit_amount_mode: true,
+  deposit_percent: true,
 } as const;
 
 /**
