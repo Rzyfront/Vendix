@@ -2,6 +2,8 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { WORKFLOW_ACTION_CATALOG, WorkflowActionInputSpec } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { actionTokenOptions, vendixActionOptions } from '../workflow-editor-triggers.utils';
 import { of } from 'rxjs';
@@ -23,25 +25,54 @@ describe('ActionMapEditorComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [ActionMapEditorComponent],
-      providers: [provideZonelessChangeDetection(), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
+      ],
     });
   });
 
-  it('shows a template selector with active templates for the send-template action', () => {
-    const service = TestBed.inject(TemplateAssignmentService);
-    service.registerSource('email', {
+  const registerEmail = () =>
+    TestBed.inject(TemplateAssignmentService).registerSource('email', {
       toggleLabel: 'Enviar este correo',
       selectorLabel: 'Plantilla de correo',
       manageRoute: '/admin/marketing/email-templates',
       list: () => of([{ id: 12, name: 'Bienvenida' }]),
     });
-    const el = render('vendix.email.send_template');
+
+  it('the send-template node uses the shared <app-template-assignment> with its switch (scope workflow_node)', () => {
+    registerEmail();
+    fixture = TestBed.createComponent(ActionMapEditorComponent);
+    fixture.componentRef.setInput('action', 'vendix.email.send_template');
+    fixture.componentRef.setInput('map', { node_key: 'n_ab12', to: 'a@b.co' });
+    fixture.componentRef.setInput('definitionId', 31);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
     const picker = el.querySelector('[data-testid="template-picker"]');
     expect(picker).not.toBeNull();
-    expect(picker!.textContent).toContain('Plantilla');
+    const shared = picker!.querySelector('[data-testid="template-assignment"]');
+    expect(shared).not.toBeNull();
+    expect(picker!.textContent).toContain('Enviar este correo');
     expect(Array.from(picker!.querySelectorAll('option')).map((o) => o.textContent?.trim())).toContain('Bienvenida');
-    expect(picker!.textContent).toContain('Crear plantilla');
+    expect(fixture.componentInstance.templateScopeRef()).toBe('31:n_ab12');
     expect(el.textContent).toContain('Para (correo)');
+  });
+
+  it('gives a new send-template node a stable node_key', () => {
+    registerEmail();
+    fixture = TestBed.createComponent(ActionMapEditorComponent);
+    const emitted: Record<string, unknown>[] = [];
+    fixture.componentInstance.mapChange.subscribe((map) => emitted.push(map));
+    fixture.componentRef.setInput('action', 'vendix.email.send_template');
+    fixture.componentRef.setInput('map', { to: 'a@b.co' });
+    fixture.componentRef.setInput('definitionId', 31);
+    fixture.detectChanges();
+    expect(emitted.length).toBe(1);
+    expect(emitted[0]['to']).toBe('a@b.co');
+    expect(String(emitted[0]['node_key'])).toMatch(/^n_[0-9a-f]{16}$/);
   });
 
   it('keeps the generic editor (no template selector) for other actions', () => {

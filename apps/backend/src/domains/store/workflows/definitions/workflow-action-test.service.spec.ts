@@ -178,7 +178,7 @@ describe('WorkflowActionTestService', () => {
       dto({
         action: {
           action: 'vendix.email.send_template',
-          map: { template_id: '3', to: 'a@b.co' },
+          map: { node_key: 'n_ab12', to: 'a@b.co' },
         },
       }),
     );

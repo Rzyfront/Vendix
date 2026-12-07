@@ -104,17 +104,33 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
   }
 
   /**
-   * QUI-1131: sends a library email template of the store. The template is the
-   * node's own config (workflow definition), validated against the instance's
-   * store by the sender: a template of another store is "not found".
+   * QUI-1131: «Enviar correo con plantilla». Per the shared templates
+   * contract the node resolves its `template_assignments` row (scope
+   * `workflow_node`, `<definition_id>:<node_key>`) and dispatches it. Switch
+   * off, no template or a template of another store → nothing is sent and the
+   * action succeeds (same as a flow without this node).
    */
   private async sendTemplateEmail(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const i = actionInputs('vendix.email.send_template', ctx.map);
-    const { templateId, recipients, customerId } = permanent(() => ({
-      templateId: must(i.id('template_id'), 'template_id'),
+    const { nodeKey, recipients, customerId } = permanent(() => ({
+      nodeKey: i.text('node_key', 60),
       recipients: parseRecipients(must(i.text('to', 2000), 'to')),
       customerId: i.id('customer_id'),
     }));
+    if (!nodeKey) {
+      throw new WorkflowActionInputError(
+        'El nodo «Enviar correo con plantilla» no tiene plantilla configurada: ábrelo en el editor de Flujos y elige la plantilla.',
+      );
+    }
+    const scopeRef = `${ctx.instance.definition_id}:${nodeKey}`;
+    const assignment = await this.templates.resolve(
+      ctx.instance.store_id,
+      'workflow_node',
+      scopeRef,
+      'email',
+    );
+    if (!assignment) return { record_id: null };
+    const templateId = assignment.template_id;
 
     const failed: string[] = [];
     let firstReason = 'unknown';

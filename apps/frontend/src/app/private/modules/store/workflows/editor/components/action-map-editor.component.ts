@@ -1,5 +1,4 @@
-import { Component, DestroyRef, computed, effect, inject, input, output, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Component, computed, effect, input, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ButtonComponent,
@@ -14,10 +13,7 @@ import {
   WorkflowFieldDef,
   WorkflowVendixActionName,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
-import {
-  TemplateAssignmentService,
-  TemplateOption,
-} from '../../../../../../shared/components/template-assignment/template-assignment.service';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import { actionTokenOptions } from '../workflow-editor-triggers.utils';
 import { AssigneeEditorComponent } from './assignee-editor.component';
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
@@ -43,7 +39,15 @@ interface MapKey {
 @Component({
   selector: 'app-action-map-editor',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, InputComponent, SelectorComponent, AssigneeEditorComponent, HttpActionEditorComponent],
+  imports: [
+    FormsModule,
+    ButtonComponent,
+    InputComponent,
+    SelectorComponent,
+    AssigneeEditorComponent,
+    HttpActionEditorComponent,
+    TemplateAssignmentComponent,
+  ],
   template: `
     <div class="flex flex-col gap-3" data-testid="action-map">
       @if (action() === 'vendix.http.request') {
@@ -70,25 +74,18 @@ interface MapKey {
               </div>
             }
           </div>
-        } @else if (isTemplatePicker(key)) {
+        } @else if (isTemplateNode(key)) {
           <div class="flex flex-col gap-2" data-testid="template-picker">
-            <app-selector
-              size="sm"
-              [label]="label(key)"
-              [options]="templateOptions()"
-              [value]="templateValue(key.name)"
-              (valueChange)="setTemplate(key.name, $event)"
-            />
-            @if (templatesLoaded() && templates().length === 0) {
-              <p class="text-xs text-text-secondary">Aún no tienes plantillas activas.</p>
+            @if (templateScopeRef(); as ref) {
+              <app-template-assignment
+                scope="workflow_node"
+                [scopeRef]="ref"
+                label="Plantilla del correo"
+                description="Se envía con los datos reales del destinatario solo con el interruptor encendido."
+              />
+            } @else {
+              <p class="text-xs text-text-secondary">Guarda el flujo para elegir la plantilla de este nodo.</p>
             }
-            <a
-              class="text-xs text-primary underline"
-              [href]="manageRoute"
-              target="_blank"
-              rel="noopener"
-              >Crear plantilla</a
-            >
           </div>
         } @else if (key.spec.type === 'enum') {
           <app-selector
@@ -134,52 +131,36 @@ export class ActionMapEditorComponent {
   readonly mapChange = output<Record<string, WorkflowActionMapValue>>();
   readonly outputMapChange = output<Record<string, string> | undefined>();
 
-  private readonly destroyRef = inject(DestroyRef);
   readonly literal = LITERAL;
 
-  /** QUI-1131: active email templates for the «Enviar correo con plantilla» node. */
-  private readonly assignmentService = inject(TemplateAssignmentService);
-  readonly templates = signal<TemplateOption[]>([]);
-  readonly templatesLoaded = signal(false);
-  readonly manageRoute =
-    this.assignmentService.source('email')?.manageRoute ?? '/admin/marketing/email-templates';
-  private templatesRequested = false;
-  readonly templateOptions = computed(() => [
-    { value: NONE, label: 'Elige una plantilla' },
-    ...this.templates().map((t) => ({ value: String(t.id), label: t.name })),
-  ]);
+  /**
+   * QUI-1131 · Workflow definition being edited: with the node's `node_key`
+   * it forms the `workflow_node` scope_ref (`<definition_id>:<node_key>`) of
+   * the shared template assignment (template + «Enviar este correo» switch).
+   */
+  readonly definitionId = input<number | null>(null);
+
+  readonly templateScopeRef = computed(() => {
+    const definitionId = this.definitionId();
+    const nodeKey = this.map()['node_key'];
+    return definitionId && typeof nodeKey === 'string' && nodeKey ? `${definitionId}:${nodeKey}` : null;
+  });
 
   constructor() {
+    // A «Enviar correo con plantilla» node gets a stable key once, so its
+    // template assignment survives edits, reordering and new versions.
     effect(() => {
-      if (this.action() !== 'vendix.email.send_template' || this.templatesRequested) return;
-      this.templatesRequested = true;
-      this.assignmentService
-        .source('email')
-        ?.list()
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (rows) => {
-            this.templates.set(rows);
-            this.templatesLoaded.set(true);
-          },
-          error: () => this.templatesLoaded.set(true),
-        });
+      if (this.action() !== 'vendix.email.send_template') return;
+      const current = this.map()['node_key'];
+      if (typeof current === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(current)) return;
+      untracked(() => this.setValue('node_key', newNodeKey()));
     });
   }
 
-  isTemplatePicker(key: MapKey): boolean {
-    return this.action() === 'vendix.email.send_template' && key.name === 'template_id';
+  isTemplateNode(key: MapKey): boolean {
+    return this.action() === 'vendix.email.send_template' && key.name === 'node_key';
   }
 
-  templateValue(name: string): string {
-    const value = this.map()[name];
-    return typeof value === 'string' && value !== '' ? value : NONE;
-  }
-
-  setTemplate(name: string, value: string | number | null): void {
-    const next = String(value ?? NONE);
-    this.setValue(name, next === NONE ? undefined : next);
-  }
   /** Keys the user switched to "Texto fijo" but has not typed yet. */
   private readonly pendingLiteral = signal<ReadonlySet<string>>(new Set());
 
@@ -263,4 +244,10 @@ export class ActionMapEditorComponent {
     const { [name]: _old, ...rest } = this.map();
     this.mapChange.emit(value === undefined ? rest : { ...rest, [name]: value });
   }
+}
+
+function newNodeKey(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `n_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
