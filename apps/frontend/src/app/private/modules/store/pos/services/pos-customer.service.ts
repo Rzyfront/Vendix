@@ -298,23 +298,33 @@ export class PosCustomerService {
   updateCustomer(
     id: number,
     updates: Partial<CreatePosCustomerRequest>,
+    previous?: PosCustomer | null,
   ): Observable<PosCustomer> {
     this.loading.set(true);
 
     return this.http.patch<any>(`${this.apiUrl}/${id}`, updates).pipe(
       map((response) => {
-        const fresh = this.mapApiCustomerToPosCustomer(
-          response?.data ?? response,
-        );
+        const raw = response?.data ?? response;
+        const fresh = this.mapApiCustomerToPosCustomer(raw);
         // Frontend-only fields (chosen establishment, queue link) are not
-        // part of the customer record: keep them from the local copy.
+        // part of the customer record: keep them from the local copy (the
+        // selected customer, the list, or the record the edit started from).
         const local =
-          this.selectedCustomer()?.id === id
+          (this.selectedCustomer()?.id === id
             ? this.selectedCustomer()
-            : this.customers().find((c) => c.id === id);
+            : this.customers().find((c) => c.id === id)) ??
+          (previous?.id === id ? previous : null);
+        // The PATCH answer does not include addresses: keep the saved ones
+        // so the checkout shipping step still offers them.
+        const addresses = Array.isArray(raw?.addresses)
+          ? fresh.addresses
+          : ((previous?.id === id ? previous.addresses : undefined) ??
+            local?.addresses ??
+            fresh.addresses);
         return local
           ? {
               ...fresh,
+              addresses,
               preferred_address_id: local.preferred_address_id,
               queueEntryId: local.queueEntryId,
               fromQueue: local.fromQueue,

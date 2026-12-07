@@ -204,11 +204,17 @@ import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
                   <button
                     type="button"
                     (click)="editCustomer.emit()"
+                    [disabled]="editCustomerLoading()"
+                    [attr.aria-busy]="editCustomerLoading()"
                     class="customer-action-icon-btn"
                     title="Editar datos del cliente"
                     [attr.aria-label]="'Editar datos de ' + customerDisplayName(customer)"
                   >
-                    <app-icon name="square-pen" [size]="13"></app-icon>
+                    <app-icon
+                      [name]="editCustomerLoading() ? 'loader-2' : 'square-pen'"
+                      [size]="13"
+                      [class.animate-spin]="editCustomerLoading()"
+                    ></app-icon>
                   </button>
                 }
                 <button
@@ -2071,6 +2077,8 @@ export class PosCartModalComponent {
   readonly clearCustomer = output<void>();
   /** QUI-1085 — edit the assigned customer's record from the POS. */
   readonly editCustomer = output<void>();
+  /** QUI-1085 — the record is being read before the edit form opens. */
+  readonly editCustomerLoading = input(false);
   /** Tarifa del cliente aplicado (la resuelve el shell POS). */
   readonly customerTier = input<CustomerTierRef | null>(null);
   /** Aplicar la tarifa del cliente a la orden: lo resuelve el shell POS. */

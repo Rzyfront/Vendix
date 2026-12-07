@@ -431,6 +431,7 @@ export function resolvePosPaymentCustomerName(
             (openCustomerModal)="onOpenCustomerModal()"
             (clearCustomer)="onClearCustomer()"
             (editCustomer)="onEditCustomer()"
+            [editCustomerLoading]="editCustomerLoading()"
             [customerTier]="customerTier()"
             (applyCustomerTier)="onApplyCustomerTier()"
           ></app-pos-cart>
@@ -547,6 +548,7 @@ export function resolvePosPaymentCustomerName(
         (openCustomerModal)="onOpenCustomerModal()"
         (clearCustomer)="onClearCustomer()"
         (editCustomer)="onEditCustomer()"
+        [editCustomerLoading]="editCustomerLoading()"
         [customerTier]="customerTier()"
         (applyCustomerTier)="onApplyCustomerTier()"
         (quote)="onQuote()"

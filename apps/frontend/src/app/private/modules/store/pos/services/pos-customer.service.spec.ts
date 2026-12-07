@@ -111,4 +111,25 @@ describe('PosCustomerService.updateCustomer (QUI-1085)', () => {
     expect(service.customers()).toEqual([local]);
     expect(service.loading()).toBeFalse();
   });
+  it('keeps the saved addresses: the PATCH answer does not include them', () => {
+    const address = {
+      id: 55,
+      address_line1: 'Calle 1 # 2-3',
+      city: 'Bogotá',
+      is_primary: true,
+    } as unknown as NonNullable<PosCustomer['addresses']>[number];
+    const editing: PosCustomer = { ...local, addresses: [address] };
+    let result: PosCustomer | undefined;
+
+    // Not in the local list nor selected: the record the edit started from is used.
+    service
+      .updateCustomer(7, { phone: '3002222222' }, editing)
+      .subscribe((c) => (result = c));
+
+    http.expectOne(url).flush({ success: true, data: serverRow });
+
+    expect(result?.addresses).toEqual([address]);
+    expect(result?.preferred_address_id).toBe(55);
+    expect(result?.phone).toBe('3002222222');
+  });
 });
