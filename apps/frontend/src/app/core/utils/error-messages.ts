@@ -959,6 +959,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_STATUS_001:
     'No puedes pasar la factura a ese estado desde el actual.',
   INVOICING_STATUS_002: 'No puedes modificar la factura en su estado actual.',
+  INVOICING_REJECTED_CORRECTION_001:
+    'La DIAN rechazó esta factura: antes de reenviarla con el mismo número solo puedes corregir el cliente, los códigos y las descripciones. Si necesitas cambiar cantidades, precios, descuentos o impuestos, anula la factura y vuelve a facturar.',
   INVOICING_RESOLUTION_001:
     'No hay una resolución activa para numerar facturas. Configura una en Resoluciones.',
   INVOICING_RESOLUTION_002:

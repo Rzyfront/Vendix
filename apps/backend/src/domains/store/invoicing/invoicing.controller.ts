@@ -35,6 +35,7 @@ import { Permissions } from '../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
+import { CorrectRejectedInvoiceDto } from './dto/correct-rejected-invoice.dto';
 import { QueryInvoiceDto, QueryInvoiceStatsDto } from './dto/query-invoice.dto';
 import { QueryExchangeRateDto } from './dto/query-exchange-rate.dto';
 import {
@@ -541,6 +542,21 @@ export class InvoicingController {
   async findOne(@Param('id', ParseIntPipe) id: number) {
     const result = await this.invoicing_service.findOne(id);
     return this.response_service.success(result);
+  }
+
+  // QUI-1114 — corrects a DIAN-rejected invoice (acquirer, codes and
+  // descriptions; never amounts) before resending it with the same number.
+  @Patch(':id/correct-rejected')
+  @Permissions('invoicing:write')
+  async correctRejected(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CorrectRejectedInvoiceDto,
+  ) {
+    const result = await this.invoicing_service.correctRejected(id, dto);
+    return this.response_service.success(
+      result,
+      'Factura corregida. Ya puedes reenviarla a la DIAN.',
+    );
   }
 
   @Patch(':id')

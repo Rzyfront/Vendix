@@ -33,6 +33,8 @@ import { CreateCustomerDto } from '../customers/dto/create-customer.dto';
 import { InvoiceAddressDto } from './dto/invoice-address.dto';
 import { CustomersService } from '../customers/customers.service';
 import { UpdateInvoiceDto } from './dto/update-invoice.dto';
+import { CorrectRejectedInvoiceDto } from './dto/correct-rejected-invoice.dto';
+import { DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER } from './validators/customer-fiscal-identity.validator';
 import { QueryInvoiceDto } from './dto/query-invoice.dto';
 import {
   InvoiceNumberGenerator,
@@ -162,6 +164,14 @@ import {
  * Listing rows whose send/transmission state is an error or a pending send get
  * their `retry_status` resolved from invoice_retry_queue (batch, no N+1).
  */
+/**
+ * QUI-1114 — what a DIAN-rejected invoice accepts before being resent with the
+ * same number (Rafael, option A). Shared by the generic PATCH refusal and the
+ * frontend copy so both say the same thing.
+ */
+export const REJECTED_INVOICE_CORRECTION_SCOPE_MESSAGE =
+  'La DIAN rechazó esta factura: antes de reenviarla con el mismo número solo puedes corregir el cliente, los códigos y las descripciones. Si necesitas cambiar cantidades, precios, descuentos o impuestos, anula la factura y vuelve a facturar.';
+
 const RETRY_ELIGIBLE_SEND_STATUSES = ['pending', 'sending', 'sent_error'];
 const RETRY_ELIGIBLE_TRANSMISSION_STATUSES = [
   'queued',
@@ -5230,6 +5240,214 @@ export class InvoicingService {
     return (error as { code?: string })?.code === 'P2002';
   }
 
+  /**
+   * QUI-1114 — corrects a DIAN-rejected invoice before resending it with the
+   * SAME number (Rafael, option A): acquirer data, codes and descriptions;
+   * nothing that changes the amount charged. If the amount must change, the
+   * path is void + re-invoice.
+   *
+   * The resend (`InvoiceFlowService.send`) rebuilds the XML from the invoice
+   * row, so what is written here is what the DIAN receives next:
+   *  - Lines: `description` → `cbc:Description`; `unit_code` → the snapshot
+   *    that wins over the live unit at send.
+   *  - Acquirer: only on invoices WITHOUT a linked customer. With a customer,
+   *    `resolveAcquirerIdentity` takes the customer record before the snapshot,
+   *    so writing the snapshot would change nothing the DIAN sees; the
+   *    correction is made in the customer record. The holder (`customer_id`)
+   *    never changes here: receivables and withholdings hang from it.
+   *  - A Consumidor final document stays Consumidor final: turning it into a
+   *    nominative invoice (or the reverse) is a holder change, not a fix.
+   *
+   * The write is guarded by `status = 'rejected'` so a concurrent resend or
+   * void cannot be overwritten.
+   */
+  async correctRejected(id: number, dto: CorrectRejectedInvoiceDto) {
+    const invoice = await this.findOne(id);
+
+    if (
+      invoice.invoice_type === 'credit_note' ||
+      invoice.invoice_type === 'debit_note'
+    ) {
+      this.assertNoteUsesSpecificRoute(invoice.invoice_type);
+    }
+
+    if (invoice.status !== 'rejected') {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+        `Solo una factura rechazada por la DIAN se corrige así. Esta factura está en estado «${invoice.status}».`,
+        { invoice_id: id, status: invoice.status },
+      );
+    }
+
+    const customer_keys = [
+      'customer_name',
+      'customer_tax_id',
+      'customer_document_type',
+      'customer_verification_digit',
+      'customer_tax_regime',
+      'customer_person_type',
+      'customer_fiscal_responsibilities',
+      'customer_email',
+      'customer_phone',
+      'customer_address',
+    ] as const;
+    const touched_customer_keys = customer_keys.filter(
+      (key) => dto[key] !== undefined,
+    );
+    const items = dto.items ?? [];
+
+    if (touched_customer_keys.length === 0 && items.length === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+        'No llegó ningún dato para corregir. Puedes corregir el cliente, los códigos y las descripciones de las líneas.',
+        { invoice_id: id },
+      );
+    }
+
+    if (touched_customer_keys.length > 0) {
+      if (invoice.contract_id != null || invoice.financial_account_id) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          invoice.contract_id != null
+            ? `El cliente de esta factura viene congelado del contrato #${invoice.contract_id}. Corrige los códigos y las descripciones aquí; si el cliente está mal, anula la factura y vuelve a facturar.`
+            : 'El cliente de esta factura viene de una cuenta de la orden que no cambia. Corrige los códigos y las descripciones aquí; si el cliente está mal, anula la factura y vuelve a facturar.',
+          { invoice_id: id, fields: touched_customer_keys },
+        );
+      }
+      if (invoice.customer_id != null) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          'Los datos del cliente de esta factura salen de su ficha: corrígelos en Clientes y vuelve a enviar la factura a la DIAN. Al reenviarla se toman los datos actualizados con el mismo número.',
+          {
+            invoice_id: id,
+            customer_id: invoice.customer_id,
+            fields: touched_customer_keys,
+          },
+        );
+      }
+      const is_final_consumer = (value: unknown) =>
+        String(value ?? '').replace(/\D/g, '') ===
+        DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER;
+      if (
+        dto.customer_tax_id !== undefined &&
+        is_final_consumer(invoice.customer_tax_id) !==
+          is_final_consumer(dto.customer_tax_id)
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          'Pasar una factura de Consumidor final a nombre de un cliente (o al revés) cambia su titular, no es una corrección. Anula la factura y vuelve a facturar.',
+          { invoice_id: id },
+        );
+      }
+    }
+
+    const line_ids = new Set(
+      (invoice.invoice_items ?? []).map((line) => Number(line.id)),
+    );
+    const seen_line_ids = new Set<number>();
+    for (const item of items) {
+      if (!line_ids.has(item.id)) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          `La línea #${item.id} no pertenece a esta factura.`,
+          { invoice_id: id, invoice_item_id: item.id },
+        );
+      }
+      if (seen_line_ids.has(item.id)) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          `La línea #${item.id} llegó dos veces en la corrección.`,
+          { invoice_id: id, invoice_item_id: item.id },
+        );
+      }
+      seen_line_ids.add(item.id);
+    }
+
+    // Same NIT/DV split as the draft PATCH: a NIT typed with its DV attached
+    // is stored apart, and a DV that does not match is refused before writing.
+    const touches_customer_document =
+      dto.customer_tax_id !== undefined ||
+      dto.customer_document_type !== undefined ||
+      dto.customer_verification_digit !== undefined;
+    const nit_split = touches_customer_document
+      ? this.splitInvoiceCustomerNitDv({
+          document_type:
+            dto.customer_document_type ?? invoice.customer_document_type,
+          document_number: dto.customer_tax_id ?? invoice.customer_tax_id,
+          verification_digit:
+            dto.customer_verification_digit ??
+            invoice.customer_verification_digit,
+        })
+      : null;
+
+    const header_data: Prisma.invoicesUpdateManyMutationInput = {
+      ...(dto.customer_name !== undefined && {
+        customer_name: dto.customer_name,
+      }),
+      ...(nit_split && {
+        customer_tax_id: nit_split.document_number,
+        customer_verification_digit: nit_split.verification_digit,
+      }),
+      ...(dto.customer_document_type !== undefined && {
+        customer_document_type: dto.customer_document_type,
+      }),
+      ...(dto.customer_tax_regime !== undefined && {
+        customer_tax_regime: dto.customer_tax_regime,
+      }),
+      ...(dto.customer_person_type !== undefined && {
+        customer_person_type: dto.customer_person_type,
+      }),
+      ...(dto.customer_fiscal_responsibilities !== undefined && {
+        customer_fiscal_responsibilities: dto.customer_fiscal_responsibilities,
+      }),
+      ...(dto.customer_email !== undefined && {
+        customer_email: dto.customer_email,
+      }),
+      ...(dto.customer_phone !== undefined && {
+        customer_phone: dto.customer_phone,
+      }),
+      ...(dto.customer_address !== undefined && {
+        customer_address: dto.customer_address,
+      }),
+      updated_at: new Date(),
+    };
+
+    await this.prisma.$transaction(async (tx) => {
+      const guarded = await tx.invoices.updateMany({
+        where: { id, status: 'rejected' },
+        data: header_data,
+      });
+      if (guarded.count !== 1) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          'La factura cambió de estado mientras la corregías (se reenvió o se anuló). Recarga el detalle antes de volver a intentarlo.',
+          { invoice_id: id },
+        );
+      }
+      for (const item of items) {
+        const line_data: Prisma.invoice_itemsUpdateManyMutationInput = {
+          ...(item.description !== undefined && {
+            description: item.description,
+          }),
+          ...(item.unit_code !== undefined && {
+            unit_code: item.unit_code.trim().toUpperCase(),
+          }),
+        };
+        if (Object.keys(line_data).length === 0) continue;
+        await tx.invoice_items.updateMany({
+          where: { id: item.id, invoice_id: id },
+          data: line_data,
+        });
+      }
+    });
+
+    this.logger.log(
+      `Invoice #${id} corrected while rejected (lines=${items.length}, acquirer_fields=${touched_customer_keys.join(',') || 'none'})`,
+    );
+
+    return this.findOne(id);
+  }
+
   async update(id: number, dto: UpdateInvoiceDto) {
     const invoice = await this.findOne(id);
     const attemptedType = (dto as UpdateInvoiceDto & { invoice_type?: string }).invoice_type;
@@ -5313,6 +5531,16 @@ export class InvoicingService {
         throw new VendixHttpException(
           ErrorCodes.INVOICING_STATUS_002,
           `La factura #${id} ya no está en borrador y su titular no se puede cambiar. Emite una nota crédito para corregir el adquiriente.`,
+          { invoice_id: id, status: invoice.status },
+        );
+      }
+      // QUI-1114 — a DIAN-rejected invoice is corrected through its own
+      // route, which only accepts what keeps the amount charged. Say so
+      // instead of the bare «cannot modify».
+      if (invoice.status === 'rejected') {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_REJECTED_CORRECTION_001,
+          REJECTED_INVOICE_CORRECTION_SCOPE_MESSAGE,
           { invoice_id: id, status: invoice.status },
         );
       }
