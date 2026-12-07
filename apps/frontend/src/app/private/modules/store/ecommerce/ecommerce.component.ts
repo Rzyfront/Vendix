@@ -13,7 +13,14 @@ import {
   DragDropModule,
   moveItemInArray,
 } from '@angular/cdk/drag-drop';
-import { map, startWith, firstValueFrom } from 'rxjs';
+import {
+  catchError,
+  forkJoin,
+  map,
+  of,
+  startWith,
+  firstValueFrom,
+} from 'rxjs';
 import { toSignal, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
@@ -57,7 +64,7 @@ import { TourService } from '../../../../shared/components/tour/services/tour.se
 import { ECOMMERCE_TOUR_CONFIG } from '../../../../shared/components/tour/configs/ecommerce-tour.config';
 import { SelectorOption } from '../../../../shared/components/selector/selector.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
-import { ProductState } from '../products/interfaces';
+import { Product, ProductState } from '../products/interfaces';
 
 type HomeSectionKey =
   | 'slider'
@@ -382,6 +389,12 @@ export class EcommerceComponent {
   readonly sliderProductOptions = signal<SelectorOption[]>([]);
   readonly sliderCategoryOptions = signal<SelectorOption[]>([]);
   readonly sliderBrandOptions = signal<SelectorOption[]>([]);
+  /**
+   * QUI-1138: productos para «¿Se te olvidó algo?». Lista propia y más amplia
+   * que la del slider (100), más los ya guardados que queden fuera del corte,
+   * para que el comercio vea y conserve lo que eligió.
+   */
+  readonly crossSellProductOptions = signal<SelectorOption[]>([]);
   readonly sliderActionOptions: Array<{
     value: SliderActionType;
     label: string;
@@ -878,6 +891,9 @@ export class EcommerceComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: SettingsResponse) => {
+          this.loadCrossSellProductOptions(
+            response.config?.checkout?.cross_sell?.product_ids ?? [],
+          );
           if (response.exists && response.config) {
             // MODO EDICIÓN: configuración existe
             this.isEditMode.set(true);
@@ -1018,6 +1034,48 @@ export class EcommerceComponent {
           this.toastService.error('Error al cargar template: ' + error.message);
           this.isLoading.set(false);
         },
+      });
+  }
+
+  /** QUI-1138: hasta 500 productos activos + los guardados fuera de ese corte. */
+  private loadCrossSellProductOptions(savedIds: number[] = []): void {
+    const list$ = this.productService
+      .getProducts({ page: 1, limit: 500, state: ProductState.ACTIVE })
+      .pipe(
+        map((response) => response.data ?? []),
+        catchError(() => of([] as Product[])),
+      );
+    const ids = Array.from(
+      new Set(savedIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)),
+    );
+    list$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((products) => {
+        const listed = new Set(products.map((p) => Number(p.id)));
+        const missing = ids.filter((id) => !listed.has(id));
+        const toOption = (p: Product): SelectorOption => ({
+          value: p.id,
+          label: p.name,
+          description: p.sku || undefined,
+        });
+        this.crossSellProductOptions.set(products.map(toOption));
+        if (missing.length === 0) return;
+        forkJoin(
+          missing.map((id) =>
+            this.productService
+              .getProductById(id)
+              .pipe(catchError(() => of(null as Product | null))),
+          ),
+        )
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe((extra) => {
+            const found = extra.filter((p): p is Product => p !== null);
+            if (found.length === 0) return;
+            this.crossSellProductOptions.update((options) => [
+              ...options,
+              ...found.map(toOption),
+            ]);
+          });
       });
   }
 

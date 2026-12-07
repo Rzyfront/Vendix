@@ -43,7 +43,8 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
       crossSellAddedIds: signal([]),
       crossSellAddingId: signal(null),
       crossSellOffered: false,
-      crossSellChecking: false,
+      crossSellChecking: signal(false),
+      crossSellContinuing: signal(false),
       crossSellPaymentStepAtOpen: null,
       catalogService: { getProducts },
       tenant_facade: {
@@ -130,5 +131,57 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
     host.__paymentStep = 3;
     host.onCrossSellContinue();
     expect(host.step()).toBe(1);
+  });
+
+  describe('envío a domicilio tras agregar desde el panel', () => {
+    async function openWithAdded(shippable: unknown[]) {
+      const { host } = buildHost({
+        crossSell: { enabled: true, category_ids: [DRINKS] },
+        cartProductIds: [burger.id],
+        catalog: { category: [cola], ['ids:' + burger.id]: [burger] },
+      });
+      const refreshShippingQuote = jasmine
+        .createSpy('refreshShippingQuote')
+        .and.callFake(() => {
+          // Mientras se recotiza el pago no se muestra todavía.
+          expect(host.step()).toBe(1);
+          expect(host.crossSellContinuing()).toBe(true);
+          return Promise.resolve();
+        });
+      Object.assign(host, {
+        currentAddressKey: () => 'saved:7@4.6,-74.1',
+        refreshShippingQuote,
+        shippableOptions: signal(shippable),
+        error_message: signal(''),
+      });
+      await advance(host);
+      host.crossSellAddedIds.set([cola.id]);
+      return { host, refreshShippingQuote };
+    }
+
+    it('recotiza el envío antes de mostrar el pago, para que el total visto sea el cobrado', async () => {
+      const { host, refreshShippingQuote } = await openWithAdded([{ id: 1 }]);
+      await host.onCrossSellContinue();
+      expect(refreshShippingQuote).toHaveBeenCalledOnceWith('saved:7@4.6,-74.1');
+      expect(host.crossSellContinuing()).toBe(false);
+      expect(host.crossSellOpen()).toBe(false);
+      expect(host.step()).toBe(2);
+    });
+
+    it('si la nueva cotización deja sin envío, se queda en la entrega con el aviso', async () => {
+      const { host } = await openWithAdded([]);
+      await host.onCrossSellContinue();
+      expect(host.crossSellOpen()).toBe(false);
+      expect(host.step()).toBe(1);
+      expect(host.error_message()).toContain('No hay envío a domicilio');
+    });
+
+    it('sin agregar nada no recotiza', async () => {
+      const { host, refreshShippingQuote } = await openWithAdded([{ id: 1 }]);
+      host.crossSellAddedIds.set([]);
+      await host.onCrossSellContinue();
+      expect(refreshShippingQuote).not.toHaveBeenCalled();
+      expect(host.step()).toBe(2);
+    });
   });
 });

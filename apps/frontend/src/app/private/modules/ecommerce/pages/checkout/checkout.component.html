@@ -1481,6 +1481,7 @@
               size="lg"
               [fullWidth]="true"
               (clicked)="nextStep()"
+              [loading]="crossSellChecking()"
               [disabled]="
                 (bookingStep !== null &&
                   step() === bookingStep &&
@@ -1560,6 +1561,7 @@
     [addedIds]="crossSellAddedIds()"
     [addingId]="crossSellAddingId()"
     [subtotal]="crossSellSubtotal()"
+    [continuing]="crossSellContinuing()"
     (add)="onCrossSellAdd($event)"
     (continue)="onCrossSellContinue()"
   />

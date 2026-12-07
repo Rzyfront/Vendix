@@ -789,8 +789,13 @@ export class CheckoutComponent implements OnInit {
   });
   /** El paso se ofrece una sola vez por visita al checkout. */
   private crossSellOffered = false;
-  /** Consulta de sugerencias en vuelo: frena un segundo «Continuar». */
-  private crossSellChecking = false;
+  /**
+   * Consulta de sugerencias en vuelo: frena un segundo «Continuar» y lo
+   * muestra cargando para que no parezca que no responde.
+   */
+  readonly crossSellChecking = signal(false);
+  /** Recotizando el envío tras agregar desde el panel. */
+  readonly crossSellContinuing = signal(false);
   /** Paso de pago al abrir el panel; si cambia, el carrito cambió de forma. */
   private crossSellPaymentStepAtOpen: number | null = null;
   readonly selectedProductSlug = signal<string | null>(null);
@@ -3811,7 +3816,7 @@ export class CheckoutComponent implements OnInit {
    */
   private advanceStep(): void {
     // QUI-1138: antes de entrar al pago se ofrece «¿Se te olvidó algo?».
-    if (this.crossSellChecking) return;
+    if (this.crossSellChecking()) return;
     if (this.step() + 1 === this.paymentStep && this.canOfferCrossSell()) {
       void this.offerCrossSell(true);
       return;
@@ -3837,7 +3842,7 @@ export class CheckoutComponent implements OnInit {
   private canOfferCrossSell(): boolean {
     return (
       !this.crossSellOffered &&
-      !this.crossSellChecking &&
+      !this.crossSellChecking() &&
       !this.is_submitting() &&
       this.crossSellConfig() !== null
     );
@@ -3854,7 +3859,7 @@ export class CheckoutComponent implements OnInit {
       return;
     }
     const stepAtStart = this.step();
-    this.crossSellChecking = true;
+    this.crossSellChecking.set(true);
     this.crossSellOffered = true;
     let suggestions: EcommerceProduct[] = [];
     try {
@@ -3862,7 +3867,7 @@ export class CheckoutComponent implements OnInit {
     } catch {
       suggestions = [];
     } finally {
-      this.crossSellChecking = false;
+      this.crossSellChecking.set(false);
     }
     // El cliente se movió mientras se consultaba: no se interrumpe.
     if (this.step() !== stepAtStart) return;
@@ -3964,19 +3969,50 @@ export class CheckoutComponent implements OnInit {
   }
 
   /** «No, gracias» / «Continuar al pago». */
-  onCrossSellContinue(): void {
-    this.crossSellOpen.set(false);
+  async onCrossSellContinue(): Promise<void> {
+    if (this.crossSellContinuing()) return;
     const expectedPaymentStep = this.crossSellPaymentStepAtOpen;
-    this.crossSellPaymentStepAtOpen = null;
-    if (expectedPaymentStep === null) return;
-    if (this.paymentStep === expectedPaymentStep) {
+    if (expectedPaymentStep !== null && this.paymentStep === expectedPaymentStep) {
+      // Lo agregado puede cambiar el envío (peso, envío gratis por monto):
+      // se recotiza antes de mostrar el pago para que el total visto sea el
+      // que se cobra.
+      const key =
+        this.crossSellAddedIds().length > 0 ? this.currentAddressKey() : null;
+      if (key) {
+        this.crossSellContinuing.set(true);
+        try {
+          await this.refreshShippingQuote(key);
+        } finally {
+          this.crossSellContinuing.set(false);
+        }
+        // Cerró con la X mientras se recotizaba: se queda donde estaba.
+        if (!this.crossSellOpen()) {
+          this.crossSellPaymentStepAtOpen = null;
+          return;
+        }
+        if (this.shippableOptions().length === 0) {
+          this.closeCrossSell();
+          this.error_message.set(
+            'No hay envío a domicilio para esta dirección. Prueba con otra dirección o elige "Recoger en tienda".',
+          );
+          return;
+        }
+      }
+      this.closeCrossSell();
       this.moveToNextStep();
       return;
     }
+    this.closeCrossSell();
+    if (expectedPaymentStep === null) return;
     // Lo agregado cambió los pasos (p. ej. un producto con envío en un
     // carrito de servicios): se vuelve al primero para completar la entrega.
     this.step.set(1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  private closeCrossSell(): void {
+    this.crossSellOpen.set(false);
+    this.crossSellPaymentStepAtOpen = null;
   }
 
   prevStep(): void {

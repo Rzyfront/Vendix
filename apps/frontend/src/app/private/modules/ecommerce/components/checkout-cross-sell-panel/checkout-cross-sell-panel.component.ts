@@ -101,6 +101,8 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
         <app-button
           variant="primary"
           size="md"
+          [loading]="continuing()"
+          [disabled]="continuing()"
           (clicked)="continue.emit()"
         >
           <app-icon slot="icon" name="arrow-right" [size]="18" />
@@ -126,6 +128,8 @@ export class CheckoutCrossSellPanelComponent {
   readonly addedIds = input<number[]>([]);
   readonly addingId = input<number | null>(null);
   readonly subtotal = input<number>(0);
+  /** Recotizando el envío antes de pasar al pago. */
+  readonly continuing = input<boolean>(false);
 
   readonly add = output<EcommerceProduct>();
   readonly continue = output<void>();
