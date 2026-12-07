@@ -364,20 +364,6 @@ export class InvoicingController {
     );
   }
 
-  @Post('from-sales-order/:salesOrderId')
-  @Permissions('invoicing:write')
-  @HttpCode(HttpStatus.CREATED)
-  async createFromSalesOrder(
-    @Param('salesOrderId', ParseIntPipe) sales_order_id: number,
-  ) {
-    const result =
-      await this.invoicing_service.createFromSalesOrder(sales_order_id);
-    return this.response_service.success(
-      result,
-      'Invoice created from sales order successfully',
-    );
-  }
-
   @Post('credit-notes')
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.CREATED)

@@ -176,17 +176,6 @@ export class DispatchNotesService {
     );
   }
 
-  createFromSalesOrder(sales_order_id: number, dto: any): Observable<DispatchNote> {
-    const url = `${this.apiUrl}/store/dispatch-notes/from-sales-order/${sales_order_id}`;
-    return this.http.post<any>(url, dto).pipe(
-      map((r) => r.data || r),
-      tap(() => this.invalidateCache()),
-      // Re-lanza el HttpErrorResponse crudo para preservar error_code/status;
-      // la traducción a mensaje la hace el componente vía extractApiError().
-      catchError((error) => throwError(() => error)),
-    );
-  }
-
   update(id: number, dto: Partial<CreateDispatchNoteDto>): Observable<DispatchNote> {
     const url = `${this.apiUrl}/store/dispatch-notes/${id}`;
     return this.http.patch<any>(url, dto).pipe(
@@ -264,16 +253,6 @@ export class DispatchNotesService {
     return this.http.post<any>(`${this.apiUrl}/store/dispatch-notes/${id}/invoice`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),
-      // Re-lanza el HttpErrorResponse crudo para preservar error_code/status;
-      // la traducción a mensaje la hace el componente vía extractApiError().
-      catchError((error) => throwError(() => error)),
-    );
-  }
-
-  getBySalesOrder(sales_order_id: number): Observable<DispatchNote[]> {
-    const url = `${this.apiUrl}/store/dispatch-notes/by-sales-order/${sales_order_id}`;
-    return this.http.get<any>(url).pipe(
-      map((r) => r.data || r),
       // Re-lanza el HttpErrorResponse crudo para preservar error_code/status;
       // la traducción a mensaje la hace el componente vía extractApiError().
       catchError((error) => throwError(() => error)),

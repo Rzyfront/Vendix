@@ -23,7 +23,6 @@ import {
   CreateDispatchNoteDto,
   UpdateDispatchNoteDto,
   DispatchNoteQueryDto,
-  CreateFromSalesOrderDto,
   CreateFromOrderDto,
   CreateFromOrderItemDto,
   CreateFromOrdersBatchDto,
@@ -1833,154 +1832,6 @@ export class DispatchNotesService {
     }
   }
 
-  async createFromSalesOrder(
-    sales_order_id: number,
-    dto: CreateFromSalesOrderDto,
-  ) {
-    const context = RequestContextService.getContext();
-    const store_id = context?.store_id;
-    if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
-
-    // Fetch the sales order with items + shipping address relation (sales_orders
-    // have no snapshot JSON, the relation row is the only address source).
-    const sales_order = await this.prisma.sales_orders.findFirst({
-      where: { id: sales_order_id },
-      include: {
-        sales_order_items: {
-          include: {
-            product: { select: { id: true, name: true } },
-            product_variant: { select: { id: true, sku: true } },
-          },
-        },
-        customer: {
-          select: {
-            id: true,
-            first_name: true,
-            last_name: true,
-            legal_name: true,
-            document_number: true,
-          },
-        },
-        addresses: {
-          select: {
-            address_line1: true,
-            address_line2: true,
-            city: true,
-            state_province: true,
-            country_code: true,
-            postal_code: true,
-            // Captured by the checkout map-picker; copied into the snapshot
-            // so the carrier route-map can geolocate stops without a
-            // geocoding round-trip. See `buildCustomerAddressSnapshot`.
-            latitude: true,
-            longitude: true,
-          },
-        },
-      },
-    });
-
-    if (!sales_order) {
-      throw new NotFoundException('Orden de venta no encontrada');
-    }
-
-    // Delivery address gate + snapshot (same contract as createFromOrder).
-    const customer_address_snapshot = this.buildCustomerAddressSnapshot(
-      null,
-      sales_order.addresses,
-    );
-    if (!customer_address_snapshot) {
-      throw new VendixHttpException(
-        ErrorCodes.DISPATCH_NOTE_NO_SHIPPING_ADDRESS,
-      );
-    }
-
-    const customer_name = customerDisplayName(sales_order.customer);
-
-    // Build items from sales order items
-    const items_map = new Map(dto.items.map((i) => [i.sales_order_item_id, i]));
-
-    const dispatch_items: any[] = [];
-    for (const dto_item of dto.items) {
-      const so_item = sales_order.sales_order_items.find(
-        (si: any) => si.id === dto_item.sales_order_item_id,
-      );
-
-      if (!so_item) {
-        throw new BadRequestException(
-          `Item de orden de venta #${dto_item.sales_order_item_id} no encontrado`,
-        );
-      }
-
-      dispatch_items.push({
-        product_id: so_item.product_id,
-        product_variant_id: so_item.product_variant_id,
-        location_id: dto_item.location_id,
-        ordered_quantity: so_item.quantity,
-        dispatched_quantity: dto_item.dispatched_quantity,
-        unit_price: so_item.unit_price,
-        discount_amount: so_item.discount_amount || 0,
-        tax_amount: so_item.tax_amount || 0,
-        total_price:
-          Number(so_item.unit_price || 0) * dto_item.dispatched_quantity -
-          Number(so_item.discount_amount || 0) +
-          Number(so_item.tax_amount || 0),
-        lot_serial: dto_item.lot_serial,
-        sales_order_item_id: dto_item.sales_order_item_id,
-      });
-    }
-
-    const subtotal = dispatch_items.reduce(
-      (sum, item) =>
-        sum + Number(item.unit_price || 0) * item.dispatched_quantity,
-      0,
-    );
-    const total_discount = dispatch_items.reduce(
-      (sum, item) => sum + Number(item.discount_amount || 0),
-      0,
-    );
-    const total_tax = dispatch_items.reduce(
-      (sum, item) => sum + Number(item.tax_amount || 0),
-      0,
-    );
-    const grand_total = subtotal - total_discount + total_tax;
-
-    const dispatch_number =
-      await this.dispatchNumberGenerator.generateNextNumber(store_id);
-
-    const dispatch_note = await this.prisma.dispatch_notes.create({
-      data: {
-        store_id,
-        dispatch_number,
-        status: dispatch_note_status_enum.draft,
-        customer_id: sales_order.customer_id,
-        customer_name,
-        customer_tax_id: sales_order.customer?.document_number || null,
-        // Delivery-address snapshot read by the remisión PDF in cascade.
-        customer_address: customer_address_snapshot ?? Prisma.JsonNull,
-        sales_order_id,
-        dispatch_location_id: dto.dispatch_location_id,
-        emission_date: new Date(),
-        agreed_delivery_date: dto.agreed_delivery_date
-          ? new Date(dto.agreed_delivery_date)
-          : null,
-        subtotal_amount: subtotal,
-        discount_amount: total_discount,
-        tax_amount: total_tax,
-        grand_total,
-        currency: sales_order.currency || 'COP',
-        notes: dto.notes,
-        created_by_user_id: context?.user_id,
-        updated_at: new Date(),
-        dispatch_note_items: {
-          create: dispatch_items,
-        },
-      },
-      include: DISPATCH_NOTE_INCLUDE,
-    });
-
-    return dispatch_note;
-  }
-
   /**
    * Contexto de `create_dispatch_note`: orden + renglones para replicar en el
    * preview las precondiciones de `createFromOrder` (estado, entrega
@@ -3409,25 +3260,6 @@ export class DispatchNotesService {
       },
       by_subtype,
     };
-  }
-
-  async getBySalesOrder(sales_order_id: number) {
-    const dispatch_notes = await this.prisma.dispatch_notes.findMany({
-      where: { sales_order_id },
-      orderBy: { created_at: 'desc' },
-      include: {
-        dispatch_note_items: {
-          select: {
-            id: true,
-            product_id: true,
-            dispatched_quantity: true,
-            sales_order_item_id: true,
-          },
-        },
-      },
-    });
-
-    return dispatch_notes;
   }
 
   /**

@@ -89,21 +89,6 @@ export const createFromOrderFailure = createAction(
   props<MutationFailure>(),
 );
 
-// ── Create From Sales Order ─────────────────────────────────
-
-export const createFromSalesOrder = createAction(
-  '[Invoicing] Create From Sales Order',
-  props<{ salesOrderId: number }>(),
-);
-export const createFromSalesOrderSuccess = createAction(
-  '[Invoicing] Create From Sales Order Success',
-  props<{ invoice: Invoice }>(),
-);
-export const createFromSalesOrderFailure = createAction(
-  '[Invoicing] Create From Sales Order Failure',
-  props<MutationFailure>(),
-);
-
 // ── Update Invoice ──────────────────────────────────────────
 
 export const updateInvoice = createAction(

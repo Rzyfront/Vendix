@@ -188,7 +188,6 @@ export class InvoicingEffects {
       ofType(
         InvoicingActions.createInvoiceSuccess,
         InvoicingActions.createFromOrderSuccess,
-        InvoicingActions.createFromSalesOrderSuccess,
         InvoicingActions.updateInvoiceSuccess,
         InvoicingActions.deleteInvoiceSuccess,
         InvoicingActions.validateInvoiceSuccess,
@@ -292,32 +291,6 @@ export class InvoicingEffects {
           catchError((error) =>
             this.fail(error, (f) =>
               InvoicingActions.createFromOrderFailure({
-                error: f.message,
-                errorCode: f.errorCode,
-                details: f.details,
-              }),
-            ),
-          )
-        )
-      )
-    )
-  );
-
-  // Create from sales order
-  createFromSalesOrder$ = createEffect(() =>
-    this.actions$.pipe(
-      ofType(InvoicingActions.createFromSalesOrder),
-      switchMap(({ salesOrderId }) =>
-        this.invoicingService.createFromSalesOrder(salesOrderId).pipe(
-          map((response) => {
-            this.toastService.success('Factura creada desde la orden de venta');
-            return InvoicingActions.createFromSalesOrderSuccess({
-              invoice: response.data,
-            });
-          }),
-          catchError((error) =>
-            this.fail(error, (f) =>
-              InvoicingActions.createFromSalesOrderFailure({
                 error: f.message,
                 errorCode: f.errorCode,
                 details: f.details,
