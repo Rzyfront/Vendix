@@ -45,10 +45,11 @@ export const WA_TEMPLATE_CATEGORY_LABEL: Record<WaTemplateCategory, string> = {
   AUTHENTICATION: 'Autenticación',
 };
 
-/** Categories the editor can design in this phase (authentication uses Meta's OTP presets). */
+/** Categories the editor can design (authentication uses Meta's one-time-code preset). */
 export const WA_TEMPLATE_EDITABLE_CATEGORIES: WaTemplateCategory[] = [
   'MARKETING',
   'UTILITY',
+  'AUTHENTICATION',
 ];
 
 /** Statuses whose content can still be edited (Meta allows editing rejected/paused ones). */
@@ -83,12 +84,140 @@ export function normalizeWaTemplateStatus(value: unknown): WaTemplateStatus {
   }
 }
 
-/** Business data a variable can be bound to; '' means "fixed text = the example". */
-export const WA_TEMPLATE_BINDINGS: { token: string; label: string }[] = [
-  { token: '{first_name}', label: 'Nombre del cliente' },
-  { token: '{last_name}', label: 'Apellido del cliente' },
-  { token: '{store_name}', label: 'Nombre de la tienda' },
+/**
+ * Where a message is sent from decides which business data exists:
+ * a campaign only knows the customer and the store; an order event also the
+ * order; "product acquired" also the product; a booking the booking.
+ */
+export type WaTemplateTokenGroup =
+  | 'customer'
+  | 'order'
+  | 'booking'
+  | 'product'
+  | 'promotion'
+  | 'store'
+  | 'extra';
+
+export interface WaTemplateToken {
+  /** Dotted key, same catalog as email templates: `customer.first_name`. */
+  token: string;
+  label: string;
+  group: WaTemplateTokenGroup;
+  /** Value used by the preview and as Meta's example. */
+  sample: string;
+  /** Sent when the recipient has no value (Meta rejects empty parameters). */
+  fallback: string;
+}
+
+export const WA_TEMPLATE_TOKEN_GROUP_LABEL: Record<WaTemplateTokenGroup, string> = {
+  customer: 'Cliente',
+  order: 'Orden',
+  booking: 'Reserva',
+  product: 'Producto',
+  promotion: 'Promoción',
+  store: 'Tienda',
+  extra: 'Otros',
+};
+
+/** Closed catalog of business data a variable can be bound to. */
+export const WA_TEMPLATE_TOKENS: readonly WaTemplateToken[] = [
+  { token: 'customer.first_name', label: 'Nombre', group: 'customer', sample: 'María', fallback: 'cliente' },
+  { token: 'customer.last_name', label: 'Apellido', group: 'customer', sample: 'García', fallback: '-' },
+  { token: 'customer.full_name', label: 'Nombre completo', group: 'customer', sample: 'María García', fallback: 'cliente' },
+  { token: 'customer.email', label: 'Correo', group: 'customer', sample: 'maria@correo.com', fallback: 'tu correo' },
+  { token: 'customer.phone', label: 'Teléfono', group: 'customer', sample: '300 123 4567', fallback: 'tu teléfono' },
+  { token: 'customer.document_number', label: 'Documento', group: 'customer', sample: '1020304050', fallback: 'tu documento' },
+  { token: 'order.number', label: 'Número', group: 'order', sample: 'ORD-001245', fallback: 'tu pedido' },
+  { token: 'order.total', label: 'Total', group: 'order', sample: '$ 185.900', fallback: 'el total de tu compra' },
+  { token: 'order.status', label: 'Estado', group: 'order', sample: 'Entregada', fallback: 'en proceso' },
+  { token: 'order.date', label: 'Fecha', group: 'order', sample: '6 de diciembre de 2026', fallback: 'la fecha de tu compra' },
+  { token: 'order.items_count', label: 'Cantidad de ítems', group: 'order', sample: '3', fallback: 'varios' },
+  { token: 'order.items_summary', label: 'Resumen de ítems', group: 'order', sample: '2 × Camiseta, 1 × Gorra', fallback: 'tus productos' },
+  { token: 'booking.service', label: 'Servicio', group: 'booking', sample: 'Limpieza facial', fallback: 'tu servicio' },
+  { token: 'booking.date', label: 'Fecha', group: 'booking', sample: '15 de diciembre de 2026', fallback: 'la fecha acordada' },
+  { token: 'booking.time', label: 'Hora', group: 'booking', sample: '10:00 a. m.', fallback: 'la hora acordada' },
+  { token: 'booking.number', label: 'Número', group: 'booking', sample: 'BK-001234', fallback: 'tu reserva' },
+  { token: 'product.name', label: 'Nombre', group: 'product', sample: 'Camiseta básica', fallback: 'tu producto' },
+  { token: 'product.price', label: 'Precio', group: 'product', sample: '$ 59.900', fallback: 'precio especial' },
+  { token: 'product.quantity', label: 'Cantidad comprada', group: 'product', sample: '2', fallback: '1' },
+  { token: 'promotion.name', label: 'Nombre', group: 'promotion', sample: 'Temporada navideña', fallback: 'nuestra promoción' },
+  { token: 'promotion.discount', label: 'Descuento', group: 'promotion', sample: '20 %', fallback: 'un descuento especial' },
+  { token: 'promotion.code', label: 'Código', group: 'promotion', sample: 'NAVIDAD20', fallback: 'TIENDA' },
+  { token: 'promotion.valid_until', label: 'Vigencia', group: 'promotion', sample: '31 de diciembre de 2026', fallback: 'agotar existencias' },
+  { token: 'store.name', label: 'Nombre', group: 'store', sample: 'Tienda Demo', fallback: 'nuestra tienda' },
+  { token: 'store.phone', label: 'Teléfono', group: 'store', sample: '605 727 0000', fallback: 'nuestros canales' },
+  { token: 'store.email', label: 'Correo', group: 'store', sample: 'hola@tiendademo.com', fallback: 'nuestros canales' },
+  { token: 'store.address', label: 'Dirección', group: 'store', sample: 'Calle 10 # 5-20', fallback: 'nuestra tienda' },
+  { token: 'store.website', label: 'Sitio web', group: 'store', sample: 'tiendademo.vendix.com', fallback: 'nuestra tienda en línea' },
+  { token: 'extra.current_date', label: 'Fecha de envío', group: 'extra', sample: '6 de diciembre de 2026', fallback: 'hoy' },
+  { token: 'extra.current_year', label: 'Año en curso', group: 'extra', sample: '2026', fallback: '2026' },
 ];
+
+const WA_TOKEN_INDEX = new Map(WA_TEMPLATE_TOKENS.map((t) => [t.token, t] as const));
+
+/** Bindings saved before the shared catalog (`{first_name}`) keep working. */
+const WA_LEGACY_TOKENS: Record<string, string> = {
+  '{first_name}': 'customer.first_name',
+  '{last_name}': 'customer.last_name',
+  '{store_name}': 'store.name',
+};
+
+/** Canonical token of a binding (`''` = fixed text; unknown values stay as they are). */
+export function normalizeWaBindingToken(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  return WA_LEGACY_TOKENS[raw] ?? raw;
+}
+
+export function waTemplateToken(token: string): WaTemplateToken | undefined {
+  return WA_TOKEN_INDEX.get(normalizeWaBindingToken(token));
+}
+
+/** Business data a variable can be bound to; '' means "fixed text = the example". */
+export const WA_TEMPLATE_BINDINGS: { token: string; label: string }[] = WA_TEMPLATE_TOKENS.map(
+  (t) => ({ token: t.token, label: `${WA_TEMPLATE_TOKEN_GROUP_LABEL[t.group]} · ${t.label}` }),
+);
+
+/** Data groups each place that sends a template has. */
+export const WA_TEMPLATE_SCOPE_GROUPS: Record<
+  'campaign' | 'order_event' | 'product' | 'workflow_node',
+  WaTemplateTokenGroup[]
+> = {
+  campaign: ['customer', 'store', 'extra'],
+  order_event: ['customer', 'order', 'store', 'extra'],
+  product: ['customer', 'order', 'product', 'booking', 'store', 'extra'],
+  workflow_node: ['customer', 'order', 'booking', 'product', 'promotion', 'store', 'extra'],
+};
+
+/**
+ * Which token feeds each parameter: `header` the header text variable,
+ * `body[i]` the body `{{i+1}}`, `buttons[i]` the dynamic part of button `i`
+ * (URL suffix or coupon code). `''` = send the example as fixed text.
+ * A plain array is the older shape (body only).
+ */
+export interface WaTemplateBindings {
+  header: string;
+  body: string[];
+  buttons: string[];
+}
+
+export function normalizeWaTemplateBindings(raw: unknown): WaTemplateBindings {
+  if (Array.isArray(raw)) {
+    return { header: '', body: raw.map(normalizeWaBindingToken), buttons: [] };
+  }
+  const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    header: normalizeWaBindingToken(value['header']),
+    body: (Array.isArray(value['body']) ? value['body'] : []).map(normalizeWaBindingToken),
+    buttons: (Array.isArray(value['buttons']) ? value['buttons'] : []).map(normalizeWaBindingToken),
+  };
+}
+
+/** Every token a set of bindings uses, without repeats and without fixed texts. */
+export function waTemplateBindingTokens(bindings: WaTemplateBindings): string[] {
+  return [
+    ...new Set([bindings.header, ...bindings.body, ...bindings.buttons].filter((t) => !!t)),
+  ];
+}
 
 export const WA_TEMPLATE_LANGUAGES: { code: string; label: string }[] = [
   { code: 'es', label: 'Español' },
@@ -124,16 +253,77 @@ export type WaTemplateButton =
   | { type: 'PHONE_NUMBER'; text: string; phone_number: string }
   | { type: 'COPY_CODE'; example: string };
 
+export type WaTemplateHeaderFormat = 'TEXT' | 'IMAGE' | 'VIDEO' | 'DOCUMENT';
+
+export const WA_TEMPLATE_HEADER_FORMAT_LABEL: Record<WaTemplateHeaderFormat, string> = {
+  TEXT: 'Texto',
+  IMAGE: 'Imagen',
+  VIDEO: 'Video',
+  DOCUMENT: 'Documento',
+};
+
+/** File types and sizes Meta accepts for a media header. */
+export const WA_TEMPLATE_MEDIA_RULES: Record<
+  Exclude<WaTemplateHeaderFormat, 'TEXT'>,
+  { mimes: string[]; max_bytes: number; hint: string }
+> = {
+  IMAGE: { mimes: ['image/jpeg', 'image/png'], max_bytes: 5 * 1024 * 1024, hint: 'JPG o PNG, hasta 5 MB' },
+  VIDEO: { mimes: ['video/mp4'], max_bytes: 16 * 1024 * 1024, hint: 'MP4, hasta 16 MB' },
+  DOCUMENT: { mimes: ['application/pdf'], max_bytes: 100 * 1024 * 1024, hint: 'PDF, hasta 100 MB' },
+};
+
+export interface WaTemplateHeader {
+  /** Absent = TEXT (older drafts). */
+  format?: WaTemplateHeaderFormat;
+  /** TEXT only. */
+  text?: string;
+  /** TEXT only: sample of its `{{1}}`. */
+  example?: string;
+  /** Media only: Meta upload handle, the example Meta reviews. */
+  media_handle?: string;
+  /** Media only: S3 key of the file Vendix sends with every message (never sent to Meta). */
+  media_key?: string;
+  /** Media only: signed URL for the preview, filled by the API on read. */
+  media_url?: string;
+  filename?: string;
+}
+
+/** Authentication templates use Meta's fixed one-time-code preset. */
+export interface WaTemplateAuthentication {
+  /** Adds «Por tu seguridad, no compartas este código». */
+  security_recommendation: boolean;
+  /** 1-90 minutes; `null` = no expiry line. */
+  code_expiration_minutes: number | null;
+  /** Text of the copy-code button. */
+  button_text: string;
+}
+
 export interface WaTemplateDesign {
   name: string;
   language: string;
   category: WaTemplateCategory;
-  /** Text header; `null` = no header. */
-  header: { text: string; example?: string } | null;
+  /** `null` = no header. */
+  header: WaTemplateHeader | null;
   /** `examples[i]` is the sample value of `{{i+1}}`. */
   body: { text: string; examples: string[] };
   footer: { text: string } | null;
   buttons: WaTemplateButton[];
+  /** Only for AUTHENTICATION; body, footer and buttons are then Meta's preset. */
+  authentication?: WaTemplateAuthentication | null;
+}
+
+export function waTemplateHeaderFormat(header: WaTemplateHeader | null | undefined): WaTemplateHeaderFormat | null {
+  if (!header) return null;
+  const format = String(header.format ?? 'TEXT').toUpperCase();
+  return (['TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT'].includes(format) ? format : 'TEXT') as WaTemplateHeaderFormat;
+}
+
+/** Body Meta shows for an authentication template (preview). */
+export function waAuthenticationBodyText(auth: WaTemplateAuthentication | null | undefined): string {
+  const base = '*{{1}}* es tu código de verificación.';
+  return auth?.security_recommendation
+    ? `${base} Por tu seguridad, no lo compartas.`
+    : base;
 }
 
 export interface WaTemplateIssue {
@@ -189,14 +379,44 @@ export function validateWaTemplate(design: WaTemplateDesign): WaTemplateIssue[] 
   }
 
   if (!WA_TEMPLATE_EDITABLE_CATEGORIES.includes(design?.category)) {
-    issues.push({
-      field: 'category',
-      message: 'Por ahora el editor diseña plantillas de Marketing o Utilidad.',
-    });
+    issues.push({ field: 'category', message: 'Elige una categoría de Meta.' });
+  }
+
+  if (design?.category === 'AUTHENTICATION') {
+    const auth = design.authentication;
+    if (!auth) {
+      issues.push({ field: 'authentication', message: 'Configura el código de verificación.' });
+      return issues;
+    }
+    const minutes = auth.code_expiration_minutes;
+    if (minutes !== null && minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > 90)) {
+      issues.push({
+        field: 'authentication.code_expiration_minutes',
+        message: 'El código puede vencer entre 1 y 90 minutos.',
+      });
+    }
+    const text = String(auth.button_text ?? '');
+    if (!text.trim()) {
+      issues.push({ field: 'authentication.button_text', message: 'El botón necesita un texto.' });
+    } else if (text.length > L.BUTTON_TEXT_MAX) {
+      issues.push({
+        field: 'authentication.button_text',
+        message: `El texto del botón admite hasta ${L.BUTTON_TEXT_MAX} caracteres.`,
+      });
+    }
+    return issues;
   }
 
   const header = design?.header;
-  if (header) {
+  const headerFormat = waTemplateHeaderFormat(header);
+  if (header && headerFormat !== 'TEXT') {
+    if (!String(header.media_handle ?? '').trim() || !String(header.media_key ?? '').trim()) {
+      issues.push({
+        field: 'header.media',
+        message: `Sube el archivo del encabezado (${WA_TEMPLATE_MEDIA_RULES[headerFormat as Exclude<WaTemplateHeaderFormat, 'TEXT'>].hint}).`,
+      });
+    }
+  } else if (header) {
     const text = String(header.text ?? '');
     if (!text.trim()) issues.push({ field: 'header.text', message: 'El encabezado está vacío.' });
     if (text.length > L.HEADER_TEXT_MAX) {
@@ -340,10 +560,36 @@ export function validateWaTemplate(design: WaTemplateDesign): WaTemplateIssue[] 
 
 /** Graph API `components` for `POST /{waba_id}/message_templates`. */
 export function toWaTemplateComponents(design: WaTemplateDesign): Record<string, unknown>[] {
+  if (design.category === 'AUTHENTICATION') {
+    const auth = design.authentication ?? {
+      security_recommendation: true,
+      code_expiration_minutes: 10,
+      button_text: 'Copiar código',
+    };
+    const components: Record<string, unknown>[] = [
+      { type: 'BODY', add_security_recommendation: !!auth.security_recommendation },
+    ];
+    if (auth.code_expiration_minutes) {
+      components.push({ type: 'FOOTER', code_expiration_minutes: auth.code_expiration_minutes });
+    }
+    components.push({
+      type: 'BUTTONS',
+      buttons: [{ type: 'OTP', otp_type: 'COPY_CODE', text: auth.button_text }],
+    });
+    return components;
+  }
   const components: Record<string, unknown>[] = [];
-  if (design.header) {
-    const header: Record<string, unknown> = { type: 'HEADER', format: 'TEXT', text: design.header.text };
-    if (waTemplateVariables(design.header.text).length && design.header.example) {
+  const headerFormat = waTemplateHeaderFormat(design.header);
+  if (design.header && headerFormat && headerFormat !== 'TEXT') {
+    components.push({
+      type: 'HEADER',
+      format: headerFormat,
+      example: { header_handle: [String(design.header.media_handle ?? '')] },
+    });
+  } else if (design.header) {
+    const text = String(design.header.text ?? '');
+    const header: Record<string, unknown> = { type: 'HEADER', format: 'TEXT', text };
+    if (waTemplateVariables(text).length && design.header.example) {
       header['example'] = { header_text: [design.header.example] };
     }
     components.push(header);
@@ -371,7 +617,8 @@ export function toWaTemplateComponents(design: WaTemplateDesign): Record<string,
 
 /**
  * Reads a stored/synced `components` array back into an editable design.
- * Unsupported pieces (media headers, carousels...) are dropped from the design.
+ * Unsupported pieces (carousels, limited-time offers...) are dropped from the
+ * design; `waTemplateUnsupportedFormat` tells the editor to stay read-only.
  */
 export function fromWaTemplateComponents(
   meta: { name: string; language: string; category: string },
@@ -385,16 +632,42 @@ export function fromWaTemplateComponents(
   const buttons = find('BUTTONS');
   const category = String(meta.category ?? '').toUpperCase();
   const bodyExamples = body?.example?.body_text?.[0];
-  return {
+  const base = {
     name: meta.name,
     language: meta.language,
     category: (['MARKETING', 'UTILITY', 'AUTHENTICATION'].includes(category)
       ? category
       : 'MARKETING') as WaTemplateCategory,
-    header:
-      header && String(header.format ?? 'TEXT').toUpperCase() === 'TEXT' && typeof header.text === 'string'
-        ? { text: header.text, example: String(header.example?.header_text?.[0] ?? '') }
-        : null,
+  };
+  if (base.category === 'AUTHENTICATION') {
+    const otp = (Array.isArray(buttons?.buttons) ? buttons.buttons : [])[0];
+    const minutes = Number(footer?.code_expiration_minutes);
+    return {
+      ...base,
+      header: null,
+      body: { text: '', examples: [] },
+      footer: null,
+      buttons: [],
+      authentication: {
+        security_recommendation: body?.add_security_recommendation === true,
+        code_expiration_minutes: Number.isInteger(minutes) && minutes > 0 ? minutes : null,
+        button_text: String(otp?.text ?? 'Copiar código'),
+      },
+    };
+  }
+  const headerFormat = String(header?.format ?? 'TEXT').toUpperCase();
+  let designHeader: WaTemplateHeader | null = null;
+  if (header && headerFormat === 'TEXT' && typeof header.text === 'string') {
+    designHeader = { format: 'TEXT', text: header.text, example: String(header.example?.header_text?.[0] ?? '') };
+  } else if (header && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(headerFormat)) {
+    designHeader = {
+      format: headerFormat as WaTemplateHeaderFormat,
+      media_handle: String(header.example?.header_handle?.[0] ?? ''),
+    };
+  }
+  return {
+    ...base,
+    header: designHeader,
     body: {
       text: typeof body?.text === 'string' ? body.text : '',
       examples: Array.isArray(bodyExamples) ? bodyExamples.map((v) => String(v ?? '')) : [],
@@ -429,7 +702,9 @@ interface MetaComponent {
   type?: string;
   format?: string;
   text?: unknown;
-  example?: { header_text?: unknown[]; body_text?: unknown[][] };
+  add_security_recommendation?: unknown;
+  code_expiration_minutes?: unknown;
+  example?: { header_text?: unknown[]; body_text?: unknown[][]; header_handle?: unknown[] };
   buttons?: {
     type?: string;
     text?: unknown;
@@ -440,40 +715,143 @@ interface MetaComponent {
 }
 
 /**
- * Why a stored/synced template cannot be used in a campaign yet, or `null`.
- * Campaigns only send body variables, so any other parameter Meta expects
- * (header variable or media, dynamic link, coupon code, carousel...) would
- * make every message fail with "number of parameters does not match".
+ * Formats Vendix shows but does not design (carousel, limited-time offer...):
+ * a template using them opens read-only so a resubmit never drops parts.
  */
-export function waTemplateCampaignBlocker(components: unknown): string | null {
+export function waTemplateUnsupportedFormat(components: unknown): string | null {
+  const list = (Array.isArray(components) ? components : []) as MetaComponent[];
+  for (const item of list) {
+    const type = String(item?.type ?? '').toUpperCase();
+    if (!['HEADER', 'BODY', 'FOOTER', 'BUTTONS'].includes(type)) {
+      return 'Usa un formato especial de Meta (carrusel u oferta por tiempo limitado).';
+    }
+    if (type === 'HEADER' && !['TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT'].includes(String(item.format ?? 'TEXT').toUpperCase())) {
+      return 'Tiene un encabezado de ubicación o de producto.';
+    }
+    if (type === 'BUTTONS') {
+      for (const button of Array.isArray(item.buttons) ? item.buttons : []) {
+        const kind = String(button?.type ?? '').toUpperCase();
+        if (!['QUICK_REPLY', 'URL', 'PHONE_NUMBER', 'COPY_CODE', 'OTP'].includes(kind)) {
+          return 'Tiene botones de un tipo que Vendix no diseña (catálogo, flujo o pedido).';
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Why a stored/synced template cannot be sent by Vendix automatically, or
+ * `null`. Vendix fills header text/media, body variables, a dynamic link and
+ * a coupon code; anything else would make Meta reject every message.
+ * `hasMediaFile`: Vendix keeps the header file (templates synced from Meta
+ * with a media header have none until it is uploaded here).
+ */
+export function waTemplateSendBlocker(
+  components: unknown,
+  options: { hasMediaFile?: boolean } = {},
+): string | null {
   const list = (Array.isArray(components) ? components : []) as MetaComponent[];
   for (const item of list) {
     const type = String(item?.type ?? '').toUpperCase();
     if (type === 'HEADER') {
-      if (String(item.format ?? 'TEXT').toUpperCase() !== 'TEXT') {
-        return 'Tiene un encabezado multimedia, que las campañas aún no envían.';
-      }
-      if (waTemplateVariables(String(item.text ?? '')).length) {
-        return 'Tiene una variable en el encabezado, que las campañas aún no envían.';
+      const format = String(item.format ?? 'TEXT').toUpperCase();
+      if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(format)) {
+        if (!options.hasMediaFile) {
+          return 'Tiene un encabezado multimedia sin archivo en Vendix: ábrela y sube el archivo.';
+        }
+      } else if (format !== 'TEXT') {
+        return 'Tiene un encabezado de ubicación o de producto, que Vendix no envía.';
       }
     } else if (type === 'BUTTONS') {
       for (const button of Array.isArray(item.buttons) ? item.buttons : []) {
         const kind = String(button?.type ?? '').toUpperCase();
-        if (kind === 'URL' && waTemplateVariables(String(button.url ?? '')).length) {
-          return 'Tiene un botón con enlace dinámico, que las campañas aún no envían.';
+        if (kind === 'OTP') {
+          return 'Es de autenticación: solo sirve para enviar códigos de verificación.';
         }
-        if (kind === 'COPY_CODE') {
-          return 'Tiene un botón «Copiar código», que las campañas aún no envían.';
-        }
-        if (!['QUICK_REPLY', 'URL', 'PHONE_NUMBER'].includes(kind)) {
-          return 'Tiene botones que las campañas aún no envían.';
+        if (!['QUICK_REPLY', 'URL', 'PHONE_NUMBER', 'COPY_CODE'].includes(kind)) {
+          return 'Tiene botones que Vendix no envía.';
         }
       }
     } else if (type !== 'BODY' && type !== 'FOOTER') {
-      return 'Usa un formato que las campañas aún no envían (carrusel u oferta por tiempo limitado).';
+      return 'Usa un formato que Vendix no envía (carrusel u oferta por tiempo limitado).';
     }
   }
   return null;
+}
+
+/** Kept for campaigns: same rule as any automatic send. */
+export function waTemplateCampaignBlocker(
+  components: unknown,
+  options: { hasMediaFile?: boolean } = {},
+): string | null {
+  return waTemplateSendBlocker(components, options);
+}
+
+/** Parameters of one send, in Graph API `components` order. */
+export interface WaTemplateSendParameters {
+  header_text: string | null;
+  header_media: { type: 'image' | 'video' | 'document'; filename?: string } | null;
+  body: string[];
+  /** Dynamic part of the buttons that need one, by button index. */
+  buttons: { index: number; sub_type: 'url' | 'copy_code'; value: string }[];
+}
+
+/**
+ * Builds what Meta needs for one recipient: each bound variable gets the
+ * recipient's value from `resolve(token)`, then the token's fallback, then
+ * the example. Meta rejects empty parameters, so none is ever empty.
+ */
+export function buildWaTemplateSendParameters(
+  components: unknown,
+  rawBindings: unknown,
+  resolve: (token: string) => string | null | undefined,
+): WaTemplateSendParameters {
+  const list = (Array.isArray(components) ? components : []) as MetaComponent[];
+  const bindings = normalizeWaTemplateBindings(rawBindings);
+  const valueOf = (token: string, example: string): string => {
+    if (token) {
+      const resolved = String(resolve(token) ?? '').trim();
+      if (resolved) return resolved;
+      const fallback = waTemplateToken(token)?.fallback;
+      if (fallback) return fallback;
+    }
+    return String(example ?? '').trim() || '-';
+  };
+  const result: WaTemplateSendParameters = { header_text: null, header_media: null, body: [], buttons: [] };
+  for (const item of list) {
+    const type = String(item?.type ?? '').toUpperCase();
+    if (type === 'HEADER') {
+      const format = String(item.format ?? 'TEXT').toUpperCase();
+      if (format === 'TEXT') {
+        if (waTemplateVariables(String(item.text ?? '')).length) {
+          result.header_text = valueOf(bindings.header, String(item.example?.header_text?.[0] ?? ''));
+        }
+      } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(format)) {
+        result.header_media = { type: format.toLowerCase() as 'image' | 'video' | 'document' };
+      }
+    } else if (type === 'BODY') {
+      const count = waTemplateBodyVariableCount(String(item.text ?? ''));
+      const examples = item.example?.body_text?.[0] ?? [];
+      for (let i = 0; i < count; i++) {
+        result.body.push(valueOf(bindings.body[i] ?? '', String(examples[i] ?? '')));
+      }
+    } else if (type === 'BUTTONS') {
+      (Array.isArray(item.buttons) ? item.buttons : []).forEach((button, index) => {
+        const kind = String(button?.type ?? '').toUpperCase();
+        const example = String((Array.isArray(button.example) ? button.example[0] : button.example) ?? '');
+        if (kind === 'URL' && waTemplateVariables(String(button.url ?? '')).length) {
+          // Meta's example is the full URL; the parameter is only the `{{1}}` suffix.
+          const prefix = String(button.url ?? '').replace(/\{\{\s*1\s*\}\}$/, '');
+          const suffix = example.startsWith(prefix) ? example.slice(prefix.length) : example;
+          result.buttons.push({ index, sub_type: 'url', value: valueOf(bindings.buttons[index] ?? '', suffix) });
+        } else if (kind === 'COPY_CODE') {
+          result.buttons.push({ index, sub_type: 'copy_code', value: valueOf(bindings.buttons[index] ?? '', example) });
+        }
+      });
+    }
+  }
+  return result;
 }
 
 /** Meta rejection codes in plain Spanish; unknown codes are shown as they come. */

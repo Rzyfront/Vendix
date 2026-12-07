@@ -347,6 +347,7 @@ export class StorePrismaService extends BasePrismaService {
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
+    'template_assignments',
     // ===== Pedidos programados + adiciones =====
     // Todas llevan `store_id` propio NOT NULL → scoping directo por tienda.
     'fulfillment_schedule_exceptions',
@@ -2487,6 +2488,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_message_templates() {
     return this.scoped_client.crm_message_templates;
+  }
+
+  get template_assignments() {
+    return this.scoped_client.template_assignments;
   }
 
   // Subscription models

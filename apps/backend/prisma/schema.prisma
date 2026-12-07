@@ -1336,6 +1336,7 @@ model stores {
   user_reminders        user_reminders[]
   crm_campaigns         crm_campaigns[]
   crm_message_templates crm_message_templates[]
+  template_assignments  template_assignments[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -17180,8 +17181,10 @@ model crm_message_templates {
   /// Template id returned by Meta once submitted
   meta_template_id  String?   @db.VarChar(64)
   rejection_reason  String?   @db.Text
-  /// One entry per body variable: '' (fixed text) or a WA_TEMPLATE_BINDINGS token
+  /// `{header, body[], buttons[]}` (or the older body-only array): '' (fixed text) or a WA_TEMPLATE_TOKENS key
   variable_bindings Json      @default("[]")
+  /// Media header kept by Vendix to send it: `{format, s3_key, filename, handle}`
+  header_media      Json?
   submitted_at      DateTime? @db.Timestamp(6)
   synced_at         DateTime? @db.Timestamp(6)
   created_at        DateTime  @default(now()) @db.Timestamp(6)
@@ -17192,6 +17195,40 @@ model crm_message_templates {
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
+}
+
+enum template_assignment_scope_enum {
+  product
+  order_event
+  campaign
+  workflow_node
+}
+
+enum template_assignment_channel_enum {
+  email
+  whatsapp
+}
+
+/// Plantilla de un canal asignada a un lugar que envía mensajes (contrato
+/// compartido QUI-1131/QUI-1132): producto adquirido, evento de orden de
+/// venta, campaña o nodo de flujo. Sin `enabled` no se envía nada.
+model template_assignments {
+  id          Int                              @id @default(autoincrement())
+  store_id    Int
+  scope       template_assignment_scope_enum
+  /// product_id, nombre del evento de orden, campaign_id o id del nodo.
+  scope_ref   String                           @db.VarChar(120)
+  channel     template_assignment_channel_enum
+  /// Id en la tabla de plantillas del canal (email_templates / crm_message_templates).
+  template_id Int
+  enabled     Boolean                          @default(false)
+  created_at  DateTime                         @default(now()) @db.Timestamp(6)
+  updated_at  DateTime                         @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, scope, scope_ref, channel])
+  @@index([store_id, channel, template_id])
 }
 
 
