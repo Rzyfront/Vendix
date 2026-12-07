@@ -132,6 +132,20 @@ export interface CampaignContentInput {
   template?: CampaignTemplateInput;
   body?: string;
   subject?: string;
+  /** Email only: library template to send (QUI-1131). */
+  email_template_id?: number;
+}
+
+/** Library email template as the campaign wizard lists it. */
+export interface CampaignEmailTemplate {
+  id: number;
+  name: string;
+  subject: string;
+  is_active: boolean;
+}
+
+export interface CampaignTestEmailResult {
+  sent_to: string;
 }
 
 export interface CreateCrmCampaign extends CampaignContentInput {
@@ -208,6 +222,9 @@ export interface CrmCampaign {
   created_at: string;
   updated_at: string;
   segment: { id: number; name: string } | null;
+  /** Email campaigns sent from a library template. */
+  email_template_id?: number | null;
+  email_template_name?: string | null;
 }
 
 export interface CampaignMetrics {

@@ -1,4 +1,5 @@
 import { Component, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -14,6 +15,7 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CampaignChannel,
   CampaignContentInput,
+  CampaignEmailTemplate,
   CampaignEstimate,
   CrmCampaign,
   CrmSegment,
@@ -48,6 +50,7 @@ const SMS_MAX = 1000;
   standalone: true,
   imports: [
     FormsModule,
+    RouterLink,
     ButtonComponent,
     IconComponent,
     InputComponent,
@@ -181,23 +184,119 @@ const SMS_MAX = 1000;
                 </div>
               }
               @case ('email') {
-                <app-input
-                  label="Asunto"
-                  [maxlength]="200"
-                  [ngModel]="subject()"
-                  (ngModelChange)="subject.set($event)"
-                ></app-input>
-                <app-textarea
-                  label="Mensaje"
-                  [rows]="6"
-                  placeholder="Hola {first_name}, ..."
-                  [ngModel]="body()"
-                  (ngModelChange)="setBody($event)"
-                ></app-textarea>
+                <div class="flex flex-col gap-1">
+                  <span class="text-sm font-medium text-[var(--color-text-primary)]">Contenido del correo</span>
+                  <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Contenido del correo">
+                    <button
+                      type="button"
+                      role="radio"
+                      class="flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium"
+                      [class]="
+                        emailMode() === 'text'
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-[var(--color-border)] bg-surface text-[var(--color-text-secondary)]'
+                      "
+                      [attr.aria-checked]="emailMode() === 'text'"
+                      (click)="setEmailMode('text')"
+                    >
+                      <app-icon name="file-text" [size]="16"></app-icon>
+                      Mensaje de texto
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-sm font-medium"
+                      [class]="
+                        emailMode() === 'template'
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-[var(--color-border)] bg-surface text-[var(--color-text-secondary)]'
+                      "
+                      [attr.aria-checked]="emailMode() === 'template'"
+                      (click)="setEmailMode('template')"
+                    >
+                      <app-icon name="layout-template" [size]="16"></app-icon>
+                      Plantilla de correo
+                    </button>
+                  </div>
+                </div>
+
+                @if (emailMode() === 'template') {
+                  <div class="flex flex-col gap-3 rounded-2xl border border-[var(--color-border)] p-3">
+                    @if (templatesLoading()) {
+                      <p class="text-sm text-[var(--color-text-secondary)]">Cargando plantillas...</p>
+                    } @else if (!templates().length) {
+                      <p class="text-sm text-[var(--color-text-secondary)]">
+                        Aún no tienes plantillas activas.
+                        <a class="text-primary underline" routerLink="/admin/marketing/email-templates/new" target="_blank">Crea una en el diseñador</a>.
+                      </p>
+                    } @else {
+                      <label class="flex flex-col gap-1 text-sm font-medium text-[var(--color-text-primary)]">
+                        Plantilla
+                        <select
+                          class="rounded-xl border border-[var(--color-border)] bg-surface px-3 py-2 text-sm font-normal"
+                          [ngModel]="templateId()"
+                          (ngModelChange)="selectTemplate($event)"
+                        >
+                          <option [ngValue]="null">Elige una plantilla</option>
+                          @for (template of templates(); track template.id) {
+                            <option [ngValue]="template.id">{{ template.name }}</option>
+                          }
+                        </select>
+                      </label>
+                      <app-input
+                        label="Asunto"
+                        helperText="Se propone el asunto de la plantilla; puedes cambiarlo."
+                        [maxlength]="200"
+                        [ngModel]="subject()"
+                        (ngModelChange)="subject.set($event)"
+                      ></app-input>
+                      <div class="flex flex-wrap items-center gap-2">
+                        @if (templateId(); as id) {
+                          <a
+                            class="inline-flex items-center gap-1 text-sm text-primary underline"
+                            [routerLink]="['/admin/marketing/email-templates', id]"
+                            target="_blank"
+                          >
+                            <app-icon name="external-link" [size]="14"></app-icon>
+                            Abrir diseñador
+                          </a>
+                        }
+                        <app-button
+                          class="ml-auto"
+                          variant="outline"
+                          size="sm"
+                          [disabled]="!templateId()"
+                          [loading]="testing()"
+                          (clicked)="sendTest()"
+                        >
+                          <app-icon name="send" [size]="14" slot="icon"></app-icon>
+                          Enviarme una prueba
+                        </app-button>
+                      </div>
+                      <p class="text-xs text-[var(--color-text-muted)]">
+                        Cada destinatario recibe el correo con sus propios datos y un enlace para darse de baja.
+                      </p>
+                    }
+                  </div>
+                } @else {
+                  <app-input
+                    label="Asunto"
+                    [maxlength]="200"
+                    [ngModel]="subject()"
+                    (ngModelChange)="subject.set($event)"
+                  ></app-input>
+                  <app-textarea
+                    label="Mensaje"
+                    [rows]="6"
+                    placeholder="Hola {first_name}, ..."
+                    [ngModel]="body()"
+                    (ngModelChange)="setBody($event)"
+                  ></app-textarea>
+                }
               }
             }
 
-            @if (channel() !== 'whatsapp') {
+            @if (channel() === 'sms' || (channel() === 'email' && emailMode() === 'text')) {
               <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--color-text-secondary)]">
                 <span>Marcadores:</span>
                 @for (placeholder of placeholders; track placeholder) {
@@ -210,7 +309,7 @@ const SMS_MAX = 1000;
                   </button>
                 }
               </div>
-            } @else {
+            } @else if (channel() === 'whatsapp') {
               <p class="text-xs text-[var(--color-text-secondary)]">
                 Las variables aceptan los marcadores {{ placeholders.join(', ') }}.
               </p>
@@ -232,6 +331,12 @@ const SMS_MAX = 1000;
         } @else {
           <div class="flex flex-col gap-4">
             @if (estimate(); as est) {
+              @if (templateSummary(); as template) {
+                <p class="flex items-center gap-2 rounded-xl border border-[var(--color-border)] p-3 text-sm text-[var(--color-text-secondary)]">
+                  <app-icon name="layout-template" [size]="16"></app-icon>
+                  <span>Plantilla: <strong class="text-[var(--color-text-primary)]">{{ template }}</strong></span>
+                </p>
+              }
               <div class="grid gap-3 sm:grid-cols-2">
                 <div class="rounded-2xl border border-[var(--color-border)] p-3">
                   <p class="text-xs text-[var(--color-text-secondary)]">Destinatarios</p>
@@ -380,6 +485,17 @@ export class CampaignWizardModalComponent {
   protected readonly body = signal('');
   protected readonly subject = signal('');
   protected readonly scheduledAt = signal('');
+  /** Email: plain text message or a library template (QUI-1131). */
+  protected readonly emailMode = signal<'text' | 'template'>('text');
+  protected readonly templates = signal<CampaignEmailTemplate[]>([]);
+  protected readonly templatesLoading = signal(false);
+  protected readonly templateId = signal<number | null>(null);
+  protected readonly testing = signal(false);
+  protected readonly templateSummary = computed(() => {
+    if (this.channel() !== 'email' || this.emailMode() !== 'template') return null;
+    const id = this.templateId();
+    return this.templates().find((template) => template.id === id)?.name ?? null;
+  });
 
   protected readonly estimate = signal<CampaignEstimate | null>(null);
   protected readonly confirmed = signal(false);
@@ -406,7 +522,9 @@ export class CampaignWizardModalComponent {
       case 'sms':
         return !!this.body().trim();
       case 'email':
-        return !!this.subject().trim() && !!this.body().trim();
+        return this.emailMode() === 'template'
+          ? !!this.templateId() && !!this.subject().trim()
+          : !!this.subject().trim() && !!this.body().trim();
     }
   });
 
@@ -427,6 +545,45 @@ export class CampaignWizardModalComponent {
       this.channel();
       untracked(() => this.error.set(null));
     });
+  }
+
+  protected setEmailMode(mode: 'text' | 'template'): void {
+    this.emailMode.set(mode);
+    this.error.set(null);
+    if (mode === 'template') void this.loadTemplates();
+  }
+
+  private async loadTemplates(): Promise<void> {
+    if (this.templates().length || this.templatesLoading()) return;
+    this.templatesLoading.set(true);
+    try {
+      this.templates.set(await firstValueFrom(this.api.emailTemplates()));
+    } catch (error) {
+      this.error.set(parseApiError(error).userMessage);
+    } finally {
+      this.templatesLoading.set(false);
+    }
+  }
+
+  /** Picking a template prefills the subject, which stays editable. */
+  protected selectTemplate(id: number | null): void {
+    this.templateId.set(id);
+    const template = this.templates().find((item) => item.id === id);
+    if (template) this.subject.set(template.subject.slice(0, 200));
+  }
+
+  protected async sendTest(): Promise<void> {
+    const id = this.templateId();
+    if (!id || this.testing()) return;
+    this.testing.set(true);
+    try {
+      const result = await firstValueFrom(this.api.sendCampaignTestEmail(id));
+      this.toast.success(`Te enviamos una prueba a ${result.sent_to}`);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.testing.set(false);
+    }
   }
 
   protected setVariable(index: number, value: string): void {
@@ -600,6 +757,14 @@ export class CampaignWizardModalComponent {
         },
       };
     }
+    if (channel === 'email' && this.emailMode() === 'template' && this.templateId()) {
+      return {
+        segment_id: segmentId,
+        channel,
+        email_template_id: this.templateId() as number,
+        subject: this.subject().trim(),
+      };
+    }
     return {
       ...audience,
       channel,
@@ -618,6 +783,8 @@ export class CampaignWizardModalComponent {
     this.body.set('');
     this.subject.set('');
     this.scheduledAt.set('');
+    this.emailMode.set('text');
+    this.templateId.set(null);
     this.estimate.set(null);
     this.confirmed.set(false);
     this.costChanged.set(false);

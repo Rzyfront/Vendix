@@ -4,6 +4,8 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
   CampaignContentInput,
+  CampaignEmailTemplate,
+  CampaignTestEmailResult,
   CampaignEstimate,
   CampaignRecipientStatus,
   CampaignRecipientsPage,
@@ -157,6 +159,22 @@ export class CrmSegmentsService {
   estimateCampaign(body: CampaignContentInput): Observable<CampaignEstimate> {
     return this.http
       .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/estimate`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** Active library templates an email campaign can send. */
+  emailTemplates(): Observable<CampaignEmailTemplate[]> {
+    return this.http
+      .get<ApiResponse<CampaignEmailTemplate[]>>(`${environment.apiUrl}/store/email-template-library`)
+      .pipe(map((r) => (r.data ?? []).filter((template) => template.is_active)));
+  }
+
+  /** Sends the template, with sample data, to the current user. */
+  sendCampaignTestEmail(emailTemplateId: number): Observable<CampaignTestEmailResult> {
+    return this.http
+      .post<ApiResponse<CampaignTestEmailResult>>(`${this.campaignsUrl}/test-email`, {
+        email_template_id: emailTemplateId,
+      })
       .pipe(map((r) => r.data));
   }
 

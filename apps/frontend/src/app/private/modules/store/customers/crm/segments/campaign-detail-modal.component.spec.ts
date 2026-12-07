@@ -1,0 +1,100 @@
+import { Signal, WritableSignal, provideZonelessChangeDetection } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
+import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
+import { ToastService } from '../../../../../../shared/components';
+import { CrmSegmentsService } from '../shared/crm-segments.service';
+import { CrmCampaignDetail } from '../shared/crm-segments.interface';
+import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
+
+const campaign = (overrides: Partial<CrmCampaignDetail> = {}): CrmCampaignDetail => ({
+  id: 30,
+  name: 'Octubre',
+  channel: 'email',
+  segment_id: 4,
+  template_name: null,
+  template_language: null,
+  template_variables: null,
+  body: 'Plantilla Bienvenida',
+  subject: 'Hola',
+  status: 'sent',
+  scheduled_at: null,
+  started_at: '2026-12-01T10:00:00Z',
+  finished_at: '2026-12-01T10:05:00Z',
+  recipients_total: 10,
+  recipients_sent: 8,
+  recipients_failed: 2,
+  estimated_cost: 0.01,
+  created_at: '2026-12-01T09:00:00Z',
+  updated_at: '2026-12-01T10:05:00Z',
+  segment: { id: 4, name: 'VIP' },
+  email_template_id: 8,
+  email_template_name: 'Bienvenida',
+  metrics: {
+    queued: 0,
+    sent: 8,
+    delivered: 6,
+    read: 4,
+    failed: 2,
+    opted_out: 1,
+    failed_by_reason: {},
+  },
+  ...overrides,
+});
+
+interface DetailInternals {
+  metrics: Signal<{ label: string; value: number | string }[]>;
+  campaign: WritableSignal<CrmCampaignDetail | null>;
+}
+
+describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
+  let fixture: ComponentFixture<CampaignDetailModalComponent>;
+  let api: jasmine.SpyObj<CrmSegmentsService>;
+
+  const open = async (detail: CrmCampaignDetail) => {
+    api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['campaign', 'campaignRecipients']);
+    api.campaign.and.returnValue(of(detail));
+    api.campaignRecipients.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
+    await TestBed.configureTestingModule({
+      imports: [CampaignDetailModalComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
+        { provide: CrmSegmentsService, useValue: api },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(CampaignDetailModalComponent);
+    fixture.componentRef.setInput('campaignId', 30);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  };
+  const metrics = () =>
+    Object.fromEntries(
+      (fixture.componentInstance as unknown as DetailInternals).metrics().map((m) => [m.label, m.value]),
+    );
+
+  it('shows the template, sent, failed, opens with their rate and unsubscribes of an email campaign', async () => {
+    await open(campaign());
+    expect(metrics()).toEqual(
+      jasmine.objectContaining({ Enviados: 8, Fallidos: 2, Aperturas: '4 (50 %)', Bajas: 1 }),
+    );
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Plantilla: Bienvenida');
+    expect(text).toContain('aproximadas');
+  });
+
+  it('keeps «Leídos» for the other channels', async () => {
+    await open(campaign({ channel: 'sms', email_template_id: null, email_template_name: null }));
+    expect(metrics()['Leídos']).toBe(4);
+    expect(metrics()['Aperturas']).toBeUndefined();
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('aproximadas');
+  });
+});

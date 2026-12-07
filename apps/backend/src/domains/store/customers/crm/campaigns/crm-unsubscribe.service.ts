@@ -73,10 +73,60 @@ export class CrmUnsubscribeService {
   }
 
   url(payload: UnsubscribePayload): string {
+    return `${this.publicBase()}/public/crm/unsubscribe?t=${encodeURIComponent(this.token(payload))}`;
+  }
+
+  /** Open-tracking token of one campaign email (`message_id` + `store_id`). */
+  openToken(messageId: number, storeId: number): string {
+    const body = Buffer.from(`open.${storeId}.${messageId}`).toString('base64url');
+    return `${body}.${this.sign(body)}`;
+  }
+
+  verifyOpenToken(token: string | undefined | null): { message_id: number; store_id: number } | null {
+    if (!token || token.length > 300) return null;
+    const [body, signature, extra] = token.split('.');
+    if (!body || !signature || extra !== undefined) return null;
+    let expected: Buffer;
+    try {
+      expected = Buffer.from(this.sign(body));
+    } catch {
+      return null;
+    }
+    const given = Buffer.from(signature);
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
+    const [kind, store, message] = Buffer.from(body, 'base64url').toString('utf8').split('.');
+    const storeId = Number(store);
+    const messageId = Number(message);
+    if (
+      kind !== 'open' ||
+      !Number.isInteger(storeId) ||
+      storeId <= 0 ||
+      !Number.isInteger(messageId) ||
+      messageId <= 0
+    ) {
+      return null;
+    }
+    return { message_id: messageId, store_id: storeId };
+  }
+
+  openUrl(messageId: number, storeId: number): string {
+    return `${this.publicBase()}/public/crm/open?t=${encodeURIComponent(this.openToken(messageId, storeId))}`;
+  }
+
+  private publicBase(): string {
     const configured = this.config.get<string>('CRM_PUBLIC_API_URL')?.trim();
     const frontend = this.config.get<string>('FRONTEND_URL')?.trim();
-    const base = (configured || (frontend ? `${frontend.replace(/\/+$/, '')}/api` : '')).replace(/\/+$/, '');
-    return `${base}/public/crm/unsubscribe?t=${encodeURIComponent(this.token(payload))}`;
+    return (configured || (frontend ? `${frontend.replace(/\/+$/, '')}/api` : '')).replace(/\/+$/, '');
+  }
+
+  /** HTML footer of campaign emails rendered from a template. */
+  htmlFooter(payload: UnsubscribePayload): string {
+    const href = this.url(payload).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    return (
+      '<div style="text-align:center;font-family:Arial,sans-serif;font-size:12px;line-height:1.5;color:#9ca3af;padding:16px 8px">' +
+      `Si no quieres recibir más correos de esta tienda, <a href="${href}" style="color:#9ca3af;text-decoration:underline">Darte de baja</a>.` +
+      '</div>'
+    );
   }
 
   /** Plain-text footer the email provider turns into HTML. */

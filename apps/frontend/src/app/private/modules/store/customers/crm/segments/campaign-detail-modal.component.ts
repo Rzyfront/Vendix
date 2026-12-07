@@ -96,6 +96,12 @@ const MAX_LAUNCH_SEGMENTS = 10;
             @if (c.scheduled_at && c.status === 'scheduled') {
               <span class="text-xs text-[var(--color-text-secondary)]">Sale el {{ dateTime(c.scheduled_at) }}</span>
             }
+            @if (c.email_template_name) {
+              <span class="inline-flex items-center gap-1 text-xs text-[var(--color-text-secondary)]">
+                <app-icon name="layout-template" [size]="14"></app-icon>
+                Plantilla: {{ c.email_template_name }}
+              </span>
+            }
             <app-button variant="ghost" size="sm" class="ml-auto" [loading]="loading()" (clicked)="reload()">
               <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
               Actualizar
@@ -316,6 +322,12 @@ const MAX_LAUNCH_SEGMENTS = 10;
               </div>
             }
           </div>
+
+          @if (c.channel === 'email') {
+            <p class="text-xs text-[var(--color-text-muted)]">
+              Las aperturas son aproximadas: algunos programas de correo bloquean las imágenes y no se cuentan.
+            </p>
+          }
 
           @if (failureReasons().length) {
             <div class="text-sm text-[var(--color-text-secondary)]">
@@ -542,11 +554,18 @@ export class CampaignDetailModalComponent {
       { label: 'Destinatarios', value: c.recipients_total },
       { label: 'Enviados', value: m.sent },
       { label: 'Entregados', value: m.delivered },
-      { label: 'Leídos', value: m.read },
+      c.channel === 'email'
+        ? { label: 'Aperturas', value: `${m.read}${this.openRate(m.read, m.sent)}` }
+        : { label: 'Leídos', value: m.read },
       { label: 'Fallidos', value: m.failed },
       { label: 'Bajas', value: m.opted_out },
     ];
   });
+
+  /** ` (12 %)` of the sent emails that were opened; empty when nothing was sent. */
+  private openRate(opened: number, sent: number): string {
+    return sent > 0 ? ` (${Math.round((opened / sent) * 100)} %)` : '';
+  }
 
   protected readonly failureReasons = computed(() =>
     Object.entries(this.campaign()?.metrics.failed_by_reason ?? {}),

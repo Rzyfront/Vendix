@@ -89,6 +89,16 @@ export class CrmCampaignContentDto {
   @IsString()
   @MaxLength(200)
   subject?: string;
+
+  /**
+   * Email only (QUI-1131): library template to send. The subject defaults to
+   * the template's and `body` becomes optional.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  email_template_id?: number;
 }
 
 export class CreateCrmCampaignDto extends CrmCampaignContentDto {
@@ -190,4 +200,12 @@ export class CrmCampaignsQueryDto {
   @Min(1)
   @Max(100)
   limit?: number;
+}
+
+/** Test email of a library template to the current user (QUI-1131). */
+export class CrmCampaignTestEmailDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  email_template_id!: number;
 }

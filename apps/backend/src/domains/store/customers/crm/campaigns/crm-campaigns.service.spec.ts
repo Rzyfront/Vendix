@@ -54,6 +54,7 @@ function setup(options: {
   priceRow?: { value: unknown } | null;
   smsChannel?: Record<string, unknown> | null;
   templates?: Array<Record<string, unknown>>;
+  libraryTemplate?: Record<string, unknown> | null;
 } = {}) {
   const rows = options.rows ?? [recipient(1), recipient(2), recipient(3, { sms_consent: 'opted_out' })];
   const env: Record<string, string> = {
@@ -86,6 +87,13 @@ function setup(options: {
       updateMany: jest.fn().mockResolvedValue({ count: 2 }),
       count: jest.fn().mockResolvedValue(0),
     },
+    email_templates: {
+      findFirst: jest.fn().mockResolvedValue(
+        options.libraryTemplate === undefined ? null : options.libraryTemplate,
+      ),
+      findMany: jest.fn().mockResolvedValue([{ id: 8, name: 'Plantilla Octubre' }]),
+    },
+    template_assignments: { findMany: jest.fn().mockResolvedValue([]) },
     crm_message_templates: { findMany: jest.fn().mockResolvedValue(options.templates ?? []) },
     store_users: { count: jest.fn().mockResolvedValue(0) },
     social_channels: {
@@ -121,6 +129,7 @@ function setup(options: {
     { platform_settings: { findUnique: jest.fn().mockResolvedValue(options.priceRow ?? null) } } as never,
     config as never,
   );
+  const assignments = { upsert: jest.fn().mockResolvedValue({ id: 1 }) };
   const service = new CrmCampaignsService(
     prisma as never,
     segments as never,
@@ -130,8 +139,9 @@ function setup(options: {
     audit as never,
     events as never,
     prices,
+    assignments as never,
   );
-  return { service, prisma, segments, audit, events, smsSpend };
+  return { service, prisma, assignments, segments, audit, events, smsSpend };
 }
 
 const asStore = <T>(fn: () => Promise<T>) =>
@@ -278,6 +288,75 @@ describe('CrmCampaignsService', () => {
         }),
       );
       expect(created.estimate.recipients).toBe(2);
+    });
+
+    it('without an email template it behaves as before: plain body, no assignment', async () => {
+      const { service, prisma, assignments } = setup();
+      const created = await asStore(() =>
+        service.create({ name: 'Correo', segment_id: 4, channel: 'email', subject: 'Hola', body: 'Texto' }),
+      );
+      expect(prisma.email_templates.findFirst).not.toHaveBeenCalled();
+      expect(assignments.upsert).not.toHaveBeenCalled();
+      expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ body: 'Texto', subject: 'Hola' }) }),
+      );
+      expect(created).toMatchObject({ email_template_id: null, email_template_name: null });
+      await expect(
+        errorCode(asStore(() => service.create({ name: 'x', segment_id: 4, channel: 'email', subject: 'Hola' }))),
+      ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
+    describe('with an email template (QUI-1131)', () => {
+      const library = { id: 8, name: 'Plantilla Octubre', subject: 'Hola {{customer.first_name}}' };
+
+      it('defaults the subject to the template, stores a text fallback and assigns the template to the campaign', async () => {
+        const { service, prisma, assignments } = setup({ libraryTemplate: library });
+        const created = await asStore(() =>
+          service.create({ name: 'Correo', segment_id: 4, channel: 'email', email_template_id: 8 }),
+        );
+        expect(prisma.email_templates.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 8, kind: 'library', is_active: true } }),
+        );
+        expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              channel: 'email',
+              subject: 'Hola {{customer.first_name}}',
+              body: 'Plantilla Octubre',
+            }),
+          }),
+        );
+        expect(assignments.upsert).toHaveBeenCalledWith({
+          scope: 'campaign',
+          scope_ref: '30',
+          channel: 'email',
+          template_id: 8,
+          enabled: true,
+        });
+        expect(created).toMatchObject({ email_template_id: 8, email_template_name: 'Plantilla Octubre' });
+      });
+
+      it('keeps an edited subject', async () => {
+        const { service, prisma } = setup({ libraryTemplate: library });
+        await asStore(() =>
+          service.create({ name: 'Correo', segment_id: 4, channel: 'email', email_template_id: 8, subject: 'Otro asunto' }),
+        );
+        expect(prisma.crm_campaigns.create).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ subject: 'Otro asunto' }) }),
+        );
+      });
+
+      it.each([
+        ['missing, inactive or of another store', { channel: 'email' as const }],
+        ['not an email campaign', { channel: 'sms' as const, body: 'Hola' }],
+      ])('rejects a template that is %s', async (_label, extra) => {
+        const { service, prisma, assignments } = setup({ libraryTemplate: null });
+        await expect(
+          errorCode(asStore(() => service.create({ name: 'x', segment_id: 4, email_template_id: 8, ...extra }))),
+        ).resolves.toBe('CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID');
+        expect(prisma.crm_campaigns.create).not.toHaveBeenCalled();
+        expect(assignments.upsert).not.toHaveBeenCalled();
+      });
     });
   });
 

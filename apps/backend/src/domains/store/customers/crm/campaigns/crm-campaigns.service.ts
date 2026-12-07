@@ -10,6 +10,7 @@ import { MessagingService } from '../../../../../messaging/messaging.service';
 import { MessagingPricesService } from '../../../../../messaging/pricing/messaging-prices.service';
 import { SmsSpendService } from '../../../../../messaging/spend/sms-spend.service';
 import { maskAddress } from '../../../../../messaging/utils/mask-address.util';
+import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
 import { resolveCrmViewer } from '../shared/crm-access';
 import { CrmSegmentQueryService } from '../segments/crm-segment-query.service';
 import {
@@ -144,10 +145,11 @@ export class CrmCampaignsService {
     private readonly audit: AuditService,
     private readonly events: EventEmitter2,
     private readonly prices: MessagingPricesService,
+    private readonly assignments: TemplateAssignmentsService,
   ) {}
 
   async estimate(dto: CrmCampaignContentDto): Promise<CampaignEstimate> {
-    const content = this.contentFromDto(dto);
+    const content = this.contentFromDto(dto, await this.resolveEmailTemplate(dto));
     return (await this.evaluate(content)).estimate;
   }
 
@@ -195,13 +197,21 @@ export class CrmCampaignsService {
       },
       select: { id: true },
     });
+    // A launch sends the same email template as its prepared campaign.
+    const sourceTemplate = (await this.emailTemplatesOf([source.id]))(source.id);
     try {
+      if (sourceTemplate.email_template_id) {
+        await this.assignTemplate(created.id, sourceTemplate.email_template_id);
+      }
       return await this.send(created.id, dto.confirm_estimated_cost);
     } catch (error) {
       // Still a draft without messages: the refused launch is not history.
       await this.prisma.crm_campaigns.deleteMany({
         where: { id: created.id, status: 'draft' },
       });
+      await this.prisma.template_assignments
+        .deleteMany({ where: { scope: 'campaign', scope_ref: String(created.id) } })
+        .catch(() => undefined);
       throw error;
     }
   }
@@ -213,7 +223,8 @@ export class CrmCampaignsService {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_004);
     }
     const scheduledAt = this.parseSchedule(dto.scheduled_at);
-    const content = this.contentFromDto(dto);
+    const template = await this.resolveEmailTemplate(dto);
+    const content = this.contentFromDto(dto, template);
     const { estimate } = await this.evaluate(content);
 
     const campaign = await this.prisma.crm_campaigns.create({
@@ -237,8 +248,14 @@ export class CrmCampaignsService {
       },
       select: CAMPAIGN_SELECT,
     });
+    if (template) await this.assignTemplate(campaign.id, template.id);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
-    return { ...presented, estimate };
+    return {
+      ...presented,
+      email_template_id: template?.id ?? null,
+      email_template_name: template?.name ?? null,
+      estimate,
+    };
   }
 
   /**
@@ -255,7 +272,8 @@ export class CrmCampaignsService {
     if (dto.segment_id || dto.segment_ids?.length) {
       throw invalid('Una campaña prediseñada se guarda sin segmentos; se eligen al lanzarla.');
     }
-    const content = this.contentFromDto(dto);
+    const template = await this.resolveEmailTemplate(dto);
+    const content = this.contentFromDto(dto, template);
     await this.validateContent(content);
 
     const campaign = await this.prisma.crm_campaigns.create({
@@ -278,8 +296,14 @@ export class CrmCampaignsService {
       },
       select: CAMPAIGN_SELECT,
     });
+    if (template) await this.assignTemplate(campaign.id, template.id);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
-    return { ...presented, estimate: null };
+    return {
+      ...presented,
+      email_template_id: template?.id ?? null,
+      email_template_name: template?.name ?? null,
+      estimate: null,
+    };
   }
 
   /**
@@ -410,7 +434,14 @@ export class CrmCampaignsService {
       }),
       this.prisma.crm_campaigns.count({ where }),
     ]);
-    return { data: await this.withSegments<CampaignRow>(rows), total, page, limit };
+    const templates = await this.emailTemplatesOf(rows.map((row) => row.id));
+    const presented = await this.withSegments<CampaignRow>(rows);
+    return {
+      data: presented.map((row) => ({ ...row, ...templates(row.id) })),
+      total,
+      page,
+      limit,
+    };
   }
 
   /**
@@ -420,6 +451,7 @@ export class CrmCampaignsService {
   async get(id: number) {
     const campaign = await this.findOrFail(id);
     const [presented] = await this.withSegments<CampaignRow>([campaign]);
+    const templates = await this.emailTemplatesOf([campaign.id]);
     const launches = campaign.is_prepared
       ? await this.withSegments<CampaignRow>(
           await this.prisma.crm_campaigns.findMany({
@@ -430,7 +462,12 @@ export class CrmCampaignsService {
           }),
         )
       : [];
-    return { ...presented, launches, metrics: await this.metrics(campaign) };
+    return {
+      ...presented,
+      ...templates(campaign.id),
+      launches,
+      metrics: await this.metrics(campaign),
+    };
   }
 
   /**
@@ -724,13 +761,91 @@ export class CrmCampaignsService {
     };
   }
 
-  private contentFromDto(dto: CrmCampaignContentDto): CampaignContent {
+  /**
+   * Library template chosen for an email campaign: it must belong to the store
+   * (the scoped client enforces it), be a library template and be active.
+   */
+  private async resolveEmailTemplate(
+    dto: CrmCampaignContentDto,
+  ): Promise<{ id: number; name: string; subject: string } | null> {
+    if (dto.email_template_id === undefined || dto.email_template_id === null) {
+      return null;
+    }
+    const template =
+      dto.channel === 'email'
+        ? await this.prisma.email_templates.findFirst({
+            where: { id: dto.email_template_id, kind: 'library', is_active: true },
+            select: { id: true, name: true, subject: true },
+          })
+        : null;
+    if (!template) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_EMAIL_TEMPLATE_INVALID);
+    }
+    return template;
+  }
+
+  /** The campaign sends this library template (scope `campaign`, always enabled). */
+  private async assignTemplate(campaignId: number, templateId: number): Promise<void> {
+    await this.assignments.upsert({
+      scope: 'campaign',
+      scope_ref: String(campaignId),
+      channel: 'email',
+      template_id: templateId,
+      enabled: true,
+    });
+  }
+
+  /** `email_template_id`/`email_template_name` of each campaign, from its assignment. */
+  private async emailTemplatesOf(campaignIds: number[]) {
+    const none = { email_template_id: null as number | null, email_template_name: null as string | null };
+    if (!campaignIds.length) return () => none;
+    const assigned = await this.prisma.template_assignments.findMany({
+      where: {
+        scope: 'campaign',
+        channel: 'email',
+        scope_ref: { in: campaignIds.map(String) },
+      },
+      select: { scope_ref: true, template_id: true },
+    });
+    const templates = assigned.length
+      ? await this.prisma.email_templates.findMany({
+          where: { id: { in: assigned.map((row) => row.template_id) } },
+          select: { id: true, name: true },
+        })
+      : [];
+    return (campaignId: number) => {
+      const row = assigned.find((item) => item.scope_ref === String(campaignId));
+      if (!row) return none;
+      return {
+        email_template_id: row.template_id,
+        email_template_name: templates.find((item) => item.id === row.template_id)?.name ?? null,
+      };
+    };
+  }
+
+  private contentFromDto(
+    dto: CrmCampaignContentDto,
+    template: { name: string; subject: string } | null = null,
+  ): CampaignContent {
     const isWhatsapp = dto.channel === 'whatsapp';
     const segmentIds = dto.segment_ids?.length
       ? [...new Set(dto.segment_ids)]
       : dto.segment_id
         ? [dto.segment_id]
         : [];
+    if (template) {
+      // With a template the HTML is rendered at send time; `body` keeps a short
+      // plain-text fallback so the campaign passes the same validations.
+      return {
+        segment_ids: segmentIds,
+        channel: 'email',
+        template_name: null,
+        template_language: null,
+        template_variables: [],
+        body: template.name,
+        subject: dto.subject?.trim() || template.subject,
+      };
+    }
     return {
       segment_ids: segmentIds,
       channel: dto.channel,
