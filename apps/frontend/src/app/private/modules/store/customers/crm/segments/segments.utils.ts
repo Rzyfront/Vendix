@@ -1,4 +1,5 @@
 import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS } from '../shared/crm.utils';
+import { RFM_GROUPS as RFM_SEGMENTS } from './segment-conditions.utils';
 import {
   CampaignChannel,
   CampaignStatus,
@@ -28,18 +29,6 @@ export interface FieldDef {
   /** Fixed options of `enum` fields. */
   options?: readonly SelectOption[];
 }
-
-/** Keys of `RFM_DEFINITIONS` (customers.tools.ts). */
-const RFM_SEGMENTS = [
-  'Campeones',
-  'Leales',
-  'Prometedores / nuevos',
-  'Necesitan atención',
-  'En riesgo',
-  'No podemos perderlos',
-  'Hibernando',
-  'Perdidos',
-];
 
 const CONSENT_OPTIONS: SelectOption[] = Object.entries(CRM_CONSENT_LABELS).map(
   ([value, label]) => ({ value, label }),

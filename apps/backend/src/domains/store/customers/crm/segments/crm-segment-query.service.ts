@@ -259,6 +259,27 @@ export class CrmSegmentQueryService {
     }
   }
 
+  /**
+   * Distinct cities of the store customers' billing/shipping addresses, for
+   * the guided `city` condition (same case-insensitive match as the rule).
+   */
+  async cities(limit = 300): Promise<string[]> {
+    const storeId = this.storeId();
+    const customers = segmentCustomersFrom(storeId, Prisma.sql`TRUE`);
+    const rows = await this.prisma.withoutScope().$queryRaw<Array<{ city: string }>>(
+      Prisma.sql`
+        SELECT MIN(btrim(a."city")) AS "city"
+        FROM "addresses" a
+        WHERE a."type" IN ('billing', 'shipping')
+          AND btrim(a."city") <> ''
+          AND a."user_id" IN (SELECT u."id" ${customers})
+        GROUP BY lower(btrim(a."city"))
+        ORDER BY lower(btrim(a."city"))
+        LIMIT ${limit}`,
+    );
+    return rows.map((row) => row.city);
+  }
+
   /** Ids of the given customers that belong to the segment. */
   async memberIds(segment: ResolvedSegment): Promise<number[]> {
     const rows = await this.prisma.withoutScope().$queryRaw<Array<{ id: number }>>(

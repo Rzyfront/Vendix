@@ -13,8 +13,9 @@ import {
  * text ever comes from the payload.
  *
  * Fields: `tag`, `rfm`, `orders_count`, `total_spent`, `last_order_at`,
- * `source`, `stage`, `owner`, `created_at`, `consent.<channel>` and
- * `meta.<field_key>` (customer custom fields of `entity_metadata_fields`).
+ * `source`, `stage`, `owner`, `created_at`, `consent.<channel>`, `city`,
+ * `birthday`, `abandoned_cart` and `meta.<field_key>` (customer custom fields
+ * of `entity_metadata_fields`).
  */
 export const SEGMENT_FILTER_VERSION = 1;
 export const SEGMENT_MAX_RULES = 20;
@@ -59,6 +60,14 @@ const DATE_OPS = [
 
 export const RFM_SEGMENTS = Object.keys(RFM_DEFINITIONS);
 export const CONSENT_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
+/** Store-local periods of the `birthday` field. */
+export const BIRTHDAY_PERIODS = ['today', 'this_month', 'next_month'] as const;
+/**
+ * Inactivity after which an active cart with items counts as abandoned: the
+ * same derived definition as the abandoned-cart analytics (ADR-01, F-002 in
+ * `customers-analytics.service.ts`).
+ */
+export const ABANDONED_CART_INACTIVITY_MINUTES = 30;
 export type ConsentChannel = (typeof CONSENT_CHANNELS)[number];
 
 const FIELDS: Record<string, FieldSpec> = {
@@ -86,6 +95,12 @@ const FIELDS: Record<string, FieldSpec> = {
     operators: ENUM_OPS,
     values: CRM_CONSENT_VALUES,
   },
+  /** City of any billing or shipping address of the customer, case-insensitive. */
+  city: { kind: 'text', operators: ENUM_OPS },
+  /** Birth date of the customer's member profile in the store. */
+  birthday: { kind: 'enum', operators: ['eq', 'in'], values: BIRTHDAY_PERIODS },
+  /** Has an abandoned cart in the store (ever, or within the last N days). */
+  abandoned_cart: { kind: 'int', operators: ['within_days', 'exists'] },
 };
 
 /** `entity_metadata_fields.field_type` → how its value is compared. */
@@ -443,6 +458,12 @@ function compileRule(rule: SegmentRule, ctx: SegmentCompileContext): Prisma.Sql 
       return dateRule(Prisma.sql`su."createdAt"`, cmp, value, ctx);
     case 'rfm':
       return rfmRule(cmp, value, ctx);
+    case 'city':
+      return cityRule(cmp, value);
+    case 'birthday':
+      return birthdayRule(value, ctx);
+    case 'abandoned_cart':
+      return abandonedCartRule(cmp, value, ctx);
     default:
       if (field.startsWith('meta.')) return metaRule(rule, ctx);
       throw new SegmentFilterError(`Campo no permitido: ${field}`, 'filter');
@@ -529,6 +550,69 @@ function tagRule(cmp: SegmentOperator, value: SegmentValue): Prisma.Sql {
       return Prisma.sql`NOT EXISTS (${base} AND ct."tag_id" = ${value}::int)`;
     case 'in':
       return Prisma.sql`EXISTS (${base} AND ct."tag_id" = ANY(${value}::int[]))`;
+    case 'exists':
+      return value ? Prisma.sql`EXISTS (${base})` : Prisma.sql`NOT EXISTS (${base})`;
+    default:
+      throw new SegmentFilterError(`Operador no permitido: ${cmp}`, 'filter');
+  }
+}
+
+/** Billing or shipping addresses of the customer; city compared trimmed and case-insensitive. */
+function cityRule(cmp: SegmentOperator, value: SegmentValue): Prisma.Sql {
+  const base = Prisma.sql`SELECT 1 FROM "addresses" a WHERE a."user_id" = su."user_id" AND a."type" IN ('billing', 'shipping')`;
+  const city = Prisma.sql`lower(btrim(a."city"))`;
+  switch (cmp) {
+    case 'eq':
+      return Prisma.sql`EXISTS (${base} AND ${city} = lower(${value}::text))`;
+    case 'neq':
+      return Prisma.sql`NOT EXISTS (${base} AND ${city} = lower(${value}::text))`;
+    case 'in':
+      return Prisma.sql`EXISTS (${base} AND ${city} IN (SELECT lower(x) FROM unnest(${value}::text[]) x))`;
+    default:
+      throw new SegmentFilterError(`Operador no permitido: ${cmp}`, 'filter');
+  }
+}
+
+/**
+ * Customers do not carry a birth date; the store's member profile does
+ * (`membership_profiles.date_of_birth`). Periods are store-local and bound as
+ * month/day numbers computed from `now`.
+ */
+function birthdayRule(value: SegmentValue, ctx: SegmentCompileContext): Prisma.Sql {
+  const periods = Array.isArray(value) ? (value as string[]) : [value as string];
+  const [, month, day] = localDate(ctx.now, ctx.timezone).split('-').map(Number);
+  const birthMonth = Prisma.sql`EXTRACT(MONTH FROM mp."date_of_birth")::int`;
+  const birthDay = Prisma.sql`EXTRACT(DAY FROM mp."date_of_birth")::int`;
+  const conditions = periods.map((period) => {
+    switch (period) {
+      case 'today':
+        return Prisma.sql`(${birthMonth} = ${month}::int AND ${birthDay} = ${day}::int)`;
+      case 'this_month':
+        return Prisma.sql`${birthMonth} = ${month}::int`;
+      case 'next_month':
+        return Prisma.sql`${birthMonth} = ${(month % 12) + 1}::int`;
+      default:
+        throw new SegmentFilterError(`Valor no permitido: ${period}`, 'filter');
+    }
+  });
+  return Prisma.sql`EXISTS (SELECT 1 FROM "membership_profiles" mp WHERE mp."store_id" = su."store_id" AND mp."customer_id" = su."user_id" AND mp."date_of_birth" IS NOT NULL AND (${Prisma.join(conditions, ' OR ')}))`;
+}
+
+/**
+ * Same derived definition as the abandoned-cart analytics: an `active` cart
+ * of the store with items and no activity for
+ * {@link ABANDONED_CART_INACTIVITY_MINUTES}.
+ */
+function abandonedCartRule(
+  cmp: SegmentOperator,
+  value: SegmentValue,
+  ctx: SegmentCompileContext,
+): Prisma.Sql {
+  const idleSince = new Date(ctx.now.getTime() - ABANDONED_CART_INACTIVITY_MINUTES * 60 * 1000);
+  const base = Prisma.sql`SELECT 1 FROM "carts" c WHERE c."store_id" = su."store_id" AND c."user_id" = su."user_id" AND c."state" = 'active' AND c."last_activity_at" < ${utcTimestamp(idleSince)} AND EXISTS (SELECT 1 FROM "cart_items" ci WHERE ci."cart_id" = c."id")`;
+  switch (cmp) {
+    case 'within_days':
+      return Prisma.sql`EXISTS (${base} AND c."last_activity_at" >= ${utcTimestamp(daysAgo(ctx.now, value as number))})`;
     case 'exists':
       return value ? Prisma.sql`EXISTS (${base})` : Prisma.sql`NOT EXISTS (${base})`;
     default:

@@ -50,7 +50,7 @@ const MAX_MEMBERS_LIMIT = 100;
 
 const FILTER_DESCRIPTION =
   'Filtro de clientes: grupo {"op":"and"|"or","rules":[...]} cuyas reglas son hojas {"field","cmp","value"} o grupos anidados (máx. 20 reglas, 3 niveles). ' +
-  'field: orders_count (compras terminadas de toda la vida, entero), total_spent (monto gastado, número), last_order_at y created_at (fechas), tag/stage/owner (ids), source, rfm, consent.whatsapp|sms|email, meta.<clave> (campo personalizado). ' +
+  'field: orders_count (compras terminadas de toda la vida, entero), total_spent (monto gastado, número), last_order_at y created_at (fechas), tag/stage/owner (ids), source, rfm, consent.whatsapp|sms|email, city (ciudad de su dirección, texto; eq/neq/in), birthday (today|this_month|next_month; fecha de nacimiento del perfil de miembro), abandoned_cart (carrito abandonado: within_days o exists), meta.<clave> (campo personalizado). ' +
   'cmp: eq, neq, in (lista), gte, lte, between ([desde,hasta]), exists (true|false), within_days y older_than_days (días enteros, solo fechas). ' +
   'No existe conteo de compras por mes: para "este mes" usa last_order_at con within_days. ' +
   'Ejemplo "más de 3 compras": {"op":"and","rules":[{"field":"orders_count","cmp":"gte","value":4}]}. ' +
