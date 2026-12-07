@@ -636,6 +636,18 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
           expect(findOne).toHaveBeenCalledTimes(2);
         });
 
+        it('P2-2: «Cerrar» con saldo pendiente responde 409 sin liquidar antes el anticipo; «Dejar por cobrar» sí liquida', async () => {
+          jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: null, rental_order_id: null, deposit: { balance: 100000, settled_at: null } } as any);
+          prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });
+          jest.spyOn(service, 'getSettlement').mockResolvedValue({ leftover: 0, to_collect: 30000 } as any);
+          const settle = jest.spyOn(service, 'settle').mockResolvedValue({} as any);
+          await expect(service.transition(77, { action: 'close' } as any)).rejects.toMatchObject({ errorCode: 'STATION_006' });
+          expect(settle).not.toHaveBeenCalled();
+
+          await expect(service.closePending(77)).rejects.toBeDefined();
+          expect(settle).toHaveBeenCalledWith(77, { request_id: 'close-77' });
+        });
+
         it('S1: con sobrante del anticipo en la orden, cerrar sigue pidiendo «Liquidar» (devolver o saldo a favor)', async () => {
           jest.spyOn(service, 'findOne').mockResolvedValue({ id: 77, status: 'open', order_id: null, deposit: { balance: 150000, settled_at: null } } as any);
           prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });

@@ -1049,7 +1049,7 @@ export class ServiceDepositsService {
     };
   }
 
-  private async depositCustomerInTx(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<number> {
+  async depositCustomerInTx(tx: Tx, store_id: number, target: { booking_id?: number | null; session_id?: number | null }): Promise<number> {
     const row = await tx.service_deposits.findFirst({
       where: this.targetWhere(store_id, target, { kind: 'received' }),
       select: { customer_id: true },

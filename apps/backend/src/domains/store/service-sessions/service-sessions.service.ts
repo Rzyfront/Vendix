@@ -1293,6 +1293,18 @@ export class ServiceSessionsService {
     return { ...updated, balance_pending: balancePending };
   }
 
+  /** What the separate rental order (S11) still owes, read-only. */
+  private async rentalOwedCents(storeId: number, session: { rental_order_id?: number | null }): Promise<number> {
+    const rentalOrderId = session.rental_order_id ?? null;
+    if (!rentalOrderId) return 0;
+    const rental = await this.prisma.orders.findFirst({
+      where: { id: rentalOrderId, store_id: storeId },
+      select: { state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+    });
+    if (!rental || rental.state === 'cancelled') return 0;
+    return rentalOrderBalance(rental).owedCents;
+  }
+
   private async runTransition(id: number, dto: ServiceSessionTransitionDto, allowPendingBalance: boolean) {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
@@ -1308,8 +1320,13 @@ export class ServiceSessionsService {
     if (dto.action === 'close' && existing.deposit && !existing.deposit.settled_at && toCents(existing.deposit.balance) > 0) {
       const mode = await this.prisma.service_sessions.findFirst({ where: { id, store_id: storeId }, select: { deposit_on_order: true } });
       if (mode?.deposit_on_order) {
-        const preview = (await this.getSettlement(id)) as { leftover?: number };
+        const preview = (await this.getSettlement(id)) as { leftover?: number; to_collect?: number };
         if (toCents(preview.leftover ?? 0) === 0) {
+          // P2-2: with a balance still owed (account or rental order) «Cerrar» is rejected below; settling first
+          // would leave the attention open with its deposit already recognized. Only «Dejar por cobrar» goes on.
+          if (!allowPendingBalance && (toCents(preview.to_collect ?? 0) > 0 || (await this.rentalOwedCents(storeId, existing as { rental_order_id?: number | null })) > 0)) {
+            throw new VendixHttpException(ErrorCodes.STATION_006, 'La atención tiene saldo pendiente; registra el pago antes de finalizar.');
+          }
           await this.settle(id, { request_id: `close-${id}` } as SettleServiceSessionDto);
           existing = await this.findOne(id);
         }

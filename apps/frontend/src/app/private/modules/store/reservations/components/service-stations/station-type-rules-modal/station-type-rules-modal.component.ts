@@ -160,11 +160,14 @@ export class StationTypeRulesModalComponent {
 
   selectType(type: string): void {
     this.selectedType.set(type);
-    const rules = this.templates().find((t) => t.station_type === type)?.rules ?? {};
+    const saved = this.templates().find((t) => t.station_type === type)?.rules;
+    const rules = saved ?? {};
     // A saved template only holds some keys: the rest start from the defaults.
     this.rules.set(stationRulesFrom({ ...DEFAULT_STATION_RULES, ...rules }));
-    // P2-1: a template saved before «misma cuenta» existed keeps the separate rental order of its heirs.
-    this.rental.set(stationRentalFrom({ ...DEFAULT_RENTAL_RULES, rental_at_start_same_account: false, ...rules }));
+    // P2-1: a template saved before «misma cuenta» existed keeps the separate rental order of its heirs; a new
+    // template starts from the default of a new station (P3-1).
+    const legacy = saved && Object.keys(saved).length > 0 ? { rental_at_start_same_account: false } : {};
+    this.rental.set(stationRentalFrom({ ...DEFAULT_RENTAL_RULES, ...legacy, ...rules }));
   }
 
   save(): void {

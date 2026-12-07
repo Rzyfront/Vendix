@@ -3633,8 +3633,10 @@ export class ReservationsService {
     }
     // S2 (una sola cuenta): the order of a station booking paid in full waits for the visit to be invoiced; a
     // booking completed without opening its station invoices it now (no-op while a balance is owed).
+    // The deposit paid on that order is recognized first: never invoiced while still held and refundable.
     if (targetStatus === 'completed' && product?.requires_station && this.rentalPrepay) {
-      await this.rentalPrepay.invoiceBookingOrderAfterVisit(booking.store_id, id);
+      const recognized = this.reservationDeposits ? await this.reservationDeposits.recognizeOnCompletion(booking.store_id, id) : true;
+      if (recognized) await this.rentalPrepay.invoiceBookingOrderAfterVisit(booking.store_id, id);
     }
 
     return updated;

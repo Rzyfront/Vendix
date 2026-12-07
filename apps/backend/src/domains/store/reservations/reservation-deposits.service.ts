@@ -1339,6 +1339,57 @@ export class ReservationDepositsService {
   }
 
   /**
+   * A station booking completed without opening its station: the deposit paid on the booking order is
+   * recognized against it before the order is invoiced (the part the order needs gets its `applied` row and its
+   * deferred `payment.received`); what exceeds the order goes to the customer's credit. Without this the order
+   * would be invoiced with a deposit still held and refundable. Returns false when it could not run: the caller
+   * must not invoice then. No-op (true) for a wallet deposit, no deposit held or an order taken by a session.
+   */
+  async recognizeOnCompletion(storeId: number, bookingId: number): Promise<boolean> {
+    const userId = RequestContextService.getUserId() ?? null;
+    try {
+      const booking = await this.prisma.bookings.findFirst({
+        where: { id: bookingId, store_id: storeId },
+        select: { id: true, order_id: true, customer_id: true },
+      });
+      if (!booking?.order_id) return true;
+      const orderId = booking.order_id;
+      const order = await this.prisma.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: { service_session_id: true, state: true, currency: true },
+      });
+      if (!order || order.service_session_id != null || ['cancelled', 'finished', 'refunded'].includes(order.state)) return true;
+      const received = await this.prisma.$transaction(async (tx) => {
+        const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, bookingId });
+        if (held.balance <= 0 || !(await this.deposits.onOrderModeOf(tx, storeId, { booking_id: bookingId }))) return [];
+        const applied = await this.deposits.applyToOrderInTx(tx, {
+          store_id: storeId,
+          order_id: orderId,
+          booking_id: bookingId,
+          user_id: userId,
+        });
+        const after = await this.deposits.balanceOfInTx(tx, { store_id: storeId, bookingId });
+        if (after.balance > 0) {
+          const customerId = booking.customer_id ?? (await this.deposits.depositCustomerInTx(tx, storeId, { booking_id: bookingId }));
+          await this.deposits.releaseInTx(tx, {
+            store_id: storeId,
+            customer_id: customerId,
+            booking_id: bookingId,
+            request_id: `complete:${bookingId}:release`,
+            user_id: userId,
+          });
+        }
+        return applied.payments_received;
+      });
+      await this.emitPaymentReceived(orderId, received, order.currency ?? 'COP', userId);
+      return true;
+    } catch (error) {
+      this.logger.error(`[booking completed] deposit of booking=${bookingId} not recognized: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
+  /**
    * The fee order is born paid: hand it to the POS invoice emitter. The
    * decision is already committed, so an emitter failure is only logged (the
    * invoice can be issued later from the order).
