@@ -27,6 +27,7 @@ import type { ReceiptScanJob } from './receipt-scan-job.interface';
 import { memoryStorage } from 'multer';
 import type { Response } from 'express';
 import { DispatchNotesService } from './dispatch-notes.service';
+import { ReturnReplacementService } from './return-replacement.service';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 // ADR-15 §4 (CP-pos-exclusive-tax-double-charge, unificación
 // remisión-gateway) — `POST /:id/pdf` ya no llama a `DispatchNotePdfService`
@@ -73,6 +74,7 @@ export class DispatchNotesController {
   constructor(
     private readonly dispatchNotesService: DispatchNotesService,
     private readonly dispatchNoteFlowService: DispatchNoteFlowService,
+    private readonly returnReplacementService: ReturnReplacementService,
     // ADR-15 §4 — cruza el ciclo `DispatchNotesModule` ↔ `PrintFormatsModule`
     // (ver `dispatch-notes.module.ts`); `forwardRef` también en el punto de
     // inyección, como exige Nest para dependencias circulares de módulos.
@@ -344,9 +346,28 @@ export class DispatchNotesController {
   @Permissions('store:dispatch_notes:read:one')
   async findOne(@Param('id', ParseIntPipe) id: number) {
     const result = await this.dispatchNotesService.findOne(id);
+    // QUI-1127 fase 2 — original → devolución → reposición, and whether the
+    // return can still be reused for a $0 replacement shipment.
+    const return_replacement =
+      await this.returnReplacementService.describe(result);
     return this.responseService.success(
-      result,
+      { ...result, return_replacement },
       'Remisión obtenida exitosamente',
+    );
+  }
+
+  /**
+   * QUI-1127 fase 2 — create the $0 replacement remisión (draft) from a
+   * partial-delivery return collected in full. `:id` may be the return or the
+   * original remisión. 400 DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED otherwise.
+   */
+  @Post(':id/replacement')
+  @Permissions('store:dispatch_notes:create')
+  async createReplacement(@Param('id', ParseIntPipe) id: number) {
+    const result = await this.returnReplacementService.create(id);
+    return this.responseService.created(
+      result,
+      'Envío de reposición creado exitosamente',
     );
   }
 

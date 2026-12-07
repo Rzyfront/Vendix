@@ -24,6 +24,7 @@ import {
   ConfirmDispatchNoteDto,
   CreateTransferDispatchDto,
   CreateReturnDispatchDto,
+  CreateReplacementResult,
   CreatePurchaseReceiptDispatchDto,
   ReceiptScanResult,
 } from '../interfaces/dispatch-note.interface';
@@ -334,6 +335,20 @@ export class DispatchNotesService {
       tap(() => this.invalidateCache()),
       // Re-lanza el HttpErrorResponse crudo para preservar error_code/status;
       // la traducción a mensaje la hace el componente vía extractApiError().
+      catchError((error) => throwError(() => error)),
+    );
+  }
+
+  /**
+   * QUI-1127 fase 2 — create the $0 replacement remisión (draft) from a
+   * partial-delivery return collected in full. `id` may be the return or the
+   * original remisión.
+   */
+  createReplacement(id: number): Observable<CreateReplacementResult> {
+    const url = `${this.apiUrl}/store/dispatch-notes/${id}/replacement`;
+    return this.http.post<any>(url, {}).pipe(
+      map((r) => r.data || r),
+      tap(() => this.invalidateCache()),
       catchError((error) => throwError(() => error)),
     );
   }

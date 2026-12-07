@@ -58,6 +58,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DispatchNumberGenerator } from './utils/dispatch-number-generator';
 import { buildCustomerReturnNoteData } from './utils/customer-return-note.builder';
+import { replacementLinesChargeMoney } from './utils/return-replacement.util';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
@@ -2937,6 +2938,26 @@ export class DispatchNotesService {
       throw new BadRequestException(
         'Solo se pueden editar remisiones en estado borrador',
       );
+    }
+
+    // QUI-1127 fase 2 — the replacement of a partial-delivery return ships
+    // goods the customer already paid: its lines stay at $0.
+    if (
+      dto.items &&
+      dispatch_note.reason === dispatch_note_reason_enum.replacement_shipment &&
+      dispatch_note.related_dispatch_id &&
+      replacementLinesChargeMoney(dto.items)
+    ) {
+      const related = await this.prisma.dispatch_notes.findFirst({
+        where: { id: dispatch_note.related_dispatch_id },
+        select: { subtype: true },
+      });
+      if (related?.subtype === dispatch_note_subtype_enum.customer_return) {
+        throw new VendixHttpException(
+          ErrorCodes.DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED,
+          'La reposición de una devolución se envía sin cobrar: sus productos van en $0.',
+        );
+      }
     }
 
     // If items are provided, delete and recreate

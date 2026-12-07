@@ -7,7 +7,7 @@ description: >
 license: Apache-2.0
 metadata:
   author: rzyfront
-  version: "1.2"
+  version: "1.3"
   scope: [root]
   auto_invoke:
     - "Editing dispatch_routes or dispatch_route_stops schema or service"
@@ -54,7 +54,8 @@ Sin asientos con el gate fiscal inactivo es comportamiento correcto (activación
    - **Saldo de la orden en `delivered_only`:** en la misma transacción, `OrderFlowService.writeOffUndeliveredBalanceInTx` baja `orders.remaining_balance` por `undelivered_amount` (tope: saldo vivo; no toca `total_paid` ni `grand_total`) y registra `order_events` `balance_adjusted`. Así el pago de la ruta salda el resto y la orden llega a `finished` al cerrar. Ventas a crédito (`payment_form '2'`) no se ajustan (la deuda vive en cartera).
    - **Recepción al cerrar la ruta:** la devolución queda `confirmed` mientras la mercancía va en el vehículo; `close()` llama post-commit a `DispatchNoteFlowService.receive` por cada parada `partial` con devolución `confirmed` (aislado: si falla, se recibe desde Remisiones). El listener `dispatch_note.received` repone stock salvo líneas `discard`.
    - El PDF de la planilla rotula la parada `partial` («Parcial · no entr. $X») bajo el Valor.
-   - Fuera de alcance (fase 2): reusar la devolución para reposición; ligar la devolución a la orden (`order_id`) sin romper el conteo de `reconcileOrderFromDispatch`.
+   - **Reposición sin cobro (fase 2):** `ReturnReplacementService` (`dispatch-notes/return-replacement.service.ts`, reglas puras en `utils/return-replacement.util.ts`). Solo una devolución nacida de una parada `partial` con `partial_collection_mode='full'` (pagó todo; prepagada incluida), en estado `confirmed`/`received` y sin reposición no anulada se puede reusar; `delivered_only` → 400 `DISPATCH_NOTE_REPLACEMENT_NOT_ALLOWED` con mensaje. `POST /store/dispatch-notes/:id/replacement` (`:id` = devolución u original) crea en una tx con la devolución bloqueada (`FOR UPDATE`) una remisión `customer_delivery`/`replacement_shipment` en **borrador**, `related_dispatch_id` = devolución, sin `order_id`, todas las líneas devueltas (reintegradas y desechadas) a $0. Al ser standalone, los listeners existentes reservan al confirmar, descuentan al entregar y postean COGS (`dispatch_note.accounting.cogs`): costo sin ingreso, sin factura. Editar el borrador con precio ≠ 0 → 400. `GET /:id` devuelve `return_replacement` (rol, cadena original → devolución → reposición, `can_create`, `message`); `null` si no aplica (devoluciones manuales incluidas).
+   - Pendiente: ligar la devolución a la orden (`order_id`) sin romper el conteo de `reconcileOrderFromDispatch`.
 5. **Recaudo sin caja en ruta; se asienta al cerrar** contra la sesión elegida (`recordRouteCloseMovements`, un `sale` por método). No emitir `cash_register.movement` por ese `sale`.
 6. **`cash_variance = declared_cash - cash_collected`**; prepagadas fuera de `total_to_collect` y del cuadre (`is_prepaid` derivado de `dispatch_note.invoice.payment_date`).
 7. **UNIQUE parcial** de `dispatch_note_id` (`WHERE status != 'released'`); un UNIQUE simple bloquea la reasignación.

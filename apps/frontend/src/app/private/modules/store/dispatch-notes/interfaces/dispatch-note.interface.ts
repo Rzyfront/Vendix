@@ -185,6 +185,40 @@ export interface DispatchNote {
       status: string;
     } | null;
   }>;
+  /**
+   * QUI-1127 fase 2 — original → devolución → reposición chain of a partial
+   * route delivery, and whether the return can ship a $0 replacement.
+   * null when the remisión is not part of that chain.
+   */
+  return_replacement?: ReturnReplacementView | null;
+}
+
+export interface ReturnReplacementNoteRef {
+  id: number;
+  dispatch_number: string;
+  status?: DispatchNoteStatus | string | null;
+}
+
+export interface ReturnReplacementView {
+  role: 'original' | 'return' | 'replacement';
+  original: ReturnReplacementNoteRef | null;
+  return_note: ReturnReplacementNoteRef | null;
+  replacement: ReturnReplacementNoteRef | null;
+  can_create: boolean;
+  blocked_reason:
+    | 'not_from_partial_delivery'
+    | 'collected_delivered_only'
+    | 'return_not_active'
+    | 'already_replaced'
+    | null;
+  /** User-facing reason when `can_create` is false. */
+  message: string | null;
+}
+
+export interface CreateReplacementResult {
+  replacement: ReturnReplacementNoteRef;
+  return_note: ReturnReplacementNoteRef;
+  original: ReturnReplacementNoteRef | null;
 }
 
 export interface DispatchNoteStats {

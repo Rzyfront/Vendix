@@ -1,5 +1,5 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
@@ -70,6 +70,8 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
           (printAction)="handlePrint($event)"
           (addressSaved)="onAddressSaved()"
           (editCourierAction)="openCourierModal()"
+          (createReplacementAction)="handleCreateReplacement($event)"
+          (openDispatchNoteAction)="openDispatchNote($event)"
         ></app-dispatch-note-detail>
       }
 
@@ -144,6 +146,7 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 })
 export class DispatchNoteDetailPageComponent {
   private route = inject(ActivatedRoute);
+  private router = inject(Router);
   private dispatchNotesService = inject(DispatchNotesService);
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
@@ -193,6 +196,46 @@ export class DispatchNoteDetailPageComponent {
           this.is_loading.set(false);
         },
       });
+  }
+
+  /**
+   * QUI-1127 fase 2 — ship the returned items again WITHOUT charging: creates
+   * a $0 draft remisión linked to the return and opens it so the user can
+   * confirm it and assign it to a route as usual.
+   */
+  async handleCreateReplacement(dn: DispatchNote): Promise<void> {
+    const rr = dn.return_replacement;
+    if (!rr?.can_create) return;
+
+    const returnNumber = rr.return_note?.dispatch_number ?? dn.dispatch_number;
+    const confirmed = await this.dialogService.confirm({
+      title: 'Enviar reposición',
+      message: `Se creará una remisión en borrador a $0 con los productos de la devolución ${returnNumber}. El cliente ya los pagó: no se vuelve a cobrar ni se factura. ¿Continuar?`,
+      confirmText: 'Crear reposición',
+      cancelText: 'Volver',
+    });
+    if (!confirmed) return;
+
+    this.dispatchNotesService.createReplacement(dn.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.toastService.success(
+            `Reposición ${result.replacement.dispatch_number} creada. Confírmela y asígnela a una ruta.`,
+          );
+          this.openDispatchNote(result.replacement.id);
+        },
+        error: (err: Error) =>
+          this.toastService.error(
+            extractApiError(err).message || 'Error al crear la reposición',
+          ),
+      });
+  }
+
+  /** Open another remisión of the chain (same route component → reload by hand). */
+  openDispatchNote(id: number): void {
+    this.router.navigate(['/admin/orders/dispatch-notes', id]);
+    this.loadDispatchNote(id);
   }
 
   async handleConfirm(dn: DispatchNote): Promise<void> {
