@@ -5174,14 +5174,14 @@ export class OrderDetailsPageComponent {
     'reuse',
   );
 
-  /**
-   * Gate del botón confirmar (además de `cancelForm.invalid`, que el
-   * template sigue leyendo directo como hoy): procesamiento en vuelo
-   * o decisión obligatoria sin elegir.
-   */
   /** QUI-1015 — último estado del bloque de retención del anticipo (vacío si no aplica). */
   readonly cancelRetention = signal<CancelRetentionState | null>(null);
 
+  /**
+   * Gate del botón confirmar (además de `cancelForm.invalid`, que el
+   * template sigue leyendo directo como hoy): procesamiento en vuelo,
+   * decisión obligatoria sin elegir o retención del anticipo inválida.
+   */
   readonly cancelConfirmBlocked = computed<boolean>(
     () =>
       this.isProcessingAction() ||

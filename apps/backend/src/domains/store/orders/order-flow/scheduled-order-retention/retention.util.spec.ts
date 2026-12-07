@@ -67,9 +67,12 @@ describe('retention.util (QUI-1015)', () => {
     });
   });
 
+  // A stored section is raw JSON: it can carry other keys or a mode this release does not know.
+  type RawSection = Parameters<typeof readCancellationPolicy>[0];
+
   describe('readCancellationPolicy', () => {
     it('falls back to refund_all when the section lacks the policy', () => {
-      expect(readCancellationPolicy({ enabled: true })).toEqual({
+      expect(readCancellationPolicy({ enabled: true } as unknown as RawSection)).toEqual({
         mode: 'refund_all',
         percent: null,
         fixed_amount: null,
@@ -84,7 +87,7 @@ describe('retention.util (QUI-1015)', () => {
           cancellation_policy: { mode: 'retain_percent', percent: 30, fixed_amount: null, tax_category_id: 4 },
         }),
       ).toEqual({ mode: 'retain_percent', percent: 30, fixed_amount: null, tax_category_id: 4 });
-      expect(readCancellationPolicy({ cancellation_policy: { mode: 'bogus' } }).mode).toBe('refund_all');
+      expect(readCancellationPolicy({ cancellation_policy: { mode: 'bogus' } } as unknown as RawSection).mode).toBe('refund_all');
     });
   });
 });
