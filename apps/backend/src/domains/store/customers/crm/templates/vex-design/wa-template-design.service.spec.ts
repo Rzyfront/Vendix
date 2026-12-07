@@ -235,7 +235,10 @@ describe('vex_wa_template_* tools', () => {
   const inContext = <T>(fn: () => Promise<T>) => RequestContextService.run(ctx, fn);
   const toolsFor = (service: WaTemplateDesignService, planFeatures?: any) =>
     Object.fromEntries(
-      createVexWaTemplateDesignTools({ design: service, planFeatures }).map((t) => [t.name, t]),
+      createVexWaTemplateDesignTools({ design: service, planFeatures }).map((t) => {
+        if (!t.handler) throw new Error(`${t.name} no tiene handler`);
+        return [t.name, { ...t, handler: t.handler }] as const;
+      }),
     );
   const turn = { store_id: 22, conversation_id: 1 } as any;
 

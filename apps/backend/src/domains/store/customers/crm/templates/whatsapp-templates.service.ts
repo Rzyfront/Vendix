@@ -310,7 +310,12 @@ export class WhatsappTemplatesService {
   }
 
   /** Pulls every template of the WABA; local rows are upserted by name+language. */
-  async sync(): Promise<{ created: number; updated: number }> {
+  async sync(): Promise<{
+    created: number;
+    updated: number;
+    conflicts: number;
+    disabled: number;
+  }> {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_WA_TEMPLATE_001);
     const creds = await this.resolveCredentials();
     let remote: MetaTemplateRow[];
@@ -330,9 +335,9 @@ export class WhatsappTemplatesService {
         meta_template_id: true,
       },
     });
-    const byKey = new Map(
-      existing.map((row) => [`${row.name}|${row.language}`, row]),
-    );
+    // Typed on purpose: inferring the Map from `existing.map` gives `{}` values.
+    const byKey = new Map<string, (typeof existing)[number]>();
+    for (const row of existing) byKey.set(`${row.name}|${row.language}`, row);
     const now = new Date();
     let created = 0;
     let updated = 0;
