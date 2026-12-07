@@ -302,8 +302,9 @@ describe('crm-tasks-campaigns.tools', () => {
   it('create_crm_campaign_draft devuelve next_step con el costo exacto', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.create_crm_campaign_draft, DRAFT_ARGS);
+    // QUI-1132: asking Vex for a WhatsApp campaign turns on «Enviar este WhatsApp».
     expect(deps.crmCampaignsService.create).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'VIP noviembre', segment_id: 3 }),
+      expect.objectContaining({ name: 'VIP noviembre', segment_id: 3, whatsapp_template_enabled: true }),
     );
     expect(out.data).toEqual(
       expect.objectContaining({
@@ -315,6 +316,19 @@ describe('crm-tasks-campaigns.tools', () => {
     );
     expect(out.next_step).toBe(
       'Para enviarla, pide aprobación y llama send_crm_campaign con campaign_id=9 y confirm_estimated_cost=1.25.',
+    );
+  });
+
+  it('create_crm_campaign_draft por SMS no lleva el interruptor de WhatsApp', async () => {
+    const { deps, byName } = buildTools();
+    await run(byName.create_crm_campaign_draft, {
+      name: 'SMS noviembre',
+      segment_id: 3,
+      channel: 'sms',
+      body: 'Hola {first_name}',
+    });
+    expect(deps.crmCampaignsService.create).toHaveBeenCalledWith(
+      expect.not.objectContaining({ whatsapp_template_enabled: expect.anything() }),
     );
   });
 

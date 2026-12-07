@@ -7,7 +7,6 @@ import {
   IconComponent,
   InputComponent,
   ModalComponent,
-  SelectorComponent,
   SpinnerComponent,
   TextareaComponent,
   ToastService,
@@ -30,6 +29,11 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { WaTemplateRow } from '../whatsapp-templates/whatsapp-templates.interface';
 import { WhatsappTemplatesService } from '../whatsapp-templates/whatsapp-templates.service';
 import { WhatsappTemplatePreviewComponent } from '../whatsapp-templates/whatsapp-template-preview.component';
+import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
+import {
+  TemplateAssignmentValue,
+  TemplateChannel,
+} from '../../../../../../shared/components/template-assignment/template-assignment.service';
 import {
   CampaignChannel,
   CampaignContentInput,
@@ -71,10 +75,10 @@ const SMS_MAX = 1000;
     InputComponent,
     ModalComponent,
     RouterLink,
-    SelectorComponent,
     SpinnerComponent,
     TextareaComponent,
     WhatsappTemplatePreviewComponent,
+    TemplateAssignmentComponent,
   ],
   template: `
     <app-modal
@@ -159,13 +163,21 @@ const SMS_MAX = 1000;
                       </a>
                     </div>
                   } @else {
-                    <app-selector
-                      label="Plantilla aprobada"
-                      placeholder="Elige una plantilla"
-                      [options]="templateOptions()"
-                      [value]="selectedTemplateId()"
-                      (valueChange)="selectTemplate($event)"
-                    ></app-selector>
+                    <!-- QUI-1132 · Shared template + «Enviar este WhatsApp» switch (contract), saved with the campaign. -->
+                    @for (key of [assignmentKey()]; track key) {
+                      <app-template-assignment
+                        scope="campaign"
+                        [channels]="whatsappChannels"
+                        label="Plantilla de la campaña"
+                        description="Elige una plantilla de marketing aprobada y enciende «Enviar este WhatsApp». Apagado, la campaña no envía nada."
+                        (valueChange)="onWhatsappAssignment($event)"
+                      />
+                    }
+                    @if (selectedTemplate() && !whatsappEnabled()) {
+                      <p class="text-xs text-[var(--color-warning)]" data-testid="campaign-whatsapp-switch-off">
+                        Enciende «Enviar este WhatsApp» para poder enviar o programar la campaña.
+                      </p>
+                    }
                     @if (selectedTemplate(); as picked) {
                       <app-wa-template-preview [design]="picked.design"></app-wa-template-preview>
                     }
@@ -429,9 +441,14 @@ export class CampaignWizardModalComponent {
   protected readonly selectedTemplate = computed(
     () => this.templates().find((t) => t.id === this.selectedTemplateId()) ?? null,
   );
-  protected readonly templateOptions = computed(() =>
-    this.templates().map((t) => ({ value: t.id, label: `${t.name} (${t.language})` })),
-  );
+  /**
+   * QUI-1132 · «Enviar este WhatsApp» of the shared `<app-template-assignment>`:
+   * off by default; the campaign is only saved and sent with it on.
+   */
+  protected readonly whatsappChannels: TemplateChannel[] = ['whatsapp'];
+  protected readonly whatsappEnabled = signal(false);
+  /** Recreates the shared component on each opening (fresh, switch off). */
+  protected readonly assignmentKey = signal(0);
   protected readonly body = signal('');
   protected readonly subject = signal('');
   protected readonly scheduledAt = signal('');
@@ -459,6 +476,7 @@ export class CampaignWizardModalComponent {
       case 'whatsapp':
         return (
           !!this.selectedTemplate() &&
+          this.whatsappEnabled() &&
           /^[a-z0-9_]+$/.test(this.templateName().trim()) &&
           !!this.templateLanguage().trim()
         );
@@ -542,6 +560,15 @@ export class CampaignWizardModalComponent {
           : (row?.design.body.examples[i] ?? ''),
       ),
     );
+  }
+
+  /** Value of the shared template component (deferred: saved with the campaign). */
+  protected onWhatsappAssignment(values: TemplateAssignmentValue[]): void {
+    const whatsapp = values.find((value) => value.channel === 'whatsapp');
+    const id = whatsapp?.template_id ?? null;
+    if (id !== this.selectedTemplateId()) this.selectTemplate(id);
+    this.whatsappEnabled.set(!!whatsapp?.enabled && !!id);
+    this.error.set(null);
   }
 
   protected setVariable(index: number, value: string): void {
@@ -705,6 +732,7 @@ export class CampaignWizardModalComponent {
           language: this.templateLanguage().trim(),
           ...(variables.length ? { variables } : {}),
         },
+        whatsapp_template_enabled: this.whatsappEnabled(),
       };
     }
     return {
@@ -723,6 +751,8 @@ export class CampaignWizardModalComponent {
     this.templateLanguage.set('es');
     this.variables.set([]);
     this.selectedTemplateId.set(null);
+    this.whatsappEnabled.set(false);
+    this.assignmentKey.update((key) => key + 1);
     this.blockedTemplates.set([]);
     this.templatesLoadedFor = false;
     this.body.set('');

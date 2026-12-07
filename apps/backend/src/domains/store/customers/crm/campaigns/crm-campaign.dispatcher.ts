@@ -11,6 +11,7 @@ import { AuditService } from '../../../../../common/audit/audit.service';
 import { CrmOutboundQueue } from '../../../../../messaging/queue/crm-outbound.queue';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { TemplateTokenResolver } from '../../../template-flows/template-token-resolver.service';
+import { TemplateAssignmentsService } from '../../../template-flows/template-assignments.service';
 import {
   buildWaTemplateSendParameters,
   waTemplateSendBlocker,
@@ -46,6 +47,14 @@ const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
  * owner set: header text, header file and button parameters, each filled
  * with the recipient's data from the template's own bindings.
  */
+/** Why a WhatsApp campaign cannot start, and the reason its audit records. */
+type TemplatePartFailure = 'switch_off' | 'template_unavailable' | 'media_unavailable';
+const TEMPLATE_PART_FAILURES: Record<TemplatePartFailure, string> = {
+  switch_off: 'crm_campaign_whatsapp_switch_off',
+  template_unavailable: 'crm_campaign_template_unavailable',
+  media_unavailable: 'crm_campaign_template_media_unavailable',
+};
+
 interface CampaignTemplateParts {
   components: unknown;
   variable_bindings: unknown;
@@ -82,6 +91,7 @@ export class CrmCampaignDispatcher {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly tokens: TemplateTokenResolver,
     private readonly s3: S3Service,
+    private readonly assignments: TemplateAssignmentsService,
   ) {}
 
   @OnEvent(CRM_CAMPAIGN_DISPATCH_EVENT, { async: true })
@@ -249,9 +259,9 @@ export class CrmCampaignDispatcher {
     const storeTokens = await this.storeTokens(campaign.store_id);
     let parts: CampaignTemplateParts | null = null;
     if (channel === 'whatsapp' && content.template_name) {
-      const loaded = await this.templateParts(campaign.store_id, content);
-      if (loaded === 'media_unavailable') {
-        await this.fail(campaign, 'crm_campaign_template_media_unavailable');
+      const loaded = await this.templateParts(campaign, content);
+      if (typeof loaded === 'string') {
+        await this.fail(campaign, TEMPLATE_PART_FAILURES[loaded]);
         return 0;
       }
       parts = loaded;
@@ -474,25 +484,57 @@ export class CrmCampaignDispatcher {
 
   /**
    * The approved template of the campaign as Vendix keeps it, with its header
-   * file signed once. `media_unavailable`: the header needs a file Vendix
-   * cannot sign (every message would be rejected).
+   * file signed once.
+   *
+   * QUI-1132 · Contract of templates in flows: the campaign's template is its
+   * `campaign:<id>` assignment, read with `resolve`. `switch_off`: «Enviar este
+   * WhatsApp» is off, nothing is sent. `template_unavailable`: the assigned
+   * template is no longer approved or sendable. Campaigns saved before the
+   * contract have no assignment and keep sending by name and language.
+   * `media_unavailable`: the header needs a file Vendix cannot sign (every
+   * message would be rejected).
    */
   private async templateParts(
-    storeId: number,
+    campaign: { id: number; store_id: number },
     content: CampaignContent,
-  ): Promise<CampaignTemplateParts | null | 'media_unavailable'> {
-    const row = await this.prisma.crm_message_templates.findFirst({
+  ): Promise<CampaignTemplateParts | null | TemplatePartFailure> {
+    const storeId = campaign.store_id;
+    const select = { components: true, variable_bindings: true, header_media: true } as const;
+    const assigned = await this.prisma.template_assignments.findFirst({
       where: {
         store_id: storeId,
-        name: content.template_name as string,
-        language: content.template_language as string,
-        status: 'APPROVED',
+        scope: 'campaign',
+        scope_ref: String(campaign.id),
+        channel: 'whatsapp',
       },
-      select: { components: true, variable_bindings: true, header_media: true },
+      select: { enabled: true },
     });
-    if (!row) return null;
+    let row: { components: unknown; variable_bindings: unknown; header_media: unknown } | null;
+    if (assigned) {
+      if (!assigned.enabled) return 'switch_off';
+      const active = await this.assignments.resolve(storeId, 'campaign', campaign.id, 'whatsapp');
+      if (!active) return 'template_unavailable';
+      row = await this.prisma.crm_message_templates.findFirst({
+        where: { id: active.template_id, store_id: storeId, status: 'APPROVED' },
+        select,
+      });
+      if (!row) return 'template_unavailable';
+    } else {
+      row = await this.prisma.crm_message_templates.findFirst({
+        where: {
+          store_id: storeId,
+          name: content.template_name as string,
+          language: content.template_language as string,
+          status: 'APPROVED',
+        },
+        select,
+      });
+      if (!row) return null;
+    }
     const media = (row.header_media ?? null) as { s3_key?: string; filename?: string } | null;
-    if (waTemplateSendBlocker(row.components, { hasMediaFile: !!media?.s3_key })) return null;
+    if (waTemplateSendBlocker(row.components, { hasMediaFile: !!media?.s3_key })) {
+      return assigned ? 'template_unavailable' : null;
+    }
     const params = buildWaTemplateSendParameters(row.components, row.variable_bindings, () => '');
     let header: CampaignTemplateParts['header_media'] = null;
     if (params.header_media) {

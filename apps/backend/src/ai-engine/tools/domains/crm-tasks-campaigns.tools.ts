@@ -591,6 +591,9 @@ export function createCrmTaskCampaignTools(
     if (!segmentId) {
       return { ok: false, message: 'segment_id es obligatorio. Obtén el id con list_crm_segments.' };
     }
+    // QUI-1132: asking Vex for a WhatsApp campaign is turning on «Enviar este
+    // WhatsApp»; nothing goes out until the owner approves send_crm_campaign.
+    if (checked.dto.channel === 'whatsapp') checked.dto.whatsapp_template_enabled = true;
     return { ok: true, dto: Object.assign(checked.dto, { segment_id: segmentId }) };
   }
 

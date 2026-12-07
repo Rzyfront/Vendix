@@ -44,7 +44,8 @@ export interface TemplateChannelSource {
   selectorLabel: string;
   /** Link to create templates when the list is empty. */
   manageRoute: string;
-  list(): Observable<TemplateOption[]>;
+  /** Templates the place (`scope`) can use; a campaign may need fewer. */
+  list(scope?: TemplateAssignmentScope): Observable<TemplateOption[]>;
 }
 
 interface ApiResponse<T> {
@@ -76,16 +77,25 @@ export class TemplateAssignmentService {
             ),
           ),
     });
-    // QUI-1132 · Only approved templates Vendix can fill and send.
+    // QUI-1132 · Only approved templates Vendix can fill and send; a campaign
+    // only marketing ones it can fill without an order or a booking.
     this.registerSource('whatsapp', {
       toggleLabel: 'Enviar este WhatsApp',
       selectorLabel: 'Plantilla de WhatsApp',
       manageRoute: '/admin/customers/whatsapp-templates',
-      list: () =>
+      list: (scope) =>
         this.http
           .get<
             ApiResponse<
-              Array<{ id: number; name: string; language: string; status: string; send_blocker: string | null }>
+              Array<{
+                id: number;
+                name: string;
+                language: string;
+                status: string;
+                category: string;
+                send_blocker: string | null;
+                campaign_blocker?: string | null;
+              }>
             >
           >(`${environment.apiUrl}/store/customers/crm/whatsapp-templates`, {
             params: { status: 'APPROVED' },
@@ -94,6 +104,10 @@ export class TemplateAssignmentService {
             map((res) =>
               (res.data ?? [])
                 .filter((row) => row.status === 'APPROVED' && !row.send_blocker)
+                .filter(
+                  (row) =>
+                    scope !== 'campaign' || (row.category === 'MARKETING' && !row.campaign_blocker),
+                )
                 .map((row) => ({ id: row.id, name: `${row.name} (${row.language})` })),
             ),
           ),

@@ -38,6 +38,8 @@ function setup(options: {
   env?: Record<string, string>;
   lock?: string | null;
   template?: Record<string, unknown> | null;
+  assignment?: { enabled: boolean } | null;
+  active?: { template_id: number } | null;
 } = {}) {
   const row = options.row === undefined ? campaign() : options.row;
   let nextMessage = 100;
@@ -68,6 +70,12 @@ function setup(options: {
     crm_message_templates: {
       findFirst: jest.fn().mockResolvedValue(options.template ?? null),
     },
+    template_assignments: {
+      findFirst: jest.fn().mockResolvedValue(options.assignment ?? null),
+    },
+  };
+  const assignments = {
+    resolve: jest.fn().mockResolvedValue(options.active ?? null),
   };
   const realCampaigns = new CrmCampaignsService(
     {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never,
@@ -112,8 +120,9 @@ function setup(options: {
     redis as never,
     tokens as never,
     s3 as never,
+    assignments as never,
   );
-  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3 };
+  return { dispatcher, prisma, outbound, evaluate, audit, redis, s3, assignments };
 }
 
 describe('CrmCampaignDispatcher', () => {
@@ -226,6 +235,67 @@ describe('CrmCampaignDispatcher', () => {
     expect(wa.audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_media_unavailable' }) }),
     );
+  });
+
+  describe('QUI-1132 · P2-1 · la plantilla de la campaña es su asignación campaign:<id>', () => {
+    const waCampaign = () =>
+      campaign({ channel: 'whatsapp', body: null, template_name: 'promo', template_language: 'es', template_variables: ['{first_name}'] });
+    const template = {
+      components: [{ type: 'BODY', text: 'Hola {{1}}' }],
+      variable_bindings: {},
+      header_media: null,
+    };
+
+    it('con el interruptor encendido envía la plantilla asignada, leída con resolve', async () => {
+      const wa = setup({
+        row: waCampaign(),
+        recipients: [eligible[0]],
+        template,
+        assignment: { enabled: true },
+        active: { template_id: 31 },
+      });
+      const enqueued = await wa.dispatcher.dispatch(30, NOW);
+      expect(enqueued).toBe(1);
+      expect(wa.prisma.template_assignments.findFirst).toHaveBeenCalledWith({
+        where: { store_id: 1, scope: 'campaign', scope_ref: '30', channel: 'whatsapp' },
+        select: { enabled: true },
+      });
+      expect(wa.assignments.resolve).toHaveBeenCalledWith(1, 'campaign', 30, 'whatsapp');
+      expect(wa.prisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 31, store_id: 1, status: 'APPROVED' } }),
+      );
+      expect(wa.prisma.crm_messages.create.mock.calls[0][0].data).toEqual(
+        expect.objectContaining({ template_name: 'promo', template_variables: ['Ana'] }),
+      );
+    });
+
+    it('con el interruptor apagado no envía nada', async () => {
+      const wa = setup({ row: waCampaign(), template, assignment: { enabled: false } });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(wa.outbound.enqueue).not.toHaveBeenCalled();
+      expect(wa.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_whatsapp_switch_off' }) }),
+      );
+    });
+
+    it('si la plantilla asignada ya no está aprobada o no se puede enviar, la campaña falla sin enviar', async () => {
+      const wa = setup({ row: waCampaign(), template, assignment: { enabled: true }, active: null });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(0);
+      expect(wa.prisma.crm_messages.create).not.toHaveBeenCalled();
+      expect(wa.audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ reason: 'crm_campaign_template_unavailable' }) }),
+      );
+    });
+
+    it('una campaña de antes del contrato (sin asignación) sigue enviando por nombre e idioma', async () => {
+      const wa = setup({ row: waCampaign(), recipients: [eligible[0]], template });
+      expect(await wa.dispatcher.dispatch(30, NOW)).toBe(1);
+      expect(wa.assignments.resolve).not.toHaveBeenCalled();
+      expect(wa.prisma.crm_message_templates.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { store_id: 1, name: 'promo', language: 'es', status: 'APPROVED' } }),
+      );
+    });
   });
 
   it('renders WhatsApp template variables and email subject and unsubscribe footer per recipient', async () => {
