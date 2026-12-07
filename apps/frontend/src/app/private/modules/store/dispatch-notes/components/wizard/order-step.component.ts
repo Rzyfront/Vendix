@@ -23,6 +23,7 @@ import {
 } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { orderStateColor } from '../../../../../../shared/utils/status-tone.util';
 
 import { OrdersService } from '../../../orders/services/orders.service';
 import { Order } from '../../../orders/interfaces/order.interface';
@@ -507,7 +508,7 @@ export class OrderStepComponent {
       sortable: false,
       priority: 2,
       badge: true,
-      badgeConfig: { type: 'custom', colorMap: this.stateColorMap, size: 'sm' },
+      badgeConfig: { type: 'custom', colorFn: (v: string) => orderStateColor(v), size: 'sm' },
       badgeTransform: (v: string) => this.stateLabel(v),
     },
     {
@@ -542,7 +543,7 @@ export class OrderStepComponent {
     titleKey: 'order_number',
     subtitleKey: 'customer_name',
     badgeKey: 'state',
-    badgeConfig: { type: 'custom', colorMap: this.stateColorMap, size: 'sm' },
+    badgeConfig: { type: 'custom', colorFn: (v: string) => orderStateColor(v), size: 'sm' },
     badgeTransform: (v: string) => this.stateLabel(v),
     detailKeys: [
       { key: 'items_count', label: 'Ítems', icon: 'package' },
@@ -566,17 +567,6 @@ export class OrderStepComponent {
       action: (item: OrderRow) => this.togglePreview(item),
     },
   ];
-
-  /**
-   * colorMap requiere hex de 7 chars (las clases Tailwind no componen inline
-   * en el badge custom — ref reference_data_display_badge_colormap).
-   */
-  private readonly stateColorMap: Record<string, string> = {
-    processing: '#3b82f6',
-    pending_payment: '#f59e0b',
-    shipped: '#6366f1',
-    delivered: '#22c55e',
-  };
 
   constructor() {
     // Precarga la moneda del tenant (mismo patrón que CurrencyPipe) para que

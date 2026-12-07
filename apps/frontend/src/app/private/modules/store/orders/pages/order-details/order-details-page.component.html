@@ -47,6 +47,8 @@
       backRoute="/admin/orders"
       [badgeText]="headerBadgeText()"
       [badgeColor]="headerBadgeColor()"
+      [badgeVariant]="headerBadgeVariant()"
+      badgeIcon="receipt"
       [backQueryParams]="listReturnQuery()"
       [actions]="headerActions()"
       (actionClicked)="onHeaderAction($event)"
@@ -310,42 +312,48 @@
             </button>
           }
           <!-- Estado de producción de la orden (antes, barra dentro de
-               «Ítems de la Orden»). Desde sm va en esta fila; en celular la
-               fila no tiene espacio y va como segunda línea de la franja. -->
+               «Ítems de la Orden»). QUI-1014: píldora del badge compartido con
+               la escala única de estados (pendiente neutro, en producción
+               ámbar, finalizada verde), igual que el KDS, la agenda y
+               Producción; ya no pinta el texto con el color de marca. -->
           @if (productionStatusLabel(); as productionLabel) {
             <span class="hidden sm:block w-px h-3.5 bg-border"></span>
             <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="hidden sm:inline-block">
               <span
-                class="flex items-center gap-1.5 font-medium whitespace-nowrap"
-                [class.text-primary]="orderData.production_status === 'completed'"
-                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                class="inline-flex"
                 data-testid="production-status"
+                [attr.data-variant]="orderProductionVariant()"
               >
-                <app-icon
-                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                  size="14"
-                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
-                ></app-icon>
-                <span>{{ productionLabel }}</span>
+                <app-badge [variant]="orderProductionVariant()" size="sm">
+                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
+                    <app-icon
+                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                      [size]="12"
+                    ></app-icon>
+                    {{ productionLabel }}
+                  </span>
+                </app-badge>
               </span>
             </app-tooltip>
           }
-          <!-- Celular (ronda 3): en la misma línea, solo icono + estado. -->
+          <!-- Celular (ronda 3): en la misma línea, la misma píldora. -->
           @if (productionStatusLabel(); as productionLabel) {
             <span class="sm:hidden w-px h-3.5 bg-border shrink-0"></span>
             <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="sm:hidden shrink-0">
               <span
-                class="flex items-center gap-1 font-medium whitespace-nowrap"
-                [class.text-primary]="orderData.production_status === 'completed'"
-                [class.text-text-primary]="orderData.production_status !== 'completed'"
+                class="inline-flex"
                 data-testid="production-status-mobile"
+                [attr.data-variant]="orderProductionVariant()"
               >
-                <app-icon
-                  [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                  size="14"
-                  [class.text-text-secondary]="orderData.production_status !== 'completed'"
-                ></app-icon>
-                <span>{{ productionLabel }}</span>
+                <app-badge [variant]="orderProductionVariant()" size="sm">
+                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
+                    <app-icon
+                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
+                      [size]="12"
+                    ></app-icon>
+                    {{ productionLabel }}
+                  </span>
+                </app-badge>
               </span>
             </app-tooltip>
           }
