@@ -2434,6 +2434,34 @@ export class ScheduledOrderReminderRuleDto {
   notify_customer: boolean;
 }
 
+/** QUI-1015 — what happens with the advance payment when a scheduled order is cancelled. */
+export class ScheduledOrderCancellationPolicyDto {
+  @ApiProperty({ enum: ['refund_all', 'retain_percent', 'retain_fixed', 'retain_all'], example: 'refund_all' })
+  @IsIn(['refund_all', 'retain_percent', 'retain_fixed', 'retain_all'], {
+    message: 'El modo de la política de cancelación no es válido',
+  })
+  mode: 'refund_all' | 'retain_percent' | 'retain_fixed' | 'retain_all';
+
+  @ApiProperty({ example: 30, required: false, nullable: true })
+  @ValidateIf((o) => o.mode === 'retain_percent' || (o.percent !== null && o.percent !== undefined))
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Indica el porcentaje a retener (hasta 2 decimales)' })
+  @Min(0, { message: 'El porcentaje a retener debe estar entre 0 y 100' })
+  @Max(100, { message: 'El porcentaje a retener debe estar entre 0 y 100' })
+  percent: number | null;
+
+  @ApiProperty({ example: 50000, required: false, nullable: true })
+  @ValidateIf((o) => o.mode === 'retain_fixed' || (o.fixed_amount !== null && o.fixed_amount !== undefined))
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Indica el valor fijo a retener (hasta 2 decimales)' })
+  @Min(0, { message: 'El valor fijo a retener no puede ser negativo' })
+  fixed_amount: number | null;
+
+  @ApiProperty({ example: null, required: false, nullable: true })
+  @ValidateIf((o) => o.tax_category_id !== null && o.tax_category_id !== undefined)
+  @IsInt({ message: 'El impuesto de los gastos de reserva no es válido' })
+  @Min(1, { message: 'El impuesto de los gastos de reserva no es válido' })
+  tax_category_id: number | null;
+}
+
 /** Espejo de `store_settings.settings.scheduled_orders`. Se edita como un todo. */
 export class ScheduledOrdersSettingsDto {
   @ApiProperty({ example: false, required: false })
@@ -2499,6 +2527,12 @@ export class ScheduledOrdersSettingsDto {
   @ValidateNested({ each: true })
   @Type(() => ScheduledOrderReminderRuleDto)
   reminders?: ScheduledOrderReminderRuleDto[];
+
+  @ApiProperty({ type: ScheduledOrderCancellationPolicyDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ScheduledOrderCancellationPolicyDto)
+  cancellation_policy?: ScheduledOrderCancellationPolicyDto;
 }
 
 /** Regla de recordatorio de cuota a crédito: N días antes del vencimiento. */

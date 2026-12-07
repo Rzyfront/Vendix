@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { OrderFlowService } from './order-flow.service';
+import { ScheduledOrderRetentionService } from './scheduled-order-retention/scheduled-order-retention.service'; // QUI-1015
 import { FinishPendingSweepJob } from './jobs/finish-pending-sweep.job';
 import {
   OrderFlowController,
@@ -62,6 +63,9 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
   controllers: [OrderFlowController, OrderRefundsController],
   providers: [
     OrderFlowService,
+    // QUI-1015: retention of the advance when a scheduled order is cancelled. All
+    // its collaborators come from modules already imported here (no cycle).
+    ScheduledOrderRetentionService,
     RefundCalculationService,
     RefundCoverageService,
     RefundFlowService,

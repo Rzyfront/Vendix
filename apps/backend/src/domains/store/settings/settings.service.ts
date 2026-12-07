@@ -10,6 +10,8 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { ModuleRef } from '@nestjs/core';
+import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import {
   FISCAL_DATA_UPDATED_EVENT,
   FiscalCalendarSummary,
@@ -164,7 +166,45 @@ export class SettingsService {
     // Opcional: sin bus de eventos (tests unitarios) el guardado sigue igual y
     // el calendario tributario simplemente no corre.
     @Optional() private eventEmitter?: EventEmitter2,
+    // QUI-1015: lazy lookup of ShippingTaxService (ShippingModule imports this
+    // module, so importing it back would be a module cycle).
+    @Optional() private moduleRef?: ModuleRef,
   ) {}
+
+  /**
+   * QUI-1015 — guards the scheduled-order cancellation policy before it is
+   * merged: its value is required by the mode it names, and its tax category
+   * must be assignable in this store (checked only when it changes, so an
+   * untouched policy never blocks saving another setting).
+   */
+  private async prepareScheduledOrdersPolicy(
+    incoming: NonNullable<UpdateSettingsDto['scheduled_orders']>,
+    current: StoreSettings,
+  ): Promise<void> {
+    const currentPolicy = (current as any).scheduled_orders?.cancellation_policy;
+    const policy = incoming.cancellation_policy;
+    if (policy === undefined) {
+      // An old cached form replaces the whole section without the policy: keep the stored one.
+      if (currentPolicy) incoming.cancellation_policy = currentPolicy;
+      return;
+    }
+    if (
+      (policy.mode === 'retain_percent' && (policy.percent === null || policy.percent === undefined)) ||
+      (policy.mode === 'retain_fixed' && (policy.fixed_amount === null || policy.fixed_amount === undefined))
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.SCHED_RETENTION_POLICY_INVALID,
+        policy.mode === 'retain_percent'
+          ? 'Indica el porcentaje del anticipo que se retiene al cancelar.'
+          : 'Indica el valor fijo del anticipo que se retiene al cancelar.',
+      );
+    }
+    const taxId = policy.tax_category_id ?? null;
+    if (taxId !== null && taxId !== (currentPolicy?.tax_category_id ?? null)) {
+      const taxes = this.moduleRef?.get(ShippingTaxService, { strict: false });
+      await taxes?.assertCategoryAssignable(taxId, 'reservation_fee');
+    }
+  }
 
   /**
    * Whether the fields the Web App Manifest and the installable icon are built
@@ -918,6 +958,10 @@ export class SettingsService {
       } else {
         (dto as Record<string, unknown>).vexi = rest;
       }
+    }
+
+    if (dto.scheduled_orders !== undefined) {
+      await this.prepareScheduledOrdersPolicy(dto.scheduled_orders, currentSettings);
     }
 
     // Merge solo las secciones enviadas

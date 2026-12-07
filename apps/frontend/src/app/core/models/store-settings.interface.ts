@@ -311,6 +311,23 @@ export interface ScheduledOrderReminderRule {
   notify_customer: boolean;
 }
 
+/** QUI-1015 — qué parte del anticipo se retiene al cancelar un pedido programado. */
+export type ScheduledOrderCancellationMode =
+  | 'refund_all'
+  | 'retain_percent'
+  | 'retain_fixed'
+  | 'retain_all';
+
+export interface ScheduledOrderCancellationPolicy {
+  mode: ScheduledOrderCancellationMode;
+  /** 0–100, obligatorio con `retain_percent`. */
+  percent: number | null;
+  /** >= 0, obligatorio con `retain_fixed`. */
+  fixed_amount: number | null;
+  /** Impuesto de la línea «Gastos de reserva»; null = sin impuesto. */
+  tax_category_id: number | null;
+}
+
 /** Mirrors backend `store_settings.settings.scheduled_orders`. */
 export interface ScheduledOrdersSettings {
   enabled: boolean;
@@ -328,6 +345,8 @@ export interface ScheduledOrdersSettings {
    */
   fulfillment_types?: Array<'pickup' | 'delivery'>;
   reminders: ScheduledOrderReminderRule[];
+  /** Opcional: guardados anteriores no lo traen (se lee como `refund_all`). */
+  cancellation_policy?: ScheduledOrderCancellationPolicy;
 }
 
 /** Regla de recordatorio de cuota a crédito: N días antes del vencimiento. */

@@ -36,6 +36,11 @@ export const ErrorCodes = {
   SCHED_EXCEPTION_NOT_FOUND: { code: 'SCHED_EXCEPTION_NOT_FOUND', httpStatus: 404, devMessage: 'Excepción de agenda no encontrada.' },
   SCHED_KITCHEN_NOT_ALLOWED: { code: 'SCHED_KITCHEN_NOT_ALLOWED', httpStatus: 409, devMessage: 'Un pedido cancelado, entregado o no recogido no se puede enviar a cocina.' },
   SCHED_NOTHING_TO_SEND: { code: 'SCHED_NOTHING_TO_SEND', httpStatus: 409, devMessage: 'Este pedido no tiene platos pendientes por enviar a cocina.' },
+  SCHED_RETENTION_NOT_APPLICABLE: { code: 'SCHED_RETENTION_NOT_APPLICABLE', httpStatus: 400, devMessage: 'Este pedido no admite retención del anticipo al cancelar.' },
+  SCHED_RETENTION_EXCEEDS: { code: 'SCHED_RETENTION_EXCEEDS', httpStatus: 400, devMessage: 'La retención no puede superar lo pagado y retenible del pedido.' },
+  SCHED_RETENTION_REASON_REQUIRED: { code: 'SCHED_RETENTION_REASON_REQUIRED', httpStatus: 400, devMessage: 'Cambiar la retención sugerida exige indicar el motivo.' },
+  SCHED_RETENTION_OVERRIDE_FORBIDDEN: { code: 'SCHED_RETENTION_OVERRIDE_FORBIDDEN', httpStatus: 403, devMessage: 'No tienes permiso para cambiar la retención sugerida del anticipo.' },
+  SCHED_RETENTION_POLICY_INVALID: { code: 'SCHED_RETENTION_POLICY_INVALID', httpStatus: 400, devMessage: 'La política de cancelación no es válida: falta el porcentaje o el valor fijo a retener.' },
 
   // Adiciones de producto
   OPT_DISABLED: { code: 'OPT_DISABLED', httpStatus: 400, devMessage: 'Las adiciones no están activas en esta tienda.' },

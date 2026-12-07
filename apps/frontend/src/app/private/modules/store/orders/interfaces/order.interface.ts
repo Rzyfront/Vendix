@@ -1179,6 +1179,32 @@ export interface DeliverOrderDto {
 
 export interface CancelOrderDto {
   reason: string;
+  /** QUI-1015 — anticipo retenido como «Gastos de reserva». Solo viaja si la vista previa aplica. */
+  retention_amount?: number;
+  /** QUI-1015 — motivo obligatorio cuando lo retenido difiere de lo sugerido. */
+  retention_reason?: string;
+}
+
+/** QUI-1015 — `GET store/orders/:id/flow/cancellation-preview`. */
+export interface CancellationPreview {
+  applies: boolean;
+  paid_amount: number;
+  retainable_amount: number;
+  mode: string;
+  percent: number | null;
+  fixed_amount: number | null;
+  suggested_retention: number;
+  refund_amount: number;
+  can_override: boolean;
+}
+
+/** QUI-1015 — resultado de retener parte del anticipo al cancelar. */
+export interface CancellationRetentionResult {
+  amount: number;
+  refund_amount: number;
+  fee_order_id: number;
+  fee_order_number: string;
+  overridden: boolean;
 }
 
 export interface ReactivateOrderDto {

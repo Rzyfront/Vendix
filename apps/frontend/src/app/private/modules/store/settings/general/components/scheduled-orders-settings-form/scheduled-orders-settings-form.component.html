@@ -286,6 +286,62 @@
       </div>
     </section>
 
+    <!-- Política de cancelación (QUI-1015) -->
+    <section class="so-section">
+      <h4 class="so-kicker">
+        <app-icon name="receipt" [size]="13"></app-icon>
+        <span>Política de cancelación</span>
+      </h4>
+      <p class="so-hint">
+        Qué parte del anticipo se queda la tienda cuando se cancela un pedido programado.
+      </p>
+
+      <div class="so-grid">
+        <app-selector
+          label="Al cancelar un pedido con anticipo"
+          [options]="cancellationModeOptions"
+          [ngModel]="cancellationPolicy().mode"
+          (ngModelChange)="onCancellationModeChange($event)"
+        />
+
+        @if (cancellationPolicy().mode === 'retain_percent') {
+          <app-input
+            label="Porcentaje que se retiene (%)"
+            type="number"
+            [min]="0"
+            [max]="100"
+            [ngModel]="cancellationPolicy().percent"
+            (ngModelChange)="onCancellationPercentChange($event)"
+          />
+        }
+
+        @if (cancellationPolicy().mode === 'retain_fixed') {
+          <app-input
+            label="Valor que se retiene"
+            [currency]="true"
+            [ngModel]="cancellationPolicy().fixed_amount"
+            (ngModelChange)="onCancellationFixedChange($event)"
+          />
+        }
+
+        @if (retainsAdvance()) {
+          <app-selector
+            label="Impuesto de los gastos de reserva"
+            [options]="taxSelectorOptions()"
+            [ngModel]="cancellationPolicy().tax_category_id"
+            (ngModelChange)="onCancellationTaxChange($event)"
+            [helpText]="taxLoading() ? 'Cargando impuestos…' : ''"
+          />
+        }
+      </div>
+
+      @if (retainsAdvance()) {
+        <p class="so-hint">
+          Lo retenido se cobra como "Gastos de reserva" con el impuesto elegido y se factura como cualquier venta.
+        </p>
+      }
+    </section>
+
     <!-- 4. Métodos de envío -->
     <section class="so-section">
       <div class="so-cross-ref" role="note">

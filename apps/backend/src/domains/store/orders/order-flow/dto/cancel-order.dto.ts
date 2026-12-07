@@ -1,11 +1,13 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
+  Min,
   IsString,
   MaxLength,
   MinLength,
@@ -58,4 +60,22 @@ export class CancelOrderDto {
   @IsOptional()
   @IsBoolean()
   issueCreditNote?: boolean;
+
+  /**
+   * QUI-1015 — pesos kept from the advance of a scheduled order. Omitted = the
+   * store policy's suggestion. Anything different from the suggestion needs the
+   * `store:scheduled_orders:override_retention` permission and a reason.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  retention_amount?: number;
+
+  /** QUI-1015 — why the retention differs from the suggestion. */
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(500)
+  retention_reason?: string;
 }

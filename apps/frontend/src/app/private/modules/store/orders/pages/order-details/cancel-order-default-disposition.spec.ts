@@ -13,6 +13,8 @@ describe('OrderDetailsPageComponent — reusar en cancelación de varios platos'
       orderId: '42',
       cancelForm: new FormGroup({ reason: new FormControl('', [Validators.required, Validators.minLength(3)]) }),
       cancelKitchenDisposition: signal<KitchenDisposition | null>(null),
+      // QUI-1015 — the cancel flow reads the advance retention block state.
+      cancelRetention: signal(null),
       cancelProductionDisposition: signal<ProductionDisposition>('release'),
       cancelProductionSuggestion: signal<ProductionDisposition | null>(null),
       cancelProductionItems: signal<ProductionCancelItem[]>([]),
@@ -91,6 +93,8 @@ describe('OrderDetailsPageComponent — cod-auto-invoicing S5 nota crédito tota
       orderId: '42',
       cancelForm: new FormGroup({ reason: new FormControl('', [Validators.required, Validators.minLength(3)]) }),
       cancelKitchenDisposition: signal<KitchenDisposition | null>(null),
+      // QUI-1015 — the cancel flow reads the advance retention block state.
+      cancelRetention: signal(null),
       cancelProductionDisposition: signal<ProductionDisposition>('release'),
       cancelProductionSuggestion: signal<ProductionDisposition | null>(null),
       cancelProductionItems: signal<ProductionCancelItem[]>([]),
@@ -152,6 +156,8 @@ describe('OrderDetailsPageComponent — S6 disposición de producción por produ
       orderId: '42',
       cancelForm: new FormGroup({ reason: new FormControl('', [Validators.required, Validators.minLength(3)]) }),
       cancelKitchenDisposition: signal<KitchenDisposition | null>(null),
+      // QUI-1015 — the cancel flow reads the advance retention block state.
+      cancelRetention: signal(null),
       cancelProductionDisposition: signal<ProductionDisposition>('release'),
       cancelProductionSuggestion: signal<ProductionDisposition | null>('waste'),
       cancelProductionItems: signal<ProductionCancelItem[]>(items),

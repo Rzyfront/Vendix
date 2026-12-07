@@ -1149,6 +1149,14 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/scheduled-orders/:id/reschedule',
       method: 'PATCH',
     },
+    // QUI-1015: owner/admin only (manager is excluded in its filter below). The
+    // cancel flow checks it by name; the path only keeps [path, method] unique.
+    {
+      name: 'store:scheduled_orders:override_retention',
+      description: 'Ajustar la retención del anticipo al cancelar un pedido programado',
+      path: '/api/store/scheduled-orders/retention-override',
+      method: 'POST',
+    },
     // Adiciones de producto
     {
       name: 'store:product_options:read',
@@ -5490,6 +5498,8 @@ export async function seedPermissionsAndRoles(
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
       // (PLAN-CRM §4.1).
       p.name !== 'store:crm_campaigns:send' &&
+      // QUI-1015: ajustar la retención del anticipo cambia dinero: owner/admin.
+      p.name !== 'store:scheduled_orders:override_retention' &&
       // Flujos: el gerente lee, inicia y atiende; diseñar, forzar/cancelar y
       // administrar grupos queda para owner/admin (odd flujos-ai-business §5.5).
       p.name !== 'store:workflows:design' &&

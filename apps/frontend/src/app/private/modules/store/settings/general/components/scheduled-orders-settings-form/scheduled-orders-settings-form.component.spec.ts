@@ -149,4 +149,27 @@ describe('ScheduledOrdersSettingsForm', () => {
       expect(options).toEqual([{ enabled: false, allow_online: false }]);
     });
   });
+  // QUI-1015 — el ajuste se guarda en cada cambio: elegir un modo con valor no
+  // puede mandar un vacío que el servidor rechaza.
+  it('elegir «Retener un porcentaje» guarda la política con 0 % y sin tocar las demás claves', () => {
+    const { component, emitted } = build();
+
+    component.onCancellationModeChange('retain_percent');
+
+    expect(emitted.length).toBe(1);
+    expect(emitted[0].cancellation_policy).toEqual({
+      mode: 'retain_percent',
+      percent: 0,
+      fixed_amount: null,
+      tax_category_id: null,
+    });
+    expect(emitted[0].max_days_ahead).toBe(60);
+  });
+
+  it('un guardado sin política se lee como «Devolver todo» (sin cambios para la tienda)', () => {
+    const { component } = build();
+
+    expect(component.cancellationPolicy().mode).toBe('refund_all');
+    expect(component.retainsAdvance()).toBeFalse();
+  });
 });

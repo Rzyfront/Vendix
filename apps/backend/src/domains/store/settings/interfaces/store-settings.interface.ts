@@ -1402,6 +1402,23 @@ export interface ScheduledOrderReminderRule {
   notify_customer: boolean;
 }
 
+/** What happens with the advance payment when a scheduled order is cancelled (QUI-1015). */
+export type ScheduledOrderCancellationMode =
+  | 'refund_all'
+  | 'retain_percent'
+  | 'retain_fixed'
+  | 'retain_all';
+
+export interface ScheduledOrderCancellationPolicy {
+  mode: ScheduledOrderCancellationMode;
+  /** 0-100; required with `retain_percent`. */
+  percent: number | null;
+  /** Pesos; required with `retain_fixed`. */
+  fixed_amount: number | null;
+  /** Tax of the "Gastos de reserva" line; `null` = no tax. */
+  tax_category_id: number | null;
+}
+
 /**
  * Agenda de cumplimiento de pedidos programados. Apagada por defecto: con
  * `enabled: false` ningún flujo (POS, checkout, producción) cambia.
@@ -1423,6 +1440,8 @@ export interface ScheduledOrdersSettings {
    */
   fulfillment_types?: Array<'pickup' | 'delivery'>;
   reminders: ScheduledOrderReminderRule[];
+  /** Optional on read: stores saved before QUI-1015 lack it and read `refund_all`. */
+  cancellation_policy?: ScheduledOrderCancellationPolicy;
 }
 
 /** Regla de recordatorio de cuota a crédito: N días antes del vencimiento. */
