@@ -78,6 +78,8 @@ interface MessageContext {
   subjectPhrase: string | null;
   storeName: string;
   tz: string;
+  /** Booking of the service (station session or the sale), for `booking.*`. */
+  bookingId?: number | null;
 }
 
 @Injectable()
@@ -206,7 +208,18 @@ export class ServiceRemindersService {
       },
       select: {
         product_id: true,
-        orders: { select: { id: true, customer_id: true, order_number: true, completed_at: true, created_at: true } },
+        orders: {
+          select: {
+            id: true,
+            customer_id: true,
+            order_number: true,
+            completed_at: true,
+            created_at: true,
+            // QUI-1131: the booking of this service (if the sale booked one)
+            // fills the `booking.*` tokens of the templated reminder.
+            bookings: { where: { store_id: storeId }, select: { id: true, product_id: true }, orderBy: { id: 'asc' } },
+          },
+        },
       },
       orderBy: { id: 'desc' },
       take: HISTORY_CAP,
@@ -224,7 +237,7 @@ export class ServiceRemindersService {
         source: 'order',
         session_id: null,
         station_id: null,
-        booking_id: null,
+        booking_id: (item.orders.bookings ?? []).find((b) => b.product_id === item.product_id)?.id ?? null,
         contact_email: null,
         source_order_id: item.orders.id,
         order_number: item.orders.order_number,
@@ -240,7 +253,12 @@ export class ServiceRemindersService {
    * Construye las filas hidratadas del registro con consultas en lote (sin N+1).
    * `orderIds` restringe a órdenes puntuales (acciones sobre una fila).
    */
-  private async buildRows(storeId: number, opts: { orderIds?: number[] } = {}): Promise<{ rows: ServiceRegistryRow[]; tz: string; subjectPhrases: Map<string, string | null> }> {
+  private async buildRows(storeId: number, opts: { orderIds?: number[] } = {}): Promise<{
+    rows: ServiceRegistryRow[];
+    tz: string;
+    subjectPhrases: Map<string, string | null>;
+    bookingIds: Map<string, number | null>;
+  }> {
     const recurringProducts = await this.prisma.products.findMany({
       where: { store_id: storeId, is_recurring: true, recurrence_interval_days: { not: null } },
       select: { id: true },
@@ -253,7 +271,7 @@ export class ServiceRemindersService {
       resolveStoreTimezone(this.prisma, storeId),
     ]);
     const entries = [...stationEntries, ...orderEntries];
-    if (!entries.length) return { rows: [], tz, subjectPhrases: new Map() };
+    if (!entries.length) return { rows: [], tz, subjectPhrases: new Map(), bookingIds: new Map() };
 
     const productIds = [...new Set(entries.map((e) => e.product_id))];
     const stationIds = [...new Set(entries.map((e) => e.station_id).filter((id): id is number => id != null))];
@@ -332,6 +350,7 @@ export class ServiceRemindersService {
 
     const now = new Date();
     const subjectPhrases = new Map<string, string | null>();
+    const bookingIds = new Map<string, number | null>();
     const rows: ServiceRegistryRow[] = [];
     for (const entry of entries) {
       const product = productMap.get(entry.product_id);
@@ -365,6 +384,7 @@ export class ServiceRemindersService {
       const summary = summarizeSubject(subject);
       const rowKey = `${entry.source_order_id}:${entry.product_id}`;
       subjectPhrases.set(rowKey, summary?.phrase ?? null);
+      bookingIds.set(rowKey, entry.booking_id);
       rows.push({
         row_key: rowKey,
         source: entry.source,
@@ -390,7 +410,7 @@ export class ServiceRemindersService {
         can_dismiss: entry.customer_id != null && log?.status !== 'dismissed',
       });
     }
-    return { rows, tz, subjectPhrases };
+    return { rows, tz, subjectPhrases, bookingIds };
   }
 
   // ---------------------------------------------------------------------------
@@ -503,13 +523,19 @@ export class ServiceRemindersService {
 
   /** Resuelve una fila puntual del registro (validando tienda, orden y servicio). */
   private async resolveRow(storeId: number, sourceOrderId: number, productId: number): Promise<MessageContext> {
-    const [{ rows, tz, subjectPhrases }, store] = await Promise.all([
+    const [{ rows, tz, subjectPhrases, bookingIds }, store] = await Promise.all([
       this.buildRows(storeId, { orderIds: [sourceOrderId] }),
       this.prisma.stores.findFirst({ where: { id: storeId }, select: { name: true } }),
     ]);
     const row = rows.find((r) => r.source_order_id === sourceOrderId && r.service.id === productId);
     if (!row) throw new NotFoundException('Servicio no encontrado en el registro');
-    return { row, tz, subjectPhrase: subjectPhrases.get(row.row_key) ?? null, storeName: store?.name || 'Vendix' };
+    return {
+      row,
+      tz,
+      subjectPhrase: subjectPhrases.get(row.row_key) ?? null,
+      storeName: store?.name || 'Vendix',
+      bookingId: bookingIds.get(row.row_key) ?? null,
+    };
   }
 
   /** Crea (o devuelve) el log de la fila. Null si el cliente no está registrado. */
@@ -570,6 +596,7 @@ export class ServiceRemindersService {
             customer_id: ctx.row.customer.id,
             product_id: ctx.row.service.id,
             order_id: ctx.row.source_order_id ?? null,
+            booking_id: ctx.bookingId ?? null,
           },
         })
       : false;

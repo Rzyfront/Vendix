@@ -331,6 +331,9 @@ export class LodgingGuestMessagesJob {
             stay: { precheckin_url: precheckin_url ?? '', review_url: review_url ?? '' },
           },
         },
+        // «Enviar pre-check-in» promises the link: a template without
+        // `{{stay.precheckin_url}}` is skipped and the usual email goes out.
+        required_tokens: manual && key === 'pre_arrival' ? ['stay.precheckin_url'] : undefined,
       });
       if (templated) return 1;
       const message = guestMessageEmail(key, {

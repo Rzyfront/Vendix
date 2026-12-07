@@ -295,6 +295,23 @@ describe('LodgingGuestMessagesJob', () => {
       expect(deleteMany).not.toHaveBeenCalled();
     });
 
+    it('QUI-1131: el envío manual exige que la plantilla use {{stay.precheckin_url}}; sin ella sale el correo de siempre', async () => {
+      const { job, email, templates } = build({
+        hospitality: { guest_email_pre_arrival: false },
+        byStatus: { confirmed: [reservation()] },
+        templated: false,
+      });
+      await expect(job.sendPrecheckinNow([7])).resolves.toEqual({ sent: ['H-0007'], failed: [] });
+      expect(templates.dispatchAutomaticEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: 'lodging_guest_pre_arrival',
+          required_tokens: ['stay.precheckin_url'],
+        }),
+      );
+      expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      expect(email.sendEmail.mock.calls[0][2]).toContain('https://roku.example/pre-registro/tok');
+    });
+
     it('solo confirmadas sin pre-registro; sin enlace queda como no enviado y libera su log', async () => {
       const { job, findMany, precheckin, deleteMany, email } = build({ byStatus: { confirmed: [reservation()] } });
       precheckin.getLink.mockRejectedValueOnce(new Error('no domain'));

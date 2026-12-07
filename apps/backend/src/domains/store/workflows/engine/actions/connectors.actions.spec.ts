@@ -95,6 +95,17 @@ describe('WorkflowConnectorsActions', () => {
       expect(k.email.sendEmail).not.toHaveBeenCalled();
     });
 
+    it('passes the booking and the order of the trigger so booking.* and order.* get real data', async () => {
+      const k = build();
+      await run(k, { node_key: 'n_ab12', to: 'a@b.co', customer_id: '4', order_id: '40', booking_id: '77' });
+      expect(k.templates.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeId: STORE_ID,
+          context: { customer_id: 4, order_id: 40, booking_id: 77 },
+        }),
+      );
+    });
+
     it('switch off (no active assignment) sends nothing and succeeds', async () => {
       const k = build();
       k.templates.resolve.mockResolvedValue(null);

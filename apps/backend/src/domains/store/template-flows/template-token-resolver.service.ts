@@ -7,6 +7,8 @@ import { TemplateContextRefs } from './template-flows.types';
 import { DURATION_UNIT_MINUTES } from '../../../common/utils/service-rules.util';
 import { resolveTimezoneCascade } from '../../../common/utils/store-timezone.util';
 import { depositBalance } from '../service-deposits/utils/service-deposit-math';
+import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -31,6 +33,9 @@ const BOOKING_STATUS_LABELS: Record<string, string> = {
   cancelled: 'Cancelada',
   no_show: 'No asistió',
 };
+
+/** Orders that no longer owe anything, whatever their payments say. */
+const CLOSED_ORDER_STATES = new Set(['cancelled', 'refunded']);
 
 /** Payments that actually collected money for the order. */
 const COLLECTED_PAYMENT_STATES = new Set(['succeeded', 'captured', 'authorized', 'partially_refunded']);
@@ -206,7 +211,6 @@ export class TemplateTokenResolver {
         customer_id: true,
         contact_name: true,
         contact_email: true,
-        remaining_balance: true,
         order_items: { select: { product_name: true, quantity: true } },
         shipping_address_snapshot: true,
         addresses_orders_shipping_address_idToaddresses: {
@@ -222,6 +226,9 @@ export class TemplateTokenResolver {
         payments: {
           select: {
             state: true,
+            amount: true,
+            withheld_amount: true,
+            gateway_response: true,
             store_payment_method: {
               select: {
                 display_name: true,
@@ -232,6 +239,21 @@ export class TemplateTokenResolver {
           orderBy: { id: 'asc' },
         },
         fulfillment_schedule: { select: { scheduled_start: true, scheduled_end: true } },
+        // Who really carries the order: the external carrier of the active
+        // route of its remisión, else the courier written on the remisión.
+        dispatch_notes: {
+          where: { store_id: storeId, direction: 'outbound', status: { not: 'voided' } },
+          select: {
+            courier_name: true,
+            dispatch_route_stops: {
+              where: activeStopWhere(),
+              select: { route: { select: { external_carrier: { select: { name: true } } } } },
+              orderBy: { id: 'desc' },
+              take: 1,
+            },
+          },
+          orderBy: { id: 'desc' },
+        },
       },
     });
     if (!order) return null;
@@ -259,13 +281,22 @@ export class TemplateTokenResolver {
       items_count: String(count),
       items_summary: items.map((item) => `${item.quantity} × ${item.product_name}`).join(', '),
       url: storeUrl ? `${storeUrl}/account/orders` : '',
-      balance_due: formatMoney(Math.max(0, Number(order.remaining_balance ?? 0)), orderCurrency),
+      // `remaining_balance` is not kept up to date by every sale path (it stays
+      // 0 on unpaid checkout/POS orders), so the balance is derived from the
+      // settled payments, same as the folio and the check-out.
+      balance_due: formatMoney(
+        CLOSED_ORDER_STATES.has(order.state)
+          ? 0
+          : Math.max(0, Number(order.grand_total ?? 0) - Number(getSettledOrderAmount(order))),
+        orderCurrency,
+      ),
       payment_method: [...new Set(methods)].join(', '),
       shipping_address: shipping,
       shipping_method: order.shipping_method?.name ?? '',
       carrier:
-        order.shipping_method?.default_carrier_supplier?.name ??
-        order.shipping_method?.provider_name ??
+        dispatchedCarrier(order.dispatch_notes) ||
+        order.shipping_method?.default_carrier_supplier?.name ||
+        order.shipping_method?.provider_name ||
         '',
       scheduled_date: schedule ? formatDate(schedule.scheduled_start, false, timezone) : '',
       scheduled_slot: schedule
@@ -305,7 +336,7 @@ export class TemplateTokenResolver {
           },
         },
         product_variants: {
-          select: { service_duration_minutes: true, service_duration_unit: true },
+          select: { service_duration_minutes: true, service_duration_unit: true, price_override: true },
         },
         provider: { select: { display_name: true } },
         service_deposits_booking_fkey: {
@@ -322,7 +353,10 @@ export class TemplateTokenResolver {
           booking.product?.service_duration_minutes,
           booking.product?.service_duration_unit,
         );
-    const priceSource = booking.quoted_amount ?? booking.product?.base_price ?? null;
+    // Quoted amount first, then the price of the chosen variant, then the
+    // service base price (both before taxes, like `{{product.price}}`).
+    const priceSource =
+      booking.quoted_amount ?? variant?.price_override ?? booking.product?.base_price ?? null;
     const price = priceSource == null ? Number.NaN : Number(priceSource);
     const totals = depositBalance(
       (booking.service_deposits_booking_fkey ?? []).map((row) => ({
@@ -534,6 +568,27 @@ export function formatServiceDuration(minutes?: number | null, unit?: string | n
   const [amount, label] = total % factor === 0 ? [total / factor, key] : [total, 'minute'];
   const [one, many] = DURATION_UNIT_LABELS[label];
   return `${amount} ${amount === 1 ? one : many}`;
+}
+
+/** Carrier of the latest remisión that is on an active route, else its courier. */
+function dispatchedCarrier(
+  notes:
+    | {
+        courier_name: string | null;
+        dispatch_route_stops: { route: { external_carrier: { name: string } | null } | null }[];
+      }[]
+    | null
+    | undefined,
+): string {
+  for (const note of notes ?? []) {
+    const routed = note.dispatch_route_stops?.[0]?.route?.external_carrier?.name?.trim();
+    if (routed) return routed;
+  }
+  for (const note of notes ?? []) {
+    const courier = note.courier_name?.trim();
+    if (courier) return courier;
+  }
+  return '';
 }
 
 function formatAddress(address: AddressLike | null | undefined): string {

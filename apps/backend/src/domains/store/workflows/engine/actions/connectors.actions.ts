@@ -112,10 +112,12 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
    */
   private async sendTemplateEmail(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const i = actionInputs('vendix.email.send_template', ctx.map);
-    const { nodeKey, recipients, customerId } = permanent(() => ({
+    const { nodeKey, recipients, customerId, orderId, bookingId } = permanent(() => ({
       nodeKey: i.text('node_key', 60),
       recipients: parseRecipients(must(i.text('to', 2000), 'to')),
       customerId: i.id('customer_id'),
+      orderId: i.id('order_id'),
+      bookingId: i.id('booking_id'),
     }));
     if (!nodeKey) {
       throw new WorkflowActionInputError(
@@ -141,7 +143,12 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
         channel: 'email',
         templateId,
         recipient: { email: to, customer_id: customerId ?? null },
-        context: { customer_id: customerId ?? null },
+        // The resolver filters every record by the flow's store_id.
+        context: {
+          customer_id: customerId ?? null,
+          order_id: orderId ?? null,
+          booking_id: bookingId ?? null,
+        },
         source: `workflow:${ctx.instance.id}`,
       });
       if (result.sent) {

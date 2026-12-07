@@ -87,6 +87,12 @@ export interface TemplateDispatchRequest {
   context?: TemplateContextRefs;
   /** Where the send comes from, for logs (`order_event:paid`, `product:12`…). */
   source?: string;
+  /**
+   * Tokens the template MUST use for this send to make sense (e.g. the
+   * check-in link of a manual pre-check-in). A template without them is not
+   * sent (`reason: 'missing_required_token'`) and the caller falls back.
+   */
+  required_tokens?: readonly string[];
 }
 
 export interface TemplateDispatchResult {

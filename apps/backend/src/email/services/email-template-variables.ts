@@ -12,7 +12,7 @@
  * send time (`extra.*`) default to empty: a made-up URL would be worse.
  */
 
-import { sanitizeEmailHtml } from './email-html-sanitizer';
+import { removeEmptyLinks, sanitizeEmailHtml } from './email-html-sanitizer';
 
 export interface EmailTemplateVariable {
   /** Dotted key used in the template, e.g. `customer.first_name`. */
@@ -228,8 +228,11 @@ export function renderEmailTemplate(
     subject: renderEmailTemplateText(template.subject, data),
     // Sanitized again after rendering: a variable value (real customer data or
     // an inline fallback) must never turn an URL into `javascript:`/`data:`.
-    body_html: sanitizeEmailHtml(
-      renderEmailTemplateText(template.body_html, data, { escape: true }),
+    // A button whose link came out empty is removed (never a dead button).
+    body_html: removeEmptyLinks(
+      sanitizeEmailHtml(
+        renderEmailTemplateText(template.body_html, data, { escape: true }),
+      ),
     ),
     body_text: template.body_text
       ? renderEmailTemplateText(template.body_text, data)

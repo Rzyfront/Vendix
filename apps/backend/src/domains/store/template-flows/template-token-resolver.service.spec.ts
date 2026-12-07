@@ -167,6 +167,30 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
     expect(booking.notes).toBe('');
   });
 
+  it('booking without quote: the price of the chosen variant wins over the service base price', async () => {
+    const { resolver } = build({
+      bookings: {
+        findFirst: jest.fn().mockResolvedValue({
+          booking_number: 'BK-3',
+          date: new Date('2026-12-15T00:00:00Z'),
+          start_time: '10:00',
+          status: 'confirmed',
+          notes: null,
+          quoted_amount: null,
+          service_location_type: 'in_store',
+          service_address: null,
+          product: { name: 'Corte', base_price: '30000', service_duration_minutes: 60, service_duration_unit: 'hour' },
+          product_variants: { service_duration_minutes: null, service_duration_unit: null, price_override: '45000' },
+          provider: null,
+          service_deposits_booking_fkey: [],
+        }),
+      },
+    });
+    const booking = (await resolver.resolve(3, { booking_id: 9 })).booking as Record<string, string>;
+    expect(money(booking.price)).toMatch(/45\.000/);
+    expect(money(booking.balance_due)).toMatch(/45\.000/);
+  });
+
   it('service product: duration «número + unidad» without converting and a short description', async () => {
     const { resolver, prisma } = build({
       products: {
@@ -226,7 +250,7 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
         findFirst: jest.fn().mockResolvedValue({
           order_number: 'ORD-9',
           grand_total: '100000',
-          remaining_balance: '30000',
+          remaining_balance: '0',
           currency: 'COP',
           state: 'processing',
           created_at: new Date('2026-12-01T15:00:00Z'),
@@ -238,8 +262,11 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
           addresses_orders_shipping_address_idToaddresses: null,
           shipping_method: { name: 'Envío nacional', provider_name: 'servientrega', default_carrier_supplier: { name: 'Servientrega S.A.' } },
           payments: [
-            { state: 'failed', store_payment_method: { display_name: 'Tarjeta', system_payment_method: { display_name: 'Tarjeta' } } },
-            { state: 'succeeded', store_payment_method: { display_name: null, system_payment_method: { display_name: 'Efectivo' } } },
+            { state: 'failed', amount: '100000', withheld_amount: '0', store_payment_method: { display_name: 'Tarjeta', system_payment_method: { display_name: 'Tarjeta' } } },
+            { state: 'succeeded', amount: '70000', withheld_amount: '0', store_payment_method: { display_name: null, system_payment_method: { display_name: 'Efectivo' } } },
+          ],
+          dispatch_notes: [
+            { courier_name: 'Pedro', dispatch_route_stops: [{ route: { external_carrier: { name: 'Coordinadora' } } }] },
           ],
           fulfillment_schedule: {
             scheduled_start: new Date('2026-12-24T15:00:00Z'),
@@ -255,7 +282,37 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
     expect(money(order.balance_due)).toMatch(/30\.000/);
     expect(order.shipping_address).toBe('Av. 1 # 2-3, Riohacha');
     expect(order.shipping_method).toBe('Envío nacional');
-    expect(order.carrier).toBe('Servientrega S.A.');
+    // The carrier of the active route wins over the shipping method default.
+    expect(order.carrier).toBe('Coordinadora');
+  });
+
+  it('order balance comes from the payments: unpaid → total, cancelled → 0; carrier falls back to the method', async () => {
+    const base = {
+      order_number: 'ORD-11',
+      grand_total: '45000',
+      remaining_balance: '0',
+      currency: 'COP',
+      state: 'created',
+      created_at: new Date('2026-12-01T15:00:00Z'),
+      customer_id: null,
+      contact_name: null,
+      contact_email: null,
+      order_items: [],
+      shipping_address_snapshot: null,
+      addresses_orders_shipping_address_idToaddresses: null,
+      shipping_method: { name: 'Envío', provider_name: 'servientrega', default_carrier_supplier: null },
+      payments: [{ state: 'pending', amount: '45000', withheld_amount: '0', store_payment_method: null }],
+      fulfillment_schedule: null,
+      dispatch_notes: [{ courier_name: null, dispatch_route_stops: [] }],
+    };
+    const unpaid = build({ orders: { findFirst: jest.fn().mockResolvedValue(base) } });
+    const order = (await unpaid.resolver.resolve(3, { order_id: 8 })).order as Record<string, string>;
+    expect(money(order.balance_due)).toMatch(/45\.000/);
+    expect(order.carrier).toBe('servientrega');
+    const cancelled = build({ orders: { findFirst: jest.fn().mockResolvedValue({ ...base, state: 'cancelled' }) } });
+    const closed = (await cancelled.resolver.resolve(3, { order_id: 8 })).order as Record<string, string>;
+    expect(money(closed.balance_due)).not.toMatch(/45/);
+    expect(money(closed.balance_due)).toMatch(/0/);
   });
 
   it('order without schedule, payments or shipping: the new tokens are empty strings', async () => {
@@ -284,6 +341,7 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
     for (const key of ['scheduled_date', 'scheduled_slot', 'payment_method', 'shipping_address', 'shipping_method', 'carrier']) {
       expect(order[key]).toBe('');
     }
-    expect(money(order.balance_due)).toMatch(/0/);
+    // No payment collected yet: the whole total is still owed.
+    expect(money(order.balance_due)).toMatch(/5\.000/);
   });
 });

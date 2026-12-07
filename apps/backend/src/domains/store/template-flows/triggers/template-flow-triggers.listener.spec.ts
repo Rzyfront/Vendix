@@ -12,6 +12,7 @@ const OTHER_STORE = 8;
 function build(opts: {
   assignments: Array<{ store_id: number; scope: string; scope_ref: string; enabled: boolean }>;
   orderPaid?: boolean;
+  body?: string;
 }) {
   const sendEmail = jest.fn().mockResolvedValue({ success: true, messageId: 'm1' });
   const rows = opts.assignments.map((a, i) => ({
@@ -49,7 +50,8 @@ function build(opts: {
               id: 50,
               is_active: true,
               subject: 'Hola {{customer.first_name}}, {{product.name}} {{order.number}}',
-              body_html: '<p>Gracias {{customer.first_name}} por {{product.name}} ({{order.number}})</p>',
+              body_html:
+                opts.body ?? '<p>Gracias {{customer.first_name}} por {{product.name}} ({{order.number}})</p>',
               body_text: null,
             }
           : null,
@@ -91,7 +93,28 @@ function build(opts: {
     order_items: select?.order_items?.select?.product_id
       ? [{ product_id: 11 }, { product_id: 11 }]
       : [{ product_name: 'Curso', quantity: 1 }],
+    ...(select?.bookings ? { bookings: [{ id: 77, product_id: 11 }] } : {}),
   }));
+  globalPrisma.bookings = {
+    findFirst: jest.fn(async ({ where }: any) =>
+      where.id === 77 && where.store_id === STORE
+        ? {
+            booking_number: 'RES-77',
+            date: new Date('2026-12-20T00:00:00.000Z'),
+            start_time: '10:00',
+            status: 'confirmed',
+            notes: null,
+            quoted_amount: null,
+            service_location_type: 'in_store',
+            service_address: null,
+            product: { name: 'Corte', base_price: 50000, service_duration_minutes: 90, service_duration_unit: 'minute' },
+            product_variants: null,
+            provider: null,
+            service_deposits_booking_fkey: [],
+          }
+        : null,
+    ),
+  };
   const branding: any = { getStoreEcommerceUrl: jest.fn(async () => 'https://tienda.test') };
   const assets: any = { urlFor: (k: string) => k, publishImageKeys: (h: string) => h };
   const resolver = new TemplateTokenResolver(globalPrisma, branding, assets);
@@ -100,7 +123,7 @@ function build(opts: {
   const dispatch = new TemplateDispatchService(assignments);
   dispatch.registerSender(sender);
   const listener = new TemplateFlowTriggersListener(globalPrisma, dispatch);
-  return { listener, sendEmail };
+  return { listener, sendEmail, globalPrisma };
 }
 
 describe('TemplateFlowTriggersListener', () => {
@@ -156,6 +179,20 @@ describe('TemplateFlowTriggersListener', () => {
     });
     await Promise.all([listener.onOrderPaid(ref), listener.onPaymentReceived(ref)]);
     expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('an order that booked a service passes its booking: booking.* gets real data', async () => {
+    const { listener, sendEmail, globalPrisma } = build({
+      assignments: [{ store_id: STORE, scope: 'product', scope_ref: '11', enabled: true }],
+      body: '<p>{{booking.number}} · {{booking.duration}}</p>',
+    });
+    await listener.onOrderPaid(ref);
+    expect(globalPrisma.bookings.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 77, store_id: STORE } }),
+    );
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail.mock.calls[0][2]).toContain('RES-77');
+    expect(sendEmail.mock.calls[0][2]).toContain('90 minutos');
   });
 
   it('ignores partial payments', async () => {

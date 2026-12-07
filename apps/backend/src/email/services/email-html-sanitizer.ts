@@ -312,3 +312,31 @@ function decodeEntities(value: string): string {
     },
   );
 }
+
+// The link body may not contain another `<a`/`</a>`, so a match never spans
+// two links (a real link next to an empty one survives).
+const LINK_BODY = String.raw`(?:(?!</?a\b)[\s\S])*`;
+const EMPTY_HREF_LINK = String.raw`<a\b[^>]*\shref=""[^>]*>${LINK_BODY}</a>`;
+/** The `<table>` MJML compiles an `<mj-button>` into, when its link is empty. */
+const EMPTY_BUTTON_TABLE = String.raw`<table\b[^>]*>\s*(?:<tbody>\s*)?<tr>\s*<td\b[^>]*>\s*${EMPTY_HREF_LINK}\s*</td>\s*</tr>\s*(?:</tbody>\s*)?</table>`;
+const EMPTY_BUTTON_ROW = new RegExp(
+  String.raw`<tr>\s*<td\b[^>]*>\s*${EMPTY_BUTTON_TABLE}\s*</td>\s*</tr>`,
+  'gi',
+);
+const EMPTY_BUTTON = new RegExp(EMPTY_BUTTON_TABLE, 'gi');
+const EMPTY_LINK = new RegExp(String.raw`<a\b[^>]*\shref=""[^>]*>(${LINK_BODY})</a>`, 'gi');
+
+/**
+ * QUI-1131 · Runs on SANITIZED, rendered HTML (attributes are already
+ * normalized to `name="value"`). A link whose `{{variable}}` came out empty
+ * (no online store, no booking…) must never reach the customer as a dead
+ * button: the compiled `<mj-button>` (with its row) is removed, and any other
+ * link with an empty `href` keeps only its text.
+ */
+export function removeEmptyLinks(html: string): string {
+  if (!html || !html.includes('href=""')) return html ?? '';
+  return html
+    .replace(EMPTY_BUTTON_ROW, '')
+    .replace(EMPTY_BUTTON, '')
+    .replace(EMPTY_LINK, '$1');
+}

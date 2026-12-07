@@ -145,6 +145,18 @@ describe('EmailTemplateSender + TemplateTokenResolver (QUI-1131)', () => {
     expect(email.sendEmail).not.toHaveBeenCalled();
   });
 
+  it('skips a template that does not use a required token (the caller sends its usual email)', async () => {
+    const { sender, email } = makeSender();
+    const base = { storeId: STORE_ID, channel: 'email' as const, templateId: 9, recipient: { email: 'x@y.co' } };
+    await expect(sender.send({ ...base, required_tokens: ['stay.precheckin_url'] })).resolves.toEqual({
+      sent: false,
+      channel: 'email',
+      reason: 'missing_required_token',
+    });
+    expect(email.sendEmail).not.toHaveBeenCalled();
+    await expect(sender.send({ ...base, required_tokens: ['store.url'] })).resolves.toMatchObject({ sent: true });
+  });
+
   it('reports no_recipient_email when nobody has an address', async () => {
     const prisma = makePrisma();
     prisma.store_users.findFirst.mockResolvedValue(null);

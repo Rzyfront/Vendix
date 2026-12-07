@@ -117,6 +117,26 @@ describe('email template variables (QUI-1131)', () => {
     expect(rendered.body_html).not.toMatch(/javascript:|data:text/i);
   });
 
+  it('removes a button whose link came out empty; a filled one and a real link stay', () => {
+    // Shape MJML compiles an <mj-button> into.
+    const mjButton = (href: string, label: string) =>
+      `<tr><td align="center" style="padding:16px 24px;"><table border="0" cellpadding="0" cellspacing="0" role="presentation"><tbody><tr>` +
+      `<td align="center" bgcolor="#111" role="presentation" valign="middle"><a href="${href}" style="display:inline-block;" target="_blank">${label}</a></td>` +
+      `</tr></tbody></table></td></tr>`;
+    const stored = sanitizeEmailHtml(
+      `<table><tbody>${mjButton('{{booking.manage_url}}', 'Reprogramar o cancelar')}${mjButton('{{order.url}}', 'Ver mi orden')}</tbody></table>` +
+        '<p>Ver <a href="{{store.url}}">la tienda</a> o <a href="https://x.co">esto</a></p>',
+    );
+    const rendered = renderEmailTemplate(
+      { subject: 's', body_html: stored },
+      { booking: { manage_url: '' }, order: { url: 'https://t.co/account/orders' }, store: { url: '' } },
+    );
+    expect(rendered.body_html).not.toContain('Reprogramar o cancelar');
+    expect(rendered.body_html).not.toContain('href=""');
+    expect(rendered.body_html).toContain('<a href="https://t.co/account/orders" style="display:inline-block;" target="_blank">Ver mi orden</a>');
+    expect(rendered.body_html).toContain('<p>Ver la tienda o <a href="https://x.co">esto</a></p>');
+  });
+
   it('keeps resolving flat legacy keys', () => {
     expect(
       renderEmailTemplateText('{{customer_name}}', { customer_name: 'Luis' }),

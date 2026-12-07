@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { EmailService } from '../../../email/email.service';
-import { renderEmailTemplate } from '../../../email/services/email-template-variables';
+import {
+  extractEmailTemplateVariables,
+  renderEmailTemplate,
+} from '../../../email/services/email-template-variables';
 import { ownKeyPattern } from '../settings/email-template-library/email-template-library.service';
 import { EmailAssetUrlService } from './email-asset-url.service';
 import { TemplateTokenResolver } from './template-token-resolver.service';
@@ -71,6 +74,14 @@ export class EmailTemplateSender implements TemplateSender {
     });
     if (!template) return { ok: false, reason: 'template_not_found' };
     if (!template.is_active) return { ok: false, reason: 'template_inactive' };
+    if (request.required_tokens?.length) {
+      const used = new Set(
+        extractEmailTemplateVariables(`${template.subject ?? ''} ${template.body_html ?? ''}`),
+      );
+      if (request.required_tokens.some((token) => !used.has(token.toLowerCase()))) {
+        return { ok: false, reason: 'missing_required_token' };
+      }
+    }
 
     const data = await this.tokens.resolve(request.storeId, {
       ...request.context,

@@ -76,6 +76,7 @@ export class TemplateDispatchService {
     scopeRef: string | number;
     recipient: TemplateRecipient;
     context?: TemplateContextRefs;
+    required_tokens?: readonly string[];
   }): Promise<TemplateDispatchResult[]> {
     const rows = await this.assignments
       .resolveAll(params.storeId, params.scope, params.scopeRef)
@@ -93,6 +94,7 @@ export class TemplateDispatchService {
           recipient: params.recipient,
           context: params.context,
           source: `${params.scope}:${params.scopeRef}`,
+          required_tokens: params.required_tokens,
         }),
       );
     }
@@ -111,6 +113,8 @@ export class TemplateDispatchService {
     key: AutomaticEmailKey;
     recipient: TemplateRecipient;
     context?: TemplateContextRefs;
+    /** See {@link TemplateDispatchRequest.required_tokens}. */
+    required_tokens?: readonly string[];
   }): Promise<boolean> {
     if (!params.storeId) return false;
     const results = await this.dispatchAssigned({
@@ -119,6 +123,7 @@ export class TemplateDispatchService {
       scopeRef: params.key,
       recipient: params.recipient,
       context: params.context,
+      required_tokens: params.required_tokens,
     }).catch(() => [] as TemplateDispatchResult[]);
     return results.some((result) => result.channel === 'email' && result.sent);
   }
