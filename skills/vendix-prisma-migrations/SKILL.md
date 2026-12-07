@@ -73,7 +73,7 @@ This recovery is the only allowed exception to "DB changes only via migration". 
 - [ ] No `TRUNCATE ... CASCADE`, `DROP TABLE`, unscoped `DELETE`/`UPDATE` (Rule 7).
 - [ ] Destructive ops only with explicit user approval documented in the PR.
 - [ ] Inbound FKs dropped first and recreated when clearing a table.
-- [ ] Hot/large tables: indexes `CONCURRENTLY` in their own migration, FKs/CHECKs `NOT VALID` + separate `VALIDATE`, no table rewrite (Rule 8).
+- [ ] Hot/large tables: indexes `CONCURRENTLY` in their own migration, FKs/CHECKs `NOT VALID` + separate `VALIDATE`, no table rewrite, `SET LOCAL lock_timeout` on other DDL; `node scripts/migration-lock-audit.mjs` clean (Rule 8).
 - [ ] Tested locally with `prisma migrate deploy` (not only `migrate dev`); enum changes on a fresh DB **and** on one with data; data changes on a representative dataset.
 
 ## Rule 5: Enum Workflow
@@ -120,13 +120,23 @@ Migrations run **before** the new slot starts, but the old API keeps serving the
 | Foreign key | `ADD CONSTRAINT ... FOREIGN KEY` (scans the whole table while locking both tables) | migration A: `ADD CONSTRAINT ... NOT VALID` (guarded by `pg_constraint`); migration B: `VALIDATE CONSTRAINT` (`SHARE UPDATE EXCLUSIVE`, writes keep flowing) |
 | CHECK | `ADD CONSTRAINT ... CHECK (...)` | same `NOT VALID` + `VALIDATE` split |
 | Column type | `ALTER COLUMN ... TYPE` that rewrites (e.g. changing a `DECIMAL` scale, `INT`→`BIGINT`) | add a new nullable column, backfill in batches, switch reads, drop later (Rule 7). Only typmod widenings that keep the scale (e.g. `VARCHAR(40)`→`VARCHAR(80)`, `DECIMAL(9,4)`→`DECIMAL(12,4)`) skip the rewrite |
-| Column add | `ADD COLUMN ... NOT NULL DEFAULT <volatile>` | nullable or constant default (metadata only) |
+| Column add | `ADD COLUMN ... NOT NULL DEFAULT <volatile>` | nullable or constant default (metadata only), still under `lock_timeout` (below) |
 
-`CONCURRENTLY` rules (precedents `20260822180100_purchase_transparency_concurrent_indexes`, `20270126090000_accounting_entries_entity_store_date_index`):
+`lock_timeout` on every non-concurrent DDL against a hot table: even a metadata-only `ALTER TABLE` needs `ACCESS EXCLUSIVE`. If a long transaction (a report, a slow `SELECT`) holds the table, the `ALTER` waits and **every later insert queues behind it**, freezing the POS. Start such a migration with:
+
+```sql
+SET LOCAL lock_timeout = '5s';
+```
+
+Use `SET LOCAL`: it lives only in the implicit transaction of that file. A plain `SET` sticks to Prisma's session and leaks into the following migrations, including `CONCURRENTLY` ones, which would then abort on a busy DB. On timeout the migration rolls back whole and leaves P3009: find the blocker (`vendix-ec2-maintenance` step 4) and retry via Rule 3, never raise the timeout blindly. Never put it in a `CONCURRENTLY` file (it must stay alone).
+
+`CONCURRENTLY` rules (precedent `20270126090000_accounting_entries_entity_store_date_index`; older files such as `20260822180100_purchase_transparency_concurrent_indexes` and `20260819000000_po_perf_indexes` put several `CONCURRENTLY` statements in one file: legacy, do not copy):
 
 - Prisma sends a migration file as one multi-statement query (implicit transaction), so the `CONCURRENTLY` statement must be the **only** statement in its file. Mixed with any other statement it fails with `cannot run inside a transaction block`.
 - A failed concurrent build leaves an `INVALID` index that `IF NOT EXISTS` then silently skips. Recovery: check `pg_index.indisvalid`, `DROP INDEX CONCURRENTLY IF EXISTS`, rerun (never a blind retry).
 - `migrate dev` may wrap it differently; verify locally with `prisma migrate deploy`.
+
+Mechanical check before committing or deploying: `node scripts/migration-lock-audit.mjs` (migrations added vs `origin/develop`; `--base origin/main` for a release; or pass files). It flags indexes without `CONCURRENTLY`, mixed `CONCURRENTLY` files, FK/CHECK without `NOT VALID`, column type changes and missing `SET LOCAL lock_timeout` on hot tables; a reviewed exception carries `-- lock-audit-ok: <reason>`.
 
 Already-applied migrations are never rewritten to follow this rule (Rule 6); apply it to new ones.
 

@@ -96,7 +96,7 @@ Alta antes del primer deploy que la necesite: `sudo grep -q '^VENDIX_PLATFORM_OR
 
 Durante el paso 2 el slot viejo sigue atendiendo el POS contra la misma base: una migracion que bloquea una tabla caliente deja esperando ventas y asientos contables. Las reglas de SQL estan en `vendix-prisma-migrations` (Rule 8). Antes de un release cuyas migraciones toquen tablas calientes:
 
-1. Listar las migraciones pendientes del release (`git diff --name-only origin/main origin/develop -- apps/backend/prisma/migrations`) y marcar las que crean indices sin `CONCURRENTLY`, agregan llaves o CHECK sin `NOT VALID`, o cambian el tipo de una columna.
+1. Listar las migraciones nuevas del release (`git diff --name-only --diff-filter=A origin/main...origin/develop -- apps/backend/prisma/migrations`) y marcar las que crean indices sin `CONCURRENTLY`, agregan llaves o CHECK sin `NOT VALID`, cambian el tipo de una columna o alteran una tabla caliente sin `SET LOCAL lock_timeout`. Atajo: `node scripts/migration-lock-audit.mjs --base origin/main` desde `develop` actualizado.
 2. Medir el tamano real de esas tablas en produccion (solo lectura):
 
    ```sql
@@ -107,7 +107,7 @@ Durante el paso 2 el slot viejo sigue atendiendo el POS contra la misma base: un
    ```
 
 3. Si alguna marcada pasa de ~100.000 filas o ~100 MB, o hay una reescritura de tabla: desplegar en horario de poco trafico (noche Colombia) y con snapshot de RDS tomado antes.
-4. Mientras corre, vigilar bloqueos (solo lectura): `SELECT pid, wait_event_type, state, now() - query_start AS dur, left(query, 80) FROM pg_stat_activity WHERE wait_event_type = 'Lock';`. Esperas de mas de unos segundos en inserciones de asientos = parar y revisar, nunca matar la migracion a ciegas (deja P3009, ver `vendix-prisma-migrations` Rule 3).
+4. Mientras corre, vigilar bloqueos (solo lectura): `SELECT pid, wait_event_type, state, now() - query_start AS dur, left(query, 80) FROM pg_stat_activity WHERE wait_event_type = 'Lock';`. Si hay inserciones esperando mas de unos segundos, identificar que transaccion bloquea con `SELECT pid, pg_blocking_pids(pid) AS bloqueado_por, left(query, 80) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0;` y decidir sobre esa transaccion (normalmente un reporte o consulta larga: `pg_cancel_backend(<pid>)` con autorizacion), no sobre la migracion. Nunca matar la migracion a ciegas (deja P3009, ver `vendix-prisma-migrations` Rule 3); si la migracion tiene `lock_timeout` y aborta sola, se reintenta por esa misma Rule 3 cuando ya no haya bloqueo.
 
 ## Disk / Docker Cleanup
 
