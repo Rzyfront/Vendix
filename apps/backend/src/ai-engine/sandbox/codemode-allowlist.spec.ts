@@ -138,6 +138,24 @@ describe('Code Mode allowlist snapshot', () => {
       }).toEqual({ name, excluded: true, listed: false });
   });
 
+  it('keeps the payroll and cost-center exports out of scripts: they upload a file to S3 (QUI-1147)', () => {
+    const names = new Set(CODEMODE_ALLOWLIST.map((entry) => entry.name));
+    const p = policy();
+    for (const name of [
+      'export_cost_center_report',
+      'export_payroll_report',
+      'export_paystub_pdf',
+    ])
+      expect({
+        name,
+        excluded: Object.prototype.hasOwnProperty.call(CODEMODE_EXCLUDED, name),
+        listed: names.has(name),
+        eligible: p.eligible(live.get(name)),
+      }).toEqual({ name, excluded: true, listed: false, eligible: false });
+    // Exports and downloads build a file and store it: never script material.
+    expect([...names].filter((name) => /^(export|download)_/.test(name))).toEqual([]);
+  });
+
   it('keeps every exclusion alive and justified: a stale entry fails instead of hiding a tool', () => {
     for (const [name, reason] of Object.entries(CODEMODE_EXCLUDED)) {
       expect({ name, reason: reason.length > 10 }).toEqual({ name, reason: true });
