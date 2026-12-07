@@ -284,6 +284,8 @@ describe('crm-tasks-campaigns.tools', () => {
       expect.arrayContaining([
         { field: 'segment', label: 'Segmento', from: null, to: 'VIP' },
         { field: 'recipients', label: 'Destinatarios', from: null, to: 38 },
+        // QUI-1132 · P3-5: the owner sees the switch turned on before approving.
+        { field: 'whatsapp_template_enabled', label: 'Enviar este WhatsApp', from: null, to: 'Encendido' },
         {
           field: 'estimated_cost',
           label: 'Costo estimado',

@@ -672,6 +672,15 @@ export function createCrmTaskCampaignTools(
             to: money(estimate.estimated_cost),
           },
         ];
+        if (dto.channel === 'whatsapp') {
+          // QUI-1132 · P3-5: the owner sees that the draft turns the switch on.
+          changes.push({
+            field: 'whatsapp_template_enabled',
+            label: 'Enviar este WhatsApp',
+            from: null,
+            to: 'Encendido',
+          });
+        }
         if (dto.scheduled_at) {
           changes.push({
             field: 'scheduled_at',

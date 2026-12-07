@@ -93,7 +93,8 @@ export class CrmCampaignContentDto {
   /**
    * QUI-1132 · «Enviar este WhatsApp» switch of the campaign template (shared
    * `<app-template-assignment>`, contract of templates in flows). Off by
-   * default: a WhatsApp campaign with it off is saved but never sent.
+   * default: a WhatsApp campaign with it off is rejected (`CRM_CAMPAIGN_004`)
+   * on create and on send.
    */
   @IsOptional()
   @IsBoolean()
