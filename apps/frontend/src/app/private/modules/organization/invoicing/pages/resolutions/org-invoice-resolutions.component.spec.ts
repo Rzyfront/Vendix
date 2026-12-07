@@ -263,6 +263,20 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
         expect(cmp.replacesControl.value).toBe(0);
         expect(cmp.establishmentControl.value).toEqual([13]);
       });
+
+      it('cambiar el tipo en el alta conserva las tiendas marcadas a mano', () => {
+        const { cmp } = setup();
+        cmp.rows.set([exhausted] as unknown as OrgResolutionRow[]);
+        cmp.openCreateModal();
+        cmp.establishmentControl.setValue([13]);
+        cmp.establishmentControl.markAsDirty();
+
+        cmp.resolutionForm.controls.document_type.setValue('pos_equivalent_document');
+        cmp.resolutionForm.controls.document_type.setValue('sales_invoice');
+
+        expect(cmp.establishmentControl.value).toEqual([13]);
+        expect(cmp.replacesControl.value).toBe(0);
+      });
     });
 
     it('P1-2 · el enlace del bloqueo abre el alta de una resolución nueva con la tienda marcada', () => {

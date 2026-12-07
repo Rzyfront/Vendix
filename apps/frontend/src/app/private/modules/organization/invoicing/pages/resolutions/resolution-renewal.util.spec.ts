@@ -63,13 +63,32 @@ describe('resolution-renewal.util (QUI-1141)', () => {
     });
   });
 
-  it('ordena primero las que necesitan renovación y la más próxima a vencer', () => {
+  it('ordena primero las que necesitan renovación y, entre ellas, la más reciente', () => {
     const rows = [
       row({ id: 1 }),
-      row({ id: 2, valid_to: '2026-12-25' }),
-      row({ id: 3, valid_to: '2026-12-10' }),
+      row({ id: 2, valid_to: '2026-12-10' }),
+      row({ id: 3, valid_to: '2026-12-25' }),
     ];
     expect(renewalCandidates(rows, 'sales_invoice', NOW).map((r) => r.id)).toEqual([3, 2, 1]);
+  });
+
+  it('con historial propone la que se está renovando, no la más antigua', () => {
+    const r2024 = row({ id: 1, valid_to: '2025-12-31', establishment_store_ids: [3] });
+    const r2025 = row({
+      id: 2,
+      valid_to: '2027-06-30',
+      current_number: 1000,
+      establishment_store_ids: [3, 4],
+    });
+    const proposed = suggestedPredecessor([r2024, r2025], 'sales_invoice', NOW);
+    expect(proposed?.id).toBe(2);
+    expect(proposed?.establishment_store_ids).toEqual([3, 4]);
+  });
+
+  it('nunca propone una resolución archivada', () => {
+    const archived = row({ id: 1, is_active: false, archived_at: '2026-10-01' });
+    expect(suggestedPredecessor([archived], 'sales_invoice', NOW)).toBeNull();
+    expect(renewalCandidates([archived], 'sales_invoice', NOW)).toEqual([]);
   });
 
   it('la etiqueta muestra prefijo, número, tiendas y estado, sin ids', () => {

@@ -48,9 +48,11 @@ export function needsRenewal(row: OrgResolutionRow, now: Date): boolean {
 }
 
 /**
- * Resolutions of the same document type that a new one can replace: they have
- * stores assigned. The ones that need renewal come first, the oldest
- * `valid_to` first.
+ * Resolutions of the same document type that a new one can replace: not
+ * archived and with stores assigned. The ones that need renewal come first,
+ * the most recent `valid_to` first: with history (an old expired one and the
+ * newer one that replaced it) the one being renewed now is the newest, and it
+ * carries the current set of stores.
  */
 export function renewalCandidates(
   rows: readonly OrgResolutionRow[],
@@ -62,13 +64,14 @@ export function renewalCandidates(
   return rows
     .filter(
       (row) =>
+        !row.archived_at &&
         (row.document_type ?? 'sales_invoice') === documentType &&
         (row.establishment_store_ids ?? []).length > 0,
     )
     .sort((a, b) => {
       const renewA = needsRenewal(a, now) ? 0 : 1;
       const renewB = needsRenewal(b, now) ? 0 : 1;
-      return renewA - renewB || time(a) - time(b) || a.id - b.id;
+      return renewA - renewB || time(b) - time(a) || b.id - a.id;
     });
 }
 

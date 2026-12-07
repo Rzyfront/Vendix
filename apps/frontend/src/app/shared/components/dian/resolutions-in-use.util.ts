@@ -21,6 +21,11 @@ export interface ResolutionInUse {
   active_count: number;
   /** `true` en los tipos de nota: solo una serie activa por entidad contable. */
   single_active_enforced: boolean;
+  /**
+   * QUI-1141 · Rango DIAN agotado: la fila sigue seleccionada pero el
+   * generador ya no numera. Opcional: backends anteriores no lo envían.
+   */
+  exhausted?: boolean;
 }
 
 export interface ResolutionsInUseResponse {

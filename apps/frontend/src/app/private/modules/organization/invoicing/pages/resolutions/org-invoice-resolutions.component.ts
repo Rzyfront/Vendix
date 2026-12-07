@@ -744,6 +744,8 @@ export class OrgInvoiceResolutionsComponent {
       // El enlace trae la tienda exacta: manda sobre la renovación propuesta.
       this.replacesControl.setValue(0, { emitEvent: false });
       this.establishmentControl.setValue([storeId]);
+      // Treated as a manual pick: changing the type keeps it.
+      this.establishmentControl.markAsDirty();
     }
   }
 
@@ -806,6 +808,7 @@ export class OrgInvoiceResolutionsComponent {
     );
     this.selectedType.set(docType);
     this.establishmentControl.setValue([]);
+    this.establishmentControl.markAsPristine();
     this.applyTypeRules();
     this.resolutionModalOpen.set(true);
   }
@@ -914,6 +917,12 @@ export class OrgInvoiceResolutionsComponent {
    * con ella, sus mismas tiendas. Sin candidata clara no propone nada.
    */
   private proposeRenewal(): void {
+    // Stores the user already picked by hand win: changing the type must not
+    // wipe them. The proposal only fills an untouched field.
+    if (this.establishmentControl.dirty) {
+      this.replacesControl.setValue(0, { emitEvent: false });
+      return;
+    }
     const predecessor = this.showEstablishmentField()
       ? suggestedPredecessor(this.rows(), this.selectedType(), new Date())
       : null;

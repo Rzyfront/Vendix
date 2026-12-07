@@ -22,7 +22,8 @@ export const RESOLUTION_MISSING_DETAIL_STORE =
 
 /**
  * QUI-1141 · Warns a store, before it tries to invoice, that it has no valid
- * sales-invoice resolution: the old one expired or ran out and the new one
+ * sales-invoice resolution: the old one expired or ran out (its DIAN range is
+ * used up, reported as `exhausted` by `resolutions/in-use`) and the new one
  * was not registered (store scope) or not assigned to this store (organization
  * scope, including stores that never invoiced).
  *
@@ -119,7 +120,10 @@ export class ResolutionMissingBannerComponent {
   readonly visible = computed(() => {
     if (this.storeToCheck() === null) return false;
     const item = this.inUse()?.items?.find((i) => i.document_type === 'sales_invoice');
-    return !!item && item.source === 'none';
+    if (!item) return false;
+    if (item.source === 'none') return true;
+    // Selected but used up: the generator stops dead on a DIAN range.
+    return item.source === 'resolution' && !item.is_internal_series && item.exhausted === true;
   });
 
   /** Per store: dismissing it in one store does not hide it in another. */

@@ -11,7 +11,7 @@ import {
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { DianConfigApiService } from '../../services/dian/dian-config-api.service';
 
-function inUse(source: 'resolution' | 'none') {
+function inUse(source: 'resolution' | 'none', exhausted = false) {
   return {
     success: true,
     data: {
@@ -28,6 +28,7 @@ function inUse(source: 'resolution' | 'none') {
           is_internal_series: false,
           active_count: source === 'none' ? 0 : 1,
           single_active_enforced: false,
+          exhausted,
         },
       ],
     },
@@ -100,6 +101,12 @@ describe('ResolutionMissingBannerComponent (QUI-1141)', () => {
     apiStub.getResolutionsInUse.and.returnValue(of(inUse('resolution')));
     const el = await render();
     expect(el.textContent).not.toContain(RESOLUTION_MISSING_TITLE);
+  });
+
+  it('avisa cuando la resolución asignada tiene el rango agotado aunque siga vigente por fechas', async () => {
+    apiStub.getResolutionsInUse.and.returnValue(of(inUse('resolution', true)));
+    const el = await render();
+    expect(el.textContent).toContain(RESOLUTION_MISSING_TITLE);
   });
 
   it('sin facturación electrónica activa no consulta ni avisa', async () => {

@@ -103,6 +103,12 @@ export interface ResolutionInUse {
   is_internal_series: boolean;
   active_count: number;
   single_active_enforced: boolean;
+  /**
+   * QUI-1141 · DIAN range used up (`current_number >= range_to`): the row is
+   * still selected but the generator refuses to number. Internal series never
+   * report it: they are extended on the fly.
+   */
+  exhausted: boolean;
 }
 
 export interface ResolutionsInUseResponse {
@@ -174,6 +180,7 @@ export async function buildResolutionsInUse(
       is_internal_series,
       active_count,
       single_active_enforced,
+      exhausted: false,
     };
     const none: ResolutionInUse = {
       ...base,
@@ -207,6 +214,9 @@ export async function buildResolutionsInUse(
         resolution_number: row.resolution_number ?? null,
         next_number: nextNumberOf(row),
         valid_to: row.valid_to ? new Date(row.valid_to).toISOString() : null,
+        exhausted:
+          !is_internal_series &&
+          Number(row.current_number) >= Number(row.range_to),
       });
       continue;
     }
