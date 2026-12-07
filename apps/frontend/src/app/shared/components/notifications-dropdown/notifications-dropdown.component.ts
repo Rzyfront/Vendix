@@ -152,6 +152,15 @@ export class NotificationsDropdownComponent {
           ? `/super-admin/support/pqrs/${d.ticket_id}`
           : '/super-admin/support/pqrs';
       }
+      // QUI-1083 — resumen interno de alertas fiscales: abre el listado de
+      // tiendas (el cuerpo trae cada tienda con su #id).
+      if (
+        n.type === 'certificate_expiry_fiscal' ||
+        n.type === 'resolution_range_low_fiscal' ||
+        n.type === 'onboarding_stale_fiscal'
+      ) {
+        return '/super-admin/stores';
+      }
     }
 
     switch (n.type) {
@@ -256,6 +265,13 @@ export class NotificationsDropdownComponent {
         return d?.instance_id
           ? `/admin/workflows/instances/${d.instance_id}`
           : '/admin/workflows/inbox';
+      // QUI-1083 — alertas fiscales: el backend manda `data.route`; esto es el respaldo.
+      case 'certificate_expiry_fiscal':
+        return '/admin/invoicing/dian-config';
+      case 'resolution_range_low_fiscal':
+        return '/admin/invoicing/resolutions';
+      case 'onboarding_stale_fiscal':
+        return '/admin/invoicing/activation';
       default:
         return null;
     }
@@ -330,6 +346,10 @@ export class NotificationsDropdownComponent {
       // QUI-658 — PQRS de plataforma (feed del superadmin).
       pqr_new: 'inbox',
       pqr_update: 'message-circle',
+      // QUI-1083 — alertas fiscales (tienda y feed del superadmin).
+      certificate_expiry_fiscal: 'shield-alert',
+      resolution_range_low_fiscal: 'list-ordered',
+      onboarding_stale_fiscal: 'hourglass',
     };
     return map[type] ?? 'bell';
   }

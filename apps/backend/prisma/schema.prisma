@@ -5507,6 +5507,12 @@ enum notification_type_enum {
   /// QUI-1124 — ruta de despacho abierta después de su fecha planeada
   /// (recordatorio diario, `DispatchRouteRemindersJob`).
   dispatch_route_overdue
+  /// QUI-1083 — alertas fiscales del `FiscalAlertsJob` (tienda y feed de
+  /// súper admin): certificado por vencer, rango de numeración por agotarse
+  /// y onboarding fiscal estancado.
+  certificate_expiry_fiscal
+  resolution_range_low_fiscal
+  onboarding_stale_fiscal
 }
 
 model notifications {

@@ -417,6 +417,10 @@ export class NotificationsService {
       // H4.3 — recordatorio de marzo para renovar el RNT del hotel; sin la
       // fila el web push lo filtraría. Se apaga en Configuración → Hotelería.
       'lodging_rnt_renewal',
+      // QUI-1083 — alertas fiscales del `FiscalAlertsJob`.
+      'certificate_expiry_fiscal',
+      'resolution_range_low_fiscal',
+      'onboarding_stale_fiscal',
     ];
 
     const existing = await this.subscriptionsModel.findMany({
